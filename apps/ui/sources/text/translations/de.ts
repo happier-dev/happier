@@ -18462,6 +18462,7 @@ settingsSession: {
             listLeftNow: ({ percent }: { percent: string | number }) => `jetzt ${percent} übrig`,
             walletTitle: "Gesparte Resets",
             walletMeta: "nur auf deine Entscheidung angewendet",
+            walletSummary: ({ accounts, resets, each, expires }: { accounts: number; resets: number; each: boolean; expires: string | null }) => [`${accounts} Konten`, `${resets === 1 ? '1 Zurücksetzung' : `${resets} Zurücksetzungen`}${each ? ' je Konto' : ''}`, expires ? `verfallen ${expires}` : null].filter(Boolean).join(' · '),
             walletExpiresFirst: ({ expires, window, reset }: { expires: string | number; window: string | number; reset: string | number }) => `Läuft ${expires} ab, bevor ${window} von selbst zurückgesetzt wird (${reset}). Ungenutzt verfällt er.`,
             walletOutlasts: ({ window, reset, expires }: { window: string | number; reset: string | number; expires: string | number }) => `Gilt noch, nachdem ${window} von selbst zurückgesetzt wird (${reset}); läuft ${expires} ab.`,
             resetStartTitle: "In dieser Sitzung eingereiht",

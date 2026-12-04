@@ -18676,6 +18676,7 @@ settingsSession: {
             listLeftNow: ({ percent }: { percent: string | number }) => `${percent} rimasto ora`,
             walletTitle: "Azzeramenti accumulati",
             walletMeta: "applicati solo quando lo decidi tu",
+            walletSummary: ({ accounts, resets, each, expires }: { accounts: number; resets: number; each: boolean; expires: string | null }) => [`${accounts} account`, `${resets === 1 ? '1 azzeramento' : `${resets} azzeramenti`}${each ? ' ciascuno' : ''}`, expires ? `scadono ${expires}` : null].filter(Boolean).join(' · '),
             walletExpiresFirst: ({ expires, window, reset }: { expires: string | number; window: string | number; reset: string | number }) => `Scade ${expires}, prima che ${window} si azzeri da sola (${reset}). Se non usato, va perso.`,
             walletOutlasts: ({ window, reset, expires }: { window: string | number; reset: string | number; expires: string | number }) => `Ancora valido dopo che ${window} si azzera da sola (${reset}); scade ${expires}.`,
             resetStartTitle: "In coda in questa sessione",

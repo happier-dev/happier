@@ -228,14 +228,55 @@ type PoolOrderProps = Readonly<{
 }>;
 
 /**
- * "Used first" (lab `p2pool` U1): each pool's members in the selector's order with its reason, the
- * strategy named in words, and the "Why this account?" detail one press away.
+ * A pool's head over its members' meters (82C B5): its name, the rule it picks by ("Uses the account that resets or
+ * ends soonest first") or why its order is not read, and "Why this account?". The meters under it carry each member's
+ * place and the one in use, so the order is never listed again; every member's reason is in Why.
  */
-export function UsagePoolQueue(props: PoolOrderProps) {
+export function UsagePoolHead(props: Omit<PoolOrderProps, 'testID'> & Readonly<{ pool: UsagePlanPool; title: string; testID: string }>) {
+  const text = usePlanText();
+  const state = props.selections.get(props.pool.key) ?? 'not_loaded';
+  const ordered = readOrderedQueue(state);
+  // A cause every pool shares is said once under them all (H30), never in each head.
+  const causeBelow = readSharedUnreadCause(props.pools, props.selections) !== null;
+  const cause = causeBelow ? null : bareQueueCause(state);
+  const members = ordered ? readUsagePoolMembers(props.pool, props.accounts, ordered.selection, ordered.activeAccountRef) : [];
+  // A pool of one has no order to explain: its head is its name (and a cause, if any).
+  const explained = members.length > 1;
+  const strategy = ordered ? getPoolStrategyPresentation(ordered.selection.decisionTrace.strategy) : null;
+  const rule = ordered === null || !explained ? null
+    : readUsagePoolNextQuotaRetry(props.pool, props.accounts, ordered.selection, props.nowMs) ? t('usage.board.plans.queueAllUsedUp')
+      : strategy!.description;
+  return (
+    <View testID={props.testID} style={styles.head}>
+      <Text accessibilityRole="header" style={[styles.headTitle, text.detail]} numberOfLines={1}>{props.title}</Text>
+      {[rule, cause].some(Boolean) ? (
+        <Text testID={rule === t('usage.board.plans.queueAllUsedUp') ? `${props.testID}.allUsedUp` : undefined}
+          style={[styles.headMeta, text.detail]}>{[rule, cause].filter(Boolean).join(' · ')}</Text>
+      ) : null}
+      {cause && state === 'choose_machine' ? <PoolMachineChooser query={props.query} testID={`${props.testID}.chooseMachine`} /> : null}
+      {ordered && explained ? (
+        <View style={styles.headAction}>
+          <PoolWhy serverId={props.serverId} accounts={props.accounts} pool={props.pool} label={props.title}
+            members={members}
+            selection={ordered.selection} memberStatus={ordered.memberStatus} observedAtMs={ordered.observedAtMs}
+            nameOf={props.nameOf} nowMs={props.nowMs} testID={`${props.testID}.why`} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+/**
+ * "Used first" (lab `p2pool` U1) for pools Limits draws without a head of their own (`headed`): each pool's members in
+ * the selector's order with its reason, the strategy named in words, and the "Why this account?" detail one press
+ * away. A cause every pool shares is said once here, headed pools included.
+ */
+export function UsagePoolQueue(props: PoolOrderProps & Readonly<{ headed?: ReadonlySet<string> }>) {
   const text = usePlanText();
   if (props.pools.length === 0) return null;
   const sharedCause = readSharedUnreadCause(props.pools, props.selections);
-  const named = props.pools.filter((pool) => pool.name);
+  const named = props.pools.filter((pool) => pool.name && !props.headed?.has(pool.key));
+  if (named.length === 0 && sharedCause === null) return null;
   // A pool with no order to show (unread, or the selector lists no member) is a name and at most a cause; those share
   // one quiet "Used first" label instead of each repeating it as a heading with nothing under it.
   const stateOf = (pool: UsagePlanPool) => props.selections.get(pool.key) ?? 'not_loaded';
@@ -287,7 +328,7 @@ export function UsagePoolQueue(props: PoolOrderProps) {
           <Text testID={`${props.testID}.cause`} style={[styles.quiet, text.detail]}>
             {sharedCause}
           </Text>
-          {bare.some((pool) => stateOf(pool) === 'choose_machine')
+          {props.pools.some((pool) => stateOf(pool) === 'choose_machine')
             ? <PoolMachineChooser query={props.query} testID={`${props.testID}.chooseMachine`} /> : null}
         </View>
       ) : null}
@@ -972,6 +1013,11 @@ function WhyRow(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // A pool's head: name, then its rule (wrapping beneath on a phone), Why at the far end.
+  head: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: theme.space.s8, rowGap: theme.space.s2 },
+  headTitle: { ...Typography.default('semiBold'), color: theme.colors.text.secondary },
+  headMeta: { ...Typography.default(), color: theme.colors.text.tertiary, flexShrink: 1 },
+  headAction: { marginLeft: 'auto' },
   pools: { gap: 18 },
   queues: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s24, rowGap: 18 },
   pool: { gap: theme.space.s6 },

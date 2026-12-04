@@ -18175,6 +18175,7 @@ settingsSession: {
             listLeftNow: ({ percent }: { percent: string | number }) => `${percent} restant maintenant`,
             walletTitle: "Réinitialisations en réserve",
             walletMeta: "appliquées uniquement quand tu le décides",
+            walletSummary: ({ accounts, resets, each, expires }: { accounts: number; resets: number; each: boolean; expires: string | null }) => [`${accounts} comptes`, `${resets === 1 ? '1 réinitialisation' : `${resets} réinitialisations`}${each ? ' chacun' : ''}`, expires ? `expirent ${expires}` : null].filter(Boolean).join(' · '),
             walletExpiresFirst: ({ expires, window, reset }: { expires: string | number; window: string | number; reset: string | number }) => `Expire ${expires}, avant la réinitialisation naturelle de ${window} (${reset}). Non utilisée, elle est perdue.`,
             walletOutlasts: ({ window, reset, expires }: { window: string | number; reset: string | number; expires: string | number }) => `Encore valable après la réinitialisation naturelle de ${window} (${reset}) ; expire ${expires}.`,
             resetStartTitle: "En file dans cette session",

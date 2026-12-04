@@ -17943,6 +17943,7 @@ settingsSession: {
             listLeftNow: ({ percent }: { percent: string | number }) => `目前剩余 ${percent}`,
             walletTitle: "已储存的重置",
             walletMeta: "仅在你选择时使用",
+            walletSummary: ({ accounts, resets, each, expires }: { accounts: number; resets: number; each: boolean; expires: string | null }) => [`${accounts} 个账户`, `${each ? '每个 ' : ''}${resets} 次重置`, expires ? `${expires} 过期` : null].filter(Boolean).join(' · '),
             walletExpiresFirst: ({ expires, window, reset }: { expires: string | number; window: string | number; reset: string | number }) => `将于 ${expires} 过期，早于 ${window} 的自然重置（${reset}）。不使用就会失效。`,
             walletOutlasts: ({ window, reset, expires }: { window: string | number; reset: string | number; expires: string | number }) => `在 ${window} 自然重置（${reset}）之后仍然有效；将于 ${expires} 过期。`,
             resetStartTitle: "此会话中的排队消息",

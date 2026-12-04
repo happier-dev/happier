@@ -18251,6 +18251,7 @@ settingsSession: {
             listLeftNow: ({ percent }: { percent: string | number }) => `сейчас осталось ${percent}`,
             walletTitle: "Сохранённые сбросы",
             walletMeta: "применяются только по вашему решению",
+            walletSummary: ({ accounts, resets, each, expires }: { accounts: number; resets: number; each: boolean; expires: string | null }) => [`Аккаунтов: ${accounts}`, `Сбросов: ${resets}${each ? ' на аккаунт' : ''}`, expires ? `истекают ${expires}` : null].filter(Boolean).join(' · '),
             walletExpiresFirst: ({ expires, window, reset }: { expires: string | number; window: string | number; reset: string | number }) => `Истекает ${expires}, раньше естественного сброса ${window} (${reset}). Без использования пропадёт.`,
             walletOutlasts: ({ window, reset, expires }: { window: string | number; reset: string | number; expires: string | number }) => `Действует и после естественного сброса ${window} (${reset}); истекает ${expires}.`,
             resetStartTitle: "В очереди этой сессии",

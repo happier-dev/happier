@@ -18301,6 +18301,7 @@ settingsSession: {
             listLeftNow: ({ percent }: { percent: string | number }) => `queda ${percent} ahora`,
             walletTitle: "Restablecimientos guardados",
             walletMeta: "solo se aplican cuando tú decides",
+            walletSummary: ({ accounts, resets, each, expires }: { accounts: number; resets: number; each: boolean; expires: string | null }) => [`${accounts} cuentas`, `${resets === 1 ? '1 restablecimiento' : `${resets} restablecimientos`}${each ? ' cada una' : ''}`, expires ? `caducan ${expires}` : null].filter(Boolean).join(' · '),
             walletExpiresFirst: ({ expires, window, reset }: { expires: string | number; window: string | number; reset: string | number }) => `Caduca ${expires}, antes de que ${window} se restablezca por sí sola (${reset}). Si no se usa, se pierde.`,
             walletOutlasts: ({ window, reset, expires }: { window: string | number; reset: string | number; expires: string | number }) => `Sigue siendo válido después de que ${window} se restablezca por sí sola (${reset}); caduca ${expires}.`,
             resetStartTitle: "En cola en esta sesión",

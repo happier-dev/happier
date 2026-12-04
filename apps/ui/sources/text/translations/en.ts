@@ -21304,6 +21304,7 @@ const enUsage = {
       listLeftNow: ({ percent }: { percent: string | number }) => `${percent} left now`,
       walletTitle: "Banked resets",
       walletMeta: "applied only when you choose",
+      walletSummary: ({ accounts, resets, each, expires }: { accounts: number; resets: number; each: boolean; expires: string | null }) => [`${accounts} accounts`, `${resets === 1 ? '1 reset' : `${resets} resets`}${each ? ' each' : ''}`, expires ? `expire ${expires}` : null].filter(Boolean).join(' · '),
       walletExpiresFirst: ({ expires, window, reset }: { expires: string | number; window: string | number; reset: string | number }) => `Expires ${expires}, before ${window} resets on its own (${reset}). Unused, it is lost.`,
       walletOutlasts: ({ window, reset, expires }: { window: string | number; reset: string | number; expires: string | number }) => `Still valid after ${window} resets on its own (${reset}); it expires ${expires}.`,
       resetStartTitle: "Queued in this session",

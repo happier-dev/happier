@@ -18409,6 +18409,7 @@ settingsSession: {
             listLeftNow: ({ percent }: { percent: string | number }) => `${percent} restante agora`,
             walletTitle: "Reinicializações guardadas",
             walletMeta: "aplicadas só quando você decide",
+            walletSummary: ({ accounts, resets, each, expires }: { accounts: number; resets: number; each: boolean; expires: string | null }) => [`${accounts} contas`, `${resets === 1 ? '1 reinício' : `${resets} reinícios`}${each ? ' cada' : ''}`, expires ? `expiram ${expires}` : null].filter(Boolean).join(' · '),
             walletExpiresFirst: ({ expires, window, reset }: { expires: string | number; window: string | number; reset: string | number }) => `Expira ${expires}, antes de ${window} reiniciar sozinha (${reset}). Sem uso, é perdida.`,
             walletOutlasts: ({ window, reset, expires }: { window: string | number; reset: string | number; expires: string | number }) => `Continua válida depois de ${window} reiniciar sozinha (${reset}); expira ${expires}.`,
             resetStartTitle: "Na fila desta sessão",

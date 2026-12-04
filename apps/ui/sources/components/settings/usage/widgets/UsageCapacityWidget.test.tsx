@@ -396,7 +396,8 @@ it('renders every overlapping pool membership without duplicating standalone Acc
   const secondSelection = (selection: NonNullable<typeof slice.pools>[number]['selection']) =>
       renderSlice({ ...slice, pools: [firstPool!, { ...secondPool!, selection }] });
   await screen.update(secondSelection({ status: 'pending', machineId: 'machine' }));
-  expect(screen.findHostByTestId('capacity.usedFirst.first.work')).not.toBeNull();
+  // The pool's head opens Why; its order is the cells' badges, never a second list (82C B5).
+  expect(screen.findHostByTestId('capacity.usedFirst.first.why')).not.toBeNull();
   expect(screen.getTextContent()).toContain(t('usage.board.plans.hintLoading'));
   await screen.update(secondSelection({ status: 'not_loaded' }));
   expect(screen.getTextContent()).not.toContain(t('usage.board.plans.hintLoading'));
@@ -408,7 +409,7 @@ it('renders every overlapping pool membership without duplicating standalone Acc
   expect(screen.findHostByTestId('capacity.usedFirst.cause')).toBeNull();
   expect(screen.getTextContent()).not.toContain(t('usage.board.plans.usedFirstReadFailed'));
   expect(screen.findAllHostsByTestId('capacity.cell.work')).toHaveLength(2);
-  expect(screen.findHostByTestId('capacity.usedFirst.second.work')).not.toBeNull();
+  expect(screen.findHostByTestId('capacity.usedFirst.second.why')).not.toBeNull();
 });
 
 it('keeps each pool in tiles at a desktop width with eleven accounts, frames a pool of one beside another pool, and says a percent-only reading as "left" (r226 #63)', async () => {
@@ -659,7 +660,10 @@ it.each([['loaded_data', true], ['loaded_empty', false], ['not_loaded', false]] 
   }
 });
 
-it.each([null, 0, 10])('shows the reported spend allowance in the pool cell for cap %s', async (limit) => {
+it.each([null, 0, 10, 'full'] as const)('shows the reported spend allowance in the pool cell for cap %s', async (cap) => {
+  // A full allowance is its bar and name: its figure is spoken, never drawn (82C B5); one below full draws it.
+  const limit = cap === 'full' ? 10 : cap;
+  const used = cap === 10 ? 4 : 0;
   const query = normalizeUsageQuery({});
   const service = { pluginId: 'happier.agent.grok', localId: 'grok' };
   const now = Date.now();
@@ -675,8 +679,8 @@ it.each([null, 0, 10])('shows the reported spend allowance in the pool cell for 
     });
   };
   const quota = [
-    read('billing', [{ meterId: 'on-demand', label: 'On-demand spend', unit: 'unknown', used: 0, limit,
-      remaining: limit, utilizationPct: limit === 10 ? 0 : null, resetsAt: null, status: 'ok', limitScope: 'account' }]),
+    read('billing', [{ meterId: 'on-demand', label: 'On-demand spend', unit: 'unknown', used, limit,
+      remaining: limit === null ? limit : limit - used, utilizationPct: limit === 10 ? used * 10 : null, resetsAt: null, status: 'ok', limitScope: 'account' }]),
     read('second', [{ meterId: 'weekly', label: 'Weekly', unit: 'count', used: null, limit: null,
       utilizationPct: 20, resetsAt: null, status: 'ok' }]),
   ];
@@ -688,9 +692,10 @@ it.each([null, 0, 10])('shows the reported spend allowance in the pool cell for 
   </InjectedAuthProvider>);
   const cell = screen.findHostByTestId('capacity.cell.billing');
   const amount = limit === null ? `0 · ${t('usage.board.plans.cellNoAllowance')}` : limit === 0 ? t('settingsProvidersCollection.usage.amountNoAllowance')
-    : t('settingsProvidersCollection.usage.amountLeftOfLimit', { amount: String(limit), limit: String(limit) });
+    : t('settingsProvidersCollection.usage.amountLeftOfLimit', { amount: String(limit - used), limit: String(limit) });
   expect(cell?.props.accessibilityLabel).toContain(amount);
-  expect(screen.getTextContent()).toContain(amount);
+  if (cap === 'full') expect(screen.getTextContent()).not.toContain(amount);
+  else expect(screen.getTextContent()).toContain(amount);
 });
 
 it.each([['medium', true, 520, false], ['tall', true, 520, false], ['full', true, 520, false], ['large', false, 520, false], ['large', false, 180, true]] as const)('draws one pooled bar with labels under its segments beside other widgets (%s), the per-account grid as a view of its own, and one row per account in a grid too narrow for its cells (native N2)', async (size, pooled, width, listed) => {

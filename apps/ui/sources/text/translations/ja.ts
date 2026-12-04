@@ -18582,6 +18582,7 @@ settingsSession: {
             listLeftNow: ({ percent }: { percent: string | number }) => `現在 残り ${percent}`,
             walletTitle: "保有中のリセット",
             walletMeta: "自分で選んだときだけ適用",
+            walletSummary: ({ accounts, resets, each, expires }: { accounts: number; resets: number; each: boolean; expires: string | null }) => [`${accounts} 件のアカウント`, `${each ? '各 ' : ''}${resets} 回のリセット`, expires ? `${expires} に失効` : null].filter(Boolean).join(' · '),
             walletExpiresFirst: ({ expires, window, reset }: { expires: string | number; window: string | number; reset: string | number }) => `${expires} に失効します。${window} の自然なリセット（${reset}）より前です。使わなければ失われます。`,
             walletOutlasts: ({ window, reset, expires }: { window: string | number; reset: string | number; expires: string | number }) => `${window} の自然なリセット（${reset}）の後も有効です。失効は ${expires}。`,
             resetStartTitle: "このセッションのキュー",

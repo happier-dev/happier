@@ -2,7 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
-import { ChartDatum, formatHappierDataExactShare, HAPPIER_DATA_METRICS, HappierDataMetric, HappierDataRows, HappierDataValuesToggle, HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
+import { CapacityBar, ChartDatum, formatHappierDataExactShare, HAPPIER_DATA_METRICS, HappierDataMetric, HappierDataRows, HappierDataValuesToggle, HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
+import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodyMeta } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -51,7 +52,7 @@ import {
   UsagePlanDisclosure,
 } from './plans/UsagePlanParts';
 import {
-  readUsagePoolAccount, readUsagePoolExhaustion, readUsagePoolMembers, UsagePoolQueue, UsagePoolSteps,
+  readUsagePoolAccount, readUsagePoolExhaustion, readUsagePoolMembers, UsagePoolHead, UsagePoolQueue, UsagePoolSteps,
   type UsagePoolExhaustion,
 } from './plans/UsagePoolOrder';
 import { formatMoment } from '@/utils/datetime/formatMoment';
@@ -396,6 +397,8 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   const looseCells = runs.filter(run => !isFramedRun(run, runs)).reduce((count, run) => count + run.cells.length, 0);
   const listed = !pooled && width !== null && [...runs.filter(run => isFramedRun(run, runs)).map(run => run.cells.length), looseCells]
     .some(count => count > 0 && width / count < CELL_MIN_WIDTH_PX);
+  // Pools whose outline carries their head (name, rule, Why): the order below lists only the others.
+  const headedPools = new Set(pooled ? [] : runs.flatMap(run => run.pool && run.pool.name && isFramedRun(run, runs) ? [run.pool.key] : []));
   const renderCells = (run: Run) => run.cells.map((cell) => (
     <CapacityCell
       key={cell.account.key}
@@ -494,9 +497,9 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       ) : null}
       {compact ? (
         tightest !== null && spentRetry === null ? <View style={styles.nextMeter} testID={`${props.testID}.nextMeter`}>
-          <MeterBar height={8} tone={capacityTone(tightest.window, tightestBlocked)}
+          <CapacityMeter window={tightest.window} tone={capacityTone(tightest.window, tightestBlocked)}
             fillColor={fillOf(tightest.account, capacityTone(tightest.window, tightestBlocked))}
-            fillFraction={tightest.window.remainingFraction ?? 0} {...(tightest.account.stale ? { fillOpacity: 0.45 } : {})} />
+            stale={tightest.account.stale} label={`${tightestName?.title ?? ''} · ${tightest.window.label}`} testID={`${props.testID}.nextMeter.bar`} />
         </View> : null
       ) : pooled && runs.length > 0 ? (
         <CapacityPooledBar runs={runs} nameOf={nameOf} nowMs={nowMs} staleSaidOnce={everyStale} lone={lone} testID={props.testID} />
@@ -514,11 +517,20 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
               listed ? null : { flexGrow: run.cells.length, flexBasis: 0, minWidth: Math.min(run.cells.length * CELL_READABLE_MIN_WIDTH_PX, width ?? Infinity) },
             ]}
           >
-            {/* An outline says which pool it holds, so the cells beside it read as accounts outside it. */}
+            {/* An outline says which pool it holds, so the cells beside it read as accounts outside it. A pool's head
+                also says the rule it picks by and opens Why; its cells carry their places (82C B5). */}
             {isFramedRun(run, runs) && (run.outside || run.pool!.name) ? (
-              <Text style={[styles.poolLabel, text.detail]} numberOfLines={1} testID={`${props.testID}.pool.${run.outside ? 'outside' : run.pool!.groupId}.label`}>
-                {run.outside ? t('usage.board.plans.poolOutside') : run.pool!.name}
-              </Text>
+              <View testID={`${props.testID}.pool.${run.outside ? 'outside' : run.pool!.groupId}.label`}>
+                {run.pool && selections !== null ? (
+                  <UsagePoolHead serverId={props.serverId} query={props.query} pools={projection.pools} accounts={projection.accounts}
+                    selections={selections} nameOf={nameOf} nowMs={nowMs} pool={run.pool} title={run.pool.name!}
+                    testID={`${props.testID}.usedFirst.${run.pool.groupId}`} />
+                ) : (
+                  <Text style={[styles.poolLabel, text.detail]} numberOfLines={1}>
+                    {run.outside ? t('usage.board.plans.poolOutside') : run.pool!.name}
+                  </Text>
+                )}
+              </View>
             ) : null}
             {isFramedRun(run, runs) ? <View style={listed ? styles.list : styles.run}>{renderCells(run)}</View> : renderCells(run)}
           </View>
@@ -561,6 +573,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         />
       ) : (
         <UsagePoolQueue
+          headed={headedPools}
           serverId={props.serverId}
           query={props.query}
           pools={projection.pools}
@@ -584,6 +597,27 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
       />
     </View>
   );
+}
+
+/**
+ * A Limits meter. Where the window has a pace, the bar carries the even-pace tick and what this pace leaves at the
+ * reset (lab `d2top-A` Limits: the current remainder hatched, the projected remainder solid), from the shared
+ * `CapacityBar` the plan rows use; without one it is the plain meter.
+ */
+function CapacityMeter(props: Readonly<{ window: UsagePlanWindow | null; tone: MeterTone; fillColor: string | undefined;
+  stale: boolean; label: string; testID?: string }>) {
+  const { theme } = useUnistyles();
+  const pluginTheme = usePluginUiTheme(theme);
+  const remaining = props.window?.remainingFraction ?? null;
+  const pace = props.window?.pace ?? null;
+  if (pace === null || remaining === null || props.stale) return <MeterBar height={8} tone={props.tone} fillColor={props.fillColor}
+    fillFraction={remaining ?? 0} {...(props.stale ? { fillOpacity: 0.45 } : {})} />;
+  return <CapacityBar theme={pluginTheme} label={props.label} value={remaining * 100} capacity={100}
+    evenPace={pace.evenPaceRemainingFraction * 100} projected={pace.projectedRemainingFraction * 100}
+    projection="remaining" showCaption={false} height={8}
+    color={props.fillColor ?? theme.colors.state[props.tone].foreground} markerColor={theme.colors.text.primary}
+    trackColor={theme.dark ? theme.colors.surface.pressedOverlay : theme.colors.border.default}
+    {...(props.testID ? { testID: props.testID } : {})} />;
 }
 
 /** The disclosure mounts its exact rows on demand, using the same admitted windows as the bars. */
@@ -771,6 +805,8 @@ function CapacityCell(
   );
   // A left-out account says why in words on its caption line; an unnumbered badge would only repeat it.
   const rank = cell.rank !== null ? <UsagePlanRank rank={cell.rank} selected={cell.selected} /> : null;
+  // A full allowance is its bar and name: a figure appears only below full, where it tells the accounts apart (82C B5).
+  const figureShown = props.lone || remaining !== 1 || secondaryAmounts.length > 0 ? valueText : null;
   return (
     <View
       testID={props.testID}
@@ -785,6 +821,9 @@ function CapacityCell(
       accessibilityLabel={[
         props.name.primaryLabel ?? props.name.title,
         props.name.qualifier,
+        // The badge's place and the one in use are spoken: the pool's order lives on its cells (82C B5).
+        cell.rank !== null ? t('usage.board.plans.queuePlace', { place: cell.rank }) : null,
+        cell.selected ? t('usage.board.plans.usedFirstInUse') : null,
         window?.label ?? figure?.window.label,
         value,
         window?.resetAtMs != null ? formatPlanResetPhrase(window.resetAtMs, nowMs) : null,
@@ -796,13 +835,8 @@ function CapacityCell(
         .join(', ')}
     >
       {/* The bar leads (lab `ucap`): side by side the cells read as one all-accounts bar. An unknown window draws an empty track; no width is invented for it. */}
-      {props.pooled ? null : <MeterBar
-        height={8}
-        tone={tone}
-        fillColor={fillOf(cell.account, tone)}
-        fillFraction={remaining ?? 0}
-        {...(cell.account.stale ? { fillOpacity: 0.45 } : {})}
-      />}
+      {props.pooled ? null : <CapacityMeter window={window} tone={tone} fillColor={fillOf(cell.account, tone)}
+        stale={cell.account.stale} label={`${props.name.title}${window ? ` · ${window.label}` : ''}`} testID={`${props.testID}.meter`} />}
       {props.listed ? (
         <View style={styles.listedRow}>
           <View style={styles.listedIdentity}>
@@ -810,13 +844,15 @@ function CapacityCell(
             {(!props.lone || secondaryAmounts.length > 0) ? detailLine : null}
           </View>
           {/* The order badge rides with the figure at the row's end, never against the name (acceptance 11-21 #4). */}
-          {props.lone ? rank : <View style={styles.cellHead}>{valueText}{rank}</View>}
+          {props.lone ? rank : <View style={styles.cellHead}>{figureShown}{rank}</View>}
         </View>
       ) : (
         <>
           {/* The figure and the order badge share the cell's first line (lab p2pool A1: "69% ①"), so the name and the
               address under it keep the whole width (acceptance 11-21 #4). */}
-          {props.lone ? null : <View style={[styles.cellHead, styles.cellFigureLine]}>{valueText}{rank}</View>}
+          {/* A full cell keeps its figure's line, so the names in one row stay on one line. */}
+          {props.lone ? null : <View style={[styles.cellHead, styles.cellFigureLine, { minHeight: text.title.lineHeight }]}>
+            {figureShown ?? <View style={styles.figureSpacer} />}{rank}</View>}
           {/* The only account is named by the headline above the bar (lab p2pool A6: "Max 20× 36% left · resets"),
               so the bar is never followed by a name that reads as a second fact (review 77B V16). */}
           {props.lone ? rank : (
@@ -886,6 +922,7 @@ const styles = StyleSheet.create((theme) => ({
   // The only account's name leads the line under its figure, its reset beside it.
   heroMeta: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s8, rowGap: theme.space.s2 },
   cellFigureLine: { justifyContent: 'space-between' },
+  figureSpacer: { flex: 1 },
   // A phone's list (under the pooled bar, or in place of the per-account grid): a row per account, its figure at the end.
   list: { gap: theme.space.s16 },
   listedRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', columnGap: theme.space.s12 },

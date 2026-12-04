@@ -18624,6 +18624,7 @@ settingsSession: {
       listLeftNow: ({ percent }: { percent: string | number }) => `pozostało teraz ${percent}`,
       walletTitle: "Zachowane odnowienia",
       walletMeta: "stosowane tylko na Twój wybór",
+      walletSummary: ({ accounts, resets, each, expires }: { accounts: number; resets: number; each: boolean; expires: string | null }) => [`Konta: ${accounts}`, `${resets === 1 ? '1 reset' : `resety: ${resets}`}${each ? ' na konto' : ''}`, expires ? `wygasają ${expires}` : null].filter(Boolean).join(' · '),
       walletExpiresFirst: ({ expires, window, reset }: { expires: string | number; window: string | number; reset: string | number }) => `Wygasa ${expires}, zanim ${window} odnowi się samoczynnie (${reset}). Niewykorzystane przepada.`,
       walletOutlasts: ({ window, reset, expires }: { window: string | number; reset: string | number; expires: string | number }) => `Ważne nadal po samoczynnym odnowieniu ${window} (${reset}); wygasa ${expires}.`,
       resetStartTitle: "W kolejce w tej sesji",

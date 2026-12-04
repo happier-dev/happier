@@ -41,6 +41,7 @@ import {
 import type { UsageWidgetBodyModel } from '../../useUsageWidgetResource';
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
 import { getPoolStrategyPresentation } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
+import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import { formatUsageCalendarDate } from '@/sync/domains/usage/usageCalendarPresentation';
 import { getUsagePeriodDefinition } from '@/sync/api/account/usagePeriods';
 import { recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
@@ -1637,31 +1638,21 @@ it("lists a pool in the selector's own order and builds the why detail from its 
   const screen = await renderScreen(
     <InjectedAuthProvider credentials={credentials}><UsageCapacityWidget {...props} serverId={home.id} id="usage_capacity" testID="cap" /></InjectedAuthProvider>,
   );
-  const queue = ['personal', 'work', 'side'].map((id) =>
-    screen.findHostByTestId(`cap.usedFirst.pool.${id}`),
-  );
-  expect(queue.every(Boolean)).toBe(true);
-  expect(queue[0]!.props.accessibilityLabel).toContain(t('usage.board.plans.usedFirstInUse'));
-  expect(queue[1]!.props.accessibilityLabel).not.toContain(t('usage.board.plans.usedFirstInUse'));
-  expect(queue[1]!.props.accessibilityLabel).toContain(t('usage.board.plans.basisPreference'));
-  expect(queue[0]!.props.accessibilityLabel).not.toContain(t('usage.board.plans.basisPreference'));
-  // The Account's own read order is personal, work: the queue follows the selector's order instead.
+  // The order is said once, on the pool's cells (82C B5): each cell speaks its place, the one in use says so, and the
+  // pool's head says the rule; there is no second "Used first" list of the same accounts.
+  const cells = ['personal', 'work', 'side'].map((id) => screen.findHostByTestId(`cap.cell.${id}`));
+  expect(cells.every(Boolean)).toBe(true);
+  expect(cells[0]!.props.accessibilityLabel).toContain(t('usage.board.plans.usedFirstInUse'));
+  expect(cells[1]!.props.accessibilityLabel).not.toContain(t('usage.board.plans.usedFirstInUse'));
+  expect(cells[1]!.props.accessibilityLabel).toContain(t('usage.board.plans.queuePlace', { place: 1 }));
+  expect(screen.findHostByTestId('cap.usedFirst.pool.work')).toBeNull();
+  // The Account's own read order is personal, work: the cells follow the selector's order instead.
   const order = screen
-    .findAll(
-      (node) =>
-        typeof node.props.testID === 'string' &&
-        /^cap\.usedFirst\.pool\.(work|personal|side)$/.test(
-          node.props.testID,
-        ) &&
-        typeof node.type === 'string',
-    )
+    .findAll((node) => typeof node.props.testID === 'string' && /^cap\.cell\.(work|personal|side)$/.test(node.props.testID)
+      && typeof node.type === 'string')
     .map((node) => node.props.testID as string);
-  expect([...new Set(order)]).toEqual([
-    'cap.usedFirst.pool.work',
-    'cap.usedFirst.pool.personal',
-    'cap.usedFirst.pool.side',
-  ]);
-  expect(screen.getTextContent()).toContain('Expiring first');
+  expect([...new Set(order)]).toEqual(['cap.cell.work', 'cap.cell.personal', 'cap.cell.side']);
+  expect(screen.getTextContent()).toContain(getPoolStrategyPresentation('expiry_first').description);
   expect(screen.findByTestId('cap.usedFirst.pool.why.detail')).toBeNull();
   expect(screen.getTextContent()).not.toContain('62%');
   await invokePlanCommand(t('usage.board.plans.whyTitle'));
@@ -1691,8 +1682,8 @@ it("lists a pool in the selector's own order and builds the why detail from its 
     && new RegExp(`^${comparison.replaceAll('.', '\\.')}.candidate.(work|personal|side)$`).test(node.props.testID))
     .map(node => node.props.testID);
   expect([...new Set(comparisonOrder)]).toEqual([`${comparison}.candidate.work`, `${comparison}.candidate.personal`, `${comparison}.candidate.side`]);
-  // Hypothetical rows never replace the current queue or issue a mutation Action.
-  expect(screen.findHostByTestId('cap.usedFirst.pool.personal')).toBeTruthy();
+  // Hypothetical rows never replace the current order or issue a mutation Action.
+  expect(screen.findHostByTestId('cap.cell.personal')?.props.accessibilityLabel).toContain(t('usage.board.plans.usedFirstInUse'));
   expect(comparisonHome.requests.filter(request => request.method === 'POST' && request.path.startsWith('/v1/artifacts'))).toEqual([]);
   const captured = captureUiUsageQueryAccountContext(credentials)!;
   const comparisonEntry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'connectedServices.pools.selection.get',
@@ -1734,7 +1725,7 @@ it("lists a pool in the selector's own order and builds the why detail from its 
     { v: 1, results: [props.slice] });
   await screen.update(<InjectedAuthProvider credentials={credentials}><UsageCapacityWidget {...failed} serverId={home.id}
     id="usage_capacity" testID="cap" /></InjectedAuthProvider>);
-  expect.soft(screen.findHostByTestId('cap.usedFirst.pool.personal')).toBeTruthy();
+  expect.soft(screen.findHostByTestId('cap.usedFirst.pool')).toBeTruthy();
   expect.soft(screen.getTextContent()).toContain(t('usage.board.plans.usedFirstReadFailed'));
   expect(screen.getTextContent()).not.toContain(t('usage.board.plans.hintLoading'));
   const refused = new Set(quota.map(read => `quota:${createCanonicalJsonSigningInput(read.source)}`));
@@ -1751,7 +1742,7 @@ it("lists a pool in the selector's own order and builds the why detail from its 
   expect(screen.findByTestId('cap.usedFirst.pool.why.detail')).toBeNull();
   await screen.update(<InjectedAuthProvider credentials={credentials}><UsageCapacityWidget {...props}
     serverId={home.id} id="usage_capacity" testID="cap" /></InjectedAuthProvider>);
-  expect(screen.findByTestId('cap.usedFirst.pool.work')).toBeTruthy();
+  expect(screen.findByTestId('cap.usedFirst.pool.why')).toBeTruthy();
 });
 
 it('gives a pool the selector lists no member for one quiet line, not a strategy block', async () => {
@@ -1879,10 +1870,25 @@ it('gives each Limits pool its own exhausted tone and distinguishes low and heal
     ['healthy', 'neutral'], ['waiting', 'neutral'],
   ] as const) {
     const cell = screen.findHostByTestId(`cap.cell.${id}`);
-    expect.soft(cell?.findAllByType(HappierProgress).map(bar => bar.props.fillColor), id)
+    // A paced window draws its current and projected remainders in the same colour (82C lab d2top-A).
+    expect.soft([...new Set(cell?.findAllByType(HappierProgress).map(bar => bar.props.fillColor))], id)
       .toEqual([tone === 'neutral' ? agentColour : lightTheme.colors.state[tone].foreground]);
   }
   expect(screen.findHostByTestId('cap.cell.unread')).toBeNull();
+});
+
+it('marks the even pace and what this pace leaves at the reset inside a Limits meter, where a pace exists (82C lab d2top-A)', async () => {
+  const now = Date.now();
+  const weekly: Meter = { meterId: 'weekly', label: 'Weekly', usedPct: 40, resetAtMs: now + 2 * DAY, windowDurationMs: 7 * DAY };
+  const paced = quotaRead('paced', now, [weekly]);
+  const unpaced = quotaRead('plain', now, [weekly], { pace: [] });
+  const { UsageCapacityWidget } = await import('../UsageCapacityWidget');
+  const { CapacityBar } = await import('@happier-dev/plugin-ui/presentation');
+  const screen = await renderScreen(wrap(<UsageCapacityWidget {...bodyProps([paced, unpaced])} id="usage_capacity" testID="cap" />));
+  const bars = screen.findAllByType(CapacityBar);
+  // One paced meter: even pace at half the window, and this pace (40% used by mid-window) leaves 20% at the reset.
+  expect(bars.map(bar => [bar.props.value, bar.props.evenPace, Math.round(bar.props.projected), bar.props.projection])).toEqual([[60, 50, 20, 'remaining']]);
+  expect(screen.findHostByTestId('cap.cell.paced.meter-even-pace')).not.toBeNull();
 });
 
 it('states one unreadable-order cause once under every pool that shares it (H30)', async () => {
@@ -1901,8 +1907,8 @@ it('states one unreadable-order cause once under every pool that shares it (H30)
   expect(screen.findHostByTestId('cap.usedFirst.cause')).toBeTruthy();
   expect(screen.findHostByTestId('cap.usedFirst.first')).toBeTruthy();
   expect(screen.findHostByTestId('cap.usedFirst.second')).toBeTruthy();
-  // Pools with no order to show share one quiet "Used first" label over their names, not a heading each.
-  expect(screen.getTextContent().split(t('usage.board.plans.queueTitle')).length - 1).toBe(1);
+  // Each pool's outline names it; the shared cause adds no "Used first" label or heading (82C B5).
+  expect(screen.getTextContent().split(t('usage.board.plans.queueTitle')).length - 1).toBe(0);
   expect(screen.getTextContent()).not.toContain(`${t('usage.board.plans.queueTitle')} ·`);
 });
 
@@ -2137,7 +2143,7 @@ it('asks whose order to show when several Machines are in scope, instead of call
   expect(chosen).toEqual(['machines:desk']);
 });
 
-it('keeps one unordered pool on one quiet line, and titles the unordered pools "Other pools" beside an ordered one (D2, R4)', async () => {
+it('heads each outlined pool with its name and its rule or cause, never a second "Used first" list (D2, R4, 82C B5)', async () => {
   const now = Date.now();
   const weekly: Meter = { meterId: 'weekly', label: 'Weekly', usedPct: 20, resetAtMs: now + 2 * DAY, windowDurationMs: 7 * DAY };
   const unread = (groupId: string, memberAccountIds: string[]) => ({
@@ -2148,12 +2154,13 @@ it('keeps one unordered pool on one quiet line, and titles the unordered pools "
   const text = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.getTextContent();
   const used = t('usage.board.plans.queueTitle');
   const other = t('usage.board.plans.queueOtherTitle');
-  // One unordered pool: the label and the name are one line, not a label standing over the name.
+  // One unordered pool: its outline's head names it with its cause, one line; no "Used first" line repeats it (82C B5).
   const single = bodyProps(['a', 'b'].map((id) => quotaRead(id, now, [weekly])), [{ query, value: [unread('first', ['a', 'b'])] }]);
   const alone = await renderScreen(wrap(<UsageCapacityWidget {...single} id="usage_capacity" testID="cap" />));
-  expect(alone.findAll((node) => typeof node.type === 'string' && typeof node.props.testID === 'string' && node.props.testID.startsWith('cap.usedFirst.first'))).not.toHaveLength(0);
-  expect(text(alone)).toMatch(new RegExp(`${used} · \\S`));
-  // Beside a pool that shows an order, the unordered pools are not a second "Used first".
+  expect(alone.findHostByTestId('cap.usedFirst.first')).not.toBeNull();
+  expect(text(alone)).toContain(t('usage.board.plans.usedFirstNoMachine'));
+  expect(text(alone)).not.toContain(used);
+  // Beside a pool that shows an order, every outlined pool carries its own head: no "Used first" or "Other pools".
   const candidate = (profileId: string, priority: number) => ({ profileId, priority, createdAtMs: 1, enabled: true, leastLimitedScore: 62, preferenceDeadlineMs: now + 2 * DAY });
   const ordered = { group: { service, groupId: 'ordered' }, memberAccountIds: ['a', 'b'], activeAccountId: 'a',
     selection: { status: 'available' as const, machineId: 'witnessed-selector', value: { group: { service, groupId: 'ordered' }, observedAtMs: now,
@@ -2162,11 +2169,11 @@ it('keeps one unordered pool on one quiet line, and titles the unordered pools "
         orderedEligibleCandidates: [candidate('a', 0), candidate('b', 1)], candidates: [] } } } } };
   const mixed = bodyProps(['a', 'b', 'c', 'd'].map((id) => quotaRead(id, now, [weekly])), [{ query, value: [ordered, unread('second', ['c']), unread('third', ['d'])] }]);
   const both = await renderScreen(wrap(<UsageCapacityWidget {...mixed} id="usage_capacity" testID="cap" />));
-  expect(text(both).split(other).length - 1).toBe(1);
-  expect(text(both).split(`${used} ·`).length - 1).toBe(1);
-  expect(text(both).split(used).length - 1).toBe(1);
-  // A phone's full Plans view keeps the order's row anatomy (place, account, reason, figure) rather than folding the
-  // rest into one cut sentence (acceptance 11-22 #43).
+  expect(text(both)).not.toContain(other);
+  expect(text(both)).not.toContain(used);
+  expect(both.findHostByTestId('cap.usedFirst.ordered.why')).not.toBeNull();
+  // A phone's full Plans view lists each account a row with its place rather than folding the rest into one cut
+  // sentence (acceptance 11-22 #43).
   const four = bodyProps(['a', 'b', 'c', 'd'].map((id) => quotaRead(id, now, [weekly])), [{ query, value: [{ ...ordered,
     memberAccountIds: ['a', 'b', 'c', 'd'] }] }]);
   const phone = await renderScreen(wrap(<WidgetPresentationProvider value={{ size: 'large',
@@ -2175,8 +2182,9 @@ it('keeps one unordered pool on one quiet line, and titles the unordered pools "
   </WidgetPresentationProvider>));
   expect(phone.findHostByTestId('cap.accounts')).not.toBeNull();
   expect(phone.findHostByTestId('cap.steps')).toBeNull();
-  expect(phone.findHostByTestId('cap.usedFirst.ordered.a')).not.toBeNull();
-  expect(phone.findHostByTestId('cap.usedFirst.ordered.b')).not.toBeNull();
+  // The phone list keeps each account's place on its row, and the pool's head its rule and Why.
+  expect(phone.findHostByTestId('cap.cell.a')?.props.accessibilityLabel).toContain(t('usage.board.plans.queuePlace', { place: 1 }));
+  expect(phone.findHostByTestId('cap.usedFirst.ordered.why')).not.toBeNull();
 });
 
 /** One earlier week of the same record and meter in accepted history: two readings, one and three days in. */
@@ -2529,6 +2537,20 @@ it('binds Account-wide queued identities once across accounts without reading pr
   } finally {
     storage.setState({ profileScope: previous.profileScope, sessionPending: previous.sessionPending });
   }
+});
+
+it('says several accounts\' banked resets in one line, each account one press away (82C B5)', async () => {
+  const now = Date.now();
+  const weekly: Meter = { meterId: 'weekly', label: 'Weekly', usedPct: 80, resetAtMs: now + 2 * DAY, windowDurationMs: 7 * DAY };
+  const banked = (accountId: string) => quotaRead(accountId, now, [weekly], {}, { recoveryCredits: { availableCount: 1,
+    nextExpiresAtMs: now + 3 * DAY, credits: [{ kind: 'usage_limit_reset', status: 'available', expiresAtMs: now + 3 * DAY }] } });
+  const { UsageResetPlannerWidget } = await import('../UsageResetPlannerWidget');
+  const screen = await renderScreen(wrap(<UsageResetPlannerWidget {...bodyProps(['a', 'b', 'c', 'd'].map(banked))} id="usage_resets" testID="reset" />));
+  const line = t('usage.board.plans.walletSummary', { accounts: 4, resets: 1, each: true, expires: formatResetAtTime(now + 3 * DAY, now) });
+  expect(screen.getTextContent()).toContain(line);
+  expect(screen.findHostByTestId('reset.wallet.a')).toBeNull();
+  await screen.pressByTestIdAsync('reset.wallet.summary-header');
+  expect(['a', 'b', 'c', 'd'].every(id => screen.findHostByTestId(`reset.wallet.${id}`) !== null)).toBe(true);
 });
 
 it("says what a banked reset's expiry means against the natural reset, and counts plan fit over witnessed windows only", async () => {
