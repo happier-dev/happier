@@ -70,6 +70,12 @@ describe("Voice eligibility from verified billing facts", () => {
                 current_period_end: expiry, product: { metadata: { happier_kind: "pro" } },
             }],
         }).plan).toBeNull();
+        expect(deriveBillingFacts({
+            planOrder: ["pro"], orders: [], subscriptions: [{
+                id: "sub-meta-month-null-interval", status: "active", recurring_interval: null,
+                current_period_end: expiry, product: { metadata: { happier_kind: "pro", happier_interval: "month" } },
+            }],
+        }).plan).toBeNull();
         expect(deriveRevenueCatFacts({
             entitlements: { pro: { product_identifier: "dev.happier.app.pro.yearly" } },
             non_subscriptions: {},

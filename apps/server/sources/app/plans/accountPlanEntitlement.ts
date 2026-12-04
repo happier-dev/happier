@@ -118,9 +118,10 @@ export async function readAccountPlanEntitlementInTx(tx: Tx, accountId: string, 
     if (isUnknownPersonalPlan) {
         return { account, resolved, team: null };
     }
-    // Highest live plan wins by `table.planOrder` rank: if personal live plan is already >= teamTier, keep personal.
+    // Highest operationally live plan wins by `table.planOrder` rank: an expired personal plan in
+    // 90-day retention grace must not shadow an active paid Team membership.
     const teamTierRank = table.planOrder.indexOf(teamTier.id);
-    const personalRank = resolved.plan ? table.planOrder.indexOf(resolved.plan.id) : -1;
+    const personalRank = resolved.plan && resolved.graceEndsAt === null ? table.planOrder.indexOf(resolved.plan.id) : -1;
     if (personalRank >= teamTierRank) {
         return { account, resolved, team: null };
     }

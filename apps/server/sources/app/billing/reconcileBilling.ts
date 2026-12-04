@@ -62,18 +62,15 @@ function productKind(item: PolarSubscription | PolarOrder): string | null {
     return typeof kind === "string" ? kind : null;
 }
 
-/** Monthly-only launch rule: require an explicit positive `month` interval (reject yearly or missing intervals). */
+/** Monthly-only launch rule: require explicit `recurring_interval === "month"` (never let metadata override missing/null interval). */
 export function isMonthlySubscription(item: PolarSubscription): boolean {
+    if (item.recurring_interval?.toLowerCase() !== "month") return false;
     const metadataInterval = item.product?.metadata?.happier_interval ?? item.metadata?.happier_interval;
     if (typeof metadataInterval === "string") {
         const normalized = metadataInterval.toLowerCase();
         if (normalized === "year" || normalized === "annual") return false;
-        if (normalized === "month" || normalized === "monthly") {
-            return !item.recurring_interval || item.recurring_interval.toLowerCase() === "month";
-        }
-        return false;
     }
-    return item.recurring_interval?.toLowerCase() === "month";
+    return true;
 }
 
 /** Resolve the highest live monthly Backup Vault tier across Polar subscriptions. */
@@ -230,8 +227,10 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
     // Never call Polar while holding the Always-On capacity DB lock.
     const [destination, ...sources] = await Promise.all([read(first), ...rest.map(read)] as const);
 
+    const RECONCILE_WATERMARK_PREFIX = "billing.reconcile-watermark.v1:";
     const apply = async () => {
         const lapsedAddOnSubscriptionIds: string[] = [];
+        const readStartedAtMs = now.getTime();
         const result = await inTx(async (tx) => {
             await lockAlwaysOnCapacityInTx(tx, capacityOwners);
             let movedFrom: string | null = null;
@@ -246,6 +245,16 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             let changed = movedFrom !== null;
             const alwaysOnPlanId = table.config?.alwaysOn?.planId ?? null;
             for (const { id, facts, addOns, backupVault, voicePackOrders } of [destination, ...sources]) {
+                // Cross-replica freshness guard: reject stale provider snapshots older than the persisted watermark.
+                const watermarkKey = `${RECONCILE_WATERMARK_PREFIX}${id}`;
+                const previousWatermark = await tx.simpleCache.findUnique({ where: { key: watermarkKey }, select: { value: true } });
+                const previousMs = previousWatermark ? Number(previousWatermark.value) : NaN;
+                if (Number.isFinite(previousMs) && previousMs > readStartedAtMs) continue;
+                await tx.simpleCache.upsert({
+                    where: { key: watermarkKey },
+                    create: { key: watermarkKey, value: String(readStartedAtMs) },
+                    update: { value: String(readStartedAtMs) },
+                });
                 const account = ACCOUNT_ID_PATTERN.test(id)
                     ? await tx.account.findUnique({ where: { id }, select: { id: true, plan: true, planSource: true, planEndsAt: true } })
                     : null;
