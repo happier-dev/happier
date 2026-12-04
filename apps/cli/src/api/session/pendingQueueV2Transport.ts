@@ -211,11 +211,6 @@ export function isAcceptedPendingQueueV2DeliveryNotFound(error: unknown): boolea
     return error instanceof PendingQueueAcceptedSettlementError && error.settlementError === 'not-found';
 }
 
-export type PendingQueueBlockedDelivery = Readonly<{
-    localId: string;
-    reason: PendingQueueDeliveryBlockedReason;
-}>;
-
 function buildSessionRunnerHttpHeaders(token: string, contentType?: 'application/json') {
     return {
         Authorization: `Bearer ${token}`,
@@ -522,6 +517,7 @@ function parsePendingQueueV2Projection(value: unknown): PendingQueueV2Projection
 async function fetchPendingQueueV2Projection(params: {
     token: string;
     sessionId: string;
+    signal?: AbortSignal;
 }): Promise<PendingQueueV2ProjectionEntry[]> {
     const serverUrl = resolveServerHttpBaseUrl();
     const response = await axios.get(
@@ -529,6 +525,7 @@ async function fetchPendingQueueV2Projection(params: {
         {
             headers: buildSessionRunnerHttpHeaders(params.token),
             timeout: 10_000,
+            ...(params.signal ? { signal: params.signal } : {}),
         },
     );
     return parsePendingQueueV2Projection(response?.data);
@@ -791,17 +788,15 @@ export async function listPendingQueueV2ProviderDeliveryLocalIdsFromServer(param
         .map((entry) => entry.localId);
 }
 
-export async function readBlockedPendingQueueV2DeliveryByLocalIdFromServer(params: {
+export async function readPendingQueueV2DeliveryByLocalIdFromServer(params: {
     token: string;
     sessionId: string;
     localId: string;
-}): Promise<PendingQueueBlockedDelivery | null> {
+    signal?: AbortSignal;
+}): Promise<PendingDeliveryStatusV1 | null> {
     const localId = requirePendingLocalId(params.localId);
     const pending = await fetchPendingQueueV2Projection(params);
-    const entry = pending.find((candidate) => candidate.localId === localId);
-    return entry?.deliveryStatus.status === 'blocked'
-        ? { localId, reason: entry.deliveryStatus.reason }
-        : null;
+    return pending.find((entry) => entry.localId === localId)?.deliveryStatus ?? null;
 }
 
 export async function discardPendingQueueV2Messages(params: {

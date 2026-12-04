@@ -9,6 +9,7 @@ import { decodeBase64, decrypt, encodeBase64, encrypt } from '../encryption';
 import { backoff, delayUnrefAbortable } from '@/utils/time';
 import { LruSet } from '@/utils/collections/lru';
 import { readNonBlankOpaqueIdentifier } from '@/utils/opaqueIdentifiers';
+import { readTranscriptSidechainId } from '@/session/shared/readTranscriptSidechainId';
 import { createSerializedWorkQueueDiagnostics, type SerializedWorkDiagnosticContext } from '@/utils/serializedWorkQueueDiagnostics';
 import {
     isConditionalPendingSteerClaim,
@@ -5029,10 +5030,8 @@ export class ApiSessionClient extends EventEmitter {
                     const payload = decoded as Record<string, unknown>;
                     const meta = payload.meta && typeof payload.meta === 'object' && !Array.isArray(payload.meta)
                         ? payload.meta as Record<string, unknown> : null;
-                    // Released imported user rows can carry sidechain identity only in metadata.
-                    // Read both forms rather than assuming the relay materialized the column.
-                    if (opts ? (row.sidechainId ?? meta?.sidechainId) !== opts.sidechainId
-                        : row.sidechainId || meta?.sidechainId) continue;
+                    const sidechainId = readTranscriptSidechainId(row.sidechainId, decoded);
+                    if (opts ? sidechainId !== opts.sidechainId : sidechainId !== null) continue;
                     rows.push({ localId: readNonBlankOpaqueIdentifier(row.localId), role: item.role === 'user' ? 'user' : 'agent',
                         ...(item.provider ? { provider: item.provider } : {}), meta });
                 }

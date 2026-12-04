@@ -1,5 +1,12 @@
 export type PiRpcCommand =
-  | { id: string; type: 'prompt'; message: string; streamingBehavior?: 'steer' | 'followUp' }
+  | {
+      id: string;
+      type: 'prompt';
+      message: string;
+      streamingBehavior?: 'steer' | 'followUp';
+      /** Shared-control bridge only: the host input (Pending localId) this prompt hands off. */
+      inputLocalId?: string;
+    }
   | { id: string; type: 'compact'; customInstructions?: string }
   | { id: string; type: 'steer'; message: string }
   | { id: string; type: 'follow_up'; message: string }

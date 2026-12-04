@@ -7,6 +7,8 @@ import { pathToFileURL } from 'node:url';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/testkit/async/deferred';
+
 import { mapPiRpcEventToAgentMessages } from '../rpc/eventMapping';
 import { attachPiRpcJsonlLineReader } from '../rpc/attachPiRpcJsonlLineReader';
 import { parsePiExtensionUserInput } from '../rpc/piExtensionUiRequest';
@@ -180,9 +182,9 @@ describe('Pi shared-control bridge (TUI mode)', () => {
     return { runner, ...fake };
   }
 
-  async function sendPrompt(bridge: Awaited<ReturnType<typeof startBridge>>, id: string, message: string) {
+  async function sendPrompt(bridge: Awaited<ReturnType<typeof startBridge>>, id: string, message: string, inputLocalId?: string) {
     const calls = bridge.api.sendUserMessage.mock.calls.length;
-    bridge.runner.send({ id, type: 'prompt', message });
+    bridge.runner.send({ id, type: 'prompt', message, ...(inputLocalId === undefined ? {} : { inputLocalId }) });
     await expect.poll(() => bridge.api.sendUserMessage.mock.calls.length + bridge.runner.responses(id).length)
       .toBeGreaterThan(calls);
   }
@@ -194,10 +196,27 @@ describe('Pi shared-control bridge (TUI mode)', () => {
   }
 
   function userInputMarkers(bridge: Awaited<ReturnType<typeof startBridge>>): string[] {
+    return userInputAttributions(bridge).map((input) => input.text);
+  }
+
+  function userInputAttributions(bridge: Awaited<ReturnType<typeof startBridge>>) {
     return bridge.runner.outRecords().flatMap((record) => {
-      const text = parsePiExtensionUserInput(record);
-      return text === null ? [] : [text];
+      const input = parsePiExtensionUserInput(record);
+      return input === null ? [] : [{ text: input.text, handoffLocalId: input.handoffLocalId }];
     });
+  }
+
+  async function emitUserMessage(bridge: Awaited<ReturnType<typeof startBridge>>, text: string) {
+    const message = user(text);
+    await bridge.emit('message_start', { message });
+    await bridge.emit('message_end', { message });
+  }
+
+  async function runUserTurn(bridge: Awaited<ReturnType<typeof startBridge>>, text: string) {
+    await bridge.emit('before_agent_start', { messageType: 'user', prompt: text, systemPrompt: 'Pi base' });
+    await bridge.emit('agent_start');
+    await emitUserMessage(bridge, text);
+    await bridge.emit('agent_settled');
   }
 
   it('A1: opens with a valid hello and never writes to the terminal or the TUI notifier', async () => {
@@ -342,12 +361,121 @@ describe('Pi shared-control bridge (TUI mode)', () => {
 
     await sendPrompt(bridge, 'app', 'text before extension rewrite');
     for (const text of ['identical committed input', 'identical committed input']) {
-      const message = user(text);
-      await bridge.emit('message_start', { message });
-      await bridge.emit('message_end', { message });
+      await emitUserMessage(bridge, text);
     }
     await roundTrip(bridge, 'two-turns');
     expect(userInputMarkers(bridge)).toEqual(['identical committed input', 'identical committed input']);
+  });
+
+  describe('handoff attribution', () => {
+    it('tags the Pi-expanded user message of its own handed-off prompt once', async () => {
+      const bridge = await startBridge();
+      const finishPreparation = createDeferred();
+      const turnFinished = createDeferred();
+      bridge.api.sendUserMessage.mockImplementationOnce(async () => {
+        await bridge.emit('input', { source: 'extension', text: '/tpl topic' });
+        await finishPreparation.promise;
+        const expanded = 'Expanded template about topic';
+        await bridge.emit('before_agent_start', { messageType: 'user', prompt: expanded, systemPrompt: 'Pi base' });
+        await bridge.emit('agent_start');
+        await emitUserMessage(bridge, expanded);
+        // Pi drains queued steering messages within the same native run.
+        await bridge.emit('input', { source: 'interactive', text: expanded, streamingBehavior: 'steer' });
+        await emitUserMessage(bridge, expanded);
+        await bridge.emit('agent_settled');
+        turnFinished.resolve();
+      });
+
+      await sendPrompt(bridge, 'own', '/tpl topic', 'local-1');
+      await roundTrip(bridge, 'preparing');
+      expect(bridge.runner.responses('own')[0]?.data).toEqual({ disposition: 'handed_off' });
+      expect(userInputAttributions(bridge)).toEqual([]);
+      finishPreparation.resolve();
+      await turnFinished.promise;
+      await roundTrip(bridge, 'settled');
+
+      expect(userInputAttributions(bridge)).toEqual([
+        { text: 'Expanded template about topic', handoffLocalId: 'local-1' },
+        { text: 'Expanded template about topic', handoffLocalId: null },
+      ]);
+    });
+
+    it('never tags identical terminal text already in Pi preparation when the handoff arrived', async () => {
+      const bridge = await startBridge();
+      await bridge.emit('input', { source: 'interactive', text: 'same text' });
+      bridge.api.sendUserMessage.mockImplementationOnce(() => {
+        void bridge.emit('input', { source: 'extension', text: 'same text' });
+      });
+      await sendPrompt(bridge, 'own', 'same text', 'local-1');
+      await roundTrip(bridge, 'preparing');
+      await runUserTurn(bridge, 'same text');
+      await roundTrip(bridge, 'settled');
+
+      expect(userInputAttributions(bridge)).toEqual([{ text: 'same text', handoffLocalId: null }]);
+    });
+
+    it('never tags an independent extension turn after a command Pi consumed', async () => {
+      const bridge = await startBridge();
+      // Pi handles the extension command before emitting input. Another extension can still
+      // submit the exact text literally using the default expandPromptTemplates: false.
+      await sendPrompt(bridge, 'cmd', '/ext-cmd now', 'local-1');
+      await bridge.emit('input', { source: 'extension', text: '/ext-cmd now' });
+      await runUserTurn(bridge, '/ext-cmd now');
+      await roundTrip(bridge, 'settled');
+
+      expect(userInputAttributions(bridge)).toEqual([{ text: '/ext-cmd now', handoffLocalId: null }]);
+    });
+
+    it('never borrows a settled custom run’s ID for a deferred user turn', async () => {
+      const bridge = await startBridge();
+      const deferredAction = createDeferred<() => Promise<void>>();
+      const turnFinished = createDeferred();
+      bridge.api.sendUserMessage.mockImplementationOnce(async () => {
+        await bridge.emit('before_agent_start', { messageType: 'custom', systemPrompt: 'Pi base' });
+        await bridge.emit('agent_start');
+        const action = await deferredAction.promise;
+        await bridge.emit('agent_settled');
+        // Pi runs work received during settlement inside the previous run's async context.
+        await action();
+        turnFinished.resolve();
+      });
+      bridge.api.sendUserMessage.mockImplementationOnce(() => {
+        deferredAction.resolve(() => runUserTurn(bridge, 'deferred prompt'));
+      });
+      await sendPrompt(bridge, 'custom', '/launch-custom', 'custom-local');
+      await sendPrompt(bridge, 'deferred', 'deferred prompt', 'deferred-local');
+      await turnFinished.promise;
+      await roundTrip(bridge, 'settled');
+
+      expect(userInputAttributions(bridge)).toEqual([{ text: 'deferred prompt', handoffLocalId: null }]);
+    });
+
+    it('does not attribute a prompt sent without an input localId', async () => {
+      const bridge = await startBridge();
+      const turnFinished = createDeferred();
+      bridge.api.sendUserMessage.mockImplementationOnce(async () => {
+        await bridge.emit('input', { source: 'extension', text: 'plain prompt' });
+        await runUserTurn(bridge, 'plain prompt');
+        turnFinished.resolve();
+      });
+      await sendPrompt(bridge, 'plain', 'plain prompt');
+      await turnFinished.promise;
+      await roundTrip(bridge, 'settled');
+
+      expect(userInputAttributions(bridge)).toEqual([{ text: 'plain prompt', handoffLocalId: null }]);
+    });
+
+    it('drops the handoff when Pi refuses the call', async () => {
+      const bridge = await startBridge();
+      bridge.api.sendUserMessage.mockImplementationOnce(() => { throw new Error('Agent is already processing'); });
+      await sendPrompt(bridge, 'refused', 'same text', 'local-1');
+      await expect.poll(() => bridge.runner.responses('refused')[0]?.success).toBe(false);
+      await bridge.emit('input', { source: 'extension', text: 'same text' });
+      await runUserTurn(bridge, 'same text');
+      await roundTrip(bridge, 'sync');
+
+      expect(userInputAttributions(bridge)).toEqual([{ text: 'same text', handoffLocalId: null }]);
+    });
   });
 
   it('A7: terminal user messages reach the runner as the existing observed-input marker', async () => {

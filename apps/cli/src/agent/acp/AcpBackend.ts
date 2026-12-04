@@ -197,6 +197,12 @@ export type AcpPromptFinalResponseEvidence =
       kind: 'accepted_without_exact_final_response';
     }>;
 
+export type AcpPromptSubmissionOptions = Readonly<{
+  metadata?: unknown;
+  /** Identifies an input in Happier Pending. This is separate from provider-visible metadata. */
+  hostInputLocalId?: string;
+}>;
+
 export type AcpPromptSubmissionEvidence =
   | AcpPromptFinalResponseEvidence
   | Readonly<{ kind: 'terminal_handoff' }>
@@ -3805,14 +3811,14 @@ export class AcpBackend implements AgentBackend {
     sessionId: SessionId,
     payload: AgentPromptPayload,
   ): Promise<AcpPromptSubmissionEvidence> {
-    return this.sendPromptWithEvidence(sessionId, payload.text, payload.meta);
+    return this.sendPromptWithEvidence(sessionId, payload.text, { metadata: payload.meta });
   }
 
   /** Reject overlapping prompt, continuation or cancellation ownership before dispatch, then preserve evidence of provider acceptance. */
   async sendPromptWithEvidence(
     sessionId: SessionId,
     prompt: string,
-    metadata?: unknown,
+    options?: AcpPromptSubmissionOptions,
   ): Promise<AcpPromptSubmissionEvidence> {
     if (this.disposed) {
       throw new AcpPromptSubmissionPhaseError(
@@ -3906,7 +3912,7 @@ export class AcpBackend implements AgentBackend {
         prompt: await buildAcpPromptContentBlocks({
           cwd: this.options.cwd,
           text: prompt,
-          metadata,
+          metadata: options?.metadata,
         }),
         ...(promptCompletionMeta && Object.keys(promptCompletionMeta).length > 0
           ? { _meta: { ...promptCompletionMeta } }

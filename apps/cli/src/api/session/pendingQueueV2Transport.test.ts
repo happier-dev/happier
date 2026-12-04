@@ -5,7 +5,7 @@ import { serializeOutboundError } from './outboundErrorSerialization';
 import {
     blockPendingQueueV2Delivery,
     enqueuePendingQueueV2MessageViaHttp,
-    readBlockedPendingQueueV2DeliveryByLocalIdFromServer,
+    readPendingQueueV2DeliveryByLocalIdFromServer,
     readPendingQueueV2ActivationEligibilityFromServer,
     listPendingQueueV2LocalIdsFromServer,
     listPendingQueueV2DeliveryStatusesFromServer,
@@ -272,6 +272,8 @@ describe('pendingQueueV2Transport', () => {
         );
     });
 
+
+
     it('rejects whitespace-only enqueue identity before transport', async () => {
         await expect(enqueuePendingQueueV2MessageViaHttp({
             token: 'token',
@@ -308,7 +310,7 @@ describe('pendingQueueV2Transport', () => {
             sessionId: 'session-1',
             localId: ' \t ',
         })).rejects.toThrow('Pending localId must not be blank');
-        await expect(readBlockedPendingQueueV2DeliveryByLocalIdFromServer({
+        await expect(readPendingQueueV2DeliveryByLocalIdFromServer({
             token: 'token',
             sessionId: 'session-1',
             localId: ' \t ',
@@ -1815,7 +1817,7 @@ describe('pendingQueueV2Transport', () => {
         ['local-id reader', () => listPendingQueueV2LocalIdsFromServer({ token: 'token', sessionId: 'session-1' })],
         ['delivery-status reader', () => listPendingQueueV2DeliveryStatusesFromServer({ token: 'token', sessionId: 'session-1' })],
         ['provider-delivery reader', () => listPendingQueueV2ProviderDeliveryLocalIdsFromServer({ token: 'token', sessionId: 'session-1' })],
-        ['blocked-delivery reader', () => readBlockedPendingQueueV2DeliveryByLocalIdFromServer({ token: 'token', sessionId: 'session-1', localId: 'target' })],
+        ['single-row delivery-status reader', () => readPendingQueueV2DeliveryByLocalIdFromServer({ token: 'token', sessionId: 'session-1', localId: 'target' })],
     ])('uses the same strict canonical projection parser for the %s', async (_case, readProjection) => {
         const invalidProjections = [
             {},
@@ -1842,7 +1844,11 @@ describe('pendingQueueV2Transport', () => {
         }
     });
 
-    it('reads blocked provider delivery state for a specific local id', async () => {
+    it.each([
+        ['blocked-local', { status: 'blocked', reason: 'runtime_disposed_before_delivery' }],
+        ['delivering-local', { status: 'delivering', detail: 'awaiting_acceptance' }],
+        ['missing-local', null],
+    ])('reads the delivery status for %s from one projection', async (localId, expected) => {
         mockGet.mockResolvedValueOnce({
             data: {
                 pending: [
@@ -1860,14 +1866,13 @@ describe('pendingQueueV2Transport', () => {
             },
         });
 
-        await expect(readBlockedPendingQueueV2DeliveryByLocalIdFromServer({
+        await expect(readPendingQueueV2DeliveryByLocalIdFromServer({
             token: 'token',
             sessionId: 'session/with spaces',
-            localId: 'blocked-local',
-        })).resolves.toEqual({
-            localId: 'blocked-local',
-            reason: 'runtime_disposed_before_delivery',
-        });
+            localId,
+        })).resolves.toEqual(expected);
+
+        expect(mockGet).toHaveBeenCalledOnce();
 
         expect(mockGet).toHaveBeenCalledWith(
             expect.stringContaining('/v2/sessions/session%2Fwith%20spaces/pending'),
