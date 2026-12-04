@@ -1,4 +1,4 @@
-import type { PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
+import type { PluginActionExecution } from '@happier-dev/plugin-ui/actionSettlement';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiActionControlController, PluginUiHostApi, PluginUiTargetedContributionsV1 } from '@happier-dev/plugin-sdk/ui';
 import { buildQualifiedPluginContributionKey, PluginError } from '@happier-dev/plugin-sdk';

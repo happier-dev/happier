@@ -1,4 +1,4 @@
-import type { PluginActionExecution } from '@happier-dev/plugin-ui';
+import type { PluginActionExecution } from '@happier-dev/plugin-ui/actionSettlement';
 import type { TriageDetailSurfaceInputV1, TriageSourceFailureV1, TriageSourceOperationOutcomeV1 } from '@happier-dev/triage-protocol/v1';
 import { describeTriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import type {

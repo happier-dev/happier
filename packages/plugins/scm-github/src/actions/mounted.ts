@@ -1,6 +1,6 @@
 import type { PluginClientApi, PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
 import type { ForgeCiMountedIntentInputV1, ForgeCiMountedIntentResultV1 } from '@happier-dev/triage-protocol/ci/v1';
-import type { ForgeCiMountedViewV1 } from '@happier-dev/forge-ci/ui';
+import type { ForgeCiMountedViewV1 } from '@happier-dev/forge-ci/runtime';
 
 export const GITHUB_CI_MOUNTED_ACTION_ID_V1 = 'ui/ci-view-v1';
 type Binding = { view: ForgeCiMountedViewV1 | null };

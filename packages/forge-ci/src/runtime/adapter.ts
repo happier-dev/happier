@@ -1,4 +1,4 @@
-import type { PluginActionExecution } from '@happier-dev/plugin-ui';
+import type { PluginActionExecution } from '@happier-dev/plugin-ui/actionSettlement';
 import type { JsonValue, PluginContributionRef } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';

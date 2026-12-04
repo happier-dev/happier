@@ -2,7 +2,7 @@ import { readPluginErrorRequestIdV1, type PluginDiagnosticData } from '@happier-
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { ScmRepositoryProvisioningFailureResponseSchema } from '@happier-dev/plugin-sdk/scm';
-import type { PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
+import type { PluginActionExecution } from '@happier-dev/plugin-ui/actionSettlement';
 import { TriageSourceFailureV1Schema, type TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
 export type TriageSourceReadFailureV1 = TriageSourceFailureV1 & Readonly<{
