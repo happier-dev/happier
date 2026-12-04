@@ -286,7 +286,6 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     subtitleCompact: {
         ...tileVariant('cardSubtitle', { compact: true }),
-        marginTop: theme.space.s2,
     },
     badgeText: {
         ...tileVariant('badge'),

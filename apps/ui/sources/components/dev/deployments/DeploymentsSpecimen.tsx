@@ -574,6 +574,10 @@ function transportFor(
   // `?state=reader`: a reader sees everything but Deploy; `?state=plugin`: a target with no Deploy producer.
   const staging = createDeploymentEnvironmentDetailV1({
     content: { ...base.content, name: 'Staging', bindings: SPECIMEN_BINDINGS,
+      ...(state === 'private-sharing' ? { definition: { kind: 'stored' as const, contentRevision: 1,
+        composeDigest: `sha256:${'a'.repeat(64)}`, profiles: [], services: [],
+        document: 'services:\n  postgres:\n    image: postgres:17\n    expose: [5432]\n' },
+        ownServer: { rollout: 'recreate' as const, autoRestorePreviousRelease: true, serviceExports: [] } } : {}),
       ...(railpack ? { definition: { kind: 'repository' as const, ref: 'main', railpack: { root: RAILPACK_BUILD.root } } } : {}),
       ...(fixtures.backup ? { backup: fixtures.backup } : {}),
       // A collector Environment records every capability (lab p7Setup-waiting): Exceptions, App LLM calls and Metrics.

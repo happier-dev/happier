@@ -1272,7 +1272,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
               ) : null}
               <View style={[styles.headerRow, sheet || compact && (!subtitleLine || hasPreview) ? styles.headerRowCentered : null]}>
                 {hasPreview ? <View style={[styles.cardPreview, previewSize]} pointerEvents="none" aria-hidden>{option.preview}</View> : null}
-                <View style={[styles.titleRow, compact ? styles.titleRowCompact : null, sheet || compact && (!subtitleLine || hasPreview) ? styles.titleRowCentered : null]}>
+                <View style={[styles.titleRow, sheet ? styles.titleRowCentered : null, compact ? styles.titleRowCompact : null]}>
                   {option.mark || glyph ? <View style={[styles.iconSlot, compact ? styles.iconSlotCompact : below ? styles.iconSlotBelow : null]}>
                     {option.mark ? (
                       <HappierSelectionTileMarkSizeContext.Provider value={compact ? CARD_ICON_BOX_PX.compact : below ? CARD_ICON_BOX_PX.below : CARD_MARK_GLYPH_PX}>
@@ -1737,6 +1737,7 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
     },
     titleRowCompact: {
       gap: HAPPIER_SPACE_STEPS.s8,
+      alignItems: 'flex-start',
     },
     titleRowCentered: {
       alignItems: 'center',
@@ -1751,7 +1752,7 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
     iconSlotCompact: {
       width: CARD_ICON_BOX_PX.compact,
       height: CARD_ICON_BOX_PX.compact,
-      marginTop: 0,
+      marginTop: (resolveHappierTypeScale(HAPPIER_SELECTION_TILE_TEXT.cardTitle.role, Platform.OS).lineHeight - CARD_ICON_BOX_PX.compact) / 2,
     },
     iconSlotBelow: {
       width: CARD_ICON_BOX_PX.below,

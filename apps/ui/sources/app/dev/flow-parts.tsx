@@ -24,6 +24,7 @@ import type { IconName } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { Text } from '@/components/ui/text/Text';
+import { SelectionTileConsumersSpecimen } from '@/components/dev/SelectionTileConsumersSpecimen';
 
 /**
  * Static specimen of the flow form parts with the data of the scenes that define them in the owner-approved deploy
@@ -32,12 +33,12 @@ import { Text } from '@/components/ui/text/Text';
  * dark. No sign-in.
  */
 export default function FlowPartsScreen() {
-  const { theme } = useLocalSearchParams<{ theme?: string }>();
+  const { theme, consumer } = useLocalSearchParams<{ theme?: string; consumer?: string }>();
   if (!isDevRouteEnabled()) return null;
   return (
     <ScopedTheme name={theme === 'dark' ? 'dark' : 'light'}>
       <CorePluginUiPresentationScope>
-        <FlowParts />
+        {consumer ? <SelectionTileConsumersSpecimen consumer={consumer} /> : <FlowParts />}
       </CorePluginUiPresentationScope>
     </ScopedTheme>
   );
