@@ -288,6 +288,11 @@ describe('daemon Session Account authority', () => {
         mint = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         return { status: 403, data: { error: 'access_denied' } };
       }
+      // The source's reach decision reads its Account's routed Machine row (Home boundary).
+      if (url.endsWith('/v1/machines/read-batch')) return { status: 200, data: { results: (body as { machineIds: string[] }).machineIds
+        .map(id => ({ machineId: id, status: 'found', machine: { id, kind: 'persistent', active: true, activeAt: Date.now(), revokedAt: null,
+          replacedByMachineId: null, managedMachineRef: null, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+          storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER } })) } };
       return rows(url, body);
     });
     const execute = createDaemonSessionAccountActionExecutor({ serverId, serverHttpBaseUrl, machineId, token, credentials,
@@ -297,7 +302,11 @@ describe('daemon Session Account authority', () => {
         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: serverId, machineId }),
         isRuntimeCurrent: () => true, isSessionCallerCurrent: async () => true, readTrackedSessionAttribution: () => undefined,
       }),
-      createExecutor: () => { throw new Error('Home declined to sign the Stop'); },
+      // The source decides the routed Stop's Machine reach before signing (review only); it never runs the Stop here.
+      createExecutor: () => {
+        const reviewer = createActionExecutor(createCliActionDeps({ token, sessionId: '', mode: 'plain', ctx: null }));
+        return { ...reviewer, execute: () => { throw new Error('Home declined to sign the Stop'); } };
+      },
     });
     const requested = await execute({ ...operation, surface: 'agent', actionId: 'workspace.sync.relationship.terminate',
       input: { relationshipId, controllerMachineId: nominatedMachineId } },
@@ -752,6 +761,17 @@ describe('daemon Session Account authority', () => {
       executionTarget: { serverId: 'alice-home', machineId: 'other-machine' },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
     }), minted);
+  });
+
+  it.each([{ kind: 'own_machine' }, { kind: 'any' }] as const)('decides $kind reach for an Agent drive routed to another Machine before Home signs its root', async machineReach => {
+    // A Machine-placed drive (not a start) whose declared selector names another Machine.
+    const outcome = await startAgentWorkOnAnotherMachine(machineReach, 'machines.terminal.open',
+      { serverId: 'alice-home', machineId: 'other-machine', terminalKey: 'agent-terminal' });
+    if (machineReach.kind === 'any') {
+      // The receiver consumes the source decision for a root forwarded from its source Machine.
+      expect(outcome.result).toMatchObject({ ok: false, errorCode: 'action_forbidden', details: { reason: 'external_authorization_refused' } });
+      expect(outcome.mints).toHaveLength(1);
+    } else expectDecidedBeforeSigning(outcome, false);
   });
 
   it('keeps a composed Review routed to another Machine on the source with a typed refusal', async () => {

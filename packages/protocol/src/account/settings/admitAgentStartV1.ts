@@ -219,6 +219,11 @@ export function readAgentMachineReachV1(
   return policy.machineReachByMachineId[context.baseline.machineId] ?? policy.machineReach;
 }
 
+/** Reach that no caller Machine override can narrow: deciding it needs no caller context. */
+export function isAgentMachineReachUnrestrictedV1(policy: SessionAgentSpawnPolicyV1): boolean {
+  return policy.machineReach.kind === 'any' && Object.keys(policy.machineReachByMachineId).length === 0;
+}
+
 /** One reach decision for starts and actions that drive existing Sessions. */
 export function readAgentMachineReachRefusalV1(
   policy: SessionAgentSpawnPolicyV1,

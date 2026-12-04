@@ -44,6 +44,7 @@ import { projectCliRawSessionCallerFacts, resolveCliActionCallerWorkflowTarget }
 import { WorkflowActionFailureV1Schema, WorkflowTargetUnavailableDetailsV1Schema, type WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ActionStartDiagnosticV1, ActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { actionStartTargetUnavailableV1, isAgentStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { hasAgentMachineDriveActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { ActionCurrentSessionScopeFailureDetailsV1Schema, type ActionCurrentSessionScopeFailureDetailsV1 } from '@happier-dev/protocol/actions/executor/sessionListAccess';
@@ -454,34 +455,6 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     let sessionActionOrigin: SessionActionRpcOriginV1;
     try { sessionActionOrigin = resolveSessionRoleRpcOrigin(context); }
     catch { return refuse('session_action_origin_invalid'); }
-    // Agent-start admission (including Machine reach) belongs to this calling
-    // Machine. A start that runs elsewhere is admitted here once, before Home
-    // signs: a managed acquire or preset spawn (whose controller cannot read this
-    // requester's policy) and any Agent start that the declared Machine selector
-    // routes to another Machine (this daemon forwards that signed root to its
-    // receiver without a local admission). The admission sees that routed Machine.
-    // The signed origin carries the stamp and the root signs the Role-projected
-    // input, so this executor, the receiver, the controller and the guest
-    // consume it without re-admitting.
-    const startInput = readRecord(operation.input);
-    // Only Machine-placed Actions are routed by the selector (as the authorization preparer does).
-    const routedMachineId = executionPlacement !== 'machine' ? undefined
-      : readMachineSelectorIds(operation.actionId, startInput).find(machineId => machineId !== params.machineId);
-    if (requiresMachineAuthorization && isAgentStartActionInvocationV1(operation.actionId, startInput)
-      && (operation.actionId === MANAGED_ACQUIRE_ACTION_ID_V1 || readRecord(startInput.sessionPlacement).kind === 'preset'
-        || routedMachineId !== undefined)) {
-      const reviewer = params.createExecutor(getCurrentTurnWorkDepth, isCallerCurrent);
-      const admissionContext = routedMachineId === undefined ? context
-        : { ...context, externalActionTarget: { kind: 'machine' as const, machineId: routedMachineId } };
-      const admitted = await runTracedExternalActionStage(operation.actionId, operation.requestId, 'session_action.agent_start_admission',
-        () => reviewer.prepare(operation.actionId, operation.input, admissionContext, { reviewOnly: true }));
-      if (admitted.kind === 'settled') return admitted.result;
-      const agentStartAdmission = admitted.operation?.agentStartAdmission;
-      // A start this host cannot admit (a composed Review admits per leaf) stays here, typed.
-      if (!agentStartAdmission) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'agent_start_context_unavailable');
-      operation = { ...operation, input: StrictJsonValueSchema.parse(admitted.operation!.normalizedInput) };
-      sessionActionOrigin = { ...sessionActionOrigin, agentStartAdmission };
-    }
     let external: Awaited<ReturnType<NonNullable<typeof params.prepareExternalActionAuthorization>>>;
     try {
       const credentials = params.credentials;
@@ -497,6 +470,42 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           if (!placement.ok) return placement;
           operation = { ...operation, input: placement.input };
           targetMachineId = placement.target.machineId;
+        }
+      }
+      // Agent admission (including Machine reach) belongs to this calling Machine.
+      // Agent work that runs elsewhere is decided here once, before Home signs: a
+      // managed acquire or preset spawn (whose controller cannot read this
+      // requester's policy), and any Agent start or declared Machine drive that is
+      // routed to another Machine (this daemon forwards that signed root to its
+      // receiver without a local admission). The decision sees the routed Machine.
+      // A start's signed origin carries its stamp and the root signs the
+      // Role-projected input; the receiver consumes the decision instead of
+      // admitting again (isSourceAdmittedForwardedRootV1 for drives).
+      const startInput = readRecord(operation.input);
+      const agentStart = isAgentStartActionInvocationV1(operation.actionId, startInput);
+      // The same routing the authorization preparer applies, after any Workspace
+      // Sync Stop placement: an explicit target, else the declared selector of a
+      // Machine-placed Action.
+      const routedMachineId = targetMachineId !== undefined ? (targetMachineId !== params.machineId ? targetMachineId : undefined)
+        : executionPlacement !== 'machine' ? undefined
+          : readMachineSelectorIds(operation.actionId, startInput).find(machineId => machineId !== params.machineId);
+      const decidedAtSource = requiresMachineAuthorization && (agentStart
+        ? operation.actionId === MANAGED_ACQUIRE_ACTION_ID_V1 || readRecord(startInput.sessionPlacement).kind === 'preset'
+          || routedMachineId !== undefined
+        : routedMachineId !== undefined && hasAgentMachineDriveActionV1(operation.actionId));
+      if (decidedAtSource) {
+        const reviewer = params.createExecutor(getCurrentTurnWorkDepth, isCallerCurrent);
+        const admissionContext = routedMachineId === undefined ? context
+          : { ...context, externalActionTarget: { kind: 'machine' as const, machineId: routedMachineId } };
+        const admitted = await runTracedExternalActionStage(operation.actionId, operation.requestId, 'session_action.agent_start_admission',
+          () => reviewer.prepare(operation.actionId, operation.input, admissionContext, { reviewOnly: true }));
+        if (admitted.kind === 'settled') return admitted.result;
+        if (agentStart) {
+          const agentStartAdmission = admitted.operation?.agentStartAdmission;
+          // A start this host cannot admit (a composed Review admits per leaf) stays here, typed.
+          if (!agentStartAdmission) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'agent_start_context_unavailable');
+          operation = { ...operation, input: StrictJsonValueSchema.parse(admitted.operation!.normalizedInput) };
+          sessionActionOrigin = { ...sessionActionOrigin, agentStartAdmission };
         }
       }
       const scmWorkspace = operation.actionId.startsWith('scm.') ? operation.scmWorkspace : undefined;

@@ -4,7 +4,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
 export { actionStartTargetUnavailableV1, measureActionStartPhaseV1 } from './actionStartDiagnostics.js';
 export type { ActionStartDiagnosticV1, ActionStartPhaseV1 } from './actionStartDiagnostics.js';
-import { admitAgentStartV1, readAgentMachineReachV1, readAgentMachineReachRefusalV1, AgentStartSessionCallerV1Schema, type AgentStartFactsV1, type AgentStartContextV1, type AgentStartRequestV1, type Unresolved } from '../../account/settings/admitAgentStartV1.js';
+import { admitAgentStartV1, isAgentMachineReachUnrestrictedV1, readAgentMachineReachV1, readAgentMachineReachRefusalV1, AgentStartSessionCallerV1Schema, type AgentStartFactsV1, type AgentStartContextV1, type AgentStartRequestV1, type Unresolved } from '../../account/settings/admitAgentStartV1.js';
 import { SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
 import { BackendTargetKeyV2InputSchema, PersistedBackendTargetRefV2Schema, buildBackendTargetKeyV2, parseBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
@@ -60,6 +60,15 @@ export async function admitActionAgentMachineReachV1(
     deps: ActionExecutorDeps, context: ActionExecutorContext,
     target: Readonly<{ machineId: string }> | Readonly<{ sessionId: string }>,
 ) {
+    // Driving the caller's own Session is not new reach.
+    if ('sessionId' in target && context.actionCaller?.kind === 'session' && context.actionCaller.sessionId === target.sessionId) {
+        return { ok: true as const, machineId: context.expectedSessionMachineId };
+    }
+    // Unrestricted reach cannot refuse, so it needs no caller context.
+    const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(context.sessionAgentSpawnPolicyV1 ?? {});
+    if (policy.success && isAgentMachineReachUnrestrictedV1(policy.data)) {
+        return { ok: true as const, machineId: 'machineId' in target ? target.machineId : context.expectedSessionMachineId };
+    }
     const caller = await resolveActionAgentStartContextV1(deps, context, undefined, { purpose: 'session_scope' });
     if (caller && 'ok' in caller) return caller;
     if (!caller) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'agent_start_context_unavailable');
@@ -99,6 +108,21 @@ export function readSessionOriginAgentStartAdmissionV1(context: ActionExecutorCo
     const origin = binding && 'authentication' in binding ? binding.sessionActionOrigin : undefined;
     return origin?.agentStartAdmission && context?.actionCaller?.kind === 'session'
         && sameStrictJsonValue(context.actionCaller, origin.caller) ? origin.agentStartAdmission : undefined;
+}
+
+/**
+ * A Session-origin root that its source Machine forwarded to this receiver: the
+ * source host decided the Agent's Machine reach once, before Home signed the
+ * root, for this exact Action and Session caller. The receiver consumes that
+ * decision; it cannot rebuild the source Session caller to decide again.
+ */
+export function isSourceAdmittedForwardedRootV1(actionId: string, context: ActionExecutorContext): boolean {
+    const binding = context.externalActionExecutionAuthorization?.binding;
+    if (!binding || !('authentication' in binding) || binding.actionId !== actionId) return false;
+    const origin = binding.sessionActionOrigin;
+    const source = binding.sessionActionSource;
+    return Boolean(origin && source && source.machineId !== binding.machineId
+        && context.actionCaller?.kind === 'session' && sameStrictJsonValue(context.actionCaller, origin.caller));
 }
 
 /** Only fresh Session creation admits a Profile; resume keeps its stored session selection. */

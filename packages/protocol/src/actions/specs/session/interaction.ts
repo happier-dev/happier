@@ -16,6 +16,7 @@ import { StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Sch
 import { SESSION_ATTENTION_STANDING_HTTP_PATH_V1, SessionAttentionSetInputV1Schema, SessionAttentionSetResultV1Schema } from '../../../sessions/organization/attentionAction.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../../strings/opaqueIdentifier.js';
+import { resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
 
 
 export const SessionPermissionRespondInputSchema = lazyZodSchema(() => z.looseObject({
@@ -215,6 +216,7 @@ function createSessionInteractionActionSpecs() {
   return Object.freeze([
   {
     id: 'session.permission.respond', executionPlacement: 'session', approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'] }, approval: {result: 'optional',flow: 'deferred'},
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     prompting: { voiceHotPath: true },
     title: 'Respond to permission request',
     sideEffectClass: 'write',
@@ -504,6 +506,7 @@ function createSessionInteractionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.user_action.answer', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     title: 'Respond to user-action request',
     sideEffectClass: 'write',
     description: 'Approve, reject, request changes, or provide structured answers for an active user-action request. Target the Session that owns the request; a forwarded or passed-up question stays on its original asking Session, not the current handler Session.',

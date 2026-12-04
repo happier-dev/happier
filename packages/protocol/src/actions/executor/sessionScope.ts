@@ -18,6 +18,14 @@ export function resolveSessionIdFromInput(input: unknown, ctx: ActionExecutorCon
   return fallback || null;
 }
 
+/** Driving existing Session work demands that Session's Machine; a Session selector declares none here. */
+export function resolveSessionDriveMachineRuntimeDemandV1(input: unknown, ctx: ActionExecutorContext): ActionMachineRuntimeDemandV1 | null {
+  const requested = readRecord(input).sessionId;
+  if (requested !== undefined && typeof requested !== 'string') return null;
+  const sessionId = resolveSessionIdFromInput(input, ctx);
+  return sessionId ? { target: { kind: 'session', sessionId }, ...(ctx.serverId ? { serverId: ctx.serverId } : {}) } : null;
+}
+
 /**
  * The execution-run scope is deliberately not the general Session defaulting
  * rule: presence of `sessionId: null` is an explicit detached request, while

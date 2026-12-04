@@ -20,6 +20,7 @@ import { SESSION_READ_STATE_HTTP_PATHS_V1 } from '../../../sessions/readState/ap
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { SESSION_ID_INPUT_OPTIONS_SOURCE_ID } from '../../../inputs/inputTypes.js';
 import type { PreNormalizedActionSpec } from '../definition.js';
+import { resolveSessionDriveMachineRuntimeDemandV1 } from '../../executor/sessionScope.js';
 
 
 export const SessionStopInputSchema = lazyZodSchema(() => z.strictObject({
@@ -36,6 +37,7 @@ function createSessionLifetimeControlActionSpecs() {
   return Object.freeze([
   {
     id: 'session.compact', executionPlacement: 'session', approval: { result: 'none' },
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     title: 'Compact conversation',
     description: "Compact a Session's conversation into a summary to free context; runs after the current turn. Use after a large, self-contained piece of work in a long conversation — not after small tasks or mid-task. `instructions` (optional; only some Agents support it): what the summary must keep.",
@@ -170,6 +172,7 @@ function createSessionLifetimeControlActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.pendingInput.interruptAndRun', executionPlacement: 'session', approval: {result: 'required'},
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     title: 'Interrupt and run now',
     description: 'Interrupt the live provider turn so its exact native queued prompt can run now.',
     safety: 'danger',

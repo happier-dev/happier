@@ -3,6 +3,9 @@ import { createActionExecutor, type ActionExecutorContext } from './actionExecut
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
+import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from './externalActionApi.js';
+import { computeExternalActionRequestEnvelopeDigestV1 } from './externalActionExecutionAuthorization.js';
+import { readAgentMachineDriveActionV1 } from './agentStartActions.js';
 
 const source = 'c123456789012345678901234';
 const target = 'c123456789012345678901235';
@@ -17,6 +20,8 @@ const agent: ActionExecutorContext = {
   actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
     'session.message.send': ['agent'], 'session.handoff': ['agent'], 'execution.run.start': ['agent'],
     'subagents.delegate.start': ['agent'], 'subagents.plan.start': ['agent'], 'voice_agent.start': ['agent'], 'review.start': ['agent'],
+    'execution.run.ensure': ['agent'], 'execution.run.send': ['agent'], 'session.permission.respond': ['agent'],
+    'session.user_action.answer': ['agent'],
   } }),
   agentStartContext: { caller, baseline: { machineId: 'own', directory: '/workspace' },
     ledSubtreeSessionIds: [], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'read-only' },
@@ -32,10 +37,21 @@ const cases = [
   { actionId: 'voice_agent.start' as const, input: { sessionId: target, backendTargetKeys: [targetKey], instructions: 'Discuss the work' } },
   { actionId: 'review.start' as const, input: { sessionId: target, scope: 'repository', instructions: 'Review the work',
     reviewers: [{ kind: 'engine', engineId: targetKey }] } },
+  // Existing work driven on the Session's Machine: resuming a Run or answering what it waits on.
+  { actionId: 'execution.run.ensure' as const, input: { sessionId: target, runId: 'run', resume: true } },
+  { actionId: 'execution.run.send' as const, input: { sessionId: target, runId: 'run', message: 'Continue', resume: true } },
+  { actionId: 'session.permission.respond' as const, input: { sessionId: target, requestId: 'request', decision: 'allow' } },
+  { actionId: 'session.user_action.answer' as const, input: { sessionId: target, requestId: 'request',
+    answers: [{ question: 'Continue?', values: ['Yes'] }] } },
 ];
+// Agent Session callers may drive only their own Session's Runs and requests (current-Session
+// scope); an admitted Workflow Run may drive any Session in its scope, including on another Machine.
+const drives = new Set<string>(['session.message.send', 'session.handoff']);
+const existingWorkDrives = new Set<string>([...drives, 'execution.run.ensure', 'execution.run.send',
+  'session.permission.respond', 'session.user_action.answer']);
 
 function agentContext(actionId: typeof cases[number]['actionId']): ActionExecutorContext {
-  if (actionId === 'session.message.send' || actionId === 'session.handoff') return agent;
+  if (drives.has(actionId)) return agent;
   // An admitted originless Workflow Run may target another accessible Session.
   // Its executing Machine remains the caller baseline for the reach decision.
   return { ...agent, defaultSessionId: target, actionCaller: { kind: 'workflowRun', runId: 'workflow', authorization: {
@@ -70,6 +86,10 @@ function fixture(machineId: string, machinesBySessionId: Readonly<Record<string,
     }, workspace: { kind: 'none' } }; },
     executionRunStart: async () => { effects.push('run'); return { runId: 'run', callId: 'call', sidechainId: 'call' }; },
     executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: machineId }),
+    executionRunEnsure: async () => { effects.push('ensure'); return { ok: true, runId: 'run', status: 'running' }; },
+    detachedExecutionRunSend: async () => { effects.push('run-send'); return { ok: true }; },
+    sessionPermissionRespond: async () => { effects.push('permission'); return { ok: true }; },
+    sessionUserActionAnswer: async () => { effects.push('answer'); return { ok: true }; },
     reviewEnginesList: async () => ({ items: [{ targetKey, label: 'Codex' }] }),
     reviewRecords: () => reviews,
   });
@@ -177,6 +197,82 @@ describe('Machine reach through existing Session Action targets', () => {
     expect(await executor.execute(actionId, input, { ...agentContext(actionId), sessionAgentSpawnPolicyV1: {
       machineReach: { kind: 'any' },
     } })).toMatchObject({ ok: true });
-    expect(placementReads).toEqual(actionId === 'session.handoff' || actionId === 'session.message.send' ? [] : [target]);
+    // Unrestricted reach reads no placement for a drive of existing work; a start still places its Run.
+    expect(placementReads).toEqual(existingWorkDrives.has(actionId) ? [] : [target]);
+  });
+
+  it.each([
+    { sourceMachineId: 'own', streamed: true },
+    // A root admitted and executed on its own source Machine keeps the local decision.
+    { sourceMachineId: 'other', streamed: false },
+  ])('consumes the source Machine reach decision of a root forwarded from $sourceMachineId', async ({ sourceMachineId, streamed }) => {
+    const input = { sessionId: null, runId: 'run', message: 'Continue' };
+    const target = { kind: 'machine', machineId: 'other' } as const;
+    const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'forwarded', target, input });
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-root', binding: {
+      serverIdentityId: 'home', accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
+      sessionActionOrigin: { v: 1, caller, sourceTurnId: 'turn', requestId: 'forwarded', callerPermissionMode: 'read-only' },
+      custodianAccountId: 'account', sessionActionSource: { machineId: sourceMachineId, installationId: 'source-installation' },
+      accountEncryptionMode: 'plain', actionId: 'execution.run.stream.start', requestId: 'forwarded',
+      machineId: 'other', installationId: 'receiver-installation', target,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+    } });
+    const effects: string[] = [];
+    // The receiving daemon cannot rebuild the source Session caller (its Run resolver has no start input).
+    const executor = createActionExecutor({ resolveAgentStartContext: async () => null,
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'other' }),
+      executionRunStreamStart: async () => { effects.push('stream'); return { ok: true, streamId: 'stream' }; } });
+    // The receiver holds no resolved source caller context.
+    const result = await executor.execute('execution.run.stream.start', input, { ...agent, agentStartContext: undefined, actionRequestId: 'forwarded',
+      externalActionContinuation: true, externalActionExecutionAuthorization: root, externalActionTarget: target,
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'execution.run.stream.start': ['agent'] } }),
+      // A per-Machine override keeps the local decision dependent on the caller context.
+      sessionAgentSpawnPolicyV1: { machineReach: { kind: 'any' }, machineReachByMachineId: { own: { kind: 'any' } } } });
+    if (streamed) expect(effects, JSON.stringify(result)).toEqual(['stream']);
+    else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+      expect(effects).toEqual([]);
+    }
+  });
+
+  // Cross-Session drives that cause execution or mutate the target Session. Stopping work
+  // (execution.run.stop / cancel_turn / stream.cancel) needs no reach and declares none.
+  it.each([
+    ['execution.run.send', { sessionId: target, runId: 'run', message: 'Continue' }],
+    ['execution.run.ensure', { sessionId: target, runId: 'run', resume: true }],
+    ['execution.run.action', { sessionId: target, runId: 'run', actionId: 'promote' }],
+    ['session.permission.respond', { sessionId: target, decision: 'allow' }],
+    ['session.user_action.answer', { sessionId: target, answers: [{ question: 'Continue?', values: ['Yes'] }] }],
+    ['session.message.reply', { sessionId: target, requestLocalId: 'request', reply: { kind: 'text', text: 'Done' } }],
+    ['session.compact', { sessionId: target }],
+    ['session.pendingInput.interruptAndRun', { sessionId: target, localId: 'pending' }],
+    ['session.fork', { parentSessionId: target, forkPoint: { type: 'latest' } }],
+    ['session.rollback', { sessionId: target, targetMessageId: 'message' }],
+    ['session.checkpoint_code_rollback', { sessionId: target, turnId: 'turn' }],
+  ] as const)('declares the target Session Machine for the %s drive', (actionId, input) => {
+    expect(readAgentMachineDriveActionV1(actionId, input, agent)).toMatchObject({ target: { kind: 'session', sessionId: target } });
+  });
+
+  it('does not treat a drive of the caller own Session as new reach under a Chosen list that omits its Machine', async () => {
+    const { executor, effects, placementReads } = fixture('own');
+    expect(await executor.execute('session.message.send', { sessionId: source, message: 'Note to self' }, { ...agent,
+      sessionAgentSpawnPolicyV1: { machineReach: { kind: 'machines', machineIds: ['other'] } } })).toMatchObject({ ok: true });
+    expect(effects).toEqual(['send']);
+    expect(placementReads).toEqual([]);
+  });
+
+  it.each([
+    { overrides: {}, allowed: true },
+    // A per-Machine override may restrict this caller, so its Machine must be known.
+    { overrides: { own: { kind: 'own_machine' } }, allowed: false },
+  ] as const)('decides unrestricted reach without the caller context only when no override can apply (%#)', async ({ overrides, allowed }) => {
+    const { executor, effects } = fixture('other');
+    const result = await executor.execute('session.message.send', { sessionId: target, message: 'Continue' }, { ...agent,
+      agentStartContext: undefined, sessionAgentSpawnPolicyV1: { machineReach: { kind: 'any' }, machineReachByMachineId: overrides } });
+    if (allowed) expect(effects, JSON.stringify(result)).toEqual(['send']);
+    else {
+      expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { reason: 'agent_start_context_unavailable' } });
+      expect(effects).toEqual([]);
+    }
   });
 });

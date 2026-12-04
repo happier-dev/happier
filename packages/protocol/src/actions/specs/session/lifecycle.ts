@@ -40,7 +40,7 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '../../../rpc/methods.js';
 import { OpenProjectRefusalV1Schema } from '../../../projects/openProjectRefusalV1.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { readRecord, readNonEmptyString } from '../../../inputs/inputRecords.js';
-import { resolveSessionIdFromInput } from '../../executor/sessionScope.js';
+import { resolveSessionDriveMachineRuntimeDemandV1, resolveSessionIdFromInput } from '../../executor/sessionScope.js';
 import { redactObservationInputPaths } from '../observationRedaction.js';
 import { SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1 } from '../../../machines/managed/actionIdsV1.js';
 
@@ -322,6 +322,8 @@ function createSessionLifecycleActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.fork', executionPlacement: 'session', originalExecution: { machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
+    // Forking drives the parent Session's Machine.
+    machineRuntimeDemandForInput: (input, context) => resolveSessionDriveMachineRuntimeDemandV1({ sessionId: readRecord(input).parentSessionId }, context),
     operation: {
       version: 1,
       visibility: 'activity',
@@ -396,6 +398,7 @@ function createSessionLifecycleActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.rollback', executionPlacement: 'session', approval: {result: 'required',flow: 'deferred'},
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     sideEffectClass: 'danger',
     title: 'Rollback conversation',
     description: 'Roll back conversation state in the selected session.',
@@ -420,6 +423,7 @@ function createSessionLifecycleActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.checkpoint_code_rollback', executionPlacement: 'session', approval: {result: 'required',flow: 'deferred'},
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     sideEffectClass: 'danger',
     title: 'Rollback code to checkpoint',
     description: 'Apply a checkpoint-backed code rollback for the selected session turn.',

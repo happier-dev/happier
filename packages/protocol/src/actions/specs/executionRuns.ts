@@ -557,6 +557,8 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.send', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    // Resuming or driving a Run demands its Session's Machine (else the detached Run's Machine).
+    machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Send to execution run',
     description: 'Send to a detached run or continue a promoted side question using its Session id and resume: true. Other Session-owned runs use session.message.send with a recipient.',
     safety: 'safe',
@@ -585,6 +587,8 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.ensure', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    // Resuming or driving a Run demands its Session's Machine (else the detached Run's Machine).
+    machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     title: 'Ensure execution run',
     description: `Ensure an existing execution run is active or resumable. ${EXECUTION_RUN_SESSION_SCOPE_DESCRIPTION}`,
     safety: 'safe',
@@ -798,6 +802,8 @@ function createExecutionRunActionSpecs(): ExecutionRunActionSpecs {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'execution.run.action', executionPlacement: 'machine', approval: {result: 'optional',flow: 'deferred'},
+    // Resuming or driving a Run demands its Session's Machine (else the detached Run's Machine).
+    machineRuntimeDemandForInput: resolveExecutionRunMachineRuntimeDemand,
     // Home still admits the attached Session effect. Generic Run controls use its owner-only route.
     originalExecution: { machineAdmission: 'requester_own_work' },
     requesterAccountContentDemandForInput: input => {

@@ -1,6 +1,6 @@
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from '../definition.js';
-import { resolveSessionIdFromInput } from '../../executor/sessionScope.js';
+import { resolveSessionDriveMachineRuntimeDemandV1, resolveSessionIdFromInput } from '../../executor/sessionScope.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SessionIdSchema } from '../../../sessions/idsV1.js';
@@ -298,6 +298,7 @@ function createSessionMessageActionSpecs(): readonly [
   } satisfies PreNormalizedActionSpec,
   {
     id: 'session.message.reply', approval: { result: 'optional', flow: 'deferred' },
+    machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     executionPlacement: 'session',
     title: 'Reply to a Session request',

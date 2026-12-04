@@ -635,7 +635,7 @@ import {
 import {
   admitActionAgentStartV1, isAgentStartActionV1, isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, resolveProfileSkillSeedsAtAdmissionV1,
   resolveActionAgentStartContextV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1, projectAgentStartSelectionV1, readAdmittedAgentStartV1,
-  admitActionAgentMachineReachV1, resolveActionAgentMachineReachTargetV1,
+  admitActionAgentMachineReachV1, resolveActionAgentMachineReachTargetV1, isSourceAdmittedForwardedRootV1,
 } from './executor/agentStartAdmission.js';
 import { readAgentMachineDriveActionV1 } from './agentStartActions.js';
 import {
@@ -3675,7 +3675,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // whether this invocation drives Machine work and how its target resolves.
     const machineDrive = readAgentMachineDriveActionV1(actionId, admittedInput, ctx);
     const sessionTargetGroup = ctx.sessionTargetsV1 && !ctx.sessionTargetsV1.operands && !options?.sessionTargetLeaf;
-    if (!existingAdmission && !sessionTargetGroup && !agentStartAction && isAgentCaller(ctx) && machineDrive) {
+    // A root forwarded from its source Machine carries that source's single decision.
+    if (!existingAdmission && !sessionTargetGroup && !agentStartAction && isAgentCaller(ctx) && machineDrive
+      && !isSourceAdmittedForwardedRootV1(actionId, ctx)) {
       const target = machineDrive.target;
       if (target.kind === 'session' || target.kind === 'machine') {
         const reach = await admitActionAgentMachineReachV1(deps, ctx, target.kind === 'session'
