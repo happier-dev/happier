@@ -77,7 +77,7 @@ index c65b510..59a615d 100644
        Constructor {
          return@Constructor NativeResponse(appContext, moduleCoroutineScope)
 diff --git a/ios/Fetch/ExpoFetchModule.swift b/ios/Fetch/ExpoFetchModule.swift
-index 8608ccd..b3478c4 100644
+index 8608ccd..ece4e46 100644
 --- a/ios/Fetch/ExpoFetchModule.swift
 +++ b/ios/Fetch/ExpoFetchModule.swift
 @@ -9,7 +9,8 @@ private let fetchRequestQueue = DispatchQueue(label: "expo.modules.fetch.Request
@@ -126,3 +126,17 @@ index 8608ccd..b3478c4 100644
            urlSessionDelegate: urlSessionDelegate,
            url: url,
            requestInit: requestInit,
+@@ -107,7 +123,12 @@
+     if let urlSessionConfigurationProvider, let concreteConfig = urlSessionConfigurationProvider() {
+       config = concreteConfig
+     } else {
+-      config = URLSessionConfiguration.default
++      // A replacement default session can reuse a retired TCP connection on iOS.
++      // Isolate the pool while retaining Expo's existing cache and credential stores.
++      let defaults = URLSessionConfiguration.default
++      config = URLSessionConfiguration.ephemeral
++      config.urlCache = defaults.urlCache
++      config.urlCredentialStorage = defaults.urlCredentialStorage
+       config.httpShouldSetCookies = true
+       config.httpCookieAcceptPolicy = .always
+       config.httpCookieStorage = HTTPCookieStorage.shared
