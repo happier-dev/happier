@@ -10790,6 +10790,12 @@ const machineDetailPageTranslations = { ru: translated({
                     setByOwner: ({ machine }) => `Оповещения для ${machine} задаёт её владелец.`,
                     unreadable: "Сейчас не удаётся прочитать настройки оповещений.",
                 },
+                foot: {
+                    off: 'Оповещения выключены · включите одно, чтобы узнавать, когда память, диск или CPU долго загружены',
+                    onOne: ({ name, rule }) => `Оповещения включены для: ${name} · вы узнаете, когда ${rule}`,
+                    onTwo: ({ first, second }) => `Оповещения включены для: ${first} и ${second}`,
+                    onThree: ({ first, second, third }) => `Оповещения включены для: ${first}, ${second} и ${third}`,
+                },
                 readOnly: {
                     offline: ({ machine }) => `${machine} не в сети. Изменить её оповещения можно, когда она вернётся; до тех пор они не срабатывают.`,
                     notCustodian: ({ machine }) => `Оповещения для ${machine} задаёт её владелец.`,

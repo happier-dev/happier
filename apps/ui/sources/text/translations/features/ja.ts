@@ -10708,6 +10708,12 @@ const machineDetailPageTranslations = { ja: translated({
                     setByOwner: ({ machine }) => `${machine} のアラートは所有者が設定します。`,
                     unreadable: "現在アラート設定を読み取れません。",
                 },
+                foot: {
+                    off: 'アラートはオフ · オンにすると、メモリ、ディスク、CPU が高いままのときにお知らせします',
+                    onOne: ({ name, rule }) => `${name} のアラートはオン · ${rule}ときにお知らせします`,
+                    onTwo: ({ first, second }) => `${first}と${second}のアラートはオン`,
+                    onThree: ({ first, second, third }) => `${first}、${second}、${third}のアラートはオン`,
+                },
                 readOnly: {
                     offline: ({ machine }) => `${machine} はオフラインです。アラートはオンラインに戻ってから変更できます。それまでは通知されません。`,
                     notCustodian: ({ machine }) => `${machine} のアラートは所有者が設定します。`,

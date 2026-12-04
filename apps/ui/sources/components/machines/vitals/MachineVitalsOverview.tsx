@@ -57,7 +57,7 @@ const ARRIVAL_FADE_MS = 160;
 
 /**
  * Plan 20's vitals body on a machine's Overview (VU-6, lab `rv` O / OE / OX / OS): the freshness chip and
- * history range, the four vitals in one sheet, what else the machine reports, and its Alerts row. Live
+ * history range, the four vitals in one sheet, what else the machine reports, and its Alerts line in the sheet's foot. Live
  * only while shown (the hook's demand); every state keeps the same boxes, so nothing moves when the first
  * sample lands, when it goes stale, or when the machine leaves.
  */
@@ -126,8 +126,8 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
   ) : null;
   if (props.online === null && view.kind !== 'ready') return <SurfaceStateCard kind="unavailable" title={t('common.unknown')} />;
   if (view.kind === 'offline_empty') return offlineBanner;
-  // Monitoring itself is set in Settings (machine-surfaces-1204 b5); the vitals keep the Alerts row.
-  const settings = <MachineAlertsRow serverId={props.serverId} machineId={machine.id} machineName={props.machineName} />;
+  // Monitoring itself is set in Settings (machine-surfaces-1204 b5); the vitals keep the Alerts line in their sheet's foot (b1).
+  const alertsFoot = <MachineAlertsRow serverId={props.serverId} machineId={machine.id} machineName={props.machineName} />;
   if (view.kind === 'monitoring_off') {
     // What it read before stays, as of its time (the range bar's chip says when); nothing reads, so no range.
     return (
@@ -140,14 +140,13 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
           </ItemGroup>
         ) : null}
         {view.sample ? (
-          <VitalsSheet testID="machine-vitals-sheet">
+          <VitalsSheet testID="machine-vitals-sheet" foot={alertsFoot}>
             <CpuTile sample={view.sample} host={published?.host ?? null} timeline={timeline} axis={axis} freshness="stale" live={false} />
             <MemoryTile sample={view.sample} attention={attention} timeline={timeline} nowMs={Date.now()} axis={axis} freshness="stale" live={false} />
             <DiskTile sample={view.sample} attention={attention} happierBytesByVolume={null} />
             <NetworkTile sample={view.sample} today={null} timeline={timeline} axis={axis} freshness="stale" live={false} />
           </VitalsSheet>
-        ) : null}
-        {settings}
+        ) : <ItemGroup>{alertsFoot}</ItemGroup>}
       </>
     );
   }
@@ -179,7 +178,7 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
       ) : (
         <ArrivalFade enabled={startedLoading}>
           {/* Asleep or offline, these are what it last reported: last-known ink, not its present (lab m-life W 1). */}
-          <VitalsSheet testID="machine-vitals-sheet" held={view.freshness === 'offline'}>
+          <VitalsSheet testID="machine-vitals-sheet" held={view.freshness === 'offline'} foot={alertsFoot}>
             <CpuTile
               sample={view.sample}
               host={published?.host ?? null}
@@ -235,7 +234,6 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
           attention={attention}
         />
       ) : null}
-      {settings}
     </>
   );
 });

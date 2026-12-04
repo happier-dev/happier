@@ -10754,6 +10754,12 @@ const machineDetailPageTranslations = { ca: translated({
                     setByOwner: ({ machine }) => `Les alertes de ${machine} les defineix el seu propietari.`,
                     unreadable: "Ara mateix no es poden llegir els ajustos d’alertes.",
                 },
+                foot: {
+                    off: 'Alertes desactivades · activa’n una per saber quan la memòria, el disc o la CPU es mantenen alts',
+                    onOne: ({ name, rule }) => `Alertes activades per a ${name} · t’avisa quan ${rule}`,
+                    onTwo: ({ first, second }) => `Alertes activades per a ${first} i ${second}`,
+                    onThree: ({ first, second, third }) => `Alertes activades per a ${first}, ${second} i ${third}`,
+                },
                 readOnly: {
                     offline: ({ machine }) => `${machine} és fora de línia. Podràs canviar-ne les alertes quan torni; fins aleshores no s’activen.`,
                     notCustodian: ({ machine }) => `Les alertes de ${machine} les defineix el seu propietari.`,

@@ -10765,6 +10765,12 @@ const machineDetailPageTranslations = { de: translated({
                     setByOwner: ({ machine }) => `Die Warnungen für ${machine} legt der Besitzer fest.`,
                     unreadable: "Die Warneinstellungen können gerade nicht gelesen werden.",
                 },
+                foot: {
+                    off: 'Warnungen aus · schalte eine ein, um zu erfahren, wenn Speicher, Festplatte oder CPU hoch bleiben',
+                    onOne: ({ name, rule }) => `Warnungen an für ${name} · du erfährst es, wenn ${rule}`,
+                    onTwo: ({ first, second }) => `Warnungen an für ${first} und ${second}`,
+                    onThree: ({ first, second, third }) => `Warnungen an für ${first}, ${second} und ${third}`,
+                },
                 readOnly: {
                     offline: ({ machine }) => `${machine} ist offline. Du kannst die Warnungen ändern, sobald er wieder da ist; bis dahin lösen sie nicht aus.`,
                     notCustodian: ({ machine }) => `Die Warnungen für ${machine} legt der Besitzer fest.`,

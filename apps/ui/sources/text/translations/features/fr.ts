@@ -10770,6 +10770,12 @@ const machineDetailPageTranslations = { fr: translated({
                     setByOwner: ({ machine }) => `Les alertes de ${machine} sont définies par son propriétaire.`,
                     unreadable: "Les réglages d’alerte sont illisibles pour le moment.",
                 },
+                foot: {
+                    off: 'Alertes désactivées · actives-en une pour être prévenu quand la mémoire, le disque ou le CPU restent élevés',
+                    onOne: ({ name, rule }) => `Alertes activées pour ${name} · tu es prévenu quand ${rule}`,
+                    onTwo: ({ first, second }) => `Alertes activées pour ${first} et ${second}`,
+                    onThree: ({ first, second, third }) => `Alertes activées pour ${first}, ${second} et ${third}`,
+                },
                 readOnly: {
                     offline: ({ machine }) => `${machine} est hors ligne. Tu pourras modifier ses alertes à son retour ; d’ici là, elles ne se déclenchent pas.`,
                     notCustodian: ({ machine }) => `Les alertes de ${machine} sont définies par son propriétaire.`,

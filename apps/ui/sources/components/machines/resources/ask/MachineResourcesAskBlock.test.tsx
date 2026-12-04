@@ -531,3 +531,40 @@ it('yields its composer to the New Session dock while the dock is shown, and ret
     expect(pageComposers()).toHaveLength(1);
     await screen.unmount();
 });
+
+// machine-surfaces-1204 b1: the Overview asks in one line with its prompts as chips; the line or a chip opens the real
+// composer in place, on the same draft and host, so the page never holds a second composer.
+it('opens the one composer in place from the Overview’s compact line or a chip', async () => {
+    await prepareSessionDraftPersistenceStorage();
+    const serverId = 'srv_compact_ask';
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://compact-ask.example.test', serverIdentityId: serverId });
+    onTestFinished(() => connection.dispose());
+    const machine = createMachineFixture({ id: 'machine-compact', active: true, activeAt: Date.now(), presenceProtocolVersion: 1 });
+    await publishMachineInventoryForTest(captureActiveServerAccountScopeLifetime()!.scope, [machine]);
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true });
+    const render = () => renderScreen(<MachineResourcesAskBlock serverId={serverId} machineId={machine.id} machineName="Laptop" presentation="compact" />);
+    const composers = (screen: Awaited<ReturnType<typeof render>>) =>
+        screen.root.findAll(node => node.props?.testID === 'machine-resources-ask.composer');
+    const list = (screen: Awaited<ReturnType<typeof render>>) =>
+        screen.root.findAll(node => node.type === Reflect.get(HubComposerSuggestionList, 'type'))[0]!;
+
+    const byLine = await render();
+    expect(composers(byLine)).toHaveLength(0);
+    expect(byLine.findByTestId('machine-resources-ask.line')).not.toBeNull();
+    expect(list(byLine).props.presentation).toBe('pills');
+    await byLine.pressByTestIdAsync('machine-resources-ask.line');
+    expect(composers(byLine)).toHaveLength(1);
+    expect(byLine.findByTestId('machine-resources-ask.line')).toBeNull();
+    expect(byLine.root.findByType(NewSessionEmbeddedHostProvider).props.host.demanded).toBe(true);
+    await byLine.unmount();
+
+    const byChip = await render();
+    const chip = list(byChip).props.suggestions[0];
+    await byChip.pressByTestIdAsync(`hub-composer.suggestion.${chip.id}`);
+    expect(composers(byChip)).toHaveLength(1);
+    const host: NewSessionEmbeddedHost = byChip.root.findByType(NewSessionEmbeddedHostProvider).props.host;
+    expect(host.params.prompt).toBe(chip.fill.text);
+    expect(host.params.machineId).toBe(machine.id);
+    expect(storage.getState().sessions).toEqual({});
+    await byChip.unmount();
+});

@@ -44,7 +44,7 @@ function offlineHelpPoints() {
 /**
  * The machine page's Overview (machine-surfaces-1204 b1, owner-approved 2026-12-04): what blocks use first, then (for a
  * machine Happier created) Managed, then plan 20's vitals body as shipped (CPU, memory, disk, network, Using the most,
- * More from and Alerts), How it's set up, Work here (rows that push the machine's sessions, terminals, and runs and
+ * More from, with Alerts in the vitals sheet's foot), How it's set up, Work here (rows that push the machine's sessions, terminals, and runs and
  * workflows), What runs here and Ask an agent. Project work and This machine live in Settings, Automations in Services,
  * and what is on the machine in Agents & tools.
  */
@@ -98,7 +98,7 @@ export function MachineOverview(props: MachinePageTabBodyProps) {
     const managedMachine = managedEnrolled.machine;
     const managedRecoveryExplains = managedMachine !== undefined && props.online === false
         && resolveManagedInstallationRecovery(managedMachine, null, { guestOnline: false }) === 'restartDaemon';
-    // Plan 20's vitals body: live while this tab is shown, its history and Alerts row. Offline, it opens with the one
+    // Plan 20's vitals body: live while this tab is shown, its history and Alerts line. Offline, it opens with the one
     // banner that says what being offline means, so it leads the page: the cause before the work it blocks (TH D-I).
     const offlineExplained = runtimePresence.nextAction !== 'retry' || managedRecoveryExplains;
     const vitals = (
@@ -165,8 +165,9 @@ export function MachineOverview(props: MachinePageTabBodyProps) {
             {/* What runs here (pfc-redesign mOv): the Environments this Machine runs, with the one environment row. */}
             <MachineWhatRunsHereSection serverId={props.serverId} machineId={props.machineId} lifetime={binding ?? null} />
 
-            {/* The page answers first; the agent is there when it is not enough (lab `ra` A1). */}
-            <MachineResourcesAskBlock serverId={props.serverId} machineId={props.machineId} machineName={props.machineName} />
+            {/* The page answers first; the agent is there when it is not enough: one line and its prompts (lab b1 `ask`). */}
+            <MachineResourcesAskBlock serverId={props.serverId} machineId={props.machineId} machineName={props.machineName}
+                presentation="compact" />
         </CheckoutReachabilityScope>
     );
 }

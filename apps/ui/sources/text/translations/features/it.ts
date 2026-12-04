@@ -10761,6 +10761,12 @@ const machineDetailPageTranslations = { it: translated({
                     setByOwner: ({ machine }) => `Gli avvisi di ${machine} sono impostati dal suo proprietario.`,
                     unreadable: "Le impostazioni degli avvisi non possono essere lette in questo momento.",
                 },
+                foot: {
+                    off: 'Avvisi disattivati · attivane uno per sapere quando memoria, disco o CPU restano alti',
+                    onOne: ({ name, rule }) => `Avvisi attivi per ${name} · vieni avvisato quando ${rule}`,
+                    onTwo: ({ first, second }) => `Avvisi attivi per ${first} e ${second}`,
+                    onThree: ({ first, second, third }) => `Avvisi attivi per ${first}, ${second} e ${third}`,
+                },
                 readOnly: {
                     offline: ({ machine }) => `${machine} è offline. Potrai cambiare i suoi avvisi quando torna online; fino ad allora non scattano.`,
                     notCustodian: ({ machine }) => `Gli avvisi di ${machine} sono impostati dal suo proprietario.`,

@@ -10,8 +10,8 @@ import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePre
 import { createProcessesAnswer } from '@/components/machines/processes/testkit/processesAnswerFixture';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-const boundary = vi.hoisted(() => ({ rpc: vi.fn() }));
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+const boundary = vi.hoisted(() => ({ rpc: vi.fn(), push: vi.fn() }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: boundary.push } }).module);
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
@@ -35,6 +35,7 @@ afterEach(() => {
     machineStorageStore.reset();
     machineProcessesStore.reset();
     boundary.rpc.mockReset();
+    boundary.push.mockReset();
 });
 
 it('keeps three changing process and storage publications at their leaves while vitals leave the Alerts row untouched', async () => {
@@ -106,5 +107,42 @@ it('keeps three changing process and storage publications at their leaves while 
     for (const row of Object.values(counts)) expect(row.alerts).toBe(0);
     expect(counts.processes).toEqual({ vitals: 0, alerts: 0, processes: 3, disk: 0 });
     expect(counts.storage).toEqual({ vitals: 0, alerts: 0, processes: 0, disk: 3 });
+    await screen.unmount();
+});
+
+// machine-surfaces-1204 b1: Alerts is one line in the vitals sheet's foot, not a card of its own after More from.
+it('says the alert state in the vitals sheet foot and opens Alerts from its Edit', async () => {
+    const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+    const { describeMachineAlertsFoot } = await import('./machineAlertsPresentation');
+    const serverId = 'srv_vitals_alerts_foot';
+    await home.addHome({ name: 'Foot Home', serverUrl: 'https://vitals-foot.test', serverIdentityId: serverId, accountId: 'owner', currentAccount: true });
+    const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, alerts: {
+        memory: { enabled: true, level: 'critical', sustainMs: 300_000 },
+        cpu: { enabled: false, abovePct: 90, sustainMs: 900_000 },
+        disk: { enabled: false, threshold: { freeFraction: 0.1 } },
+    } });
+    const machine = createMachineFixture({ id: 'machine-foot', active: true, activeAt: Date.now(), storageMode: 'plain',
+        metadata: { ...createMachineFixture().metadata!, resourcesPolicyV1: policy } });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
+    const at = Date.now();
+    boundary.rpc.mockImplementation(({ method }: { method: string }) => {
+        if (method.includes('vitals') && !method.includes('summaries') && !method.includes('watch') && !method.includes('history')) return Promise.resolve({ state: 'reporting', sample: {
+            v: 1, sampledAt: at, intervalMs: 2_000, cpu: { reported: true, busyPct: 12 },
+            memory: { reported: true, totalBytes: 100, availableBytes: 80, usedBytes: 20, pressure: { level: 'calm', source: 'psi' } },
+            disk: { reported: true, volumes: [{ id: 'disk', mount: '/', label: 'Disk', totalBytes: 100_000_000_000, availableBytes: 80_000_000_000 }] },
+            network: { reported: true, rxBps: 12, txBps: 3 },
+        }, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention: { level: 'calm', reasons: [] } });
+        return new Promise(() => {});
+    });
+    await machineResourceStore.read({ serverId, machineId: machine.id, expectedAccountId: 'owner', view: 'overview' });
+    const screen = await renderScreen(<MachineVitalsOverview serverId={serverId} machine={machine} machineName="Foot Machine" online />);
+    const sheet = screen.findByTestId('machine-vitals-sheet')!;
+    const foot = sheet.findAll((node) => node.props?.testID === 'machine-vitals-alerts-foot');
+    expect(foot).toHaveLength(1);
+    expect(screen.findByTestId('machine-vitals-alerts-row')).toBeNull();
+    const line = describeMachineAlertsFoot({ machineName: 'Foot Machine', alerts: policy.alerts!, readOnlyReason: null });
+    expect(foot[0]!.findAll((node) => node.props?.children === line).length).toBeGreaterThan(0);
+    await screen.pressByTestIdAsync('machine-vitals-alerts-edit');
+    expect(JSON.stringify(boundary.push.mock.lastCall?.[0])).toContain('alerts');
     await screen.unmount();
 });

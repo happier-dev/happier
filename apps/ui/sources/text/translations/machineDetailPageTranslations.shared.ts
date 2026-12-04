@@ -1299,6 +1299,13 @@ export const english = {
                 setByOwner: ({ machine }: { machine: string }) => `Alerts for ${machine} are set by its owner.`,
                 unreadable: 'Alert settings can’t be read right now.',
             },
+            // The vitals sheet's foot (machine Overview, lab b1 `vitfoot`): the state first, the rule lower case after the dot.
+            foot: {
+                off: 'Alerts off · turn one on to hear when memory, disk or CPU stays high',
+                onOne: ({ name, rule }: { name: string; rule: string }) => `Alerts on for ${name} · you hear when ${rule}`,
+                onTwo: ({ first, second }: { first: string; second: string }) => `Alerts on for ${first} and ${second}`,
+                onThree: ({ first, second, third }: { first: string; second: string; third: string }) => `Alerts on for ${first}, ${second} and ${third}`,
+            },
             readOnly: {
                 offline: ({ machine }: { machine: string }) => `${machine} is offline. You can change its alerts when it’s back; until then they don’t fire.`,
                 notCustodian: ({ machine }: { machine: string }) => `Alerts for ${machine} are set by its owner.`,

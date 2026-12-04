@@ -29,6 +29,8 @@ export const VitalsSheet = React.memo(function VitalsSheet(
      * last-known in secondary ink, so they never pass for the machine's present.
      */
     held?: boolean;
+    /** One line under the tiles, across the sheet (the Overview's Alerts line, lab b1 `vitfoot`). */
+    foot?: React.ReactNode;
   }>,
 ) {
   const phone = useDeviceType() === 'phone';
@@ -66,6 +68,7 @@ export const VitalsSheet = React.memo(function VitalsSheet(
             ))}
           </View>
         ))}
+        {props.foot ? <View style={styles.rowDivider}>{props.foot}</View> : null}
       </View>
       </VitalsSheetStackedContext.Provider>
       </VitalsHeldContext.Provider>

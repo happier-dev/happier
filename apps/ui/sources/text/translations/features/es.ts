@@ -10649,6 +10649,12 @@ const machineDetailPageTranslations = { es: translated({
                     setByOwner: ({ machine }) => `Las alertas de ${machine} las define su propietario.`,
                     unreadable: "Los ajustes de alertas no se pueden leer ahora mismo.",
                 },
+                foot: {
+                    off: 'Alertas desactivadas · activa una para saber cuándo la memoria, el disco o la CPU siguen altos',
+                    onOne: ({ name, rule }) => `Alertas activadas para ${name} · te avisa cuando ${rule}`,
+                    onTwo: ({ first, second }) => `Alertas activadas para ${first} y ${second}`,
+                    onThree: ({ first, second, third }) => `Alertas activadas para ${first}, ${second} y ${third}`,
+                },
                 readOnly: {
                     offline: ({ machine }) => `${machine} está sin conexión. Podrás cambiar sus alertas cuando vuelva; hasta entonces no se disparan.`,
                     notCustodian: ({ machine }) => `Las alertas de ${machine} las define su propietario.`,

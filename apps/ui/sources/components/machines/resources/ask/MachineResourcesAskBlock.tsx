@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import {
   HubComposerSuggestionList,
@@ -9,10 +10,14 @@ import {
 import { ComposerBannerCollapseProvider } from '@/components/sessions/composerBanners/ComposerBannerCollapseProvider';
 import { NewSessionScreenEntry } from '@/components/sessions/new/NewSessionScreenEntry';
 import { NewSessionEmbeddedHostProvider } from '@/components/sessions/new/navigation/newSessionHost';
+import { focusNewSessionComposerWhenPresented } from '@/components/sessions/new/navigation/newSessionComposerFocus';
 import { useNewSessionEmbeddedHostState } from '@/components/sessions/new/navigation/useNewSessionEmbeddedHostState';
 import { useNewSessionShellHost } from '@/components/sessions/new/navigation/newSessionEntry';
 import { openSessionAuthoringAction } from '@/sync/ops/actions/sessionAuthoringActions';
+import { GlassSurface } from '@/components/ui/glass/GlassSurface';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { Text } from '@/components/ui/text/Text';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readHappierStorageBytes } from '@/components/machines/storage/storageViewModel';
 import { useAutomationsSupport } from '@/hooks/server/useAutomationsSupport';
@@ -37,6 +42,8 @@ import { deriveMachineResourceSuggestions, type MachineResourceSuggestionSubject
  * embedded New Session composer, bound to this machine, and three prompts written from what the page
  * shows right now. Pressing a prompt fills the composer; sending opens an ordinary session there.
  * Offline, there is no embedded composer; last-report prompts fill the global New Session draft.
+ * `compact` (the Overview, lab b1 `ask`): the composer rests as one line with its prompts as chips; the line or a chip
+ * opens that same composer in place.
  */
 export const MachineResourcesAskBlock = React.memo(
   function MachineResourcesAskBlock(
@@ -46,6 +53,7 @@ export const MachineResourcesAskBlock = React.memo(
       machineName: string;
       /** The open tab's subject (Setup, Security); the resource tabs when absent. */
       subject?: MachineResourceSuggestionSubject;
+      presentation?: 'composer' | 'compact';
     }>,
   ) {
     const presence = useMachinePresenceSummary(props.serverId, props.machineId);
@@ -86,9 +94,11 @@ export const MachineResourcesAskBlock = React.memo(
               machineName={props.machineName}
               directory={directory}
               subject={props.subject}
+              compact={props.presentation === 'compact'}
             />
           ) : (
-            <AskSuggestions {...props} online={online} directory={directory} onFill={fillGlobalComposer} />
+            <AskSuggestions {...props} online={online} directory={directory} onFill={fillGlobalComposer}
+              compact={props.presentation === 'compact'} />
           )}
         </View>
       </ItemGroup>
@@ -104,6 +114,7 @@ const AskComposer = React.memo(function AskComposer(
     machineName: string;
     directory: string | undefined;
     subject?: MachineResourceSuggestionSubject;
+    compact: boolean;
   }>,
 ) {
   const initialParams = React.useMemo(() => ({
@@ -113,15 +124,29 @@ const AskComposer = React.memo(function AskComposer(
   }), [props.directory, props.machineId, props.serverId]);
   const { host, markDemanded } = useNewSessionEmbeddedHostState(initialParams);
   const setHostParams = host.setParams;
-  const draftId =
-    typeof host.params.draftId === 'string'
-      ? host.params.draftId
-      : `machine-ask:${props.machineId}`;
+  const hostDraftId = typeof host.params.draftId === 'string' ? host.params.draftId : null;
+  const draftId = hostDraftId ?? `machine-ask:${props.machineId}`;
   const demand = markDemanded;
   // One draft, one editor (F21, as Home's composer): while the New Session dock is shown on this page (the header's
   // Start session opens it), the page's own composer yields to it and the prompts fill the dock instead.
   const shell = useNewSessionShellHost();
   const docked = shell?.visible === true;
+  // Compact, the composer mounts only once asked for: the line or a chip opens it, and it stays open.
+  const [opened, setOpened] = React.useState(!props.compact);
+  // Pressing the line means typing next: the composer takes focus once its draft is presented (as Home's does).
+  const [focusOnOpen, setFocusOnOpen] = React.useState(false);
+  const open = React.useCallback(() => {
+    if (docked && shell) {
+      shell.open();
+      return;
+    }
+    markDemanded();
+    setOpened(true);
+    setFocusOnOpen(true);
+  }, [docked, markDemanded, shell]);
+  React.useLayoutEffect(() => {
+    if (focusOnOpen && hostDraftId) return focusNewSessionComposerWhenPresented(hostDraftId);
+  }, [focusOnOpen, hostDraftId]);
   const fill = React.useCallback(
     (suggestion: HomeComposerSuggestionFill) => {
       const params = {
@@ -139,12 +164,13 @@ const AskComposer = React.memo(function AskComposer(
       }
       markDemanded();
       setHostParams(params);
+      setOpened(true);
     },
     [docked, markDemanded, props.machineId, props.serverId, setHostParams, shell],
   );
   return (
     <>
-      {docked ? null : <View
+      {!opened ? <AskLine machineName={props.machineName} onPress={open} /> : docked ? null : <View
         testID="machine-resources-ask.composer"
         onFocus={demand}
         onPointerEnter={demand}
@@ -169,7 +195,31 @@ const AskComposer = React.memo(function AskComposer(
   );
 });
 
+/**
+ * The composer at rest on the Overview (lab b1 `ask`): one line in the composer's own material and corner, so opening
+ * it changes only what is inside. It names the machine it asks about; pressing it opens the composer.
+ */
+function AskLine(props: Readonly<{ machineName: string; onPress: () => void }>) {
+  const { theme } = useUnistyles();
+  const placeholder = t('machineResources.ask.placeholder', { machine: props.machineName });
+  return (
+    <HappierPressable testID="machine-resources-ask.line" accessibilityRole="button" accessibilityLabel={placeholder}
+      onPress={props.onPress}>
+      {({ hovered }) => (
+        <GlassSurface surfaceGroup="card" finishRole="composer" style={styles.line}>
+          <Icon name="sparkle" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+          <Text variant="body" numberOfLines={1} style={[styles.lineText, { color: hovered ? theme.colors.text.secondary : theme.colors.input.placeholder }]}>
+            {placeholder}
+          </Text>
+          <Icon name="arrow-right" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+        </GlassSurface>
+      )}
+    </HappierPressable>
+  );
+}
+
 type AskSuggestionsProps = Readonly<{
+  compact?: boolean;
   serverId: string;
   machineId: string;
   machineName: string;
@@ -269,12 +319,26 @@ function PresentedAskSuggestions(props: AskSuggestionsProps) {
     React.useEffect(() => {
       previousSuggestions.current = suggestions;
     }, [suggestions]);
-    return <HubComposerSuggestionList suggestions={suggestions} onFill={props.onFill} />;
+    return <HubComposerSuggestionList suggestions={suggestions} onFill={props.onFill} {...(props.compact ? { presentation: 'pills' as const } : {})} />;
 }
 
-const styles = StyleSheet.create(() => ({
+const styles = StyleSheet.create((theme) => ({
   // A sheetless section (anatomy): the composer is its own card and the prompts their own tiles.
   stack: {
     gap: 12,
+  },
+  // The composer's corner and material, at one line's height (lab b1 `ask`).
+  line: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s10,
+    paddingVertical: theme.space.s12,
+    paddingLeft: theme.space.s14,
+    paddingRight: theme.space.s14,
+    borderRadius: theme.parts.composer.radius,
+  },
+  lineText: {
+    flex: 1,
+    minWidth: 0,
   },
 }));

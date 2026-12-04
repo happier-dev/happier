@@ -10648,6 +10648,12 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                     setByOwner: ({ machine }) => `${machine} 的提醒由其所有者设置。`,
                     unreadable: "目前无法读取提醒设置。",
                 },
+                foot: {
+                    off: '提醒已关闭 · 开启一项，即可在内存、磁盘或 CPU 持续偏高时收到通知',
+                    onOne: ({ name, rule }) => `已为${name}开启提醒 · 当${rule}时你会收到通知`,
+                    onTwo: ({ first, second }) => `已为${first}和${second}开启提醒`,
+                    onThree: ({ first, second, third }) => `已为${first}、${second}和${third}开启提醒`,
+                },
                 readOnly: {
                     offline: ({ machine }) => `${machine} 已离线。待其恢复后即可更改提醒，在此之前不会触发。`,
                     notCustodian: ({ machine }) => `${machine} 的提醒由其所有者设置。`,
