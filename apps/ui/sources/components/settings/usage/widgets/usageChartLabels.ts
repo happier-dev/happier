@@ -87,12 +87,17 @@ export function usageCrewLabels(activeDays: number | null): UsageCrewLabels {
     days: (days) => activeDays === null ? t('usage.board.charts.daysCount', { count: days }) : t('usage.board.charts.daysOf', { count: days, total: activeDays }) };
 }
 
-export function usagePlanetLabels(): UsagePortraitLabels {
+export function usagePlanetLabels(streakLowerBound = false): UsagePortraitLabels {
   return { rows: { light: t('usage.board.charts.planetLight'), halo: t('usage.board.charts.planetHalo'), trail: t('usage.board.charts.planetTrail') },
     activeDays: (active, of) => t('usage.board.charts.daysOf', { count: active, total: of }), peak: (count) => t('usage.board.charts.upToAtOnce', { count }),
-    streak: (days) => t('usage.board.charts.dayStreak', { count: days }), notShared: t('usage.board.charts.notRecorded'),
+    streak: (days) => streakLowerBound
+      ? days === 0 ? t('usage.board.charts.notRecorded')
+        : `${t('usage.board.page.atLeast')} ${t('usage.board.charts.daysCount', { count: days })}`
+      : t('usage.board.charts.dayStreak', { count: days }), notShared: t('usage.board.charts.notRecorded'),
     lightNote: t('usage.board.charts.planetLightNote'), lightRest: t('usage.board.charts.planetLightRest'), haloNote: t('usage.board.charts.planetHaloNote'),
-    haloRest: t('usage.board.charts.planetHaloRest'), trailNote: (best) => best === null ? t('usage.board.charts.planetTrailNoteNoBest') : t('usage.board.charts.planetTrailNote', { count: best }),
+    haloRest: t('usage.board.charts.planetHaloRest'), trailNote: (best) => best === null ? t('usage.board.charts.planetTrailNoteNoBest')
+      : streakLowerBound ? `${t('usage.board.charts.recordStreak')} · ${t('usage.board.page.atLeast')} ${t('usage.board.charts.daysCount', { count: best })}`
+      : t('usage.board.charts.planetTrailNote', { count: best }),
     trailRest: t('usage.board.charts.planetTrailRest') };
 }
 

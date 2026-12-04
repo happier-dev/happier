@@ -19,6 +19,7 @@ export type UsageRecapHeadlineFacts = Readonly<{
     mergedPrCount: number | null;
     /** Consecutive days with recorded usage up to the period's end. */
     streakDays: number | null;
+    streakLowerBound?: boolean;
 }>;
 
 /**
@@ -45,7 +46,9 @@ export function buildUsageRecapHeadline(facts: UsageRecapHeadlineFacts): string 
     }
     // A single day is not a streak worth a clause; the streak highlight still shows it.
     if (facts.streakDays !== null && facts.streakDays > 1) {
-        clauses.push(t('usage.board.recap.headlineStreak', { count: facts.streakDays }));
+        clauses.push(facts.streakLowerBound
+            ? `${t('usage.board.charts.recordStreak')} · ${qualifyUsageRecapTotal(t('usage.board.charts.daysCount', { count: facts.streakDays }), t('usage.board.page.atLeast'))}`
+            : t('usage.board.recap.headlineStreak', { count: facts.streakDays }));
     }
     return clauses.length === 0 ? null : t('usage.board.recap.headline', { period: facts.period, facts: joinList(clauses) });
 }

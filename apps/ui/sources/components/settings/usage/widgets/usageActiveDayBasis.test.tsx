@@ -87,7 +87,7 @@ it('names the measure beside Sky streak counts', async () => {
 describe('each day-figure card names what it counts as an active day', () => {
   it.each([
     ['Sky of days counts days with its measure', <UsageRhythmWidget {...props} query={{ ...query, metric: 'busy' }} presentation={{ style: 'sky' }} />, 'usage.board.charts.activeBasis_busy'],
-    ['Personal records count days with their measure', <UsageRecordsStyleBody {...props} id="usage_recap" />, 'usage.board.charts.activeBasis_tokens'],
+    ['Personal records count days with recorded usage', <UsageRecordsStyleBody {...props} id="usage_recap" />, 'usage.board.charts.activeBasis_usage'],
     ['Rhythm counts days with recorded usage', <UsageRhythmWidget {...props} />, 'usage.board.charts.activeBasis_usage'],
     ['Your planet counts days with recorded usage', <UsagePlanetBody {...props} id="usage_how_you_work" />, 'usage.board.charts.activeBasis_usage'],
     ['a calendar Style counts days with recorded usage', <UsageRhythmWidget {...props} presentation={{ style: 'ninetyPlanets' }} />, 'usage.board.charts.activeBasis_usage'],
@@ -102,13 +102,13 @@ describe('each day-figure card names what it counts as an active day', () => {
   });
 });
 
-it('keeps the Recap caption to its name and measure when tokens were added up from parts (acceptance 71 R1)', async () => {
+it('keeps the Personal records caption on recorded days when tokens were added up from parts (acceptance 71 R1)', async () => {
   const calendar = slice.howYouWork!.agentCalendar!;
   const partsSlice = { ...slice, howYouWork: { ...slice.howYouWork!, agentCalendar: { ...calendar,
     periodSummary: { ...calendar.periodSummary, totals: { ...calendar.periodSummary.totals, tokensFromParts: true as const } } } } };
   const screen = await renderScreen(<Card body={<UsageRecordsStyleBody {...props} slice={partsSlice} id="usage_recap" />} />);
   const caption = screen.findByType(WidgetFrame).props.source;
-  expect(caption).toContain(t('usage.board.charts.activeBasis_tokens'));
+  expect(caption).toContain(t('usage.board.charts.activeBasis_usage'));
   expect(caption).not.toContain(t('usage.board.page.tokensFromParts'));
   await screen.unmount();
 });
@@ -121,6 +121,6 @@ it('names the records card by what it holds, not the Recap view, and says its da
   expect(identity).toEqual({ title: t('usage.board.charts.inputPersonalRecords') });
   const caption = screen.findByType(WidgetFrame).props.source;
   expect(caption).not.toContain(t('usage.board.charts.inputPersonalRecords'));
-  expect(screen.getTextContent()).not.toContain(t('usage.board.charts.activeBasis_usage'));
+  expect(caption).toContain(t('usage.board.charts.activeBasis_usage'));
   await screen.unmount();
 });

@@ -390,14 +390,14 @@ export function UsagePlanetBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
   const calendar = useCalendar(props);
   const model = React.useMemo(() => {
-    return calendar ? projectUsagePortraitModel(calendar, Date.now()) : null;
-  }, [calendar]);
+    return calendar ? projectUsagePortraitModel(calendar, Date.now(), props.slice.accounting) : null;
+  }, [calendar, props.slice.accounting]);
   const { period } = useUsageCardCaptionFacts(props.query);
   useWidgetFrameBodyCaption(joinUsageCaption(period, usageActiveDayBasis('usage')));
   if (!model) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.planet`}>
     <UsagePlanetPortrait theme={host.theme} paint={host.paint} model={model} renderPlanet={host.renderPlanet} testID={`${props.testID}.planetChart`} label={t('usage.board.charts.planetA11y')}
-      labels={usagePlanetLabels()} />
+      labels={usagePlanetLabels(model.streakLowerBound)} />
   </View>;
 }
 
@@ -453,15 +453,14 @@ export function UsageRunLengthBody(props: UsageChartStyleBodyProps) {
 export function UsageRecordsStyleBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
   const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
-  // Named by what it holds (lab u3how-A "Personal records"): "Recap" is a view of its own now (acceptance 78 N3). Its
-  // longest streak counts days with the records' measure, as Sky does (W2); the caption says that basis once.
-  useRhythmStyleName(t('usage.board.charts.inputPersonalRecords'), usageActiveDayBasis(metric));
+  useRhythmStyleName(t('usage.board.charts.inputPersonalRecords'), usageActiveDayBasis('usage'));
   const facts = React.useMemo(() => projectUsageRecordFacts(props.slice, metric, Date.now()), [props.slice, metric]);
   if (!facts) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   const dates = usageChartDateLabels(props.query);
   const agents = new Set((props.slice.howYouWork?.agentCalendar?.days ?? []).flatMap((day) => day.agents.flatMap((entry) => entry.agentId ? [entry.agentId] : [])));
   const records = [
-    facts.longestStreak ? { id: 'streak', title: t('usage.board.charts.recordStreak'), value: t('usage.board.charts.daysCount', { count: facts.longestStreak.days }),
+    facts.longestStreak ? { id: 'streak', title: t('usage.board.charts.recordStreak'), value: [facts.longestStreak.bound === 'at_least' ? t('usage.board.page.atLeast') : null,
+      t('usage.board.charts.daysCount', { count: facts.longestStreak.days })].filter(Boolean).join(' '),
       detail: facts.longestStreak.ongoing ? t('usage.board.charts.recordRangeOngoing', { from: dates.short(facts.longestStreak.startDate), to: dates.short(facts.longestStreak.endDate) })
         : t('usage.board.charts.recordRange', { from: dates.short(facts.longestStreak.startDate), to: dates.short(facts.longestStreak.endDate) }) } : null,
     facts.busiestDay ? { id: 'busiest', title: t('usage.board.charts.recordBusiestDay'), value: formatUsageChartMetric(metric, facts.busiestDay.value),

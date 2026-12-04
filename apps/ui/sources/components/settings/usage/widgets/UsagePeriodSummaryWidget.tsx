@@ -1,3 +1,4 @@
+import { readUsageStreak } from '@happier-dev/protocol/usage/usageActivitySummary';
 import * as React from 'react';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { UsagePeriodSummaryBody, type UsageSummaryMetric } from '@happier-dev/plugin-ui/presentation';
@@ -103,6 +104,7 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
     .filter(Boolean)
     .join(' · ');
   // A figure this query did not produce gets no slot (`usageKnownStats`, 82B B2); the page header says what was not read.
+  const streak = readUsageStreak(view.hero.longestStreakDays, props.slice.accounting?.coverage);
   const stats: UsageStatCandidate<UsageSummaryMetric>[] = [];
   // The column carries the metric the hero does not: in Cost mode the hero already says the cost and why it may be
   // unavailable, so the column shows the tokens and the one cost message is said once (R135 N2).
@@ -141,9 +143,8 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   } else
     stats.push(
       { id: 'active', label: t('usage.board.page.activeDays'), value: view.insights.activeDays,
-        caption: view.hero.longestStreakDays === null ? undefined : t('usage.board.page.longestStreak', {
-          count: view.hero.longestStreakDays,
-        }) },
+        caption: streak && streak.days > 0 ? [streak.bound === 'at_least' ? t('usage.board.page.atLeast') : null,
+          t('usage.board.page.longestStreak', { count: streak.days })].filter(Boolean).join(' ') : undefined },
     );
   return (
     <UsagePeriodSummaryBody theme={chartTheme} testID={props.testID} stats={usageKnownStats<UsageSummaryMetric>(stats)}

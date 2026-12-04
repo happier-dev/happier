@@ -1,6 +1,6 @@
 import { isMonetaryUsageFact, projectUsagePageCost, resolveEffectiveUsageCostUsd, resolveUsageCostPresentationSource, type UsagePageCostProjection } from '@happier-dev/protocol/usage/usageCostFacts';
 import { resolveUsageBucketBounds, resolveUsageCalendarInstant } from '@happier-dev/protocol/usage/usageCalendar';
-import { resolveUsageDayStreaks } from '@happier-dev/protocol/usage/usageActivitySummary';
+import { resolveUsageAccountingDayStreaks, resolveUsageDayStreaks } from '@happier-dev/protocol/usage/usageActivitySummary';
 import { resolveUsageTokenCategories } from '@happier-dev/protocol/usage/usageTokenCategories';
 import { normalizeLegacyUsageTokens } from '@happier-dev/protocol/usage/legacyUsageTokens';
 import { addUsageMeasurements, compareUsageMeasurementsDescending, createEmptyUsageCost, createEmptyUsageTokens } from '@happier-dev/protocol/usage/usageAggregation';
@@ -601,10 +601,7 @@ function resolveLegacyDayStreaks(days: ReturnType<typeof buildLegacyCalendarDays
 }
 
 export function resolveResponseDayStreaks(response: UsageAnalyticsQueryResponse, timeZoneOffsetMinutes: number) {
-    const summary = resolveUsageDayStreaks({ days: response.activity?.calendarDays, referenceMs: Date.now(),
-        timeZoneOffsetMinutes, range: response.coverage?.range, coverage: response.coverage?.status });
-    return { ...summary, activeDays: summary.activeDays ?? response.insights?.activeDays ?? null,
-        longestStreakDays: summary.longestStreakDays ?? response.insights?.longestStreakDays ?? null };
+    return resolveUsageAccountingDayStreaks(response, Date.now(), timeZoneOffsetMinutes);
 }
 
 function mapBreakdownEntry(

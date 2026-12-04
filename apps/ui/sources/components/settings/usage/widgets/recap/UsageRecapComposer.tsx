@@ -6,7 +6,6 @@ import { HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { UsageRecapComposeResultSchema, UsageRecapDeliveryResultSchema, USAGE_RECAP_FIELDS, USAGE_RECAP_PUBLIC_FIELDS,
   resolveUsageRecapQuery, type UsageRecapSourceSelection } from '@happier-dev/protocol/usage/usageRecap';
-import { readUsageRecapStreak } from '@happier-dev/protocol/usage/composeUsageRecap';
 import { type UsageRecapField } from '@happier-dev/protocol/usage/usageRecap';
 import {
   UsageQuerySchema,
@@ -657,9 +656,6 @@ function UsageRecapImageOutput(
         {offeredFields.map((field) => {
           const on = fields.includes(field);
           const missing = composed?.unavailableFields.includes(field) === true;
-          const partialStreak = field === 'streak' && missing
-            ? readUsageRecapStreak(composed?.coverage.accounting, composed?.facts.streak?.longestDays)
-            : null;
           return (
             <Item
               key={field}
@@ -669,8 +665,7 @@ function UsageRecapImageOutput(
                 PRIVATE_FIELDS.includes(field)
                   ? t('usage.board.recap.fieldPrivateHint')
                   : missing
-                    ? t(partialStreak?.kind === 'unknown' && partialStreak.reason === 'partial_history'
-                      ? 'usage.board.page.factIncomplete' : 'usage.board.recap.fieldUnavailable')
+                    ? t('usage.board.recap.fieldUnavailable')
                     : undefined
               }
               rightElement={

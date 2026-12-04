@@ -502,9 +502,11 @@ export type UsageCoverageTotalBound = 'exact' | 'at_least' | 'partial' | 'unknow
 export function readUsageCoverageTotalBound(
   coverage: Readonly<{ status: 'complete' | 'partial' | 'unknown'; reasons: readonly UsageAccountingCoverageReason[];
     range: Readonly<{ complete: boolean }> }> | undefined,
-  measure: 'tokens' | 'cost',
+  measure: 'tokens' | 'cost' | 'streak',
 ): UsageCoverageTotalBound {
   if (!coverage || coverage.status === 'unknown') return 'unknown';
+  // Usage days are witnessed by recorded activity, independently of token and price completeness.
+  if (measure === 'streak') return !coverage.range.complete || coverage.reasons.includes('incomplete_history') ? 'at_least' : 'exact';
   const effects = coverage.reasons.map(reason => USAGE_COVERAGE_REASON_TOTAL_EFFECT[reason][measure]);
   if (effects.includes('unbounded')) return 'partial';
   return effects.includes('missing') || !coverage.range.complete ? 'at_least' : 'exact';

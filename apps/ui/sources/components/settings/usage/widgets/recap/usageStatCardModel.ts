@@ -1,3 +1,4 @@
+import { readUsageStreak } from '@happier-dev/protocol/usage/usageActivitySummary';
 import type {
   UsageRecapComposeResult,
   UsageRecapField,
@@ -175,12 +176,13 @@ export function buildUsageStatCardModel(
       value: formatCount(facts.activeDays),
       label: t('usage.board.recap.statActiveDays'),
     });
-  if (facts.streak)
+  const streak = readUsageStreak(facts.streak?.longestDays, coverage);
+  if (streak)
     stats.push({
       id: 'streak',
-      value: t('usage.board.recap.daysValue', {
-        count: facts.streak.longestDays,
-      }),
+      value: streak.bound === 'at_least'
+        ? qualifyUsageRecapTotal(t('usage.board.charts.daysCount', { count: streak.days }), t('usage.board.page.atLeast'))
+        : t('usage.board.recap.daysValue', { count: streak.days }),
       label: t('usage.board.recap.statStreak'),
     });
   if (facts.parallel) {

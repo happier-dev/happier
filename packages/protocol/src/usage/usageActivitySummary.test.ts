@@ -8,7 +8,8 @@ describe('resolveUsageDayStreaks', () => {
         const result = resolveUsageDayStreaks({ days: ['2026-07-02', '2026-07-03', '2026-07-04', '2026-07-04', '2026-07-05', '2026-07-06']
             .map(date => ({ date, eventCount: 1 })), referenceMs: ms('2026-07-04T22:30Z'), timeZoneOffsetMinutes: 120,
             range: { startMs: ms('2026-07-02T22:00Z'), endMs: ms('2026-07-06T22:00Z') }, coverage: 'partial' });
-        expect(result).toEqual({ activeDays: 3, currentStreakDays: 3, longestStreakDays: 3, coverage: 'partial' });
+        expect(result).toEqual({ activeDays: 3, currentStreakDays: 3, longestStreakDays: 3, coverage: 'partial',
+            longestRange: { startDate: '2026-07-03', endDate: '2026-07-05', ongoing: true } });
     });
 
     it('anchors current on today or yesterday and preserves gaps and period-local bests', () => {
@@ -28,6 +29,7 @@ describe('resolveUsageDayStreaks', () => {
         expect(resolveUsageDayStreaks({ ...input, days: [{ date: '2026-07-06', eventCount: 0 }], coverage: 'partial' }))
             .toEqual({ activeDays: 0, currentStreakDays: 0, longestStreakDays: 0, coverage: 'partial' });
         expect(resolveUsageDayStreaks({ ...input, days: [{ date: '2026-07-05', eventCount: 1 }, { date: '2026-07-06', eventCount: null }],
-            coverage: 'complete' })).toEqual({ activeDays: 1, currentStreakDays: 1, longestStreakDays: 1, coverage: 'partial' });
+            coverage: 'complete' })).toEqual({ activeDays: 1, currentStreakDays: 1, longestStreakDays: 1, coverage: 'partial',
+                longestRange: { startDate: '2026-07-05', endDate: '2026-07-05', ongoing: true } });
     });
 });

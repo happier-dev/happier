@@ -4,7 +4,7 @@ import type {
 } from '@happier-dev/plugin-ui/presentation';
 import type { UsageHowYouWork } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { resolveUsageDayStreaks, projectUsageOrdinalLevels } from '@happier-dev/protocol/usage/usageActivitySummary';
+import { resolveUsageAccountingDayStreaks, resolveUsageDayStreaks, readUsageStreak, projectUsageOrdinalLevels } from '@happier-dev/protocol/usage/usageActivitySummary';
 import { compareUsageMeasurementsDescending } from '@happier-dev/protocol/usage/usageAggregation';
 import { resolveUsageCalendarInstant, resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { isUsageNightHour, summarizeUsageConcurrency } from '@happier-dev/protocol/usage/usageWorkIntervals';
@@ -396,17 +396,27 @@ export function usageRiverHasShape(model: UsageRiverModel): boolean {
   return model.weeks.filter(week => !week.partial).length >= 2;
 }
 
-/** The private portrait consumes the same day/streak and interval facts as the other Usage charts. */
-export function projectUsagePortraitModel(calendar: UsageAgentCalendar, referenceMs: number): UsagePortraitModel {
+function readCalendarUsageDayStreaks(calendar: UsageAgentCalendar, referenceMs: number, accounting?: UsageQueryResultSlice['accounting']) {
+  const days = accounting?.activity?.calendarDays ?? calendar.days.map(day => ({ date: day.date, eventCount: day.totals.eventCount }));
+  return accounting ? resolveUsageAccountingDayStreaks(accounting, referenceMs, calendar.timeZoneOffsetMinutes, days)
+    : resolveUsageDayStreaks({ referenceMs, timeZoneOffsetMinutes: calendar.timeZoneOffsetMinutes, range: calendar.period, days,
+      coverage: calendar.coverage.accounting === 'complete_for_supplied_facts' ? 'complete' : 'partial' });
+}
+
+/** The private portrait consumes the same recorded activity streak as Overview and Recap. */
+export function projectUsagePortraitModel(calendar: UsageAgentCalendar, referenceMs: number, accounting?: UsageQueryResultSlice['accounting']):
+  UsagePortraitModel & Readonly<{ streakLowerBound?: boolean }> {
   const total = countUsageChartCalendarDates(calendar.period, calendar.timeZoneOffsetMinutes);
   const peakParallel = calendar.periodSummary.totals.peakParallel;
-  const streaks = resolveUsageDayStreaks({ referenceMs, timeZoneOffsetMinutes: calendar.timeZoneOffsetMinutes, range: calendar.period,
-    days: calendar.days.map(day => ({ date: day.date, eventCount: day.totals.eventCount })),
-    coverage: calendar.coverage.accounting === 'complete_for_supplied_facts' ? 'complete' : 'partial' });
+  const streaks = readCalendarUsageDayStreaks(calendar, referenceMs, accounting);
+  const coverage = accounting?.coverage ?? streaks.coverage;
+  const current = readUsageStreak(streaks.currentStreakDays, coverage);
+  const best = readUsageStreak(streaks.longestStreakDays, coverage);
   return {
     ...(streaks.activeDays !== null ? { activeDays: { active: streaks.activeDays, of: total } } : {}),
     ...(peakParallel === null ? {} : { peakParallel }),
-    ...(streaks.currentStreakDays !== null ? { streak: { current: streaks.currentStreakDays, best: streaks.longestStreakDays } } : {}),
+    ...(current || best ? { streak: { current: current?.days ?? 0, best: best?.days ?? null } } : {}),
+    ...(best?.bound === 'at_least' ? { streakLowerBound: true } : {}),
   };
 }
 
@@ -481,7 +491,7 @@ export function projectUsageRunLengthModel(slice: UsageQueryResultSlice): (Usage
 }
 
 export type UsageRecordFacts = Readonly<{
-  longestStreak: Readonly<{ days: number; startDate: string; endDate: string; ongoing: boolean }> | null;
+  longestStreak: Readonly<{ days: number; startDate: string; endDate: string; ongoing: boolean; bound: 'exact' | 'at_least' }> | null;
   busiestDay: Readonly<{ date: string; value: number }> | null;
   peakParallel: Readonly<{ date: string; count: number }> | null;
   longestClosedTurn: Readonly<{ agentId: string | null; ms: number }> | null;
@@ -492,7 +502,8 @@ export type UsageRecordFacts = Readonly<{
 export function projectUsageRecordFacts(slice: UsageQueryResultSlice, metric: UsageChartMetric, referenceMs: number): UsageRecordFacts | null {
   const calendar = slice.howYouWork?.agentCalendar;
   if (!calendar) return null;
-  const sky = projectUsageSkyModel(calendar, metric, 'intensity', referenceMs, slice.shownQuery.period);
+  const streaks = readCalendarUsageDayStreaks(calendar, referenceMs, slice.accounting);
+  const streak = readUsageStreak(streaks.longestStreakDays, slice.accounting?.coverage ?? streaks.coverage);
   let busiest: { date: string; value: number } | null = null;
   let peak: { date: string; count: number } | null = null;
   let most: { date: string; count: number } | null = null;
@@ -508,8 +519,7 @@ export function projectUsageRecordFacts(slice: UsageQueryResultSlice, metric: Us
   let longest: { agentId: string | null; ms: number } | null = null;
   for (const row of slice.howYouWork?.runLengths?.byAgent ?? []) for (const ms of row.durationsMs) if (ms > (longest?.ms ?? 0)) longest = { agentId: row.agentId, ms };
   return {
-    longestStreak: sky.best?.startDate !== undefined ? { days: sky.best.days, startDate: sky.best.startDate, endDate: sky.best.endDate,
-      ongoing: sky.current !== null && sky.current !== undefined && sky.current.startDate === sky.best.startDate } : null,
+    longestStreak: streak && streaks.longestRange ? { ...streak, ...streaks.longestRange } : null,
     busiestDay: busiest, peakParallel: peak, longestClosedTurn: longest, mostAgents: most,
   };
 }

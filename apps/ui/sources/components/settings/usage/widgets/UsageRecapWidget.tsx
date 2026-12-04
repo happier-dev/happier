@@ -177,7 +177,9 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
     () => viewModel === null ? [] : cards
       .map((highlight): UsageRecapHighlight => {
         const base = { id: highlight.id, testID: highlight.testID, label: highlight.label,
-          value: formatIdentifierLabel(highlight.value), detail: highlight.subtitle };
+          value: highlight.id === 'streak' && highlight.qualifier
+            ? qualifyUsageRecapTotal(t('usage.board.charts.daysCount', { count: highlight.numericValue ?? 0 }), highlight.qualifier)
+            : formatIdentifierLabel(highlight.value), detail: highlight.subtitle };
         if (highlight.id === 'usage') {
           const totals = readUsageRecapTotals(viewModel);
           const tokens = formatHappierDataValue(totals.tokens, getPreferredLanguage());
@@ -209,7 +211,8 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       agents: (props.slice.accounting?.breakdowns?.agent ?? []).map(row => ({ agentId: row.key, label: row.label,
         tokens: resolveUsageMeasuredTokens(row.tokens).total })),
       mergedPrCount: props.slice.workSummary?.mergedPrCount ?? null,
-      streakDays: streak.kind === 'witnessed' ? streak.longestDays : null,
+      streakDays: streak?.days ?? null,
+      streakLowerBound: streak?.bound === 'at_least',
     });
   }, [viewModel, shownQuery, props.slice.accounting, props.slice.workSummary]);
   const bests = React.useMemo((): UsageRecapHighlight[] => {

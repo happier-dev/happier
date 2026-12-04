@@ -1,5 +1,5 @@
 import { t } from '@/text';
-import { readUsageRecapStreak } from '@happier-dev/protocol/usage/composeUsageRecap';
+import { readUsageStreak } from '@happier-dev/protocol/usage/usageActivitySummary';
 import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageCalendarDateStart, resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -79,7 +79,7 @@ export function readUsageRecapTotalQualifier(
 
 export function readUsageRecapViewStreak(view: UsageAnalyticsViewModel) {
     const accounting = view.pageCost?.accounting;
-    return readUsageRecapStreak(accounting?.coverage, accounting?.insights?.longestStreakDays);
+    return readUsageStreak(view.hero.longestStreakDays, accounting?.coverage);
 }
 
 export function readUsageRecapTotals(view: UsageAnalyticsViewModel) {
@@ -192,7 +192,7 @@ export function buildUsageRecapCardModels(input: Readonly<{
         : 0;
     const rhythmRows = buildRhythmRows(viewModel);
     const streak = readUsageRecapViewStreak(viewModel);
-    const streakDays = streak.kind === 'witnessed' ? streak.longestDays : null;
+    const streakDays = streak?.days ?? null;
     const totals = readUsageRecapTotals(viewModel);
     const tokensValue = qualifyUsageRecapTotal(formatTokenCount(totals.tokens), totals.tokensQualifier);
     const costValue = totals.cost === null ? t('common.unavailable')
@@ -211,8 +211,9 @@ export function buildUsageRecapCardModels(input: Readonly<{
             label: t('usage.board.charts.recordStreak'),
             value: streakDays === null ? '—' : `${streakDays}d`,
             numericValue: streakDays,
-            subtitle: streak.kind === 'unknown'
-                ? t(streak.reason === 'partial_history' ? 'usage.board.page.factIncomplete' : 'usage.board.recap.fieldUnavailable')
+            ...(streak?.bound === 'at_least' ? { qualifier: t('usage.board.page.atLeast') } : {}),
+            subtitle: !streak
+                ? t('usage.board.recap.fieldUnavailable')
                 : summary.activeDays === null ? t('common.unavailable') : input.query
                     ? t('usage.summary.currentStreakSubtitleForPeriod', { count: summary.activeDays, period: selectedPeriod })
                     : buildUsageCurrentStreakSubtitle(filters.period, summary.activeDays),

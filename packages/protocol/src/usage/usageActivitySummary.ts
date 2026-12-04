@@ -1,5 +1,5 @@
-import type { UsageAnalyticsCoverage } from './usageAnalyticsContracts.js';
-import { resolveUsageBucketBounds, resolveUsageCalendarDateStart } from './usageCalendar.js';
+import { readUsageCoverageTotalBound, type UsageAnalyticsCoverage, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
+import { resolveUsageBucketBounds, resolveUsageCalendarDateStart, resolveUsageCalendarInstant } from './usageCalendar.js';
 
 const DAY_MS = 86_400_000;
 
@@ -29,6 +29,7 @@ export interface UsageDayStreakSummary {
     currentStreakDays: number | null;
     longestStreakDays: number | null;
     coverage: UsageAnalyticsCoverage['status'];
+    longestRange?: Readonly<{ startDate: string; endDate: string; ongoing: boolean }>;
 }
 
 /** Counts supplied calendar days with period-local coverage, never lifetime history or a guaranteed lower bound. */
@@ -55,11 +56,44 @@ export function resolveUsageDayStreaks(input: UsageDayStreakInput): UsageDayStre
     let run = 0;
     let longestStreakDays = 0;
     let previous: number | undefined;
+    let bestEnd: number | undefined;
     for (const startMs of [...active].sort((left, right) => left - right)) {
         run = previous !== undefined && startMs - previous === DAY_MS ? run + 1 : 1;
-        longestStreakDays = Math.max(longestStreakDays, run);
+        if (run >= longestStreakDays) {
+            longestStreakDays = run;
+            bestEnd = startMs;
+        }
         previous = startMs;
     }
     const currentStreakDays = previous === todayStartMs || previous === todayStartMs - DAY_MS ? run : 0;
-    return { activeDays: active.size, currentStreakDays, longestStreakDays, coverage };
+    const longestRange = bestEnd === undefined ? undefined : {
+        startDate: resolveUsageCalendarInstant(bestEnd - (longestStreakDays - 1) * DAY_MS, input.timeZoneOffsetMinutes).date,
+        endDate: resolveUsageCalendarInstant(bestEnd, input.timeZoneOffsetMinutes).date,
+        ongoing: bestEnd === previous && currentStreakDays > 0,
+    };
+    return { activeDays: active.size, currentStreakDays, longestStreakDays, coverage, ...(longestRange ? { longestRange } : {}) };
+}
+
+
+/** Prefer the actual days, falling back to the admitted aggregate when the query omitted the calendar. */
+export function resolveUsageAccountingDayStreaks(
+    accounting: UsageAnalyticsQueryResponse,
+    referenceMs: number,
+    timeZoneOffsetMinutes: number,
+    fallbackDays?: UsageDayStreakInput['days'],
+) {
+    const summary = resolveUsageDayStreaks({ days: accounting.activity?.calendarDays ?? fallbackDays, referenceMs, timeZoneOffsetMinutes,
+        range: accounting.coverage?.range, coverage: accounting.coverage?.status });
+    return { ...summary, activeDays: summary.activeDays ?? accounting.insights?.activeDays ?? null,
+        longestStreakDays: summary.longestStreakDays ?? accounting.insights?.longestStreakDays ?? null };
+}
+
+export function readUsageStreak(
+    days: number | null | undefined,
+    coverage: Parameters<typeof readUsageCoverageTotalBound>[0] | UsageAnalyticsCoverage['status'],
+) {
+    const exact = typeof coverage === 'string' ? coverage === 'complete'
+        : readUsageCoverageTotalBound(coverage, 'streak') === 'exact';
+    if (days == null || (!exact && days === 0)) return null;
+    return { days, bound: exact ? 'exact' : 'at_least' } as const;
 }

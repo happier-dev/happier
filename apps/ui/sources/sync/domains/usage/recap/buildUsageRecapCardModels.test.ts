@@ -114,18 +114,18 @@ describe('buildUsageRecapCardModels', () => {
         expect(buildRecapStorySlides({ viewModel, filters, cacheSavings: null }).find(slide => slide.id === 'usage'))
             .toMatchObject({ qualifier, value: formatTokenCount(1713), unit: t('usage.board.recap.tokensUnit'), numericValue: 1713 });
     });
-    it('withholds the streak from Recap and story under incomplete history', () => {
+    it('qualifies the observed streak in Recap and story under incomplete history', () => {
         const filters = { period: '7days', metric: 'tokens', focus: null, costMode: 'auto' } as const;
-        const view = buildUsageAnalyticsViewModel({ ...response,
+        const viewModel = buildUsageAnalyticsViewModel({ ...response,
+            activity: undefined,
             coverage: { status: 'partial', reasons: ['incomplete_history'], sources: [], missingDimensions: [],
                 range: { complete: false }, ranked: [] },
         }, filters);
-        const viewModel = { ...view, insights: { ...view.insights, currentStreakDays: 6, longestStreakDays: 6 } };
-        expect(buildUsageRecapCardModels({ viewModel, filters }).find(card => card.id === 'streak')).toMatchObject({
-            value: '—', subtitle: t('usage.board.page.factIncomplete'),
-        });
-        expect(buildRecapStorySlides({ viewModel, filters, cacheSavings: null }).find(slide => slide.id === 'streak')?.numericValue).toBeNull();
+        const qualified = { numericValue: 6, qualifier: t('usage.board.page.atLeast') };
+        expect(buildUsageRecapCardModels({ viewModel, filters }).find(card => card.id === 'streak')).toMatchObject(qualified);
+        expect(buildRecapStorySlides({ viewModel, filters, cacheSavings: null }).find(slide => slide.id === 'streak')).toMatchObject(qualified);
     });
+
     it('uses observed All calendar days and keeps an empty All recap empty', () => {
         const filters = { period: 'all', metric: 'tokens', focus: null, costMode: 'auto' } as const;
         const query = normalizeUsageQuery({ period: { relative: 'all' }, timeZoneOffsetMinutes: 0 });

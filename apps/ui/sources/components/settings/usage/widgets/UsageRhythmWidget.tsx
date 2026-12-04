@@ -1,3 +1,4 @@
+import { readUsageStreak } from '@happier-dev/protocol/usage/usageActivitySummary';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -83,12 +84,16 @@ function UsageRhythmWidgetOriginal(props: UsageBodyProps) {
   const hasCalendar = (activity?.calendarDays.length ?? 0) > 0;
   const hasRhythm =
     (view?.punchCard.total ?? 0) > 0 || (view?.hourRhythm.total ?? 0) > 0;
-  const streak = view?.hero.longestStreakDays ?? 0;
+  const streak = readUsageStreak(view?.hero.longestStreakDays, props.slice.accounting?.coverage);
   const pageNothingRecorded = useUsageWidgetPageNothingRecorded();
   // The caption line always says something: the streak once there is one, otherwise the period (never a blank line),
   // then what an active day is here: a day with recorded usage (W2).
   const { period } = useUsageCardCaptionFacts(props.query);
-  useWidgetFrameBodyCaption(joinUsageCaption(view && streak > 0 ? t('usage.board.howYouWork.longestStreak', { count: streak }) : period,
+  useWidgetFrameBodyCaption(joinUsageCaption(streak && streak.days > 0
+    ? streak.bound === 'at_least' ? [t('usage.board.charts.recordStreak'), t('usage.board.page.atLeast'),
+      t('usage.board.recap.daysValue', { count: streak.days })].join(' ')
+      : t('usage.board.howYouWork.longestStreak', { count: streak.days })
+    : period,
     usageActiveDayBasis('usage')));
   if (!view || !activity || (!hasCalendar && !hasRhythm)) {
     if (isUsageReadOutstanding(props.slice, ['accounting']))

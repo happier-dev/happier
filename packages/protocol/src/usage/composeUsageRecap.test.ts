@@ -26,6 +26,14 @@ const response = UsageAnalyticsQueryResponseSchema.parse({
 const snapshot = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value: response, status: 'available', asOfMs: 9500 }] }, bundledUsageModelPriceCatalog).results[0]!;
 
 describe('private recap composition', () => {
+  it('composes the witnessed streak even with partial history', () => {
+    const input = UsageRecapComposeInputSchema.parse({ query, selectedFields: ['streak'] });
+    const accounting = { ...response, coverage: { status: 'partial' as const, reasons: ['incomplete_history' as const],
+      sources: [], missingDimensions: [], range: { startMs: 1000, endMs: 9000, complete: false }, ranked: [] } };
+    expect(composeUsageRecap({ input, snapshot: { ...snapshot, accounting } })).toMatchObject({
+      kind: 'composed', unavailableFields: [], facts: { streak: { longestDays: 1 } },
+    });
+  });
   it('keeps additive measured floors in mixes and selects the measured peak without replacing raw totals', () => {
     const raw = { input: 100, output: 50, reasoning: null, cacheRead: null, cacheWrite: null, total: null };
     const mixed = { ...raw, total: 1000, measured: { total: 1150, fromParts: true as const } };
@@ -220,7 +228,8 @@ describe('private recap composition', () => {
 
   it('does not invent streak, night, parallel, work or coach highlights from accounting totals', () => {
     const result = composeUsageRecap({ input: UsageRecapComposeInputSchema.parse({ query,
-      selectedFields: ['streak', 'night', 'parallel', 'work', 'coach', 'highlights'] }), snapshot });
+      selectedFields: ['streak', 'night', 'parallel', 'work', 'coach', 'highlights'] }),
+      snapshot: { ...snapshot, accounting: { ...response, insights: undefined } } });
     expect(result.kind).toBe('composed');
     if (result.kind !== 'composed') return;
     expect(result.facts).toEqual({ highlights: [] });
