@@ -24,7 +24,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   let autoResponse = true;
   let detectTurns = !dictation;
   let interruptResponse = true;
-  let active: { id: string; abort: AbortController; awaitingUsage: boolean; reserveInterruptedUsage: () => void } | undefined;
+  let active: { id: string; abort: AbortController; awaitingUsage: boolean; reserveInterruptedUsage: () => boolean } | undefined;
   let playingResponseId: string | undefined;
   let stt: ReturnType<Stt> | undefined;
   let input: { id: string; speaking: boolean; committed: boolean; requested: boolean; partial: string } | undefined;
@@ -120,11 +120,12 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
     const turn = {
       id, abort, awaitingUsage: true,
       reserveInterruptedUsage() {
-        if (!requireUsage || !streaming) return;
+        if (!requireUsage || !streaming || usage.llmUsageIncomplete) return false;
         // Providers may omit the final usage frame after a client interruption.
         // Budget the prompt and the authorized output without changing reported counters.
         usage.interruptedInputTokens = (usage.interruptedInputTokens ?? 0) + Math.max(0, inputTokens - turnUsage.input);
         usage.interruptedOutputTokens = (usage.interruptedOutputTokens ?? 0) + Math.max(0, outputTokens - turnUsage.output);
+        return true;
       },
     };
     active = turn;
@@ -429,7 +430,9 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   function dispose() {
     if (closed) return;
     closed = true;
-    if (active?.awaitingUsage && requireUsage) usage.llmUsageIncomplete = true;
+    if (active?.awaitingUsage && requireUsage && !active.reserveInterruptedUsage()) {
+      usage.llmUsageIncomplete = true;
+    }
     active?.abort.abort();
     active = undefined;
     stt?.close();

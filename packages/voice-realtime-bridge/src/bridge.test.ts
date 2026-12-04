@@ -44,7 +44,7 @@ it.each(['fenced', 'network loss'] as const)('closes a live socket after heartbe
 
 async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Partial<bridgeModule.VoiceBridgeLimits> = {}, silence = false,
   budget?: bridgeModule.VoiceProviderBudget, initialUsage?: bridgeModule.VoiceProviderUsage, omitUsage = false,
-  measurePrompt = false) {
+  options: { measurePrompt?: boolean; allowReconnect?: boolean } = {}) {
   const requests: Array<{ messages: unknown[]; tools?: unknown[]; max_tokens?: number }> = [];
   const synthesis: string[] = [];
   const closed = { llm: false, tts: false };
@@ -67,7 +67,7 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const delta = (value: object) => res.write('data: ' + JSON.stringify({ choices: [{ delta: value }] }) + '\n\n');
     const end = () => {
-      const promptTokens = measurePrompt ? Math.ceil(Buffer.byteLength(JSON.stringify(body.messages)) / 4) : 10;
+      const promptTokens = options.measurePrompt ? Math.ceil(Buffer.byteLength(JSON.stringify(body.messages)) / 4) : 10;
       if (!omitUsage) res.write('data: ' + JSON.stringify({ usage: { prompt_tokens: promptTokens, completion_tokens: 5,
         prompt_tokens_details: { cached_tokens: 2 } }, choices: [] }) + '\n\n');
       res.end('data: [DONE]\n\n');
@@ -144,10 +144,19 @@ async function fixture(expiresInMs = 10_000, alternateSpeech = false, limits: Pa
     async claimLease({ leaseId }) {
       if (claimed.has(leaseId)) return { ok: false, reason: 'already_claimed' };
       claimed.add(leaseId);
-      return { ok: true, reservedSeconds: Math.ceil(expiresInMs / 1000), providerUsage: initialUsage };
+      const previous = closedLeases.findLast(lease => lease.leaseId === leaseId);
+      const providerUsage = previous?.providerUsage ?? initialUsage;
+      return {
+        ok: true, reservedSeconds: Math.ceil(expiresInMs / 1000),
+        ...(previous ? { attestedDurationSeconds: previous.durationSeconds } : {}),
+        ...(providerUsage ? { providerUsage } : {}),
+      };
     },
     async heartbeatLease() {},
-    async closeLease(lease) { closedLeases.push(lease); },
+    async closeLease(lease) {
+      closedLeases.push(lease);
+      if (options.allowReconnect) claimed.delete(lease.leaseId);
+    },
     limits,
     providerBudget: budget,
     stt: (alternateSpeech ? bridgeModule.createAssemblyAiStt : bridgeModule.createDeepgramStt)({
@@ -235,7 +244,7 @@ it.each([false, true])('speaks the first clause over the socket before LLM compl
   expect(f.synthesis).toEqual([first, 'Next sentence.']);
 });
 
-it('cannot reconnect a previously claimed lease, including after disconnect', async () => {
+it('preserves the Home claim refusal when it denies reclaim after disconnect', async () => {
   const f = await fixture();
   const first = f.connect('lease-token', true);
   const { session } = await first.event('session.created');
@@ -247,6 +256,55 @@ it('cannot reconnect a previously claimed lease, including after disconnect', as
   await vi.waitFor(() => expect(f.closedLeases).toEqual([
     expect.objectContaining({ sessionId: session.id, leaseId: 'lease-token', durationSeconds: 1 }),
   ]));
+});
+
+it('reserves an interrupted reply on WebSocket loss and counts it on same-token reconnect', async () => {
+  const maxLlmOutputTokens = 128;
+  const maxTokens = 220;
+  const f = await fixture(10_000, false, { maxLlmOutputTokens }, false, { maxTokens }, undefined, false,
+    { allowReconnect: true });
+  f.mode('interrupt');
+  const first = f.connect('lease-token', true);
+  const { session: initialSession } = await first.event('session.created');
+  first.send(user);
+  first.send(create);
+  await first.event('response.output_audio.delta');
+  expect(f.requests[0]?.max_tokens).toBe(maxLlmOutputTokens);
+
+  first.ws.terminate();
+  expect(await first.closed).toBe(1006);
+  await vi.waitFor(() => {
+    expect(f.closed.llm).toBe(true);
+    expect(f.closedLeases).toHaveLength(1);
+  });
+  const reconnected = f.connect('lease-token', true);
+  const { session: resumedSession } = await reconnected.event('session.created');
+  expect(resumedSession.id).not.toBe(initialSession.id);
+  const interruptedUsage = f.closedLeases[0]?.providerUsage;
+  expect(interruptedUsage).toMatchObject({
+    inputTokens: 0, outputTokens: 0, llmUsageIncomplete: false,
+    interruptedInputTokens: expect.any(Number), interruptedOutputTokens: maxLlmOutputTokens,
+  });
+  const interruptedInputTokens = interruptedUsage?.interruptedInputTokens ?? 0;
+  expect(interruptedInputTokens).toBeGreaterThan(0);
+
+  f.mode('text');
+  reconnected.send(user);
+  reconnected.send(create);
+  await reconnected.event('response.output_audio.delta');
+  expect(f.requests[1]?.max_tokens).toBe(maxTokens - maxLlmOutputTokens - 2 * interruptedInputTokens);
+  f.release();
+  expect((await reconnected.event('response.done')).response.status).toBe('completed');
+  expect(reconnected.events.filter(event => event.type === 'error')).toEqual([]);
+  reconnected.ws.close();
+  await vi.waitFor(() => expect(f.closedLeases[1]).toMatchObject({
+    leaseId: 'lease-token',
+    providerUsage: {
+      inputTokens: 10, outputTokens: 5, llmUsageIncomplete: false,
+      interruptedInputTokens,
+      interruptedOutputTokens: maxLlmOutputTokens,
+    },
+  }));
 });
 
 it('forwards two interleaved tool calls and supplies both results to the spoken follow-up', async () => {
@@ -436,7 +494,8 @@ it('retains complete earlier turns until the context or lease budget requires tr
   const maxLlmOutputTokens = 256;
   const maxContextBytes = 2100;
   const maxTokens = 6000;
-  const f = await fixture(15_000, false, { maxLlmOutputTokens, maxContextBytes }, false, { maxTokens }, undefined, false, true);
+  const f = await fixture(15_000, false, { maxLlmOutputTokens, maxContextBytes }, false, { maxTokens }, undefined, false,
+    { measurePrompt: true });
   const client = f.connect();
   await client.event('session.created');
   const firstTurn = { role: 'user', content: `Turn 0: ${'context '.repeat(34)}` };
@@ -513,20 +572,27 @@ it('stops oversized tool output before a tool continuation reaches the provider'
 
 it.each([false, true])('enforces cumulative provider token budgets and fails closed on absent usage (%s)', async omitUsage => {
   const initialUsage = { inputTokens: 10, outputTokens: 4, cachedInputTokens: 2, sttAudioBytes: 0, ttsCharacters: 0, llmUsageIncomplete: false };
-  const f = await fixture(10_000, false, {}, false, { maxTokens: 29 }, initialUsage, omitUsage);
+  const f = await fixture(10_000, false, {}, false, { maxTokens: 29 }, initialUsage, omitUsage, { allowReconnect: true });
   const client = f.connect();
+  const close = once(client.ws, 'close');
+  const cause = omitUsage ? 'voice_provider_usage_unavailable' : 'voice_provider_token_limit';
   await client.event('session.created');
   client.send(user);
   client.send(create);
   await client.event('response.output_audio.delta');
   f.release();
-  expect((await client.event('error')).error.code).toBe(omitUsage ? 'voice_provider_usage_unavailable' : 'voice_provider_token_limit');
-  expect(await client.closed).toBe(1008);
+  expect((await client.event('error')).error.code).toBe(cause);
+  expect(await close).toEqual([1008, Buffer.from(cause)]);
   expect(f.requests[0]?.max_tokens).toBe(5);
   await vi.waitFor(() => expect(f.closedLeases).toHaveLength(1));
   expect(f.closedLeases[0]?.providerUsage).toMatchObject(omitUsage
     ? { ...initialUsage, ttsCharacters: 15, llmUsageIncomplete: true }
     : { inputTokens: 20, outputTokens: 9, cachedInputTokens: 4, llmUsageIncomplete: false });
+  const reconnected = f.connect();
+  const reconnectedClose = once(reconnected.ws, 'close');
+  expect((await reconnected.event('error')).error.code).toBe(cause);
+  expect(await reconnectedClose).toEqual([1008, Buffer.from(cause)]);
+  expect(f.requests).toHaveLength(1);
 });
 
 it('refuses exhausted or incomplete usage after reconnect without another provider request', async () => {
