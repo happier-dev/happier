@@ -926,7 +926,9 @@ function loadQR() {
   if (window.qrcode) return Promise.resolve(window.qrcode);
   return (qrLib ||= new Promise((res, rej) => {
     const s = document.createElement('script');
-    s.src = 'https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js';
+    // Vendored from https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js
+    // sha512-ZDSPMa/JM1D+7kdg2x3BsruQ6T/JpJo3jWDWkCZsP+5yVyp1KfESqLI+7RqB5k24F7p2cV7i2YHh/890y6P6Sw==
+    s.src = '/r11/vendor/qrcode-generator-1.4.4.min.js';
     s.onload = () => (window.qrcode ? res(window.qrcode) : rej(new Error('qr'))); s.onerror = rej;
     document.head.append(s);
   }));

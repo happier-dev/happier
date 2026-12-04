@@ -57,7 +57,7 @@ export function AnalyticsNotice() {
                         : 'Anonymous analytics unavailable.'}
             </span>
             <a
-                href="https://docs.happier.dev/legal/privacy#analytics-posthog"
+                href="https://docs.happier.dev/legal/privacy#website-analytics"
                 target="_blank"
                 rel="noreferrer"
                 className="underline underline-offset-2 transition-opacity hover:opacity-100"
