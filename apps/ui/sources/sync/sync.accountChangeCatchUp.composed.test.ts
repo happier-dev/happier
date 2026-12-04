@@ -1541,6 +1541,39 @@ describe('sync AccountChange catch-up projection', () => {
         expect(currentnessReads - before).toBe(connectedSocket ? 0 : 2);
     });
 
+    it('sends one AccountChange snapshot batch while opening visible Session keys with one worker', async () => {
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_SYNC_TUNING_JSON', JSON.stringify({ sessionListHydrationConcurrencyLimit: 1 }));
+        const [visibleA, visibleB, offscreen] = ['visible-change-a', 'visible-change-b', 'offscreen-change'] as const;
+        const ids = [visibleA, visibleB, offscreen] as readonly string[];
+        const physicalBatches: string[][] = [];
+        await restoreTestAccount({ connectedSocket: true, physicalRequest: (url, init) => {
+            if (new URL(url).pathname === '/v2/sessions/read-batch') {
+                const input = SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                if (input.sessionIds.some(id => ids.includes(id))) physicalBatches.push(input.sessionIds);
+            }
+            return undefined;
+        }, runtimeRequest: path => {
+            const id = path.split('/').at(-1)!;
+            return ids.includes(id) ? jsonResponse({ session: createPlainSessionCurrentProjectionRecordFixture({ id }) }) : undefined;
+        } });
+        if (!syncRuntime || !account) throw new Error('Expected restored Sync');
+        const { serverId } = account;
+        const { storage } = await import('./domains/state/storage');
+        const { retainVisibleSessionListSurfaces } = await import('./domains/session/sessionSurfaceVisibility');
+        const release = retainVisibleSessionListSurfaces(ids.slice(0, 2).map(sessionId => ({ serverId, sessionId })));
+        const runtime = syncRuntime as unknown as {
+            refreshListedSessionRows(serverId: string, sessionIds: readonly string[]): Promise<void>;
+        };
+        try {
+            await runtime.refreshListedSessionRows(serverId, ids);
+            expect(storage.getState().sessions[visibleA]?.id).toBe(visibleA);
+            expect(storage.getState().sessions[visibleB]?.id).toBe(visibleB);
+            expect(storage.getState().sessions[offscreen]).toBeUndefined();
+            expect(storage.getState().sessionListRowsByServerId[serverId]?.[offscreen]?.id).toBe(offscreen);
+            expect(physicalBatches.map(batch => batch.slice().sort())).toEqual([ids.slice().sort()]);
+        } finally { release(); }
+    });
+
     it.each([1, 2])('reuses only a socket row that covers AccountChange cursor %s', async (changeCursor) => {
         const id = 'socket-row-before-account-change';
         const row = {

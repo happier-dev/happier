@@ -4754,8 +4754,10 @@ class Sync {
         });
         const unreadable: string[] = [];
         try {
-            const projectionReads: Promise<void>[] = [];
-            const demandedHydrations: Array<() => Promise<void>> = [];
+            const reads: Promise<void>[] = [];
+            // Register the whole change set with the parts reader. Bound the
+            // local opening work after the shared HTTP snapshot has arrived.
+            const scheduleSessionOpening = createTaskLimiter(this.syncTuning.sessionListHydrationConcurrencyLimit);
             for (const sessionId of sessionIds) {
                 if (!this.isSessionHydrationDemanded(sessionId, serverId)) {
                     const changeCursor = changeCursors?.get(sessionId);
@@ -4767,29 +4769,23 @@ class Sync {
                             && (observed.exactListRowObservationCursor ?? -1) >= changeCursor
                             && row && readSessionListRowPlacementFacts(row)) continue;
                     }
-                    // Submit the logical set before awaiting admission. The shared
-                    // parts reader owns physical batching and its HTTP body budget;
-                    // a crypto worker window here fragments it into serial reads.
-                    projectionReads.push(this.refreshSessionListRowProjection(serverId, sessionId, accountCurrentnessSource));
+                    reads.push(this.refreshSessionListRowProjection(serverId, sessionId, accountCurrentnessSource));
                 } else {
-                    demandedHydrations.push(async () => {
-                        const result = await this.ensureSessionVisibleForMessageRoute(sessionId, {
-                            forceRefresh: true,
-                            hydrateMessages: false,
-                            accountCurrentnessSource,
-                            ...(serverId ? { serverId } : {}),
-                        });
+                    reads.push(this.ensureSessionVisibleForMessageRoute(sessionId, {
+                        forceRefresh: true,
+                        hydrateMessages: false,
+                        scheduleSessionOpening,
+                        accountCurrentnessSource,
+                        serverId,
+                    }).then(result => {
                         if (result.kind !== 'available') unreadable.push(sessionId);
-                    });
+                    }));
                 }
             }
             // Keep the finite witness alive for every admitted borrower, including
             // siblings still completing after a row fails. A failure still holds
             // the containing Account-change cursor for recovery.
-            const outcomes = await Promise.allSettled([
-                ...projectionReads,
-                runTasksWithLimit(demandedHydrations, this.syncTuning.sessionListHydrationConcurrencyLimit),
-            ]);
+            const outcomes = await Promise.allSettled(reads);
             for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
         } finally { accountCurrentnessSource.dispose(); }
         // The batch-read rows carry the Home's membership facts: place them in the
