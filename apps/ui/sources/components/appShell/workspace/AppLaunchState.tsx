@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Image, Platform, View } from 'react-native';
+import { Image, Platform, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { createLoadingMarkScene, loadingMarkSize } from '@happier-dev/brand/glyph-scene';
 
@@ -21,12 +21,15 @@ const CURTAIN_Z = 999;
  * Its own words (a credential wait) stay above the mark.
  */
 export const AppLaunchState = React.memo(function AppLaunchState(
-  { testID, children }: React.PropsWithChildren<Readonly<{ testID: string }>>,
+  { testID, children, onLayout }: React.PropsWithChildren<Readonly<{
+    testID: string;
+    onLayout?: (event: LayoutChangeEvent) => void;
+  }>>,
 ) {
   useLaunchCurtainHold(true);
   const phone = Platform.OS !== 'web';
   return (
-    <View testID={testID} style={phone ? styles.phoneState : styles.state} pointerEvents="box-none"
+    <View testID={testID} onLayout={onLayout} style={phone ? styles.phoneState : styles.state} pointerEvents="box-none"
       accessibilityRole="progressbar" accessibilityLabel={t('common.loading')}>
       {phone ? <View style={styles.mark} pointerEvents="none"><LaunchMark /></View> : null}
       {children}

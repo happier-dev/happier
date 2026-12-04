@@ -147,6 +147,34 @@ describe('supplied Home admission before shell mount', () => {
         }
     });
 
+    it('reveals Loading before a hidden desktop main window can verify its supplied Home', async () => {
+        const address = 'https://desktop-home.example.test:3041';
+        const mounted = vi.fn();
+        const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+        const invoke = vi.fn(async (command: string) => {
+            if (command === 'desktop_main_window_content_rendered') {
+                visibility.mockReturnValue('visible');
+                document.dispatchEvent(new Event('visibilitychange'));
+                return true;
+            }
+            return null;
+        });
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke, metadata: { currentWindow: { label: 'main' } } });
+        const { screen } = await mountFor(address, mounted);
+        try {
+            expect(runtimeFetch).not.toHaveBeenCalled();
+            expect(mounted).not.toHaveBeenCalled();
+            const loading = screen.findByTestId('app-boot-home-admission');
+            expect(loading).not.toBeNull();
+            await act(async () => {
+                loading?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1500, height: 918 } } });
+            });
+            await vi.waitFor(() => expect(runtimeFetch).toHaveBeenCalledWith(`${address}/health`, expect.any(Object)));
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each(['location', 'route'] as const)('selects the signed-in Artifact link Home from %s before mounting its signed-out landing and preserves the fragment for capture', async source => {
         const address = 'https://signed-link-destination.test';
         navigation.pathname = '/share/artifact/invite';

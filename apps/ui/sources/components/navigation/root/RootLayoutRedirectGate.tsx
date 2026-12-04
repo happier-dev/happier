@@ -1,5 +1,6 @@
 import { Redirect, router } from 'expo-router';
 import { useCurrentRouteParams, useCurrentRoutePathname, useCurrentRouteSegments } from '@/components/appShell/workspace/currentRouteLocation';
+import { AppLaunchState } from '@/components/appShell/workspace/AppLaunchState';
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { useAuth } from '@/auth/context/AuthContext';
@@ -28,7 +29,8 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
-import { isDesktopHost } from '@/utils/platform/desktopHost';
+import { desktopHostKind, isDesktopHost } from '@/utils/platform/desktopHost';
+import { useDesktopMainWindowContentReady } from '@/desktop/window/useDesktopMainWindowContentReady';
 import { WizardAuthReturnRouteContext } from '@/components/onboarding/state/wizardResume';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { admitOpaqueInternalReturnPath, tryAdmitInternalRouteHref, withInternalRouteQueryParams } from '@/utils/path/routeUtils';
@@ -226,6 +228,7 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
     children: React.ReactNode;
     serverUrlOverride?: string | null;
 }>): React.ReactElement | null {
+    const onContentLayout = useDesktopMainWindowContentReady();
     const { refreshFromActiveServer: refreshAuth } = useAuth();
     const activeServerSnapshot = useActiveServerSnapshot();
     const bootstrappedServerUrlRef = React.useRef(activeServerSnapshot.serverUrl ?? null);
@@ -307,6 +310,8 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
                         return;
                     }
                     const refusal = error instanceof HomeConnectRefusal ? error.result : undefined;
+                    console.warn('Supplied Home admission failed:', refusal?.kind ?? 'unexpected',
+                        refusal?.kind === 'unreachable' ? refusal.cause?.status : undefined);
                     const unreachable = refusal?.kind === 'unreachable'
                         ? describeUnreachableHome(toServerUrlDisplay(overrideAction.serverUrl))
                         : undefined;
@@ -329,7 +334,11 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
     }, [refreshAuth, serverUrlOverride]);
 
     if (isApplyingWebServerOverride) {
-        return null;
+        // The native main window waits for a content layout, and Home discovery waits
+        // for visibility. The boot Loading surface can reveal the window while the shell is held.
+        return serverUrlOverride === undefined && desktopHostKind() === 'tauri'
+            ? <AppLaunchState testID="app-boot-home-admission" onLayout={onContentLayout} />
+            : null;
     }
 
     return <WebServerOverrideNavigationContext.Provider value={navigation}>{children}</WebServerOverrideNavigationContext.Provider>;
