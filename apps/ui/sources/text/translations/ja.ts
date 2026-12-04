@@ -18347,6 +18347,7 @@ settingsSession: {
             sessionLine: ({ prs }: { prs: string | number }) => `リンク済み PR ${prs} 件`,
             mergedCount: ({ count }: { count: string | number }) => `マージ済み ${count} 件`,
             openSession: ({ title }: { title: string | number }) => `${title} を開く`,
+            outsideCount: ({ count }: { count: number }) => `外部セッション ${count} 件`,
             outcomesCaption: ({ count }: { count: string | number }) => `${count} 件のプルリクエスト`,
             funnelLabel: "セッションからマージ済み PR まで",
             funnelSessions: "Happier のセッション",

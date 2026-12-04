@@ -23,6 +23,7 @@ import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/act
 import { setRuntimeFetch, resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { t } from '@/text';
 import { OutsideBrowsePage, UsageExternalSessionCandidates, UsageOutsideSessions } from './UsageExternalSessionCandidates';
 import { UsageSourcesMachines } from './UsageSourcesWidget';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } from '@/sync/domains/machines/reachability/machineReachability';
@@ -448,6 +449,23 @@ describe('Usage shared outside-session candidates', () => {
         expect(shown()).toBeLessThan(12);
         await screen.pressByTestIdAsync('outside.more.toggle');
         expect(shown()).toBe(12);
+    });
+    it('draws a consented Source\'s outside sessions on Work as one counted row, never the list Sources draws (82 #6)', async () => {
+        const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'usage-account' }, isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }) };
+        const source = { serverId, machineId: 'machine-1', sourceId: 'source', agent: { pluginId: 'acme.review', localId: 'archive' },
+            externalSessionSource: { kind: 'archive' }, root: { kind: 'default' as const, path: '/root' },
+            consent: 'enabled' as const, status: 'ready' as const, coverage: 'unknown' as const, pendingCount: 0, asOfMs: null };
+        const transport = rpc.getMockImplementation();
+        rpc.mockImplementation(async call => call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST
+            ? { ok: true, candidates: Array.from({ length: 12 }, (_, index) => ({ remoteSessionId: `s${index}`, title: `Work ${index}`,
+                updatedAtMs: 1000 - index })), nextCursor: null } : transport?.(call));
+        const screen = await renderScreen(<UsageExternalSessionCandidates source={source} lifetime={lifetime} online summary testID="outside" />);
+        await waitForHomeGovernance(async () => { await flushHookEffects(); expect(screen.findByTestId('outside.summary')).toBeTruthy(); });
+        expect(screen.findByTestId('outside.continue.s0')).toBeNull();
+        const texts = screen.findByTestId('outside.summary')!.findAll(node => typeof node.props.children === 'string')
+            .map(node => node.props.children as string);
+        expect(texts).toContain(t('usage.board.work.outsideCount', { count: 12 }));
     });
     it('retains page Browse intent for an offscreen Source without mounting its controls', async () => {
         const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'usage-account' }, isCurrent: () => true,

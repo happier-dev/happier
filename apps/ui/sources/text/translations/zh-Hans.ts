@@ -17708,6 +17708,7 @@ settingsSession: {
             sessionLine: ({ prs }: { prs: string | number }) => `${prs} 个关联 PR`,
             mergedCount: ({ count }: { count: string | number }) => `已合并 ${count} 个`,
             openSession: ({ title }: { title: string | number }) => `打开 ${title}`,
+            outsideCount: ({ count }: { count: number }) => `${count} 个外部会话`,
             outcomesCaption: ({ count }: { count: string | number }) => `${count} 个拉取请求`,
             funnelLabel: "从会话到已合并 PR",
             funnelSessions: "Happier 会话",

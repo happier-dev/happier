@@ -18172,6 +18172,7 @@ settingsSession: {
             sessionLine: ({ prs }: { prs: string | number }) => `${prs} PRs vinculados`,
             mergedCount: ({ count }: { count: string | number }) => `${count} ${plural({ count: Number(count), singular: 'mesclado', plural: 'mesclados' })}`,
             openSession: ({ title }: { title: string | number }) => `Abrir ${title}`,
+            outsideCount: ({ count }: { count: number }) => `${count} ${Number(count) === 1 ? 'sessão externa' : 'sessões externas'}`,
             outcomesCaption: ({ count }: { count: string | number }) => `${count} pull requests`,
             funnelLabel: "Sessões até PRs mesclados",
             funnelSessions: "Sessões do Happier",

@@ -26,6 +26,7 @@ import { isMachineSelectableForFleet } from '@/sync/domains/machines/administrat
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { useUsageSourcesController } from './useUsageSources';
+import { useUsageOpenView } from '../usageDrill';
 import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
@@ -51,8 +52,12 @@ export function UsageExternalSessionCandidates(props: Readonly<{
     visible?: boolean;
     /** The Machine's home folder, so a session's project reads "~/code/app". */
     homeDir?: string;
-    /** Outside its Source's row (Work), the list names its Agent; under the Source row the row already does. */
-    namesAgent?: boolean;
+    /**
+     * Outside Sources (Work), history that arrived through consent is one counted row that opens Sources, which alone
+     * draws those rows, so the list is never drawn twice (USAGE-VISUAL-82 #6). A list asked for with Browse here
+     * still opens whole where it was asked for.
+     */
+    summary?: boolean;
     children?: (candidates: React.ReactNode) => React.ReactNode;
 }>) {
     const presentationActiveSignal = useLayoutPresentationSignal();
@@ -118,6 +123,8 @@ export function UsageExternalSessionCandidates(props: Readonly<{
         return () => { unsubscribe(); stop?.(); };
     }, [browseScope, historyAllowed, presentationActiveSignal]);
     const router = useRouter();
+    const openSources = useUsageOpenView('sources');
+    const theme = useUsagePluginTheme();
     const visible = props.visible !== false && !!target && props.lifetime.isCurrent();
     const outside = visible && historyAllowed ? listing.candidates.filter(candidate => !candidate.linkedSessionId) : [];
     const canContinue = listing.candidatesAuthoritative && props.online && linking === null;
@@ -158,9 +165,17 @@ export function UsageExternalSessionCandidates(props: Readonly<{
         title={t('externalSessions.browseTitle')} testID={`${props.testID}.browse`} disabled={!props.online}
         onPress={() => { void commands.invoke('browse'); }} /></View>);
     if (!outside.length) return render(null);
+    const browsedHere = browseIntent?.scope === browseScope;
+    if (props.summary && !browsedHere) return render(<HappierList accessibilityLabel={t('externalSessions.settingsTitle')}>
+        <HappierListItem theme={theme} testID={`${props.testID}.summary`} density="compact" title={usageAgentTitle(target!.agentId)}
+            detail={t('usage.board.work.outsideCount', { count: outside.length })}
+            icon={<UsageAgentMark agentId={target!.agentId} serverId={props.lifetime.scope.serverId} />}
+            accessibilityLabel={`${usageAgentTitle(target!.agentId)}: ${t('usage.board.work.outsideCount', { count: outside.length })}`}
+            onPress={openSources} />
+    </HappierList>);
     return render(<UsageOutsideCandidateList candidates={outside} agentId={target!.agentId} serverId={props.lifetime.scope.serverId}
         homeDir={props.homeDir} hasMore={!!listing.nextCursor} loadingMore={listing.loadingMore} linking={linking}
-        canContinue={canContinue} namesAgent={props.namesAgent === true} openOnArrival={browseIntent?.scope === browseScope} testID={props.testID}
+        canContinue={canContinue} openOnArrival={browsedHere} testID={props.testID}
         onContinue={key => { void commands.invoke(`continue:${key}`); }} onMore={() => { void commands.invoke('next'); }} />);
 }
 
@@ -179,7 +194,6 @@ function UsageOutsideCandidateList(props: Readonly<{
     loadingMore: boolean;
     linking: string | null;
     canContinue: boolean;
-    namesAgent: boolean;
     openOnArrival: boolean;
     testID: string;
     onContinue: (key: string) => void;
@@ -197,7 +211,7 @@ function UsageOutsideCandidateList(props: Readonly<{
     const title = t('externalSessions.settingsTitle');
     return <View testID={props.testID} style={styles.list}>
         <HappierList accessibilityLabel={title}>
-            <HappierListSection title={title} description={props.namesAgent ? usageAgentTitle(props.agentId) : undefined}>
+            <HappierListSection title={title}>
                 {rows.map((candidate, index) => {
                     const key = readExternalSessionBrowseCandidateKey(candidate);
                     const identity = resolveExternalSessionBrowseCandidateIdentityPresentation({ remoteSessionId: candidate.remoteSessionId,
@@ -232,7 +246,7 @@ function OutsideMachine(props: Readonly<{ machineId: string; online: boolean; li
             reason={t('usage.board.sources.dismissalsUnreadable')} /> : null}
         {snapshot.sources.filter(source => source.externalSessionSource && matchesUsageSourceAccountingScope(source, props.query.sources))
             .map(source => <UsageExternalSessionCandidates key={source.sourceId} source={source} online={props.online}
-                agentIds={props.query.agents} lifetime={props.lifetime} homeDir={props.homeDir} namesAgent testID={`${props.testID}.${source.sourceId}`} />)}
+                agentIds={props.query.agents} lifetime={props.lifetime} homeDir={props.homeDir} summary testID={`${props.testID}.${source.sourceId}`} />)}
     </View>;
 }
 

@@ -17938,6 +17938,7 @@ settingsSession: {
             sessionLine: ({ prs }: { prs: string | number }) => `${prs} PR liées`,
             mergedCount: ({ count }: { count: string | number }) => `${count} ${plural({ count: Number(count), singular: 'fusionnée', plural: 'fusionnées' })}`,
             openSession: ({ title }: { title: string | number }) => `Ouvrir ${title}`,
+            outsideCount: ({ count }: { count: number }) => `${count} ${Number(count) === 1 ? 'session externe' : 'sessions externes'}`,
             outcomesCaption: ({ count }: { count: string | number }) => `${count} ${Number(count) === 1 ? 'pull request' : 'pull requests'}`,
             funnelLabel: "Des sessions aux PR fusionnées",
             funnelSessions: "Sessions Happier",

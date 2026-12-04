@@ -18367,6 +18367,7 @@ settingsSession: {
         sessionLine: ({ prs }: { prs: string | number }) => `Powiązane PR: ${prs}`,
         mergedCount: ({ count }: { count: string | number }) => `${count} ${plural({ count: Number(count), one: 'scalony', few: 'scalone', many: 'scalonych' })}`,
         openSession: ({ title }: { title: string | number }) => `Otwórz ${title}`,
+        outsideCount: ({ count }: { count: number }) => `Sesje zewnętrzne: ${count}`,
         outcomesCaption: ({ count }: { count: string | number }) => `Pull requesty: ${count}`,
         funnelLabel: "Od sesji do scalonych PR",
         funnelSessions: "Sesje Happier",

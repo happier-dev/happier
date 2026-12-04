@@ -18213,6 +18213,7 @@ settingsSession: {
             sessionLine: ({ prs }: { prs: string | number }) => `${prs} verknüpfte PRs`,
             mergedCount: ({ count }: { count: string | number }) => `${count} gemergt`,
             openSession: ({ title }: { title: string | number }) => `${title} öffnen`,
+            outsideCount: ({ count }: { count: number }) => `${count} ${Number(count) === 1 ? 'externe Session' : 'externe Sessions'}`,
             outcomesCaption: ({ count }: { count: string | number }) => `${count} ${Number(count) === 1 ? 'Pull-Request' : 'Pull-Requests'}`,
             funnelLabel: "Sitzungen bis zu gemergten PRs",
             funnelSessions: "Happier-Sitzungen",

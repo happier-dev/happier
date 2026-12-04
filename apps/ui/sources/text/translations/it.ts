@@ -18439,6 +18439,7 @@ settingsSession: {
             sessionLine: ({ prs }: { prs: string | number }) => `${prs} PR collegate`,
             mergedCount: ({ count }: { count: string | number }) => `${count} ${plural({ count: Number(count), singular: 'integrata', plural: 'integrate' })}`,
             openSession: ({ title }: { title: string | number }) => `Apri ${title}`,
+            outsideCount: ({ count }: { count: number }) => `${count} ${Number(count) === 1 ? 'sessione esterna' : 'sessioni esterne'}`,
             outcomesCaption: ({ count }: { count: string | number }) => `${count} pull request`,
             funnelLabel: "Dalle sessioni alle PR unite",
             funnelSessions: "Sessioni Happier",

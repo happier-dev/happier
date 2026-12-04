@@ -18011,6 +18011,7 @@ settingsSession: {
             sessionLine: ({ prs }: { prs: string | number }) => `${prs} ${plural({ count: Number(prs), one: 'связанный PR', few: 'связанных PR', many: 'связанных PR' })}`,
             mergedCount: ({ count }: { count: string | number }) => `${count} ${plural({ count: Number(count), one: 'слит', few: 'слиты', many: 'слито' })}`,
             openSession: ({ title }: { title: string | number }) => `Открыть ${title}`,
+            outsideCount: ({ count }: { count: number }) => `Внешние сессии: ${count}`,
             outcomesCaption: ({ count }: { count: string | number }) => `${count} pull request`,
             funnelLabel: "От сессий до слитых PR",
             funnelSessions: "Сессии Happier",

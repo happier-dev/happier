@@ -21368,6 +21368,7 @@ const enUsage = {
       sessionLine: ({ prs }: { prs: string | number }) => `${prs} linked PRs`,
       mergedCount: ({ count }: { count: string | number }) => `${count} merged`,
       openSession: ({ title }: { title: string | number }) => `Open ${title}`,
+      outsideCount: ({ count }: { count: number }) => `${count} outside ${plural({ count: Number(count), singular: 'session', plural: 'sessions' })}`,
       outcomesCaption: ({ count }: { count: string | number }) => `${count} ${Number(count) === 1 ? 'pull request' : 'pull requests'}`,
       funnelLabel: "Sessions to merged PRs",
       funnelSessions: "Happier sessions",
