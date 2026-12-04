@@ -192,10 +192,10 @@ it("a Project's Deploy an app opens with that Project's code already chosen (jou
       coverage: { complete: true, nextCursor: null } }) : null },
   );
   try {
-    const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
+    const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
     const screen = await renderScreen(<NewAppScreen projectSourceId="source-invoices" />);
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.code:source-invoices')).toBeTruthy());
-    const yourCode = screen.findAllByType(SelectionTiles).find((node) => node.props.testIdPrefix === 'newApp.code');
+    const yourCode = screen.findAllByType(HappierRadioChoiceList).find((node) => node.props.testIDPrefix === 'newApp.code');
     expect(yourCode?.props.value).toBe('source-invoices');
     await screen.unmount();
   } finally {

@@ -30,7 +30,7 @@ import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
-import { HappierDecisionBlock, HappierInlineStateRow, HappierPressable, HappierRadioChoiceList, HappierSectionRule, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
+import { HappierDecisionBlock, HappierFieldRow, HappierInlineStateRow, HappierPressable, HappierRadioChoiceList, HappierSectionRule, type HappierRadioChoiceOption } from '@happier-dev/plugin-ui/presentation';
 import { useConnectedAccountTargetLabel } from '@/components/settings/connectedServices/account/useConnectedAccountTargetLabel';
 import { storage } from '@/sync/domains/state/storage';
 import { projectPluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -1868,27 +1868,33 @@ export const DeploymentEnvironmentDraft = React.memo(
           >{whatRunsRows}</ItemGroup>}
           {extraGroups}
     </>;
+    const whoMayDeployControl = (
+      <DeploymentDeployerFields mode={deployerMode} principals={deployerPrincipals}
+        scope={props.lifetime?.scope ?? null} lifetime={props.lifetime} source={source}
+        owner={projectSelection && 'newProject' in projectSelection ? projectSelection.newProject.owner : undefined} editable disabled={saving}
+        onModeChange={setDeployerMode} onChangePrincipals={setDeployerPrincipals} />
+    );
+    const productionControl = (
+      <Item
+        testID="project-deployments.draft.production"
+        title={t('projects.deployments.production')}
+        subtitle={t('projects.deployments.productionHint')}
+        rightElement={
+          <Switch value={production} disabled={props.createProduction} onValueChange={setProductionChoice} />
+        }
+        onPress={props.createProduction ? undefined : () => setProductionChoice(!production)}
+        showChevron={false}
+      />
+    );
     const deployerGroups = <>
           <ItemGroup
             title={t('projects.deployments.whoMayDeploy')}
             description={t('projects.deployments.whoMayDeployDescription')}
           >
-            <DeploymentDeployerFields mode={deployerMode} principals={deployerPrincipals}
-              scope={props.lifetime?.scope ?? null} lifetime={props.lifetime} source={source}
-              owner={projectSelection && 'newProject' in projectSelection ? projectSelection.newProject.owner : undefined} editable disabled={saving}
-              onModeChange={setDeployerMode} onChangePrincipals={setDeployerPrincipals} />
+            {whoMayDeployControl}
           </ItemGroup>
           <ItemGroup>
-            <Item
-              testID="project-deployments.draft.production"
-              title={t('projects.deployments.production')}
-              subtitle={t('projects.deployments.productionHint')}
-              rightElement={
-                <Switch value={production} disabled={props.createProduction} onValueChange={setProductionChoice} />
-              }
-              onPress={props.createProduction ? undefined : () => setProductionChoice(!production)}
-              showChevron={false}
-            />
+            {productionControl}
           </ItemGroup>
     </>;
 
@@ -2010,19 +2016,34 @@ export const DeploymentEnvironmentDraft = React.memo(
         />
         <View key="place" testID="project-deployments.draft.map.place" style={styles.setupSection}>
           <FieldCardRowsContext.Provider value>
-            {placeMachine ? (machineEmpty ?? controllerField) : null}
+            {(() => {
+              const targetControl = placeMachine ? (machineEmpty ?? controllerField) : onPlatform ? platformEditor : null;
+              const companionControl = props.alwaysOnSlot ?? retentionChoice;
+              if (targetControl && companionControl) {
+                return (
+                  <HappierFieldRow testID="project-deployments.draft.pair.target">
+                    {[targetControl, companionControl]}
+                  </HappierFieldRow>
+                );
+              }
+              return <>{targetControl}{companionControl}</>;
+            })()}
             {placeMachine ? hostNeedsSetupLine : null}
-            {onPlatform ? platformEditor : null}
-            {props.alwaysOnSlot}
+            {placeMachine && onPlatform ? platformEditor : null}
+            {props.alwaysOnSlot && retentionChoice ? retentionChoice : null}
+            <HappierFieldRow testID="project-deployments.draft.pair.environment">
+              {[
+                <Item key="env" testID="project-deployments.draft.name" title={t('projects.deployments.name')} accessoryLayout="adaptive"
+                  showChevron={false} rightElement={<FieldTextInput testID="project-deployments.draft.nameField"
+                    accessibilityLabel={t('projects.deployments.name')} value={name} onChangeText={setName}
+                    placeholder={t('projects.deployments.newEnvironment')} />} />,
+                <View key="who">{whoMayDeployControl}</View>,
+              ]}
+            </HappierFieldRow>
+            {moreSettings}
             <ItemGroup header="none">
-              <Item testID="project-deployments.draft.name" title={t('projects.deployments.name')} accessoryLayout="adaptive"
-                showChevron={false} rightElement={<FieldTextInput testID="project-deployments.draft.nameField"
-                  accessibilityLabel={t('projects.deployments.name')} value={name} onChangeText={setName}
-                  placeholder={t('projects.deployments.newEnvironment')} />} />
-              {retentionChoice}
-              {moreSettings}
+              {productionControl}
             </ItemGroup>
-            {deployerGroups}
           </FieldCardRowsContext.Provider>
         </View>
       </View>
@@ -2126,7 +2147,7 @@ export const DeploymentEnvironmentDraft = React.memo(
             // card's topology never flips while its reads settle.
             <View style={draftStep === 'deploying' ? null : styles.hiddenStep}>
               <ItemGroup testID="project-deployments.draft.handoff.card"
-                {...(handoffPhase?.phase === 'cancelled' || handoffPhase?.phase === 'unconfirmed'
+                {...(handoffPhase?.phase === 'unconfirmed'
                   ? { surface: 'none' as const, header: 'none' as const } : {})}>
                 <DeploymentFirstDeployCard serverId={props.lifetime.scope.serverId} projectSourceId={handoff.projectSourceId}
                   environmentId={handoff.environmentId} accountId={props.lifetime.scope.accountId} phone={props.phone}

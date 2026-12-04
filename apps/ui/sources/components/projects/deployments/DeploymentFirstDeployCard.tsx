@@ -227,7 +227,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     ) {
       const providerUrl = platformObs.urls?.[0] ?? null;
       return {
-        text: `Pushed to ${props.platformTitle}. ${props.platformTitle} builds it on its side.`,
+        text: t('newApp.deploy.liveProviderBuildCaption', { platform: props.platformTitle }),
         ...(providerUrl ? {
           trailing: (
             <TextLinkButton
@@ -351,7 +351,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
         ? t('projects.deployments.domainDnsRowMissing')
         : t('projects.deployments.domainStateSettingUp'),
       hint: activeReceipt?.content.platform
-        ? 'Add the CNAME at your DNS host. It usually works within minutes; Happier checks it for you.'
+        ? t('newApp.deploy.liveDnsCnameHint')
         : t('projects.deployments.domainDnsMissingBody', { machine: servingMachineName }),
       action: {
         label: t('projects.deployments.domainCheckAgain'),
@@ -369,7 +369,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
         text: formatDeploymentLiveAddress(liveUrl),
         ...(healthWarming ? {
           leading: <ActivityIndicator size="small" color={theme.colors.text.primary} testID="newApp.deploy.live.warmingSpinner" />,
-          statusNote: 'answers soon',
+          statusNote: t('newApp.deploy.liveAnswersSoon'),
         } : {}),
         attention: null,
         actions: (
@@ -385,7 +385,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     }
     if (serving && !activeReceipt?.content.platform) {
       return {
-        text: `No address yet · it answers on ${servingMachineName}`,
+        text: t('newApp.deploy.liveNoAddress', { machine: servingMachineName }),
         muted: true,
         attention: null,
         actions: (
@@ -393,7 +393,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
             testID="newApp.deploy.live.addAddress"
             size="small"
             display="secondary"
-            title="Add an address"
+            title={t('newApp.deploy.liveAddAddress')}
             onPress={props.onAddAddress ?? props.onOpenEnvironment}
           />
         ),
