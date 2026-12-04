@@ -6,7 +6,7 @@ import { useGitHubStars } from '../../components/useGitHubStars';
 import {
     R11_MEGA_DOORS,
     FEATURE_COUNT,
-    R11_MEGA_GROUPS,
+    FEATURE_GROUPS,
     R11_TOP_LINKS,
     resolveSiteLink,
 } from '../navigation';
@@ -335,7 +335,7 @@ export function R11Nav({ activeSlug = '' }: R11NavProps) {
                 >
                     <div className="mega__in mega__in--r11">
                         <div className="mega__groups mega__groups--r11">
-                            {R11_MEGA_GROUPS.map((group) => (
+                            {FEATURE_GROUPS.map((group) => (
                                 <section key={group.id} className="mega__g" aria-labelledby={`mg-${group.id}`}>
                                     <h2 id={`mg-${group.id}`}>{group.label}</h2>
                                     <ul>
@@ -386,7 +386,7 @@ export function R11Nav({ activeSlug = '' }: R11NavProps) {
                     </div>
                 </div>
 
-                {/* Desktop 2x3 Use cases dropdown */}
+                {/* Desktop Use cases dropdown: every use case (useCases.ts), then the /use-cases index */}
                 <div
                     id="r11-uc"
                     ref={ucRef}
@@ -416,6 +416,12 @@ export function R11Nav({ activeSlug = '' }: R11NavProps) {
                                 );
                             })}
                         </ul>
+                        <div className="mega__ag-foot">
+                            <a className="mega__ag-all" aria-current={activeSlug === 'use-cases' ? 'page' : undefined} {...linkProps('/use-cases')}>
+                                <span>All {USE_CASES.length} use cases on one page</span>
+                                {ARROW_SVG}
+                            </a>
+                        </div>
                     </div>
                 </div>
 
@@ -529,7 +535,7 @@ export function R11Nav({ activeSlug = '' }: R11NavProps) {
                             })}
                         </div>
 
-                        {R11_MEGA_GROUPS.map((group) => {
+                        {FEATURE_GROUPS.map((group) => {
                             const isOpen = openGroup === group.id;
                             return (
                                 <section key={group.id} className={`navsheet__g${isOpen ? ' is-open' : ''}`}>
@@ -567,6 +573,19 @@ export function R11Nav({ activeSlug = '' }: R11NavProps) {
                         </a>
 
                         {[
+                            {
+                                id: 'uc',
+                                label: 'Use cases',
+                                count: USE_CASES.length,
+                                all: { href: '/use-cases', label: `All ${USE_CASES.length} use cases` },
+                                items: USE_CASES.map((uc) => ({
+                                    key: uc.slug,
+                                    href: `/use-cases/${uc.slug}`,
+                                    icon: <canvas data-mi={uc.icon} aria-hidden="true" />,
+                                    title: <b>{uc.label}</b>,
+                                    hint: uc.hint,
+                                })),
+                            },
                             {
                                 id: 'agents',
                                 label: 'Agents',

@@ -2,13 +2,16 @@ import { NAMED_AGENTS } from '../r11/agentRoster';
 import { Island } from '../islands';
 import { R11Layout } from '../r11/components/R11Layout';
 import { R11PageBootIsland } from '../r11/components/R11PageBootIsland';
-import { FEATURE_COUNT, R11_MEGA_DOORS, R11_MEGA_GROUPS } from '../r11/navigation';
+import { FEATURE_COUNT, FEATURE_GROUPS, R11_MEGA_DOORS } from '../r11/navigation';
+import { extrasListHTML } from '../r11/editorialRenderer';
+import { escapeHtml } from '../r11/engines/publicWalls';
 import { STYLE } from '../r11/pages/html/features';
 import { ZERO_TWO } from '../r11/engines/alpha-shim.js';
 
 /**
- * All Happier 0.3 features hub, grouped in the same 6 balanced families as
- * the R11 mega-menu, plus the featured Software Factory, Why Happier, and Plans doors.
+ * All Happier 0.3 features: the featured doors, then the five catalog groups (navigation.ts FEATURE_GROUPS, the same
+ * groups as the Features menu and the home map), each drawn by the shared feature list (editorialRenderer `extrasListHTML`).
+ * Each group's section id is its anchor (`/features#anywhere`).
  */
 export function FeaturesHubPage() {
     const featuredDoors = R11_MEGA_DOORS.filter((d) => !d.isAll);
@@ -79,40 +82,25 @@ export function FeaturesHubPage() {
                     </div>
                 </section>
 
-                {R11_MEGA_GROUPS.map((group) => (
+                {FEATURE_GROUPS.map((group) => (
                     <section key={group.id} id={group.id} className="ed-sec" style={{ paddingTop: 72 }} aria-labelledby={`fg-${group.id}`}>
                         <div className="wrap">
-                            <div className="ed-head" style={{ marginBottom: 28 }}>
-                                <h2 id={`fg-${group.id}`} style={{ fontSize: 'var(--fs-stop)' }}>
-                                    {group.label}
-                                </h2>
+                            <div className="ed-head" data-quiet="">
+                                <h2 id={`fg-${group.id}`}>{group.label}</h2>
+                                <p className="ed-lede">{group.say}</p>
                             </div>
-                            <ul
-                                className="ed-ex"
-                                style={{
-                                    display: 'grid',
-                                    gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
-                                    gap: 16,
-                                    listStyle: 'none',
-                                    padding: 0,
-                                    margin: 0,
+                            <div
+                                dangerouslySetInnerHTML={{
+                                    __html: extrasListHTML(
+                                        group.items.map((item) => ({
+                                            icon: item.icon,
+                                            title: escapeHtml(item.label),
+                                            text: escapeHtml(item.hint),
+                                            href: item.href,
+                                        })),
+                                    ),
                                 }}
-                            >
-                                {group.items.map((item) => (
-                                    <li key={item.slug} className="ed-ex__item ed-ex__item--link">
-                                        <a className="ed-ex__link" href={item.href}>
-                                            <canvas data-dot-icon={item.icon} data-size={36} aria-hidden="true" />
-                                            <h3>
-                                                {item.label}
-                                                <span className="ed-ex__go" aria-hidden="true">
-                                                    →
-                                                </span>
-                                            </h3>
-                                            <p>{item.hint}</p>
-                                        </a>
-                                    </li>
-                                ))}
-                            </ul>
+                            />
                         </div>
                     </section>
                 ))}

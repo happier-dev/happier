@@ -100,16 +100,20 @@ html.wl-lock { overflow: hidden; }
 .labmode__menu small { font-size: 12px; color: var(--fg-3); }
 @media (prefers-reduced-motion: reduce) { .wl-dialog, .labmode__menu { transition: none; animation: none; } }
 
-/* ── R11 Features mega-menu: 6 balanced groups (3x2, zero empty slot), compact MacBook height, 4 tight right doors ── */
+/* ── R11 Features mega-menu: the five catalog groups (navigation.ts FEATURE_GROUPS) as five columns, in the home map's
+   order, and the doors in one row under them. Narrower desktops keep three columns, so Run and Ship start a second row. ── */
 .mega--r11 { max-height: calc(100vh - 82px); overflow-y: auto; }
-.mega__in--r11 { padding: 24px; gap: 24px; align-items: start; grid-template-columns: minmax(0, 1fr) 272px; }
-.mega__groups--r11 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 20px; row-gap: 18px; padding: 0; }
+.mega__in--r11 { padding: 22px 20px 20px; gap: 18px; align-items: start; grid-template-columns: minmax(0, 1fr); }
+.mega__groups--r11 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); column-gap: 8px; row-gap: 18px; padding: 0; }
 .mega__groups--r11 .mega__g h2 { margin: 0 0 6px; padding-left: 6px; font-size: 12px; }
 .mega__groups--r11 .mega__g ul { gap: 1px; }
-.mega__groups--r11 .mega__i { padding: 6px 8px; gap: 10px; }
+/* A title-only index: each feature's short line is on /features and the home map; five columns have no room for it. */
+.mega__groups--r11 .mega__i { padding: 6px 8px; gap: 10px; grid-template-columns: 20px minmax(0, 1fr); align-items: center; }
+.mega__groups--r11 .mega__i canvas { width: 20px; height: 20px; margin-top: 0; }
 .mega__groups--r11 .mega__i b { font-size: 13.5px; line-height: 1.25; }
-.mega__groups--r11 .mega__i small { font-size: 12px; line-height: 1.3; margin-top: 1px; }
-.mega__doors--r11 { display: grid; gap: 10px; align-content: start; width: 100%; padding: 0; border-left: 0; background: transparent; }
+.mega__groups--r11 .mega__i small { display: none; }
+.mega__doors--r11 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; align-content: start; width: 100%; padding: 18px 0 0; border-left: 0; border-top: 1px solid var(--line); background: transparent; }
+@media (max-width: 1199px) { .mega__groups--r11, .mega__doors--r11 { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .r11-door { display: flex; flex-direction: column; gap: 6px; padding: 13px 14px; border-radius: 14px; border: 1px solid var(--line);
   background: radial-gradient(120% 90% at 10% 0%, color-mix(in srgb, var(--tint, var(--sun)) 12%, transparent), transparent 65%), var(--fill);
   color: inherit; text-decoration: none; transition: border-color .2s, background-color .2s, transform .2s var(--ease-out); }
@@ -148,11 +152,3 @@ html.wl-lock { overflow: hidden; }
 .mega--store { width: min(700px, calc(100vw - 24px)); }
 .mega__store-grid .mega__uc-item small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .navsheet__more { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 6px; font-size: 15px; color: var(--fg-2); }
-/* Models and Ship span both lower rows, so Build on Happier (last group) sits right under Compute & workspaces. */
-.mega__groups--r11 > [aria-labelledby="mg-models"], .mega__groups--r11 > [aria-labelledby="mg-ship"] { grid-row: span 2; }
-/* Short screens drop the hints; each row is then one line, so the icon is a touch smaller and centred on its title. */
-@media (max-height: 899px) {
-  .mega__groups--r11 .mega__i small { display: none; }
-  .mega__groups--r11 .mega__i { grid-template-columns: 20px minmax(0, 1fr); align-items: center; }
-  .mega__groups--r11 .mega__i canvas { width: 20px; height: 20px; margin-top: 0; }
-}

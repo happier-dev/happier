@@ -8,11 +8,12 @@ import { NAMED_AGENTS } from './agentRoster';
  * stays green across all localized and English-only routes.
  */
 
-export type MegaItem = {
+export type FeatureItem = {
     slug: string;
     href: string;
     icon: string;
     label: string;
+    /** One short line: the menu column, the home map and the /features list all show it. */
     hint: string;
     /**
      * `door`: the Features menu shows this page behind a right-column door that already links it instead of in its
@@ -21,10 +22,15 @@ export type MegaItem = {
     menu?: 'door';
 };
 
-export type MegaGroup = {
+export type FeatureGroup = {
+    /** Also the group's anchor on /features (`/features#anywhere`) and in every feature page's crumb. */
     id: string;
     label: string;
-    items: MegaItem[];
+    /** The group's job, one sentence (home map, /features section head). */
+    say: string;
+    /** The pages the home map names first for this group. */
+    lead: string[];
+    items: FeatureItem[];
 };
 
 export type MegaDoor = {
@@ -88,10 +94,17 @@ export function featureHrefFor(slug: string): string {
     return `/features/${slug}`;
 }
 
-export const R11_MEGA_GROUPS: MegaGroup[] = [
+/**
+ * The feature catalog: five groups, each feature in exactly one. This is the one owner of a feature's group, name, short
+ * line and icon. The Features menu and phone menu (R11Nav), the /features hub, the home map (engines/home-long.js), the
+ * short home and every feature page's crumb (engines/features-index.js derives GROUPS and FEATURES from it) read it.
+ */
+export const FEATURE_GROUPS: FeatureGroup[] = [
     {
         id: 'build',
         label: 'Build with agents',
+        say: 'Agents, Bots and Workflows that plan, build and review the work.',
+        lead: ['sessions', 'design'],
         items: [
             { slug: 'agents', href: '/features/agents', icon: 'subagents', label: 'Agents and subagents', hint: `${NAMED_AGENTS.length} coding agents working together` },
             { slug: 'sessions', href: '/features/sessions', icon: 'chat', label: 'Sessions', hint: 'Queue, steer, fork & organize' },
@@ -106,75 +119,70 @@ export const R11_MEGA_GROUPS: MegaGroup[] = [
     {
         id: 'together',
         label: 'Work together',
+        say: 'People, Bots and sessions in the same conversation, wherever it started.',
+        lead: ['boards', 'teams'],
         items: [
             { slug: 'discussions', href: '/features/discussions', icon: 'chat', label: 'Discussions', hint: 'People, Bots & agents in one room' },
             { slug: 'boards', href: '/features/boards', icon: 'apps', label: 'Boards & widgets', hint: 'Kanban, dashboards & custom HTML' },
             { slug: 'artifacts', href: '/features/artifacts', icon: 'bookmark', label: 'Artifacts', hint: 'Versioned docs, comments & sharing' },
             { slug: 'channels', href: '/features/channels', icon: 'channels', label: 'Channels', hint: 'Slack, Discord, Telegram & more' },
             { slug: 'teams', href: '/features/teams', icon: 'team', label: 'Teams and sharing', hint: 'Share sessions, machines & keys' },
-            { slug: 'voice', href: '/features/voice', icon: 'voice', label: 'Voice', hint: 'Talk it through, hands free' },
             { slug: 'profiles', href: '/features/profiles', icon: 'team', label: 'Public profiles', hint: 'Activity cards & README badges' },
         ],
     },
     {
         id: 'hands',
         label: 'Hands on',
+        say: 'See what the agent sees, and take over whenever you want.',
+        lead: ['mobile', 'voice'],
         items: [
             { slug: 'computer-use', href: '/features/computer-use', icon: 'pointer', label: 'Computer use', hint: 'See and drive any real desktop' },
             { slug: 'desktop', href: '/features/desktop', icon: 'apps', label: 'Desktop notch & tray', hint: 'Notch HUD, menu bar & capture' },
-            { slug: 'mobile', href: '/features/mobile', icon: 'voice', label: 'Mobile & tablet', hint: 'iPhone, iPad & Android apps' },
+            { slug: 'mobile', href: '/features/mobile', icon: 'phone', label: 'Mobile & tablet', hint: 'iPhone, iPad & Android apps' },
+            { slug: 'voice', href: '/features/voice', icon: 'voice', label: 'Voice', hint: 'Talk it through, hands free' },
             { slug: 'browser', href: '/features/browser', icon: 'browser', label: 'Browser preview', hint: 'Watch it test the page it built' },
             { slug: 'terminal', href: '/features/terminal', icon: 'terminal', label: 'Terminal', hint: 'Tabs, splits and phone D-pad' },
             { slug: 'files', href: '/features/files', icon: 'file', label: 'Files and editor', hint: 'Read, edit, diff and commit' },
-            { slug: 'search', href: '/features/search', icon: 'search', label: 'Search and find', hint: 'Find any session, file or command' },
+            { slug: 'search', href: '/features/search', icon: 'search', label: 'Search & command palette', hint: 'Find any session, file or command' },
         ],
     },
     {
-        id: 'compute',
-        label: 'Compute & workspaces',
+        id: 'anywhere',
+        label: 'Run anywhere',
+        say: 'Your machines, your models and your keys, set up once.',
+        lead: ['always-on', 'machines'],
         items: [
             { slug: 'machines', href: '/features/machines', icon: 'machines', label: 'Machines and sandboxes', hint: 'VMs, containers & cloud sandboxes' },
             { slug: 'remote-workspaces', href: '/features/remote-workspaces', icon: 'folder', label: 'Remote workspaces', hint: 'Open remote folders over SSH' },
-            { slug: 'servers', href: '/features/servers', icon: 'server', label: 'Servers', hint: 'Provision & harden your own VPS' },
             { slug: 'always-on', href: '/features/always-on', icon: 'clock', label: 'Always-On', hint: 'Answers while your laptop sleeps' },
-        ],
-    },
-    {
-        id: 'models',
-        label: 'Models, keys & plugins',
-        items: [
             { slug: 'providers', href: '/features/providers', icon: 'cube', label: 'Model providers', hint: 'Gateways, APIs & local models' },
             { slug: 'usage', href: '/features/usage-limits', icon: 'gauge', label: 'Usage and cost', hint: 'Spend, quotas & account pools' },
             { slug: 'secrets', href: '/features/secrets', icon: 'key', label: 'Credentials and secrets', hint: 'Services, pools & sealed secrets' },
-            { slug: 'plugins', href: '/features/plugins', icon: 'apps', label: 'Plugins, MCP & Code Mode', hint: 'MCP servers, skills & Code Mode' },
+            { slug: 'plugins', href: '/features/plugins', icon: 'cube', label: 'Plugins, MCP & Code Mode', hint: 'MCP servers, skills & Code Mode' },
+            { slug: 'extensibility', href: '/features/extensibility', icon: 'apps', label: 'Extensibility & Plugin SDK', hint: 'Build agents, UI and plugins' },
+            { slug: 'cli-sdk', href: '/features/cli-sdk', icon: 'terminal', label: 'CLI, API & SDK', hint: 'Drive Happier from scripts' },
         ],
     },
     {
         id: 'ship',
         label: 'Ship and operate',
+        say: 'Deploy what you built, see how people use it, and fix it when it breaks.',
+        lead: ['deployments', 'insights'],
         items: [
             { slug: 'deployments', href: '/features/deployments', icon: 'rocket', label: 'Deployments', hint: 'Repo to production, with previews' },
+            { slug: 'servers', href: '/features/servers', icon: 'server', label: 'Servers', hint: 'Provision & harden your own VPS' },
             { slug: 'databases', href: '/features/databases', icon: 'database', label: 'Databases', hint: 'Deploy, inspect, tune & back up' },
             { slug: 'monitoring', href: '/features/monitoring', icon: 'pulse', label: 'Monitoring', hint: 'Health checks, alerts & triage' },
             { slug: 'telemetry', href: '/features/telemetry', icon: 'capture', label: 'Telemetry', hint: 'Traces, logs & queries from your apps' },
             { slug: 'insights', href: '/features/insights', icon: 'chart', label: 'Insights', hint: 'Product analytics tied to every deploy' },
             { slug: 'growth', href: '/features/growth', icon: 'target', label: 'Growth', hint: 'SEO checks after deploys & approved posts' },
-            { slug: 'self-hosting', href: '/features/self-hosting', icon: 'cloud', label: 'Self-hosting and Home', hint: 'Run your own Home, one command', menu: 'door' },
-        ],
-    },
-    {
-        // Last in the list so the Features menu places it under Compute & workspaces (models and ship span both rows).
-        id: 'extend',
-        label: 'Build on Happier',
-        items: [
-            { slug: 'extensibility', href: '/features/extensibility', icon: 'cube', label: 'Extensibility & Plugin SDK', hint: 'Build agents, UI and plugins' },
-            { slug: 'cli-sdk', href: '/features/cli-sdk', icon: 'terminal', label: 'CLI, API & SDK', hint: 'Drive Happier from scripts' },
+            { slug: 'self-hosting', href: '/features/self-hosting', icon: 'homes', label: 'Self-hosting & Homes', hint: 'Run your own Home, one command', menu: 'door' },
         ],
     },
 ];
 
 /** How many feature pages the menu lists: every count on the site reads this, never a literal. */
-export const FEATURE_COUNT = R11_MEGA_GROUPS.reduce((n, group) => n + group.items.length, 0);
+export const FEATURE_COUNT = FEATURE_GROUPS.reduce((n, group) => n + group.items.length, 0);
 
 export const R11_MEGA_DOORS: MegaDoor[] = [
     {
