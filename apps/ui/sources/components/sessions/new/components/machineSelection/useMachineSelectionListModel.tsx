@@ -69,7 +69,7 @@ import {
     temporaryComputerTargetOptionKey,
 } from './temporaryComputerTargetIdentity';
 import { showTemporaryComputerExpiryModal } from './TemporaryComputerExpiryModal';
-import { foldOfflineWorkers, useOfflineWorkerSectionState } from './foldOfflineWorkers';
+import { foldOfflineWorkers, useOfflineWorkerSectionState, type LazyFoldedOfflineSection } from './foldOfflineWorkers';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { getMachineDisplayName, isMachineDisplayNamePending, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
@@ -650,6 +650,42 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
     // Each row's handlers are reached through `handlersRef`, so only row facts may rebuild the model:
     // the popover overlay re-invokes its content per render and rebuilds these rows with fresh closures.
     const temporaryComputersKey = JSON.stringify(params.temporaryComputers ?? null);
+    // Compute managed wake and offline-only classification once per fleet snapshot so folded
+    // offline rows are not materialized into full SelectionListOptions until expanded or searched.
+    const { managedWakeByServerId, offlineOnlyMachineIdsByServerId } = React.useMemo(() => {
+        const wakeByServer: Record<string, Record<string, 'asleep' | 'starting'>> = {};
+        const offlineByServer: Record<string, string[]> = {};
+        for (const group of params.groups) {
+            const scope = scopeForServer(group.serverId);
+            const enrolledById = machinesByEnrolledMachineIdByServerId[group.serverId];
+            const wakeMap: Record<string, 'asleep' | 'starting'> = {};
+            const offlineIds: string[] = [];
+            for (const machine of group.machines) {
+                const eligibility = resolveMachineDestinationPurposeEligibility(
+                    purpose,
+                    resolveMachinePlacementFacts?.(machine, group.serverId),
+                    machine,
+                    scope,
+                );
+                if (eligibility.eligible && eligibility.managedWake) {
+                    wakeMap[machine.id] = eligibility.managedWake;
+                }
+                // A machine with a native power word (Asleep, Starting, Stopping) is not offline: it stays named in place,
+                // as in the rail, and is never counted under "N machines offline".
+                if (!hasNativePowerWord(machine, enrolledById?.[machine.id])
+                    && isBlockedOnlyByPresence(eligibility, resolveMachinePickerPresence(machine, undefined, scope))) {
+                    offlineIds.push(machine.id);
+                }
+            }
+            wakeByServer[group.serverId] = wakeMap;
+            offlineByServer[group.serverId] = offlineIds;
+        }
+        return { managedWakeByServerId: wakeByServer, offlineOnlyMachineIdsByServerId: offlineByServer };
+    },
+    // Request reachability changes presence without any Machine row change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [params.groups, purpose, resolveMachinePlacementFacts, presenceKey, scopeForServer, machinesByEnrolledMachineIdByServerId]);
+
     // A real arrival for one Machine rebuilds this model; every row whose facts stand keeps its option, so the
     // list redraws only the rows that changed (its row retention compares options by identity).
     const rowOptionsRef = React.useRef(new Map<string, RetainedMachineOption>());
@@ -657,6 +693,8 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         // Only existing Machine drafts and managed configuration/draft offers are presentation.
         // Pool resolution, enrollment, acquisition and favourite accessories stay outside this set.
         const presentationOptionIds = new Set<string>();
+        const lazyFoldedBySectionId = new Map<string, LazyFoldedOfflineSection>();
+        const deferredSelectedOption: { resolve: (() => SelectionListOption) | null } = { resolve: null };
         const previousRowOptions = rowOptionsRef.current;
         const nextRowOptions = new Map<string, RetainedMachineOption>();
         rowOptionsRef.current = nextRowOptions;
@@ -1052,6 +1090,8 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         if (params.groups.length === 0 && !hasPools) {
             return {
                 presentationOptionIds,
+                lazyFoldedBySectionId,
+                resolveDeferredSelectedOption: deferredSelectedOption.resolve,
                 selectedOptionId: managedOptionId ?? (temporaryComputer?.selected ? temporaryComputerOptionId : null),
                 rootStep: {
                     id: 'machine-root',
@@ -1080,21 +1120,17 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                 includeSelectedUnavailableMachineId: params.includeSelectedUnavailableMachineId,
             });
 
-            const sections: SelectionListSectionDescriptor[] = bucketModel.buckets.map((bucket) => ({
-                kind: 'static',
-                id: bucket.key ?? bucket.id,
-                title: bucket.id === 'shared'
-                    ? describeMachineSharedGroupTitle(bucket.custodian)
-                    : params.sectionTitles?.[bucket.id] === null ? undefined
-                    : params.sectionTitles?.[bucket.id] ?? bucketTitle(bucket.id),
-                options: bucket.machines.map((machine) => {
+            const offlineIdSet = new Set(offlineOnlyMachineIdsByServerId[group.serverId] ?? []);
+            const sections: SelectionListSectionDescriptor[] = bucketModel.buckets.map((bucket) => {
+                const sectionId = bucket.key ?? bucket.id;
+                const buildBucketOption = (machine: TMachine): SelectionListOption => {
                     const availability = resolveRowAvailability(machine, group.serverId, params.resolveMachineAvailability, purpose, resolveMachinePlacementFacts, params.workerSubject, scopeForServer(group.serverId));
                     const presentation = params.resolveMachinePresentation?.(machine);
                     const isFavorite = bucketModel.favoriteMachineIdSet.has(machine.id);
-                    presentationOptionIds.add(machine.id);
+                    const copySetupKey = availability.copySetupAction ? JSON.stringify(availability.copySetupAction) : null;
                     return retainMachineRowOption(previousRowOptions, nextRowOptions, `${group.serverId}|${bucket.id}|${machine.id}`, [
                         machine, group.serverId, params.serverId, presentation?.title, presentation?.subtitle, machineNames.get(machine.id),
-                        availability.selectable, availability.reason, JSON.stringify(availability.copySetupAction ?? null), params.workerPlacement?.workspace,
+                        availability.selectable, availability.reason, copySetupKey, params.workerPlacement?.workspace,
                         machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id], bucket.id === 'shared', isFavorite,
                         params.showCliGlyphs, params.autoDetectCliGlyphs, params.showFavorites, favoriteToggle, params.testIdPrefix, scopeForServer(group.serverId),
                         outcomeClauseFor(group.serverId, machine.id),
@@ -1142,8 +1178,37 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                             selectMachine(machine);
                         },
                     } satisfies SelectionListOption));
-                }),
-            }));
+                };
+                for (const machine of bucket.machines) presentationOptionIds.add(machine.id);
+                const offlineMachines = bucket.machines.filter((machine) => offlineIdSet.has(machine.id));
+                let options: SelectionListOption[];
+                if (offlineMachines.length >= 2) {
+                    const visibleMachines = bucket.machines.filter((machine) => !offlineIdSet.has(machine.id));
+                    options = visibleMachines.map(buildBucketOption);
+                    lazyFoldedBySectionId.set(sectionId, {
+                        count: offlineMachines.length,
+                        resolveOptions: () => offlineMachines.map(buildBucketOption),
+                    });
+                    if (!managedOptionId && !temporaryComputer?.selected && params.selectedMachine
+                        && offlineIdSet.has(params.selectedMachine.id)) {
+                        const selectedOffline = offlineMachines.find((machine) => machine.id === params.selectedMachine!.id);
+                        if (selectedOffline) {
+                            deferredSelectedOption.resolve = () => buildBucketOption(selectedOffline);
+                        }
+                    }
+                } else {
+                    options = bucket.machines.map(buildBucketOption);
+                }
+                return {
+                    kind: 'static',
+                    id: sectionId,
+                    title: bucket.id === 'shared'
+                        ? describeMachineSharedGroupTitle(bucket.custodian)
+                        : params.sectionTitles?.[bucket.id] === null ? undefined
+                        : params.sectionTitles?.[bucket.id] ?? bucketTitle(bucket.id),
+                    options,
+                };
+            });
             const poolGroup = poolGroups.find((candidate) => candidate.serverId === group.serverId);
             const poolOptions = poolGroup ? buildPoolSectionOptions(poolGroup, group, 24) : [];
             // Pools follow your machines and shared ones (lab m-pick): a Pool whose machines are all offline must not
@@ -1162,6 +1227,8 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
 
             return {
                 presentationOptionIds,
+                lazyFoldedBySectionId,
+                resolveDeferredSelectedOption: deferredSelectedOption.resolve,
                 selectedOptionId: managedOptionId ?? (temporaryComputer?.selected
                     ? temporaryComputerOptionId
                     : params.selectedMachine?.id ?? null),
@@ -1301,6 +1368,8 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
 
         return {
             presentationOptionIds,
+            lazyFoldedBySectionId,
+            resolveDeferredSelectedOption: deferredSelectedOption.resolve,
             selectedOptionId,
             rootStep: {
                 id: 'machine-root',
@@ -1310,6 +1379,7 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
             },
         };
     }, [
+        offlineOnlyMachineIdsByServerId,
         params.autoDetectCliGlyphs,
         presenceKey,
         purpose,
@@ -1370,33 +1440,15 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
         language,
         outcomeClauseFor,
     ]);
-    const managedWakeByServerId = React.useMemo(() => Object.fromEntries(params.groups.map(group => [group.serverId,
-        Object.fromEntries(group.machines.flatMap(machine => {
-            const eligibility = resolveMachineDestinationPurposeEligibility(purpose, resolveMachinePlacementFacts?.(machine, group.serverId), machine, scopeForServer(group.serverId));
-            return eligibility.eligible && eligibility.managedWake ? [[machine.id, eligibility.managedWake]] : [];
-        })),
-    ])), [params.groups, purpose, resolveMachinePlacementFacts, presenceKey, scopeForServer]);
-    const offlineOnlyMachineIdsByServerId = React.useMemo(() => Object.fromEntries(params.groups.map(group => [group.serverId,
-        // A machine with a native power word (Asleep, Starting, Stopping) is not offline: it stays named in place,
-        // as in the rail, and is never counted under "N machines offline".
-        group.machines.filter(machine => !hasNativePowerWord(machine, machinesByEnrolledMachineIdByServerId[group.serverId]?.[machine.id])
-            && isBlockedOnlyByPresence(
-            resolveMachineDestinationPurposeEligibility(purpose, resolveMachinePlacementFacts?.(machine, group.serverId), machine, scopeForServer(group.serverId)),
-            resolveMachinePickerPresence(machine, undefined, scopeForServer(group.serverId)),
-        )).map(machine => machine.id),
-    ])),
-    // Request reachability changes presence without any Machine row change.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [params.groups, purpose, resolveMachinePlacementFacts, presenceKey, scopeForServer, machinesByEnrolledMachineIdByServerId]);
     const selectedOption = React.useMemo(() => {
         if (model.selectedOptionId === null) return null;
         for (const section of model.rootStep.sections) {
             if (section.kind !== 'static') continue;
-            const option = section.options.find(candidate => candidate.id === model.selectedOptionId);
+            const option = section.options.find((candidate: SelectionListOption) => candidate.id === model.selectedOptionId);
             if (option) return option;
         }
-        return null;
-    }, [model.rootStep, model.selectedOptionId]);
+        return model.resolveDeferredSelectedOption?.() ?? null;
+    }, [model]);
     const offlineStateForSection = useOfflineWorkerSectionState();
     const rootStep = React.useMemo(() => {
         const offlineIds = new Set(Object.entries(offlineOnlyMachineIdsByServerId).flatMap(([serverId, ids]) =>
@@ -1412,7 +1464,14 @@ export function useMachineSelectionListModel<TMachine extends MachineDisplayRend
                     icon: <Icon name="wifi-slash" size={18} color={theme.colors.text.secondary} />,
                     accessory: <Icon name={state.open || forceOpen ? 'caret-up' : 'caret-down'} size={14} color={theme.colors.text.tertiary} />,
                 };
-            }) };
-    }, [model.rootStep, offlineOnlyMachineIdsByServerId, offlineStateForSection, purpose, theme, language]);
-    return { ...model, rootStep, selectedOption, managedWakeByServerId, offlineOnlyMachineIdsByServerId };
+            }, model.lazyFoldedBySectionId) };
+    }, [model.rootStep, model.lazyFoldedBySectionId, offlineOnlyMachineIdsByServerId, offlineStateForSection, purpose, theme, language]);
+    return {
+        presentationOptionIds: model.presentationOptionIds,
+        selectedOptionId: model.selectedOptionId,
+        rootStep,
+        selectedOption,
+        managedWakeByServerId,
+        offlineOnlyMachineIdsByServerId,
+    };
 }

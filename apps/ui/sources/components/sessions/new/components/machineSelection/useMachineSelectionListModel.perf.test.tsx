@@ -1,0 +1,146 @@
+import * as React from 'react';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react-test-renderer';
+
+import { renderHook } from '@/dev/testkit';
+import { synthesizeSelectionListRenderPlan } from '@/components/ui/selectionList/SelectionListRenderPlan';
+import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
+import { clearMachineRequestReachabilityForTest } from '@/sync/domains/machines/reachability/machineReachability';
+import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
+import { storage } from '@/sync/domains/state/storageStore';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import type { ServerScopedMachine, ServerScopedMachineGroup } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
+import type { SelectionListOption, SelectionListSectionDescriptor } from '@/components/ui/selectionList';
+import type { useMachineSelectionListModel as UseMachineSelectionListModel } from './useMachineSelectionListModel';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+
+const network = await installSessionOpsNetworkBoundary();
+let useMachineSelectionListModel: typeof UseMachineSelectionListModel;
+
+afterEach(() => {
+    clearMachineRequestReachabilityForTest();
+    network.resetRequests();
+});
+afterAll(() => network.dispose());
+
+beforeAll(async () => {
+    ({ useMachineSelectionListModel } = await import('./useMachineSelectionListModel'));
+}, 240_000);
+
+beforeEach(async () => {
+    await network.addHome('https://server-a', 'account-a');
+    storage.setState((state) => ({
+        ...state,
+        machines: {},
+        machineDisplayById: {},
+        machineListByServerId: {},
+        machineListStatusByServerId: {},
+        machineRecordsByServerId: {},
+        machinePresenceById: {},
+        machinePresenceByServerId: {},
+    }));
+});
+
+function createFleetMachine(id: string, online: boolean): ServerScopedMachine {
+    return {
+        id,
+        serverId: 'server-a',
+        serverName: 'Home A',
+        seq: 1,
+        createdAt: 1,
+        updatedAt: 1,
+        active: online,
+        activeAt: online ? Date.now() : Date.now() - 86_400_000,
+        metadata: {
+            host: `${id}.local`,
+            platform: 'linux',
+            happyCliVersion: '1.0.0',
+            happyHomeDir: '/home/tester/.happy',
+            displayName: id,
+            homeDir: '/home/tester',
+        },
+        metadataVersion: 1,
+        daemonState: null,
+        daemonStateVersion: 0,
+    };
+}
+
+describe('useMachineSelectionListModel folded offline performance (470-machine fleet)', () => {
+    it('does not materialize 469 folded offline row presentations until expanded or searched', async () => {
+        const onlineMachine = createFleetMachine('machine-online', true);
+        const offlineMachines = Array.from({ length: 469 }, (_, idx) => createFleetMachine(`machine-offline-${idx}`, false));
+        const allMachines = [onlineMachine, ...offlineMachines];
+        publishMachineActivityForTest(allMachines);
+        const groups: ServerScopedMachineGroup[] = [{
+            serverId: 'server-a',
+            serverName: 'Home A',
+            machines: allMachines,
+            loading: false,
+            signedOut: false,
+            error: false,
+        }];
+        const resolveMachinePresentation = vi.fn((machine: Machine) => ({
+            title: machine.metadata?.displayName ?? machine.id,
+            subtitle: undefined,
+        }));
+
+        const hook = await renderHook(() => useMachineSelectionListModel({
+            groups,
+            serverId: 'server-a',
+            selectedMachine: onlineMachine,
+            selectedServerId: 'server-a',
+            recentMachines: [],
+            favoriteMachines: [],
+            showFavorites: true,
+            showRecent: false,
+            showSearch: true,
+            showCliGlyphs: false,
+            autoDetectCliGlyphs: false,
+            disableOfflineMachines: true,
+            resolveMachinePresentation,
+            onSelectMachine: () => {},
+            onSelectScopedMachine: () => {},
+            onToggleFavorite: () => {},
+        }));
+
+        // Collapsed by default: only the 1 online machine should be materialized into a row option,
+        // NOT the 469 offline machines folded under "469 machines offline".
+        expect(resolveMachinePresentation.mock.calls.length).toBeLessThanOrEqual(5);
+
+        const sections = hook.getCurrent().rootStep.sections;
+        const primarySection = sections.find(
+            (s: SelectionListSectionDescriptor) => s.kind === 'static' && s.options.some((o: SelectionListOption) => o.id === 'machine-online'),
+        );
+        expect(primarySection?.kind).toBe('static');
+        if (primarySection?.kind !== 'static') throw new Error('expected static section');
+        expect(primarySection.options.map((o: SelectionListOption) => o.id)).toEqual(['machine-online', `offline:${primarySection.id}`]);
+
+        // Search still finds an offline machine lazily beneath the fold.
+        const searchPlan = synthesizeSelectionListRenderPlan({
+            sections,
+            inputValue: 'machine-offline-42',
+            filterQuery: 'machine-offline-42',
+            dynamicSectionStates: new Map(),
+        });
+        const matchedIds = searchPlan.flatMap((s) => s.options.map((o) => o.id));
+        expect(matchedIds).toContain('machine-offline-42');
+
+        // Expanding the offline fold reveals all 469 offline rows in place.
+        const foldOption = primarySection.options.find((o: SelectionListOption) => o.id === `offline:${primarySection.id}`);
+        await act(async () => {
+            foldOption?.onSelect?.();
+        });
+        const expandedSection = hook.getCurrent().rootStep.sections.find(
+            (s: SelectionListSectionDescriptor) => s.kind === 'static' && s.id === primarySection.id,
+        );
+        expect(expandedSection?.kind === 'static' ? expandedSection.options.length : 0).toBe(471);
+    });
+});
