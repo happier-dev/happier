@@ -22,7 +22,7 @@ const STRUCTURE_PRESERVING_KEYS = new Set(['stacktrace', 'debug_meta']);
 
 const ID_FIELD_PATTERN = /^(?:machine|session|account|server|device|user|project|workspace)[_-]?ids?$/i;
 const PATH_FIELD_PATTERN = /(?:^|[a-z_-])(?:path|paths|cwd|dir|directory)$/i;
-const SECRET_FIELD_PATTERN = /(?:authorization|cookie|password|passwd|passphrase|token|secret|api[_-]?key|credential|private[_-]?key|email)s?$/i;
+const SECRET_FIELD_PATTERN = /(?:auth(?:orization)?|cookie|password|passwd|passphrase|token|secret|api[_-]?key|credential|private[_-]?key|email)s?$/i;
 
 const URL_PATTERN = /\b([a-z][a-z0-9+.-]{0,30}):\/\/([^\s/?#"'`<>]*)([^\s?#"'`<>]*)(?:\?[^\s#"'`<>]*)?(?:#[^\s"'`<>]*)?/gi;
 const BEARER_TOKEN_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi;
@@ -79,7 +79,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 function isSecretField(key: string, value: unknown): boolean {
-    if (typeof value !== 'string' && typeof value !== 'number') return false;
+    if (value === null || value === undefined || typeof value === 'boolean') return false;
+    if (STRUCTURE_PRESERVING_KEYS.has(key)) return false;
     return SECRET_FIELD_PATTERN.test(key);
 }
 

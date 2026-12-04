@@ -123,6 +123,9 @@ describe('sentry telemetry redaction', () => {
                 password: 'pw-secret-4',
                 api_key: 'ak-secret-5',
                 userEmail: 'alice@example.com',
+                credentials: { value: 'opaque-object-secret-1', nested: { key: 'opaque-nested-secret' } },
+                auth: { scheme: 'custom', payload: 'opaque-auth-secret-2' },
+                tokens: ['array-secret-1', 'array-secret-2'],
                 note: `Auth failed for alice@example.com with Bearer inline-secret-token-999 and jwt ${jwt}`,
             },
         });
@@ -138,11 +141,19 @@ describe('sentry telemetry redaction', () => {
             'pw-secret-4',
             'ak-secret-5',
             'alice@example.com',
+            'opaque-object-secret-1',
+            'opaque-nested-secret',
+            'opaque-auth-secret-2',
+            'array-secret-1',
+            'array-secret-2',
             'inline-secret-token-999',
             jwt,
         ]) {
             expect(serialized).not.toContain(leaked);
         }
+        expect(redacted.extra.credentials).toBe('[redacted]');
+        expect(redacted.extra.auth).toBe('[redacted]');
+        expect(redacted.extra.tokens).toBe('[redacted]');
         expect(redacted.request.headers['content-type']).toBe('application/json');
     });
 
