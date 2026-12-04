@@ -47,6 +47,7 @@ import {
   readUsagePlanReadingExpiry,
   projectUsageEarlierCurves,
   projectUsagePastCycles,
+  projectUsageProjectionReading,
   selectUsagePacedWindows,
   type UsagePlanAccount,
   type UsagePlanPastCycle,
@@ -62,7 +63,6 @@ import {
   UsagePlanLegend,
   UsagePlanAccountStates,
   UsagePlansNothingRead,
-  isUsagePlanAccountFirstReading,
   isUsagePlanAccountSettledUnread,
   usePlanText,
 } from './plans/UsagePlanParts';
@@ -224,7 +224,9 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
   const tightest = projection.tightest && accounts.includes(projection.tightest.account) ? projection.tightest : null;
   // Settled once every first read has answered; a re-read keeps the last reading (and its pace) in place, so a refresh
   // never swaps a drawn chart for "no pace yet" and back (R6 #4: 534 → 184 → 590 on a cold Overview).
-  const settled = accounts.length > 0 && !accounts.some(isUsagePlanAccountFirstReading);
+  const projectionReading = React.useMemo(() => accounts === projection.accounts ? projection.projectionReading
+    : projectUsageProjectionReading(accounts), [accounts, projection.accounts, projection.projectionReading]);
+  const settled = accounts.length > 0 && projectionReading.status !== 'reading';
   const paced = React.useMemo(() => settled ? [...selectUsagePacedWindows(accounts)]
     .sort((left, right) => left.window.key.localeCompare(right.window.key)) : [], [accounts, settled]);
   // No focus until every first read has answered: charting whichever paced account answered first moved the chart

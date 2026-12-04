@@ -17,7 +17,7 @@ import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFo
 import { projectProviderAccountSubscriptionMonetaryFacts } from '@happier-dev/protocol/connect/accountSubscription';
 import type { UsagePlanInsights } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { UsageBodyReading, usageDimensionLabel, useUsagePluginTheme, type UsageBodyProps } from './usageBodyKit';
-import { summarizeUsagePlanFit, type UsagePlanAccount, type UsagePlanFit } from './plans/usagePlansModel';
+import { isUsagePlanAccountFirstReading, summarizeUsagePlanFit, type UsagePlanAccount, type UsagePlanFit } from './plans/usagePlansModel';
 import { readUsagePersonalPaceTarget } from './plans/usagePacingTarget';
 import { UsageBillingButton, UsageSubscriptionPriceEditor } from './plans/UsagePlanActions';
 import {
@@ -30,7 +30,6 @@ import {
   UsagePlanIdentity,
   UsagePlanAccountStates,
   isUsagePlanAccountDrawn,
-  isUsagePlanAccountFirstReading,
   UsagePlanSectionHead,
   UsagePlansNothingRead,
   usePlanText,

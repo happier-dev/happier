@@ -104,7 +104,14 @@ export type UsagePlanEvent = Readonly<{
   window?: UsagePlanWindow;
 }>;
 
+export type UsageProjectionReading = Readonly<{
+  status: 'reading' | 'available' | 'unavailable';
+  sharedObservedAtMs: number | null;
+  staleByWindow: Readonly<Record<string, number>>;
+}>;
+
 export type UsagePlansProjection = Readonly<{
+  projectionReading: UsageProjectionReading;
   accounts: readonly UsagePlanAccount[];
   readAccounts: readonly UsagePlanAccount[];
   unreadAccounts: readonly UsagePlanAccount[];
@@ -316,7 +323,26 @@ export function projectUsagePlans(
   const noPlansConnected = accounts.length === 0 && sourceStates?.some(state => state.source === 'quota'
     && (state.errorCode === 'no_connected_accounts' || (state.status === 'available' && quota?.length === 0))) === true;
   return { accounts, readAccounts, unreadAccounts, readAccountCount: readAccounts.length, noPlansConnected,
+    projectionReading: projectUsageProjectionReading(accounts),
     pools: qualifiedPools ?? [...pools.values()], tightest, events };
+}
+
+export function isUsagePlanAccountFirstReading(account: UsagePlanAccount): boolean {
+  return account.observedAtMs === null && account.state.status === 'pending';
+}
+
+/** Project the freshness of the measured windows after the quota owner's expiry decision. */
+export function projectUsageProjectionReading(accounts: readonly UsagePlanAccount[]): UsageProjectionReading {
+  const measured = accounts.filter(account => account.observedAtMs !== null && account.windows.length > 0);
+  const firstTime = measured[0]?.observedAtMs ?? null;
+  const sharedObservedAtMs = measured.every(account => account.observedAtMs === firstTime) ? firstTime : null;
+  const staleByWindow = sharedObservedAtMs === null ? Object.fromEntries(measured.flatMap(account =>
+    account.observedAtMs === null ? [] : account.windows.filter(window => window.paceUnavailable === 'stale')
+      .map(window => [window.key, account.observedAtMs]),
+  )) : {};
+  const status = accounts.some(isUsagePlanAccountFirstReading) ? 'reading'
+    : selectUsagePacedWindows(accounts).length > 0 ? 'available' : 'unavailable';
+  return { status, sharedObservedAtMs, staleByWindow };
 }
 
 export function readUsagePlanReadingExpiry(snapshot: QuotaRead['current'] | undefined): number | null {

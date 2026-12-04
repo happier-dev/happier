@@ -171,14 +171,6 @@ export function isUsagePlanAccountDrawn(account: UsagePlanAccount): boolean {
   return account.observedAtMs !== null;
 }
 
-/**
- * An account with no reading yet whose first read is in flight: neither drawn nor settled unread. A re-read of an
- * account that has a reading is not one; its last reading stands while it refreshes.
- */
-export function isUsagePlanAccountFirstReading(account: UsagePlanAccount): boolean {
-  return account.observedAtMs === null && account.state.status === 'pending';
-}
-
 export function UsagePlanAccountStates(props: Readonly<{
   accounts: readonly UsagePlanAccount[];
   nameOf(account: UsagePlanAccount): UsagePlanAccountName;

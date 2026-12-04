@@ -371,6 +371,17 @@ describe('Plans projection of admitted allowance reads', () => {
     ).toBeNull();
   });
 
+  it('reports the shared reading and unavailability for stale projection rows', () => {
+    const account = projectUsagePlans([quotaRead({ accountId: 'stale', meters: [
+      { meterId: 'short', label: 'Short', usedPct: 20 },
+      { meterId: 'long', label: 'Long', usedPct: 40 },
+    ] })], NOW + 2 * DAY).accounts[0]!;
+    expect(account.windows.map(window => window.paceUnavailable)).toEqual(['stale', 'stale']);
+    expect(projectUsagePlans([account.read!], NOW + 2 * DAY)).toMatchObject({ projectionReading: {
+      status: 'unavailable', sharedObservedAtMs: account.observedAtMs, staleByWindow: {},
+    } });
+  });
+
   it('keeps pool membership and display order, with no rank across pools or accounts', () => {
     const reads = [
       quotaRead({
