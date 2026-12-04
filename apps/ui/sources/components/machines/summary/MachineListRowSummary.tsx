@@ -53,6 +53,8 @@ export const MachineListRowSummary = React.memo(function MachineListRowSummary(p
     online: boolean;
     /** The quiet word when nothing needs attention. */
     quietWord: string | null;
+    /** `false` where the row's own columns already stand the figure beside it (a phone's All machines row): the word alone. */
+    figure?: boolean;
     testID?: string;
 }>) {
     const { theme } = useUnistyles();
@@ -63,7 +65,7 @@ export const MachineListRowSummary = React.memo(function MachineListRowSummary(p
     const instruments = React.useMemo(() => summary ? buildMachineSummaryInstruments(summary) : null, [summary]);
     if (availability?.kind === 'needs_recovery') return <MachineEnrollmentRecoveryLine testID={props.testID} />;
     if (headline) {
-        const figure = describeMachineAttentionFigure(headline, instruments);
+        const figure = props.figure === false ? null : describeMachineAttentionFigure(headline, instruments);
         return (
             <View testID={props.testID} style={stylesheet.line}>
                 <Text numberOfLines={1} style={[stylesheet.word, { color: resolveMachineAttentionWordColor(theme.colors) }]}>

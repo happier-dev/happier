@@ -60,7 +60,7 @@ import { describeFleetDescription, describeFleetTitle, describeMachineAttentionW
 import { MachineEnrollmentRecoveryLine, MachineListRowSummary, useMachineRowNeedsAttention } from '@/components/machines/summary/MachineListRowSummary';
 import { MACHINE_CARD_METRICS_HEIGHT_PX, MachineCardBody } from './MachineCardBody';
 import { useMachineIndexCardAttention } from './machineIndexCardAttention';
-import { MachineSummaryStrip, machineSummaryMetricTitle } from '@/components/machines/summary/MachineSummaryStrip';
+import { MachineSummaryColumnCaptions, MachineSummaryStrip, machineSummaryMetricTitle } from '@/components/machines/summary/MachineSummaryStrip';
 import { useMachineSummaryFreshnessFacts } from '@/components/machines/summary/MachineSummaryFreshnessLine';
 import { formatMachineBytes, resolveMachineCoreCount } from '@/components/machines/vitals/machineVitalsPresentation';
 import { useMachineSummarySettingValue } from '@/components/machines/summary/useMachineSummarySetting';
@@ -592,7 +592,8 @@ const AllMachinesHeader = React.memo(function AllMachinesHeader(props: Readonly<
  * One anatomy for both views (lab `rm` F, Fp, FC). The wide list: the machine's name, what it is beneath it
  * ("Linux · 48 cores · 125 GB"), then its work and one end column per shown metric (the page list's Services shape) —
  * offline machines keep missing-value marks. The phone's list: the name alone, and one status line beneath it
- * (why it is quiet, what needs attention, or its work). The grid: the card body with its metric tiles.
+ * (why it is quiet, what needs attention, or its work), with CPU, Memory and Disk as its end column, named on the
+ * group heading (the popover's columns). The grid: the card body with its metric tiles.
  */
 function useMachineIndexAnatomy(view: MachinesIndexView, style: MachineSummaryStyle, metrics: readonly MachineSummaryMetric[], cardAttention: ReadonlyMap<string, MachineAttentionEntry>,
     /** No listed machine is online: no one has work to show, so the table has no Work column of blanks. */
@@ -616,11 +617,18 @@ function useMachineIndexAnatomy(view: MachinesIndexView, style: MachineSummarySt
         // The grid's cards carry their own lines.
         // A wide row with nothing to say there returns no line, so the list draws its name on one centre line.
         ...(view === 'grid' ? {} : { byline: (item: MachineIndexItem, layout?: Readonly<{ fieldColumns: boolean }>) => {
-            if (!layout?.fieldColumns) return <MachineIndexListLine item={item} />;
+            if (!layout?.fieldColumns) return <MachineIndexListLine item={item} columns={metrics.length > 0} />;
             if (item.enrollmentRecovery) return <MachineEnrollmentRecoveryLine />;
             const line = describeMachineIndexFacts(item);
             return line ? <Text testID={`machines.index.facts.${item.key}`} numberOfLines={1} style={stylesheet.quiet}>{line}</Text> : null;
         } }),
+        // Where the field columns are gone (a phone), CPU, Memory and Disk stand as the row's end column, each a figure
+        // over a short meter, named once on each group heading (the popover's columns; INVENTORY Q4, lab a2).
+        ...(view === 'grid' || metrics.length === 0 ? {} : {
+            titleMetaAlign: 'row' as const,
+            titleMeta: (item: MachineIndexItem) => <MachineIndexColumns item={item} style={style} metrics={metrics} />,
+            titleMetaCaption: <MachineSummaryColumnCaptions metrics={metrics} />,
+        }),
         fields: [
             // Offline machines retain one missing-value mark per metric; an online refusal says why in its Work cell.
             ...(anyOnline ? [
@@ -672,10 +680,14 @@ function useMachineIndexAnatomy(view: MachinesIndexView, style: MachineSummarySt
 
 /**
  * The phone list's second line, on every row: why the machine is quiet (unreadable, not online), else what needs
- * attention with the one value behind it ("Short on memory · 82%"), never unlabelled instruments (owner bar 11-16),
- * else its work ("No work", "2 working").
+ * attention with the one value behind it ("Short on memory · 82%"; the word alone where the row's columns stand the
+ * value), never unlabelled instruments (owner bar 11-16), else its work ("No work", "2 working").
  */
-const MachineIndexListLine = React.memo(function MachineIndexListLine(props: Readonly<{ item: MachineIndexItem }>) {
+const MachineIndexListLine = React.memo(function MachineIndexListLine(props: Readonly<{
+    item: MachineIndexItem;
+    /** The row's CPU, Memory and Disk columns stand beside the line: they own live demand and the figure. */
+    columns: boolean;
+}>) {
     const { item } = props;
     // The same per-machine owner as the list column's row, from the daemon's published facts: the page's fleet
     // attention arrives seconds later, so reading it here said "No work" first (WAVE-ACCEPT-1118D d1).
@@ -684,10 +696,36 @@ const MachineIndexListLine = React.memo(function MachineIndexListLine(props: Rea
     const quiet = item.reason ?? (item.online ? null : item.presence);
     if (quiet !== null) return <Text numberOfLines={1} style={stylesheet.quiet}>{quiet}</Text>;
     if (!attention) return <MachineWorkCell item={item} />;
-    return <MachineIndexMeter item={item} enabled>
+    return <MachineIndexMeter item={item} enabled={!props.columns}>
         <MachineListRowSummary testID={`machines.index.strip.${item.key}`} serverId={item.serverId}
-            machineId={machineKeyOf(item).machineId} online={item.online} quietWord={null} />
+            machineId={machineKeyOf(item).machineId} online={item.online} quietWord={null} figure={!props.columns} />
     </MachineIndexMeter>;
+});
+
+/**
+ * A phone row's end column: CPU, Memory and Disk aligned under the group's captions, each a figure over its meter, live
+ * while shown. A machine that is not online keeps its status line and no meters; one that reports nothing says why.
+ */
+const MachineIndexColumns = React.memo(function MachineIndexColumns(props: Readonly<{
+    item: MachineIndexItem;
+    style: MachineSummaryStyle;
+    metrics: readonly MachineSummaryMetric[];
+}>) {
+    const { item } = props;
+    const availability = useSharedMachineResourceSummary(item);
+    if (!item.online || item.reason !== null) return null;
+    // The popover's short words, so a phone row's column keeps its width beside the name.
+    const quiet = availability?.kind === 'monitoring_off' ? t('machineVitals.monitoring.modes.off')
+        : availability?.kind === 'not_reported'
+            ? t(availability.reason === 'older_happier' ? 'machineSummary.olderHappierShort' : 'machineSummary.unsupported') : null;
+    return (
+        <MachineIndexMeter item={item} enabled>
+            {quiet !== null ? <Text numberOfLines={1} style={stylesheet.columnsQuiet}>{quiet}</Text> : (
+                <MachineSummaryStrip testID={`machines.index.columns.${item.key}`} availability={availability} style={props.style}
+                    metrics={props.metrics} layout="columns" />
+            )}
+        </MachineIndexMeter>
+    );
 });
 
 /** A wide row's ordinary second line: what the machine is (its owner or platform, then cores and memory). */
@@ -899,6 +937,11 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     workCell: {
         minWidth: 0,
+    },
+    columnsQuiet: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.tertiary,
+        textAlign: 'right',
     },
     failing: {
         color: theme.colors.state.danger.textForeground,

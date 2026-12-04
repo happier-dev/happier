@@ -332,6 +332,36 @@ it.each(['index', 'rail'] as const)('refreshes a retained offline %s roster row 
   expect(row().props.accessibilityLabel).toContain('settingsOverview.machineOnline');
 });
 
+it('gives a phone index row the popover\'s aligned CPU, Memory and Disk columns, named on the group heading; offline rows keep their status line alone (INVENTORY Q4)', async () => {
+  const ReactNative = await import('react-native');
+  const dimensions = vi.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
+  try {
+    await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [
+      machine('live', 'Live', 'live.local'),
+      { ...machine('idle', 'Idle', 'idle.local'), active: false },
+    ] }]);
+    const tree = await renderPage();
+    const layoutAt = async (width: number) => act(async () => {
+      const stage = tree.findAll(node => node.props?.testID === 'machines.index.collection:stage' && typeof node.props?.onLayout === 'function')[0]!;
+      stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 844 } } });
+    });
+    await layoutAt(390);
+    const row = (id: string) => tree.findAll(node => node.props?.testID === `machines.index.row.machine:srv_a:${id}`)[0];
+    await waitForHomeGovernance(() => expect(row('idle')).toBeTruthy());
+    const columns = (id: string) => row(id)!.findAll(node => node.props?.testID === `machines.index.columns.machine:srv_a:${id}`);
+    const captions = () => tree.findAll(node => node.props?.testID === 'machines.summary.column-captions');
+    expect(columns('live').length).toBeGreaterThan(0);
+    expect(columns('idle')).toHaveLength(0);
+    expect(captions().length).toBeGreaterThan(0);
+    // Wide, the table's own metric columns say it: no row-end block and no heading captions.
+    await layoutAt(1440);
+    expect(columns('live')).toHaveLength(0);
+    expect(captions()).toHaveLength(0);
+  } finally {
+    dimensions.mockRestore();
+  }
+});
+
 it.each(['rail', 'settings'] as const)('opens fleet Updates and Activity in the Machines destination from the %s door\'s column, never inside Settings', async door => {
   routeState.pathname = door === 'rail' ? '/machines' : '/settings/machines';
   await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [machine('studio', 'Studio', 'studio.local')] }]);

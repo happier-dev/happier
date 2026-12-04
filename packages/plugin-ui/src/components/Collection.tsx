@@ -345,6 +345,12 @@ export type CollectionAnatomy<Item> = Readonly<{
    * name and what it is). Catalog and single-line rows keep it on their one title line.
    */
   titleMetaAlign?: 'title' | 'row';
+  /**
+   * Names a row-aligned `titleMeta` column (`titleMetaAlign: 'row'`) at the end of each titled group heading's name
+   * line, over the column, while the list rows draw it (no field columns): a column of figures is never unlabelled
+   * (a phone's machine meters under "CPU  Memory  Disk", the popover's caption anatomy).
+   */
+  titleMetaCaption?: ReactNode;
   fields?: readonly CollectionField<Item>[];
   /**
    * The row's in-place expansion, drawn beneath it the row's whole width: in the table from Space or More ("Peek"),
@@ -2908,6 +2914,9 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // The first window is still arriving: a group the caller keeps (`retainEmpty`) holds its loading rows under its heading.
   const loadingGroups = props.loading === true && model.keys.length === 0;
   const loadingGroupRows = Math.max(1, Math.round(props.loadingRows ?? PAGE_LOADING_RUN_ROWS));
+  // The heading names the rows' end column only while the rows draw it (see `titleMetaCaption`).
+  const titleMetaCaption = anatomy.titleMetaAlign === 'row' && rowGeometry === 'list' && rowRole !== 'catalogRow'
+    && !bylineLayout.fieldColumns && !isSingleLineListAnatomy(anatomy) ? anatomy.titleMetaCaption ?? null : null;
   const sections = useMemo(() => {
     // A declared untitled section spanning the windowed page already is the table's one sheet.
     // Preserve that row tree on both sides of the responsive transition so a focused row stays mounted.
@@ -2964,6 +2973,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
           : { count: group?.count !== undefined ? group.count : tree === null ? (model.sections[index]?.items.length ?? section.items.length)
           : (model.sections[index]?.items ?? []).filter((member) => tree.get(model.keyOf(member))?.context !== true).length }),
         ...(group?.description === undefined ? {} : { description: group.description }),
+        ...(titleMetaCaption === null || titleMetaCaption === undefined || titleMetaCaption === false ? {} : { columnCaption: titleMetaCaption }),
         // Groups that are parts of one page section share its heading and sheet (page sections only).
         ...(group?.section === undefined || !pageSections || (sheetTable && !keepSharedPageSection) ? {} : { section: group.section }),
         ...(group !== null && collapsedGroups?.has(group.key) === true ? { collapsed: true } : {}),
@@ -2976,7 +2986,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       nextSections[nextSections.length - 1] = { ...last, data: [...last.data, { kind: 'after', key: AFTER_ROWS_CELL_KEY, content: props.afterRows }] };
     }
     return nextSections;
-  }, [props.afterRows, catalogList, closingPeeks, collapsedGroups, drawnSections, expandable, expanded, ghostPeeks, grouped, listPeeks, loadingGroupRows, loadingGroups, loneGroup, model.keyOf, model.sections, pageSections, pageTracker, pageWindows, sheetTable, tree]);
+  }, [props.afterRows, catalogList, closingPeeks, collapsedGroups, drawnSections, expandable, expanded, ghostPeeks, grouped, listPeeks, loadingGroupRows, loadingGroups, loneGroup, model.keyOf, model.sections, pageSections, pageTracker, pageWindows, sheetTable, titleMetaCaption, tree]);
   // A page section's last row ends its sheet; on a table's sheet only the very last row does (a band follows the rest).
   const previousDividedKeys = useRef<ReadonlySet<string> | null>(null);
   // A browse list on a phone lies flat on the page (owner 2026-11-15): its sheet divides its rows in the one list-row

@@ -122,6 +122,11 @@ export type HappierListSectionProps = Readonly<{
   /** One control at the header's end ("See all"), beside — never inside — the heading's name. */
   action?: ReactNode;
   /**
+   * Names the rows' end column ("CPU  Memory  Disk" over a machine's meters) at the end of the name's line, over that
+   * column: it stays on line 1 when the band stacks, and gives way to an `action`.
+   */
+  columnCaption?: ReactNode;
+  /**
    * @internal The role of the collection whose scroller hosts this section's
    * rows as the header's SIBLINGS rather than its descendants.
    *
@@ -419,7 +424,8 @@ export function HappierListSection({
   titleRole = 'label',
   titleEllipsizeMode,
   stacked,
-  action,
+  action: actionProp,
+  columnCaption,
   virtualizedCollectionRole,
   accessibilityRowIndex,
   accessibilityRowCount,
@@ -447,7 +453,11 @@ export function HappierListSection({
         : textStyle(theme, hostTypography, titleRole, theme.colors.mutedText)
     : undefined;
   // The visible heading: the title, its count and what its rows share. Only the title is the group's name.
-  const hasAction = action !== undefined && action !== null && action !== false;
+  const hasActionProp = actionProp !== undefined && actionProp !== null && actionProp !== false;
+  const hasCaption = !hasActionProp && columnCaption !== undefined && columnCaption !== null && columnCaption !== false;
+  // A column caption stands where an action would, but stays on the name's line when the band stacks.
+  const action = hasActionProp ? actionProp : hasCaption ? columnCaption : undefined;
+  const hasAction = hasActionProp || hasCaption;
   // What a group's rows share follows its count ("Needs you 2 · You act next"); only its action stands at the band's
   // end (owner 2026-12-01, lab polish-1130 D12).
   // A page section's description is its own line under the title, as every page section's is (PageSection).
@@ -471,7 +481,7 @@ export function HappierListSection({
       )}
     </HappierText>
   );
-  const stackedLine = stacked === true && !descriptionBelow && (description !== undefined || hasAction);
+  const stackedLine = stacked === true && !descriptionBelow && (description !== undefined || hasActionProp);
   const heading = stackedLine ? (
     <View style={sectionHeadingStackStyle}>
       <View style={sectionHeadingStyle}>
@@ -479,12 +489,13 @@ export function HappierListSection({
         {count === undefined ? null : (
           <HappierText accessible={false} tabularNumbers style={quietStyle}>{String(count)}</HappierText>
         )}
+        {hasCaption ? <View style={sectionHeadingActionStyle}>{columnCaption}</View> : null}
       </View>
       <View style={sectionHeadingStyle}>
         {description === undefined ? null : (
           <HappierText accessible={false} numberOfLines={1} style={[quietStyle, sectionHeadingDescriptionStyle]}>{description}</HappierText>
         )}
-        {hasAction ? <View style={sectionHeadingStackedActionStyle}>{action}</View> : null}
+        {hasActionProp ? <View style={sectionHeadingStackedActionStyle}>{actionProp}</View> : null}
       </View>
     </View>
   ) : descriptionBelow ? (

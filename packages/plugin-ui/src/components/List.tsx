@@ -327,6 +327,8 @@ export type ListSectionData<Item> = Readonly<{
   description?: string;
   /** Content at the far end of the band when the collection has no group action there. */
   trailing?: ReactNode;
+  /** Names the rows' end column at the end of the band's name line, over that column (`HappierListSection.columnCaption`). */
+  columnCaption?: ReactNode;
   /**
    * The group is put away by its owner: its band stays, with `count` and its header action (the way to open it),
    * while `data` is empty. Only a collapsed section survives having no rows.
@@ -347,6 +349,7 @@ type VirtualizedListSectionMetadata = Readonly<{
   count?: number | string;
   description?: string;
   trailing?: ReactNode;
+  columnCaption?: ReactNode;
   section?: ListSectionData<unknown>['section'];
   authorKey: string;
 }>;
@@ -1982,6 +1985,7 @@ function VirtualizedList<Item>(
             ? {}
             : { titleRole: collectionControl.sectionHeaderTitleRole })}
           {...(endContent === undefined ? {} : { action: endContent })}
+          {...(section.columnCaption === undefined ? {} : { columnCaption: section.columnCaption })}
           virtualizedCollectionRole={collectionRole}
           {...(gridRole
             ? {
@@ -2081,6 +2085,7 @@ function VirtualizedList<Item>(
             // A flat phone sheet's rows stand on their own inset: the heading starts on their marks' edge (owner D1).
             pageSheet.rowInsetPx === undefined ? null : { paddingHorizontal: pageSheet.rowInsetPx }]}
           {...(section.description === undefined ? {} : { description: section.description })}
+          {...(section.columnCaption === undefined ? {} : { columnCaption: section.columnCaption })}
           action={sectionHeaderAction?.(section.authorKey) ?? section.trailing} />
       )}
     </>
