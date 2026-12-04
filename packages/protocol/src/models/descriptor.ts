@@ -115,9 +115,12 @@ export type ProviderModelDescriptorV1 = Readonly<{
   }>;
 }>;
 
-export const ProviderModelDescriptorV1Schema = z.strictObject({
+const ProviderModelNameSchema = z.string().check(z.trim(), z.minLength(1));
+
+/** Source observations can supply model facts before a display name is known. */
+export const ProviderModelSourceDescriptorV1Schema = z.strictObject({
   id: ProviderModelIdSchema,
-  name: z.string().check(z.trim(), z.minLength(1)),
+  name: z.optional(ProviderModelNameSchema),
   upstreamRef: z.optional(ProviderModelUpstreamRefV1Schema),
   costTier: z.optional(z.enum(['low', 'standard', 'premium'])),
   aliases: z.optional(z.array(ProviderModelIdSchema)),
@@ -141,7 +144,11 @@ export const ProviderModelDescriptorV1Schema = z.strictObject({
       context.addIssue({ code: 'custom', path: ['aliases'], message: 'A canonical model id cannot alias itself' });
     }
   }
-})) satisfies z.ZodMiniType<ProviderModelDescriptorV1>;
+}));
+
+export const ProviderModelDescriptorV1Schema = z.safeExtend(ProviderModelSourceDescriptorV1Schema, {
+  name: ProviderModelNameSchema,
+}) satisfies z.ZodMiniType<ProviderModelDescriptorV1>;
 
 /** Byte-level BPE cannot produce more tokens than UTF-8 bytes. Only a model
  * producer that has proved that tokenizer may declare this conservative bound.

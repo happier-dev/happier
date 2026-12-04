@@ -2176,7 +2176,7 @@ describe('runtime provider model-management composition', () => {
       client: createProviderProbeHttpClient({ resolveAddresses: async () => ['1.1.1.1'], transport }),
       getAccountSettingsSnapshot: (() => { const snapshot = providerSnapshot(settings); return () => snapshot; })(),
       featureGate: { isEnabled: () => true },
-      modelSettingsMutation: unexpectedModelSettingsMutation,
+      modelSettingsMutation: async () => ({ status: 'success', action: 'confirmExperimental' }),
     });
 
     // Pool fanout is observation-only: it must neither await nor schedule a
@@ -2202,6 +2202,32 @@ describe('runtime provider model-management composition', () => {
     if (projection.status !== 'success') throw new Error('Expected model projection');
     expect(projection.groups.flatMap((group) => group.rows).map((row) => row.ref.modelId))
       .toEqual(['cold-model']);
+
+    const group = projection.groups[0]!;
+    const offered = group.rows[0]!;
+    const compatibility = offered.compatibility.result;
+    if (compatibility.status !== 'experimental') throw new Error('Expected experimental compatibility');
+    const confirmRequest = {
+      action: 'confirmExperimental' as const,
+      machineId: 'machine-a',
+      agentTargetKey: projection.agentTargetKey,
+      connectionId: group.connectionId,
+      expectedConnectionRevision: group.connectionRevision,
+      modelId: compatibility.confirmationScope.kind === 'model' ? offered.ref.modelId : null,
+      compatibilityFingerprint: offered.compatibility.compatibilityFingerprint,
+    };
+    // The confirmation may outlive the Machine's offer. It validates what is
+    // still available and leaves active discovery to Test or the picker.
+    await runtimeStore.update(() => state);
+    expect(await services.mutateModelSettings(confirmRequest)).toMatchObject({
+      status: 'error', error: { code: 'provider_compatibility_unverified' },
+    });
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(await services.probe({ machineId: 'machine-a', connectionId: group.connectionId }))
+      .toMatchObject({ status: 'success' });
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(await services.mutateModelSettings(confirmRequest)).toMatchObject({ status: 'success' });
+    expect(transport).toHaveBeenCalledTimes(2);
 
     // A fresh observation is reusable without starting another probe. This is
     // also the default read used by an automatic chosen-hub launch.

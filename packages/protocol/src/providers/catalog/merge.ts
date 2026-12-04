@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import type { ProviderModelDescriptorV1 } from '../../models/descriptor.js';
-import { ProviderModelDescriptorV1Schema, resolveModelDisplayName } from '../../models/descriptor.js';
+import { ProviderModelDescriptorV1Schema, ProviderModelSourceDescriptorV1Schema, resolveModelDisplayName } from '../../models/descriptor.js';
 import type { ProviderManualModelV1 } from '../settings/v1.js';
 import { ProviderManualModelV1Schema } from '../settings/v1.js';
 import {
@@ -19,24 +19,13 @@ const ConnectedAccountPurposesSchema = z.array(QualifiedConnectedAccountPurposeV
   if (new Set(keys).size !== keys.length) ctx.addIssue({ code: 'custom', message: 'Model purposes must be unique' });
 }));
 
-export type ProviderCatalogProbeModelV1 = Readonly<{
-  id: ProviderModelDescriptorV1['id'];
+export type ProviderCatalogProbeModelV1 = Omit<ProviderModelDescriptorV1, 'name'> & Readonly<{
   name?: ProviderModelDescriptorV1['name'];
-  upstreamRef?: ProviderModelDescriptorV1['upstreamRef'];
-  contextWindowTokens?: ProviderModelDescriptorV1['contextWindowTokens'];
-  modelOptions?: ProviderModelDescriptorV1['modelOptions'];
-  capabilities?: ProviderModelDescriptorV1['capabilities'];
   /** Producer-observed upstream slots; downstream protocol/model names are not vendor evidence. */
   connectedAccountPurposes?: readonly QualifiedConnectedAccountPurposeV1[];
 }>;
 
-const providerCatalogProbeModelSchema = z.strictObject({
-  id: ProviderModelDescriptorV1Schema.shape.id,
-  name: z.optional(ProviderModelDescriptorV1Schema.shape.name),
-  upstreamRef: ProviderModelDescriptorV1Schema.shape.upstreamRef,
-  contextWindowTokens: ProviderModelDescriptorV1Schema.shape.contextWindowTokens,
-  modelOptions: ProviderModelDescriptorV1Schema.shape.modelOptions,
-  capabilities: ProviderModelDescriptorV1Schema.shape.capabilities,
+const providerCatalogProbeModelSchema = z.extend(ProviderModelSourceDescriptorV1Schema, {
   connectedAccountPurposes: z.optional(ConnectedAccountPurposesSchema),
 }) satisfies z.ZodMiniType<ProviderCatalogProbeModelV1>;
 
@@ -163,15 +152,10 @@ export function applyProviderCatalogRefreshV1(
 }
 
 /** Project catalog evidence into the strict Agent-facing model contract. */
-export function projectProviderCatalogProbeModelDescriptorV1(model: ProviderCatalogProbeModelV1): ProviderModelDescriptorV1 {
-  return {
-    id: model.id,
-    name: model.name ?? model.id,
-    ...(model.upstreamRef ? { upstreamRef: model.upstreamRef } : {}),
-    ...(model.contextWindowTokens ? { contextWindowTokens: model.contextWindowTokens } : {}),
-    ...(model.modelOptions ? { modelOptions: model.modelOptions } : {}),
-    ...(model.capabilities ? { capabilities: model.capabilities } : {}),
-  };
+export function projectProviderCatalogProbeModelDescriptorV1(
+  { connectedAccountPurposes: _purposes, name, ...descriptor }: ProviderCatalogProbeModelV1,
+): ProviderModelDescriptorV1 {
+  return { ...descriptor, name: name ?? descriptor.id };
 }
 
 function authoritativeProbeDescriptor(

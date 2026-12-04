@@ -3796,6 +3796,13 @@ listed MiniMax models in both regions, and the listed Z.AI Coding Plan
 models. DeepSeek Flash remains a separate route because its moving alias does
 not establish equivalence to another catalog's pinned model.
 
+In 0.3 development, probe rows and resolved model descriptors share the same
+model fields and validation. A probe row can omit its display name and carry
+observed Connected Account purposes. The descriptor presented to an Agent
+defaults an omitted name to the model ID and retains the source's aliases and
+other model facts. Earlier probe rows remain readable. Hosts and parser
+plugins that send the additional optional fields use matching 0.3 builds.
+
 The New Session and existing Session Agent pickers share the Account preference.
 Starring a concrete model saves its current Thinking level through
 `models.favorite.set`. Changing Thinking changes the Session. Updating the
@@ -3889,6 +3896,11 @@ establish that the inference or billing key is accepted.
 In 0.3 development, an Agent may declare an ordered native endpoint and credential target for that same catalog observation. The host reads declared environment or native-home sources and executes an eligible user settings helper under the containing request's lifetime. It routes the target through the existing Provider observer, parser, cache and refresh scheduler. Claude uses this path when no selected Connected Service supplies the catalog credential; its account setting and environment kill switch run before credentials, helpers, cache or network are touched. The helper runs as a shell command on the execution machine in the selected workspace directory. A configured helper failure shows the built-in catalog with a failed refresh without substituting another account's credentials; a saved native OAuth login is eligible only for the default endpoint. [Agent catalog ownership](agents-catalog.md) describes the native preflight settings and gateway contract.
 
 A model-picker read waits for the demand it schedules only when a connection is **cold**: it has no catalog observation yet and would therefore contribute no row at all. Answering that read immediately would be a silently empty picker with nothing to follow it, because the projection response is the only completion signal the client has. A connection that already holds an observation—even an empty, stale, or failed one—renders from that observation and keeps its refresh advisory, so an unreachable endpoint never blocks a later read. Waiting and advisory reads use the same single-flight scheduler. Explicit model Load requests one fresh catalog observation after its effect; an older in-flight GET cannot confirm the load.
+
+Experimental-model confirmation and launch admission validate against current
+catalog evidence. Test, Refresh, and semantic catalog reads produce that
+evidence. If the evidence for an offered model has disappeared before
+confirmation, reopen the picker or refresh its catalog before confirming again.
 
 ### Manual reasoning-effort declarations (0.3 development)
 

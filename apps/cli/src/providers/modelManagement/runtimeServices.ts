@@ -1592,8 +1592,9 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         const projection = await projectModels({
           machineId: request.machineId,
           agentTargetKey: request.agentTargetKey,
+          refreshPolicy: 'current_only',
           ...(request.connectedAccountTarget
-            ? { connectedAccountTarget: request.connectedAccountTarget, refreshPolicy: 'current_only' as const,
+            ? { connectedAccountTarget: request.connectedAccountTarget,
               ...(request.modelId === null ? {} : { currentSelection: { agentTargetKey: request.agentTargetKey,
                 providerConnectionId: request.connectionId, modelId: request.modelId } }) }
             : { sourceConnectionId: request.connectionId }),

@@ -3065,6 +3065,8 @@ describe('provider spawn authorization resolver', () => {
       runtimeModelDescriptor: {
         id: 'probe-only',
         name: 'Probe only',
+        aliases: ['probe-latest'],
+        costTier: 'low',
         capabilities: { toolRoundTrips: 'supported' },
       },
     }));
@@ -3075,7 +3077,9 @@ describe('provider spawn authorization resolver', () => {
         binding: {
           selection: {
             connectionId,
-            model: expect.objectContaining({ id: 'probe-only', name: 'Probe only' }),
+            model: expect.objectContaining({
+              id: 'probe-only', name: 'Probe only', aliases: ['probe-latest'], costTier: 'low',
+            }),
           },
         },
       },
