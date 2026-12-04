@@ -31,6 +31,7 @@ import { readPluginRegistryCommitRecord } from './commitRecord';
 import { PREDECESSOR_PLUGIN_REGISTRY_COMMIT_RECORD_BYTES } from './currentState.testkit';
 import {
   createPluginRegistryStateStore,
+  readCurrentPluginRegistryEnablement,
   type CommitPluginRegistryInstallationInput,
   type PreparedPluginRegistryRuntime,
   type PluginRegistryRuntimeLifecycle,
@@ -130,6 +131,25 @@ async function createRevisionTaggedRuntimeRegistry(): Promise<ResolvedExecutable
 }
 
 describe('PluginRegistryStateStore', () => {
+  it('reuses unchanged committed catalog data and observes the current bundled enablement', async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-registry-current-enablement-'));
+    const store = createPluginRegistryStateStore({ happyHomeDir, runtimeLifecycle: TEST_RUNTIME_LIFECYCLE });
+    const read = () => readCurrentPluginRegistryEnablement(store.paths);
+    const pluginId = 'happier.scm.forge.github';
+    try {
+      expect(await read()).toBeNull();
+      await store.setEnabledWithResult(pluginId, false);
+      const disabled = await read();
+      expect(disabled?.bundledPluginEnabledById[pluginId]).toBe(false);
+      expect((await read())?.state).toBe(disabled?.state);
+
+      await store.setEnabledWithResult(pluginId, true);
+      expect((await read())?.bundledPluginEnabledById[pluginId]).toBeUndefined();
+    } finally {
+      await rm(happyHomeDir, { recursive: true, force: true });
+    }
+  });
+
   it('ignores retired health keys without retaining a dynamic migration reader or rewriting the retained revision', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-registry-empty-bootstrap-migration-'));
     const store = createPluginRegistryStateStore({

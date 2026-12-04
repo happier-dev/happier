@@ -22,7 +22,7 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
 }>): Promise<Readonly<Record<string, ResolvedPluginEnablement>>> {
   const snapshot = params?.machineEnabledById === undefined || params.installedPluginIds === 'current'
     ? await (await import('@/plugins/store/registry/currentState'))
-      .createPluginRegistryStateStore({ happyHomeDir: params?.happyHomeDir }).readSnapshot()
+      .readCurrentPluginRegistryEnablement(resolvePluginStorePaths({ happyHomeDir: params?.happyHomeDir }))
     : undefined;
   const machineEnabledById = params?.machineEnabledById ?? snapshot?.bundledPluginEnabledById;
   const installedPluginIds = params?.installedPluginIds === 'current'

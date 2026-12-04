@@ -776,7 +776,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         ? await resolveAccountPluginActivationSources({
             ...params.accountExecution, contributes, paths: pluginStorePaths,
             machineEnabledById: (await (await import('@/plugins/store/registry/currentState'))
-                .createPluginRegistryStateStore({ happyHomeDir: params?.happyHomeDir }).readSnapshot()).bundledPluginEnabledById,
+                .readCurrentPluginRegistryEnablement(pluginStorePaths))?.bundledPluginEnabledById,
             resolveBundledActivationSource,
             ...(params.signal ? { signal: params.signal } : {}),
         }) : null;

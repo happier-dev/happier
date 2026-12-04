@@ -42,6 +42,7 @@ import {
   PluginRegistryCommitRecordSchema,
   pluginRegistryCommitRecordsEqual,
   quarantineInvalidPluginRegistryCommitRecord,
+  readPluginRegistryCommitRecord,
   type PluginRegistryCommitRecord,
 } from './commitRecord';
 import {
@@ -310,6 +311,42 @@ function resolveChangedPluginIds(
     .sort());
 }
 
+async function readCommittedState(paths: PluginStorePaths, commit: PluginRegistryCommitRecord): Promise<Readonly<{
+  commit: PluginRegistryCommitRecord;
+  revision: PluginInstallationStateRevision;
+  catalog: PluginStateFileV1;
+  installationAuthority: PluginInstallationStateRevision | null;
+}>> {
+  const installationAuthority = await readPluginRegistryCommitInstallationAuthority(paths, commit);
+  // An empty predecessor also has a readable catalog. Only admitted
+  // installation authority can be reused for reconciliation.
+  const revision = installationAuthority ?? await readInstallationStateRevision({
+    paths,
+    reference: commit.installationState,
+    commit,
+  });
+  if (!revision.runtimeCatalog) {
+    throw new Error('Current plugin registry revision has no canonical runtime catalog');
+  }
+  return { commit, revision, catalog: revision.runtimeCatalog, installationAuthority };
+}
+
+/** Live admitted catalog facts for readers that do not need rollback or mutation services. */
+export async function readCurrentPluginRegistryEnablement(paths: PluginStorePaths): Promise<Readonly<{
+  state: PluginStateFileV1;
+  bundledPluginEnabledById: Readonly<Record<string, boolean>>;
+}> | null> {
+  const commit = await readPluginRegistryCommitRecord(paths);
+  if (!commit) return null;
+  const { catalog, revision } = await readCommittedState(paths, commit);
+  return {
+    state: catalog,
+    bundledPluginEnabledById: resolveBundledPluginMachineEnablement({
+      state: catalog, bundledPluginEnabledById: revision.bundledPluginEnabledById,
+    }),
+  };
+}
+
 export function createPluginRegistryStateStore(params?: Readonly<{
   happyHomeDir?: string;
   owner?: Readonly<{ pid: number; instanceId: string }>;
@@ -540,26 +577,6 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     });
   }
 
-  async function readCommittedState(commit: PluginRegistryCommitRecord): Promise<Readonly<{
-    commit: PluginRegistryCommitRecord;
-    revision: PluginInstallationStateRevision;
-    catalog: PluginStateFileV1;
-    installationAuthority: PluginInstallationStateRevision | null;
-  }>> {
-    const installationAuthority = await readPluginRegistryCommitInstallationAuthority(paths, commit);
-    // An empty predecessor also has a readable catalog. Only admitted
-    // installation authority can be reused for reconciliation.
-    const revision = installationAuthority ?? await readInstallationStateRevision({
-      paths,
-      reference: commit.installationState,
-      commit,
-    });
-    if (!revision.runtimeCatalog) {
-      throw new Error('Current plugin registry revision has no canonical runtime catalog');
-    }
-    return { commit, revision, catalog: revision.runtimeCatalog, installationAuthority };
-  }
-
   async function bootstrap(): Promise<PluginRegistryCommitRecord> {
     await ensurePluginStoreDirectories({ happyHomeDir: paths.happyHomeDir });
     while (true) {
@@ -617,7 +634,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
     catalog: PluginStateFileV1;
   }>> {
     const commit = await readCurrentCommit() ?? await bootstrap();
-    const current = await readCommittedState(commit);
+    const current = await readCommittedState(paths, commit);
     // Derived surfaces never decide currentness. A retryable reconciliation
     // leaves the durable commit authoritative and is retried by the next
     // startup/current-state read.
@@ -635,7 +652,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
   }> | null> {
     const commit = await readCurrentCommit();
     if (!commit) return null;
-    return await readCommittedState(commit);
+    return await readCommittedState(paths, commit);
   }
 
   function installationTrustState(pluginId: string, installation: PluginInstallationStateRevision['plugins'][string], catalogRecord: PluginStateRecord) {
@@ -2015,7 +2032,7 @@ export function createPluginRegistryStateStore(params?: Readonly<{
           });
     },
     readAvailabilityInventoryForCommit: async (record) => (
-      await projectAvailabilityInventory(await readCommittedState(record))
+      await projectAvailabilityInventory(await readCommittedState(paths, record))
     ),
     readAccountExecutableSources: async (pluginIds) => {
       if (pluginIds?.length === 0) return [];
