@@ -137,6 +137,32 @@ describe('Sky of days', () => {
       expect(left).toBeGreaterThanOrEqual(0);
     } finally { mount.unmount(); }
   });
+  it('never overprints two phone streak labels on one line; the best keeps its words (acceptance 82 #2)', () => {
+    const start = Date.UTC(2026, 10, 4);
+    const days = Array.from({ length: 30 }, (_, index) => ({
+      date: new Date(start + index * 86_400_000).toISOString().slice(0, 10),
+      state: 'active' as const, value: 20 + (index % 5) * 10, leader: null,
+    }));
+    const best = { startDate: days[10]!.date, endDate: days[22]!.date, days: 13 };
+    const current = { startDate: days[25]!.date, endDate: days[28]!.date, days: 4 };
+    const mount = mountThroughReactNativeWeb(<UsageSkyOfDays theme={SURFACE_CONTEXT_THEME_FIXTURE} paint={paint} agents={agents}
+      model={{ encoding: 'amount', colourBy: 'leadingAgent', days, best, current }}
+      labels={{ ...labels, streakShort: (count, isBest) => `${count}-day streak${isBest ? ' · best' : ''}` }}
+      label="Sky of days" width={358} testID="sky-phone" />);
+    try {
+      const fontSize = resolveHappierTypeRoleStyle('body', SURFACE_CONTEXT_THEME_FIXTURE, undefined).fontSize ?? 13;
+      const extents = [...mount.container.querySelectorAll('svg text')].filter(node => /streak/.test(node.textContent ?? ''))
+        .map(node => {
+          const x = Number(node.getAttribute('x'));
+          const width = (node.textContent ?? '').length * fontSize * HAPPIER_DATA_METRICS.averageCharacterEm;
+          return { text: node.textContent, from: node.getAttribute('text-anchor') === 'end' ? x - width : x, width };
+        });
+      expect(extents.map(extent => extent.text)).toContain('13-day streak · best');
+      for (const [index, a] of extents.entries())
+        for (const b of extents.slice(index + 1))
+          expect(a.from + a.width <= b.from || b.from + b.width <= a.from).toBe(true);
+    } finally { mount.unmount(); }
+  });
   it('keeps a phone week\'s top guide label clear below its streak bracket (acceptance 1113 #11)', () => {
     const start = Date.UTC(2026, 10, 7);
     const days = Array.from({ length: 7 }, (_, index) => ({

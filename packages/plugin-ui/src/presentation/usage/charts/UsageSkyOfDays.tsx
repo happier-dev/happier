@@ -36,6 +36,8 @@ import {
 
 /** The room one month label needs: months closer than this to the last one, or to the edge, are not drawn there. */
 const MONTH_LABEL_GAP_PX = 36;
+/** The least room between two streak labels sharing the line above the sky. */
+const LABEL_GAP_PX = 8;
 
 /** Who led a day on the selected metric. `null` = the model has no per-day attribution (public, or not derived). */
 export type UsageSkyLeader =
@@ -579,9 +581,16 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
                   : bracket.kind === 'best'
                     ? labels.streakBest(bracket.run.days)
                     : labels.streakNow(bracket.run.days);
+              const textWidth = text.length * (svgText.styles.body.fontSize ?? 13) * HAPPIER_DATA_METRICS.averageCharacterEm;
               // A label ending at its run reads right to left only when it still fits inside the plot's left edge.
-              const anchorEnd = bracket.anchorEnd &&
-                bracket.to - text.length * (svgText.styles.body.fontSize ?? 13) * HAPPIER_DATA_METRICS.averageCharacterEm >= 0;
+              const anchorEnd = bracket.anchorEnd && bracket.to - textWidth >= 0;
+              return { bracket, text, anchorEnd,
+                from: anchorEnd ? bracket.to - textWidth : bracket.from, to: anchorEnd ? bracket.to : bracket.from + textWidth };
+            }).map(({ bracket, text, anchorEnd }, index, placed) => {
+              // Two runs close together share the label line: a later label that would overprint an earlier one is
+              // left to its bracket and the tooltip, so the line never reads as one run-together word (finding 2).
+              const collides = placed.slice(0, index).some(earlier =>
+                placed[index]!.from < earlier.to + LABEL_GAP_PX && earlier.from < placed[index]!.to + LABEL_GAP_PX);
               return [
                 <Path
                   key={`b${index}`}
@@ -590,7 +599,7 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
                   stroke={ink.text}
                   strokeOpacity={0.3}
                 />,
-                svgText.draw(
+                collides ? null : svgText.draw(
                   {
                     x: anchorEnd ? bracket.to : bracket.from,
                     y: bracket.y - 5,
