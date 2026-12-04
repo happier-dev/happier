@@ -3,7 +3,7 @@ import { readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 
-import { LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
+import { isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES } from "./billingFacts";
 import { PolarRequestError, type PolarTeamClient } from "./polarClient";
 import { syncPolarSubscriptionUnits } from "./polarSubscriptionQuantity";
 import { countActiveTeamSeats, resolveTeamSubscriptionUnits } from "./teamSeats";
@@ -31,7 +31,7 @@ export async function reconcileTeamBilling(
         const now = new Date();
         const planEndsAt = team.planEndsAt && team.planEndsAt < now ? team.planEndsAt : now;
         // Keep the last purchased quantity for Team history and storage grace.
-        await inTx(tx => writeTeamPlanStateInTx(tx, teamId, { paidSeats: team.paidSeats, planEndsAt, planVoiceBillingBlocked: true }));
+        await inTx(tx => writeTeamPlanStateInTx(tx, teamId, { paidSeats: team.paidSeats, planEndsAt, planVoiceBillingBlocked: false }));
         return;
     }
 
@@ -48,7 +48,8 @@ export async function reconcileTeamBilling(
     // Never write `planEndsAt = null` on `past_due`: keep the period end (or `now` if absent)
     // so an unpaid Team cannot stay entitled forever and downgrades cleanly after grace.
     // An active Team that schedules cancellation keeps its paid Voice until that period ends.
-    const planEndsAt = periodEnd ?? (subscription.status === "past_due" ? new Date() : null);
+    const pastDue = isPolarSubscriptionPastDue(subscription);
+    const planEndsAt = periodEnd ?? (pastDue ? new Date() : null);
     await inTx(tx => writeTeamPlanStateInTx(tx, teamId, { paidSeats, planEndsAt,
-        planVoiceBillingBlocked: subscription.status === "past_due" }));
+        planVoiceBillingBlocked: pastDue }));
 }

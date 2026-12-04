@@ -132,6 +132,12 @@ defaults to older tokens. `GET /v1/voice/balance` is an additive Account-authent
 read. Its monthly balance includes pending reservations and excludes expired,
 unattested time.
 
+Billing reconciliation records overdue payment separately from renewal and
+retention grace. Scheduled cancellation keeps monthly Voice through the paid
+period. Retention grace ends the included Voice minutes and leaves prepaid Pack
+credit spendable. An overdue payment blocks new leases and preserves the Pack
+ledger. The balance and both mint routes use the same quota calculation.
+
 Deploy matching Home and bridge builds after applying the three-dialect additive
 lease attestation migration. The bridge sends claim, heartbeat and close reports
 to Home. Home uses the current socket ID to admit one connection at a time and

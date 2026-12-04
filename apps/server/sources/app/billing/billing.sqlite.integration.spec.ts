@@ -517,7 +517,7 @@ describe("Polar billing end to end on a real database", () => {
         expect(polar.state.calls).toBe(0);
         await app.close();
     });
-    it("persists Voice-only cancellation and payment grace while preserving non-Voice access and replay idempotency", async () => {
+    it("persists overdue Voice blocks and clears them on cancellation while preserving non-Voice access and replay idempotency", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const fake = createFakePolar();
         const expiry = new Date(Date.now() + 30 * DAY_MS);
@@ -526,7 +526,7 @@ describe("Polar billing end to end on a real database", () => {
         const polar = createPolarClient({ accessToken: "fixture", webhookSecret: null, baseUrl: "https://api.polar.sh" }, fake.fetchImpl);
         const read = () => inTx(tx => readHostedAccountLimitsInTx(tx, account.id, BASE_ENV));
         for (const [status, cancelAtPeriodEnd, blocked] of [
-            ["active", false, false], ["past_due", false, true], ["active", true, true], ["active", false, false],
+            ["active", false, false], ["past_due", false, true], ["active", true, false], ["active", false, false],
         ] as const) {
             sub.status = status;
             sub.cancel_at_period_end = cancelAtPeriodEnd;
@@ -537,9 +537,11 @@ describe("Polar billing end to end on a real database", () => {
                 .toMatchObject({ planEndsAt: expiry, planVoiceBillingBlocked: blocked });
             expect(await reconcileBillingForRef(account.id, { env: BASE_ENV, polar })).toEqual({ changed: false });
         }
+        sub.status = "past_due";
+        await reconcileBillingForRef(account.id, { env: BASE_ENV, polar });
         sub.status = "canceled";
         await reconcileBillingForRef(account.id, { env: BASE_ENV, polar });
-        expect(await read()).toMatchObject({ ok: true, inGrace: true, voiceBillingBlocked: true, plan: { id: PLUS.id } });
+        expect(await read()).toMatchObject({ ok: true, inGrace: true, voiceBillingBlocked: false, plan: { id: PLUS.id } });
     });
 
     it("scales both monthly add-ons using verified Polar subscription units", verifyMonthlyUnits);

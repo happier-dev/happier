@@ -123,20 +123,21 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         await harness.close();
     });
 
-    it("disables Voice during natural billing grace while retaining every other plan limit", async () => {
+    it("keeps retention grace separate from the winning plan’s Voice payment block", async () => {
         const now = new Date();
         const account = await db.account.create({ data: {
             publicKey: randomUUID(), plan: PRO.id, planSource: "polar",
             planEndsAt: new Date(now.getTime() - DAY_MS),
         } });
         const hosted = await inTx(tx => readHostedAccountLimitsInTx(tx, account.id, CLOUD_ENV, now));
-        expect(hosted).toMatchObject({ ok: true, inGrace: true, voiceBillingBlocked: true,
-            limits: PRO.limits });
+        expect(hosted).toMatchObject({ ok: true, inGrace: true, voiceBillingBlocked: false,
+            limits: { sessionRetentionDays: PRO.limits.sessionRetentionDays } });
+        expect(hosted.ok && hosted.limits.voiceMinutesPerMonth).not.toBe(PRO.limits.voiceMinutesPerMonth);
         const team = await db.team.create({ data: { name: "Paid independent Team", paidSeats: 2 } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "member", status: "active" } });
         // The existing highest-plan selector owns the winner, including equal-rank personal precedence.
         expect(await inTx(tx => readHostedAccountLimitsInTx(tx, account.id, CLOUD_ENV, now)))
-            .toMatchObject({ ok: true, team: null, voiceBillingBlocked: true });
+            .toMatchObject({ ok: true, team: null, voiceBillingBlocked: false });
         await db.account.update({ where: { id: account.id }, data: { plan: LITE.id } });
         expect(await inTx(tx => readHostedAccountLimitsInTx(tx, account.id, CLOUD_ENV, now)))
             .toMatchObject({ ok: true, team: { id: team.id }, inGrace: false, voiceBillingBlocked: false });

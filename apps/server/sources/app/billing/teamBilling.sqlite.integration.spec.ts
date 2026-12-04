@@ -243,9 +243,10 @@ describe("Team seats and checkout (SQLite integration)", () => {
                 teams: { freeSeats: 3, limitsFromPlanId: "plus", polarProductId: productId, seatPrices: [{ interval: "month", amountMinor: 2400, currency: "usd" }] },
             }),
         };
+        let status = "past_due";
         const polar = {
             listSubscriptionsForTeam: vi.fn(async () => [{
-                id: "sub-past-due", product_id: productId, status: "past_due", units: 1,
+                id: "sub-past-due", product_id: productId, status, units: 1,
                 current_period_end: pastEnd.toISOString(), cancel_at_period_end: false,
                 metadata: { team_id: team.id }, product: { metadata: { happier_kind: "team" } },
             }]),
@@ -258,6 +259,14 @@ describe("Team seats and checkout (SQLite integration)", () => {
             paidSeats: 1,
             planEndsAt: pastEnd,
             planVoiceBillingBlocked: true,
+        });
+
+        status = "canceled";
+        await reconcileTeamBilling(team.id, { env, polar });
+        await expect(db.team.findUniqueOrThrow({ where: { id: team.id } })).resolves.toMatchObject({
+            paidSeats: 1,
+            planEndsAt: pastEnd,
+            planVoiceBillingBlocked: false,
         });
     });
 });

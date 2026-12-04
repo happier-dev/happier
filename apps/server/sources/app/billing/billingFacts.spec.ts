@@ -8,9 +8,9 @@ describe("Voice eligibility from verified billing facts", () => {
     const now = new Date("2026-12-03T20:00:00Z");
     const expiry = "2027-01-03T20:00:00Z";
 
-    it("keeps paid plan access but blocks Voice for past-due and cancelled Polar subscriptions", () => {
+    it("keeps paid plan access and blocks Voice only for past-due Polar subscriptions", () => {
         for (const [status, cancelAtPeriodEnd, blocked] of [
-            ["active", false, false], ["trialing", false, false], ["past_due", false, true], ["active", true, true],
+            ["active", false, false], ["trialing", false, false], ["past_due", false, true], ["active", true, false],
         ] as const) {
             const facts = deriveBillingFacts({
                 planOrder: ["pro"], orders: [], subscriptions: [{
@@ -40,7 +40,7 @@ describe("Voice eligibility from verified billing facts", () => {
         subscription.grace_period_expires_date = null;
         expect(deriveRevenueCatFacts(subscriber, ["pro"], now).plan).toMatchObject({ voiceBillingBlocked: false });
         subscription.unsubscribe_detected_at = now.toISOString();
-        expect(deriveRevenueCatFacts(subscriber, ["pro"], now).plan).toMatchObject({ voiceBillingBlocked: true });
+        expect(deriveRevenueCatFacts(subscriber, ["pro"], now).plan).toMatchObject({ renews: false, voiceBillingBlocked: false });
     });
 
     it("preserves the canonical winning billing source and its non-Voice expiry", () => {

@@ -26,12 +26,12 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
     const entitlement = await readHostedAccountLimitsInTx(tx, accountId, env, now);
     if (!entitlement.ok) return entitlement;
 
-    // Hosted Voice treats a null monthly limit as zero included minutes.
-    const voiceMinutes = entitlement.voiceBillingBlocked ? 0 : (entitlement.limits.voiceMinutesPerMonth ?? 0);
+    // Resolve monthly minutes from the effective plan limits, including the base tier during retention grace.
+    const voiceMinutes = !entitlement.voiceBillingBlocked ? (entitlement.limits.voiceMinutesPerMonth ?? 0) : 0;
     const included = voiceMinutes * 60;
     const monthlyIncludedSeconds = Number.isSafeInteger(included) && included > 0 ? included : 0;
     const { periodKey, resetsAt } = resolveVoiceQuotaWindow(now);
-    const grantedBy = entitlement.plan && !entitlement.voiceBillingBlocked ? "subscription" : "free";
+    const grantedBy = entitlement.plan && !entitlement.inGrace && !entitlement.voiceBillingBlocked ? "subscription" : "free";
     const freeSessionsPerMonth = grantedBy === "free" ? Math.max(0, parseIntEnv(env.VOICE_FREE_SESSIONS_PER_MONTH, 0)) : 0;
     const maxSessionSeconds = Math.max(30, parseIntEnv(env.VOICE_MAX_SESSION_SECONDS, 20 * 60));
     const maxConcurrentSessions = entitlement.limits.voiceConcurrentSessions ?? Math.max(1, parseIntEnv(env.VOICE_MAX_CONCURRENT_SESSIONS, 1));

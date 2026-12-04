@@ -1,10 +1,15 @@
 import { isSandboxPlanSource } from "@/app/plans/accountPlanState";
 
 import type { DerivedBillingFacts, DerivedPlanFacts } from "./reconcileBilling";
+import type { PolarSubscription } from "./polarClient";
 import type { RevenueCatSubscriber } from "./revenueCatClient";
 
 /** Past due retains non-Voice access until Polar ends the subscription. */
 export const LIVE_SUBSCRIPTION_STATUSES: ReadonlySet<string> = new Set(["active", "trialing", "past_due"]);
+
+export function isPolarSubscriptionPastDue(subscription: Pick<PolarSubscription, "status">): boolean {
+    return subscription.status === "past_due";
+}
 
 export function pickBillingPlan(plans: readonly DerivedPlanFacts[], planOrder: readonly string[]): DerivedPlanFacts | null {
     return plans.reduce<DerivedPlanFacts | null>((current, candidate) => {
@@ -63,8 +68,7 @@ export function deriveRevenueCatFacts(subscriber: RevenueCatSubscriber | null, p
                 source: sandbox ? `${store}_sandbox` : store,
                 endsAt,
                 renews: !sandbox && !subscription?.unsubscribe_detected_at,
-                voiceBillingBlocked: Boolean(subscription?.unsubscribe_detected_at)
-                    || Boolean(expiry && (expiry <= now || (grace && grace > expiry))),
+                voiceBillingBlocked: Boolean(expiry && (expiry <= now || (grace && grace > expiry))),
             } : null,
             supporter: {
                 earned: Boolean(productionSubscription && !productionSubscription.refunded_at) || purchases.some((item) => !item.refunded_at),

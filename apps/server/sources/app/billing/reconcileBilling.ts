@@ -15,7 +15,7 @@ import { readKnownVoicePackOrderIds, reconcileVoicePackOrdersInTx } from "@/app/
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
 import { applySupporterPurchaseFactsInTx, isSupporterCode, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
 import type { RevenueCatClient } from "./revenueCatClient";
-import { combineBillingFacts, deriveRevenueCatFacts, LIVE_SUBSCRIPTION_STATUSES, pickBillingPlan } from "./billingFacts";
+import { combineBillingFacts, deriveRevenueCatFacts, isPolarSubscriptionPastDue, LIVE_SUBSCRIPTION_STATUSES, pickBillingPlan } from "./billingFacts";
 
 /** A quantity is usable only on live subscriptions for the operator's exact product. */
 export function readPolarAddOnSubscription(subscriptions: readonly PolarSubscription[], productId: string) {
@@ -124,7 +124,7 @@ export function deriveBillingFacts(input: Readonly<{
         if (!isMonthlySubscription(subscription)) continue;
         const endsAt = toDate(subscription.current_period_end);
         livePlans.push({ planId: kind, source: "polar", endsAt, renews: subscription.cancel_at_period_end !== true,
-            voiceBillingBlocked: subscription.status === "past_due" || subscription.cancel_at_period_end === true });
+            voiceBillingBlocked: isPolarSubscriptionPastDue(subscription) });
     }
 
     const supportSubscriptions = input.subscriptions.filter((subscription) => isSupportKind(productKind(subscription)));
@@ -170,7 +170,7 @@ function nextPlanColumns(current: Readonly<{ plan: string | null; planSource: st
     if (current.plan === null) return null;
     if (current.planSource === "manual" || current.planSource === "team") return null;
     const endsAt = current.planEndsAt && current.planEndsAt.getTime() < now.getTime() ? current.planEndsAt : now;
-    return { planEndsAt: endsAt, planRenews: false, planVoiceBillingBlocked: true };
+    return { planEndsAt: endsAt, planRenews: false, planVoiceBillingBlocked: false };
 }
 
 /**
