@@ -769,10 +769,6 @@ vi.mock('@/integrations/tmux', () => ({
   isTmuxAvailable: vi.fn(() => false),
 }));
 
-vi.mock('@/terminal/runtime/terminalConfig', () => ({
-  resolveTerminalRequestFromSpawnOptions: vi.fn(() => ({ requested: null })),
-}));
-
 vi.mock('@/terminal/runtime/envVarSanitization', () => ({
   validateEnvVarRecordStrict: vi.fn(() => ({ ok: true, env: {} })),
 }));
