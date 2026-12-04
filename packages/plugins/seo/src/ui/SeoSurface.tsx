@@ -53,6 +53,8 @@ import {
 } from './Overview.js';
 import { SeoAudit, type SeoAuditMode } from './Audit.js';
 import { SeoGrowthTab, type SeoGrowthSubtab } from './Growth.js';
+import { useSeoPlaybooks } from './useSeoPlaybooks.js';
+import { errorCode, errorMessage, useSeoRead } from './useSeoRead.js';
 
 const action = (localId: string) => ({ pluginId: SEO_PLUGIN_ID, localId });
 export const SEO_HISTORY_RESOURCE = {
@@ -60,50 +62,6 @@ export const SEO_HISTORY_RESOURCE = {
   localId: 'history',
 } as const;
 const OFFLINE_CODE = 'seo_history_machine_unavailable';
-
-type Read<T> =
-  | Readonly<{ kind: 'loading' }>
-  | Readonly<{ kind: 'ready'; value: T }>
-  | Readonly<{ kind: 'failed'; code: string; message: string }>;
-
-const errorCode = (error: unknown) =>
-  typeof error === 'object' &&
-  error !== null &&
-  'code' in error &&
-  typeof error.code === 'string'
-    ? error.code
-    : 'seo_read_failed';
-const errorMessage = (error: unknown) =>
-  error instanceof Error ? error.message : 'The read failed.';
-
-/** One read per dependency change, abandoned when the inputs change or the page leaves. */
-function useSeoRead<T>(
-  read: ((signal: AbortSignal) => Promise<T>) | null,
-  deps: readonly unknown[],
-): [Read<T>, () => void] {
-  const [state, setState] = React.useState<Read<T>>({ kind: 'loading' });
-  const [attempt, setAttempt] = React.useState(0);
-  React.useEffect(() => {
-    if (!read) return;
-    const controller = new AbortController();
-    read(controller.signal).then(
-      (value) => {
-        if (!controller.signal.aborted) setState({ kind: 'ready', value });
-      },
-      (error) => {
-        if (!controller.signal.aborted)
-          setState({
-            kind: 'failed',
-            code: errorCode(error),
-            message: errorMessage(error),
-          });
-      },
-    );
-    return () => controller.abort();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the caller names the read's inputs.
-  }, [...deps, attempt, read === null]);
-  return [state, React.useCallback(() => setAttempt((value) => value + 1), [])];
-}
 
 function parseHistory(content: Readonly<{ bytes: Uint8Array }> | undefined): SeoCrawlList | null {
   if (!content) return null;
@@ -151,10 +109,6 @@ export function SeoSiteSurface(
     minImpressions: 1_000,
     maxDifficulty: null,
   });
-  const [playbookSearch, setPlaybookSearch] = React.useState('');
-  const [playbookSource, setPlaybookSource] = React.useState<string | null>(
-    null,
-  );
 
   // The site row (Account Collection) and where its history lives.
   const [siteRead] = useSeoRead(
@@ -261,6 +215,7 @@ export function SeoSiteSurface(
     },
     [hostApi],
   );
+  const playbooks = useSeoPlaybooks(tab === 'growth' && growthTab === 'opportunities' && reportRead.kind === 'ready');
 
   if (!site) return siteRead.kind === 'failed'
     ? <ErrorState title="This site could not be read" details={siteRead.code} />
@@ -456,25 +411,15 @@ export function SeoSiteSurface(
             }
             onOpenPage={(url) => void hostApi.openExternalLink(url)}
             playbooks={{
+              ...playbooks,
               siteName: header.name,
               context: null,
-              // The catalog is read from the plugin's registry sources by the host registry Actions (owed wiring);
-              // it is never a copy of the manifest's skill list.
-              sources: [],
-              total: 0,
-              source: playbookSource,
-              onSourceChange: setPlaybookSource,
-              search: playbookSearch,
-              onSearchChange: setPlaybookSearch,
-              items: [],
-              onRun: (item) =>
+              onRun: (item) => item.skillId &&
                 openAgent({
                   skill: item.skillId,
                   title: item.title,
                   prompt: `Use the ${item.skillId} skill for ${header.name}.`,
                 }),
-              onInstall: () => {},
-              onAddUrl: () => {},
               onEditContext: () =>
                 openAgent({
                   skill: 'product-marketing',

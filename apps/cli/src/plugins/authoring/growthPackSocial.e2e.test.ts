@@ -165,12 +165,18 @@ it('publishes the retained one-shot Workflow and refuses bypasses at the committ
     const human = { surface: 'ui', authority: 'present_user', runtimeAccountId: owner,
         authenticatedLocalRootCustody: { accountId: owner, machineId: project.machineId, installationId: 'installation', serverIdentityId: 'home' } } as const;
     expect(kit.registrations()).toEqual(expect.arrayContaining([{ family: 'actions', localId: ids.scheduledPublish }]));
-    const schedule = { action: address(ids.schedule), input: { account, project, parts: [{ text: 'Ready to ship' }], scheduledAt: due } };
+    const parts = [{ text: 'Ready to ship' }];
+    const prepared = await invoke({ action: address(ids.contentHash), input: { parts }, context: human });
+    expect(prepared).toMatchObject({ ok: true, result: { contentHash: expect.stringMatching(/^[a-f0-9]{64}$/) } });
+    if (!prepared.ok) throw new Error(JSON.stringify(prepared));
+    const { contentHash } = prepared.result as { contentHash: string };
+    const schedule = { action: address(ids.schedule), input: { account, project, parts, scheduledAt: due, contentHash } };
     const confirmed = createHostReviewedChildPortV1({ actionId: 'action.invoke', input: schedule, context: human, reviewAdmitted: true });
     const scheduled = await invoke({ ...schedule, context: { ...human, hostReviewedChild: confirmed } });
     if (!scheduled.ok) throw new Error(JSON.stringify(scheduled));
     expect(scheduled).toMatchObject({ ok: true, result: { automationId: expect.any(String), scheduledPostId: expect.any(String) } });
     const { scheduledPostId, automationId } = scheduled.result as { scheduledPostId: string; automationId: string };
+    expect((await collection.get(scheduledPostId))?.value.contentHash).toBe(contentHash);
     const stored = automations.get(automationId);
     const trigger = stored?.triggers[0];
     if (stored?.executionRecipe?.v !== 2 || trigger?.kind !== 'schedule' || trigger.schedule.kind !== 'once') {

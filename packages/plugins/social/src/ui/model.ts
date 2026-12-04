@@ -1,4 +1,4 @@
-import type { scheduledPublicationClaim } from '../scheduled.js';
+import type { scheduledPublicationClaim } from '../postRecords.js';
 
 /**
  * The Social pages' presentation model: what the Growth column, the Posts page and Settings → Social show, derived
@@ -31,6 +31,7 @@ export type SocialMediaFacts = Readonly<{
   path: string;
   altText?: string;
   kind?: 'image' | 'video';
+  artifactId?: string;
 }>;
 export type SocialPartFacts = Readonly<{
   text: string;
@@ -56,7 +57,7 @@ export type SocialOutcome =
       profileUrl: string;
       publishedAt?: number;
     }>
-  | Readonly<{ status: 'failed'; code: string; mediaPath?: string }>;
+  | Readonly<{ status: 'failed'; code: string; mediaPath?: string; posts?: readonly SocialPublishedPostRef[]; failedIndex?: number }>;
 
 /** What the Automations owner reports for the post's one-shot occurrence. */
 export type SocialOccurrenceFacts =
@@ -199,11 +200,11 @@ function attentionOf(
       profileUrl: ('profileUrl' in outcome && outcome.profileUrl) || account.profileUrl,
       ...('code' in outcome ? { code: outcome.code } : {}),
     };
-  if (outcome?.status === 'partial')
+  if (outcome?.status === 'partial' || (outcome?.status === 'failed' && outcome.posts && outcome.failedIndex !== undefined))
     return {
       kind: 'partial',
-      published: outcome.posts,
-      failedIndex: outcome.failedIndex,
+      published: outcome.posts ?? [],
+      failedIndex: outcome.failedIndex ?? 0,
     };
   if (outcome?.status === 'published') return null;
   if (outcome === null && occurrence?.state === 'missed')
@@ -240,10 +241,10 @@ export function projectSocialPublished(input: Readonly<{
   return input.posts.flatMap(post => {
     const account = accounts.get(`${post.account.service.localId}:${post.account.accountId}`);
     const outcome = post.outcome;
-    if (!account || !outcome || !('posts' in outcome) || !outcome.posts[0]) return [];
+    if (!account || !outcome || !('posts' in outcome) || !outcome.posts?.[0]) return [];
     const { id, url } = outcome.posts[0];
     return [{ id, account, parts: post.parts.slice(0, outcome.posts.length),
-      publishedAt: outcome.publishedAt ?? post.scheduledAt, url, metrics: null, replies: [] }];
+      publishedAt: ('publishedAt' in outcome ? outcome.publishedAt : undefined) ?? post.scheduledAt, url, metrics: null, replies: [] }];
   }).sort((left, right) => right.publishedAt - left.publishedAt);
 }
 

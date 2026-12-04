@@ -43,7 +43,7 @@ function props(
       },
       sources: [
         { id: 'built-in', title: 'Built-in', count: 4 },
-        { id: 'marketing-playbooks', title: 'marketingskills', count: 26 },
+        { id: 'marketing-playbooks', title: 'Editorial playbooks', count: 26 },
       ],
       total: 61,
       source: null,
@@ -53,21 +53,26 @@ function props(
       items: [
         {
           id: 'seo-growth',
+          itemId: 'seo-growth',
+          sourceId: 'built-in',
           skillId: 'seo-growth',
           title: 'Fix what the audit found',
           description: 'Turn the 3 critical issues into one pull request',
           sourceTitle: 'Built-in',
-          installed: true,
         },
         {
           id: 'seo-schema',
-          skillId: 'seo-schema',
+          itemId: 'seo-schema',
+          sourceId: 'marketing-playbooks',
+          skillId: null,
           title: 'Structured data',
           description: 'Add Product and FAQ markup where pages qualify',
-          sourceTitle: 'claude-seo',
-          installed: false,
+          sourceTitle: 'Editorial playbooks',
         },
       ],
+      loading: false,
+      installing: null,
+      addingUrl: false,
       onRun: vi.fn(),
       onInstall: vi.fn(),
       onAddUrl: vi.fn(),
@@ -152,13 +157,12 @@ describe('Playbooks', () => {
       '.agents/product-marketing.md',
       'All',
       '61',
-      'marketingskills',
+      'Editorial playbooks',
       '26',
       'Fix what the audit found',
       'seo-growth',
       'Installed',
       'Structured data',
-      'claude-seo',
     ]) {
       expect(text).toContain(fact);
     }
@@ -170,7 +174,7 @@ describe('Playbooks', () => {
     expect(p.playbooks.onAddUrl).toHaveBeenCalledTimes(1);
     await mounted.pressByName('Edit with agent');
     expect(p.playbooks.onEditContext).toHaveBeenCalledTimes(1);
-    await mounted.pressByName('marketingskills 26');
+    await mounted.pressByName('Editorial playbooks 26');
     expect(p.playbooks.onSourceChange).toHaveBeenCalledWith(
       'marketing-playbooks',
     );

@@ -34,17 +34,19 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
       reloadAccounts();
       return;
     }
-    const parts = row.parts.slice(start).map(({ text, media }) => ({
+    const remaining = row.parts.slice(start);
+    const parts = remaining.map(({ text, media }) => ({
       text, ...(media ? { media: media.map(({ path, altText }) => ({ path, ...(altText === undefined ? {} : { altText }) })) } : {}),
     }));
-    if (parts.some(part => part.media?.length)) {
+    if (remaining.some(part => part.media?.some(media => !media.artifactId))) {
       // An app page has no workspace. Resolve relative attachments from the saved project in a Session.
-      await openAgent(start === 0 ? 'Review the missed post and prepare to publish it now.'
-        : 'Prepare to publish only the remaining, unsent parts.', post);
+      await openAgent(`Review and publish the saved post with post-publish, passing scheduledPostId and startIndex ${start}.`, post);
       return;
     }
-    const result = await publish.execute({ account: row.account, parts });
-    if (result.status === 'success') reloadHistory();
+    const result = await publish.execute({
+      account: row.account, parts, scheduledPostId: row.id, ...(start ? { startIndex: start } : {}),
+    });
+    if (result.status === 'success' || result.status === 'error') reloadHistory();
   };
 
   if (!historyRead || !accountsRead) return <LoadingState title={t('plugins.social.loading', 'Reading Social posts')} />;

@@ -1,15 +1,36 @@
 import { describe, expect, it } from 'vitest';
+import { defineAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
+import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
+import { isPluginCollectionSchemaWideningV1, normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import * as social from './manifest.js';
+import { closed, jsonValue, parts, scheduledPosts, text, timestamp } from './postRecords.js';
 
 describe('Social contribution', () => {
+    it('widens the Gate 1 Collection in place so retained posts keep their payload and revision', () => {
+        const previous = defineAccountCollection({
+            id: 'scheduled-posts', schemaVersion: 1, rowIdField: 'id', identityFields: ['id'], serverReadable: ['id'], indexes: [],
+            schema: defineProtocolObject({
+                id: text, account: QualifiedConnectedAccountRefSchema, parts, scheduledAt: timestamp,
+                automationId: defineProtocolUnion([text, defineProtocolLiteral(null)]), outcome: jsonValue,
+            }, closed),
+        });
+        const pluginId = social.manifest.id;
+        const retained = social.plugin.manifest.contributes.accountCollections!.find(item => item.id === previous.id)!;
+        const source = normalizePluginAccountCollectionContractV1({ pluginId, contribution: { ...retained, schema: previous.schema.jsonSchema } });
+        const target = normalizePluginAccountCollectionContractV1({ pluginId, contribution: retained });
+        expect(scheduledPosts.schemaVersion).toBe(previous.schemaVersion);
+        expect(isPluginCollectionSchemaWideningV1({ source, target })).toBe(true);
+    });
+
     it('registers a single credential operand and one scheduled workflow step', () => {
         expect(social).toHaveProperty('manifest');
         const { contributes } = social.manifest;
         const actions = new Map(contributes.actions.map(action => [action.id, action]));
         expect([...actions.keys()].sort()).toEqual([
-            'account-info', 'post-publish', 'post-replies-list', 'post-reply', 'post-schedule',
-            'post-scheduled-publish', 'scheduled-cancel', 'scheduled-list',
+            'account-info', 'post-content-hash', 'post-publish', 'post-replies-list', 'post-reply', 'post-schedule',
+            'post-scheduled-publish', 'scheduled-cancel', 'scheduled-list', 'scheduled-reconcile',
         ].sort());
         expect(actions.get('post-publish')).toMatchObject({
             connectedAccountPurposeBindings: [{ path: 'account', purpose: 'social' }],

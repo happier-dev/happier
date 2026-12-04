@@ -31,22 +31,22 @@ export function validateParts(adapter: Adapter, parts: readonly Part[]) {
     }
 }
 
-export async function publishThread(acquire: () => Promise<Adapter>, parts: readonly Part[]): Promise<PublishOutcome> {
+export async function publishThread(acquire: () => Promise<Adapter>, parts: readonly Part[], previous: readonly Post[] = []): Promise<PublishOutcome> {
     const adapter = await acquire();
     validateParts(adapter, parts);
-    const posts: Post[] = [];
+    const posts = [...previous];
     for (const [index, part] of parts.entries()) {
         try {
             const parent = posts.at(-1);
             posts.push(await adapter.publish(part, parent ? { parent, root: posts[0]! } : undefined));
         } catch (error) {
             if (isPluginError(error) && error.code === 'outcome_unknown') {
-                return { status: 'outcome_unknown', posts, failedIndex: index, profileUrl: adapter.info.profileUrl };
+                return { status: 'outcome_unknown', posts, failedIndex: previous.length + index, profileUrl: adapter.info.profileUrl };
             }
             if (!posts.length) throw error;
             const cause = isPluginError(error) ? { code: error.code, ...(error.details !== undefined ? { details: error.details } : {}) }
                 : { code: 'provider_unavailable' };
-            return { status: 'partial', posts, failedIndex: index, cause };
+            return { status: 'partial', posts, failedIndex: previous.length + index, cause };
         }
     }
     return { status: 'published', posts };

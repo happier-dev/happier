@@ -1,11 +1,11 @@
-import dns from 'node:dns/promises';
-import { BlockList, isIP } from 'node:net';
+import timers from 'node:timers/promises';
 import { load } from 'cheerio';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { parsePage } from './html.js';
 import { CRAWLER_AGENT, parseRobots } from './robots.js';
 import { httpUrl, type Site } from './sites.js';
+import { isCrawlRedirect, publicCrawlConnection, requestPinnedPage, type CrawlLookup } from './crawlTransport.js';
 
 type PageMetadata = Omit<ReturnType<typeof parsePage>, 'links'>;
 const emptyPage: PageMetadata = { title: null, metaDescription: null, canonicalUrl: null, h1: null, robotsMeta: null,
@@ -18,7 +18,6 @@ export type Page = PageMetadata & {
 type DocumentStatus = 'present' | 'absent' | 'inconclusive';
 const decoder = new TextDecoder();
 const validPage = (status: number | null) => status !== null && status >= 200 && status < 300;
-const isRedirect = (status: number) => [301, 302, 303, 307, 308].includes(status);
 const htmlBody = (body: string) => /^\s*<(?:!doctype\s+html|html\b|head\b|body\b|title\b|script\b|meta\b|div\b|h1\b)/i.test(body);
 export const noindex = (value: string | null) => !!value?.toLowerCase().split(/[\s,]+/).some(token => token === 'noindex' || token === 'none');
 
@@ -26,46 +25,47 @@ const MAX_SITEMAP_DEPTH = 3;
 const MAX_SITEMAP_FILES = 50;
 const MAX_SITEMAP_PAGES = 5_000;
 
-const blockedV4 = new BlockList();
-for (const [network, bits] of [
-    ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
-    ['172.16.0.0', 12], ['192.168.0.0', 16], ['224.0.0.0', 4], ['240.0.0.0', 4],
-] as const) blockedV4.addSubnet(network, bits, 'ipv4');
-// BlockList also matches IPv4 against mapped IPv6 rules. Keep the two families separate.
-const blockedV6 = new BlockList();
-for (const [network, bits] of [
-    ['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['::ffff:0:0', 96], ['64:ff9b::', 96],
-] as const) blockedV6.addSubnet(network, bits, 'ipv6');
+type CrawlOptions = Readonly<{ lookup?: CrawlLookup; minHostDelayMs?: number }>;
+const MAX_RATE_LIMIT_RETRIES = 2;
+const MAX_RETRY_AFTER_MS = 5_000;
 
-async function checkPublicAddress(url: URL) {
-    const hostname = url.hostname.replace(/^\[|\]$|\.$/g, '');
-    const family = isIP(hostname);
-    const blocked = (address: string, version: number) => version === 4 ? blockedV4.check(address, 'ipv4')
-        : version === 6 ? blockedV6.check(address, 'ipv6') : true;
-    const deny = () => new PluginError({ code: 'site_address_disallowed', message: 'SEO can only crawl public site addresses.' });
-    if (family) {
-        if (blocked(hostname, family)) throw deny();
-        return;
-    }
-    if (hostname === 'localhost' || hostname.endsWith('.localhost') || hostname.endsWith('.local') || hostname.endsWith('.internal')) throw deny();
-    // The HTTP service resolves independently when it opens a connection.
-    const addresses = await dns.lookup(hostname, { all: true });
-    if (addresses.length === 0 || addresses.some(({ address, family }) => blocked(address, family))) throw deny();
+function retryDelay(headers: Headers, attempt: number): number {
+    const seconds = headers.get('retry-after')?.trim() ?? '';
+    return /^\d+$/.test(seconds) ? Math.min(Number(seconds) * 1_000, MAX_RETRY_AFTER_MS)
+        : 250 * 2 ** attempt;
 }
 
-export async function crawlSite(site: Site, http: HttpService, signal: AbortSignal, onPage?: (current: number) => void) {
+export async function crawlSite(
+    site: Site, http: Pick<HttpService, 'request'> | undefined, signal: AbortSignal,
+    onPage?: (current: number) => void, options: CrawlOptions = {},
+) {
     const base = new URL(site.baseUrl);
     const statuses = new Map<string, number | null>();
+    const nextRequestAt = new Map<string, number>();
+    const minHostDelayMs = options.minHostDelayMs ?? 150;
     async function request(url: string, responseBody: 'buffer' | 'discard' = 'buffer') {
-        signal.throwIfAborted();
+        const target = new URL(url);
         try {
-            await checkPublicAddress(new URL(url));
-            signal.throwIfAborted();
-            const response = await http.request({
+            const input = {
                 url, method: 'GET', redirect: 'manual', headers: { 'User-Agent': CRAWLER_AGENT }, responseBody,
-            }, { signal });
-            statuses.set(url, response.status);
-            return { status: response.status, headers: new Headers(response.headers), body: decoder.decode(response.body) };
+            } as const;
+            for (let attempt = 0;; attempt++) {
+                signal.throwIfAborted();
+                const connection = await publicCrawlConnection(target, options.lookup);
+                const delay = (nextRequestAt.get(connection.hostname) ?? 0) - performance.now();
+                if (delay > 0) await timers.setTimeout(Math.ceil(delay), undefined, { signal });
+                signal.throwIfAborted();
+                nextRequestAt.set(connection.hostname, performance.now() + minHostDelayMs);
+                const response = http ? await http.request(input, { signal })
+                    : await requestPinnedPage(target, connection, input, signal);
+                const headers = new Headers(response.headers);
+                if (response.status === 429 && attempt < MAX_RATE_LIMIT_RETRIES) {
+                    await timers.setTimeout(retryDelay(headers, attempt), undefined, { signal });
+                    continue;
+                }
+                statuses.set(url, response.status);
+                return { status: response.status, headers, body: decoder.decode(response.body) };
+            }
         } catch (error) {
             signal.throwIfAborted();
             if (error instanceof PluginError && error.code !== 'outcome_unknown') throw error;
@@ -84,7 +84,7 @@ export async function crawlSite(site: Site, http: HttpService, signal: AbortSign
             seen.add(url.href);
             const response = await request(url.href);
             if (!response || response.status === 429 || response.status >= 500) break;
-            if (isRedirect(response.status)) {
+            if (isCrawlRedirect(response.status)) {
                 const target = httpUrl(response.headers.get('location') ?? '', url.href);
                 if (!target || (options.redirects !== undefined && seen.size > options.redirects)) break;
                 url = target;
@@ -119,7 +119,7 @@ export async function crawlSite(site: Site, http: HttpService, signal: AbortSign
         const parsed = response && validPage(statusCode) && (!contentType || /html/i.test(contentType))
             ? parsePage(response.body, url) : { ...emptyPage, links: [] };
         const { links: outgoing, ...metadata } = parsed;
-        const redirect = response && isRedirect(response.status) ? response.headers.get('location') : null;
+        const redirect = response && isCrawlRedirect(response.status) ? response.headers.get('location') : null;
         const header = response?.headers.get('x-robots-tag');
         // Keep generic headers and directives for this crawler. Other crawlers' scoped directives do not apply.
         const headerRobots = header?.split(',').map(part => part.trim()).filter(part => !part.includes(':')

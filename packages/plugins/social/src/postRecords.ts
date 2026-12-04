@@ -1,26 +1,63 @@
+import { createHash } from 'node:crypto';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { defineAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { ConnectedAccountActionFormSelectionV1Schema, QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
+import type { Post } from './providers/contract.js';
 import type { PublishOutcome } from './providers.js';
 
 export const text = defineProtocolString({ minLength: 1 });
 export const timestamp = defineProtocolNumber({ integer: true, minimum: 0 });
 export const closed = { policy: 'closed' } as const;
 export const jsonValue = defineProtocolJsonValue();
+export const sha256 = defineProtocolString({ pattern: '^[a-f0-9]{64}$' });
+const attachmentFields = { path: text, altText: text.optional() };
+const postText = defineProtocolString();
 export const part = defineProtocolObject({
-    text: defineProtocolString(),
-    media: defineProtocolArray(defineProtocolObject({ path: text, altText: text.optional() }, closed)).optional(),
+    text: postText,
+    media: defineProtocolArray(defineProtocolObject(attachmentFields, closed)).optional(),
 }, closed);
 export const parts = defineProtocolArray(part, { minItems: 1 });
 export const selection = ConnectedAccountActionFormSelectionV1Schema;
 
+const storedParts = defineProtocolArray(defineProtocolObject({
+    text: postText,
+    media: defineProtocolArray(defineProtocolObject({
+        ...attachmentFields, sha256: sha256.optional(), artifactId: text.optional(),
+        artifactRevision: defineProtocolObject({ bodyVersion: timestamp, headerVersion: timestamp.optional() }, closed).optional(),
+    }, closed)).optional(),
+}, closed), { minItems: 1 });
+export type StoredPart = ReturnType<typeof storedParts.parse>[number];
+export type StoredAttachment = NonNullable<StoredPart['media']>[number];
+export const postRefs = defineProtocolArray(defineProtocolObject({ id: text, url: text, cid: text.optional() }, closed));
+export const scheduledPublicationClaim = { status: 'outcome_unknown', code: 'publish_in_progress' } as const;
+
+export function hashBytes(bytes: string | Uint8Array) {
+    return createHash('sha256').update(bytes).digest('hex');
+}
+
+export function hashContent(draft: readonly StoredPart[]) {
+    return hashBytes(JSON.stringify(draft.map(({ text, media }) => [
+        text, (media ?? []).map(attachment => [attachment.sha256, attachment.altText ?? null]),
+    ])));
+}
+
+export function draftInput(draft: readonly StoredPart[]) {
+    return draft.map(({ text, media }) => ({
+        text, ...(media ? { media: media.map(({ path, altText }) => ({ path, ...(altText === undefined ? {} : { altText }) })) } : {}),
+    }));
+}
+
+export function recordedPosts(outcome: Record<string, unknown>): readonly Post[] {
+    return outcome.posts === undefined ? [] : postRefs.parse(outcome.posts);
+}
+
 export const scheduledPosts = defineAccountCollection({
     id: 'scheduled-posts', schemaVersion: 1, rowIdField: 'id', identityFields: ['id'], serverReadable: ['id'], indexes: [],
     schema: defineProtocolObject({
-        id: text, account: QualifiedConnectedAccountRefSchema, parts, scheduledAt: timestamp,
+        id: text, account: QualifiedConnectedAccountRefSchema, parts: storedParts, scheduledAt: timestamp, contentHash: sha256.optional(),
         automationId: defineProtocolUnion([text, defineProtocolLiteral(null)]), outcome: jsonValue,
     }, closed),
 });

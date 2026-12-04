@@ -231,12 +231,14 @@ export function QueuedPostDetail(
             onPress={() => intents.editWithAgent(post)}
             testID="social.detail.edit"
           />
-          <Button
-            title={t('plugins.social.action.postNow', 'Post now')}
-            variant="plain"
-            onPress={() => intents.postNow(post)}
-            testID="social.detail.postNow"
-          />
+          {post.attention?.kind !== 'partial' && (
+            <Button
+              title={t('plugins.social.action.postNow', 'Post now')}
+              variant="plain"
+              onPress={() => intents.postNow(post)}
+              testID="social.detail.postNow"
+            />
+          )}
           <Stack grow />
           <Button
             title={t('plugins.social.action.cancelPost', 'Cancel post')}

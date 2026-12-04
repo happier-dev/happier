@@ -228,15 +228,16 @@ describe('Social native surfaces', () => {
         if (id === 'post-publish') return receipt;
         if (id === 'scheduled-cancel') return { scheduledPostId: upcoming.id, cancelled: true };
         const cancelled = calls.some(([action]) => action === 'scheduled-cancel');
-        const immediate = { ...saved, id: 'published', automationId: null, automation: null, outcome: receipt };
-        const items = [saved, { ...upcoming, automation: { ...upcoming.automation, enabled: !cancelled } },
-          ...(calls.some(([action]) => action === 'post-publish') ? [immediate] : [])];
+        const sent = calls.some(([action, input]) => action === 'post-publish' &&
+          input && typeof input === 'object' && 'scheduledPostId' in input && input.scheduledPostId === saved.id);
+        const items = [sent ? { ...saved, outcome: receipt } : saved,
+          { ...upcoming, automation: { ...upcoming.automation, enabled: !cancelled } }];
         return { items, nextCursor: null };
       },
     });
     await page.press(await page.getByRole('button', { name: 'Post now' }));
     expect(calls).toEqual([
-      ['scheduled-list', {}], ['post-publish', { account: nativeAccount, parts: saved.parts }], ['scheduled-list', {}],
+      ['scheduled-list', {}], ['post-publish', { account: nativeAccount, scheduledPostId: saved.id, parts: saved.parts }], ['scheduled-list', {}],
     ]);
     const upcomingPost = (await page.getAllByRole('button')).find(({ name }) => name?.includes('Upcoming release'));
     if (!upcomingPost) throw new Error('Upcoming release is missing');
@@ -245,6 +246,37 @@ describe('Social native surfaces', () => {
     expect(calls.slice(-2)).toEqual([['scheduled-cancel', { scheduledPostId: upcoming.id }], ['scheduled-list', {}]]);
     await page.press(await page.getByRole('tab', { name: 'Published' }));
     expect(document.body.textContent).toContain('Missed release');
+  });
+
+  it('sends the remaining parts of the selected thread and refreshes the original row', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const first = { id: '1', url: 'https://x.com/alice/status/1' };
+    const saved = { id: 'partial', account: nativeAccount, scheduledAt: NOW,
+      parts: [{ text: 'Original opening' }, { text: 'Remaining post' }], automation: null,
+      outcome: { status: 'partial', posts: [first], failedIndex: 1, cause: { code: 'rate_limited' } } };
+    let sent = false;
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        const outcome = { status: 'published', posts: [first, { id: '2', url: 'https://x.com/alice/status/2' }] };
+        if (id === 'post-publish') {
+          expect(input).toEqual({ account: nativeAccount, scheduledPostId: saved.id, startIndex: 1, parts: saved.parts.slice(1) });
+          sent = true;
+          return outcome;
+        }
+        return { items: [sent ? { ...saved, outcome } : saved], nextCursor: null };
+      },
+    });
+    const partial = (await page.getAllByRole('button')).find(({ name }) => name?.includes('Original opening'));
+    if (!partial) throw new Error('Partial thread is missing');
+    await page.press(partial);
+    expect(await page.queryByRole('button', { name: 'Post now' })).toBeUndefined();
+    const [postTheRest] = await page.getAllByRole('button', { name: 'Post the rest' });
+    await page.press(postTheRest!);
+    expect(await page.queryByRole('button', { name: 'Post the rest' })).toBeUndefined();
+    await page.press(await page.getByRole('tab', { name: 'Published' }));
+    expect(document.body.textContent).toContain('Original opening');
   });
 });
 

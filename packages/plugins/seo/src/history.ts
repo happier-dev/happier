@@ -93,7 +93,7 @@ export async function runCrawl(
             if (source?.kind === 'repository') commitSha = source.sha;
         }
     }
-    const result = await crawlSite(site, context.services.http, signal, context.operation
+    const result = await crawlSite(site, undefined, signal, context.operation
         && (current => context.operation?.update({ phase: 'crawling', current })));
     const bands = [0, 0, 0, 0, 0, 0];
     let fetchErrors = 0;

@@ -5,12 +5,14 @@ export const SOCIAL_POSTS_PAGE = 'posts';
 export const SOCIAL_ACTIONS = {
     accountInfo: 'account-info',
     publish: 'post-publish',
+    contentHash: 'post-content-hash',
     schedule: 'post-schedule',
     scheduledPublish: 'post-scheduled-publish',
     repliesList: 'post-replies-list',
     reply: 'post-reply',
     scheduledList: 'scheduled-list',
     scheduledCancel: 'scheduled-cancel',
+    scheduledReconcile: 'scheduled-reconcile',
 } as const;
 
 export function socialActionId(localId: typeof SOCIAL_ACTIONS[keyof typeof SOCIAL_ACTIONS]) {

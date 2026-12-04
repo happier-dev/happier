@@ -34,11 +34,13 @@ import { HappierFilterChip } from '@happier-dev/plugin-ui/components';
 export type SeoGrowthSubtab = 'opportunities' | 'queries' | 'pages' | 'crawled';
 export type SeoPlaybook = Readonly<{
   id: string;
-  skillId: string;
+  itemId: string;
+  sourceId: string;
+  version?: string;
+  skillId: string | null;
   title: string;
   description: string;
   sourceTitle: string;
-  installed: boolean;
 }>;
 export type SeoPlaybooksProps = Readonly<{
   siteName: string;
@@ -51,6 +53,10 @@ export type SeoPlaybooksProps = Readonly<{
   search: string;
   onSearchChange: (value: string) => void;
   items: readonly SeoPlaybook[];
+  loading: boolean;
+  feedback?: React.ReactNode;
+  installing: string | null;
+  addingUrl: boolean;
   onRun: (item: SeoPlaybook) => void;
   onInstall: (item: SeoPlaybook) => void;
   onAddUrl: () => void;
@@ -409,9 +415,9 @@ function Playbooks(props: SeoPlaybooksProps) {
       description: (item) => item.description,
       byline: (item) => (
         <Row gap="small" align="center">
-          <Text variant="code" tone="muted" value={item.skillId} />
+          <Text variant="code" tone="muted" value={item.itemId} />
           <Text variant="meta" tone="secondary" value={item.sourceTitle} />
-          {item.installed ? (
+          {item.skillId ? (
             <Row gap="xsmall" align="center">
               <Icon name="check" size="small" tone="success" />
               <Text variant="meta" tone="secondary" value="Installed" />
@@ -420,7 +426,7 @@ function Playbooks(props: SeoPlaybooksProps) {
         </Row>
       ),
       action: (item) =>
-        item.installed ? (
+        item.skillId ? (
           <Button
             title="Run with agent"
             variant="secondary"
@@ -436,14 +442,16 @@ function Playbooks(props: SeoPlaybooksProps) {
             size="small"
             icon={<Icon name="add" size="small" />}
             accessibilityLabel={`Install ${item.title}`}
+            busy={props.installing === item.id}
+            disabled={props.loading || props.installing !== null}
             onPress={() => onInstall(item)}
           />
         ),
       accessibilityLabel: (item) =>
-        `${item.title}, ${item.sourceTitle}${item.installed ? ', installed' : ''}`,
+        `${item.title}, ${item.sourceTitle}${item.skillId ? ', installed' : ''}`,
       columnTitles: { title: 'Playbook' },
     }),
-    [onInstall, onRun],
+    [onInstall, onRun, props.installing, props.loading],
   );
   return (
     <Stack gap="small" testID="seo-playbooks">
@@ -490,6 +498,7 @@ function Playbooks(props: SeoPlaybooksProps) {
         accessibilityLabel="Playbooks"
         model={model}
         anatomy={anatomy}
+        loading={props.loading}
         presentation="list"
         detail="none"
         minListWidth={320}
@@ -510,9 +519,11 @@ function Playbooks(props: SeoPlaybooksProps) {
                 title="Add URL"
                 variant="secondary"
                 icon={<Icon name="link" size="small" />}
+                busy={props.addingUrl}
                 onPress={props.onAddUrl}
               />
             </Row>
+            {props.feedback}
             <Row gap="xsmall" wrap>
               <SourceChip
                 title="All"
@@ -532,7 +543,7 @@ function Playbooks(props: SeoPlaybooksProps) {
             </Row>
           </Stack>
         )}
-        empty={
+        empty={props.feedback ? null :
           <Text
             tone="secondary"
             value={

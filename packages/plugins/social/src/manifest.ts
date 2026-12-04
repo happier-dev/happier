@@ -3,11 +3,11 @@ import { defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import { connectedAccounts } from './accounts.js';
 import { SOCIAL_ACTIONS as ids, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE, SOCIAL_PURPOSE, SOCIAL_SETTINGS_PAGE } from './actionIds.js';
 import { part, parts, scheduledPosts, selection, text } from './postRecords.js';
-import { accountInfo, publish, replies, reply } from './posting.js';
+import { accountInfo, prepareContentHash, replies, reply } from './posting.js';
 import { BSKY_DEFAULT_SERVICE, BSKY_VIDEO_SERVICE } from './providers/bluesky.js';
 import { LINKEDIN_API } from './providers/linkedin.js';
 import { X_API } from './providers/x.js';
-import { cancelScheduled, fire, fireInput, listScheduled, PUBLISH_SCHEDULED, publishScheduled, schedule, scheduleInput } from './scheduled.js';
+import { cancelScheduled, fire, fireInput, listScheduled, PUBLISH_SCHEDULED, publish, publishInput, publishScheduled, reconcile, reconcileInput, schedule, scheduleInput } from './scheduled.js';
 
 const surfaces = ['ui', 'agent', 'mcp', 'cli', 'plugin'] as const;
 const global = { scopes: ['global'] as const, surfaces, placementBindings: [] };
@@ -32,9 +32,13 @@ export const actions = {
         ...safe, ...selected, title: 'Read social account',
         inputSchema: defineProtocolObject({ account: selection }, closed), run: accountInfo,
     },
+    [ids.contentHash]: {
+        ...safe, hostAccess: [workspace], title: 'Read social post content digest',
+        inputSchema: defineProtocolObject({ parts }, closed), run: prepareContentHash,
+    },
     [ids.publish]: {
         ...posting, hostAccess: [...posting.hostAccess, storage], title: 'Publish a social post',
-        inputSchema: defineProtocolObject({ account: selection, parts }, closed),
+        inputSchema: publishInput,
         confirmation: { title: 'Publish these posts?', inputFields: [accountField, postsField] }, run: publish,
     },
     [ids.schedule]: {
@@ -61,6 +65,13 @@ export const actions = {
     [ids.scheduledList]: {
         ...safe, hostAccess: [storage], title: 'List scheduled social posts',
         inputSchema: defineProtocolObject({ cursor: text.optional() }, closed), run: listScheduled,
+    },
+    [ids.scheduledReconcile]: {
+        ...global, ...selected, dangerLevel: 'writesRemote' as const, hostAccess: [...selected.hostAccess, storage],
+        title: 'Reconcile a scheduled social post', inputSchema: reconcileInput, run: reconcile,
+        confirmation: { title: 'Record the verified publication outcome?',
+            body: 'Confirm the original send has stopped before recording a verified result.',
+            inputFields: [accountField, { path: 'scheduledPostId', title: 'Scheduled post' }, { path: 'resolution', title: 'Result' }] },
     },
     [ids.scheduledCancel]: {
         ...global, dangerLevel: 'writesRemote' as const, confirmationWhen: needsScheduledPost,

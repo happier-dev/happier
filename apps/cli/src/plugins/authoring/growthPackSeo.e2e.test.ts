@@ -1,8 +1,9 @@
+import { generateKeyPairSync } from 'node:crypto';
 import type { LookupAddress, LookupAllOptions } from 'node:dns';
 import dns from 'node:dns/promises';
 import { once } from 'node:events';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { createServer } from 'node:http';
+import http, { createServer, type RequestOptions, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getActiveResourcesInfo } from 'node:process';
@@ -14,11 +15,14 @@ import type { TargetedContributionPointRef } from '@happier-dev/plugin-sdk/contr
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/storage';
 
 import { runDatabaseRetention } from '@/plugins/runtime/context/databaseRetention';
+import { createStablePluginHttpHost } from '@/plugins/runtime/fetch/service';
+import { createPluginInvocationServiceBinding } from '@/plugins/runtime/invocation/services/factory';
 import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { plugin as seo } from '../../../../../packages/plugins/seo/src/manifest';
 import { SEO_ACTION_IDS as ids } from '../../../../../packages/plugins/seo/src/seoActionIds';
 import { seoDatabase } from '../../../../../packages/plugins/seo/src/database';
+import { gscAccount, GSC_API_ORIGIN, GSC_SERVICE, GSC_TOKEN_ORIGIN } from '../../../../../packages/plugins/seo/src/gscAccount';
 import { plugin as dataForSeo } from '../../../../../packages/plugins/seo-dataforseo/src/manifest';
 import { createCaptureSqliteFixture } from '../../../../../packages/plugins/telemetry/src/testing/sqlite';
 
@@ -30,9 +34,11 @@ afterEach(async () => {
 
 it('crawls a streaming site twice, reads an enriched audit across SQLite cursors and shows host-pruned detail', async () => {
     const resolver: { lookup(hostname: string, options: LookupAllOptions): Promise<LookupAddress[]> } = dns;
-    vi.spyOn(resolver, 'lookup').mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+    const publicAnswer = [{ address: '93.184.216.34', family: 4 }];
+    const lookup = vi.spyOn(resolver, 'lookup').mockResolvedValue(publicAnswer);
     const intervals = vi.spyOn(globalThis, 'setInterval');
     let regressed = false;
+    let robotsRedirect: string | undefined;
     const requests: Array<{ url: string; authorization?: string }> = [];
     // Long metadata makes the SQLite byte ceiling bind well before the row ceiling.
     const extra = Array.from({ length: 28 }, (_, index) => `/guide-${String(index).padStart(2, '0')}`);
@@ -41,6 +47,7 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
         const url = request.url!;
         requests.push({ url, authorization: request.headers.authorization });
         if (url === '/robots.txt') {
+            if (robotsRedirect) return response.writeHead(302, { location: robotsRedirect }).end();
             response.setHeader('content-type', 'text/plain');
             return response.end('User-agent: GPTBot\nDisallow: /\n\nUser-agent: OAI-SearchBot\nDisallow: /\n\nUser-agent: ClaudeBot\nDisallow: /\n');
         }
@@ -85,6 +92,19 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
     const address = web.address();
     if (!address || typeof address === 'string') throw new Error('HTTP fixture failed to bind');
     const origin = `http://fathom.example:${address.port}`;
+    const send = http.request;
+    const connect = vi.spyOn(http, 'request').mockImplementation((options: RequestOptions, receive?: (message: IncomingMessage) => void) => {
+        expect(options.hostname).toBe('fathom.example');
+        expect(Number(options.port)).toBe(address.port);
+        // Route only the validated fixture address to the local listener at the socket boundary.
+        return send({ ...options, autoSelectFamily: false, lookup(hostname, _options, callback) {
+            options.lookup!(hostname, { all: false }, (error, ip, family) => {
+                expect(error).toBeNull();
+                expect({ address: ip, family }).toEqual(publicAnswer[0]);
+                callback(null, '127.0.0.1', 4);
+            });
+        } }, receive);
+    });
     const home = await mkdtemp(join(tmpdir(), 'happier-growth-seo-'));
     disposals.push(() => rm(home, { force: true, recursive: true }));
     const sqlite = createCaptureSqliteFixture(join(home, 'seo.sqlite'));
@@ -135,6 +155,31 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
                 body: Buffer.from(JSON.stringify({ status_code: 20000, tasks: [{ status_code: 20000, result: [{ items }] }] })) };
         });
     const unavailable = createUnavailablePluginServices();
+    const gscRequests: string[] = [];
+    const occurrenceId = 'seo-fixture-occurrence';
+    const gscHttp = createStablePluginHttpHost({ adapter: {
+        async request(input) {
+            const target = new URL(input.url);
+            gscRequests.push(target.origin);
+            expect(input.method).toBe('POST');
+            expect(input.redirect).toBe('manual');
+            if (target.origin === GSC_TOKEN_ORIGIN) {
+                expect(target.pathname).toBe('/token');
+                return { status: 200, finalUrl: input.url, headers: {}, body: Buffer.from('{"access_token":"fixture-gsc-token"}') };
+            }
+            expect(target.origin).toBe(GSC_API_ORIGIN);
+            expect(new Headers(input.headers).get('authorization')).toBe('Bearer fixture-gsc-token');
+            return { status: 200, finalUrl: input.url, headers: {}, body: Buffer.from('{"rows":[]}') };
+        },
+        async openWebSocket() { throw new Error('Unexpected WebSocket'); },
+    } }).bind({
+        plugin: { id: seo.manifest.id, version: seo.manifest.version },
+        contribution: { id: ids.gscSync, qualifiedId: `${seo.manifest.id}/actions/${ids.gscSync}` },
+        occurrenceId, correlationId: 'seo-gsc-fixture', surface: 'agent',
+        signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+    }, createPluginInvocationServiceBinding(occurrenceId, 'seo-fixture-binding'));
+    const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+        publicKeyEncoding: { type: 'spki', format: 'pem' } });
     const contributor = await createPluginTestkit({ manifest: dataForSeo.manifest, module: dataForSeo, services: {
         connectedAccounts: { ...unavailable.connectedAccounts,
             async getBinding(purpose) {
@@ -150,15 +195,12 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
         manifest: seo.manifest, module: seo, targetedContributionContributors: [contributor],
         resolveCurrentPluginMaterializationRef,
         services: { logger, storage: { ...storage, account: accountStorage, daemon: { ...storage.daemon, async database() { return boundedDb; } } },
-            http: { ...unavailable.http, async request(input, options) {
-                const url = new URL(input.url);
-                expect(url.origin).toBe(origin);
-                expect(input.redirect).toBe('manual');
-                url.hostname = '127.0.0.1';
-                const response = await fetch(url, { method: input.method, headers: input.headers,
-                    redirect: input.redirect, signal: options?.signal });
-                return { status: response.status, finalUrl: input.url, headers: Object.fromEntries(response.headers),
-                    body: new Uint8Array(await response.arrayBuffer()) };
+            http: gscHttp,
+            connectedAccounts: { ...unavailable.connectedAccounts, async materialize(_purpose, input, options) {
+                return gscAccount.runtime.materialize!(input, {
+                    signal: options?.signal ?? new AbortController().signal, services: { http: gscHttp },
+                    credentials: { async get(key: string) { return key === 'client_email' ? 'seo@example.test' : privateKey; } },
+                } as Parameters<NonNullable<typeof gscAccount.runtime.materialize>>[1], options);
             } },
         },
     });
@@ -166,7 +208,7 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
 
     const action = (id: string, input: JsonValue) => host.invokeAction(id, input, placement);
     const { site } = await action(ids.siteSave, { baseUrl: origin, displayName: 'Growth', serverId: 'home',
-        homeMachineId: materialization.machineId }) as { site: { id: string } };
+        homeMachineId: materialization.machineId, gscProperty: origin, gscConnectedAccountId: 'search' }) as { site: { id: string } };
     const siteId = site.id;
     const first = await action(ids.crawlRun, { siteId }) as { crawlId: string };
     expect(first).toMatchObject({ state: 'succeeded', pagesTotal: sitemap.length });
@@ -231,6 +273,22 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
     ]) } });
     expect(sqlite.queryRows.length - auditStart).toBeGreaterThan(2);
     expect(request).toHaveBeenCalledTimes(1);
+    expect(connect).toHaveBeenCalled();
+
+    await action(ids.gscSync, { siteId, connectedAccount: { service: { pluginId: seo.manifest.id, localId: GSC_SERVICE }, accountId: 'search' } });
+    expect(gscRequests[0]).toBe(GSC_TOKEN_ORIGIN);
+    expect(new Set(gscRequests)).toEqual(new Set([GSC_TOKEN_ORIGIN, GSC_API_ORIGIN]));
+    const network = seo.manifest.hostAccess?.required.find(access => access.id === 'gsc-api');
+    expect(network?.scope).toMatchObject({ targets: expect.arrayContaining([GSC_API_ORIGIN, GSC_TOKEN_ORIGIN]
+        .map(origin => ({ kind: 'fixedOrigin', origin }))), methods: ['POST'] });
+
+    for (const target of ['http://127.0.0.1', 'http://10.0.0.5', '/rebound-robots']) {
+        robotsRedirect = target;
+        if (target === '/rebound-robots') lookup.mockResolvedValueOnce(publicAnswer).mockResolvedValueOnce([{ address: '127.0.0.1', family: 4 }]);
+        const before = connect.mock.calls.length;
+        await expect(action(ids.crawlRun, { siteId })).rejects.toMatchObject({ code: 'site_address_disallowed' });
+        expect(connect.mock.calls.length - before).toBe(1);
+    }
 
     const now = Date.now();
     await sqlite.db.execute('UPDATE crawl_pages SET fetched_at = 0 WHERE crawl_id = ?', [first.crawlId]);
@@ -247,4 +305,4 @@ it('crawls a streaming site twice, reads an enriched audit across SQLite cursors
     while (disposals.length) await disposals.pop()!();
     expect(intervals).not.toHaveBeenCalled();
     expect(getActiveResourcesInfo().filter(type => type === 'Timeout')).toEqual([]);
-});
+}, 20_000);

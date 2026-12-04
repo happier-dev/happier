@@ -3,6 +3,7 @@ import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-s
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import * as social from './manifest.js';
 import { scheduledPosts } from './postRecords.js';
@@ -25,7 +26,9 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
     const calls: HttpRequest[] = [];
     const automations = new Map<string, { automationId: string; revision: number; enabled: boolean; inputs: unknown }>();
     const workflows = new Map<string, string>();
-    const trigger = vi.fn(async (id: 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.trigger.update', raw: unknown): Promise<unknown> => {
+    let bytes = Uint8Array.of(1, 2, 3);
+    const trigger = vi.fn(async (id: 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.trigger.update' | 'artifact.publish_from_file' | 'artifact.get', raw: unknown, _options?: ActionExecutionOptions): Promise<unknown> => {
+        if (id === 'artifact.publish_from_file' || id === 'artifact.get') throw new PluginError({ code: 'action_unavailable' });
         if (id === 'workflow.trigger.list') {
             const input = getActionSpec(id).inputSchema.parse(raw);
             return { sets: [...automations.values()].filter(set => !('automationId' in input) || set.automationId === input.automationId) };
@@ -58,9 +61,9 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
         fs: {
             async stat() {
                 if (!exists) throw new PluginError({ code: 'plugin_fs_not_found' });
-                return { kind: 'file', size: 3 };
+                return { kind: 'file', size: bytes.length };
             },
-            async readFile() { return Uint8Array.of(1, 2, 3); },
+            async readFile() { return bytes; },
         },
         http: { async request(request: HttpRequest) {
             calls.push(request);
@@ -79,10 +82,144 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
             services: context(1000).services });
     }
     return { collection, store, trigger, calls, context, actionHost, getBinding, materialize, automations,
-        removeFile: () => { exists = false; }, changePerson: () => { requester = 'other'; } };
+        removeFile: () => { exists = false; }, mutateFile: () => { bytes = Uint8Array.of(3, 2, 1); },
+        changePerson: () => { requester = 'other'; } };
+}
+
+async function schedulePost(fixture: ReturnType<typeof harness>, parts = [{ text: 'Ready to ship' }]) {
+    return social.actions['post-schedule'].run({ account, project, parts, scheduledAt: 2000 }, fixture.context(1000));
 }
 
 describe('Social scheduled publication', () => {
+    it.each([
+        [{ status: 'outcome_unknown' }, { status: 'outcome_unknown', profileUrl: 'https://x.com/alice' }],
+        [{ status: 'published', posts: [{ id: 'existing', url: 'https://x.com/alice/status/existing' }] }, { status: 'published', posts: [{ id: 'existing' }] }],
+        [{ status: 'failed' }, { status: 'failed', code: 'verified_unsent' }],
+    ])('reconciles an interrupted send to $status without posting', async (resolution, outcome) => {
+        const fixture = harness();
+        const { scheduledPostId } = await schedulePost(fixture);
+        fixture.materialize.mockRejectedValueOnce(new Error('Daemon exited'));
+        const host = await fixture.actionHost();
+        try {
+            await expect(social.actions['post-scheduled-publish'].run({ scheduledPostId, account },
+                fixture.context(2000, true))).rejects.toThrow('Daemon exited');
+            await host.invokeAction('scheduled-reconcile', { scheduledPostId, account, resolution }, fixture.context(3000));
+            expect((await fixture.store.get(scheduledPostId))?.value.outcome).toMatchObject(outcome);
+            expect(fixture.calls).toHaveLength(0);
+        } finally { await host.dispose(); }
+    });
+
+    it('cancels the row left by an indeterminate trigger creation and refuses its orphan fire', async () => {
+        const fixture = harness();
+        const add = fixture.trigger.getMockImplementation()!;
+        fixture.trigger.mockImplementationOnce(async (...args) => {
+            await add(...args);
+            throw new PluginError({ code: 'outcome_unknown' });
+        });
+        await expect(schedulePost(fixture)).rejects.toMatchObject({ code: 'outcome_unknown' });
+        const { items } = await social.actions['scheduled-list'].run({}, fixture.context(1001)) as { items: { id: string }[] };
+        const scheduledPostId = items[0]!.id;
+        await expect(social.actions['scheduled-cancel'].run({ scheduledPostId }, fixture.context(1002)))
+            .resolves.toMatchObject({ cancelled: true });
+        expect(await fixture.store.get(scheduledPostId)).toBeNull();
+        await expect(social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, fixture.context(2000, true)))
+            .rejects.toMatchObject({ code: 'scheduled_post_not_found' });
+        expect(fixture.calls).toHaveLength(0);
+    });
+
+    it('posts now into the original row and disables its pending one-shot', async () => {
+        const fixture = harness();
+        const { scheduledPostId } = await schedulePost(fixture);
+        const host = await fixture.actionHost();
+        try {
+            await host.invokeAction('post-publish', { account, scheduledPostId, parts: [{ text: 'Ready to ship' }] }, fixture.context(2001));
+            await expect(social.actions['scheduled-list'].run({}, fixture.context(2002))).resolves.toMatchObject({
+                items: [{ id: scheduledPostId, outcome: { status: 'published' } }],
+            });
+            expect(fixture.automations.get('automation-1')?.enabled).toBe(false);
+            expect(fixture.calls).toHaveLength(1);
+        } finally { await host.dispose(); }
+    });
+
+    it('posts only the remainder as replies to the original thread and merges the receipts', async () => {
+        let next = 0;
+        const fixture = harness(() => ({ data: { id: String(++next) } }));
+        const draft = [{ text: 'First' }, { text: 'Second' }, { text: 'Third' }];
+        const { scheduledPostId } = await schedulePost(fixture, draft);
+        const row = (await fixture.store.get(scheduledPostId))!;
+        await fixture.store.put({ ...row.value, outcome: { status: 'partial', posts: [{ id: 'original', url: 'https://x.com/alice/status/original' }],
+            failedIndex: 1, cause: { code: 'rate_limited' } } }, { expectedRevision: row.revision });
+        const host = await fixture.actionHost();
+        try {
+            await host.invokeAction('post-publish', { account, scheduledPostId, startIndex: 1, parts: draft.slice(1) }, fixture.context(2001));
+            expect((await fixture.store.get(scheduledPostId))?.value.outcome).toMatchObject({
+                status: 'published', posts: [{ id: 'original' }, { id: '1' }, { id: '2' }],
+            });
+            expect(fixture.calls.map(request => JSON.parse(Buffer.from(request.body!).toString()))).toEqual([
+                { text: 'Second', reply: { in_reply_to_tweet_id: 'original' } },
+                { text: 'Third', reply: { in_reply_to_tweet_id: '1' } },
+            ]);
+        } finally { await host.dispose(); }
+    });
+
+    it('refuses changed scheduled media before provider mutations and records the typed failure', async () => {
+        const fixture = harness();
+        const parts = [{ text: 'Photo', media: [{ path: 'media/photo.png', altText: 'A photo' }] }];
+        const { scheduledPostId } = await social.actions['post-schedule'].run({ account, project, parts, scheduledAt: 2000 }, fixture.context(1000));
+        fixture.mutateFile();
+        await expect(social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, fixture.context(2000, true)))
+            .rejects.toMatchObject({ code: 'media_changed' });
+        expect((await fixture.store.get(scheduledPostId))?.value).toMatchObject({
+            contentHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+            parts: [{ media: [{ sha256: '039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81' }] }],
+            outcome: { status: 'failed', code: 'media_changed', mediaPath: 'media/photo.png' },
+        });
+        expect(fixture.calls).toHaveLength(0);
+    });
+
+    it('refuses immediate publishing when content does not match the approval digest', async () => {
+        const fixture = harness();
+        const host = await fixture.actionHost();
+        try {
+            const parts = [{ text: 'Photo', media: [{ path: 'media/photo.png', altText: 'A photo' }] }];
+            const contentHash = '527c29d170a248bc90931fd40f75768f941b1f4c7be3fa46e7ec552fcdfc980f';
+            fixture.mutateFile();
+            await expect(host.invokeAction('post-publish', { account, parts, contentHash }, fixture.context(1001)))
+                .rejects.toMatchObject({ code: 'content_hash_mismatch' });
+            expect(fixture.calls).toHaveLength(0);
+        } finally { await host.dispose(); }
+    });
+
+    it('sends the snapshotted Artifact bytes when the workspace file is gone', async () => {
+        const fixture = harness();
+        const original = Uint8Array.of(1, 2, 3);
+        const artifactId = 'photo-artifact';
+        const revision = { bodyVersion: 1, headerVersion: 1 };
+        const artifact = { artifactId, body: { sha256: '039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81' } };
+        const execute = fixture.trigger.getMockImplementation()!;
+        fixture.trigger.mockImplementation(async (id, raw, options) => {
+            if (id === 'artifact.publish_from_file') {
+                expect(raw).toMatchObject({ path: 'media/photo.png', mime: 'image/png',
+                    workspace: { machineId: project.machineId, rootPath: project.directory } });
+                return { artifactId, revision };
+            }
+            if (id === 'artifact.get') {
+                expect(raw).toEqual({ artifactId, revision });
+                options?.artifactBinaryTransfer?.opened?.(artifactId, original);
+                return { artifact };
+            }
+            return execute(id, raw, options);
+        });
+        const parts = [{ text: 'Photo', media: [{ path: 'media/photo.png' }] }];
+        const { scheduledPostId } = await social.actions['post-schedule'].run({ account, project, parts, scheduledAt: 2000 }, fixture.context(1000));
+        expect((await fixture.store.get(scheduledPostId))?.value.parts).toMatchObject([{ media: [{ artifactId, sha256: artifact.body.sha256 }] }]);
+        fixture.removeFile();
+        await expect(social.actions['post-scheduled-publish'].run({ scheduledPostId, account }, fixture.context(2000, true)))
+            .resolves.toMatchObject({ status: 'published' });
+        const upload = fixture.calls.find(request => request.url.endsWith('/media/upload'));
+        expect(JSON.parse(Buffer.from(upload!.body!).toString())).toMatchObject({ media: 'AQID' });
+    });
+
     it('schedules the exact account through the workflow, refuses early fire, then publishes once', async () => {
         const fixture = harness();
         const { 'post-schedule': schedule, 'post-scheduled-publish': fire } = social.actions;

@@ -1,14 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { SOCIAL_GRANT_KEY, type SocialGrant } from './accounts.js';
 import { SOCIAL_PLUGIN_ID, SOCIAL_PURPOSE } from './actionIds.js';
-import { collection, parts as partsSchema, recordPublication } from './postRecords.js';
+import { collection, hashBytes, hashContent, parts as partsSchema, recordPublication, type StoredAttachment, type StoredPart } from './postRecords.js';
 import { blueskyAdapter, linkedinAdapter, publishThread, validateParts, xAdapter } from './providers.js';
 import { refusal, type Adapter, type Media } from './providers/contract.js';
 
-type DraftPart = { text: string; media?: readonly { path: string; altText?: string }[] };
+type DraftPart = ReturnType<typeof partsSchema.parse>[number];
 
 export async function selectedAccount(context: PluginInvocationContext) {
     const binding = await context.services.connectedAccounts.getBinding(SOCIAL_PURPOSE, { signal: context.signal });
@@ -39,38 +40,108 @@ const mediaTypes = new Map<string, Media['type']>([
     ['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'], ['.mp4', 'video/mp4'],
 ]);
 
-export async function localParts(drafts: readonly DraftPart[], context: PluginInvocationContext, scheduled = false) {
+async function artifactBytes(attachment: StoredAttachment, context: PluginInvocationContext) {
+    const { artifactId, artifactRevision, path } = attachment;
+    if (!artifactId) throw refusal('media_file_missing', { path });
+    let bytes: Uint8Array | undefined;
+    const result = await context.services.actions.execute('artifact.get', { artifactId, revision: artifactRevision }, {
+        signal: context.signal,
+        artifactBinaryTransfer: { opened: (id, data) => { if (id === artifactId) bytes = data; } },
+    });
+    if (isPluginActionApprovalRequestCreated(result)) throw refusal('approval_required');
+    if (!result.artifact || !bytes) throw refusal('media_file_missing', { path });
+    return bytes;
+}
+
+export async function localParts(drafts: readonly StoredPart[], context: PluginInvocationContext, scheduled = false) {
     const { fs } = context.services;
     const { signal } = context;
     return Promise.all(drafts.map(async part => ({
         text: part.text,
         media: await Promise.all((part.media ?? []).map(async attachment => {
-            const missing = () => refusal(scheduled ? 'media_file_missing' : 'media_invalid', { path: attachment.path });
-            const read = async <T>(access: () => Promise<T>): Promise<T> => {
-                try { return await access(); }
-                catch (error) {
-                    if (isPluginError(error) && error.code === 'plugin_fs_not_found') throw missing();
-                    throw error;
-                }
-            };
-            const relativePath = attachment.path.replaceAll('\\', '/');
+            const { path, sha256: expectedHash } = attachment;
+            const relativePath = path.replaceAll('\\', '/');
             const type = mediaTypes.get(posix.extname(relativePath).toLowerCase());
             if (!type) throw refusal('media_invalid');
             const file = { root: 'workspace' as const, relativePath };
-            const stat = await read(() => fs.stat(file, { signal }));
-            if (stat.kind !== 'file') throw missing();
-            let bytes: Promise<Uint8Array> | undefined;
-            const size = stat.size;
+            const missing = () => refusal(scheduled ? 'media_file_missing' : 'media_invalid', { path });
+            const fallback = (error: unknown) => {
+                if (isPluginError(error) && (error.code === 'plugin_fs_not_found' || error.code === 'plugin_fs_root_unavailable')) {
+                    if (attachment.artifactId) return artifactBytes(attachment, context);
+                    throw missing();
+                }
+                throw error;
+            };
+            const stat = await fs.stat(file, { signal }).catch(fallback);
+            if (!(stat instanceof Uint8Array) && stat.kind !== 'file') throw missing();
+            const size = stat instanceof Uint8Array ? stat.byteLength : stat.size;
+            let bytes = stat instanceof Uint8Array ? Promise.resolve(stat) : undefined;
             return {
                 name: posix.basename(relativePath), type, size, altText: attachment.altText,
                 async read(start: number, end: number) {
-                    bytes ??= read(() => fs.readFile(file, { signal, maxBytes: size }));
+                    bytes ??= fs.readFile(file, { signal, maxBytes: size }).catch(error => {
+                        if (expectedHash && isPluginError(error) && error.code === 'plugin_fs_too_large') {
+                            throw refusal('media_changed', { path });
+                        }
+                        return fallback(error);
+                    });
                     const data = await bytes;
-                    if (data.byteLength !== size) throw refusal('media_invalid');
+                    if (data.byteLength !== size) throw expectedHash ? refusal('media_changed', { path }) : missing();
                     return data.subarray(start, end);
                 },
             } satisfies Media;
         })),
+    })));
+}
+
+export async function hashParts(drafts: readonly StoredPart[], prepared: Awaited<ReturnType<typeof localParts>>) {
+    return Promise.all(drafts.map(async (part, index) => ({
+        ...part,
+        ...(part.media ? { media: await Promise.all(part.media.map(async (attachment, mediaIndex) => {
+            const media = prepared[index]!.media[mediaIndex]!;
+            const sha256 = hashBytes(await media.read(0, media.size));
+            if (attachment.sha256 && attachment.sha256 !== sha256) throw refusal('media_changed', { path: attachment.path });
+            return { ...attachment, sha256 };
+        })) } : {}),
+    })));
+}
+
+export async function prepareContentHash({ parts }: { parts: readonly DraftPart[] }, context: PluginInvocationContext) {
+    return { contentHash: hashContent(await hashParts(parts, await localParts(parts, context))) };
+}
+
+function artifactUnavailable(error: unknown) {
+    return isPluginError(error) && (error.code === 'action_unavailable' || error.code === 'plugin_action_unavailable' ||
+        error.code === 'unsupported_action' || error.code === 'artifact_source_unavailable');
+}
+
+export async function snapshotParts(
+    draft: readonly StoredPart[], prepared: Awaited<ReturnType<typeof localParts>>,
+    project: { machineId: string; directory: string }, context: PluginInvocationContext,
+) {
+    const { actions } = context.services;
+    const { signal } = context;
+    return Promise.all(draft.map(async (part, index) => ({
+        ...part,
+        ...(part.media ? { media: await Promise.all(part.media.map(async (attachment, mediaIndex) => {
+            const { path } = attachment;
+            const media = prepared[index]!.media[mediaIndex]!;
+            try {
+                const saved = await actions.execute('artifact.publish_from_file', {
+                    path: path.replaceAll('\\', '/'), mime: media.type,
+                    workspace: { machineId: project.machineId, rootPath: project.directory },
+                }, { signal });
+                if (isPluginActionApprovalRequestCreated(saved)) return attachment;
+                const opened = await actions.execute('artifact.get', { artifactId: saved.artifactId, revision: saved.revision }, { signal });
+                if (isPluginActionApprovalRequestCreated(opened) || !opened.artifact) return attachment;
+                const body = opened.artifact.body;
+                if (!body || typeof body !== 'object' || body.sha256 !== attachment.sha256) throw refusal('media_changed', { path });
+                return { ...attachment, artifactId: saved.artifactId, artifactRevision: saved.revision };
+            } catch (error) {
+                if (artifactUnavailable(error)) return attachment;
+                throw error;
+            }
+        })) } : {}),
     })));
 }
 
@@ -80,13 +151,17 @@ export async function accountInfo(_input: unknown, context: PluginInvocationCont
     return { provider: name, handle, displayName, profileUrl, constraints };
 }
 
-export async function publish({ parts }: { parts: ReturnType<typeof partsSchema.parse> }, context: PluginInvocationContext) {
+export async function publish({ parts, contentHash }: { parts: readonly DraftPart[]; contentHash?: string }, context: PluginInvocationContext) {
     const account = await selectedAccount(context);
     const store = collection(context);
     const { invokedAtMs, signal } = context;
-    const outcome = await publishThread(() => provider(context, account), await localParts(parts, context));
+    const draft = await localParts(parts, context);
+    if (contentHash !== undefined && hashContent(await hashParts(parts, draft)) !== contentHash) {
+        throw refusal('content_hash_mismatch');
+    }
+    const outcome = await publishThread(() => provider(context, account), draft);
     return recordPublication(outcome, invokedAtMs, receipt => store.put({
-        id: randomUUID(), account, parts, scheduledAt: invokedAtMs, automationId: null, outcome: receipt,
+        id: randomUUID(), account, parts, scheduledAt: invokedAtMs, automationId: null, outcome: receipt, ...(contentHash === undefined ? {} : { contentHash }),
     }, { expectedRevision: 'absent', signal }));
 }
 

@@ -70,6 +70,57 @@ async function settle(page: MountedSeo, text: string) {
 }
 
 describe('the site surface', () => {
+  it('browses registry playbooks, installs one and opens a session to add a URL', async () => {
+    const sessions: unknown[] = [];
+    const boundary = handlers(false, sessions);
+    const sourceId = 'plugin:happier.seo:playbooks';
+    const itemId = 'content-audit';
+    let installed = false;
+    const firstInstall = Promise.withResolvers<never>();
+    const install = vi.fn(async (_input: unknown) => {
+      installed = true;
+      return { skillIds: ['skill-content-audit'], includedInSessionId: null };
+    }).mockImplementationOnce(() => firstInstall.promise);
+    const readCatalog = vi.fn(async () => json({ pages: [{
+      sourceId, status: { state: 'ok', fetchedAt: NOW }, total: 1, nextCursor: null,
+      items: [{ kind: 'skill', sourceId, itemId, title: 'Content audit', version: 'v1' }],
+    }] })).mockRejectedValueOnce(new PluginError({ code: 'registry_unreachable' }));
+    const executeAction = vi.fn(async (call: { action: unknown; input?: unknown }) => {
+      if (call.action === 'registries.sources.list') return json({ sources: [{ id: sourceId, title: 'Editorial playbooks' }] });
+      if (call.action === 'registries.items.list') return readCatalog();
+      if (call.action === 'skills.list') return json({ items: installed ? [{
+        skillId: 'skill-content-audit', provenance: { kind: 'registry', registry: { sourceId, itemId } },
+      }] : [], revision: 'library-revision' });
+      if (call.action === 'skills.install') return json(await install(call.input));
+      return boundary.executeAction(call);
+    });
+    mounted = await mountSeo(
+      () => <SeoSiteSurface siteId="site-fathom" now={NOW} />,
+      { ...boundary, executeAction },
+    );
+    await settle(mounted, '11.7k');
+    await act(async () => {
+      await mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Growth' }));
+    });
+    await settle(mounted, 'Editorial playbooks');
+    expect(mounted.text()).toContain('Editorial playbooks');
+    expect(mounted.text()).toContain('Some playbooks could not be read');
+    await mounted.pressByName('Retry');
+    await mounted.pressByName('Install Content audit');
+    const busy = document.querySelector('[aria-label="Install Content audit"]');
+    expect(busy?.getAttribute('aria-busy')).toBe('true');
+    await act(async () => {
+      firstInstall.reject(new PluginError({ code: 'registry_unreachable', message: 'Registry is offline' }));
+    });
+    expect(mounted.text()).toContain('Registry is offline');
+    await mounted.pressByName('Install Content audit');
+    expect(install).toHaveBeenCalledWith({ source: { kind: 'registry', sourceId, itemId, version: 'v1' } });
+    await mounted.getByRole('button', { name: 'Run Content audit with agent' });
+    expect(readCatalog).toHaveBeenCalledTimes(2);
+    await mounted.pressByName('Add URL');
+    expect(sessions).toEqual([expect.objectContaining({ prompt: expect.stringContaining('skills.install') })]);
+  });
+
   it.each([true, false])('reads newly committed crawl history once, with watch support %s', async (live) => {
     const boundary = handlers(false, []);
     let content = { ...history, digest: `sha256:${'a'.repeat(64)}` };

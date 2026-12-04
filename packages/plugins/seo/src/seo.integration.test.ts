@@ -1,6 +1,8 @@
 import type { LookupAddress, LookupAllOptions } from 'node:dns';
 import dns from 'node:dns/promises';
-import { createServer } from 'node:http';
+import http, { createServer, type ClientRequest, type IncomingMessage, type RequestOptions } from 'node:http';
+import { Socket } from 'node:net';
+import { Writable } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createPluginTestkit, type PluginTestServicesFixture } from '@happier-dev/plugin-sdk/testing';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
@@ -26,11 +28,47 @@ const placement = { chosenMachine: { machineId: 'history', installationId: 'fixt
 const resolver: { lookup(hostname: string, options: LookupAllOptions): Promise<LookupAddress[]> } = dns;
 const publicAddress = { address: '93.184.216.34', family: 4 };
 const fixtureOrigin = 'http://fathom.example';
+const sendHttpRequest = http.request;
 const disposals: Array<() => unknown> = [];
 afterEach(async () => {
     while (disposals.length) await disposals.pop()!();
     vi.restoreAllMocks();
 });
+
+function useCrawlNetworkFixture(request?: HttpService['request']) {
+    let time = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => time += 150);
+    vi.spyOn(http, 'request').mockImplementation((options: RequestOptions, receive?: (message: IncomingMessage) => void) => {
+        expect(options.hostname).toBe('fathom.example');
+        if (!request) {
+            return sendHttpRequest({
+                ...options, autoSelectFamily: false, lookup(hostname, _options, callback) {
+                    options.lookup!(hostname, { all: false }, (error, address, family) => {
+                        expect(error).toBeNull();
+                        expect({ address, family }).toEqual(publicAddress);
+                        callback(null, '127.0.0.1', 4);
+                    });
+                },
+            }, receive);
+        }
+        // Adapt the in-memory response fixture at the Node HTTP boundary.
+        const client = new Writable({
+            final(done) {
+                const url = new URL(options.path!, fixtureOrigin).href;
+                void request({ url, method: 'GET', redirect: 'manual' }).then(response => {
+                    const message = new http.IncomingMessage(new Socket());
+                    message.statusCode = response.status;
+                    message.headers = Object.fromEntries(new Headers(response.headers));
+                    message.push(response.body);
+                    message.push(null);
+                    receive?.(message);
+                    done();
+                }, done);
+            },
+        });
+        return client as unknown as ClientRequest;
+    });
+}
 
 async function siteFixture({ interceptSitemap = false } = {}) {
     vi.spyOn(resolver, 'lookup').mockResolvedValue([publicAddress]);
@@ -64,7 +102,8 @@ async function siteFixture({ interceptSitemap = false } = {}) {
     return { baseUrl, requests, regress: () => { regressed = true; } };
 }
 
-function storageAndHttpFixture(baseUrl: string) {
+function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']) {
+    useCrawlNetworkFixture(request);
     const sqlite = createCaptureSqliteFixture();
     disposals.push(sqlite.close);
     const sites = new Map<string, { rowId: string; revision: number; value: Record<string, JsonValue> }>();
@@ -176,7 +215,7 @@ function storageAndHttpFixture(baseUrl: string) {
             searchMaterializations.push(args);
             return { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture-token' } };
         } },
-        http: { async request(request: { url: string; method: string; headers?: Record<string, string>; redirect?: RequestRedirect; body?: Uint8Array }, options?: { signal?: AbortSignal }) {
+        http: { async request(request: { url: string; body?: Uint8Array }) {
             if (request.url.startsWith('https://www.googleapis.com/')) {
                 const input = JSON.parse(new TextDecoder().decode(request.body));
                 searchRequests.push(input);
@@ -192,24 +231,16 @@ function storageAndHttpFixture(baseUrl: string) {
                 await searchBoundary.afterRequest?.(input);
                 return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ rows })) };
             }
-            expect(request.redirect).toBe('manual');
-            expect(request.headers).not.toHaveProperty('Authorization');
-            const url = new URL(request.url);
-            expect(url.origin).toBe(baseUrl);
-            url.hostname = '127.0.0.1';
-            const response = await fetch(url, { method: request.method, headers: request.headers, redirect: request.redirect, signal: options?.signal });
-            return { status: response.status, finalUrl: request.url, headers: Object.fromEntries(response.headers),
-                body: new Uint8Array(await response.arrayBuffer()) };
+            throw new Error(`Unexpected host HTTP request to ${request.url}`);
         } },
     };
     return { services, sqlite, searchRequests, searchMaterializations, searchBoundary, receiptReads, notifications, siteWrites, triggers, fail, auditContributors, auditCalls };
 }
 
 async function hostFixture(baseUrl: string, options: { request?: HttpService['request']; sitemapPageLimit?: number } = {}) {
-    const { services, ...state } = storageAndHttpFixture(baseUrl);
+    const { services, ...state } = storageAndHttpFixture(baseUrl, options.request);
     const fixture = services as unknown as PluginTestServicesFixture;
-    const host = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: options.request
-        ? { ...fixture, http: { ...fixture.http, request: options.request } } : fixture });
+    const host = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: fixture });
     disposals.push(() => host.dispose());
     const action = (id: string, input: JsonValue = {}) => host.invokeAction(id, input, placement);
     const saved = await action('sites/save', { displayName: 'Site', baseUrl, homeMachineId: 'history', serverId: 'server', gscProperty: baseUrl,
@@ -276,7 +307,6 @@ describe('crawler network boundaries and sitemap limits', () => {
         expect(request.mock.calls.map(([input]) => new URL(input.url).pathname)).toEqual([
             '/robots.txt', '/', '/sitemap.xml', '/llms.txt', '/article', '/gone',
         ]);
-        expect(request.mock.lastCall?.[0].responseBody).toBe('discard');
         expect(lookup).toHaveBeenCalledTimes(6);
         await expect(action('audit/run', { siteId: site.id })).resolves.toMatchObject({
             findings: expect.arrayContaining([expect.objectContaining({ code: 'broken_llms_link' }),
