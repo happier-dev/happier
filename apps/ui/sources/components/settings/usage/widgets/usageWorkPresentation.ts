@@ -533,7 +533,7 @@ export function summarizeUsageWork(
     outcomeByContribution.set(contribution.id, row);
     accumulate(total, row, basis);
     addPart(agentAmounts, contribution.agentId, row, basis);
-    if (amount === null) missingMoneyCount += 1;
+    if (basis.metric === 'cost' && amount === null) missingMoneyCount += 1;
     const projectKey = displayProjectKey(contribution.projectKey);
     const project = projectRows.get(projectKey) ?? {
       amount: newAmount(),

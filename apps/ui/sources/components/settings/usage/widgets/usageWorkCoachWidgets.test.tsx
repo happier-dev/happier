@@ -2874,6 +2874,19 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
 
   // Tokens: an unknown token part reads "not measured yet", the placeholder the production frame printed on each row.
   const tokensQuery = normalizeUsageQuery({ ...query, metric: 'tokens' });
+  it('only shows unpriced contribution counts in the Cost ledger', async () => {
+    const r = contribution('unknown', 'unpriced', 't1');
+    const unknownTokens = { input: null, output: null, cacheRead: null, cacheWrite: null, reasoning: null, total: null };
+    const rows = [...fixtureContributions(work), { ...r, tokens: unknownTokens, cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD', costSource: 'none' as const } }];
+    const state = withFixtureWorkAccounting({ ...slice, work: allocateFixtureWork({ contributions: rows, evidence: [] }) });
+    const ledger = (metric: 'cost' | 'tokens') => <UsageProjectLedgerWidget {...props} query={{ ...query, metric }} slice={state}
+      id="usage_project_ledger" testID="ledger" />;
+    const screen = await renderScreen(ledger('cost'));
+    expect(screen.findByTestId('ledger.unpriced')).toBeTruthy();
+    await screen.update(ledger('tokens'));
+    expect(screen.findByTestId('ledger.unpriced')).toBeFalsy();
+  });
+
   it.each(workStates)('the ledger says the $state state once, at the total, and keeps every measured amount', async ({ state, source, footer }) => {
     const screen = await renderScreen(<UsageProjectLedgerWidget {...props} query={tokensQuery} slice={unreadSlice(source)} id="usage_project_ledger" testID="ledger" />);
     const label = screen.findByTestId('ledger.conservation')?.props.accessibilityLabel as string;
