@@ -1,12 +1,16 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { OPENAI_CODEX_OAUTH_PROFILE } from '@happier-dev/protocol/agents/codex/oauth-profile';
+import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { ConnectedServiceAuthGroupPolicyV2Schema } from '@happier-dev/protocol/connect/connectedServiceSchemas';
+import { qualifiedConnectedAccountPreferenceServiceKey } from '@happier-dev/protocol/connect/connectedServiceProfilePreferences';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import { normalizeSessionTeamCredentialLaunch } from '@/session/services/sessionTeamCredentialLaunch';
+import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
 import { createBuiltInQualifiedNativeRefreshHarness } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
 import { createCredentialHealthPoolRotation } from '../connectedServices/runtimeAuth/createCredentialHealthPoolRotation';
 import { InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry } from '../connectedServices/accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
-import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1 } from '../connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 
 // This is the existing CLI/Home source-composition corridor: resolve each app's
@@ -14,16 +18,34 @@ import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeReg
 const server = '../../../../server/sources/';
 const { projectTeamCredentialProviderModels }: typeof import('../../../../server/sources/app/teams/credentials/providerModelProjection') =
   await import(server + 'app/teams/credentials/providerModelProjection');
+const poolLabel = projectPrivateLabelForRecipientV1({
+  stored: sealPrivateLabelV1({ mode: 'plain',
+    binding: { entity: 'team_credential_resource', field: 'displayName', id: 'resource' }, value: 'Pool' }),
+  recipientAccountId: 'recipient',
+});
 
+function stubRejectedCodexRefresh() {
+  const providerFetch = vi.fn(async (url: string, init?: { method?: string }) => {
+    if (url !== OPENAI_CODEX_OAUTH_PROFILE.tokenUrl || init?.method !== 'POST') {
+      throw new Error('Unexpected provider request in Pool fixture');
+    }
+    return Response.json({ error: 'invalid_grant' }, { status: 400 });
+  });
+  // Node's bundled transport and Bun's native Fetch share this response boundary.
+  stubUndiciFetch(providerFetch);
+  vi.stubGlobal('fetch', providerFetch);
+  return providerFetch;
+}
 afterEach(() => vi.unstubAllGlobals());
 
 it('settles committed health while an existing selection owns the Pool lease, then rotates through that lease', async () => {
+  const providerFetch = stubRejectedCodexRefresh();
   let rotate!: ReturnType<typeof createCredentialHealthPoolRotation>;
   let rotation: Promise<void> | undefined;
   let entered!: () => void;
   const healthEntered = new Promise<void>(resolve => { entered = resolve; });
   const h = await createBuiltInQualifiedNativeRefreshHarness({ groupBinding: true,
-    groupPolicy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1, autoSwitch: true },
+    groupPolicy: ConnectedServiceAuthGroupPolicyV2Schema.parse({ autoSwitch: true }),
     onReauthRequired: event => { rotation = rotate(event); entered(); return rotation; },
   });
   const leases = new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry<typeof h.service>();
@@ -37,15 +59,18 @@ it('settles committed health while an existing selection owns the Pool lease, th
     rotate = createCredentialHealthPoolRotation({ token: h.credentials.token, leases, accountScope,
       nowMs: () => h.now, runtimeRegistry: new ConnectedServiceRuntimeRegistry(),
       api: h.qualifiedApi, listGroups: h.qualifiedApi.listGroups });
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'invalid_grant' }),
-      { status: 400, headers: { 'content-type': 'application/json' } })));
     let refreshSettled = false;
-    refresh = h.coordinator.refreshConnectedServiceCredentialForQuota({ serviceId: 'openai-codex', profileId: 'work', force: true })
+    refresh = h.coordinator.refreshConnectedServiceCredentialForQuota({ serviceId: 'openai-codex', profileId: h.account.accountId, force: true })
       .finally(() => { refreshSettled = true; });
-    await healthEntered;
+    await expect(Promise.race([
+      healthEntered.then(() => 'health_notification'),
+      refresh.then(() => 'refresh_settled'),
+    ])).resolves.toBe('health_notification');
     // Observe ordering after the actual health event, without a guessed wall-time budget.
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(refreshSettled).toBe(true);
+    expect(providerFetch).toHaveBeenCalledOnce();
+    expect((await h.readCredential()).health).toMatchObject({ status: 'needs_reauth', reconnectRequired: true });
     expect(h.qualifiedApi.setActiveAccount).not.toHaveBeenCalled();
     release();
     await rotation;
@@ -54,12 +79,13 @@ it('settles committed health while an existing selection owns the Pool lease, th
 });
 
 it.each([false, true])('commits real refresh reauth, rotates only through the owner, and carries Pool truth into Team catalog/launch (none healthy=%s)', async noneHealthy => {
+  const providerFetch = stubRejectedCodexRefresh();
   let rotate!: ReturnType<typeof createCredentialHealthPoolRotation>;
   let rotation: Promise<void> | undefined;
   let events = 0;
   const h = await createBuiltInQualifiedNativeRefreshHarness({ groupBinding: true, backupNeedsReauth: noneHealthy,
     additionalPluginIds: ['happier.provider.cliproxyapi'],
-    groupPolicy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1, autoSwitch: true },
+    groupPolicy: ConnectedServiceAuthGroupPolicyV2Schema.parse({ autoSwitch: true }),
     onReauthRequired: event => { events++; rotation = rotate(event); return rotation; },
   });
   try {
@@ -76,10 +102,17 @@ it.each([false, true])('commits real refresh reauth, rotates only through the ow
     const agentTargetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex', sourceKind: 'built_in' });
     const application = { agentTargetKey, implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
       endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses' as const };
+    // The shipped Pool requires a native model observation. Supply the capability
+    // transport at the external boundary while keeping selection and projection real.
+    const invokeNativeModels = vi.fn(async () => ({ ok: true, result: {
+      agentId: 'codex', source: 'dynamic', supportsFreeform: false,
+      availableModels: [{ id: 'pool-model', name: 'Pool model' }],
+    } }));
     const services = createRuntimeProviderModelManagementServices({ machineId: 'worker', featureGate: { isEnabled: () => true },
       getAccountSettingsSnapshot: () => { throw new Error('Pool source must not read a personal Provider catalog'); },
       acquireRuntimeLease: async () => ({ ...h.admittedRuntime.lease, registry }),
       resolveManagedPurposeBindingIntentSelection: h.purposeRuntime.owner.resolveBindingIntentSelection,
+      invokeConnectedAccountNativeModels: invokeNativeModels,
       modelSettingsMutation: async () => { throw new Error('Source observation must not mutate settings'); },
     });
     const source = { v: 1 as const, kind: 'connected_pool' as const, target, poolIncarnation: originalGroup.incarnation };
@@ -89,7 +122,11 @@ it.each([false, true])('commits real refresh reauth, rotates only through the ow
       // Use Home's real producer for model/selection/currentness rows, including typed refusal.
       const projection = projectTeamCredentialProviderModels({ response, resourceId: 'resource', teamId: 'team',
         resourceRevision: 5, agentTargetKey, application, allowedModelIds: null, source, deliveryMode: 'brokered' });
-      return [TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'resource', teamId: 'team', displayName: 'Pool', resourceRevision: 5,
+      if (projection.status !== 'success' && projection.reason !== 'connected_service_credential_reconnect_required') {
+        const reason = response.status === 'error' ? response.error.code : projection.reason;
+        throw new Error(`Fixture catalog did not reach Pool health (${reason})`);
+      }
+      return [TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'resource', teamId: 'team', displayName: poolLabel, resourceRevision: 5,
         readiness: projection.status === 'success' ? { kind: 'available' }
           : { kind: 'source_unavailable', reason: projection.reason },
         recoveryAction: projection.status === 'success' ? null : 'source_owner_action',
@@ -109,9 +146,10 @@ it.each([false, true])('commits real refresh reauth, rotates only through the ow
     };
     await expect(normalizeSessionTeamCredentialLaunch({ options, agentId: 'codex', agentTargetKey,
       contributions: registry.contributes, applications: [application], readCatalog })).resolves.toMatchObject({ teamModelRow: model });
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'invalid_grant' }),
-      { status: 400, headers: { 'content-type': 'application/json' } })));
-    await h.coordinator.refreshConnectedServiceCredentialForQuota({ serviceId: 'openai-codex', profileId: 'work', force: true });
+    await expect(h.coordinator.refreshConnectedServiceCredentialForQuota({
+      serviceId: 'openai-codex', profileId: h.account.accountId, force: true,
+    })).resolves.toBeNull();
+    expect(providerFetch).toHaveBeenCalledOnce();
     if (!rotation) throw new Error('The real health producer did not dispatch rotation');
     await rotation;
     expect((await h.readCredential()).health).toMatchObject({ status: 'needs_reauth', reconnectRequired: true });
@@ -128,6 +166,11 @@ it.each([false, true])('commits real refresh reauth, rotates only through the ow
       expect(h.qualifiedApi.setActiveAccount).toHaveBeenCalledOnce();
       expect(await h.qualifiedApi.readGroup()).toMatchObject({ activeConnectedAccountId: 'backup', generation: 8 });
       expect(after.readiness).toEqual({ kind: 'available' });
+      expect(invokeNativeModels).toHaveBeenLastCalledWith(expect.objectContaining({
+        params: expect.objectContaining({ connectedServices: { v: 2, bindingsByServiceId: {
+          [qualifiedConnectedAccountPreferenceServiceKey(h.service)]: { source: 'connected', profileId: 'backup' },
+        } } }),
+      }), expect.any(AbortSignal));
       const selection = await h.purposeRuntime.owner.resolveBindingIntentSelection({ purpose: {
         consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary' },
         target, serviceRefs: [h.service], signal: new AbortController().signal });
@@ -137,7 +180,8 @@ it.each([false, true])('commits real refresh reauth, rotates only through the ow
         contributions: registry.contributes, applications: [application], readCatalog }))
         .resolves.toMatchObject({ teamModelRow: { selection: model.selection } });
     }
-    await h.coordinator.refreshConnectedServiceCredentialForQuota({ serviceId: 'openai-codex', profileId: 'work', force: true });
+    await h.coordinator.refreshConnectedServiceCredentialForQuota({ serviceId: 'openai-codex', profileId: h.account.accountId, force: true });
+    expect(providerFetch).toHaveBeenCalledOnce();
     expect(events).toBe(1);
     expect(listGroups).toHaveBeenCalledOnce();
   } finally { await h.dispose(); }
