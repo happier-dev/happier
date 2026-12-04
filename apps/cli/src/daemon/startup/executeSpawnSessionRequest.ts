@@ -369,6 +369,18 @@ export async function executeSpawnSessionRequest(
                 errorMessage: 'Takeover admission attempt is unavailable',
             };
         }
+        // Explicit plain launches need no profile overlay to determine the
+        // host. Start the idle host during account policy reads; the normal
+        // placement path still admits the Session and starts its runner.
+        if (options.terminal?.mode === 'plain' && !options.existingSessionId?.trim() && !options.resume?.trim()
+            && resolveSpawnTerminalPresentationHost({
+                requested: 'plain',
+                platform: process.platform,
+                windowsLaunchMode: options.windowsRemoteSessionLaunchMode ?? options.windowsRemoteSessionConsole,
+                env: params.processEnv ?? process.env,
+            }) === 'plain') {
+            prestartHost();
+        }
         // Start policy belongs to the admitted Account. A literal launch does
         // not need the unrelated Account Launch Profile catalog.
         if (requesterRuntime) {

@@ -302,6 +302,36 @@ describe('executeSpawnSessionRequest perf contracts (A4 & A9)', () => {
     });
   });
 
+  it('starts the idle host for an explicitly plain fresh Session while settings are pending', async () => {
+    const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+    const caller = new AbortController();
+    const settingsPending = Promise.withResolvers<boolean>();
+    const settingsRead = Promise.withResolvers<void>();
+    hoisted.refreshAccountSettingsForMinimumVersion.mockImplementationOnce(() => {
+      settingsRead.resolve();
+      return settingsPending.promise;
+    });
+    let prestartSignal: AbortSignal | undefined;
+    const prestart = vi.fn(async (signal: AbortSignal) => {
+      prestartSignal = signal;
+    });
+    const spawn = executeSpawnSessionRequest({
+      ...buildBaseParams({ terminal: { mode: 'plain' }, accountSettingsVersionHint: 2 }),
+      freshCallerDemand: caller.signal,
+      sessionHost: { prestart },
+    } as never);
+
+    try {
+      await settingsRead.promise;
+      expect(prestart).toHaveBeenCalledWith(expect.any(AbortSignal), { preloadRunner: false });
+      caller.abort();
+      expect(prestartSignal?.aborted).toBe(true);
+    } finally {
+      settingsPending.resolve(true);
+      await spawn;
+    }
+  });
+
   it('A4: overlaps prepareSessionTargetPlacement with prepareDaemonConnectedServices', async () => {
     const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
 
