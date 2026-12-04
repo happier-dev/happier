@@ -3,7 +3,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { readRemoteHostCatalogProjection } from '@/sync/api/account/apiRemoteHostCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
-import { accountCatalogRowWakeNeedsRead, subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
+import { accountCatalogSettingsSourceChanged, accountCatalogRowWakeNeedsRead, subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
 import { applyRemoteHostCatalogSnapshot, beginRemoteHostCatalogLoad, getRemoteHostCatalogSnapshot,
     invalidateRemoteHostCatalog, invalidateRemoteHostCatalogsForServer } from '@/sync/store/settings/remoteHostCatalogSnapshot';
 
@@ -22,8 +22,8 @@ const loader = createScopedSnapshotLoader<Target>({
     shouldLoadOnObserve: ({ scope }) => !getRemoteHostCatalogSnapshot(scope) || getRemoteHostCatalogSnapshot(scope)!.stale,
     invalidateServer: invalidateRemoteHostCatalogsForServer,
     invalidateTarget: ({ scope }) => invalidateRemoteHostCatalog(scope),
-    matchesWake: event => event.entityIds === undefined || event.entityIds.some(id =>
-        id === 'self' || id === REMOTE_HOST_ACCOUNT_KV_KEY_V1),
+    matchesWake: event => event.entityIds === undefined || accountCatalogSettingsSourceChanged(event)
+        || event.entityIds.includes(REMOTE_HOST_ACCOUNT_KV_KEY_V1),
     prepareWake: (event, { scope }) => accountCatalogRowWakeNeedsRead(event, REMOTE_HOST_ACCOUNT_KV_KEY_V1,
         getRemoteHostCatalogSnapshot(scope)?.revision),
     onCredentialMutation: (_event, { scope }) => {

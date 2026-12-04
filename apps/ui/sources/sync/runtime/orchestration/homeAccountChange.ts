@@ -156,8 +156,8 @@ export type HomeAccountChangeEvent = Readonly<{
     discussionAffects?: boolean;
     /** Exact resource/source/access producer fact; absence stays conservative. */
     savedSecretCatalogAffects?: boolean;
-    /** A classified Settings-only wake can change the legacy source without changing resource metadata. */
-    savedSecretLegacySourceOnly?: true;
+    /** A known Settings document change, optionally alongside other addressed changes. */
+    settingsDocumentChange?: 'only' | 'mixed';
     /** Machine-only focused pages are covered by the Usage store's material-input subscription. */
     usageQueryAffects?: boolean;
     /** Exact material record scope from a consumed page; absence retains full quota recovery. */
@@ -219,8 +219,8 @@ type HomeAccountChangeDetails = Readonly<{
     discussionSettingsChangedIds?: readonly string[];
     discussionAffects?: boolean;
     savedSecretCatalogAffects?: boolean;
-    /** A classified Settings-only wake can change the legacy source without changing resource metadata. */
-    savedSecretLegacySourceOnly?: true;
+    /** A known Settings document change, optionally alongside other addressed changes. */
+    settingsDocumentChange?: 'only' | 'mixed';
     usageQueryAffects?: boolean;
     providerAccountUsageRecordIds?: readonly string[];
     providerAccountUsageBindingServiceKeys?: readonly string[];
@@ -306,7 +306,7 @@ export function readHomeAccountReadRevision(serverId: string): number {
  */
 export function homeAccountChangeRowsAlreadyHeld(event: HomeAccountChangeEvent,
     owns: (entityId: string) => boolean, heldRevision: (entityId: string) => number | undefined): boolean {
-    if (!event.feedPageConsumed || !event.entityIds || !event.entityRevisions) return false;
+    if (event.settingsDocumentChange || !event.feedPageConsumed || !event.entityIds || !event.entityRevisions) return false;
     return changeRowsAlreadyHeld(event.entityIds, event.entityRevisions, owns, heldRevision);
 }
 
@@ -531,11 +531,12 @@ export function publishHomeAccountChangeWake(
     // planner only. It advances no cursor and is never checkpoint evidence.
     const planned = planSyncActionsFromChanges([{ kind: 'account', entityId: 'self', cursor: 0, changedAt: 0,
         hint: { settingsVersion: wake.settingsVersion } }]);
-    return publishHomeAccountChangeForRouting(serverId, ['self'], {
+    return publishHomeAccountChangeForRouting(serverId, [], {
         source, changeKinds: ['account'], sessionSystemRecords: [],
+        sessionReadinessChanges: plannedSessionReadinessChanges(planned),
         sessionListQueryAffects: plannedChangesAffectSessionListQuery(planned),
         accountSettingsAffects: planned.invalidate.settings,
-        savedSecretLegacySourceOnly: true,
+        settingsDocumentChange: 'only',
         machineResourcesAffect: plannedChangesAffectMachineResources(planned),
         teamSharedResourcesAffect: plannedChangesAffectTeamSharedResources(planned),
         managedMachineInventoryAffect: plannedChangesAffectManagedMachineInventory(planned),
@@ -576,7 +577,7 @@ export function publishHomeAccountChangeForRouting(
     const accountEntityIds = rawKinds?.length && rawKinds.every(kind => kind === 'account')
         && entityIds?.length ? entityIds : undefined;
     const otherAccountEntityIds = accountEntityIds?.filter(id => parseProjectAccountRowPhysicalKeyV1(id) === null);
-    const projectAccountRowsOnly = otherAccountEntityIds?.length === 0
+    const projectAccountRowsOnly = otherAccountEntityIds?.length === 0 && !details?.settingsDocumentChange
         && details?.source !== 'connected' && details?.source !== 'snapshot';
     const accountWakePlan = (details?.source === 'catch-up-pending' || details?.source === 'socket') && otherAccountEntityIds
         ? planSyncActionsFromChanges(otherAccountEntityIds.map(entityId => ({ kind: 'account', entityId, cursor: 0, changedAt: 0 })))
@@ -651,7 +652,8 @@ export function publishHomeAccountChangeForRouting(
     const coarse = unknownKinds || (advisory && (rawKinds === undefined
         || (rawKinds.includes('account') && details?.sessionSystemRecords === undefined && !disclosureOnly && !scopedAccountPlan && !mixedKnownAccountWake)));
     const changeKinds = coarse ? undefined : rawKinds;
-    const admittedIds = coarse || (advisory && entityIds?.length === 0) ? undefined : entityIds;
+    const admittedIds = coarse || (advisory && entityIds?.length === 0 && !details?.settingsDocumentChange)
+        ? undefined : entityIds;
     // Pair identities once at publication; consumers use these typed routing facts.
     const sessionReadinessChanges = details?.source === 'connected' || details?.source === 'snapshot'
         ? 'all' : details?.sessionReadinessChanges ?? (unknownKinds ? 'all' : readinessWakePlan
@@ -734,7 +736,7 @@ export function publishHomeAccountChangeForRouting(
         ...(details?.discussionAffects !== undefined ? { discussionAffects: details.discussionAffects }
             : workflowRunOnly ? { discussionAffects: false } : {}),
         ...(details?.savedSecretCatalogAffects !== undefined ? { savedSecretCatalogAffects: details.savedSecretCatalogAffects } : {}),
-        ...(!coarse && details?.savedSecretLegacySourceOnly ? { savedSecretLegacySourceOnly: true as const } : {}),
+        ...(!coarse && details?.settingsDocumentChange ? { settingsDocumentChange: details.settingsDocumentChange } : {}),
         ...(!coarse && usageQueryAffects !== undefined ? { usageQueryAffects } : {}),
         ...(!coarse && details?.providerAccountUsageRecordIds !== undefined
             ? { providerAccountUsageRecordIds: Object.freeze([...details.providerAccountUsageRecordIds]) } : {}),

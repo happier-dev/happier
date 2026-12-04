@@ -4,7 +4,7 @@ import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/dom
 import { readPromptLibraryCatalogProjection, readPromptLibraryCatalogRowsProjection,
     type PromptLibraryAccountContext } from '@/sync/api/account/apiPromptLibraryCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
-import { subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
+import { accountCatalogSettingsSourceChanged, subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
 import { homeAccountChangeRowsAlreadyHeld } from '@/sync/runtime/orchestration/homeAccountChange';
 import { homeAccountChangeAffectsPrivateAccountRows } from '@/sync/runtime/orchestration/changesPlanner';
 import { applyPromptLibraryCatalogSnapshot, beginPromptLibraryCatalogLoad, getPromptLibraryCatalogSnapshot,
@@ -110,7 +110,7 @@ const loader = createScopedSnapshotLoader<Target>({
     // Exact focused-Home wakes identify catalog rows or their retained Settings source.
     // Content-free wakes still revalidate through the existing lifecycle owner.
     matchesWake: event => event.entityIds === undefined ? homeAccountChangeAffectsPrivateAccountRows(event)
-        : event.entityIds.some(id => id === 'self' || parsePromptLibraryPhysicalKeyV1(id) !== null),
+        : accountCatalogSettingsSourceChanged(event) || event.entityIds.some(id => parsePromptLibraryPhysicalKeyV1(id) !== null),
     prepareWake: (event, { key, scope, row }) => {
         if (homeAccountChangeRowsAlreadyHeld(event,
             id => row ? id === buildPromptLibraryPhysicalKeyV1(row) : parsePromptLibraryPhysicalKeyV1(id) !== null,
@@ -123,14 +123,14 @@ const loader = createScopedSnapshotLoader<Target>({
         if (row) {
             if (event.entityIds === undefined || !event.entityIds.includes(buildPromptLibraryPhysicalKeyV1(row))) {
                 const hasUnversionedDemand = event.entityIds === undefined ? event.source !== 'catch-up-pending'
-                    : event.entityIds.includes('self') && typeof getAcknowledgedPromptLibraryCatalogValue(scope, row).revision !== 'number';
+                    : accountCatalogSettingsSourceChanged(event) && typeof getAcknowledgedPromptLibraryCatalogValue(scope, row).revision !== 'number';
                 if (hasUnversionedDemand) pendingRows.set(key, null);
                 return hasUnversionedDemand;
             }
             keys = [row];
         } else {
             const catalog = getPromptLibraryCatalogSnapshot(scope)?.catalog;
-            if ((catalog?.status !== 'ready' && catalog?.status !== 'partial') || event.entityIds?.includes('self')
+            if ((catalog?.status !== 'ready' && catalog?.status !== 'partial') || accountCatalogSettingsSourceChanged(event)
                 || (event.entityIds === undefined && event.source !== 'catch-up-pending')) {
                 pendingRows.set(key, null);
                 return true;

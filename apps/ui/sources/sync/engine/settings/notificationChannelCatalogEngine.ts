@@ -2,7 +2,7 @@ import { NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/a
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readNotificationChannelCatalogProjection } from '@/sync/api/account/apiNotificationChannelCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
-import { accountCatalogRowWakeNeedsRead, subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
+import { accountCatalogSettingsSourceChanged, accountCatalogRowWakeNeedsRead, subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
 import { applyNotificationChannelCatalogSnapshot, beginNotificationChannelCatalogLoad, getNotificationChannelCatalogSnapshot, getNotificationChannelCatalogValue,
     invalidateNotificationChannelCatalogsForServer } from '@/sync/store/settings/notificationChannelCatalogSnapshot';
 
@@ -27,7 +27,8 @@ const loader = createScopedSnapshotLoader<Target>({
     shouldLoadOnObserve: ({ scope }) => getNotificationChannelCatalogSnapshot(scope)?.catalog.status !== 'ready',
     invalidateServer: invalidateNotificationChannelCatalogsForServer,
     invalidateTarget: ({ scope }) => beginNotificationChannelCatalogLoad(scope),
-    matchesWake: event => event.entityIds === undefined || event.entityIds.some(id => id === 'self' || id === NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1),
+    matchesWake: event => event.entityIds === undefined || accountCatalogSettingsSourceChanged(event)
+        || event.entityIds.includes(NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1),
     prepareWake: (event, { scope }) => accountCatalogRowWakeNeedsRead(event, NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1,
         getNotificationChannelCatalogValue(scope).revision),
     onCredentialMutation: (_event, { scope }) => {

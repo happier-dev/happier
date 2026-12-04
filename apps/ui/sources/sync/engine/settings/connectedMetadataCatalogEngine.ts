@@ -2,7 +2,7 @@ import { CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1, CONNECTED_ACKNOWLEDGEMENTS_AC
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readConnectedMetadataCatalogProjection } from '@/sync/api/account/apiConnectedMetadataCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
-import { subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
+import { accountCatalogSettingsSourceChanged, subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
 import { homeAccountChangeAffectsPrivateAccountRows } from '@/sync/runtime/orchestration/changesPlanner';
 import { homeAccountChangeRowsAlreadyHeld } from '@/sync/runtime/orchestration/homeAccountChange';
 import { applyConnectedMetadataCatalogSnapshot, beginConnectedMetadataCatalogLoad, getConnectedMetadataCatalog } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
@@ -40,7 +40,8 @@ const loader = createScopedSnapshotLoader<Target>({
     invalidateServer: () => undefined,
     invalidateTarget: ({ scope }, reason) => beginConnectedMetadataCatalogLoad(scope, reason !== 'reload'),
     matchesWake: event => event.entityIds === undefined ? homeAccountChangeAffectsPrivateAccountRows(event)
-        : event.entityIds.some(id => id === 'self' || id === CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1
+        : accountCatalogSettingsSourceChanged(event)
+            || event.entityIds.some(id => id === CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1
             || id === CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1),
     // This client's own write echoes back; its acknowledged receipt already holds that revision.
     prepareWake: (event, { scope }) => !homeAccountChangeRowsAlreadyHeld(event,

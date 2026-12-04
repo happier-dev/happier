@@ -12,7 +12,12 @@ import { disconnectActiveServerConnection, restoreConnectionToActiveServer } fro
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
-import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import {
+    isHomeAdministrationAccountChange,
+    publishHomeAccountChange,
+    subscribeHomeAccountChange,
+} from '@/sync/runtime/orchestration/homeAccountChange';
+import { isAccountFollowConfigurationChangeRelevant } from '@/components/sessions/follow/sessionFollowAccountChange';
 import { handleEphemeralSocketUpdate } from '@/sync/engine/socket/socket';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { buildConnectedAccountCatalogPhysicalKeyV1, emptyConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
@@ -68,7 +73,10 @@ afterEach(async () => {
 });
 
 describe('private catalog Account-change admission', () => {
-    it('refreshes a consumed legacy ACP Settings key through the real feed when no private row exists', async () => {
+    it.each([
+      { page: 'settings only', mixed: false },
+      { page: 'with a private catalog row', mixed: true },
+    ])('refreshes a consumed legacy ACP Settings key through the real feed ($page)', async ({ mixed }) => {
       const accountId = 'catalog-legacy-acp-source';
       let settingsVersion = 7;
       let rawSettings: Record<string, unknown> = {};
@@ -108,10 +116,12 @@ describe('private catalog Account-change admission', () => {
                       {
                         kind: 'account',
                         entityId: 'self',
-                        cursor,
+                        cursor: cursor - Number(mixed),
                         changedAt: cursor,
                         hint: { settingsVersion },
                       },
+                      ...(mixed ? [{ kind: 'account', entityId: PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1,
+                        cursor, changedAt: cursor }] : []),
                     ]
                   : [],
               nextCursor: cursor,
@@ -127,6 +137,12 @@ describe('private catalog Account-change admission', () => {
       await sync.awaitBootstrapForegroundAcquisition();
       await sync.resumeSync('changes-catch-up');
       const release = observeAcpCatalog(scope);
+      const unrelatedWakes: string[] = [];
+      const releaseUnrelated = subscribeHomeAccountChange(event => {
+        if (event.serverId !== restored.serverId) return;
+        if (isHomeAdministrationAccountChange(event)) unrelatedWakes.push('administration');
+        if (isAccountFollowConfigurationChangeRelevant(event)) unrelatedWakes.push('follow');
+      }, { includeCatchUpPending: true });
       try {
         await refreshAcpCatalog(scope);
         expect(getAcpCatalogSnapshot(scope)?.catalog).toMatchObject({
@@ -138,7 +154,7 @@ describe('private catalog Account-change admission', () => {
         settingsVersion++;
         rawSettings = { acpCatalogSettingsV1: { v: 2, backends: [] } };
         expect(readFreshAcpCatalogSourceV1(rawSettings).status).toBe('ready');
-        cursor++;
+        cursor += mixed ? 2 : 1;
         await sync.resumeSync('changes-catch-up');
         await vi.waitFor(() =>
           expect(getAcpCatalogSnapshot(scope)?.catalog).toMatchObject({
@@ -148,14 +164,23 @@ describe('private catalog Account-change admission', () => {
           }),
         );
         expect(reads.get('/v1/account/entity-rows/acp')).toBe(1);
-        // Sync applies Settings and the absent-row catalog reads its real source.
-        expect(reads.get('/v2/account/settings')).toBe(2);
+        // Sync and the absent-row catalog may join the same Settings read.
+        const settingsReads = reads.get('/v2/account/settings') ?? 0;
+        expect(settingsReads).toBeGreaterThan(0);
+        expect(settingsReads).toBeLessThanOrEqual(2);
         expect(reads.get('/v2/account/settings/history') ?? 0).toBe(0);
+        expect.soft(reads.get('/v1/account/profile') ?? 0).toBe(0);
+        expect.soft(unrelatedWakes).toEqual([]);
+
+        unrelatedWakes.length = 0;
+        publishHomeAccountChange(restored.serverId, ['self'], { changeKinds: ['account'] });
+        expect(unrelatedWakes).toEqual(['administration', 'follow']);
         console.info(
           'SELFWAKE_LEGACY_SOURCE',
           JSON.stringify(Object.fromEntries(reads)),
         );
       } finally {
+        releaseUnrelated();
         release();
         await restored.dispose();
       }

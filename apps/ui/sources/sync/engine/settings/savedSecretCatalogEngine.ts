@@ -180,7 +180,7 @@ const loader = createScopedSnapshotLoader<Target>({
     matchesWake: event => event.savedSecretResourcesRefreshStarted !== true
         && homeAccountChangeAffectsSavedSecretCatalog(event),
     prepareWake: (event, { scope, key }) => {
-        if (!event.savedSecretLegacySourceOnly || materialDemand.has(key)) return true;
+        if (event.settingsDocumentChange !== 'only' || materialDemand.has(key)) return true;
         const snapshot = getSavedSecretCatalogSnapshot(scope);
         // A pending material read can outlive its last observer. Let the loader
         // retire that publication before deciding the next read's actual demand.

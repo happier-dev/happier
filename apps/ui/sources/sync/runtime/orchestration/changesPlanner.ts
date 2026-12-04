@@ -846,17 +846,13 @@ export function planSyncActionsFromChanges(
                 continue;
             }
             invalidateSettings = true;
-            // Private Account catalog rows live beside, not in, the Account profile, and no
-            // server Machine projection reads them (a fresh Account's first boot initializes
-            // several). Unknown Account ids keep the conservative Settings + Profile recovery.
+            // Exact Settings and private catalog rows carry no Profile or Machine changes.
+            // Unknown Account ids keep the conservative Settings + Profile recovery.
             if (readAccountSettingsVersionChangeV1(change) === null && !isPrivateAccountRowEntityId(change.entityId)) {
                 machineResourcesAffect = true;
                 if (!isProviderAccountUsageRefreshChangeEntityIdV1(change.entityId)) managedMachineInventoryAffect = true;
-            }
-            if (!isPrivateAccountRowEntityId(change.entityId)) {
                 invalidateProfile = true;
-                // Settings versions carry no public identity or publication change.
-                if (readAccountSettingsVersionChangeV1(change) === null) invalidatePublicProfile = true;
+                invalidatePublicProfile = true;
             }
             continue;
         }

@@ -14431,15 +14431,19 @@ class Sync {
                             // The planner already selected exact KV keys. A hinted KV
                             // row's generic self id is not an Account-settings change.
                             // Unhinted/full KV rows retain their conservative identity.
-                            const changedEntityIds = changes
-                              .filter(
-                                (change) =>
-                                  change.kind !== 'kv' || publishedPlan.kv.type === 'refresh-feature',
-                              )
-                              .map((change) => change.entityId);
+                            // The Settings document uses a legacy Account address on the wire.
+                            // Publish its source separately from the other Account row identities.
+                            let settingsDocumentChanges = 0;
+                            const changedEntityIds = changes.flatMap(change => {
+                                if (readAccountSettingsVersionChangeV1(change) !== null) {
+                                    settingsDocumentChanges++;
+                                    return [];
+                                }
+                                return change.kind !== 'kv' || publishedPlan.kv.type === 'refresh-feature' ? [change.entityId] : [];
+                            });
                             if (publishedPlan.kv.type === 'bulk-keys')
                               changedEntityIds.push(...publishedPlan.kv.keys);
-                            if (plannedServerId && changedEntityIds.length > 0) {
+                            if (plannedServerId && (changedEntityIds.length > 0 || settingsDocumentChanges > 0)) {
                                 // The focused-Home page has already passed through
                                 // the canonical change planner. Publish that exact
                                 // filtered-list decision instead of asking the list
@@ -14486,8 +14490,9 @@ class Sync {
                                     managedMachineInventoryAffect: plannedChangesAffectManagedMachineInventory(publishedPlan),
                                     managedMachineChangedIds: publishedPlan.managedMachineChangedIds,
                                     accountSettingsAffects: materialization?.workflowRunsMaterialized ? false : publishedPlan.invalidate.settings || publishedPlan.unsupportedChanges.length > 0,
-                                    ...(changes.length > 0 && changes.every(change => readAccountSettingsVersionChangeV1(change) !== null)
-                                        ? { savedSecretLegacySourceOnly: true as const } : {}),
+                                    ...(settingsDocumentChanges > 0 ? {
+                                        settingsDocumentChange: settingsDocumentChanges === changes.length ? 'only' : 'mixed',
+                                    } : {}),
                                     usageQueryAffects: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectUsageQuery(publishedPlan),
                                     usageAccountingAffects: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectUsageAccounting(publishedPlan),
                                     providerAccountUsageRecordIds: usageQuotaScope?.recordIds,

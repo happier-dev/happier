@@ -3,7 +3,7 @@ import { homeAccountChangeRowsAlreadyHeld } from '@/sync/runtime/orchestration/h
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readConnectedAccountCatalog, type ConnectedAccountCatalogSourceAdmission } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
-import { subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
+import { accountCatalogSettingsSourceChanged, subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
 import { applyConnectedAccountCatalogSnapshot, beginConnectedAccountCatalogLoad, getConnectedAccountCatalogSnapshot } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
 type Target = ScopedLoadTarget & ConnectedAccountCatalogSourceAdmission & Readonly<{ scope: ServerAccountScope; catalogKey: ConnectedAccountCatalogKeyV1 }>;
 const targetFor = (scope: ServerAccountScope, catalogKey: ConnectedAccountCatalogKeyV1,
@@ -39,10 +39,10 @@ const loader = createScopedSnapshotLoader<Target>({
     // Advisory wakes schedule a read without withdrawing the admitted snapshot.
     invalidateServer: () => undefined,
     invalidateTarget: ({ scope, catalogKey }, reason) => beginConnectedAccountCatalogLoad(scope, catalogKey, reason !== 'reload'),
-    matchesWake: event => event.entityIds === undefined || event.entityIds.some(id =>
-        id === 'self' || parseConnectedAccountCatalogPhysicalKeyV1(id) !== null),
-    prepareWake: (event, { scope, catalogKey }) => (event.entityIds === undefined || event.entityIds.some(id =>
-        id === 'self' || parseConnectedAccountCatalogPhysicalKeyV1(id) === catalogKey))
+    matchesWake: event => event.entityIds === undefined || accountCatalogSettingsSourceChanged(event)
+        || event.entityIds.some(id => parseConnectedAccountCatalogPhysicalKeyV1(id) !== null),
+    prepareWake: (event, { scope, catalogKey }) => (event.entityIds === undefined || accountCatalogSettingsSourceChanged(event)
+        || event.entityIds.some(id => parseConnectedAccountCatalogPhysicalKeyV1(id) === catalogKey))
         // This client's own write echoes back; its acknowledged receipt already holds that revision.
         && !homeAccountChangeRowsAlreadyHeld(event, id => parseConnectedAccountCatalogPhysicalKeyV1(id) === catalogKey,
             () => {

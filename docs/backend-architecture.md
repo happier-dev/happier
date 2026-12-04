@@ -351,9 +351,12 @@ The shared Protocol reader accepts only an exact, nonnegative integer
 `settingsVersion` hint on `account/self`. Other changes in the same transaction
 retain a separate generic wake; malformed, broader or unknown self hints remain
 conservative. Both focused and secondary Home ingress route the typed fact
-through the existing change planner and `homeAccountChange` owner, so Settings
-readers wake without Session or Machine inventory reads. Focused catch-up still
-consumes the durable feed, and unknown wakes still repair both inventories.
+through the change planner and `homeAccountChange` owner. The UI publishes the
+Settings document separately from other Account row identities, including on
+mixed feed pages. Settings and catalog readers with a legacy Settings source
+still receive the change. Profile, Home administration and Session-follow
+readers retain their own change addresses. Focused catch-up still consumes the
+durable feed, and unknown wakes retain conservative recovery.
 
 The unhinted `account/teams` row refreshes Team projections and the catalogs
 that depend on Team authorization. The Session-list planner uses the addressed

@@ -28,6 +28,10 @@ export function subscribeAccountCatalogInvalidation(
 }
 
 /** A feed receipt for the exact revision already held leaves the catalog current. */
+export function accountCatalogSettingsSourceChanged(event: HomeAccountChangeEvent): boolean {
+    return event.settingsDocumentChange !== undefined || event.entityIds?.includes('self') === true;
+}
+
 export function accountCatalogRowWakeNeedsRead(event: HomeAccountChangeEvent, key: string, revision: number | 'absent' | undefined): boolean {
     return !homeAccountChangeRowsAlreadyHeld(event, id => id === key, () => typeof revision === 'number' ? revision : undefined);
 }

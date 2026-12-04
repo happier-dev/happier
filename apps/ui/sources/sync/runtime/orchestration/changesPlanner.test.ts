@@ -441,8 +441,12 @@ describe('planSyncActionsFromChanges', () => {
             buildProfilePhysicalKey('profile-one')]) {
             expect(affects({ source: 'socket', changeKinds: ['account'], entityIds: [entityId] })).toBe(false);
         }
-        expect(changePlanner.homeAccountChangeAffectsPublicProfile(publishHomeAccountChangeWake('profile-home',
-            { t: 'account-settings-changed', settingsVersion: 1 }, 'socket'))).toBe(false);
+        for (const source of ['socket', 'catch-up-pending'] as const) {
+            const event = publishHomeAccountChangeWake('profile-home',
+                { t: 'account-settings-changed', settingsVersion: 1 }, source);
+            expect(changePlanner.homeAccountChangeAffectsPublicProfile(event)).toBe(false);
+            expect(event).toMatchObject({ entityIds: [], settingsDocumentChange: 'only', accountSettingsAffects: true });
+        }
     });
 
     it('keeps malformed settings-version hints conservative instead of claiming an unrelated settings-only change', () => {
@@ -635,7 +639,7 @@ describe('planSyncActionsFromChanges', () => {
                     cursor: 41, kind: 'account', entityId: changedId, hint: { settingsVersion: 9 },
                 })]);
                 expect(mixed.invalidate.settings).toBe(true);
-                expect(mixed.invalidate.profile).toBe(true);
+                expect(mixed.invalidate.profile).toBe(changedId !== 'self');
                 expect(plannedChangesAffectProfileCatalog(mixed)).toBe(true);
             }
         },
