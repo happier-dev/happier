@@ -129,8 +129,12 @@ export function useDraft(
         if (!hydration) return;
         let current = true;
         fireAndForget((async () => {
-            await sync.materializeExistingSessionDraft(hydration.sessionId);
-            if (current && subscribeAfterHydration) setCompletedHydration(hydration);
+            try {
+                await sync.materializeExistingSessionDraft(hydration.sessionId);
+            } finally {
+                // If remote hydration fails, dictation can still edit the current local draft.
+                if (current && subscribeAfterHydration) setCompletedHydration(hydration);
+            }
         })(), { tag: 'useDraft.materializeExistingSessionDraft' });
         return () => { current = false; };
     }, [hydration, subscribeAfterHydration]);

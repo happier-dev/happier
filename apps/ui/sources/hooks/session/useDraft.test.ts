@@ -419,6 +419,23 @@ describe('useDraft', () => {
     }
   });
 
+  it('appends queued and subsequent dictation when exact draft materialization fails', async () => {
+    const hydration = createDeferred<void>();
+    materializeExistingSessionDraftSpy.mockImplementationOnce(() => hydration.promise);
+    sessionsById.s2.draft = 'existing';
+    const harness = await renderHarness({ initialSessionId: 's2', voiceDraft: true });
+    try {
+      await act(async () => insertVoiceTranscriptIntoComposer('s2', 'queued'));
+      expect(harness.getCurrent().value).toBe('existing');
+      await act(async () => hydration.reject(new Error('Draft transport unavailable')));
+      expect(harness.getCurrent().value).toBe('existing queued');
+      await act(async () => insertVoiceTranscriptIntoComposer('s2', 'later'));
+      expect(sessionsById.s2.draft).toBe('existing queued later');
+    } finally {
+      harness.unmount();
+    }
+  });
+
   it('publishes a large web edit to the local canonical replica immediately while debouncing remote flush', async () => {
     vi.useFakeTimers();
     try {
