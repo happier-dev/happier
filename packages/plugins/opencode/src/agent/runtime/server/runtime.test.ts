@@ -6312,6 +6312,41 @@ describe('createOpenCodeServerRuntime', () => {
     expect(transcriptAppends).toHaveLength(0);
   });
 
+  it('settles an active turn when the native retry reports that the provider cannot be reached', async () => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, client, harness });
+    runtime.beginTurnLifecycle('closed-provider-turn');
+
+    await expect(runtime.handleProviderEvent({
+      type: 'session.status',
+      properties: {
+        sessionID: 'ses-1',
+        status: {
+          type: 'retry',
+          attempt: 1,
+          message: 'Cannot connect to API: Unable to connect. Is the computer able to access the url?',
+          next: Date.now() + 2_000,
+        },
+      },
+    })).rejects.toMatchObject({ code: 'provider_endpoint_unreachable' });
+
+    expect(runtimeEvents).toContainEqual(expect.objectContaining({
+      kind: 'turn-failed', turnId: 'closed-provider-turn',
+      issue: expect.objectContaining({
+        code: 'provider_endpoint_unreachable',
+        failureCause: expect.objectContaining({ phase: 'turn', code: 'provider_endpoint_unreachable' }),
+      }),
+    }));
+    expect(runtimeEvents).toContainEqual(expect.objectContaining({
+      kind: 'transcript-agent-message-committed',
+      body: expect.objectContaining({ type: 'turn_failed' }),
+    }));
+    expect(JSON.stringify(runtimeEvents)).not.toContain('Unable to connect');
+    expect(client.sessionAbort).toHaveBeenCalledWith({ sessionId: 'ses-1' });
+    await runtime.resetOrDisposeRuntime();
+  });
+
   it('fails active turns when status polling reports a provider session error', async () => {
     const { ctx, harness, runtimeEvents, transcriptAppends } = createContextFixture();
     const client = createClientFixture();

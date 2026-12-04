@@ -494,6 +494,53 @@ describe('native Codex attachment preparation', () => {
     } });
   });
 
+  it('preserves a native socket disconnect when the same turn ends with a generic failure', async () => {
+    await withFixture(async ({ openConfiguredSession, emitNotification }) => {
+      const session = await openConfiguredSession();
+      const events: AgentSessionRuntimeEvent[] = [];
+      session.watch((event) => events.push(event));
+      await expect(session.send({
+        inputIds: ['closed-socket-input'],
+        input: { text: 'Reply OK.' },
+        delivery: { kind: 'newTurn', turnId: 'closed-socket-turn' },
+      })).resolves.toMatchObject({ status: 'admitted' });
+
+      emitNotification('error', {
+        threadId: 'fresh-thread', turnId: 'provider-turn-1', willRetry: true,
+        error: {
+          codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
+          message: 'PRIVATE_DISCONNECT',
+        },
+      });
+      await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+        kind: 'turn-progress', retry: { attempt: 1, reason: 'connection_failed' },
+      })));
+      expect(events.some((event) => event.kind === 'turn-failed')).toBe(false);
+      emitNotification('turn/completed', {
+        threadId: 'fresh-thread',
+        turn: {
+          id: 'provider-turn-1', status: 'failed',
+          error: { codexErrorInfo: 'other', message: 'PRIVATE_FINAL_ERROR' },
+        },
+      });
+
+      await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+        kind: 'turn-failed', turnId: 'closed-socket-turn',
+        diagnostic: expect.objectContaining({
+          code: 'provider_endpoint_unreachable',
+          details: expect.objectContaining({
+            failureCause: expect.objectContaining({ code: 'provider_endpoint_unreachable' }),
+          }),
+        }),
+      })));
+      expect(JSON.stringify(events)).not.toContain('PRIVATE_');
+    }, { providerBinding: {
+      connectionId: 'pc_work', model: { id: 'fixture-model', name: 'Fixture' },
+      upstream: { protocol: 'openai-responses', normalizedUrl: 'https://gateway.example.test/v1', credential: 'apiKey' },
+      materialization: { v: 1, kind: 'engineConfig', engineConfig: { v: 1, modelProvider: 'ollama', config: {} } },
+    } });
+  });
+
   it('publishes one safe cause for repeated terminal evidence and still reaches a second failed turn', async () => {
     const logger = { debug: vi.fn(), warn: vi.fn() };
     await withFixture(

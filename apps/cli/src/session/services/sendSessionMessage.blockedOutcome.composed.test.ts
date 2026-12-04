@@ -30,10 +30,11 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
     { target: 'execution_run', reason: 'delivery_outcome_uncertain', uncertain: true },
     { target: 'session', reason: 'team_access_removed', uncertain: true },
     { target: 'session', reason: 'team_access_removed', uncertain: true, committedRefusal: true },
+    { target: 'session', reason: 'team_access_removed', uncertain: true, committedRefusal: true, refusalDuringRead: true },
     { target: 'execution_run', reason: 'team_access_removed', uncertain: true },
     { target: 'session', reason: 'session_input_target_unavailable', uncertain: false },
     { target: 'execution_run', reason: 'session_input_target_unavailable', uncertain: false },
-  ] as const)('$target: projects $reason (committed refusal: $committedRefusal) with the original effect uncertainty', async row => {
+  ] as const)('$target: projects $reason (committed refusal: $committedRefusal, during read: $refusalDuringRead)', async row => {
     const { target, reason, uncertain } = row;
     const inputDeliveryIssue: SessionRuntimeIssueV1 | undefined = 'committedRefusal' in row ? {
       v: 1, scope: 'primary_session', status: 'failed', code: 'team_access_removed',
@@ -47,6 +48,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
     const recipient = target === 'execution_run' ? { kind: 'execution_run' as const, runId: 'run-a' } : undefined;
     const pendingPath = `/v2/sessions/${sessionId}${recipient ? `/execution-runs/${recipient.runId}` : ''}/pending`;
     const accepted = new Set<string>();
+    let refusalCommitted = !('refusalDuringRead' in row);
     sockets.createSessionScopedSocketConnection.mockImplementation(() => {
       const socket = createApiSessionSocketStub();
       return { socket, transport: createSocketTransportAdapter(socket) };
@@ -70,15 +72,18 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
       // failed after native acceptance; a committed row cannot decide effects.
       return { message: { id: 'committed-input', seq: 3, localId, createdAt: 1, updatedAt: 1,
         sidechainId: recipient ? 'sidechain-a' : null,
-        ...(inputDeliveryIssue ? { inputDeliveryIssue } : {}),
+        ...(inputDeliveryIssue && refusalCommitted ? { inputDeliveryIssue } : {}),
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Run pwd' } } } } };
     });
     app.get(`/v2/sessions/${sessionId}/messages/by-local-id/:localId/reply`, async () => ({ v: 1, status: 'unavailable' }));
     app.get(`/v2/sessions/${sessionId}/messages/reply-capability`, async () => ({ v: 1, protocolVersions: [1] }));
-    app.get(pendingPath, async () => ({ ...(recipient ? { recipient } : {}), pending: [{
-      localId, status: 'queued', requestedAction: { v: 1, kind: 'send_now' },
-      deliveryState: 'blocked', deliveryBlockedReason: reason,
-    }] }));
+    app.get(pendingPath, async () => {
+      refusalCommitted = true;
+      return { ...(recipient ? { recipient } : {}), pending: [{
+        localId, status: 'queued', requestedAction: { v: 1, kind: 'send_now' },
+        deliveryState: 'blocked', deliveryBlockedReason: reason,
+      }] };
+    });
     await app.ready();
     const restore = installAxiosFastifyAdapter({ app, origin });
     try {
@@ -125,6 +130,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
           status: 'accepted', localId: 'action-admission-control',
         } });
         expect.soft(sent).toMatchObject({ settlementResult });
+        if ('refusalDuringRead' in row) refusalCommitted = false;
         const action = await execute('wait', localId);
         expect.soft(action, JSON.stringify(action)).toMatchObject({ ok: true, result: { ...admissionResult, settlementResult } });
       }

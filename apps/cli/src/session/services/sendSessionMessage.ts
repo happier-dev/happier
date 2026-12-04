@@ -650,20 +650,6 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
       const revision = events.currentRevision();
       await params.beforeInputObservation?.();
       params.signal?.throwIfAborted();
-      const remainingMs = params.deadlineMs === null ? null : params.deadlineMs - Date.now();
-      const materialized = await findTranscriptEncryptedMessageByLocalId({
-        token: params.token, sessionId: params.sessionId, localId: params.localId,
-        // Preserve the one baseline read even when transport resolution consumed the deadline.
-        timeoutMs: remainingMs !== null && remainingMs > 0
-          ? Math.min(configuration.transcriptLookupRequestTimeoutMs, remainingMs)
-          : configuration.transcriptLookupRequestTimeoutMs,
-        ...(params.signal ? { signal: params.signal } : {}),
-        ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-      });
-      params.signal?.throwIfAborted();
-      if (materialized?.inputDeliveryIssue) {
-        return { kind: 'blocked', reason: 'team_access_removed', inputDeliveryIssue: materialized.inputDeliveryIssue };
-      }
       let terminalReply: FulfilledReplyObservation | undefined;
       if (params.replyCredentials) {
         try {
@@ -685,6 +671,22 @@ async function waitForCurrentPromptDelivery(params: CurrentPromptDeliveryObserva
       // cannot be observed as a generic failed reply before its discard reason.
       const deliveryStatus = await readPromptDeliveryStatus(params);
       params.signal?.throwIfAborted();
+      // Home commits the refusal and the blocked state together. Read the
+      // exact original after Pending so a newer blocked state cannot hide it.
+      const remainingMs = params.deadlineMs === null ? null : params.deadlineMs - Date.now();
+      const materialized = await findTranscriptEncryptedMessageByLocalId({
+        token: params.token, sessionId: params.sessionId, localId: params.localId,
+        // Preserve the one baseline read even when transport resolution consumed the deadline.
+        timeoutMs: remainingMs !== null && remainingMs > 0
+          ? Math.min(configuration.transcriptLookupRequestTimeoutMs, remainingMs)
+          : configuration.transcriptLookupRequestTimeoutMs,
+        ...(params.signal ? { signal: params.signal } : {}),
+        ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
+      });
+      params.signal?.throwIfAborted();
+      if (materialized?.inputDeliveryIssue) {
+        return { kind: 'blocked', reason: 'team_access_removed', inputDeliveryIssue: materialized.inputDeliveryIssue };
+      }
       if (deliveryStatus?.status === 'discarded' && isPreDispatchInputRejectionCodeV1(deliveryStatus.reason)) {
         return { kind: 'rejected', code: deliveryStatus.reason };
       }

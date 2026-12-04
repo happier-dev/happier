@@ -305,6 +305,7 @@ type PendingTurn = {
   failureSettling?: boolean;
   retryAttempt?: number;
   retrying?: boolean;
+  endpointFailureOnRetry?: Error;
   promise: Promise<void>;
   resolve: () => void;
   reject: (error: Error) => void;
@@ -2222,7 +2223,13 @@ export function createCodexAppServerRuntime(
         pendingTurn?.providerOperationIdentity ?? null,
         params.initialProviderConnectionId,
       );
-      failPendingTurn(failure);
+      const cause = readCodexAppServerFailureCause(failure);
+      // Native retry exhaustion can replace a structured disconnect with Other.
+      // An explicit terminal cause still takes precedence.
+      const endpointFailure = pendingTurn?.endpointFailureOnRetry;
+      failPendingTurn(endpointFailure && !cause?.code && cause?.providerErrorCode === 'Other'
+        && cause.failureReason === 'unclassified_provider_error' && cause.httpStatus === undefined
+        ? endpointFailure : failure);
       return;
     }
     completePendingTurn(outcome === 'interrupted' ? 'interrupted' : 'completed', notificationParams);
@@ -2491,6 +2498,8 @@ export function createCodexAppServerRuntime(
       );
       if (record?.willRetry === true && pendingTurn) {
         if (pendingTurn.agentTurnId === errorTurnId && !pendingTurn.failureSettling) {
+          pendingTurn.endpointFailureOnRetry = readCodexAppServerProviderError(providerError)?.code === 'provider_endpoint_unreachable'
+            ? providerError : undefined;
           // Count accepted, correlated native retry notifications for this turn;
           // app-server does not expose its lower-level HTTP attempt counter.
           pendingTurn.retryAttempt = (pendingTurn.retryAttempt ?? 0) + 1;
@@ -2559,6 +2568,7 @@ export function createCodexAppServerRuntime(
         }
         if (pendingTurn?.retrying) {
           pendingTurn.retrying = false;
+          pendingTurn.endpointFailureOnRetry = undefined;
           publishRuntimeEvent({
             kind: 'turn-progress',
             turnId: pendingTurn.sessionTurnId,
