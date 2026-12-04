@@ -17,7 +17,12 @@ for the required secrets, provider settings and defaults.
   active socket per lease across replicas and returns 409 to a concurrent claim.
   Once Home records a disconnect, reconnect with the same token before its
   deadline. Reconnect uses the remaining grant and gets a new socket ID.
-- Set `VOICE_BRIDGE_SERVER_INTERNAL_URL` to Home's HTTP(S) base URL. Set the same
+- Set `VOICE_BRIDGE_INTERNAL_PORT` on Home to enable a dedicated callback
+  listener. `VOICE_BRIDGE_INTERNAL_HOST` defaults to `127.0.0.1`; use a private
+  network bind when the bridge runs elsewhere. Set `VOICE_BRIDGE_SERVER_INTERNAL_URL`
+  on the bridge to this listener's HTTP(S) base URL. Keep the listener off public
+  ingress: the public Home HTTP and Iroh routes do not serve `/internal/voice/leases/*`.
+  Configure both services before enabling hosted Voice. Set the same
   `VOICE_BRIDGE_INTERNAL_SECRET` on both processes. The bridge claims before
   opening the socket, reports connected seconds every 15 seconds, and reports
   final duration on disconnect or expiry. Home persists reports and handles

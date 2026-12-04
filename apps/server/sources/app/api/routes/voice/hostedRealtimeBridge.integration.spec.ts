@@ -12,6 +12,7 @@ import { db } from "@/storage/db";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { registerVoiceMintRoute } from "./registerVoiceMintRoute";
 import { voiceRoutes } from "./voiceRoutes";
+import { startVoiceBridgeInternalApi } from "../../voiceBridgeInternalApi";
 
 it("projects the authenticated account balance and admits only known personas and purposes", async () => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-balance-", env: {
@@ -81,8 +82,11 @@ it("claims the lease once across replicas and settles its durable heartbeat afte
     app.register(fastifyRateLimit, { global: false });
     voiceRoutes(app);
     const apiUrl = await app.listen({ host: "127.0.0.1", port: 0 });
-    const bridge = makeBridge(apiUrl, true);
-    const replica = makeBridge(apiUrl, false);
+    const internalApp = await startVoiceBridgeInternalApi({ VOICE_BRIDGE_INTERNAL_PORT: "0" });
+    if (!internalApp) throw new Error("Internal listener did not start");
+    const internalUrl = internalApp.listeningOrigin;
+    const bridge = makeBridge(internalUrl, true);
+    const replica = makeBridge(internalUrl, false);
     try {
         bridge.server.listen(0, "127.0.0.1");
         replica.server.listen(0, "127.0.0.1");
@@ -119,12 +123,12 @@ it("claims the lease once across replicas and settles its durable heartbeat afte
         });
 
         const internalPath = `/internal/voice/leases/${admission.leaseId}`;
-        const internal = (action: string, payload: object) => fetch(apiUrl + internalPath + action, {
+        const internal = (action: string, payload: object) => fetch(internalUrl + internalPath + action, {
             method: "POST",
             headers: { "content-type": "application/json", authorization: `Bearer ${internalSecret}` },
             body: JSON.stringify(payload),
         });
-        expect((await post(internalPath + "/claim", { sessionId: "client-only" })).status).toBe(401);
+        expect((await post(internalPath + "/claim", { sessionId: "client-only" })).status).toBe(404);
         const protocols = ["realtime", `openai-insecure-api-key.${admission.token}`];
         const socket = new WebSocket(admission.endpointUrl, protocols);
         const sessionId = await new Promise<string>((resolve, reject) => {
@@ -210,6 +214,7 @@ it("claims the lease once across replicas and settles its durable heartbeat afte
         vi.useRealTimers();
         bridge.close();
         replica.close();
+        await internalApp.close();
         await app.close();
         await harness.close();
     }

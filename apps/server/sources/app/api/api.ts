@@ -36,6 +36,7 @@ import { machinesRoutes } from "./routes/machines/machinesRoutes";
 import { devRoutes } from "./routes/dev/devRoutes";
 import { versionRoutes } from "./routes/version/versionRoutes";
 import { voiceRoutes } from "./routes/voice/voiceRoutes";
+import { startVoiceBridgeInternalApi } from "./voiceBridgeInternalApi";
 import { artifactsRoutes } from "./routes/artifacts/artifactsRoutes";
 import { projectSourceRoutes } from "./routes/projects/projectSourceRoutes";
 import { registerDeploymentRoutes } from "./routes/deployments/deploymentRoutes";
@@ -369,7 +370,13 @@ export async function startApi(params: Readonly<{
 
     // Start HTTP 
     const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3005;
+    let voiceBridgeInternalApi: Awaited<ReturnType<typeof startVoiceBridgeInternalApi>> = null;
+    app.addHook('onClose', async () => { await voiceBridgeInternalApi?.close(); });
     await app.listen({ port, host: resolveApiListenHost(process.env) });
+    voiceBridgeInternalApi = await startVoiceBridgeInternalApi().catch(() => {
+        log({ module: 'voice', level: 'warn' }, 'Voice bridge internal listener unavailable; ordinary HTTP remains available');
+        return null;
+    });
     await irohIngress.listen().catch(() => {
         log({ module: 'iroh', level: 'warn' }, 'Home Iroh ingress unavailable; ordinary HTTP remains available');
     });

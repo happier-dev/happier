@@ -6075,6 +6075,15 @@ and restart the Home.
     - `AUTH_GITHUB_APP_ID`
     - `AUTH_GITHUB_APP_PRIVATE_KEY` (PEM)
     - `AUTH_GITHUB_APP_INSTALLATION_ID_BY_ORG` (e.g. `acme=123,other=456`)
+- Hosted realtime Voice callbacks (0.3 development): set `VOICE_BRIDGE_INTERNAL_PORT`
+  on Home to start a dedicated listener. `VOICE_BRIDGE_INTERNAL_HOST` defaults to
+  `127.0.0.1`; use a private network bind for a bridge on another host. Set
+  `VOICE_BRIDGE_SERVER_INTERNAL_URL` on the bridge to that listener's HTTP(S) base
+  URL and share `VOICE_BRIDGE_INTERNAL_SECRET`. Keep it off public ingress.
+  Public Home HTTP and Iroh do not register `/internal/voice/leases/*`.
+  Configure both services before enabling hosted Voice. With no internal port,
+  no callback listener starts. A bind failure logs a warning and leaves ordinary
+  Home HTTP available. The private listener closes with the Home API.
 - Voice (server-minted ElevenLabs conversation tokens via `POST /v1/voice/token`):
   - Required: `ELEVENLABS_API_KEY`, `ELEVENLABS_AGENT_ID_PROD`
   - Required when `HAPPIER_FEATURE_VOICE__REQUIRE_SUBSCRIPTION=true`: `REVENUECAT_SECRET_KEY`

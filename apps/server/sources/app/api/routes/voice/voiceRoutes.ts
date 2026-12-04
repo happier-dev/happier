@@ -1,4 +1,3 @@
-import { registerVoiceBridgeLeaseRoutes } from "./registerVoiceBridgeLeaseRoutes";
 import { registerVoiceBalanceRoute } from "./registerVoiceBalanceRoute";
 import { type Fastify } from "../../types";
 import { registerVoiceTokenRoute } from "./registerVoiceTokenRoute";
@@ -23,6 +22,5 @@ export function voiceRoutes(app: Fastify): void {
         registerVoiceSessionStartRoute(app);
         registerVoiceSessionCompleteRoute(app);
         registerVoiceSessionReleaseRoute(app);
-        registerVoiceBridgeLeaseRoutes(app);
     });
 }
