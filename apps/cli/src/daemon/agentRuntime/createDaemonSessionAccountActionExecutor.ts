@@ -43,7 +43,7 @@ import { resolveSessionTransportContext } from '@/session/services/resolveSessio
 import { projectCliRawSessionCallerFacts, resolveCliActionCallerWorkflowTarget } from '@/session/actions/resolveCliActionCallerSession';
 import { WorkflowActionFailureV1Schema, WorkflowTargetUnavailableDetailsV1Schema, type WorkflowTargetUnavailableReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { ActionStartDiagnosticV1, ActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
-import { isAgentStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { actionStartTargetUnavailableV1, isAgentStartActionInvocationV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { ActionCurrentSessionScopeFailureDetailsV1Schema, type ActionCurrentSessionScopeFailureDetailsV1 } from '@happier-dev/protocol/actions/executor/sessionListAccess';
@@ -477,7 +477,8 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         () => reviewer.prepare(operation.actionId, operation.input, admissionContext, { reviewOnly: true }));
       if (admitted.kind === 'settled') return admitted.result;
       const agentStartAdmission = admitted.operation?.agentStartAdmission;
-      if (!agentStartAdmission) return refuse('external_authorization_preparation_failed');
+      // A start this host cannot admit (a composed Review admits per leaf) stays here, typed.
+      if (!agentStartAdmission) return actionStartTargetUnavailableV1(context, 'agent_start_context', 'agent_start_context_unavailable');
       operation = { ...operation, input: StrictJsonValueSchema.parse(admitted.operation!.normalizedInput) };
       sessionActionOrigin = { ...sessionActionOrigin, agentStartAdmission };
     }

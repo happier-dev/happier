@@ -754,6 +754,16 @@ describe('daemon Session Account authority', () => {
     }), minted);
   });
 
+  it('keeps a composed Review routed to another Machine on the source with a typed refusal', async () => {
+    // A composed Review admits each leaf at materialization, so the source holds no start stamp to sign.
+    const outcome = await startAgentWorkOnAnotherMachine({ kind: 'any' }, 'review.start', { target: { kind: 'detached' },
+      instructions: 'Review', machineId: 'other-machine',
+      reviewers: [{ kind: 'engine', engineId: 'agent:codex' }, { kind: 'engine', engineId: 'agent:codex' }] });
+    expect(outcome.result).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+      details: { code: 'target_unavailable', reason: 'agent_start_context_unavailable' } });
+    expect(outcome.mints).toEqual([]);
+  });
+
   const detachedRun = { sessionId: null, intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
     instructions: 'Task', permissionMode: 'default', runClass: 'bounded', ioMode: 'request_response', retentionPolicy: 'ephemeral' };
   it.each([

@@ -3651,8 +3651,8 @@ function isRequesterOwnMachineRequest(verified: VerifiedExternalActionExecutionR
 /**
  * An Agent Session's admitted root reads its requester's own Machine inventory (the list or one
  * exact row) as that requester, for example the target presence read before a cross-Machine send.
- * Home decided reach and approval when it admitted the root, so this read is not a second gate
- * (owner ruling 2026-12-04, #1060). It needs the requester's own Machine (isRequesterOwnMachineRequest);
+ * The source host decided reach and approval before Home signed the root; Home only signs, and
+ * this read is not a second gate (owner ruling 2026-12-04, #1060). It needs the requester's own Machine (isRequesterOwnMachineRequest);
  * the Machine routes apply the requester's own access, so another Account's rows stay hidden.
  */
 function isAgentRequesterMachineInventoryRead(verified: VerifiedSignedChildRequest,
