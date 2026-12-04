@@ -20,6 +20,12 @@ the deployment Receipt in private Artifacts, including on encrypted Accounts.
 Previously disclosed content stays readable after a controller is assigned.
 New Machine-prepared content follows the Account's encryption mode.
 
+Hosted target forms can page through provider options before checking a link.
+Send the same hosted check payload to `POST /v1/deployments/targets/check`
+with `fieldPath` and optional `query` and `cursor`. Home returns `options` and
+an optional `nextCursor`. Option values retain the provider's native shape,
+including Railway service coordinates and Cloudflare Worker selections.
+
 The compact deploy Action takes `serverId`, `environmentId`, `targetLinkId`,
 and `hostedCredential`. The branch, commit SHA, reason, and request key are
 optional. Home pins the current Source and target link, admits one Receipt, and

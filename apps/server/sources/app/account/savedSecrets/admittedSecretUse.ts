@@ -61,7 +61,7 @@ export function isAdmittedSecretUse(value: unknown): value is AdmittedSecretUse 
         && (value as Record<PropertyKey, unknown>)[ADMITTED_SECRET_USE_BRAND] === true;
 }
 
-/** Authorize an immediate inspect of a Source and pin the open to this transaction. */
+/** Authorize an immediate hosted target read and pin the credential open to this transaction. */
 export async function mintDeploymentTargetCheckSecretUseInTx(tx: Tx, input: Readonly<{
     serverId: string;
     projectSourceId: string;
@@ -73,15 +73,19 @@ export async function mintDeploymentTargetCheckSecretUseInTx(tx: Tx, input: Read
 }>) {
     const { canAdmitHostedDeployment, resolveDeploymentEnvironmentAdmissionInTx } = await import('@/app/deployments/deploymentAdmission');
     const { loadDeploymentEnvironmentInTx } = await import('@/app/deployments/deploymentEnvironmentService');
-    const loaded = input.environmentId
+    const environmentRead = input.environmentId
         ? await loadDeploymentEnvironmentInTx(tx, input.requesterAccountId, input.serverId, input.environmentId, input.authentication)
-        : await resolveDeploymentEnvironmentAdmissionInTx(tx, input.requesterAccountId, { ...input, includeDeletedSource: false }, input.authentication);
+        : undefined;
+    if (environmentRead?.ok === false) return environmentRead;
+    const loaded = environmentRead ?? await resolveDeploymentEnvironmentAdmissionInTx(
+        tx, input.requesterAccountId, { ...input, includeDeletedSource: false }, input.authentication,
+    );
     if (!loaded.ok) return loaded;
     if (loaded.admission.source.id !== input.projectSourceId) return { ok: false as const, error: 'deployment_unavailable' as const };
     if (!canAdmitHostedDeployment(loaded.admission.owner, input.requesterAccountId, input.authentication)) {
         return { ok: false as const, error: 'deployment_access_denied' as const };
     }
-    const environment = 'row' in loaded ? loaded.row : undefined;
+    const environment = environmentRead?.row;
     if (environment && environment.controllerMachineId !== null) return { ok: false as const, error: 'unsupported_action' as const };
     const use: AdmittedDeploymentTargetCheckSecretUse = Object.freeze({
         [ADMITTED_SECRET_USE_BRAND]: true as const, transaction: tx,
@@ -90,7 +94,7 @@ export async function mintDeploymentTargetCheckSecretUseInTx(tx: Tx, input: Read
         requesterAccountId: input.requesterAccountId, resourceId: input.hostedCredential.resourceId,
         expectedRevision: input.hostedCredential.resourceRevision,
     });
-    return { ok: true as const, use, source: loaded.admission.source, environment };
+    return { ok: true as const, use, source: loaded.admission.source, owner: loaded.admission.owner, environment };
 }
 
 function createAdmittedSecretUse<

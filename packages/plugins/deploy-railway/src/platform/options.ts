@@ -4,7 +4,7 @@ import type { InputOption, PluginAccountActionContext, PluginActionDeclaration, 
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createDeploymentTargetOptionsResource } from '@happier-dev/plugin-sdk/resources';
 import { RAILWAY_PROJECT_KEY, createRailwayProjectOperations } from '@happier-dev/railway-api';
-import { ACCOUNT_PURPOSE, projectRailwayFailure, railwayAccountAction, railwayIdentity, railwayRequest } from './account.js';
+import { ACCOUNT_PURPOSE, projectRailwayFailure, railwayAccountAction, railwayIdentity, railwayRequest, type RailwayAccountIo } from './account.js';
 import { railwayNewProject, railwayProjectModePath, railwayRoleInput } from './coordinates.js';
 
 const paths = ['providerAccountId', 'railwayEnvironmentId', 'providerEnvironment', 'workspaceId'] as const;
@@ -20,7 +20,8 @@ function missing(requiredDraftPath: string): never {
 type OptionsInput = Readonly<{ fieldPath: typeof paths[number]; providerAccountId?: string;
   railwayEnvironmentId?: string; creating?: true; newProject?: true; query?: string; cursor?: string }>;
 
-async function options(input: OptionsInput, context: PluginAccountActionContext) {
+async function options(input: OptionsInput, context: RailwayAccountIo,
+  connectedProject?: () => Promise<InputOption | undefined>) {
   const matches = (option: InputOption) => !input.query || option.label.toLowerCase().includes(input.query.toLowerCase());
   const after = input.cursor ?? null;
   const projectPage = (page: { choices: { id: string; name: string; deployedAt?: string }[]; nextCursor: string | null },
@@ -38,19 +39,13 @@ async function options(input: OptionsInput, context: PluginAccountActionContext)
       return projectPage({ choices: [...await choices().listGrantedWorkspaces()], nextCursor: null });
     }
     if (input.fieldPath === paths[0]) {
-      const material = await context.services.connectedAccounts.materialize(ACCOUNT_PURPOSE,
-        { kind: 'environment', keys: [RAILWAY_PROJECT_KEY] }, { signal: context.signal });
-      if (material.kind !== 'environment') throw new PluginError({ code: 'credential_unavailable' });
-      const savedProject = material.env[RAILWAY_PROJECT_KEY];
+      const savedProject = await connectedProject?.();
       if (!savedProject) {
         const page = await choices().readAccountProjectsPage(after);
         return projectPage(page, page.workspaceId ? { kind: 'railway-workspace', locator: page.workspaceId } : undefined,
           undefined, 'folder');
       }
-      const binding = await context.services.connectedAccounts.getBinding(ACCOUNT_PURPOSE, { signal: context.signal });
-      if (!binding) throw new PluginError({ code: 'credential_unavailable' });
-      const option: InputOption = { value: savedProject, label: binding.target.displayName, icon: 'folder' };
-      return { options: [option].filter(matches) };
+      return { options: [savedProject].filter(matches) };
     }
     // In the staged-new branch the account operand names a workspace, not a project.
     if (input.newProject) return { options: [] };
@@ -83,8 +78,32 @@ export const optionsAction: PluginActionDefinition<Extract<PluginActionDeclarati
     },
     required: ['value', 'label'], additionalProperties: false,
   } }, nextCursor: id }, required: ['options'] },
-  run: (input: JsonValue, context: PluginAccountActionContext) => options(input as unknown as OptionsInput, context),
+  run: (input: JsonValue, context: PluginAccountActionContext) => options(input as unknown as OptionsInput, context, async () => {
+    const material = await context.services.connectedAccounts.materialize(ACCOUNT_PURPOSE,
+      { kind: 'environment', keys: [RAILWAY_PROJECT_KEY] }, { signal: context.signal });
+    if (material.kind !== 'environment') throw new PluginError({ code: 'credential_unavailable' });
+    const savedProject = material.env[RAILWAY_PROJECT_KEY];
+    if (!savedProject) return undefined;
+    const binding = await context.services.connectedAccounts.getBinding(ACCOUNT_PURPOSE, { signal: context.signal });
+    if (!binding) throw new PluginError({ code: 'credential_unavailable' });
+    return { value: savedProject, label: binding.target.displayName, icon: 'folder' };
+  }),
 };
+
+function projectCoordinates(draft: Readonly<Record<string, JsonValue>>) {
+  return {
+    ...(typeof draft.providerAccountId === 'string' ? { providerAccountId: draft.providerAccountId } : {}),
+    ...(typeof draft.railwayEnvironmentId === 'string' ? { railwayEnvironmentId: draft.railwayEnvironmentId } : {}),
+  };
+}
+
+export function readRailwayHostedTargetOptions(input: Readonly<{ fieldPath: string; fields: Readonly<Record<string, JsonValue>>;
+  query?: string; cursor?: string }>, context: { http: NonNullable<RailwayAccountIo['services']['http']>; signal: AbortSignal }): Promise<{ options: readonly InputOption[]; nextCursor?: string }> {
+  const fieldPath = paths.find(path => path === input.fieldPath);
+  if (!fieldPath || fieldPath === 'workspaceId') throw new PluginError({ code: 'invalid_parameters' });
+  return options({ ...projectCoordinates(input.fields), fieldPath, query: input.query, cursor: input.cursor },
+    { services: { http: context.http }, signal: context.signal });
+}
 
 const optionResource = (creating: boolean) => ({
   source: 'dynamic', kind: 'config', scope: 'global',
@@ -93,8 +112,7 @@ const optionResource = (creating: boolean) => ({
     'deployment.railway.options', draft => ({
       ...(creating ? { creating: true } : {}),
       ...(readInputPath(draft, railwayProjectModePath) === railwayNewProject ? { newProject: true } : {}),
-      ...(typeof draft.providerAccountId === 'string' ? { providerAccountId: draft.providerAccountId } : {}),
-      ...(typeof draft.railwayEnvironmentId === 'string' ? { railwayEnvironmentId: draft.railwayEnvironmentId } : {}),
+      ...projectCoordinates(draft),
     })),
 } as const);
 export const optionsResources = {

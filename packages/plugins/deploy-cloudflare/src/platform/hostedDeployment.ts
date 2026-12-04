@@ -8,6 +8,13 @@ import { pagesTrafficActions } from './traffic.js';
 import { variableActions } from './variables.js';
 import { workerTrafficActions } from './workerTraffic.js';
 import { workerActions, workersPrepare } from './workersActions.js';
+import { readCloudflareHostedTargetOptions } from './targetOptions.js';
+
+type HostedOptionsInput = Parameters<typeof readCloudflareHostedTargetOptions>[1];
+export const readCloudflarePagesHostedTargetOptions = (input: HostedOptionsInput, io: DeploymentContext): ReturnType<typeof readCloudflareHostedTargetOptions> =>
+  readCloudflareHostedTargetOptions('pages', input, io);
+export const readCloudflareWorkersHostedTargetOptions = (input: HostedOptionsInput, io: DeploymentContext): ReturnType<typeof readCloudflareHostedTargetOptions> =>
+  readCloudflareHostedTargetOptions('workers', input, io);
 
 const pagesRoles = {
   inspect: pagesPrepare,

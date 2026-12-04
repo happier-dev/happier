@@ -4,7 +4,7 @@ import { DeploymentTargetPreparationBaseV1ProtocolSchema } from '@happier-dev/pl
 import type { DefinePluginInput, JsonValue } from '@happier-dev/plugin-sdk';
 import type { InputOption, PluginAccountActionContext, PluginActionDeclaration, PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { createDeploymentTargetOptionsResource } from '@happier-dev/plugin-sdk/resources';
-import { readVercelProjectCoordinates, vercelEndpoint, vercelRequest } from './operations.js';
+import { readVercelProjectCoordinates, vercelAccountIo, vercelEndpoint, vercelRequest, type VercelAccountIo, type VercelPlatformContext } from './operations.js';
 import { vercelRoleSchema } from './selection.js';
 
 const DEPLOYED_DAY = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
@@ -14,8 +14,7 @@ const execution = { target: 'account', account: { artifactId: 'account-runtime',
 const base = vercelRoleSchema(DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema).properties!;
 const paths = ['providerAccountId', 'projectId', 'providerEnvironment'] as const;
 export const productionEnvironment = { kind: 'native', selection: { kind: 'production' } } as const;
-type OptionsInput = Readonly<{ credentialRef: JsonValue; credentialPrincipal: JsonValue;
-  fieldPath: typeof paths[number]; providerAccountId?: string; providerResourceId?: string; gitBranch?: string; query?: string; cursor?: string }>;
+type OptionsInput = Readonly<{ fieldPath: typeof paths[number]; providerAccountId?: string; providerResourceId?: string; gitBranch?: string; query?: string; cursor?: string }>;
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -25,9 +24,8 @@ function invalid(): never { throw new PluginError({ code: 'provider_response_inv
 function matches(option: InputOption, query?: string) {
   return !query || option.label.toLowerCase().includes(query.toLowerCase());
 }
-async function read(url: URL, context: PluginAccountActionContext): Promise<unknown> {
-  if (!context.services.http) throw new PluginError({ code: 'client_required' });
-  const response = await vercelRequest({ http: context.services.http, signal: context.signal, now: Date.now }, url.href, ['read', 'GET']);
+async function read(url: URL, context: VercelAccountIo): Promise<unknown> {
+  const response = await vercelRequest(vercelAccountIo(context), url.href, ['read', 'GET']);
   if (response.status < 200 || response.status >= 300) throw withActionFailureDiagnostic(new PluginError({ code: response.status === 401 || response.status === 403
     ? 'deployment_access_denied' : response.status === 404 ? 'deployment_unavailable' : 'provider_request_failed',
     failureCause: projectActionFailureCauseV1(response, 'deployment.vercel.options') }), { phase: 'deployment.vercel.options', causeKind: response.status === 404 ? 'not_found'
@@ -41,20 +39,23 @@ async function read(url: URL, context: PluginAccountActionContext): Promise<unkn
  * https://vercel.com/docs/rest-api/environment/retrieve-custom-environments
  * https://openapi.vercel.sh/ (numeric timestamp and string continuation pagination variants).
  */
-async function options(input: OptionsInput, context: PluginAccountActionContext) {
+async function options(input: OptionsInput, context: VercelAccountIo,
+  connectedAccount?: () => Promise<InputOption>) {
   context.signal.throwIfAborted();
   if (input.fieldPath === paths[0]) {
-    // Connection configuration owns this scope. /user and /teams can expose unrelated
-    // identities or deny project PATs; neither is a catalogue of this connection's scope.
-    const binding = await context.services.connectedAccounts.getBinding('deploy.manage', { signal: context.signal });
-    const material = await context.services.connectedAccounts.materialize('deploy.manage',
-      { kind: 'environment', keys: ['VERCEL_TEAM_ID'] }, { signal: context.signal });
-    context.signal.throwIfAborted();
-    if (!binding || material.kind !== 'environment' || !text(material.env.VERCEL_TEAM_ID)) {
-      throw new PluginError({ code: 'credential_unavailable' });
+    if (connectedAccount) {
+      const option = await connectedAccount();
+      return { options: matches(option, input.query) ? [option] : [] };
     }
-    const option = { value: material.env.VERCEL_TEAM_ID, label: binding.target.displayName };
-    return { options: matches(option, input.query) ? [option] : [] };
+    // A hosted token has no connected Account configuration. Vercel selects its
+    // default scope for an unqualified project list. Read the owner of that page.
+    const url = vercelProjectsPageUrl({ ...(input.cursor ? { cursor: input.cursor } : {}) });
+    if (!url) throw new PluginError({ code: 'invalid_parameters' });
+    const page = decodeVercelProjectsPage(await read(url, context));
+    if (!page) return invalid();
+    const owner = page.accountId;
+    return { options: owner && matches({ value: owner, label: owner }, input.query) ? [{ value: owner, label: owner }] : [],
+      ...(!owner && page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
   }
   if (!input.providerAccountId) {
     throw new PluginError({ code: 'missing_option_dependency', details: { requiredDraftPath: 'providerAccountId' } });
@@ -65,7 +66,7 @@ async function options(input: OptionsInput, context: PluginAccountActionContext)
     if (!url) throw new PluginError({ code: 'invalid_parameters' });
     const page = decodeVercelProjectsPage(await read(url, context), input.providerAccountId);
     if (!page) return invalid();
-    return { options: page.choices.map(project => {
+    return { options: page.choices.map((project): InputOption => {
       const latest = project.latestDeployment;
       // What tells two projects apart at a glance, in one short line: when it last deployed, in words (never a raw
       // timestamp, framework id or full host; DESIGN-REVIEW-WIZARD-1130 D17, DESIGN-ACCEPT-WIZARD-1201 #11).
@@ -101,10 +102,22 @@ export const targetOptionsAction: PluginActionDefinition<Extract<PluginActionDec
     type: 'object', properties: { value: {}, label: { type: 'string' }, description: { type: 'string' }, icon: { type: 'string' } },
     required: ['value', 'label'], additionalProperties: false } },
   nextCursor: { type: 'string' } }, required: ['options'] },
-  run: (input: JsonValue, context: PluginAccountActionContext) => options(input as unknown as OptionsInput, context),
+  run(input: JsonValue, context: PluginAccountActionContext) {
+    return options(input as unknown as OptionsInput, context, async () => {
+      // Connection configuration owns the BYO scope.
+      const binding = await context.services.connectedAccounts.getBinding('deploy.manage', { signal: context.signal });
+      const material = await context.services.connectedAccounts.materialize('deploy.manage',
+        { kind: 'environment', keys: ['VERCEL_TEAM_ID'] }, { signal: context.signal });
+      context.signal.throwIfAborted();
+      if (!binding || material.kind !== 'environment' || !text(material.env.VERCEL_TEAM_ID)) {
+        throw new PluginError({ code: 'credential_unavailable' });
+      }
+      return { value: material.env.VERCEL_TEAM_ID, label: binding.target.displayName };
+    });
+  },
 };
 
-const runtime = createDeploymentTargetOptionsResource({ pluginId, localId: 'target-options-read' }, 'deployment.vercel.options', draft => {
+function projectDraft(draft: Readonly<Record<string, JsonValue>>) {
   const carrier = draft.providerEnvironment;
   const environment = record(carrier) && record(carrier.selection) ? carrier.selection : {};
   const coordinates = readVercelProjectCoordinates(draft);
@@ -113,7 +126,16 @@ const runtime = createDeploymentTargetOptionsResource({ pluginId, localId: 'targ
     ...(text(coordinates.providerResourceId) ? { providerResourceId: coordinates.providerResourceId } : {}),
     ...(environment.kind === 'preview' && text(environment.gitBranch) ? { gitBranch: environment.gitBranch } : {}),
   };
-});
+}
+export function readVercelHostedTargetOptions(input: Readonly<{ fieldPath: string; fields: Readonly<Record<string, JsonValue>>;
+  query?: string; cursor?: string }>, context: VercelPlatformContext): Promise<{ options: readonly InputOption[]; nextCursor?: string }> {
+  const fieldPath = paths.find(path => path === input.fieldPath);
+  if (!fieldPath) throw new PluginError({ code: 'invalid_parameters' });
+  return options({ ...projectDraft(input.fields), fieldPath, query: input.query, cursor: input.cursor },
+    { services: { http: context.http }, signal: context.signal, now: context.now });
+}
+
+const runtime = createDeploymentTargetOptionsResource({ pluginId, localId: 'target-options-read' }, 'deployment.vercel.options', projectDraft);
 export const targetOptionsResources = { 'target-options': { source: 'dynamic', kind: 'config', scope: 'global', execution,
   optionsAction: 'target-options-read', contentType: 'application/json', runtime } } satisfies NonNullable<DefinePluginInput['resources']>;
 export const targetInputTypes = {

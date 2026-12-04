@@ -14,7 +14,7 @@ import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAc
 import { requestHomeDomain } from '@/sync/api/home/homeServerActionTransport';
 import { homeDomainActionFailureFromDomainFailure, homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { withDeploymentEnvironmentRecipientDeliveryV1 } from '@happier-dev/deployments';
 import { createUiDeploymentContentRecipientPorts } from './deploymentContentRecipients';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -34,6 +34,40 @@ import { DeploySuggestionCatalogV1Schema } from '@happier-dev/protocol/deploymen
 import { createUiAccountAction } from '@/sync/ops/actions/accountActionDeps';
 import { createProjectSourceActionDeps } from '@/sync/api/projects/projectSourceActions';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
+import { DeploymentTargetHostedOptionsInputV1Schema, DeploymentTargetHostedOptionsResultV1Schema,
+    type DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+
+export type HostedDeploymentTargetOptionsInput = Omit<DeploymentTargetHostedOptionsInputV1, 'fields'> & {
+    fields: Readonly<Record<string, unknown>>;
+};
+
+export async function readHostedDeploymentTargetOptions(input: HostedDeploymentTargetOptionsInput,
+    { accountLifetime, signal }: Readonly<{ accountLifetime: ServerAccountScopeLifetime; signal?: AbortSignal }>,
+) {
+    if (!accountLifetime.isCurrent() || !areServerProfileIdentifiersEquivalent(input.serverId, accountLifetime.scope.serverId)) {
+        throw new WorkflowActionError({ rawCode: 'action_account_scope_changed', message: 'action_account_scope_changed' });
+    }
+    const request = DeploymentTargetHostedOptionsInputV1Schema.parse(projectNativeJsonValueForTransport(input));
+    const account = await captureLazyActionAccountContext(input.serverId, signal, undefined, accountLifetime.scope);
+    try {
+        const answer = await requestHomeDomain({
+            scope: accountLifetime.scope, requestAuthority: account, path: DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1,
+            effect: 'read', schema: DeploymentTargetHostedOptionsResultV1Schema, signal,
+            errorSchema: ActionExecuteFailureSchema.shape.errorCode,
+            input: { ...request, serverId: account.serverIdentityId ?? request.serverId },
+        });
+        if (!answer.ok) {
+            const refusal = homeDomainActionFailureFromDomainFailure(DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, answer.failure);
+            throw new WorkflowActionError({ rawCode: refusal.errorCode ?? null, message: refusal.error,
+                rawDetails: refusal.details, requestId: refusal.requestId });
+        }
+        return answer.value;
+    } finally {
+        account.dispose();
+    }
+}
 
 /** Both deployment roots route through the person's admitted checkout census. */
 /** Loose output members keep `errorCode` in their index signature, so `'errorCode' in` alone does not narrow them out. */

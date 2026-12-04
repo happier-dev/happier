@@ -2,6 +2,7 @@ import { getActionSpec, type PublicActionResultById } from '@happier-dev/protoco
 import { ActionRefusalDiagnosticV1Schema, type ActionRefusalReasonV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
+import type { HostedDeploymentTargetOptionsInput } from '@/sync/api/deployments/deploymentActions';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import type { ActionFieldOption } from './ActionInputFields';
@@ -27,6 +28,7 @@ export type InputOptionsRead = Readonly<{
     input: Record<string, unknown>;
     context: Omit<ActionExecutorContext, 'surface' | 'signal'>;
     initialCallerContext?: ActionExecutorContext;
+    hostedDeploymentTarget?: HostedDeploymentTargetOptionsInput;
     accountLifetime?: ServerAccountScopeLifetime | null;
     /** Supplied projection has no admitted producer; never route its read to an ambient relay. */
     unavailableReasonCode?: string;
@@ -87,11 +89,18 @@ function load(read: InputOptionsRead, entry: ReadEntry, callerContext?: ActionEx
         entry.listeners.forEach(listener => listener());
         return;
     }
-    void callWorkflowAction({
-        actionId: 'action.options.resolve', input: read.input, context: { ...callerContext, ...read.context }, signal: controller.signal,
-        ...(read.accountLifetime === undefined ? {} : { accountLifetime: read.accountLifetime }),
-        parseResult: (value) => getActionSpec('action.options.resolve').outputSchema!.parse(value) as PublicActionResultById['action.options.resolve'],
-    }).then((result) => {
+    const { hostedDeploymentTarget, accountLifetime } = read;
+    const resultPromise: Promise<PublicActionResultById['action.options.resolve']> = hostedDeploymentTarget && accountLifetime
+        ? import('@/sync/api/deployments/deploymentActions').then(async ({ readHostedDeploymentTargetOptions }) => {
+            const page = await readHostedDeploymentTargetOptions(hostedDeploymentTarget, { accountLifetime, signal: controller.signal });
+            return { ...page, fieldPath: hostedDeploymentTarget.fieldPath, optionsSourceId: null, actionId: null };
+        })
+        : callWorkflowAction({
+            actionId: 'action.options.resolve', input: read.input, context: { ...callerContext, ...read.context }, signal: controller.signal,
+            ...(accountLifetime === undefined ? {} : { accountLifetime }),
+            parseResult: (value) => getActionSpec('action.options.resolve').outputSchema!.parse(value) as PublicActionResultById['action.options.resolve'],
+        });
+    void resultPromise.then((result) => {
         if (controller.signal.aborted) return;
         const projected = result.optionsSourceId ? buildSessionActionFieldOptionsResolver({ [result.optionsSourceId]: result.options })({ optionsSourceId: result.optionsSourceId }) : result.options;
         const options = reuseReadItems(entry.state.options, projected, option => actionInputOptionValueKey(option.value));

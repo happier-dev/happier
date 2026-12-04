@@ -1,3 +1,4 @@
+import type { DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { hostedApiDeploymentTargets, type HostedApiDeploymentTargetKey } from './hostedApiDeploymentTargets';
 import type { HostedDeploymentExecution } from '@/app/deployments/deploymentService';
 import {
@@ -126,7 +127,7 @@ export async function runHostedApiDeployment(job: HostedDeploymentExecution, sig
 ) {
     signal.throwIfAborted();
     const target = hostedApiDeploymentTargets[job.receipt.target];
-    const run = await target.load();
+    const { run } = await target.load();
     signal.throwIfAborted();
     const grant = await inReadSnapshot(tx => readHostedWorkerSavedSecretInTx(tx, job));
     if (!grant.ok) return grant;
@@ -138,18 +139,21 @@ export async function runHostedApiDeployment(job: HostedDeploymentExecution, sig
     }, { http, signal, now: Date.now }) };
 }
 
-/** Inline admission exposes only the inspect role through the admitted provider transport. */
-export async function prepareHostedApiDeploymentTargetCheck(tx: Tx, use: AdmittedDeploymentTargetCheckSecretUse,
-    key: HostedApiDeploymentTargetKey, input: unknown, signal: AbortSignal,
+/** Inline target reads share the same admitted provider transport. */
+export async function prepareHostedApiDeploymentTargetRead(tx: Tx, use: AdmittedDeploymentTargetCheckSecretUse,
+    key: HostedApiDeploymentTargetKey,
+    operation: Readonly<{ kind: 'inspect'; input: unknown } | { kind: 'options'; input: DeploymentTargetHostedOptionsInputV1 }>,
+    signal: AbortSignal,
 ) {
     const grant = await readHostedWorkerSavedSecretInTx(tx, use);
     if (!grant.ok) return grant;
     const target = hostedApiDeploymentTargets[key];
     const http = createHostedDeploymentHttp(target, grant.value.secretValue, globalThis.fetch);
-    return { ok: true as const, async inspect() {
+    return { ok: true as const, async read() {
         signal.throwIfAborted();
-        const run = await target.load();
-        return run('inspect', input, { http, signal, now: Date.now });
+        const { run, readOptions } = await target.load();
+        const io = { http, signal, now: Date.now };
+        return operation.kind === 'options' ? readOptions(operation.input, io) : run('inspect', operation.input, io);
     } };
 }
 

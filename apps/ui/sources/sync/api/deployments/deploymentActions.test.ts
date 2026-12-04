@@ -116,6 +116,28 @@ it('deploys an admitted zero-Machine target through the signed-in Home', async (
     expect(homes.requestsFor(path)).toHaveLength(1);
 });
 
+it('reads structured target options from the signed-in Home without a Machine', async () => {
+    const writer = requireAccount();
+    const input = {
+        serverId, projectSourceId: 'hosted-project-source', controllerMachineId: null,
+        target: { pluginId: 'happier.deploy.railway', localId: 'runtime' },
+        hostedCredential: { resourceId: 'hosted-provider-token', resourceRevision: 1 },
+        fieldPath: 'providerEnvironment', fields: { providerAccountId: 'project', railwayEnvironmentId: 'production' },
+        query: 'web', cursor: 'next',
+    };
+    const path = '/v1/deployments/targets/check';
+    const result = { options: [{ label: 'Web', value: { kind: 'native', selection: {
+        projectId: 'project', environmentId: 'production', serviceId: 'web',
+    } } }], nextCursor: 'last' };
+    homes.answer(serverId, `POST ${path}`, { select: payload => {
+        expect(payload).toEqual({ ...input, serverId: writer.serverIdentityId });
+        return { body: result };
+    } });
+    const module = await import('./deploymentActions');
+    expect(await module.readHostedDeploymentTargetOptions(input, { accountLifetime: writer.accountLifetime })).toEqual(result);
+    expect(homes.requestsFor(path)).toHaveLength(1);
+});
+
 it('checks a zero-Machine platform target through the signed-in Home and preserves its typed refusal', async () => {
     const writer = requireAccount();
     const input = { serverId, projectSourceId: 'hosted-project-source', controllerMachineId: null,

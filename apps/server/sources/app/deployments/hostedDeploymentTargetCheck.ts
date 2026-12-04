@@ -2,13 +2,13 @@ import { findExistingDeploymentTargetLinkV1, readDeploymentTargetInspectionV1 } 
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import type { DeploymentTargetHostedCheckInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentTargetHostedOptionsResultV1Schema, type DeploymentTargetHostedCheckInputV1, type DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 import { mintDeploymentTargetCheckSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
 import { hostedApiDeploymentTargets, readHostedApiDeploymentTargetKey } from '@/app/workers/hostedApiDeploymentTargets';
-import { prepareHostedApiDeploymentTargetCheck } from '@/app/workers/hostedWorkerExecution';
+import { prepareHostedApiDeploymentTargetRead } from '@/app/workers/hostedWorkerExecution';
 import { inReadSnapshot } from '@/storage/inTx';
 import type { DeploymentAuthentication } from './deploymentAdmission';
 import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
@@ -18,7 +18,7 @@ function failure(errorCode: string): ActionExecuteFailure {
     return { ok: false, errorCode, error: errorCode };
 }
 
-export async function checkHostedDeploymentTarget(input: DeploymentTargetHostedCheckInputV1,
+export async function readHostedDeploymentTarget(input: DeploymentTargetHostedCheckInputV1 | DeploymentTargetHostedOptionsInputV1,
     requesterAccountId: string, requestId: string, authentication: DeploymentAuthentication, signal: AbortSignal,
 ) {
     const entry = Object.entries(hostedApiDeploymentTargets).find(([key, target]) =>
@@ -33,6 +33,10 @@ export async function checkHostedDeploymentTarget(input: DeploymentTargetHostedC
         if (!admitted.ok) return admitted;
         const repository = readProjectSourceRepositoryIdentityV1(admitted.source.repository);
         if (!repository) return { ok: false as const, error: 'repository_required' };
+        if ('fieldPath' in input) {
+            const adapter = await prepareHostedApiDeploymentTargetRead(tx, admitted.use, key, { kind: 'options', input }, signal);
+            return adapter.ok ? { ...adapter, owner: admitted.owner } : adapter;
+        }
         const fields = { ...input.fields };
         delete fields.environmentId;
         delete fields.expectedRevision;
@@ -43,17 +47,23 @@ export async function checkHostedDeploymentTarget(input: DeploymentTargetHostedC
                 consumer: { pluginId: input.target.pluginId, localId: target.inspectActionId }, purpose: target.purpose,
             }, target: { kind: 'hosted', hostedCredential: input.hostedCredential } },
         };
-        const adapter = await prepareHostedApiDeploymentTargetCheck(tx, admitted.use, key, operands, signal);
+        const adapter = await prepareHostedApiDeploymentTargetRead(tx, admitted.use, key, { kind: 'inspect', input: operands }, signal);
         if (!adapter.ok) return adapter;
-        return { ok: true as const, inspect: adapter.inspect, owner: admitted.source.owner };
+        return { ...adapter, owner: admitted.owner };
     });
     if (!prepared.ok) return failure(prepared.error);
     let output: unknown;
     try {
-        output = await prepared.inspect();
+        output = await prepared.read();
     } catch (error) {
         if (!isPluginError(error)) throw error;
-        return { ...failure(error.code), failureCause: projectActionFailureCauseV1(error, 'deployment.target.check') };
+        return { ...failure(error.code),
+            ...(error.code === 'missing_option_dependency' && error.details !== undefined ? { details: error.details } : {}),
+            failureCause: projectActionFailureCauseV1(error, 'fieldPath' in input ? 'deployment.target.options' : 'deployment.target.check') };
+    }
+    if ('fieldPath' in input) {
+        const parsed = DeploymentTargetHostedOptionsResultV1Schema.safeParse(output);
+        return parsed.success ? parsed.data : failure('provider_response_invalid');
     }
     const inspection = readDeploymentTargetInspectionV1(output);
     if (!('kind' in inspection) || inspection.kind !== 'ready') return inspection;

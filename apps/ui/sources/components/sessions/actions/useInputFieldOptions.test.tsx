@@ -136,9 +136,13 @@ function OptionsProbe(props: Readonly<{ serverId: string; workflow: string; rest
 const platformActionId = 'happier.deploy.vercel/actions/targets-inspect-v1';
 const platformField = { path: 'providerEnvironment', optionsDraftDependencies: ['projectId'],
     inputType: { pluginId: 'happier.deploy.vercel', localId: 'provider-environment' } };
-function PlatformOptionsProbe(props: Readonly<{ serverId: string; draftInput: Record<string, unknown>; cursor?: string }>) {
+function PlatformOptionsProbe(props: Readonly<{ serverId: string; draftInput: Record<string, unknown>; cursor?: string;
+    hostedDeploymentTarget?: Parameters<typeof useInputFieldOptions>[0]['hostedDeploymentTarget'];
+}>) {
     const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
-    const options = useInputFieldOptions({ serverId: props.serverId, machineId: 'controller-a', enabled: !!binding, accountLifetime: binding,
+    const options = useInputFieldOptions({ serverId: props.serverId,
+        ...(props.hostedDeploymentTarget ? { hostedDeploymentTarget: props.hostedDeploymentTarget } : { machineId: 'controller-a' }),
+        enabled: !!binding, accountLifetime: binding,
         requests: [{ actionId: platformActionId, field: platformField, draftInput: props.draftInput,
             ...(props.cursor ? { query: 'selected', cursor: props.cursor } : {}) }] });
     return <View testID="platform.options" accessibilityLabel={options.state(platformField).status}
@@ -401,6 +405,43 @@ describe('qualified input field options scope', () => {
                 expect(rpc.read).toHaveBeenCalledTimes(2);
             }
         } finally { await screen.unmount(); }
+    });
+
+    it('reads and refreshes Home deployment choices without a Machine', async () => {
+        const serverIdentityId = 'srv_hosted_option_choices';
+        const serverId = await harness.addHome({ name: 'Hosted choices', serverUrl: 'https://hosted-option-choices.example',
+            serverIdentityId, accountId: 'viewer', currentAccount: true });
+        const path = '/v1/deployments/targets/check';
+        const hostedDeploymentTarget = {
+            controllerMachineId: null, projectSourceId: 'source', environmentId: 'environment',
+            target: { pluginId: platformField.inputType.pluginId, localId: 'runtime' },
+            hostedCredential: { resourceId: 'host-token', resourceRevision: 1 },
+        };
+        const draftInput = { projectId: 'project', providerAccountId: 'team-a', unrelated: 'do not send' };
+        let revision = 1;
+        harness.answer(serverId, `POST ${path}`, { select: payload => {
+            expect(payload).toEqual({ ...hostedDeploymentTarget,
+                hostedCredential: { ...hostedDeploymentTarget.hostedCredential, resourceRevision: revision },
+                serverId: serverIdentityId, fieldPath: platformField.path, fields: { projectId: 'project', providerAccountId: 'team-a' },
+                query: 'selected', cursor: 'next',
+            });
+            return { body: { options: [{ label: revision === 1 ? 'Production' : 'Preview',
+                value: { kind: 'native', selection: { kind: revision === 1 ? 'production' : 'preview' } } }] } };
+        } });
+        const screen = await renderScreen(<PlatformOptionsProbe serverId={serverId} draftInput={draftInput}
+            hostedDeploymentTarget={hostedDeploymentTarget} cursor="next" />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Production'));
+            revision += 1;
+            await screen.update(<PlatformOptionsProbe serverId={serverId} draftInput={draftInput} cursor="next"
+                hostedDeploymentTarget={{ ...hostedDeploymentTarget, hostedCredential: { resourceId: 'host-token', resourceRevision: revision } }} />);
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Preview'));
+            expect(screen.getTextContent()).not.toContain('Production');
+            expect(harness.requestsFor(path)).toHaveLength(2);
+            expect(rpc.read).not.toHaveBeenCalled();
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('carries the partial platform draft and paging through the UI Account HTTP executor', async () => {

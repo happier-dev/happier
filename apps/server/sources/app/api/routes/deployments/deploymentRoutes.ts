@@ -34,8 +34,9 @@ import { setDeploymentEnvironmentControllerInTx } from '@/app/deployments/deploy
 import { listDeploymentTargetLinksInTx } from '@/app/deployments/deploymentTargetLinkReadService';
 import { DEPLOYMENT_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { checkHostedDeploymentTarget } from '@/app/deployments/hostedDeploymentTargetCheck';
+import { readHostedDeploymentTarget } from '@/app/deployments/hostedDeploymentTargetCheck';
 import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetHostedCheckInputV1Schema,
+    DeploymentTargetHostedOptionsInputV1Schema, DeploymentTargetHostedOptionsResultV1Schema,
     DeploymentTargetCheckResultV1Schema, DEPLOYMENT_STOP_ACCEPTED_HEADER_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createDeploymentInTx, transitionDeploymentInTx } from '@/app/deployments/deploymentService';
 import { DeploymentTelemetryAssignmentConflictError } from '@/app/deployments/deploymentPublication';
@@ -84,22 +85,27 @@ export function registerDeploymentRoutes(app: Fastify): void {
     registerDeploymentDomainRoutes(app);
     app.post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
         preHandler: app.authenticate, attachValidation: true,
-        schema: { body: DeploymentTargetHostedCheckInputV1Schema,
-            response: responses(z.union([DeploymentTargetCheckResultV1Schema, ActionExecuteFailureSchema])) },
+        schema: { body: z.union([DeploymentTargetHostedCheckInputV1Schema, DeploymentTargetHostedOptionsInputV1Schema]),
+            response: {
+                200: z.union([DeploymentTargetCheckResultV1Schema, DeploymentTargetHostedOptionsResultV1Schema]),
+                400: ActionExecuteFailureSchema,
+                403: z.union([ActionExecuteFailureSchema, AccountRouteAuthenticationForbiddenResponseSchema]),
+                404: ActionExecuteFailureSchema, 409: ActionExecuteFailureSchema,
+            } },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send({ ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' });
         const controller = new AbortController();
         const abort = () => controller.abort();
         reply.raw.once('close', abort);
         try {
-            const result = await checkHostedDeploymentTarget(request.body, request.userId, request.id,
+            const result = await readHostedDeploymentTarget(request.body, request.userId, request.id,
                 readTeamOperationAuthenticationFromRequest(request), controller.signal);
-            if ('kind' in result) return reply.send(result);
-            const code = result.errorCode;
+            if ('kind' in result || 'options' in result) return reply.code(200).send(result);
+            const { errorCode: code, automationNotices, ...failure } = result;
             return reply.code(code === 'deployment_unavailable' || code === 'target_unavailable' ? 404
                 : code === 'resource_changed' || code === 'deployment_content_unavailable' ? 409
                 : code === 'deployment_access_denied' || code === 'resource_not_found' || code === 'hosted_worker_use_not_allowed' ? 403
-                : 400).send(result);
+                : 400).send({ ...failure, errorCode: code, ...(automationNotices ? { automationNotices: [...automationNotices] } : {}) });
         } finally {
             reply.raw.off('close', abort);
         }

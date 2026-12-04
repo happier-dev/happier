@@ -4,6 +4,8 @@ import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import { railwayInspectAction, railwayLifecycleActions } from './coreActions.js';
 import { variableActions } from './variables.js';
 
+export { readRailwayHostedTargetOptions } from './options.js';
+
 type Role = 'inspect' | 'deploy' | 'observe' | 'rollback' | 'variables.read' | 'variables.sync';
 
 const roles = {

@@ -125,6 +125,76 @@ describe('Home platform target check', () => {
         });
     });
 
+    it.each([
+        { target: vercel.target, fieldPath: 'providerAccountId', fields: {}, origin: cases[0].origin,
+            path: '/v10/projects',
+            upstream: { projects: [{ id: 'prj_exact', name: 'backend', accountId: 'team_exact' }], pagination: { next: null } },
+            value: 'team_exact' },
+        { target: vercel.target, fieldPath: 'projectId', fields: { providerAccountId: 'team_exact' }, origin: cases[0].origin,
+            path: '/v10/projects',
+            upstream: { projects: [{ id: 'prj_exact', name: 'backend', accountId: 'team_exact' }], pagination: { next: 123 } },
+            value: 'prj_exact', nextCursor: 'until:123' },
+        { target: cases[1].target, fieldPath: 'providerEnvironment',
+            fields: { providerAccountId: 'project', railwayEnvironmentId: 'environment' }, origin: cases[1].origin,
+            path: '/graphql/v2', upstream: { data: { environment: { id: 'environment', projectId: 'project',
+                serviceInstances: { edges: [{ node: { serviceId: 'service', serviceName: 'backend', deletedAt: null } }],
+                    pageInfo: { hasNextPage: false, endCursor: null } } } } },
+            value: { kind: 'native', selection: { projectId: 'project', environmentId: 'environment', serviceId: 'service' } } },
+        { target: cases[2].target, fieldPath: 'providerEnvironment', fields: { providerAccountId: 'a'.repeat(32) },
+            origin: cases[2].origin, path: `/client/v4/accounts/${'a'.repeat(32)}/workers/scripts`,
+            upstream: { success: true, result: [{ id: 'backend', tag: 'b'.repeat(32) }] },
+            value: { kind: 'native', selection: { kind: 'script', scriptName: 'backend', workerTag: 'b'.repeat(32) } } },
+        { target: cases[3].target, fieldPath: 'providerEnvironment', fields: { providerAccountId: 'cf_account' },
+            origin: cases[3].origin, path: null, upstream: null, value: normalEnvironment },
+    ])('lists $target.pluginId/$target.localId $fieldPath on Home with no Machine', async ({ target, fieldPath, fields, origin, path, upstream, value, nextCursor }) => {
+        await withTargetFixture(async ({ input, request, save }) => {
+            const hostedCredential = await save('api_deploy');
+            const fetchProvider = vi.fn<typeof fetch>(async (url, init) => {
+                const address = new URL(String(url));
+                expect(address.origin).toBe(origin);
+                expect(address.pathname).toBe(path);
+                expect(init?.redirect).toBe('error');
+                expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${tokenValue}`);
+                if (init?.method === 'POST') {
+                    const { query } = JSON.parse(new TextDecoder().decode(init.body as Uint8Array));
+                    expect(query).toMatch(/^query/);
+                } else expect(init?.method).toBe('GET');
+                return Response.json(upstream);
+            });
+            vi.stubGlobal('fetch', fetchProvider);
+            const response = await request('POST', checkPath, { ...input, target, fields, fieldPath, hostedCredential });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(response.json()).toMatchObject({ options: expect.arrayContaining([expect.objectContaining({ value })]),
+                ...(nextCursor ? { nextCursor } : {}) });
+            expect(response.body).not.toContain(tokenValue);
+            expect(fetchProvider).toHaveBeenCalledTimes(path === null ? 0 : 1);
+            expect(await db.machine.count()).toBe(0);
+        });
+    });
+
+    it('refuses a hosted options request without consent, with foreign custody, or for a non-hosted target', async () => {
+        await withTargetFixture(async ({ input, request, save, outsider, outsiderToken, foreignSourceId }) => {
+            const body = { ...input, fieldPath: 'projectId' };
+            const owned = await save('api_deploy', undefined, [outsider.id]);
+            const wrong = await save('cloud_machine_wake');
+            const upstream = vi.fn<typeof fetch>();
+            vi.stubGlobal('fetch', upstream);
+            for (const [payload, bearer, status, code] of [
+                [body, undefined, 400, 'invalid_parameters'],
+                [{ ...body, hostedCredential: wrong }, undefined, 403, 'hosted_worker_use_not_allowed'],
+                [{ ...body, projectSourceId: foreignSourceId, hostedCredential: owned }, outsiderToken, 403, 'resource_not_found'],
+                [{ ...body, hostedCredential: owned, target: { ...body.target, localId: 'upload' } }, undefined, 404, 'target_unavailable'],
+                [{ ...body, fields: {}, hostedCredential: owned }, undefined, 400, 'missing_option_dependency'],
+            ] as const) {
+                const response = await request('POST', checkPath, payload, bearer);
+                expect(response.statusCode, response.body).toBe(status);
+                expect(response.json()).toMatchObject({ ok: false, errorCode: code,
+                    ...(code === 'missing_option_dependency' ? { details: { requiredDraftPath: 'providerAccountId' } } : {}) });
+            }
+            expect(upstream).not.toHaveBeenCalled();
+        });
+    });
+
     it('refuses missing, wrong-purpose, and foreign credentials before provider HTTP', async () => {
         await withTargetFixture(async ({ input, request, save, outsider, outsiderToken, foreignSourceId }) => {
             const granted = await save('api_deploy', undefined, [outsider.id]);

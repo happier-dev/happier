@@ -1,3 +1,4 @@
+import { InputOptionSchema } from '../inputs/inputFields.js';
 import { DeploymentRailpackReviewV1Schema } from './deploymentReviewV1.js';
 import { DeploymentEnvironmentTelemetrySetInputV1Schema, DeploymentEnvironmentTelemetrySetSuccessV1Schema,
   DeploymentTelemetryTokenHashV1Schema } from './deploymentTelemetryV1.js';
@@ -559,6 +560,16 @@ export const DeploymentTargetHostedCheckInputV1Schema = lazyZodSchema(() => z.ex
   hostedCredential: DeploymentHostedCredentialPinV1Schema,
 }));
 export type DeploymentTargetHostedCheckInputV1 = z.infer<typeof DeploymentTargetHostedCheckInputV1Schema>;
+export const DeploymentTargetHostedOptionsInputV1Schema = lazyZodSchema(() => z.extend(DeploymentTargetHostedCheckInputV1Schema, {
+  fieldPath: DeploymentIdentifierV1Schema,
+  query: z.optional(z.string()),
+  cursor: z.optional(z.string()),
+}));
+export type DeploymentTargetHostedOptionsInputV1 = z.infer<typeof DeploymentTargetHostedOptionsInputV1Schema>;
+export const DeploymentTargetHostedOptionsResultV1Schema = lazyZodSchema(() => z.strictObject({
+  options: z.readonly(z.array(InputOptionSchema)),
+  nextCursor: z.optional(z.string()),
+}));
 export const DeploymentTargetCheckInputV1Schema = lazyZodSchema(() => z.union([
   machineDeploymentTargetCheck, DeploymentTargetHostedCheckInputV1Schema,
 ]));

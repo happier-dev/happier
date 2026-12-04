@@ -186,31 +186,51 @@ function draftProduct(draft: Readonly<Record<string, JsonValue>>): JsonValue | u
   return undefined;
 }
 
-function targetOptionsFor(product?: 'workers' | 'pages') {
-  return createDeploymentTargetOptionsResource({ pluginId, localId: 'target-options-read' }, 'deployment.cloudflare.options', draft => {
-    const input: Record<string, JsonValue> = {};
-    for (const key of ['providerIdentity', 'providerAccountId', 'resourceName']) {
-      if (draft[key] !== undefined) input[key] = draft[key];
-    }
-    const selectedProduct = product ?? draftProduct(draft);
-    if (selectedProduct !== undefined) input.product = selectedProduct;
-    const carrier = draft.providerEnvironment;
-    if (isObject(carrier) && isObject(carrier.selection)) {
-      const selection = carrier.selection;
-      if (typeof selection.scriptName === 'string') {
-        input.scriptName = selection.scriptName;
-        if (selectedProduct === 'workers' && selection.kind === 'script' && !selection.workerTag
-          && draft.providerAccountId === undefined && draft.providerIdentity === undefined
-          && (draft.sourceMethod === 'upload' || draft.sourceMethod === 'gitIntegration')) {
-          // Pre-Create Inspect names the draft script in the selector and carries no provider coordinates.
-          input.resourceName ??= selection.scriptName;
-        }
+function projectDraft(draft: Readonly<Record<string, JsonValue>>, product?: 'workers' | 'pages') {
+  const input: Record<string, JsonValue> = {};
+  for (const key of ['providerIdentity', 'providerAccountId', 'resourceName']) {
+    if (draft[key] !== undefined) input[key] = draft[key];
+  }
+  const selectedProduct = product ?? draftProduct(draft);
+  if (selectedProduct !== undefined) input.product = selectedProduct;
+  const carrier = draft.providerEnvironment;
+  if (isObject(carrier) && isObject(carrier.selection)) {
+    const selection = carrier.selection;
+    if (typeof selection.scriptName === 'string') {
+      input.scriptName = selection.scriptName;
+      if (selectedProduct === 'workers' && selection.kind === 'script' && !selection.workerTag
+        && draft.providerAccountId === undefined && draft.providerIdentity === undefined
+        && (draft.sourceMethod === 'upload' || draft.sourceMethod === 'gitIntegration')) {
+        // Pre-Create Inspect names the draft script in the selector and carries no provider coordinates.
+        input.resourceName ??= selection.scriptName;
       }
-      if (selectedProduct === 'workers' && selection.kind === 'script' && name(selection.workerTag)) input.workerTag = selection.workerTag;
-      if (selectedProduct === 'pages' && selection.kind === 'preview' && name(selection.gitBranch)) input.gitBranch = selection.gitBranch;
     }
-    return input;
-  });
+    if (selectedProduct === 'workers' && selection.kind === 'script' && name(selection.workerTag)) input.workerTag = selection.workerTag;
+    if (selectedProduct === 'pages' && selection.kind === 'preview' && name(selection.gitBranch)) input.gitBranch = selection.gitBranch;
+  }
+  return input;
+}
+
+function targetOptionsFor(product?: 'workers' | 'pages') {
+  return createDeploymentTargetOptionsResource({ pluginId, localId: 'target-options-read' }, 'deployment.cloudflare.options',
+    draft => projectDraft(draft, product));
+}
+
+export function readCloudflareHostedTargetOptions(product: 'workers' | 'pages',
+  { fieldPath, fields, query, cursor }: Readonly<{ fieldPath: string; fields: Readonly<Record<string, JsonValue>>;
+    query?: string; cursor?: string }>, context: DeploymentContext): Promise<{ options: readonly InputOption[]; nextCursor?: string }> {
+  if (fieldPath !== accountField.path && fieldPath !== 'providerAccountId' && fieldPath !== environmentField.path
+    && !(product === 'pages' && fieldPath === projectField.path)
+    && !(product === 'workers' && fieldPath === workerTriggerField.path)) {
+    throw new PluginError({ code: 'invalid_parameters' });
+  }
+  if (cursor && !/^[1-9][0-9]*$/u.test(cursor)) throw new PluginError({ code: 'invalid_parameters' });
+  const draft = projectDraft(fields, product);
+  // A hosted Worker choice is a Git-integrated script. The other modes of the
+  // shared reader serve upload previews and drafts for new scripts.
+  delete draft.resourceName;
+  if (fieldPath === 'providerEnvironment' && product === 'workers') delete draft.scriptName;
+  return read({ ...draft, product, fieldPath, query, cursor }, context);
 }
 
 export const targetOptions = targetOptionsFor();
