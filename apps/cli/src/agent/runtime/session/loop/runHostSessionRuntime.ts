@@ -195,7 +195,6 @@ import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/
 import type { runSessionLoopLifecycle, SessionLoopLifecycleDeps } from '@/agent/runtime/session/loop/lifecycle';
 import { createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import {
-  type SessionRollbackRuntimeFacet,
   registerSessionRollbackRpcHandler,
   resolveSessionRollbackRuntimeFacet,
   type SessionRollbackRuntimeFacet,
