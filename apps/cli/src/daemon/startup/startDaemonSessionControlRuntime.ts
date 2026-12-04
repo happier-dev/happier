@@ -4951,8 +4951,9 @@ export async function startDaemonSessionControlRuntime(
   const spawnSessionForInternalResume = async (
     options: SpawnSessionOptions,
     pendingActivation?: PendingSessionResumeAdmission,
+    admissionSignal?: AbortSignal,
   ): Promise<SpawnSessionResult> =>
-    await spawnSessionWithAdmission(options, { freshExplicitResume: false, ...(pendingActivation ? { pendingActivation } : {}) });
+    await spawnSessionWithAdmission(options, { freshExplicitResume: false, admissionSignal, ...(pendingActivation ? { pendingActivation } : {}) });
 
   const temporaryThrottleResumeSnapshotsBySessionId = new Map<
     string,

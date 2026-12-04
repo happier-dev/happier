@@ -124,6 +124,23 @@ it.each(['unchanged', 'renewed', 'other-account', 'other-daemon-account'] as con
       ? 'DAEMON_RPC_UNAVAILABLE' : 'INVALID_ENVIRONMENT_VARIABLES' });
 });
 
+it('cancels the pool-recovery internal Resume before spawning under the requester', async () => {
+  const home = 'srv_requester_recovery_resume';
+  const h = await createInstalledProjectAgentDaemonFixture(() => boundary.control, undefined, true, undefined, undefined, {
+    ordinaryAccountSession: true, externalActionAccountId: 'requester', homeServerIdentityId: home,
+    resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: home, machineId: 'machine' }),
+  });
+  const recovery = new AbortController();
+  recovery.abort();
+  // Call the daemon's port with the same arguments as its pool-recovery transition callback.
+  const resume = h.daemon.spawnSessionForInternalResume;
+  const result = await Reflect.apply(resume, undefined, [{
+    existingSessionId: h.sessionId, directory: h.cwd,
+    environmentVariables: { 'INVALID=KEY': 'fixture' },
+  }, undefined, recovery.signal]);
+  expect(result).toMatchObject({ type: 'error', errorCode: 'cancelled' });
+});
+
 it.each(['activity read', 'idle Stop confirmation', 'shutdown during read', 'cancellation during read'] as const)(
   'holds cold Resume during %s and settles it from the daemon admission outcome', async cause => {
     const home = 'srv_ordinary_resume';
