@@ -1,4 +1,5 @@
 import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { clearInterval, setInterval } from 'node:timers';
 
 type ProcessRole = 'daemon' | 'session-host';
 type Freeze = Readonly<{ processRole: ProcessRole; operation: string; maxDelayMs: number }>;
