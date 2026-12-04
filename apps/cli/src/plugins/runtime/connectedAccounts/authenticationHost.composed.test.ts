@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { PLUGIN_MANIFEST as MUSE_MANIFEST } from '@happier-dev/plugins-muse/manifest';
 import { PLUGIN_MANIFEST as GEMINI_MANIFEST } from '@happier-dev/plugins-gemini/manifest';
+import { PLUGIN_MANIFEST as VERCEL_MANIFEST } from '@happier-dev/plugins-machine-vercel/manifest';
 import * as undici from 'undici';
 import { expect, it, vi } from 'vitest';
 import { CONNECTED_ACCOUNT_CONTROL_COMMAND_RPC_METHOD, ConnectedAccountAttemptResponseSchema } from '@happier-dev/protocol/connect/connectedAccountDaemonRpcV1';
@@ -138,6 +139,53 @@ it.each(['native-import', 'device'] as const)('tests a saved Muse subscription w
             expect(configuration).toMatchObject({ ok: true, result: { configuration: {
                 status: 'ready', revision: null, missingFieldIds: [], values: {},
             } } });
+        });
+    } finally { vendor.mockRestore(); await fixture.close(); }
+});
+
+it('switches a saved Vercel Team through the Account configuration Action and preserves a provider refusal', async () => {
+    const origin = 'http://vercel-team-switch.test';
+    const account = { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'saved-vercel' };
+    const target = { kind: 'account' as const, account };
+    const projectRoot = resolve(import.meta.dirname, '../../../../../../packages/plugins/machine-vercel');
+    const fixture = await createPortableConnectedAccountAuthenticationHttpFixture(origin, { additional: [{
+        manifest: VERCEL_MANIFEST, projectRoot, artifactId: 'connected-account-authentication',
+        entryPath: resolve(projectRoot, 'src/account.ts'), activateExport: 'activate', manifestExport: null,
+    }] });
+    const vendor = vi.mocked(undici.fetch).mockImplementation(async resource => {
+        const teamId = new URL(String(resource)).pathname.split('/').at(-1);
+        return teamId === 'team_next'
+            ? new Response(JSON.stringify({ id: teamId, name: 'Next Team' }))
+            : new Response(JSON.stringify({ error: { code: 'forbidden' } }), { status: 403 });
+    });
+    try {
+        await runWithServerHttpBaseUrl(origin, async () => {
+            const receipt = await mutateQualifiedConnectedAccountCredentialV4({ token: fixture.credentials.token, mutation: {
+                ref: account, authenticationModeId: 'token', expectedCredentialRevision: null,
+                content: { t: 'plain', v: { v: 1, values: { token: 'synthetic-current-vercel-token' } } },
+                metadata: { scopes: [], scopeSelection: { selectedScopeId: 'team_original', scopes: [
+                    { id: 'team_original', label: 'Original Team' }, { id: 'team_next', label: 'Next Team' },
+                    { id: 'team_refused', label: 'Refused Team' },
+                ] } },
+                initialConfiguration: { expectedConfigurationRevision: null,
+                    replacementContentEnvelope: { t: 'plain', v: { values: { teamId: 'team_original', projectId: 'prj_original' }, secretRefs: {} } } },
+            } });
+            await ensureCliActionPolicySettings(fixture.credentials, origin);
+            const executor = createCliActionExecutorFromCredentials({ credentials: fixture.credentials,
+                serverHttpBaseUrl: origin, pluginActionExecutionOwner: 'current_process' });
+            const context = () => ({ surface: 'cli' as const, actionRequestId: randomUUID() });
+            expect(await executor.execute('connectedServices.configuration.replace', { target,
+                expectedRevision: receipt.configurationRevision, values: { teamId: 'team_refused' }, secretValues: {} }, context()))
+                .toMatchObject({ ok: false, errorCode: 'scope_switch_requires_reconnect',
+                    details: { diagnostic: { code: 'scope_switch_requires_reconnect' } } });
+            expect(fixture.reopenInitialConfiguration()).toMatchObject({ values: { teamId: 'team_original', projectId: 'prj_original' } });
+            expect(await executor.execute('connectedServices.configuration.replace', { target,
+                expectedRevision: receipt.configurationRevision, values: { teamId: 'team_next', projectId: 'prj_original' }, secretValues: {} }, context()))
+                .toMatchObject({ ok: true, result: { applied: true } });
+            expect(fixture.reopenInitialConfiguration()).toMatchObject({ values: { teamId: 'team_next' } });
+            expect(fixture.reopenInitialConfiguration()).not.toHaveProperty('values.projectId');
+            expect(fixture.machineRequests).toBe(0);
+            expect(fixture.directCredentialWrites).toBe(1);
         });
     } finally { vendor.mockRestore(); await fixture.close(); }
 });

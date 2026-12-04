@@ -183,6 +183,7 @@ export type QualifiedConnectedAccountConfigurationConsequence = Readonly<{
   authenticationModeId: string;
   configurationScope: 'service' | 'account';
   behavior: 'refresh' | 'reconnect';
+  scopeChanged?: true;
   runtimeConfigurationRevision: string;
 }>;
 
@@ -864,6 +865,12 @@ export class ConnectedServiceRefreshCoordinator {
         'connected_account_configuration_consequence_stale',
         'Qualified Connected Account credential no longer matches the committed configuration consequence',
       );
+    }
+
+    if (input.scopeChanged) {
+      this.resetQualifiedConnectedAccountHealthBackoff(input.account);
+      await this.notifyQualifiedConnectedAccountCredentialUpdated(input.account);
+      return;
     }
 
     if (input.behavior === 'reconnect') {

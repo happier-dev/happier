@@ -388,6 +388,7 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                     request.body.expectedConfigurationRevision,
                 replacementContentEnvelope:
                     request.body.replacementContentEnvelope,
+                ...(request.body.scopeChange ? { scopeChange: request.body.scopeChange } : {}),
             });
         if (
             result.status === "storage_mode_mismatch"

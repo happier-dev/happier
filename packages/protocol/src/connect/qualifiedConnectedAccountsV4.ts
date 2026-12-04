@@ -124,6 +124,11 @@ export const QualifiedConnectedAccountConfigurationPatchV4Schema = lazyZodSchema
   expectedConfigurationRevision: z.nullable(RevisionSchema),
   expectedCredentialRevision: ConnectedServiceCredentialRevisionV1Schema,
   replacementContentEnvelope: StoredJsonContentEnvelopeSchema,
+  scopeChange: z.optional(z.strictObject({
+    selectedScopeId: z.string().check(z.minLength(1)),
+    organizationId: QualifiedConnectedAccountProviderIdentityV4Schema.shape.organizationId,
+    displayName: QualifiedConnectedAccountCredentialMetadataV4Schema.shape.displayName,
+  })),
 }));
 
 export const QualifiedConnectedAccountListQueryV4Schema = lazyZodSchema(() => z.strictObject({

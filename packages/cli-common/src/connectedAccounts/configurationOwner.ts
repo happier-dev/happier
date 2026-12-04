@@ -1,6 +1,8 @@
 import { ConnectedAccountPublicOAuthScopesV1Schema } from '@happier-dev/protocol/features/payload/capabilities/connectedServicesCapabilities';
 import type { ConnectedAccountRuntimeConfiguration as PluginConnectedAccountRuntimeConfiguration } from './authenticationTypes.js';
 import type { PluginContributionRef, JsonValue } from '../plugins/registration/contracts.js';
+import type { QualifiedConnectedAccountConfigurationPatchV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import type { ConnectedAccountScopeChangeResult } from './establishedRuntimeTypes.js';
 import type {
     FeaturesResponse,
     PluginConnectedAccountAuthenticationModeV2,
@@ -156,6 +158,20 @@ type ConfigurationPersistenceRefusal = Readonly<{
 type ConfigurationPersistenceReplaceResult =
     | Readonly<{ status: 'committed'; record: ConnectedAccountConfigurationRecord }>
     | (Omit<ConfigurationPersistenceRefusal, 'code'> & Readonly<{ code?: string }>);
+
+type AdmittedScopeChange = Readonly<{
+    credentialRevision: QualifiedConnectedAccountConfigurationPatchV4['expectedCredentialRevision'];
+    effect: NonNullable<QualifiedConnectedAccountConfigurationPatchV4['scopeChange']>;
+}>;
+
+export type PrepareConnectedAccountScopeChange = (input: Readonly<{
+    account: Extract<ConnectedAccountConfigurationTarget, { kind: 'account' }>['account'];
+    expectedConfigurationRevision: string | null;
+    values: Readonly<Record<string, JsonValue>>;
+}>, signal?: AbortSignal) => Promise<Readonly<{
+    credentialRevision: AdmittedScopeChange['credentialRevision'];
+    decision: ConnectedAccountScopeChangeResult;
+}>>;
 
 type AttemptConfigurationTarget = Extract<ConnectedAccountConfigurationTarget, { kind: 'attempt' }>;
 
@@ -507,6 +523,7 @@ export type ConnectedAccountConfigurationOwner = Readonly<{
         expectedRevision: string | null;
         values: Readonly<Record<string, unknown>>;
         secretValues: Readonly<Record<string, string>>;
+        prepareScopeChange?: PrepareConnectedAccountScopeChange;
         occurrenceId: string;
         sourceCustody: ConnectedAccountSourceCustodyV1;
     }>): Promise<
@@ -514,6 +531,7 @@ export type ConnectedAccountConfigurationOwner = Readonly<{
             status: 'committed';
             snapshot: PluginConnectedAccountRuntimeConfiguration;
             configuration: ConfigurationControlView;
+            scopeChanged?: true;
         }>
         | ConfigurationPersistenceRefusal
     >;
@@ -561,6 +579,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
         target: ConnectedAccountConfigurationTarget;
         expectedRevision: string | null;
         replacement: Omit<ConnectedAccountConfigurationRecord, 'revision'>;
+        scopeChange?: AdmittedScopeChange;
         occurrenceId: string;
         sourceCustody: ConnectedAccountSourceCustodyV1;
     }>): Promise<ConfigurationPersistenceReplaceResult>;
@@ -901,6 +920,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
             expectedRevision: string | null;
             values: Readonly<Record<string, unknown>>;
             secretValues: Readonly<Record<string, string>>;
+            prepareScopeChange?: PrepareConnectedAccountScopeChange;
             occurrenceId: string;
             sourceCustody: ConnectedAccountSourceCustodyV1;
         }>) {
@@ -965,13 +985,34 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                 },
             );
             await assertRuntimeCurrent(service, runtimeIdentity);
+            let values = preview.values;
+            let scopeChange: AdmittedScopeChange | undefined;
+            const scopeField = effective.mode.configuration?.scopeSelectionFieldId;
+            if (target.kind === 'account' && scopeField !== undefined
+                && current?.values[scopeField] !== values[scopeField]) {
+                if (!input.prepareScopeChange) {
+                    return { status: 'unavailable' as const, code: 'connected_account_configuration_scope_unavailable' };
+                }
+                const { credentialRevision, decision } = await input.prepareScopeChange({
+                    account: target.account, expectedConfigurationRevision: input.expectedRevision, values,
+                });
+                if (decision.status === 'refused') {
+                    return { status: 'unavailable' as const, code: decision.diagnostic.code, diagnostic: decision.diagnostic };
+                }
+                values = decision.values;
+                scopeChange = { credentialRevision, effect: {
+                    selectedScopeId: decision.selectedScopeId,
+                    ...(decision.organizationId ? { organizationId: decision.organizationId } : {}),
+                    ...(decision.displayName ? { displayName: decision.displayName } : {}),
+                } };
+            }
             const result = await (async (): Promise<ConfigurationPersistenceReplaceResult> => {
                 if (target.kind !== 'service') {
                     return params.replace({
                         target,
                         expectedRevision: input.expectedRevision,
                         replacement: Object.freeze({
-                            values: preview.values,
+                            values,
                             secretRefs: Object.freeze(
                                 Object.fromEntries(
                                     Object.entries(current?.secretRefs ?? {})
@@ -986,6 +1027,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                                 ...replacements,
                             }),
                         }),
+                        ...(scopeChange ? { scopeChange } : {}),
                         ...runtimeIdentity,
                     });
                 }
@@ -1053,6 +1095,7 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                 status: 'committed' as const,
                 snapshot,
                 configuration: configurationControlView(committed, effective.displayMode),
+                ...(scopeChange ? { scopeChanged: true as const } : {}),
             });
         },
 

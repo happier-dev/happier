@@ -225,6 +225,10 @@ async function invokeCurrentConnectedAccountCallback(
                             : await runtime.enrichCredentialContext!(mutationContext, options);
                     },
                 );
+            case 'prepareScopeChange':
+                return await settleCallback(() => runtime.prepareScopeChange
+                    ? runtime.prepareScopeChange(operation.request, context)
+                    : Promise.reject(unsupportedOperation()));
             case 'testConnection':
                 return await settleCallback(() => runtime.testConnection
                     ? runtime.testConnection(context, options)

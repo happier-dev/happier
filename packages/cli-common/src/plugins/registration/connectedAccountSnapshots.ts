@@ -8,7 +8,7 @@ const authenticationCallbacks = {
 } satisfies Record<Exclude<UnionKeys<ConnectedAccountAuthenticationModeRuntime<unknown>>, 'kind'>, true>;
 const establishedCallbacks = {
     refresh: true, revoke: true, status: true, quota: true, testConnection: true,
-    materialize: true, enrichCredentialContext: true,
+    materialize: true, enrichCredentialContext: true, prepareScopeChange: true,
 } satisfies Record<Exclude<keyof ConnectedAccountEstablishedRuntime<object>, 'recoveryCredits'>, true>;
 const recoveryCallbacks = { read: true, consume: true } satisfies Record<
     keyof NonNullable<ConnectedAccountEstablishedRuntime<object>['recoveryCredits']>, true

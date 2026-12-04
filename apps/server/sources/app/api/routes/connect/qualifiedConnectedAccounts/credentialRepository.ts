@@ -10,7 +10,7 @@ import { StoredJsonContentEnvelopeSchema, isStoredJsonContentEnvelopeModeCompati
 import { QualifiedConnectedAccountConfigurationTargetV4Schema, QualifiedConnectedAccountCredentialMetadataV4Schema, QualifiedConnectedAccountServiceRefSchema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/contribution-identity';
-import { type QualifiedConnectedAccountConfigurationSnapshotV4, type QualifiedConnectedAccountConfigurationTargetV4, type QualifiedConnectedAccountCredentialMetadataV4, type QualifiedConnectedAccountCredentialSnapshotV4, type QualifiedConnectedAccountServiceRef, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { type QualifiedConnectedAccountConfigurationPatchV4, type QualifiedConnectedAccountConfigurationSnapshotV4, type QualifiedConnectedAccountConfigurationTargetV4, type QualifiedConnectedAccountCredentialMetadataV4, type QualifiedConnectedAccountCredentialSnapshotV4, type QualifiedConnectedAccountServiceRef, type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -1131,10 +1131,7 @@ async function mutateQualifiedConnectedServiceCredentialWithPreparedInTx(
     const nextIdentity = metadataSettlement.metadata.providerIdentity;
     if ((previousIdentity?.accountId ?? null) !== (nextIdentity?.accountId ?? null)
         || (previousIdentity?.organizationId ?? null) !== (nextIdentity?.organizationId ?? null)) {
-        await tx.connectedServiceUsageSource.deleteMany({
-            where: { accountId: params.accountId, credentialId: current.id },
-        });
-        await clearQualifiedUsageOwnershipRefusal(tx, {
+        await clearProviderUsageSourceForIdentityChange(tx, {
             accountId: params.accountId,
             qualifiedIdentityDigest: identity.qualifiedIdentityDigest,
             credentialId: current.id,
@@ -1550,12 +1547,24 @@ export async function readQualifiedConnectedAccountConfiguration(params: Readonl
     });
 }
 
+async function clearProviderUsageSourceForIdentityChange(tx: Tx, input: Readonly<{
+    accountId: string;
+    credentialId: string;
+    qualifiedIdentityDigest: string;
+}>): Promise<void> {
+    await tx.connectedServiceUsageSource.deleteMany({
+        where: { accountId: input.accountId, credentialId: input.credentialId },
+    });
+    await clearQualifiedUsageOwnershipRefusal(tx, input);
+}
+
 export type QualifiedConnectedAccountConfigurationMutationParams = Readonly<{
     accountId: string;
     target: QualifiedConnectedAccountConfigurationTargetV4;
     expectedCredentialRevision: string;
     expectedConfigurationRevision: string | null;
     replacementContentEnvelope: StoredJsonContentEnvelope;
+    scopeChange?: QualifiedConnectedAccountConfigurationPatchV4['scopeChange'];
 }>;
 
 export async function mutateQualifiedConnectedAccountConfigurationInTx(
@@ -1643,6 +1652,30 @@ async function mutateQualifiedConnectedAccountConfigurationForModeInTx(
         };
     }
 
+    const scopeChange = params.scopeChange;
+    let updatedMetadata: QualifiedConnectedServiceCredentialStoredMetadataV4 | undefined;
+    let organizationChanged = false;
+    if (scopeChange) {
+        if (!row.metadata || typeof row.metadata !== 'object' || !('v' in row.metadata) || row.metadata.v !== 4) {
+            return { status: "revision_required" };
+        }
+        const stored = parseQualifiedConnectedServiceCredentialStoredMetadataV4(row.metadata);
+        const values = stored.values;
+        const { selectedScopeId, organizationId, displayName } = scopeChange;
+        organizationChanged = organizationId !== undefined && organizationId !== (values.providerIdentity?.organizationId ?? null);
+        updatedMetadata = {
+            ...stored,
+            values: {
+                ...values,
+                ...(displayName ? { displayName } : {}),
+                ...(organizationId !== undefined ? { providerIdentity: { ...values.providerIdentity, organizationId } } : {}),
+                scopeSelection: {
+                    selectedScopeId,
+                    scopes: values.scopeSelection?.scopes ?? [],
+                },
+            },
+        };
+    }
     const configurationRevision = createConfigurationRevision();
     const write = await tx.serviceAccountToken.updateMany({
         where: {
@@ -1653,6 +1686,7 @@ async function mutateQualifiedConnectedAccountConfigurationForModeInTx(
         data: {
             updatedAt: nextUpdatedAt(row.updatedAt),
             configurationRevision,
+            ...(updatedMetadata ? { metadata: updatedMetadata } : {}),
             configurationContent: encodeEnvelopeForStorage({
                 accountId: params.accountId,
                 ref: params.target.ref,
@@ -1683,6 +1717,13 @@ async function mutateQualifiedConnectedAccountConfigurationForModeInTx(
             credentialRevision: latestCredentialRevision,
             configurationRevision: latest.configurationRevision,
         };
+    }
+    if (organizationChanged) {
+        await clearProviderUsageSourceForIdentityChange(tx, {
+            accountId: params.accountId,
+            qualifiedIdentityDigest: createQualifiedConnectedAccountIdentityDigest(params.target.ref),
+            credentialId: row.id,
+        });
     }
     await recheckAdmission();
     return {

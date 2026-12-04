@@ -84,6 +84,47 @@ async function host(options: {
 }
 
 describe('activated Vercel vendor Connected Account', () => {
+  it('settles an accessible saved Team with the same token and refuses ungranted or unlisted teams', async () => {
+    const targetTeam = 'team_next';
+    const choices = { selectedScopeId: teamId, scopes: [
+      { id: teamId, label: team.name }, { id: targetTeam, label: 'Next team' },
+    ] };
+    const h = await host({ response: { id: targetTeam, name: 'Next team' } });
+    try {
+      const request = { values: { teamId: targetTeam, projectId }, selection: choices };
+      const decision = await h.runtime.prepareScopeChange?.(request, h.read);
+      expect(decision).toMatchObject({ status: 'accepted', values: { teamId: targetTeam }, selectedScopeId: targetTeam });
+      if (decision?.status !== 'accepted') throw new Error('Vercel did not accept the saved Team change');
+      expect(await h.runtime.materialize({ kind: 'environment', keys: ['VERCEL_TEAM_ID'] },
+        { ...h.read, configuration: { ...h.read.configuration, values: decision.values } }))
+        .toEqual({ kind: 'environment', env: { VERCEL_TEAM_ID: targetTeam } });
+      expect(h.requests.map(r => [r.url, r.headers?.authorization])).toEqual([
+        [`https://api.vercel.com/v2/teams/${targetTeam}`, `Bearer ${secret}`],
+      ]);
+
+      h.respond({ error: { code: 'forbidden' } }, 403);
+      await expect(h.runtime.prepareScopeChange?.(request, h.read)).resolves.toMatchObject({
+        status: 'refused', diagnostic: { code: 'scope_switch_requires_reconnect' },
+      });
+      const calls = h.requests.length;
+      await expect(h.runtime.prepareScopeChange?.({ ...request, values: { teamId: 'team_unlisted' } }, h.read))
+        .resolves.toMatchObject({ status: 'refused', diagnostic: { code: 'connected_account_configuration_invalid' } });
+      expect(h.requests).toHaveLength(calls);
+
+      const oauth = { ...h.read, configuration: {
+        ...h.read.configuration, target: { ...h.read.configuration.target, modeId: 'oauth' },
+      } };
+      await expect(h.runtime.prepareScopeChange?.({ values: request.values }, oauth)).resolves.toMatchObject({
+        status: 'refused', diagnostic: { code: 'scope_switch_requires_reconnect' },
+      });
+      h.respond({ id: targetTeam, name: 'Next team' });
+      await expect(h.runtime.prepareScopeChange?.({ values: request.values,
+        selection: { selectedScopeId: teamId, scopes: [] } }, oauth)).resolves.toMatchObject({
+        status: 'accepted', selectedScopeId: targetTeam,
+      });
+    } finally { await h.kit.dispose(); }
+  });
+
   it.each([{}, { teamId }] as const)('retains transport causes through team probing and discovery (%j)', async values => {
     const h = await host({ values, failure: new PluginError({ code: 'plugin_fetch_adapter_unavailable', message: secret }) });
     try {

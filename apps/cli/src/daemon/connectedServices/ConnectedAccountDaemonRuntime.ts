@@ -178,6 +178,7 @@ export type ConnectedAccountConfigurationConsequence = Readonly<{
     authenticationModeId: string;
     configurationScope: 'service' | 'account';
     behavior: 'refresh' | 'reconnect';
+    scopeChanged?: true;
     runtimeConfigurationRevision: string;
 }>;
 
@@ -233,6 +234,7 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
     }>): ConnectedAccountPeerOperationTransport;
     configurationConsequences: Readonly<{
         assertAvailable(): Promise<void>;
+        prepareScopeChange?: NonNullable<Parameters<ConnectedAccountConfigurationOwner['replaceForControl']>[0]['prepareScopeChange']>;
         apply(input: Omit<ConnectedAccountConfigurationConsequence, 'accounts'> & Readonly<{
             account: QualifiedConnectedAccountRef;
         }>): Promise<void>;
@@ -823,6 +825,10 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                     expectedRevision: command.expectedRevision,
                     values: command.values,
                     secretValues: command.secretValues,
+                    selectedSecrets: command.selectedSecrets,
+                    ...(params.configurationConsequences.prepareScopeChange ? {
+                        prepareScopeChange: input => params.configurationConsequences.prepareScopeChange!(input, options?.signal),
+                    } : {}),
                 });
                 if (replacement.status !== 'committed') {
                     assertNotAborted(options?.signal);
@@ -859,6 +865,7 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                             ? 'service' as const
                             : 'account' as const,
                         behavior: descriptor.changeBehavior,
+                        ...(replacement.scopeChanged ? { scopeChanged: true as const } : {}),
                         runtimeConfigurationRevision:
                             replacement.snapshot.revision,
                     });

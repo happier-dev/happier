@@ -266,7 +266,8 @@ export function createUiConnectedAccountAuthenticationHost(account: LazyActionAc
                     return { status: 'configuration', ...basis, mode: effectiveMode, configuration };
                 }
                 const replacement = await retained.configuration.replaceForControl({ ...basis,
-                    expectedRevision: command.expectedRevision, values: command.values, secretValues: command.secretValues });
+                    expectedRevision: command.expectedRevision, values: command.values, secretValues: command.secretValues,
+                    prepareScopeChange: request => retained.prepareScopeChange(request, signal) });
                 if (replacement.status !== 'committed') return replacement;
                 const { mode: effectiveMode, ...configuration } = replacement.configuration;
                 return { status: 'configurationCommitted', ...basis, mode: effectiveMode, configuration };

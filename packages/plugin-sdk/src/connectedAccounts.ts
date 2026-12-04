@@ -76,7 +76,7 @@ import type { Disposable } from './lifecycle.js';
 import type { PluginInvocationContext } from './invocation.js';
 import type { HttpService } from './services/io.js';
 import type { ConnectedAccountAuthenticationModeRuntime as CommonAuthenticationModeRuntime } from '@happier-dev/cli-common/connectedAccounts/authenticationTypes';
-import type { ConnectedAccountEstablishedReadContext, ConnectedAccountEstablishedRuntime } from '@happier-dev/cli-common/connectedAccounts/establishedRuntimeTypes';
+import type { ConnectedAccountEstablishedReadContext, ConnectedAccountEstablishedRuntime, ConnectedAccountScopeChangeRequest, ConnectedAccountScopeChangeResult } from '@happier-dev/cli-common/connectedAccounts/establishedRuntimeTypes';
 import type { PluginConnectedAccountPortableAuthenticationContext } from './services/connectedAccounts.js';
 import type { ConnectedAccountMaterialization } from './connected-accounts/materialization.js';
 export type { ConnectedAccountMaterialization } from './connected-accounts/materialization.js';
@@ -260,7 +260,7 @@ export type ConnectedAccountPortableRuntime = Readonly<{
     authentication: Readonly<{
         modes: Readonly<Record<string, CommonAuthenticationModeRuntime<PluginConnectedAccountPortableAuthenticationContext>>>;
     }>;
-}> & Partial<Pick<ConnectedAccountEstablishedRuntime<ConnectedAccountPortableReadContext>, 'materialize' | 'testConnection'>>;
+}> & Partial<Pick<ConnectedAccountEstablishedRuntime<ConnectedAccountPortableReadContext>, 'materialize' | 'testConnection' | 'prepareScopeChange'>>;
 
 /** Authentication-only registrations remain valid portable runtimes. @realm any */
 export type ConnectedAccountAuthenticationRuntime = ConnectedAccountPortableRuntime;
@@ -494,6 +494,8 @@ export interface ConnectedAccountRuntime {
         context: PluginConnectedAccountReadContext,
         options?: Readonly<{ signal?: AbortSignal }>,
     ): Promise<ConnectedAccountConnectionTestResult>;
+    /** Admit a replacement for the declared Account scope using the currently saved credential. */
+    prepareScopeChange?(request: ConnectedAccountScopeChangeRequest, context: ConnectedAccountPortableReadContext): Promise<ConnectedAccountScopeChangeResult>;
     status(
         context: PluginConnectedAccountReadContext,
         options?: Readonly<{ signal?: AbortSignal }>,

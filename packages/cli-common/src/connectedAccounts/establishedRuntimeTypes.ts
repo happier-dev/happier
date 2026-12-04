@@ -7,6 +7,8 @@ import type { ConnectedServiceQuotaRecoveryCreditsV1, ConnectedServiceQuotaRecov
 import type { ProviderAccountSubscriptionV1 } from '@happier-dev/protocol/connect/accountSubscription';
 import type { ConnectedServiceCredentialKind } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import type { PluginDiagnosticData } from '../plugins/errors.js';
+import type { JsonValue } from '../plugins/registration/contracts.js';
+import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { ConnectedAccountCredentialStore, ConnectedAccountProviderIdentity, ConnectedAccountRuntimeConfiguration } from './authenticationTypes.js';
 
 /** Realm-neutral output; the provider runtime owns credential formatting. */
@@ -28,6 +30,13 @@ export type ConnectedAccountMaterialization = Readonly<{
 export type ConnectedAccountHealthResult =
     | Readonly<{ status: 'connected' | 'expired' | 'reconnectRequired' | 'unavailable'; credentialKind?: ConnectedServiceCredentialKind; expiresAt?: number; providerIdentity?: ConnectedAccountProviderIdentity; displayName?: string; scopes?: readonly string[]; diagnostic?: PluginDiagnosticData }>
     | Readonly<{ status: 'rejected'; diagnostic: PluginDiagnosticData }>;
+export type ConnectedAccountScopeChangeRequest = Readonly<{
+    values: Readonly<Record<string, JsonValue>>;
+    selection?: QualifiedConnectedAccountProfileV4['scopeSelection'];
+}>;
+export type ConnectedAccountScopeChangeResult =
+    | Readonly<{ status: 'accepted'; values: Readonly<Record<string, JsonValue>>; selectedScopeId: string; organizationId?: string; displayName?: string }>
+    | Readonly<{ status: 'refused'; diagnostic: PluginDiagnosticData }>;
 export type ConnectedAccountEstablishedReadContext = Readonly<{
     account: QualifiedConnectedAccountRef;
     configuration: ConnectedAccountRuntimeConfiguration;
@@ -59,6 +68,7 @@ export interface ConnectedAccountEstablishedRuntime<Context extends object, TQuo
     refresh(context: Context & Readonly<{ operation: Readonly<{ operationId: string; configurationRevision: string }>; stagedCredentials: ConnectedAccountCredentialStore }>, options?: Readonly<{ signal?: AbortSignal }>): Promise<ConnectedAccountHealthResult | Readonly<{ status: 'outcomeUnknown'; diagnostic: PluginDiagnosticData }>>;
     revoke(context: Context, options?: Readonly<{ signal?: AbortSignal }>): Promise<Readonly<{ status: 'remoteRevoked' | 'remoteUnsupported'; diagnostic?: PluginDiagnosticData }> | Readonly<{ status: 'outcomeUnknown'; diagnostic: PluginDiagnosticData }>>;
     testConnection?(context: Context, options?: Readonly<{ signal?: AbortSignal }>): Promise<ConnectedAccountConnectionTestResult>;
+    prepareScopeChange?(request: ConnectedAccountScopeChangeRequest, context: Context): Promise<ConnectedAccountScopeChangeResult>;
     status(context: Context, options?: Readonly<{ signal?: AbortSignal }>): Promise<ConnectedAccountHealthResult>;
     quota?(context: Context, options?: Readonly<{ signal?: AbortSignal }>): Promise<TQuota>;
     materialize(request: ConnectedAccountMaterializationRequest, context: Context, options?: Readonly<{ signal?: AbortSignal; existingFiles?: Readonly<Record<string, Uint8Array>> }>): Promise<ConnectedAccountMaterialization>;
@@ -67,6 +77,7 @@ export type ConnectedAccountRuntimeEstablishedOperation =
     | Readonly<{ kind: 'refresh'; operationId: string; stagedCredentials: ConnectedAccountCredentialStore }>
     | Readonly<{ kind: 'enrichCredentialContext'; operationId: string; stagedCredentials: ConnectedAccountCredentialStore }>
     | Readonly<{ kind: 'testConnection' }>
+    | Readonly<{ kind: 'prepareScopeChange'; request: ConnectedAccountScopeChangeRequest }>
     | Readonly<{ kind: 'status' }>
     | Readonly<{ kind: 'quota' }>
     | Readonly<{ kind: 'recoveryCredits.read' }>
@@ -97,6 +108,7 @@ export type ConnectedAccountRuntimeEstablishedResult<TOperation extends Connecte
     : TOperation['kind'] extends 'recoveryCredits.consume' ? Awaited<ReturnType<NonNullable<ConnectedAccountEstablishedRuntime<object, TQuota>['recoveryCredits']>['consume']>> | null
     : TOperation['kind'] extends 'refresh' | 'enrichCredentialContext' ? Awaited<ReturnType<ConnectedAccountEstablishedRuntime<object, TQuota>['refresh']>>
     : TOperation['kind'] extends 'testConnection' ? ConnectedAccountConnectionTestResult
+    : TOperation['kind'] extends 'prepareScopeChange' ? ConnectedAccountScopeChangeResult
     : TOperation['kind'] extends 'status' ? ConnectedAccountHealthResult
     : TOperation['kind'] extends 'quota' ? (TQuota & Readonly<{ recoveryCredits?: ConnectedServiceQuotaRecoveryCreditsV1; recoveryCreditDetails?: ConnectedServiceQuotaRecoveryCreditDetailsByIdV1 }>) | null
     : TOperation['kind'] extends 'revoke' ? Awaited<ReturnType<ConnectedAccountEstablishedRuntime<object, TQuota>['revoke']>>

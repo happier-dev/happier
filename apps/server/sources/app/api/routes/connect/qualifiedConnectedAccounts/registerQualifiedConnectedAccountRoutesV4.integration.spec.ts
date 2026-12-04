@@ -12,6 +12,7 @@ import {
     QualifiedConnectedAccountGroupRefSchema,
     QualifiedConnectedAccountListResponseV4Schema,
     QualifiedConnectedAccountConfigurationTargetV4Schema,
+    QualifiedConnectedAccountCredentialMutationSuccessV4Schema,
     QualifiedConnectedAccountRefSchema,
     QualifiedConnectedAccountServiceRefSchema,
     QualifiedConnectedServiceUsageSourceV4Schema,
@@ -216,7 +217,7 @@ describe("qualified Connected Account V4 route family (integration)", () => {
         await db.account.deleteMany().catch(() => {});
     });
 
-    it('refuses a requester guest bearer the custodian credential without disclosing its content', async () => {
+    it('settles the owner Team selection with its configuration and refuses a guest credential read', async () => {
         const custodian = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
         const requester = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: 'e2ee' } });
         const scopeSelection = { selectedScopeId: 'team_second', scopes: [
@@ -226,7 +227,7 @@ describe("qualified Connected Account V4 route family (integration)", () => {
             authenticationModeId: 'oauth', expectedCredentialRevision: null,
             content: { t: 'encrypted', c: 'disposable-custodian-envelope' },
             metadata: { displayName: 'Custodian fixture', scopes: ['read'], scopeSelection } });
-        expect(written.status).toBe('written');
+        if (written.status !== 'written') throw new Error('Test Account was not created');
         const ownerBearer = await createAccountTokenForTests(custodian.id, { kind: 'account', authority: 'present_user' });
         const otherBearer = await createAccountTokenForTests(requester.id, { kind: 'account', authority: 'present_user' });
         const guestBearer = await createAccountTokenForTests(requester.id, { kind: 'terminal', authority: 'account_automation' });
@@ -241,6 +242,38 @@ describe("qualified Connected Account V4 route family (integration)", () => {
             };
             expect(await list(ownerBearer)).toMatchObject([{ ref, scopes: ['read'], scopeSelection }]);
             expect(await list(otherBearer)).toEqual([]);
+            const target = { kind: 'account', ref } as const;
+            const configurationContent = { t: 'encrypted', c: 'disposable-switched-envelope' } as const;
+            const patch = {
+                target, replacementContentEnvelope: configurationContent,
+                expectedCredentialRevision: written.credentialRevision,
+                expectedConfigurationRevision: written.configurationRevision,
+                scopeChange: { selectedScopeId: 'team_first', organizationId: 'team_first', displayName: 'First team' },
+            };
+            const replace = (bearer: string, payload: typeof patch) => app.inject({
+                method: 'PATCH', url: '/v4/connect/qualified/configuration',
+                headers: { authorization: `Bearer ${bearer}` }, payload,
+            });
+            expect((await replace(otherBearer, patch)).statusCode).toBe(404);
+            expect((await replace(ownerBearer, { ...patch, expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' })).statusCode).toBe(409);
+            expect(await list(ownerBearer)).toMatchObject([{ scopeSelection }]);
+            const changed = await replace(ownerBearer, patch);
+            expect(changed.statusCode, changed.body).toBe(200);
+            const receipt = QualifiedConnectedAccountCredentialMutationSuccessV4Schema.parse(changed.json());
+            expect(receipt.credentialRevision).toBe(written.credentialRevision);
+            expect(receipt.configurationRevision).not.toBe(written.configurationRevision);
+            expect(await list(ownerBearer)).toMatchObject([{
+                ref, scopes: ['read'], credentialRevision: receipt.credentialRevision, configurationRevision: receipt.configurationRevision,
+                scopeSelection: { ...scopeSelection, selectedScopeId: 'team_first' },
+                providerIdentity: { organizationId: 'team_first' }, displayName: 'First team',
+            }]);
+            const configuration = await app.inject({
+                method: 'GET', url: '/v4/connect/qualified/configuration',
+                headers: { authorization: `Bearer ${ownerBearer}` },
+                query: { target: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountConfigurationTargetV4Schema, target) },
+            });
+            expect(configuration.statusCode, configuration.body).toBe(200);
+            expect(configuration.json()).toMatchObject({ configurationContent, configurationRevision: receipt.configurationRevision });
             const response = await app.inject({ method: 'GET', url: '/v4/connect/qualified/credential?ref=' + encodeURIComponent(
                 encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, ref)),
                 headers: { authorization: `Bearer ${guestBearer}` } });

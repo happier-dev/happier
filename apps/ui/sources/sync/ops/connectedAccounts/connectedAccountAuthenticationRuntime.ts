@@ -33,6 +33,7 @@ export type UiConnectedAccountAuthenticationRuntime = Readonly<{
         registerRawForRedaction(value: string): void;
     }>): Promise<ConnectedAccountMaterialization>;
     testConnection(request: Readonly<{ account: ConnectedAccountPurposeMaterializationInput['account']; signal?: AbortSignal }>): Promise<ConnectedAccountConnectionTestResult>;
+    prepareScopeChange: QualifiedConnectedAccountEstablishedRuntimeOwner['prepareScopeChange'];
     readConfiguredEndpoints: QualifiedConnectedAccountEstablishedRuntimeOwner['readConfiguredEndpoints'];
     execute(command: ConnectedAccountDaemonCommand, signal?: AbortSignal,
         addressedRecord?: ConnectedAccountAttemptTransactionRecord): Promise<ConnectedAccountAttemptResponse>;
@@ -93,11 +94,14 @@ export async function createUiConnectedAccountAuthenticationRuntime(input: Reado
                 && entry.service.localId === target.service.localId && entry.modeId === target.modeId);
             return record ? { status: 'committed', record } : { status: 'unavailable' };
         }
-        const credential = await persistence.readCredential(target.account);
-        if (!credential || credential.revisionSemantics !== 'revisioned') return { status: 'unavailable' };
+        const credential = request.scopeChange ? null : await persistence.readCredential(target.account);
+        const credentialRevision = request.scopeChange?.credentialRevision
+            ?? (credential?.revisionSemantics === 'revisioned' ? credential.credentialRevision : null);
+        if (!credentialRevision) return { status: 'unavailable' };
         const response = await persistence.replaceConfiguration(QualifiedConnectedAccountConfigurationPatchV4Schema.parse({
             target: { kind: 'account', ref: target.account }, expectedConfigurationRevision: request.expectedRevision,
-            expectedCredentialRevision: credential.credentialRevision,
+            expectedCredentialRevision: credentialRevision,
+            ...(request.scopeChange ? { scopeChange: request.scopeChange.effect } : {}),
             replacementContentEnvelope: persistence.content.seal('configuration',
                 await persistence.content.resolveAccountMode('fresh-authority'), request.replacement),
         }));

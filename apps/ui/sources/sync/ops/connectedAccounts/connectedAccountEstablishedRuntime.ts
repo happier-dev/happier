@@ -20,7 +20,7 @@ export function createUiConnectedAccountEstablishedMaterializer(input: Readonly<
     persistence: ReturnType<typeof createUiConnectedAccountCredentialPersistence>;
     configuration: OwnerPorts['configuration'];
     configurationOwner: NonNullable<OwnerPorts['configurationOwner']>;
-}>): Pick<UiConnectedAccountAuthenticationRuntime, 'materialize' | 'readConfiguredEndpoints' | 'testConnection'> {
+}>): Pick<UiConnectedAccountAuthenticationRuntime, 'materialize' | 'readConfiguredEndpoints' | 'testConnection' | 'prepareScopeChange'> {
     const { registration } = input.selected;
     const lifetime = registration.accountLifetime;
     const version = registration.pluginVersion;
@@ -100,6 +100,9 @@ export function createUiConnectedAccountEstablishedMaterializer(input: Readonly<
         });
     };
     return {
+        prepareScopeChange(request, signal) {
+            return createOwner().prepareScopeChange(request, signal);
+        },
         testConnection(request) {
             return createOwner().invoke({ ...request, operation: { kind: 'testConnection' } });
         },

@@ -2342,6 +2342,7 @@ export async function startDaemon(
           operation,
         }),
       configurationConsequences: {
+        prepareScopeChange: establishedConnectedAccountRuntimeOwner.prepareScopeChange,
         async assertAvailable() {
           if (!connectedServiceRefreshCoordinator) {
             throw Object.assign(

@@ -167,8 +167,16 @@ const PluginConnectedAccountConfigurationFieldsV2Schema =
 export const PluginConnectedAccountConfigurationV2Schema = lazyZodSchema(() => z.strictObject({
   scope: z.enum(['service', 'account']),
   changeBehavior: z.enum(['refresh', 'reconnect']),
+  scopeSelectionFieldId: z.optional(PluginSettingFieldIdV2Schema),
   fields: PluginConnectedAccountConfigurationFieldsV2Schema,
-}));
+}).check(z.superRefine((configuration, context) => {
+  const fieldId = configuration.scopeSelectionFieldId;
+  if (fieldId !== undefined && (configuration.scope !== 'account'
+      || !configuration.fields.some(field => field.id === fieldId && !field.secret))) {
+    context.addIssue({ code: 'custom', path: ['scopeSelectionFieldId'],
+      message: 'A scope selection names a public Account configuration field.' });
+  }
+})));
 export type PluginConnectedAccountConfigurationV2 =
   z.infer<typeof PluginConnectedAccountConfigurationV2Schema>;
 

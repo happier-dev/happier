@@ -148,6 +148,24 @@ export function createCredentialedConnectedAccountAuthenticationHost(input: Read
         return selected;
     };
     const runtime = (selected: ConnectedAccountPortableRuntimeLease) => selected.authentication.acquire(() => createRuntime(selected));
+    const establishedOwner = (selected: ConnectedAccountPortableRuntimeLease) => {
+        const registry = {
+            connectedAccountContributions: { describe: (ref: typeof selected.ref) => input.contributions.describe(ref) },
+            resolveConnectedAccountRuntime: async (ref: typeof selected.ref) => ref.pluginId === selected.ref.pluginId
+                && ref.localId === selected.ref.localId ? selected : null,
+            connectedAccountRuntimeInvoker: { invokeEstablished: <TOperation extends ConnectedAccountRuntimeEstablishedOperation>(invocation: ConnectedAccountRuntimeEstablishedInvocation<TOperation>) => input.invoker.invokeEstablished({ ...invocation, lease: selected }) },
+        } satisfies ConnectedAccountEstablishedRuntimeRegistry;
+        return createQualifiedConnectedAccountEstablishedRuntimeOwner({
+            credentials: input.credentials, configuration: persistence.configuration,
+            configurationOwner: runtime(selected).configuration,
+            getAccountEncryptionMode: (signal, options) => getAccountEncryptionMode({ ...options, ...(signal ? { signal } : {}) }),
+            reloadController: {
+                async acquireRuntimeRegistry() { return { registry, async release() {} }; },
+                isRuntimeRegistryCurrent: candidate => candidate === registry && selected.isCurrent(),
+            },
+            isAccountRuntimeCurrent: async () => selected.isCurrent() && (!input.operationContext || await input.operationContext.isCurrent()),
+        });
+    };
     const execute = async (selected: ConnectedAccountPortableRuntimeLease, machineId: string | undefined,
         command: ConnectedAccountDaemonCommand, options: AuthenticationOptions,
         record?: ConnectedAccountAttemptTransactionRecord): Promise<ConnectedAccountAttemptResponse> => {
@@ -260,22 +278,7 @@ export function createCredentialedConnectedAccountAuthenticationHost(input: Read
                         if (placement.kind !== 'account') return machineId
                             ? options.native(machineId, command) : unavailable('connected_account_authentication_mode_unavailable');
                         const selected = await select(command.account.service);
-                        const registry = {
-                            connectedAccountContributions: { describe: (ref: typeof selected.ref) => input.contributions.describe(ref) },
-                            resolveConnectedAccountRuntime: async (ref: typeof selected.ref) => ref.pluginId === selected.ref.pluginId
-                                && ref.localId === selected.ref.localId ? selected : null,
-                            connectedAccountRuntimeInvoker: { invokeEstablished: <TOperation extends ConnectedAccountRuntimeEstablishedOperation>(invocation: ConnectedAccountRuntimeEstablishedInvocation<TOperation>) => input.invoker.invokeEstablished({ ...invocation, lease: selected }) },
-                        } satisfies ConnectedAccountEstablishedRuntimeRegistry;
-                        const owner = createQualifiedConnectedAccountEstablishedRuntimeOwner({
-                            credentials: input.credentials, configuration: persistence.configuration,
-                            configurationOwner: runtime(selected).configuration,
-                            getAccountEncryptionMode: (signal, options) => getAccountEncryptionMode({ ...options, ...(signal ? { signal } : {}) }),
-                            reloadController: {
-                                async acquireRuntimeRegistry() { return { registry, async release() {} }; },
-                                isRuntimeRegistryCurrent: candidate => candidate === registry && selected.isCurrent(),
-                            },
-                            isAccountRuntimeCurrent: async () => selected.isCurrent() && (!input.operationContext || await input.operationContext.isCurrent()),
-                        });
+                        const owner = establishedOwner(selected);
                         return { status: 'connectionTested' as const, result: await owner.invoke({ account: command.account,
                             operation: { kind: 'testConnection' }, ...(options.signal ? { signal: options.signal } : {}) }) };
                     } catch (error) { return unavailableFrom(error); }
@@ -332,7 +335,8 @@ export function createCredentialedConnectedAccountAuthenticationHost(input: Read
                         }
                         const replacement = await retained.configuration.replaceForControl({ ...basis,
                             expectedRevision: command.expectedRevision, values: command.values,
-                            secretValues: command.secretValues });
+                            secretValues: command.secretValues,
+                            prepareScopeChange: request => establishedOwner(selected).prepareScopeChange(request, options.signal) });
                         if (replacement.status !== 'committed') return replacement;
                         const { mode: effectiveMode, ...configuration } = replacement.configuration;
                         return { status: 'configurationCommitted' as const, ...basis, mode: effectiveMode, configuration };

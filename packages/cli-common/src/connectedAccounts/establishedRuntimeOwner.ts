@@ -10,7 +10,7 @@ import type { RequestAuthFailureOutcomeV1 } from '@happier-dev/protocol/connect/
 import type { ConnectedServiceCredentialRevisionV1, JsonValue, PluginConnectedAccountAuthenticationModeV2, QualifiedConnectedAccountCredentialPayloadV1, QualifiedConnectedAccountConfigurationSnapshotV4, QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import type { TeamCredentialDirectMaterialPayloadV1 } from '@happier-dev/protocol/teams';
 import type { ConnectedAccountRuntimeConfiguration as PluginConnectedAccountRuntimeConfiguration } from './authenticationTypes.js';
-import { createConnectedAccountConfigurationOwner, parseConnectedAccountConfigurationRecordContent, type ConnectedAccountConfigurationOwner, type ConnectedAccountConfigurationRecord, type ConnectedAccountConfigurationTarget } from './configurationOwner.js';
+import { createConnectedAccountConfigurationOwner, parseConnectedAccountConfigurationRecordContent, type ConnectedAccountConfigurationOwner, type ConnectedAccountConfigurationRecord, type ConnectedAccountConfigurationTarget, type PrepareConnectedAccountScopeChange } from './configurationOwner.js';
 import { resolveQualifiedConnectedAccountCredentialSecrets as resolveCredentialSecrets } from './credentialMaterial.js';
 import { projectConnectedAccountConfiguredEndpoints, type ConnectedAccountConfiguredEndpoint,
   type ConnectedAccountConfiguredOriginAssertion } from './configuredOrigins.js';
@@ -97,6 +97,7 @@ export type QualifiedConnectedAccountScheduledReceipt<K extends 'status' | 'quot
 }>;
 
 export type QualifiedConnectedAccountEstablishedRuntimeOwner<TQuota extends ConnectedAccountRuntimeQuotaBase = ConnectedAccountRuntimeQuotaBase> = Readonly<{
+  prepareScopeChange: PrepareConnectedAccountScopeChange;
   /** One due-account preparation; each operation retains its independent effect guards. */
   invokeScheduledWithReceipts(input: Readonly<{
     account: QualifiedConnectedAccountRef;
@@ -1003,7 +1004,9 @@ export function createConnectedAccountEstablishedRuntimeOwner<
             expectedRuntimeConfigurationRevision:
               runtimeConfigurationRevision,
           }),
-          operation: input.operation,
+          operation: input.operation.kind === 'prepareScopeChange'
+            ? { ...input.operation, request: { ...input.operation.request, selection: initial.credential.metadata.scopeSelection } }
+            : input.operation,
           readCredentialRedactionValue: redaction.readCredentialRedactionValue,
           assertProviderCallAllowed: input.assertProviderCallAllowed,
           context: Object.freeze({
@@ -1459,6 +1462,13 @@ export function createConnectedAccountEstablishedRuntimeOwner<
     readQuotaSourceSnapshot: (input) => runIndependentAccountRead(() => readQuotaSourceSnapshot(input), input.signal),
     invokeDirectMaterial: (input) => runMaterialization(() => invokeDirectMaterial(input), input.signal),
     readConfiguredEndpoints: (input) => runIndependentAccountRead(() => readConfiguredEndpoints(input), input.signal),
+    async prepareScopeChange({ account, expectedConfigurationRevision, values }, signal) {
+      const { result, basis } = await owner.invokeWithReceipt({
+        account, expectedConfigurationRevision, operation: { kind: 'prepareScopeChange', request: { values } },
+        ...(signal ? { signal } : {}),
+      });
+      return { credentialRevision: basis.credentialRevision, decision: result };
+    },
     invokeWithReceipt: (input) => input.operation.kind === 'materialize' || input.operation.kind === 'status'
       ? runMaterialization(() => invokeWithReceipt(input), input.signal)
       : runIndependentAccountRead(() => invokeWithReceipt(input), input.signal),

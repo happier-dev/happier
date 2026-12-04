@@ -78,7 +78,7 @@ export const PLUGIN = definePlugin({
       // No callbackUrl: the attempt uses the Home's Connected Account relay. The Home advertises the public client.
       id: 'oauth', kind: 'oauthAuthorizationCode', credentialKind: 'oauth', title: label('signIn'), scopes: ['openid', 'email', 'profile', 'offline_access'], pkce: 'required',
       outcomeReconciliation: 'none', postAuthenticationFieldIds: ['teamId', 'projectId'],
-      configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
+      configuration: { scope: 'account', changeBehavior: 'reconnect', scopeSelectionFieldId: scopeFields[0].id, fields: [
         { ...scopeFields[0], description: label('signInTeamIdDescription') }, scopeFields[1],
       ] },
     }, {
@@ -89,7 +89,7 @@ export const PLUGIN = definePlugin({
       directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
       fields: [{ id: 'token', title: label('token'), description: label('tokenDescription'), schema: { type: 'string', minLength: 1 }, secret: true }],
       // Left empty, the pasted token lists its teams to choose from.
-      configuration: { scope: 'account', changeBehavior: 'reconnect', fields: scopeFields },
+      configuration: { scope: 'account', changeBehavior: 'refresh', scopeSelectionFieldId: scopeFields[0].id, fields: scopeFields },
     }] } }, runtime: connectedAccountRuntime, accountRuntime: connectedAccountPortableRuntime,
   } },
   machineProvisioners: { [CONTRIBUTION.localId]: MACHINE_PROVISIONER },

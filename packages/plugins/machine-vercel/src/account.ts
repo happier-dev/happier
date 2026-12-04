@@ -89,7 +89,31 @@ async function materialize(
   }
 }
 
+const prepareScopeChange: NonNullable<ConnectedAccountPortableRuntime['prepareScopeChange']> = async ({ values, selection }, context) => {
+  const teamId = values.teamId;
+  if (!identifier(teamId) || (selection?.scopes.length && !selection.scopes.some(scope => scope.id === teamId))) {
+    return { status: 'refused', diagnostic: diagnostic('connected_account_configuration_invalid', 'Choose a listed Vercel team.') };
+  }
+  const token = await context.credentials.get('token', { signal: context.signal });
+  if (!validToken(token)) {
+    return { status: 'refused', diagnostic: diagnostic('vercel_invalid_token', 'Reconnect Vercel to restore the credential.') };
+  }
+  // The membership list can include teams this token cannot use. The exact
+  // team read with the saved credential is the vendor's grant decision.
+  const checked = await probe(token, { teamId }, context, context.signal, context.configuration.target.modeId === 'oauth');
+  if (checked.status !== 'connected') {
+    const { code } = checked.diagnostic;
+    return { status: 'refused', diagnostic: code === 'vercel_missing_permission' || code === 'vercel_scope_unavailable'
+      || code === 'vercel_permissions_update_required'
+      ? diagnostic('scope_switch_requires_reconnect', 'Reconnect Vercel to grant access to this team.')
+      : checked.diagnostic };
+  }
+  return { status: 'accepted', values: { teamId }, selectedScopeId: teamId, organizationId: teamId,
+    ...(checked.displayName ? { displayName: checked.displayName } : {}) };
+};
+
 export const connectedAccountRuntime: ConnectedAccountRuntime = {
+  prepareScopeChange,
   authentication: { modes: { token: { kind: 'manual', async complete(input, context, options) {
     const signal = operationSignal(context, options?.signal);
     signal.throwIfAborted();
@@ -150,6 +174,7 @@ export const connectedAccountRuntime: ConnectedAccountRuntime = {
 export const connectedAccountPortableRuntime: ConnectedAccountPortableRuntime = {
   authentication: connectedAccountRuntime.authentication,
   materialize,
+  prepareScopeChange,
 };
 
 /** Portable Account activation; native health and revocation keep their existing host. */

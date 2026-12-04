@@ -599,28 +599,31 @@ export function createQualifiedConnectedAccountDaemonPersistence(
             service: exactAccountTarget.account.service,
             operation: { kind: 'configuration_write' },
             executeV4: async () => {
-              const credential = await readCredential({
+              const credential = input.scopeChange ? null : await readCredential({
                 token: params.credentials.token,
                 ref: exactAccountTarget.account,
                 requestPurpose: 'connected-accounts:persistence',
               });
               if (
-                !credential
+                !input.scopeChange && (!credential
                 || !sameQualifiedConnectedAccountRef(credential.ref, exactAccountTarget.account)
-                || credential.authenticationModeId !== exactAccountTarget.modeId
+                || credential.authenticationModeId !== exactAccountTarget.modeId)
               ) {
                 return Object.freeze({
                   status: 'conflict' as const,
                   code: 'connected_account_credential_changed',
                 });
               }
+              const credentialRevision = input.scopeChange?.credentialRevision ?? credential?.credentialRevision;
+              if (!credentialRevision) return { status: 'conflict' as const, code: 'connected_account_credential_changed' };
               const accountMode = await resolveAccountMode({ usage: 'fresh-authority' });
               const result = await mutateConfiguration({
                 token: params.credentials.token,
                 patch: {
                   target: accountTarget(exactAccountTarget.account),
                   expectedConfigurationRevision: input.expectedRevision,
-                  expectedCredentialRevision: credential.credentialRevision,
+                  expectedCredentialRevision: credentialRevision,
+                  ...(input.scopeChange ? { scopeChange: input.scopeChange.effect } : {}),
                   replacementContentEnvelope: sealContent({
                     kind: 'configuration',
                     accountMode,

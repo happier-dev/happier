@@ -11628,6 +11628,15 @@ Existing profiles without discovery data omit this field. Use matching 0.3
 Protocol, SDK, Home and app builds for the strict projections. The credential
 record uses its existing metadata storage.
 
+In unreleased 0.3, a Connected Account mode can declare a
+`scopeSelectionFieldId`. The existing configuration replacement asks the
+plugin to check the retained credential for the target scope before the write.
+The optional V4 `scopeChange` field settles the selected ID with the new
+configuration revision. Both fields require matching strict 0.3 readers.
+Vercel clears the old project on a Team switch and returns
+`scope_switch_requires_reconnect` when the retained credential cannot access
+the target Team. The existing credential record stores the selection.
+
 In 0.3 development, the shared plugin UI icon vocabulary accepts `server`,
 `laptop`, `cloud`, `bolt`, `chat`, `undo`, `mic` and `grid`. They are optional
 presentation tokens; surfaces that do not use them keep their earlier marks.

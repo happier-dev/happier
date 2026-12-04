@@ -208,6 +208,9 @@ export function snapshotConnectedAccountEstablishedResult<
         || operation.kind === 'recoveryCredits.consume') {
         return structuredClone(raw) as ConnectedAccountRuntimeEstablishedResult<TOperation, TQuota>;
     }
+    if (operation.kind === 'prepareScopeChange' && (raw as { status?: unknown }).status === 'accepted') {
+        return structuredClone(raw) as ConnectedAccountRuntimeEstablishedResult<TOperation, TQuota>;
+    }
     const result = raw as PluginConnectedAccountRefreshResult | PluginConnectedAccountHealthResult | PluginConnectedAccountRevocationResult;
     const diagnostic = result.diagnostic === undefined ? undefined
         : snapshotConnectedAccountDiagnostic(result.diagnostic, options.redactDiagnosticText);
