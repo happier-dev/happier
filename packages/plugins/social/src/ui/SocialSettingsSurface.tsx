@@ -13,8 +13,8 @@ const developerPortal = {
 export const renderSurface = defineUiSurface(function SocialSettingsSurface({ hostApi }) {
   const t = usePluginTranslation();
   const { accounts, queue, accountsRead, historyRead, retryFailedReads, reloadAccounts } = useSocialData(hostApi);
-  const openAccount = ({ network, id }: SocialAccountFacts) =>
-    hostApi.openConnectedAccounts({ service: socialRef(network), accountId: id }).then(reloadAccounts);
+  const openAccount = ({ network, id, service }: SocialAccountFacts) =>
+    hostApi.openConnectedAccounts({ service: service ?? socialRef(network), accountId: id }).then(reloadAccounts);
   return <>
     {accountsRead?.status === 'rejected' || historyRead?.status === 'rejected'
       ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')} onRetry={retryFailedReads} /> : null}

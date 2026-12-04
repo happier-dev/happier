@@ -16,6 +16,11 @@
       "types": "./dist/manifest.d.ts",
       "default": "./dist/manifest.js"
     },
+    "./hosted": {
+      "happier-source": "./src/hosted.ts",
+      "types": "./dist/hosted.d.ts",
+      "default": "./dist/hosted.js"
+    },
     "./ui": {
       "happier-source": "./src/ui/index.ts",
       "types": "./dist/ui/index.d.ts",

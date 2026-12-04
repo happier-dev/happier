@@ -11,10 +11,15 @@ import {
   applySocialConditionEdit,
   countUnansweredReplies,
   describeSocialWhen,
+  projectSocialCalendar,
+  projectSocialCampaigns,
   projectSocialColumnRows,
   projectSocialPublished,
   projectSocialQueue,
+  shiftSocialCalendarAnchor,
+  socialCalendarRange,
   socialConditionRowId,
+  socialDraftTargets,
   socialPublishedMatches,
   socialQueueMatches,
   socialReplyMatches,
@@ -86,13 +91,13 @@ describe('the Social queue', () => {
     } as const;
     const settledPartial = {
       ...PARTIAL, id: 'reconciled-partial', accountId: account.id, occurrence: undefined, automationEnabled: false,
-      outcome: { status: 'partial', posts: [{ id: 'a', url: 'https://x.com/fathomdev/status/101' }], failedIndex: 1, cause: { code: 'verified_unsent' } },
+      outcome: { status: 'partial', posts: [{ id: 'a', url: 'https://x.com/lumendev/status/101' }], failedIndex: 1, cause: { code: 'verified_unsent' } },
     } as const;
     expect(projectSocialQueue({ posts: [settledFailure, settledPartial], accounts: [account], now: NOW, timeZone: ZONE })).toEqual([]);
     expect(projectSocialPublished({
       accounts: [account],
       posts: [{ ...settledPartial, account: { accountId: account.id, service: { localId: account.network } } }],
-    })).toMatchObject([{ id: 'a', url: 'https://x.com/fathomdev/status/101' }]);
+    })).toMatchObject([{ id: 'a', url: 'https://x.com/lumendev/status/101' }]);
   });
   it('leads with what needs you, then the days posts go out; published and cancelled posts leave it', () => {
     expect(queue.map((post) => [post.id, post.group])).toEqual([
@@ -133,8 +138,8 @@ describe('the Social queue', () => {
       kind: 'partial',
       failedIndex: 2,
       published: [
-        { id: 'a', url: 'https://x.com/fathomdev/status/101' },
-        { id: 'b', url: 'https://x.com/fathomdev/status/102' },
+        { id: 'a', url: 'https://x.com/lumendev/status/101' },
+        { id: 'b', url: 'https://x.com/lumendev/status/102' },
       ],
     });
   });
@@ -144,15 +149,15 @@ describe('the Social queue', () => {
       posts: { needsYou: 3 },
       accounts: [
         {
-          id: 'x-fathomdev',
+          id: 'x-lumendev',
           network: 'x',
-          title: '@fathomdev',
+          title: '@lumendev',
           reconnectRequired: false,
         },
         {
-          id: 'bsky-fathom',
+          id: 'bsky-lumen',
           network: 'bluesky',
-          title: '@fathom.dev',
+          title: '@lumen.dev',
           reconnectRequired: false,
         },
         {
@@ -230,5 +235,82 @@ describe('when a post goes out', () => {
     expect(
       describeSocialWhen(Date.UTC(2026, 10, 30, 8), NOW, 'en-US', ZONE),
     ).toMatchObject({ day: 'date', date: 'Mon, Nov 30' });
+  });
+});
+
+describe('the Social calendar', () => {
+  it('lays a month out Monday first and files each post under the day it goes out in the person zone', () => {
+    const range = socialCalendarRange('month', NOW, ZONE);
+    expect(range.days[0]).toMatchObject({ date: '2026-11-30', inPeriod: false });
+    expect(range.days.at(-1)).toMatchObject({ date: '2027-01-03', inPeriod: false });
+    expect(range.days.length % 7).toBe(0);
+    expect(range.days.find((day) => day.today)?.date).toBe('2026-12-02');
+    const days = projectSocialCalendar({ queue, published: PUBLISHED, range, networks: null, timeZone: ZONE });
+    expect(days.get('2026-12-03')?.map((entry) => [entry.postId, entry.status])).toEqual([
+      ['launch-thread', 'scheduled'],
+    ]);
+    expect(days.get('2026-11-30')?.map((entry) => entry.status)).toEqual(['needsYou']);
+    // Published posts outside the visible month stay out of it.
+    expect([...days.values()].flat().some((entry) => entry.kind === 'published')).toBe(false);
+  });
+
+  it('lays a week out Monday to Sunday and filters by network without dropping a day', () => {
+    const range = socialCalendarRange('week', NOW, ZONE);
+    expect(range.days.map((day) => day.date)).toEqual([
+      '2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06',
+    ]);
+    const bluesky = projectSocialCalendar({ queue, published: PUBLISHED, range, networks: ['bluesky'], timeZone: ZONE });
+    expect([...bluesky.values()].flat().map((entry) => entry.postId)).toEqual(['video-indexer']);
+    expect(range.days.every((day) => day.inPeriod)).toBe(true);
+  });
+
+  it('steps a month or a week from the anchor and keeps today reachable', () => {
+    expect(socialCalendarRange('month', shiftSocialCalendarAnchor('month', NOW, 1, ZONE), ZONE).days
+      .find((day) => day.inPeriod)?.date).toBe('2027-01-01');
+    expect(socialCalendarRange('week', shiftSocialCalendarAnchor('week', NOW, -1, ZONE), ZONE).days[0]?.date)
+      .toBe('2026-11-23');
+  });
+});
+
+describe('Social campaigns', () => {
+  it('gathers the posts that carry one tag, running before ended, with the lists attached to it', () => {
+    const published = projectSocialPublished({
+      accounts: ACCOUNTS,
+      posts: [{
+        id: 'pricing-record', account: { accountId: ACCOUNTS[0]!.id, service: { localId: 'x' } },
+        parts: [{ text: 'Pricing' }], scheduledAt: NOW - 20 * 86_400_000, campaign: 'pricing-1-41',
+        outcome: { status: 'published', posts: [{ id: 'p', url: 'https://x.com/lumendev/status/p' }], publishedAt: NOW - 20 * 86_400_000 },
+      }],
+    });
+    const campaigns = projectSocialCampaigns({ queue, published, now: NOW });
+    expect(campaigns.map((campaign) => [campaign.tag, campaign.state, campaign.scheduled.length, campaign.published.length]))
+      .toEqual([['launch-1-43', 'running', 2, 0], ['pricing-1-41', 'ended', 0, 1]]);
+    expect(campaigns[0]?.keywordListIds).toEqual(['launch-audience']);
+  });
+});
+
+describe('a published post and its site numbers', () => {
+  it('keeps the stored record, campaign and an unmeasured site count apart from provider numbers', () => {
+    const posts = [{
+      id: 'record-1', account: { accountId: ACCOUNTS[0]!.id, service: { localId: 'x' } },
+      parts: [{ text: 'Sent' }], scheduledAt: NOW, campaign: 'launch-1-43',
+      outcome: { status: 'published', posts: [{ id: 'remote', url: 'https://x.com/a/status/remote' }], publishedAt: NOW },
+    }] as const;
+    const [missing] = projectSocialPublished({ accounts: ACCOUNTS, posts, analytics: 'unavailable' });
+    expect(missing).toMatchObject({ id: 'remote', recordId: 'record-1', campaign: 'launch-1-43', metrics: null,
+      site: { status: 'notMeasured', reason: 'analyticsMissing' } });
+    const [connected] = projectSocialPublished({ accounts: ACCOUNTS, posts, analytics: 'available' });
+    expect(connected?.site).toEqual({ status: 'notMeasured', reason: 'noAttribution' });
+  });
+});
+
+describe('a draft adapted per network', () => {
+  it('counts the draft in each network unit and says which networks are near or past their limit', () => {
+    const targets = socialDraftTargets({ text: 'x'.repeat(290), accounts: ACCOUNTS, selected: ACCOUNTS.map((account) => account.id) });
+    expect(targets.map((target) => [target.account.network, target.count, target.max, target.state])).toEqual([
+      ['x', 290, 280, 'over'], ['bluesky', 290, 300, 'near'], ['linkedin', null, null, 'unknown'],
+    ]);
+    expect(socialDraftTargets({ text: 'Hello', accounts: ACCOUNTS, selected: [ACCOUNTS[0]!.id] })
+      .map((target) => target.state)).toEqual(['ok']);
   });
 });

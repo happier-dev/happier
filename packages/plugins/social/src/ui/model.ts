@@ -1,3 +1,6 @@
+import { measureApprovalPostLength } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import type { Article } from '../providers/contract.js';
+import { SOCIAL_PLUGIN_ID } from '../actionIds.js';
 import type { scheduledPublicationClaim } from '../postRecords.js';
 
 /**
@@ -9,19 +12,20 @@ import type { scheduledPublicationClaim } from '../postRecords.js';
  * failed fire with its typed refusal). The plugin never mirrors scheduled or missed state; it reads it.
  */
 
-export type SocialNetwork = 'x' | 'linkedin' | 'bluesky';
+export type SocialNetwork = string;
 
 /** One connected account as Settings and the Growth column name it. */
 export type SocialAccountFacts = Readonly<{
   /** The Connected Account id (`QualifiedConnectedAccountRef.accountId`). */
   id: string;
   network: SocialNetwork;
+  service?: Readonly<{ pluginId: string; localId: string }>;
   handle: string;
   displayName: string;
   profileUrl?: string;
   /** The Connected Account owner's health: a refresh token was refused or a sign-in expired (AI-7). */
   reconnectRequired: boolean;
-  /** What the Connected Account owner says about the connection ("your X app “Fathom for Happier”"). */
+  /** What the Connected Account owner says about the connection ("your X app “Lumen for Happier”"). */
   connectionNote?: string;
   /** The network's own limit and unit, as `account.info` reads it (the publisher's `too_long` owner). */
   constraints?: Readonly<{ maxLength: number; lengthUnit: 'chars' | 'graphemes' | 'weighted'; replyReadSupported?: boolean; replyWriteSupported?: boolean }>;
@@ -35,6 +39,7 @@ export type SocialMediaFacts = Readonly<{
 }>;
 export type SocialPartFacts = Readonly<{
   text: string;
+  article?: Article;
   media?: readonly SocialMediaFacts[];
 }>;
 export type SocialPublishedPostRef = Readonly<{ id: string; url: string; cid?: string }>;
@@ -68,6 +73,7 @@ export type SocialOccurrenceFacts =
 export type SocialScheduledPostFacts = Readonly<{
   id: string;
   accountId: string;
+  service?: SocialAccountFacts['service'];
   parts: readonly SocialPartFacts[];
   scheduledAt: number;
   outcome: SocialOutcome | null;
@@ -76,6 +82,9 @@ export type SocialScheduledPostFacts = Readonly<{
   occurrence?: SocialOccurrenceFacts;
   /** The Machine whose daemon sends it (`homeMachineId`'s name). */
   machineName: string;
+  /** The optional campaign tag and the Account Keyword Lists attached with it (`scheduled-posts` record fields). */
+  campaign?: string;
+  keywordListIds?: readonly string[];
 }>;
 
 /** Why a queued post needs the person, with the recovery each state offers (AI-5, AI-6, AI-8, AI-11). */
@@ -114,6 +123,8 @@ export type SocialQueuedPost = Readonly<{
   machineName: string;
   group: SocialQueueGroupKey;
   attention: SocialPostAttention | null;
+  campaign?: string;
+  keywordListIds?: readonly string[];
 }>;
 
 export type SocialReply = Readonly<{
@@ -125,21 +136,38 @@ export type SocialReply = Readonly<{
   answered: boolean;
 }>;
 
+/** What the network itself reports for a post (`published-metrics`): only the counts it has, with when it read them. */
 export type SocialPostMetrics = Readonly<{
-  views: number;
-  likes: number;
-  reposts: number;
-  siteClicks: number;
+  asOf: number;
+  counts: Readonly<Record<string, number>>;
 }>;
 
+/**
+ * Site visits and sign-ups a post brought, as Happier Analytics measures them by its tagged link. Never folded into
+ * the network's own numbers, and never a 0 when nothing measured it: `analyticsMissing` when Analytics is not
+ * installed, `noAttribution` when it is but holds no measurement for this post.
+ */
+export type SocialSiteAttribution =
+  | Readonly<{ status: 'measured'; siteClicks: number; signUps?: number; asOf: number }>
+  | Readonly<{ status: 'notMeasured'; reason: 'analyticsMissing' | 'noAttribution' }>;
+
+/** Whether an optional plugin's Actions were discovered at runtime (the degradation matrix's typed `unavailable`). */
+export type SocialOptionalPlugin = 'available' | 'unavailable';
+
 export type SocialPublishedPost = Readonly<{
+  /** The network's id for the first post. */
   id: string;
+  /** The stored `scheduled-posts` row, the identity every Social Action takes. */
+  recordId: string;
   account: SocialAccountFacts;
   parts: readonly SocialPartFacts[];
   publishedAt: number;
   url: string;
   metrics: SocialPostMetrics | null;
+  site: SocialSiteAttribution;
   replies: readonly SocialReply[];
+  campaign?: string;
+  keywordListIds?: readonly string[];
 }>;
 
 const DAY = 86_400_000;
@@ -232,21 +260,31 @@ function attentionOf(
 /** Both immediate and scheduled receipts are returned by Social's history Action. */
 export function projectSocialPublished(input: Readonly<{
   posts: readonly Readonly<{
-    account: Readonly<{ accountId: string; service: Readonly<{ localId: string }> }>;
+    id: string;
+    account: Readonly<{ accountId: string; service: Readonly<{ localId: string; pluginId?: string }> }>;
     parts: readonly SocialPartFacts[];
     scheduledAt: number;
     outcome: SocialOutcome | null;
+    campaign?: string;
+    keywordListIds?: readonly string[];
   }>[];
   accounts: readonly SocialAccountFacts[];
+  /** Whether Happier Analytics is installed; absent, the post's site numbers read as not measured by Analytics. */
+  analytics?: SocialOptionalPlugin;
 }>): readonly SocialPublishedPost[] {
-  const accounts = new Map(input.accounts.map(account => [`${account.network}:${account.id}`, account]));
+  const accounts = new Map(input.accounts.map(account => [accountKey(account.id, account.network, account.service?.pluginId), account]));
+  const site: SocialSiteAttribution = { status: 'notMeasured',
+    reason: input.analytics === 'available' ? 'noAttribution' : 'analyticsMissing' };
   return input.posts.flatMap(post => {
-    const account = accounts.get(`${post.account.service.localId}:${post.account.accountId}`);
+    const account = accounts.get(accountKey(post.account.accountId, post.account.service.localId, post.account.service.pluginId));
     const outcome = post.outcome;
     if (!account || !outcome || !('posts' in outcome) || !outcome.posts?.[0]) return [];
     const { id, url } = outcome.posts[0];
-    return [{ id, account, parts: post.parts.slice(0, outcome.posts.length),
-      publishedAt: ('publishedAt' in outcome ? outcome.publishedAt : undefined) ?? post.scheduledAt, url, metrics: null, replies: [] }];
+    return [{ id, recordId: post.id, account, parts: post.parts.slice(0, outcome.posts.length),
+      publishedAt: ('publishedAt' in outcome ? outcome.publishedAt : undefined) ?? post.scheduledAt, url,
+      metrics: null, site, replies: [],
+      ...(post.campaign === undefined ? {} : { campaign: post.campaign }),
+      ...(post.keywordListIds === undefined ? {} : { keywordListIds: post.keywordListIds }) }];
   }).sort((left, right) => right.publishedAt - left.publishedAt);
 }
 
@@ -254,6 +292,10 @@ export function projectSocialPublished(input: Readonly<{
  * The Queue: every post still owed to the person or the network. Published posts leave it; a cancelled post leaves
  * it; anything that needs the person leads, oldest first, then the rest by the day it goes out.
  */
+function accountKey(id: string, network: string, pluginId = SOCIAL_PLUGIN_ID) {
+  return JSON.stringify([pluginId, network, id]);
+}
+
 export function projectSocialQueue(
   input: Readonly<{
     posts: readonly SocialScheduledPostFacts[];
@@ -265,9 +307,10 @@ export function projectSocialQueue(
   const accounts = new Map(
     input.accounts.map((account) => [account.id, account]),
   );
+  const qualifiedAccounts = new Map(input.accounts.map(account => [accountKey(account.id, account.network, account.service?.pluginId), account]));
   const queued: SocialQueuedPost[] = [];
   for (const post of input.posts) {
-    const account = accounts.get(post.accountId);
+    const account = post.service ? qualifiedAccounts.get(accountKey(post.accountId, post.service.localId, post.service.pluginId)) : accounts.get(post.accountId);
     if (account === undefined) continue;
     if (
       post.outcome?.status === 'published' ||
@@ -284,6 +327,8 @@ export function projectSocialQueue(
       scheduledAt: post.scheduledAt,
       machineName: post.machineName,
       attention,
+      ...(post.campaign === undefined ? {} : { campaign: post.campaign }),
+      ...(post.keywordListIds === undefined ? {} : { keywordListIds: post.keywordListIds }),
       group:
         attention !== null
           ? 'needsYou'
@@ -509,4 +554,235 @@ export function socialThreadLength(
   post: Readonly<{ parts: readonly SocialPartFacts[] }>,
 ): number {
   return post.parts.length;
+}
+
+// ---- the Calendar: the same queue and receipts on their dates (Month | Week), filtered by network ----
+
+export type SocialCalendarView = 'month' | 'week';
+export type SocialCalendarDay = Readonly<{
+  /** The calendar date in the person's zone, `YYYY-MM-DD`. */
+  date: string;
+  /** Day of the month. */
+  dayOfMonth: number;
+  /** In the month or week being shown; a month grid's leading and trailing days are not. */
+  inPeriod: boolean;
+  today: boolean;
+  past: boolean;
+  weekend: boolean;
+}>;
+export type SocialCalendarRange = Readonly<{
+  view: SocialCalendarView;
+  /** The instant the range was laid out from; Previous and Next step it. */
+  anchor: number;
+  days: readonly SocialCalendarDay[];
+}>;
+export type SocialCalendarStatus = 'published' | 'scheduled' | 'needsYou' | 'failed';
+export type SocialCalendarEntry = Readonly<{
+  /** `queue:<id>` or `published:<recordId>`: one key per post on the grid. */
+  key: string;
+  kind: 'queued' | 'published';
+  postId: string;
+  at: number;
+  account: SocialAccountFacts;
+  text: string;
+  status: SocialCalendarStatus;
+  campaign?: string;
+}>;
+
+function zonedDate(at: number, timeZone: string): Readonly<{ year: number; month: number; day: number }> {
+  const parts = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(at);
+  const value = (type: string) => Number(parts.find((part) => part.type === type)?.value);
+  return { year: value('year'), month: value('month'), day: value('day') };
+}
+
+const pad = (value: number) => String(value).padStart(2, '0');
+function dateKeyOfUtcDay(utcDay: number): string {
+  const date = new Date(utcDay);
+  return `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
+}
+
+/** The calendar date of an instant in the person's zone, `YYYY-MM-DD`. */
+export function socialCalendarDate(at: number, timeZone: string): string {
+  const { year, month, day } = zonedDate(at, timeZone);
+  return `${year}-${pad(month)}-${pad(day)}`;
+}
+
+/**
+ * The days a Month or Week view shows around `anchor`, Monday first. A month runs from the Monday on or before its
+ * first day to the Sunday on or after its last, so every row is a whole week.
+ */
+export function socialCalendarRange(view: SocialCalendarView, anchor: number, timeZone: string, now = anchor): SocialCalendarRange {
+  const { year, month, day } = zonedDate(anchor, timeZone);
+  const today = socialCalendarDate(now, timeZone);
+  const mondayIndex = (utcDay: number) => (new Date(utcDay).getUTCDay() + 6) % 7;
+  let first: number;
+  let last: number;
+  if (view === 'month') {
+    const start = Date.UTC(year, month - 1, 1);
+    const end = Date.UTC(year, month, 0);
+    first = start - mondayIndex(start) * DAY;
+    last = end + (6 - mondayIndex(end)) * DAY;
+  } else {
+    const at = Date.UTC(year, month - 1, day);
+    first = at - mondayIndex(at) * DAY;
+    last = first + 6 * DAY;
+  }
+  const days: SocialCalendarDay[] = [];
+  for (let utcDay = first; utcDay <= last; utcDay += DAY) {
+    const date = new Date(utcDay);
+    const key = dateKeyOfUtcDay(utcDay);
+    days.push({
+      date: key,
+      dayOfMonth: date.getUTCDate(),
+      inPeriod: view === 'week' || date.getUTCMonth() === month - 1,
+      today: key === today,
+      past: key < today,
+      weekend: mondayIndex(utcDay) >= 5,
+    });
+  }
+  return { view, anchor, days };
+}
+
+/** The anchor one month or one week before (`-1`) or after (`1`) the given one, at the same wall-clock day. */
+export function shiftSocialCalendarAnchor(view: SocialCalendarView, anchor: number, step: number, timeZone: string): number {
+  const { year, month, day } = zonedDate(anchor, timeZone);
+  const offset = anchor - Date.UTC(year, month - 1, day);
+  if (view === 'week') return anchor + step * 7 * DAY;
+  // Clamp to the 1st so a 31st never skips a short month.
+  return Date.UTC(year, month - 1 + step, 1) + offset;
+}
+
+function calendarStatus(post: SocialQueuedPost): SocialCalendarStatus {
+  if (post.attention === null) return 'scheduled';
+  return post.attention.kind === 'failed' || post.attention.kind === 'mediaMissing' ? 'failed' : 'needsYou';
+}
+
+/**
+ * Each visible day's posts in time order: queued posts at their scheduled time with their queue state, published
+ * posts at the time they went out. `networks` keeps only those networks; `null` keeps all. Days outside the range
+ * are not projected, so a range read stays proportional to what the grid shows.
+ */
+export function projectSocialCalendar(input: Readonly<{
+  queue: readonly SocialQueuedPost[];
+  published: readonly SocialPublishedPost[];
+  range: SocialCalendarRange;
+  networks: readonly SocialNetwork[] | null;
+  timeZone: string;
+}>): ReadonlyMap<string, readonly SocialCalendarEntry[]> {
+  const { timeZone } = input;
+  const visible = new Set(input.range.days.map((day) => day.date));
+  const wanted = input.networks === null ? null : new Set(input.networks);
+  const days = new Map<string, SocialCalendarEntry[]>();
+  const add = (entry: SocialCalendarEntry) => {
+    if (wanted !== null && !wanted.has(entry.account.network)) return;
+    const date = socialCalendarDate(entry.at, timeZone);
+    if (!visible.has(date)) return;
+    const list = days.get(date) ?? [];
+    list.push(entry);
+    days.set(date, list);
+  };
+  for (const post of input.queue) {
+    add({ key: `queue:${post.id}`, kind: 'queued', postId: post.id, at: post.scheduledAt, account: post.account,
+      text: post.parts[0]?.text ?? '', status: calendarStatus(post),
+      ...(post.campaign === undefined ? {} : { campaign: post.campaign }) });
+  }
+  for (const post of input.published) {
+    add({ key: `published:${post.recordId}`, kind: 'published', postId: post.recordId, at: post.publishedAt,
+      account: post.account, text: post.parts[0]?.text ?? '', status: 'published',
+      ...(post.campaign === undefined ? {} : { campaign: post.campaign }) });
+  }
+  for (const list of days.values()) list.sort((left, right) => left.at - right.at);
+  return days;
+}
+
+/** The networks that have a connected account, in the order the person connected them, for the Calendar's chips. */
+export function socialNetworksOf(accounts: readonly SocialAccountFacts[]): readonly SocialNetwork[] {
+  return [...new Set(accounts.map((account) => account.network))];
+}
+
+// ---- Campaigns: one tag over scheduled and published posts ----
+
+export type SocialCampaign = Readonly<{
+  tag: string;
+  /** Running while anything is still queued for it or it went out within the last week; ended otherwise. */
+  state: 'running' | 'ended';
+  first: number;
+  last: number;
+  scheduled: readonly SocialQueuedPost[];
+  published: readonly SocialPublishedPost[];
+  /** The Account Keyword Lists attached on any of its posts, first attachment first. */
+  keywordListIds: readonly string[];
+}>;
+
+export function projectSocialCampaigns(input: Readonly<{
+  queue: readonly SocialQueuedPost[];
+  published: readonly SocialPublishedPost[];
+  now: number;
+}>): readonly SocialCampaign[] {
+  const byTag = new Map<string, { scheduled: SocialQueuedPost[]; published: SocialPublishedPost[]; lists: string[] }>();
+  const entry = (tag: string) => {
+    const found = byTag.get(tag) ?? { scheduled: [], published: [], lists: [] };
+    byTag.set(tag, found);
+    return found;
+  };
+  const attach = (lists: string[], ids: readonly string[] | undefined) => {
+    for (const id of ids ?? []) if (!lists.includes(id)) lists.push(id);
+  };
+  for (const post of input.queue) {
+    if (post.campaign === undefined) continue;
+    const found = entry(post.campaign);
+    found.scheduled.push(post);
+    attach(found.lists, post.keywordListIds);
+  }
+  for (const post of input.published) {
+    if (post.campaign === undefined) continue;
+    const found = entry(post.campaign);
+    found.published.push(post);
+    attach(found.lists, post.keywordListIds);
+  }
+  const campaigns = [...byTag].map(([tag, found]): SocialCampaign => {
+    const times = [...found.scheduled.map((post) => post.scheduledAt), ...found.published.map((post) => post.publishedAt)];
+    const first = Math.min(...times);
+    const last = Math.max(...times);
+    return {
+      tag,
+      state: found.scheduled.length > 0 || last >= input.now - 7 * DAY ? 'running' : 'ended',
+      first, last,
+      scheduled: [...found.scheduled].sort((left, right) => left.scheduledAt - right.scheduledAt),
+      published: [...found.published].sort((left, right) => right.publishedAt - left.publishedAt),
+      keywordListIds: found.lists,
+    };
+  });
+  return campaigns.sort((left, right) =>
+    (left.state === right.state ? 0 : left.state === 'running' ? -1 : 1) || right.last - left.last);
+}
+
+// ---- the Composer: one draft, each selected account's own count in its network's unit ----
+
+export type SocialDraftTarget = Readonly<{
+  account: SocialAccountFacts;
+  /** The draft's length in the network's own unit; `null` when the account's limits are not known yet. */
+  count: number | null;
+  max: number | null;
+  /** `near` within 10% of the limit, `over` past it (the publisher refuses `too_long`). */
+  state: 'ok' | 'near' | 'over' | 'unknown';
+}>;
+
+/** A share of the limit past which a counter turns amber; the shared thread preview uses the same share. */
+const NEAR_LIMIT = 0.9;
+
+export function socialDraftTargets(input: Readonly<{
+  text: string;
+  accounts: readonly SocialAccountFacts[];
+  selected: readonly string[];
+}>): readonly SocialDraftTarget[] {
+  const chosen = new Set(input.selected);
+  return input.accounts.filter((account) => chosen.has(account.id)).map((account) => {
+    const constraints = account.constraints;
+    if (constraints === undefined) return { account, count: null, max: null, state: 'unknown' as const };
+    const count = measureApprovalPostLength(input.text, constraints.lengthUnit);
+    const max = constraints.maxLength;
+    return { account, count, max,
+      state: count > max ? 'over' as const : count > max * NEAR_LIMIT ? 'near' as const : 'ok' as const };
+  });
 }

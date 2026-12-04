@@ -63,6 +63,71 @@ describe('a shared link', () => {
   });
 });
 
+describe('a shared link on the newer networks', () => {
+  it('frames Mastodon, Facebook, Threads and DEV cards and says Instagram caption links cannot be tapped', () => {
+    const rich = (network: 'mastodon' | 'facebook' | 'threads' | 'devto' | 'instagram') =>
+      mountThroughReactNativeWeb(
+        <HappierSocialCardPreview theme={theme} card={card} form="rich" network={network} testID="share" />,
+      );
+    const mounts = {
+      mastodon: rich('mastodon'),
+      facebook: rich('facebook'),
+      threads: rich('threads'),
+      devto: rich('devto'),
+      instagram: rich('instagram'),
+    };
+    try {
+      for (const network of ['mastodon', 'facebook', 'threads', 'devto'] as const) {
+        expect(find(mounts[network].container, 'share-image')).not.toBeNull();
+        expect(mounts[network].container.textContent).toContain(card.title);
+      }
+      // Mastodon unfurls the page's description like Bluesky; Facebook and Threads name the page only.
+      expect(mounts.mastodon.container.textContent).toContain(card.description);
+      expect(mounts.facebook.container.textContent).not.toContain(card.description);
+      // Instagram draws no link card: a caption link is plain text there, and the preview says so.
+      expect(find(mounts.instagram.container, 'share-image')).toBeNull();
+      expect(find(mounts.instagram.container, 'share-untappable')?.textContent).toBe(
+        'Links in captions can’t be tapped on Instagram.',
+      );
+    } finally {
+      for (const mount of Object.values(mounts)) mount.unmount();
+    }
+  });
+});
+
+describe('media in each network frame', () => {
+  it('sets Instagram media square by default and honours an explicit Reel frame', () => {
+    const mount = mountThroughReactNativeWeb(
+      <HappierSocialThreadPreview
+        theme={theme}
+        author={{ name: 'Fathom' }}
+        network="instagram"
+        parts={[
+          { text: 'Carousel', media: [{ name: 'slide-1.png', kind: 'image' }] },
+          { text: 'Reel', media: [{ name: 'reel.mp4', kind: 'video', frame: 'reel' }] },
+        ]}
+        testID="ig"
+      />,
+    );
+    const landscape = mountThroughReactNativeWeb(
+      <HappierSocialThreadPreview
+        theme={theme}
+        author={{ name: 'Fathom' }}
+        parts={[{ text: 'Post', media: [{ name: 'hero.png', kind: 'image' }] }]}
+        testID="x"
+      />,
+    );
+    try {
+      expect(find(mount.container, 'ig-part-0-media-0')?.getAttribute('data-frame')).toBe('square');
+      expect(find(mount.container, 'ig-part-1-media-0')?.getAttribute('data-frame')).toBe('reel');
+      expect(find(landscape.container, 'x-part-0-media-0')?.getAttribute('data-frame')).toBe('landscape');
+    } finally {
+      mount.unmount();
+      landscape.unmount();
+    }
+  });
+});
+
 describe('a thread as it goes out', () => {
   const parts = [
     {

@@ -3,36 +3,37 @@ import { posix } from 'node:path';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { SOCIAL_GRANT_KEY, type SocialGrant } from './accounts.js';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
+import { SOCIAL_GRANT_KEY } from './accounts.js';
 import { SOCIAL_PLUGIN_ID, SOCIAL_PURPOSE } from './actionIds.js';
 import { collection, hashBytes, hashContent, parts as partsSchema, recordPublication, type StoredAttachment, type StoredPart } from './postRecords.js';
-import { blueskyAdapter, linkedinAdapter, publishThread, validateParts, xAdapter } from './providers.js';
+import { publishThread, validateParts } from './providers.js';
+import { openNativeProvider, nativeProviders } from './providerRegistry.js';
+import { contributedDescriptors, openContributedProvider } from './contributedProviders.js';
 import { refusal, type Adapter, type Media } from './providers/contract.js';
 
 type DraftPart = ReturnType<typeof partsSchema.parse>[number];
 
-export async function selectedAccount(context: PluginInvocationContext) {
+export type ProviderOperand = { contributedAccount?: QualifiedConnectedAccountRef; account?: unknown };
+export async function selectedAccount(context: PluginInvocationContext, input: ProviderOperand = {}): Promise<QualifiedConnectedAccountRef> {
+    if (input.contributedAccount) {
+        if (input.account !== undefined || input.contributedAccount.service.pluginId === SOCIAL_PLUGIN_ID) throw refusal('invalid_input');
+        return input.contributedAccount;
+    }
     const binding = await context.services.connectedAccounts.getBinding(SOCIAL_PURPOSE, { signal: context.signal });
     if (!binding || binding.account.service.pluginId !== SOCIAL_PLUGIN_ID) throw refusal('reconnect_required');
     return binding.account;
 }
 
 export async function provider(context: PluginInvocationContext, account: Awaited<ReturnType<typeof selectedAccount>>): Promise<Adapter> {
+    if (account.service.pluginId !== SOCIAL_PLUGIN_ID) return openContributedProvider(context, account);
     const { connectedAccounts, http } = context.services;
     const { signal } = context;
     const material = await connectedAccounts.materialize(SOCIAL_PURPOSE, { kind: 'environment', keys: [SOCIAL_GRANT_KEY] }, {
         signal, expectedAccount: account,
     });
     if (material.kind !== 'environment' || !material.env[SOCIAL_GRANT_KEY]) throw refusal('reconnect_required');
-    // Material is produced by this plugin's Connected Account runtime.
-    const grant = JSON.parse(material.env[SOCIAL_GRANT_KEY]) as SocialGrant;
-    const io = { http, signal };
-    switch (account.service.localId) {
-        case 'x': if ('token' in grant) return xAdapter(io, grant); break;
-        case 'linkedin': if ('token' in grant) return linkedinAdapter(io, grant); break;
-        case 'bluesky': if ('session' in grant) return blueskyAdapter(io, grant.serviceUrl, grant.session); break;
-    }
-    throw refusal('reconnect_required');
+    return openNativeProvider(account.service.localId, material.env[SOCIAL_GRANT_KEY], { http, signal });
 }
 
 const mediaTypes = new Map<string, Media['type']>([
@@ -66,6 +67,7 @@ export async function localParts(drafts: readonly StoredPart[], context: PluginI
     const { signal } = context;
     return Promise.all(drafts.map(async part => ({
         text: part.text,
+        article: part.article,
         media: await Promise.all((part.media ?? []).map(async attachment => {
             const { path, sha256: expectedHash } = attachment;
             const relativePath = path.replaceAll('\\', '/');
@@ -94,6 +96,9 @@ export async function localParts(drafts: readonly StoredPart[], context: PluginI
             let bytes = stat instanceof Uint8Array ? Promise.resolve(stat) : undefined;
             return {
                 name: posix.basename(relativePath), type, size, altText: attachment.altText, snapshot,
+                ...(attachment.artifactId && attachment.artifactRevision ? { artifact: {
+                    artifactId: attachment.artifactId, revision: attachment.artifactRevision,
+                } } : {}),
                 async read(start: number, end: number) {
                     bytes ??= fs.readFile(file, { signal, maxBytes: size }).catch(error => {
                         if (expectedHash && isPluginError(error) && error.code === 'plugin_fs_too_large') {
@@ -160,14 +165,25 @@ export async function snapshotParts(
     })));
 }
 
-export async function accountInfo(_input: unknown, context: PluginInvocationContext) {
-    const adapter = await provider(context, await selectedAccount(context));
+export async function listProviders(_input: unknown, context: PluginInvocationContext) {
+    return { providers: [
+        ...nativeProviders.map(descriptor => ({ ...descriptor, service: { pluginId: SOCIAL_PLUGIN_ID, localId: descriptor.id } })),
+        ...await contributedDescriptors(context),
+    ] };
+}
+
+export async function accountInfo(input: ProviderOperand, context: PluginInvocationContext) {
+    const adapter = await provider(context, await selectedAccount(context, input));
     const { provider: name, handle, displayName, profileUrl, constraints } = adapter.info;
     return { provider: name, handle, displayName, profileUrl, constraints };
 }
 
-export async function publish({ parts, contentHash }: { parts: readonly DraftPart[]; contentHash?: string }, context: PluginInvocationContext) {
-    const account = await selectedAccount(context);
+export async function publish(input: ProviderOperand & {
+    parts: readonly DraftPart[]; contentHash?: string; campaign?: string; keywordListIds?: readonly string[];
+}, context: PluginInvocationContext) {
+    const { parts, contentHash, campaign, keywordListIds } = input;
+    const account = await selectedAccount(context, input);
+    const id = randomUUID();
     const store = collection(context);
     const { invokedAtMs, signal } = context;
     const draft = await localParts(parts, context);
@@ -175,25 +191,35 @@ export async function publish({ parts, contentHash }: { parts: readonly DraftPar
     if (contentHash !== undefined && hashContent(storedParts) !== contentHash) {
         throw refusal('content_hash_mismatch');
     }
-    const outcome = await publishThread(() => provider(context, account), draft);
+    const outcome = await publishThread(() => provider(context, account), draft, [], { key: context.invocationId ?? id });
     return recordPublication(outcome, invokedAtMs, receipt => store.put({
-        id: randomUUID(), account, parts: storedParts, scheduledAt: invokedAtMs, automationId: null, outcome: receipt,
+        id, account, parts: storedParts, scheduledAt: invokedAtMs, automationId: null, outcome: receipt,
+        ...(campaign === undefined ? {} : { campaign }), ...(keywordListIds === undefined ? {} : { keywordListIds }),
         ...(contentHash === undefined ? {} : { contentHash }),
     }, { expectedRevision: 'absent', signal }));
 }
 
-export async function replies({ postId, cursor }: { postId: string; cursor?: string }, context: PluginInvocationContext) {
-    const adapter = await provider(context, await selectedAccount(context));
-    return adapter.listReplies(postId, cursor);
+export async function replies(input: ProviderOperand & { postId: string; cursor?: string }, context: PluginInvocationContext) {
+    const adapter = await provider(context, await selectedAccount(context, input));
+    if (!adapter.listReplies || !adapter.info.constraints.replyReadSupported) throw refusal('unsupported_by_provider');
+    return adapter.listReplies(input.postId, input.cursor);
 }
 
-export async function reply({ postId, parentCommentId, part, contentHash }: {
+export async function reply(input: ProviderOperand & {
     postId: string; parentCommentId?: string; part: DraftPart; contentHash?: string;
 }, context: PluginInvocationContext) {
-    const adapter = await provider(context, await selectedAccount(context));
+    const { postId, parentCommentId, part, contentHash } = input;
+    const adapter = await provider(context, await selectedAccount(context, input));
+    if (!adapter.reply || adapter.info.constraints.replyWriteSupported === false) throw refusal('unsupported_by_provider');
     const draft = await localParts([part], context);
     if (contentHash !== undefined && contentHash !== hashContent(await hashParts([part], draft))) throw refusal('content_hash_mismatch');
     const [prepared] = draft;
     validateParts(adapter, [prepared!]);
-    return adapter.reply(parentCommentId ?? postId, prepared!, parentCommentId === undefined ? undefined : postId);
+    return adapter.reply(parentCommentId ?? postId, prepared!, parentCommentId === undefined ? undefined : postId, context.invocationId);
+}
+
+export async function publishedMetrics(input: ProviderOperand & { postId: string }, context: PluginInvocationContext) {
+    const adapter = await provider(context, await selectedAccount(context, input));
+    if (!adapter.readPostMetrics) return { status: 'unsupported' as const };
+    return { status: 'available' as const, ...await adapter.readPostMetrics(input.postId) };
 }

@@ -25,6 +25,7 @@ import {
   applySocialConditionEdit,
   countSocialNeedsYou,
   countUnansweredReplies,
+  projectSocialCampaigns,
   socialCalendarDays,
   socialConditionRowId,
   socialPublishedMatches,
@@ -33,7 +34,9 @@ import {
   SOCIAL_QUEUE_GROUPS,
   type SocialAccountFacts,
   type SocialCondition,
+  type SocialCalendarEntry,
   type SocialFilterFieldId,
+  type SocialOptionalPlugin,
   type SocialPartFacts,
   type SocialPublishedPost,
   type SocialQueuedPost,
@@ -45,6 +48,9 @@ import {
   type SocialNetworkMark,
   type SocialPostIntents,
 } from './PostDetail.js';
+import { SocialCalendar } from './SocialCalendar.js';
+import { SocialCampaigns, type SocialCampaignIntents } from './SocialCampaigns.js';
+import { SocialComposer, type SocialComposerIntents } from './SocialComposer.js';
 import {
   accountTitle,
   attentionWords,
@@ -55,7 +61,16 @@ import {
   type SocialTranslate,
 } from './postWords.js';
 
-export type SocialPostsTab = 'queue' | 'published' | 'replies';
+export type SocialPostsTab = 'queue' | 'calendar' | 'campaigns' | 'published' | 'replies';
+const TABS: readonly SocialPostsTab[] = ['queue', 'calendar', 'campaigns', 'published', 'replies'];
+
+/** The optional plugins Social reaches only through runtime Action discovery; absent ones degrade in place. */
+export type SocialOptionalPlugins = Readonly<{
+  design: SocialOptionalPlugin;
+  seo: SocialOptionalPlugin;
+  analytics: SocialOptionalPlugin;
+}>;
+const NO_OPTIONAL_PLUGINS: SocialOptionalPlugins = { design: 'unavailable', seo: 'unavailable', analytics: 'unavailable' };
 
 export type SocialPostsPageProps = Readonly<{
   accounts: readonly SocialAccountFacts[];
@@ -69,6 +84,13 @@ export type SocialPostsPageProps = Readonly<{
   networkMark: SocialNetworkMark;
   initialTab?: SocialPostsTab;
   initialConditions?: readonly SocialCondition[];
+  /** Which optional plugins were discovered; absent, each reads as not installed. */
+  plugins?: SocialOptionalPlugins;
+  /** Present when the page can publish and schedule a new post itself: the header then offers New post. */
+  composer?: Omit<SocialComposerIntents, 'close'>;
+  campaignIntents?: SocialCampaignIntents;
+  /** Open the composer first (a Session journey that asks for a new post). */
+  initialCompose?: boolean;
 }>;
 
 /** What every tab reads besides the page's props: the one search and filter, and whether the page is a phone's width. */
@@ -535,10 +557,11 @@ function dayKey(at: number, clock: SocialClock): string {
 /** A published post's quiet facts: its two headline numbers and its replies, with the new ones said. */
 function publishedFacts(t: SocialTranslate, post: SocialPublishedPost, locale: string): string {
   const waiting = post.replies.filter((reply) => !reply.answered).length;
-  const metrics = post.metrics === null ? null
+  const { views, likes } = post.metrics?.counts ?? {};
+  const metrics = views === undefined || likes === undefined ? null
     : t('plugins.social.published.metrics', '{views} views · {likes} likes', {
-        views: compactNumber(post.metrics.views, locale),
-        likes: compactNumber(post.metrics.likes, locale),
+        views: compactNumber(views, locale),
+        likes: compactNumber(likes, locale),
       });
   const replies = post.replies.length === 0 ? null
     : waiting === 0
@@ -715,6 +738,44 @@ function PublishedTab(props: TabProps): ReactElement {
   );
 }
 
+/** The Calendar with the pressed post opened under it, in the same detail the Queue and Published lists use. */
+function CalendarTab(props: TabProps): ReactElement {
+  const t = usePluginTranslation();
+  const [open, setOpen] = useState<SocialCalendarEntry | null>(null);
+  const queued = open?.kind === 'queued' ? props.queue.find((post) => post.id === open.postId) : undefined;
+  const published = open?.kind === 'published' ? props.published.find((post) => post.recordId === open.postId) : undefined;
+  return (
+    <Stack gap="large">
+      <SocialCalendar
+        accounts={props.accounts}
+        queue={props.queue}
+        published={props.published}
+        clock={props.clock}
+        networkMark={props.networkMark}
+        narrow={props.narrow}
+        selectedKey={open?.key ?? null}
+        onOpen={(entry) => setOpen((current) => current?.key === entry.key ? null : entry)}
+      />
+      {queued || published ? (
+        <Stack gap="small" testID="social.calendar.detail">
+          <Row gap="small" align="center">
+            <Stack grow>
+              <Text variant="title" value={accountTitle((queued ?? published)!.account)} />
+            </Stack>
+            <Button title={t('plugins.social.calendar.close', 'Close')} variant="plain" size="small"
+              onPress={() => setOpen(null)} testID="social.calendar.detail.close" />
+          </Row>
+          {queued ? (
+            <QueuedPostDetail post={queued} clock={props.clock} intents={props.intents} mark={props.networkMark} narrow={props.narrow} />
+          ) : (
+            <PublishedPostDetail post={published!} clock={props.clock} intents={props.intents} mark={props.networkMark} narrow={props.narrow} />
+          )}
+        </Stack>
+      ) : null}
+    </Stack>
+  );
+}
+
 type ReplyEntry = Readonly<{ reply: SocialReply; post: SocialPublishedPost }>;
 
 function RepliesTab(props: TabProps): ReactElement {
@@ -870,13 +931,16 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     setSize(previous => previous?.width === width && previous.height === height ? previous : { width, height });
   }, []);
   const [tab, setTab] = useState<SocialPostsTab>(props.initialTab ?? 'queue');
+  const [composing, setComposing] = useState(props.initialCompose === true && props.composer !== undefined);
+  const plugins = props.plugins ?? NO_OPTIONAL_PLUGINS;
   const [query, setQuery] = useState('');
   const [conditions, setConditions] = useState<readonly SocialCondition[]>(
     props.initialConditions ?? NO_CONDITIONS,
   );
   const onTab = useCallback((next: string) => {
-    if (next !== 'queue' && next !== 'published' && next !== 'replies') return;
-    setTab(next);
+    const chosen = TABS.find((candidate) => candidate === next);
+    if (chosen === undefined) return;
+    setTab(chosen);
     // A filter belongs to the list it narrows: each tab opens on its own whole list.
     setConditions(NO_CONDITIONS);
     setQuery('');
@@ -889,19 +953,30 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
         'What your agents post, when it goes out, and what comes back.',
       )}
       // The empty queue's own state carries Draft with agent; the header never repeats it beside it.
-      {...(props.accounts.length === 0 || (tab === 'queue' && props.queue.length === 0)
+      {...(props.accounts.length === 0 || composing
         ? {}
         : {
             actions: (
-              <Button
-                title={t(
-                  'plugins.social.action.draftWithAgent',
-                  'Draft with agent',
+              <Row gap="small">
+                {tab === 'queue' && props.queue.length === 0 ? null : (
+                  <Button
+                    title={t(
+                      'plugins.social.action.draftWithAgent',
+                      'Draft with agent',
+                    )}
+                    variant="secondary"
+                    onPress={props.intents.draftWithAgent}
+                    testID="social.draft"
+                  />
                 )}
-                variant="secondary"
-                onPress={props.intents.draftWithAgent}
-                testID="social.draft"
-              />
+                {props.composer ? (
+                  <Button
+                    title={t('plugins.social.action.newPost', 'New post')}
+                    onPress={() => setComposing(true)}
+                    testID="social.newPost"
+                  />
+                ) : null}
+              </Row>
             ),
           })}
     />
@@ -939,9 +1014,40 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
     onConditions: setConditions,
     narrow,
   };
+  if (composing && props.composer) {
+    const composer = props.composer;
+    return (
+      <Screen testID="social.posts" onLayout={onLayout}>
+        {header}
+        {props.feedback}
+        <SocialComposer
+          accounts={props.accounts}
+          campaigns={projectSocialCampaigns({ queue: props.queue, published: props.published, now: props.clock.now })}
+          clock={props.clock}
+          networkMark={props.networkMark}
+          narrow={narrow}
+          design={plugins.design}
+          seo={plugins.seo}
+          intents={{ ...composer, close: () => setComposing(false) }}
+        />
+      </Screen>
+    );
+  }
   const panel =
     tab === 'queue' ? (
       <QueueTab {...shared} />
+    ) : tab === 'calendar' ? (
+      <CalendarTab {...shared} />
+    ) : tab === 'campaigns' ? (
+      <SocialCampaigns
+        queue={props.queue}
+        published={props.published}
+        clock={props.clock}
+        networkMark={props.networkMark}
+        narrow={narrow}
+        seo={plugins.seo}
+        intents={props.campaignIntents ?? { draftForCampaign: () => props.intents.draftWithAgent() }}
+      />
     ) : tab === 'published' ? (
       <PublishedTab {...shared} />
     ) : (
@@ -967,6 +1073,14 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
                 badge: String(props.queue.length),
                 ...(needsYou > 0 ? { badgeTone: 'warning' as const } : {}),
               })}
+        />
+        <Tabs.Item
+          value="calendar"
+          title={t('plugins.social.tab.calendar', 'Calendar')}
+        />
+        <Tabs.Item
+          value="campaigns"
+          title={t('plugins.social.tab.campaigns', 'Campaigns')}
         />
         <Tabs.Item
           value="published"

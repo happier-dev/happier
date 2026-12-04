@@ -47,14 +47,16 @@ export type SocialSettingsPageProps = Readonly<{
   networkMark: (network: SocialNetwork) => ReactNode;
   intents: SocialSettingsIntents;
   /** Open with the guided setup for this network showing (deep links, a just-failed connect). */
-  initialSetup?: SocialNetwork;
+  initialSetup?: GuidedNetwork;
 }>;
 
 const NETWORKS: readonly SocialNetwork[] = ['x', 'linkedin', 'bluesky'];
 
+type GuidedNetwork = 'x' | 'linkedin' | 'bluesky';
+
 function GuidedSetup(
   props: Readonly<{
-    network: SocialNetwork;
+    network: GuidedNetwork;
     callbackUrl: string | undefined;
     intents: SocialSettingsIntents;
   }>,
@@ -214,7 +216,7 @@ export function SocialSettingsPage(
   props: SocialSettingsPageProps,
 ): ReactElement {
   const t = usePluginTranslation();
-  const [setup, setSetup] = useState<SocialNetwork | null>(
+  const [setup, setSetup] = useState<GuidedNetwork | null>(
     props.initialSetup ?? null,
   );
   const { intents } = props;

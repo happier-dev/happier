@@ -13,7 +13,15 @@ import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 import type { HappierPortableStyle } from '../portableTypes.js';
 
 /** The networks a shared link unfurls on; each draws the same page tags in its own card. */
-export type HappierSocialNetwork = 'x' | 'linkedin' | 'bluesky';
+export type HappierSocialNetwork =
+  | 'x'
+  | 'linkedin'
+  | 'bluesky'
+  | 'instagram'
+  | 'facebook'
+  | 'threads'
+  | 'mastodon'
+  | 'devto';
 
 /** What a page sends when it is shared (its og:/twitter: tags as read), never a guess at what a network adds. */
 export type HappierSocialCard = Readonly<{
@@ -113,6 +121,26 @@ export function HappierSocialCardPreview(
       )}
     </View>
   ) : null;
+  if (network === 'instagram') {
+    // Instagram unfurls no card and a caption link is plain text there: the bare summary, and one line that says so.
+    const untappable =
+      localization?.translate(
+        'happier.plugin-ui.social.untappable',
+        'Links in captions can\u2019t be tapped on Instagram.',
+      ) ?? 'Links in captions can\u2019t be tapped on Instagram.';
+    return (
+      <View testID={props.testID} style={{ alignSelf: 'stretch' }}>
+        <HappierSocialCardPreview theme={theme} card={card} form="bare" />
+        <HappierText
+          testID={props.testID ? `${props.testID}-untappable` : undefined}
+          style={{ ...roles.micro, marginTop: 6 }}
+        >
+          {untappable}
+        </HappierText>
+        {source}
+      </View>
+    );
+  }
   if (props.form === 'bare') {
     return (
       <View testID={props.testID} style={{ alignSelf: 'stretch' }}>
@@ -201,7 +229,9 @@ export function HappierSocialCardPreview(
       </View>
     );
   }
-  // LinkedIn and Bluesky frame the picture and its words in one bordered card.
+  // LinkedIn, Bluesky, Mastodon, Facebook, Threads and DEV frame the picture and its words in one bordered card;
+  // Bluesky and Mastodon also carry the page's description.
+  const describes = network === 'bluesky' || network === 'mastodon';
   return (
     <View testID={props.testID} style={{ alignSelf: 'stretch' }}>
       <View
@@ -227,7 +257,7 @@ export function HappierSocialCardPreview(
               {card.title}
             </HappierText>
           ) : null}
-          {network === 'bluesky' && card.description ? (
+          {describes && card.description ? (
             <HappierText style={roles.meta} numberOfLines={2}>
               {card.description}
             </HappierText>
@@ -253,7 +283,28 @@ export type HappierSocialPostMedia = Readonly<{
   preview?: ReactNode;
   /** Where it came from ("Happier Design"), read quietly beside its alt text. */
   source?: string;
+  /**
+   * The frame the network shows it in: `landscape` 16:9, `square` 1:1 (an Instagram feed post or carousel slide),
+   * `portrait` 4:5, `reel` 9:16. Absent, the thread's network decides (square on Instagram, landscape elsewhere).
+   */
+  frame?: HappierSocialMediaFrame;
 }>;
+
+export type HappierSocialMediaFrame = 'landscape' | 'square' | 'portrait' | 'reel';
+
+const FRAME_RATIO: Readonly<Record<HappierSocialMediaFrame, number>> = {
+  landscape: 16 / 9,
+  square: 1,
+  portrait: 4 / 5,
+  reel: 9 / 16,
+};
+/** Upright frames sit narrower at rest so a thread keeps its rhythm; a phone sets every frame full width. */
+const FRAME_WIDTH: Readonly<Record<HappierSocialMediaFrame, number>> = {
+  landscape: 240,
+  square: 200,
+  portrait: 180,
+  reel: 150,
+};
 
 export type HappierSocialPostPart = Readonly<{
   text: string;
@@ -279,6 +330,8 @@ export type HappierSocialThreadPreviewProps = Readonly<{
   length?: Readonly<{ max: number; measure: (text: string) => number }>;
   /** `phone` sets media at full width. */
   narrow?: boolean;
+  /** The network the thread goes out on; it sets each attachment's default frame. */
+  network?: HappierSocialNetwork;
   testID?: string;
 }>;
 
@@ -348,19 +401,21 @@ function MediaTile(
   props: Readonly<{
     theme: HappierUiTheme;
     media: HappierSocialPostMedia;
+    frame: HappierSocialMediaFrame;
     narrow?: boolean;
     testID?: string;
   }>,
 ) {
-  const { theme, media } = props;
+  const { theme, media, frame } = props;
   const roles = useRoles(theme);
   return (
     <View
       testID={props.testID}
+      {...{ dataSet: { frame } }}
       style={{
-        width: props.narrow ? '100%' : 240,
+        width: props.narrow ? '100%' : FRAME_WIDTH[frame],
         maxWidth: '100%',
-        aspectRatio: 16 / 9,
+        aspectRatio: FRAME_RATIO[frame],
         borderRadius: CARD_RADIUS,
         overflow: 'hidden',
         backgroundColor: theme.colors.control,
@@ -656,6 +711,7 @@ export function HappierSocialThreadPreview(
                   <MediaTile
                     theme={theme}
                     media={media}
+                    frame={media.frame ?? (props.network === 'instagram' ? 'square' : 'landscape')}
                     narrow={props.narrow}
                     testID={
                       partId ? `${partId}-media-${mediaIndex}` : undefined

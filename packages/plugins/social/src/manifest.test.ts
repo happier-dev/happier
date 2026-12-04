@@ -8,6 +8,15 @@ import * as social from './manifest.js';
 import { closed, jsonValue, parts, scheduledPosts, text, timestamp } from './postRecords.js';
 
 describe('Social contribution', () => {
+    it('admits provider descriptors with scoped reads and separately classified publishing effects', () => {
+        expect(social.manifest.contributes.pluginContributionPoints).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: 'providers', protocols: expect.arrayContaining([
+                expect.objectContaining({ id: 'happier.social/providers' }),
+            ]) }),
+        ]));
+        expect(social.manifest.contributes.workflows?.map(workflow => workflow.id)).toContain('social-timed-auto-plug');
+    });
+
     it('widens the Gate 1 Collection in place so retained posts keep their payload and revision', () => {
         const previous = defineAccountCollection({
             id: 'scheduled-posts', schemaVersion: 1, rowIdField: 'id', identityFields: ['id'], serverReadable: ['id'], indexes: [],
@@ -28,10 +37,10 @@ describe('Social contribution', () => {
         expect(social).toHaveProperty('manifest');
         const { contributes } = social.manifest;
         const actions = new Map(contributes.actions.map(action => [action.id, action]));
-        expect([...actions.keys()].sort()).toEqual([
+        expect([...actions.keys()]).toEqual(expect.arrayContaining([
             'account-info', 'post-content-hash', 'post-publish', 'post-replies-list', 'post-reply', 'post-schedule',
             'post-scheduled-publish', 'scheduled-cancel', 'scheduled-list', 'scheduled-reconcile', 'scheduled-update',
-        ].sort());
+        ]));
         expect(actions.get('post-publish')).toMatchObject({
             connectedAccountPurposeBindings: [{ path: 'account', purpose: 'social' }],
             confirmation: { inputFields: expect.arrayContaining([expect.objectContaining({ path: 'parts', preview: { kind: 'postThread' } })]) },
@@ -46,11 +55,11 @@ describe('Social contribution', () => {
         expect(publish && pluginActionRequiresPresentUserIntent(publish, 'agent', {}, 'account_automation')).toBe(true);
         const reply = actions.get('post-reply');
         expect(reply && pluginActionRequiresPresentUserIntent(reply, 'agent', {}, 'account_automation')).toBe(true);
-        expect(contributes.workflows).toEqual([expect.objectContaining({
+        expect(contributes.workflows).toEqual(expect.arrayContaining([expect.objectContaining({
             id: 'publish-scheduled', definition: expect.objectContaining({ blocks: [expect.objectContaining({
                 kind: 'action', actionId: 'happier.social/actions/post-scheduled-publish',
             })] }),
-        })]);
+        })]));
     });
 
     it('declares native Settings and Posts renderers for their host destinations', () => {

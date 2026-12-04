@@ -27,6 +27,7 @@ import {
   type SocialNetwork,
 } from './model.js';
 import type { SocialPostIntents } from './posts/PostDetail.js';
+import type { SocialComposerDraft } from './posts/SocialComposer.js';
 import {
   SocialPostsPage,
   type SocialPostsTab,
@@ -151,6 +152,7 @@ describe('Social native surfaces', () => {
     let historyReads = 0;
     const page = await mountNative(surface, {
       executeAction: ({ action }) => {
+        if (action === 'action.spec.get') throw new Error('unknown_action');
         if (action === 'connectedServices.accounts.list') {
           if (++accountReads === 1) throw new Error('Account read failed');
           return nativeAccounts;
@@ -308,6 +310,7 @@ describe('Social native surfaces', () => {
     const page = await mountNative(surface, {
       executeAction: ({ action, input }) => {
         const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'action.spec.get') throw new Error('unknown_action');
         if (id === 'connectedServices.accounts.list') return nativeAccounts;
         if (id === 'account-info') return null;
         calls.push([id, input]);
@@ -378,10 +381,17 @@ async function postsPage(
     posts?: typeof queue;
     published?: ReturnType<typeof projectSocialPublished>;
     platform?: 'web' | 'ios';
+    plugins?: Readonly<{ design: 'available' | 'unavailable'; seo: 'available' | 'unavailable'; analytics: 'available' | 'unavailable' }>;
+    compose?: boolean;
+    extraIntents?: Partial<SocialPostIntents>;
   }> = {},
 ) {
   const calls: Called = [];
-  const intents = recorder<SocialPostIntents>(POST_INTENTS, calls);
+  const intents = { ...recorder<SocialPostIntents>(POST_INTENTS, calls), ...options.extraIntents };
+  const composer = {
+    submit: async (draft: SocialComposerDraft) => { calls.push(['submit', draft]); return true; },
+    designVisual: (draft: SocialComposerDraft) => { calls.push(['designVisual', draft]); },
+  };
   const page = await mount(
     () => (
       <SocialPostsPage
@@ -392,6 +402,10 @@ async function postsPage(
         intents={intents}
         networkMark={mark}
         narrow={options.platform === 'ios'}
+        composer={composer}
+        campaignIntents={{ draftForCampaign: (campaign) => { calls.push(['draftForCampaign', campaign.tag]); } }}
+        {...(options.plugins === undefined ? {} : { plugins: options.plugins })}
+        {...(options.compose ? { initialCompose: true } : {})}
         {...(options.tab === undefined ? {} : { initialTab: options.tab })}
         {...(options.conditions === undefined
           ? {}
@@ -410,9 +424,9 @@ describe('Growth → Social → Posts', () => {
     const published = projectSocialPublished({
       accounts: ACCOUNTS,
       posts: [
-        { account: reference, parts: [{ text: 'Sent immediately' }], scheduledAt: NOW,
+        { id: 'sent-now', account: reference, parts: [{ text: 'Sent immediately' }], scheduledAt: NOW,
           outcome: { status: 'published', publishedAt: NOW, posts: [{ id: 'one', url: 'https://x.com/alice/status/one' }] } },
-        { account: reference, parts: [{ text: 'Sent by Automation' }], scheduledAt: NOW,
+        { id: 'sent-later', account: reference, parts: [{ text: 'Sent by Automation' }], scheduledAt: NOW,
           outcome: { status: 'published', publishedAt: NOW + 100, posts: [{ id: 'two', url: 'https://x.com/alice/status/two' }] } },
       ],
     });
@@ -437,7 +451,7 @@ describe('Growth → Social → Posts', () => {
     );
     expect(order.every((index) => index >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(text).toContain('Fathom 1.42 is out.');
+    expect(text).toContain('Lumen 1.42 is out.');
     expect(byTestId('social.post.launch-thread:chrome')?.textContent).toContain(
       '3 posts',
     );
@@ -584,11 +598,11 @@ describe('Growth → Social → Posts on a phone', () => {
 });
 
 function queueLabel(): string {
-  return '@fathomdev, Tomorrow, 9:00 AM, Fathom 1.42 is out. Search that understands your codebase, not just your filenames. Ask “where do we retry webhooks?” and land on the line.';
+  return '@lumendev, Tomorrow, 9:00 AM, Lumen 1.42 is out. Search that understands your codebase, not just your filenames. Ask “where do we retry webhooks?” and land on the line.';
 }
 
 function publishedLabel(): string {
-  return '@fathomdev, Fathom 1.41: a pricing page that answers the question before you ask it. Every plan now shows what it costs for your repo count.';
+  return '@lumendev, Lumen 1.41: a pricing page that answers the question before you ask it. Every plan now shows what it costs for your repo count.';
 }
 
 describe('Settings → Social', () => {
@@ -611,7 +625,7 @@ describe('Settings → Social', () => {
   it('stays lean: accounts, approval, and one way to the queue in Growth', async () => {
     const { page, calls } = await settingsPage();
     const text = document.body.textContent ?? '';
-    expect(text).toContain('@fathomdev');
+    expect(text).toContain('@lumendev');
     expect(text).toContain('Ada Lin');
     expect(text).toContain('Before an agent posts');
     expect(byTestId('social.settings.posts.row')?.textContent).toContain(
@@ -653,5 +667,184 @@ describe('Settings → Social', () => {
       await page.getByRole('button', { name: 'Connect Bluesky' }),
     );
     expect(calls).toEqual([['connect', 'bluesky']]);
+  });
+});
+
+const ALL_PLUGINS = { design: 'available', seo: 'available', analytics: 'available' } as const;
+const NO_PLUGINS = { design: 'unavailable', seo: 'unavailable', analytics: 'unavailable' } as const;
+
+async function buttonNamed(page: PluginUiTestkit, part: string) {
+  const found = (await page.getAllByRole('button')).find(({ name }) => name?.includes(part));
+  if (!found) throw new Error(`Missing button ${part}`);
+  return found;
+}
+
+describe('Growth → Social → Calendar', () => {
+  it('lays the month out with each post on its day and opens a pressed post in the same detail as the queue', async () => {
+    const { page } = await postsPage({ tab: 'calendar' });
+    expect(byTestId('social.calendar.month')).not.toBeNull();
+    // Monday-first whole weeks: December 2026 starts on Tuesday, so Monday Nov 30 leads the grid.
+    expect(byTestId('social.calendar.day.2026-11-30')).not.toBeNull();
+    expect(byTestId('social.calendar.day.2026-12-03')?.textContent).toContain('Lumen 1.42 is out');
+    expect(byTestId('social.calendar.day.2026-12-10')?.textContent).toContain('Webhook retries');
+    await page.press(await buttonNamed(page, 'Lumen 1.42 is out'));
+    expect(byTestId('social.calendar.detail')).not.toBeNull();
+    expect(byTestId('social.post.detail.launch-thread')).not.toBeNull();
+  });
+
+  it('switches to the week and narrows to one network by its chip', async () => {
+    const { page } = await postsPage({ tab: 'calendar' });
+    await page.press(await page.getByRole('radio', { name: 'Week' }));
+    expect(byTestId('social.calendar.week')).not.toBeNull();
+    expect(byTestId('social.calendar.month')).toBeNull();
+    expect(byTestId('social.calendar.week')?.textContent).toContain('Lumen 1.42 is out');
+    await page.press(await page.getByRole('button', { name: 'Bluesky' }));
+    expect(byTestId('social.calendar.week')?.textContent).not.toContain('Lumen 1.42 is out');
+  });
+
+  it('lists the days as an agenda on a phone', async () => {
+    await postsPage({ tab: 'calendar', platform: 'ios' });
+    expect(byTestId('social.calendar.agenda')?.textContent).toContain('Lumen 1.42 is out');
+    expect(byTestId('social.calendar.month')).toBeNull();
+  });
+});
+
+describe('Growth → Social → Campaigns', () => {
+  it('groups campaigns running before ended and shows one campaign with its posts and Keyword Lists', async () => {
+    const { page, calls } = await postsPage({ tab: 'campaigns', plugins: ALL_PLUGINS });
+    const list = byTestId('social.campaigns')?.textContent ?? '';
+    expect(list.indexOf('launch-1-43')).toBeGreaterThanOrEqual(0);
+    expect(list.indexOf('launch-1-43')).toBeLessThan(list.indexOf('pricing-1-41'));
+    await page.press(await buttonNamed(page, 'launch-1-43'));
+    const detail = byTestId('social.campaign.detail.launch-1-43');
+    expect(detail?.textContent).toContain('Scheduled');
+    expect(byTestId('social.campaign.post.launch-thread')).not.toBeNull();
+    expect(byTestId('social.campaign.post.webhook-retries')).not.toBeNull();
+    expect(byTestId('social.campaign.keywords')?.textContent).toContain('1 Keyword Lists attached');
+    // Nothing in this campaign has gone out, so site numbers are unknown, never 0.
+    expect(byTestId('social.campaign.siteClicks')?.textContent).toContain('Not measured');
+    expect(byTestId('social.campaign.siteClicks')?.textContent).not.toMatch(/\b0\b/);
+    // The header keeps its general Draft with agent; the campaign's own one is the last on the page.
+    const drafts = await page.getAllByRole('button', { name: 'Draft with agent' });
+    await page.press(drafts[drafts.length - 1]!);
+    expect(calls).toContainEqual(['draftForCampaign', 'launch-1-43']);
+  });
+
+  it('sums only measured site clicks and says when SEO is not installed', async () => {
+    const { page } = await postsPage({ tab: 'campaigns', plugins: NO_PLUGINS });
+    await page.press(await buttonNamed(page, 'pricing-1-41'));
+    expect(byTestId('social.campaign.siteClicks')?.textContent).toContain('186');
+    expect(byTestId('social.campaign.keywords')?.textContent).toContain('Happier SEO isn\u2019t installed');
+  });
+});
+
+describe('Growth → Social → New post', () => {
+  it('checks the text against each network limit and will not send while one account is over', async () => {
+    const { page, calls } = await postsPage({ compose: true, plugins: ALL_PLUGINS });
+    expect(byTestId('social.compose')).not.toBeNull();
+    // LinkedIn needs reconnecting, so it is not chosen; X (280) and Bluesky (300) are.
+    await enterText('Post text', 'a'.repeat(290));
+    expect(byTestId('social.compose.target.x-lumendev')?.textContent).toContain('290');
+    expect(byTestId('social.compose.target.x-lumendev')?.textContent).toContain('280');
+    expect(byTestId('social.compose.submit')?.getAttribute('aria-disabled')).toBe('true');
+    await expect(page.press(await buttonNamed(page, 'Post to 2 accounts'))).rejects.toThrow('no longer pressable');
+    await enterText('Post text', 'Lumen 1.43 ships today.');
+    await page.press(await buttonNamed(page, 'Post to 2 accounts'));
+    const [, draft] = calls.find(([name]) => name === 'submit') ?? [];
+    expect(draft).toMatchObject({ text: 'Lumen 1.43 ships today.', accountIds: ['x-lumendev', 'bsky-lumen'], scheduledAt: null });
+    expect(byTestId('social.compose')).toBeNull();
+  });
+
+  it('offers Design visual only when Happier Design is installed, and says why in place otherwise', async () => {
+    const present = await postsPage({ compose: true, plugins: ALL_PLUGINS });
+    await enterText('Post text', 'Lumen 1.43 ships today.');
+    await present.page.press(await present.page.getByRole('button', { name: 'Design visual' }));
+    expect(present.calls.find(([name]) => name === 'designVisual')).toBeDefined();
+    await present.page.dispose();
+    mounted.splice(mounted.indexOf(present.page), 1);
+
+    const absent = await postsPage({ compose: true, plugins: NO_PLUGINS });
+    expect(await absent.page.queryByRole('button', { name: 'Design visual' })).toBeUndefined();
+    expect(byTestId('social.compose.designMissing')?.textContent).toContain('Happier Design isn\u2019t installed');
+    await enterText('Campaign tag', 'launch-1-43');
+    expect(byTestId('social.compose.keywordsMissing')?.textContent).toContain('Happier SEO isn\u2019t installed');
+  });
+
+  it('carries a known campaign tag with its Keyword Lists', async () => {
+    await postsPage({ compose: true, plugins: ALL_PLUGINS });
+    await enterText('Campaign tag', 'launch-1-43');
+    expect(byTestId('social.compose.keywords')?.textContent).toContain('1 Keyword Lists');
+  });
+});
+
+describe('Growth → Social → Published performance', () => {
+  it('reads site numbers as not measured, never 0, and offers Analytics when it is missing', async () => {
+    const { page, calls } = await postsPage({ tab: 'published', extraIntents: {
+      addAnalytics: () => { calls.push(['addAnalytics']); },
+    } });
+    await page.press(await buttonNamed(page, 'Ada Lin'));
+    const clicks = byTestId('social.metric.siteClicks');
+    expect(clicks?.textContent).toContain('Not measured');
+    expect(clicks?.textContent).toContain('Analytics not connected');
+    expect(clicks?.textContent).not.toMatch(/\b0\b/);
+    await page.press(await page.getByRole('button', { name: 'Add Analytics with agent' }));
+    expect(calls).toContainEqual(['addAnalytics']);
+  });
+
+  it('schedules an Auto-plug follow-up and reposts an evergreen post from the published detail', async () => {
+    const plugs: unknown[] = [];
+    const reposts: string[] = [];
+    const { page } = await postsPage({ tab: 'published', extraIntents: {
+      scheduleAutoPlug: async (post, plug) => { plugs.push([post.recordId, plug]); return true; },
+      repostEvergreen: (post) => { reposts.push(post.recordId); },
+    } });
+    await page.press(await page.findByRole('button', { name: publishedLabel() }));
+    // The pricing thread went out weeks ago, so its follow-up time has passed and only Evergreen acts.
+    expect(byTestId('social.autoPlug')?.textContent).toContain('The follow-up time for this post has passed.');
+    expect(byTestId('social.autoPlug.schedule')).toBeNull();
+    await page.press(await page.getByRole('button', { name: 'Repost' }));
+    expect(reposts).toEqual(['pricing-out']);
+    expect(plugs).toEqual([]);
+  });
+
+  it('offers the follow-up while it is still ahead, 30 minutes after the post by default', async () => {
+    const plugs: unknown[] = [];
+    const fresh = PUBLISHED.map((post, index) => index === 0 ? { ...post, publishedAt: NOW - 5 * 60_000 } : post);
+    const { page } = await postsPage({ tab: 'published', published: fresh, extraIntents: {
+      scheduleAutoPlug: async (post, plug) => { plugs.push([post.recordId, plug]); return true; },
+    } });
+    await page.press(await page.findByRole('button', { name: publishedLabel() }));
+    await enterText('Follow-up reply', 'Try it: https://lumen.dev');
+    await page.press(await page.getByRole('button', { name: 'Schedule follow-up' }));
+    expect(plugs).toEqual([['pricing-out', { text: 'Try it: https://lumen.dev', delayMinutes: 30 }]]);
+    expect(byTestId('social.autoPlug')?.textContent).toContain('Follow-up scheduled 30 min after it\u2019s posted.');
+  });
+});
+
+describe('Social surface: optional plugins', () => {
+  it('never crashes or shows a fake 0 when Design, SEO and Analytics are absent', async () => {
+    const { default: surface } = await import('./SocialPostsSurface.js');
+    const probes: unknown[] = [];
+    const receipt = { status: 'published', publishedAt: NOW, posts: [{ id: '1', url: 'https://x.com/alice/status/1' }] };
+    const page = await mountNative(surface, {
+      executeAction: ({ action, input }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === 'action.spec.get') { probes.push(input); throw new Error('unknown_action'); }
+        if (id === 'connectedServices.accounts.list') return nativeAccounts;
+        if (id === 'account-info') return null;
+        if (id === 'published-metrics') return { status: 'unsupported' };
+        return { items: [{ id: 'sent', account: nativeAccount, scheduledAt: NOW, parts: [{ text: 'Shipped release' }],
+          automation: null, outcome: receipt, campaign: 'launch' }], nextCursor: null };
+      },
+    });
+    expect(probes).toHaveLength(3);
+    await page.press(await page.getByRole('tab', { name: 'Published' }));
+    await page.press(await buttonNamed(page, 'Shipped release'));
+    expect(byTestId('social.metric.siteClicks')?.textContent).toContain('Analytics not connected');
+    expect(document.body.textContent).toContain('This network shares no numbers per post.');
+    await page.press(await page.getByRole('tab', { name: 'Campaigns' }));
+    await page.press(await buttonNamed(page, 'launch'));
+    expect(byTestId('social.campaign.keywords')?.textContent).toContain('Happier SEO isn\u2019t installed');
+    expect(byTestId('social.campaign.siteClicks')?.textContent).toContain('Not measured');
   });
 });

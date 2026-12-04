@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { measureApprovalPostLength } from '@happier-dev/protocol/actions';
-import { asObject, field, json, jsonBody, list, refusal, request, type Adapter, type Media, type Part, type Post, type ReplyTarget, type Transport } from './contract.js';
+import { publication, asObject, field, json, jsonBody, list, refusal, request, type Adapter, type Media, type Part, type Post, type ReplyTarget, type Transport } from './contract.js';
 
 export const BSKY_DEFAULT_SERVICE = 'https://bsky.social';
 export const BSKY_VIDEO_SERVICE = 'https://video.bsky.app';
@@ -108,7 +108,10 @@ async function videoBlob(transport: Transport, origin: string, session: BlueskyS
     return job.blob;
 }
 
-export function blueskyAdapter(transport: Transport, origin: string, session: BlueskySession): Adapter {
+export const blueskyConstraints = { maxLength: 300, lengthUnit: 'graphemes', threadSupported: true, replyReadSupported: true,
+                maxImages: 4, maxImageSizeBytes: 1_000_000, maxVideoSizeBytes: 100_000_000 } as const;
+
+export function blueskyAdapter(transport: Transport, origin: string, session: BlueskySession) {
     const { did, handle, accessJwt: token } = session;
     async function embed(media: readonly Media[]) {
         const first = media[0];
@@ -144,10 +147,10 @@ export function blueskyAdapter(transport: Transport, origin: string, session: Bl
     }
     return {
         info: { id: did, provider: 'bluesky', handle, displayName: handle, profileUrl: 'https://bsky.app/profile/' + encodeURIComponent(did),
-            constraints: { maxLength: 300, lengthUnit: 'graphemes', threadSupported: true, replyReadSupported: true,
-                maxImages: 4, maxImageSizeBytes: 1_000_000, maxVideoSizeBytes: 100_000_000 } },
+            constraints: blueskyConstraints },
         countLength: text => measureApprovalPostLength(text, 'graphemes'),
         publish,
+        createPublication: (part, target) => publication(() => publish(part, target)),
         async reply(id, part) {
             const url = postUrl(id);
             const data = jsonBody(await request(transport, { url: xrpc(origin, 'app.bsky.feed.getPostThread', { uri: id, depth: '0' }) }, { token }));
@@ -171,5 +174,5 @@ export function blueskyAdapter(transport: Transport, origin: string, session: Bl
             });
             return { items, nextCursor: null };
         },
-    };
+    } satisfies Adapter & { publish: typeof publish };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { definePlugin, PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -7,6 +7,9 @@ import type { ActionExecutionOptions } from '@happier-dev/plugin-sdk/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import * as social from './manifest.js';
 import { scheduledPosts } from './postRecords.js';
+import { socialProviderProtocol } from './providerProtocol.js';
+type TargetedContributionsService = PluginInvocationContext['services']['targetedContributions'];
+import { SOCIAL_ACTIONS } from './actionIds.js';
 
 const account = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'alice' };
 const project = { machineId: 'machine-1', directory: '/repo' };
@@ -27,7 +30,18 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
     const automations = new Map<string, { automationId: string; revision: number; enabled: boolean; inputs: unknown }>();
     const workflows = new Map<string, string>();
     let bytes = Uint8Array.of(1, 2, 3);
-    const trigger = vi.fn(async (id: 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.trigger.update' | 'artifact.publish_from_file' | 'artifact.get', raw: unknown, _options?: ActionExecutionOptions): Promise<unknown> => {
+    const trigger = vi.fn(async (id: 'workflow.trigger.add' | 'workflow.trigger.list' | 'workflow.trigger.update' | 'artifact.publish_from_file' | 'artifact.get' | 'artifact.create' | { pluginId: string; localId: string }, raw: unknown, _options?: ActionExecutionOptions): Promise<unknown> => {
+        if (typeof id !== 'string') {
+            if (id.localId === SOCIAL_ACTIONS.publish) return {
+                kind: 'approval_request_created', artifactId: 'approved-draft', actionId: 'happier.social/actions/post-publish',
+            };
+            if (id.localId === SOCIAL_ACTIONS.metrics) return { status: 'available', asOf: Date.now(), counts: { likes: 0 } };
+            throw new PluginError({ code: 'action_unavailable' });
+        }
+        if (id === 'artifact.create') {
+            getActionSpec(id).inputSchema.parse(raw);
+            return { artifactId: 'learning-artifact' };
+        }
         if (id === 'artifact.publish_from_file' || id === 'artifact.get') throw new PluginError({ code: 'action_unavailable' });
         if (id === 'workflow.trigger.list') {
             const input = getActionSpec(id).inputSchema.parse(raw);
@@ -78,9 +92,9 @@ function harness(respond: (request: HttpRequest) => unknown = () => ({ data: { i
             ...(automated ? { caller: { kind: 'automationRun', automationId: 'automation-1', runId: 'run-1', cause: scheduledCause } } : {}),
         } as unknown as PluginInvocationContext;
     }
-    async function actionHost() {
+    async function actionHost(contributors: Parameters<typeof createPluginTestkit>[0]['targetedContributionContributors'] = []) {
         return createPluginTestkit({ manifest: social.manifest, module: social.plugin,
-            services: context(1000).services });
+            services: context(1000).services, targetedContributionContributors: contributors });
     }
     return { collection, store, trigger, calls, context, actionHost, getBinding, materialize, automations,
         removeFile: () => { exists = false; }, mutateFile: () => { bytes = Uint8Array.of(3, 2, 1); },
@@ -291,7 +305,11 @@ describe('Social scheduled publication', () => {
         const artifact = { artifactId, body: { sha256: '039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81' } };
         const execute = fixture.trigger.getMockImplementation()!;
         fixture.trigger.mockImplementation(async (id, raw, options) => {
-            if (id === 'artifact.publish_from_file') {
+            if (id === 'artifact.create') {
+            getActionSpec(id).inputSchema.parse(raw);
+            return { artifactId: 'learning-artifact' };
+        }
+        if (id === 'artifact.publish_from_file') {
                 expect(raw).toMatchObject({ path: 'media/photo.png', mime: 'image/png',
                     workspace: { machineId: project.machineId, rootPath: project.directory } });
                 return { artifactId, revision };
@@ -566,5 +584,177 @@ describe('Social scheduled publication', () => {
         expect(JSON.parse(Buffer.from(reply!.body!).toString())).toEqual({
             text: 'Yes, MP4.', reply: { in_reply_to_tweet_id: '2' },
         });
+    });
+});
+
+describe('Social v2 Actions', () => {
+    it('schedules and fires a qualified external provider through real contribution admission', async () => {
+        const operations = socialProviderProtocol.operations;
+        const service = { pluginId: 'test.publisher', localId: 'news' };
+        const target = { service, accountId: 'contributed' };
+        const container = { id: 'staged-post', createdAt: 2000 };
+        const send = vi.fn(async (_input: unknown) => ({ status: 'outcome_unknown' as const, container }));
+        const inspect = vi.fn(async (_input: unknown) => ({ status: 'ready' as const }));
+        const finalize = vi.fn(async (_input: unknown) => ({ status: 'completed' as const, post: { id: 'public', url: 'https://publisher.example/public' } }));
+        const contributor = definePlugin({
+            id: 'test.publisher', version: '1.0.0',
+            contributesTo: { 'happier.social': { providers: {
+                news: socialProviderProtocol.contribute({
+                    descriptor: { id: 'news', displayName: 'News', cloudEligible: false, supportsThreads: false,
+                        supportsReplies: false, supportsVideo: false, supportsMetrics: false, maxLength: 100, lengthUnit: 'chars' },
+                    operations: {
+                        accountInfo: operations.accountInfo.bind('account-info'), createPublication: operations.createPublication.bind('send'),
+                        inspectPublication: operations.inspectPublication.bind('inspect'), finalizePublication: operations.finalizePublication.bind('finalize'),
+                    },
+                }),
+            } } },
+            actions: {
+                'account-info': {
+                    title: 'Read account', surfaces: ['plugin'], dangerLevel: 'safe',
+                    inputSchema: operations.accountInfo.declaration.input.kind === 'protocolDefined' ? operations.accountInfo.declaration.input.schema : undefined,
+                    resultSchema: operations.accountInfo.declaration.resultSchema,
+                    async run({ account: selected }) {
+                        if (selected.accountId !== target.accountId) throw new PluginError({ code: 'connected_account_not_authorized' });
+                        return { id: selected.accountId, handle: 'person', displayName: 'Person', profileUrl: 'https://publisher.example/person',
+                            constraints: { maxLength: 100, lengthUnit: 'chars' as const, threadSupported: false, replyReadSupported: false,
+                                maxImages: 0, maxImageSizeBytes: null, maxVideoSizeBytes: 0 } };
+                    },
+                },
+                send: {
+                    title: 'Send post', surfaces: ['plugin'], dangerLevel: 'externalSideEffect',
+                    confirmation: { title: 'Send post?' },
+                    inputSchema: operations.createPublication.declaration.input.kind === 'protocolDefined' ? operations.createPublication.declaration.input.schema : undefined,
+                    resultSchema: operations.createPublication.declaration.resultSchema, run: send,
+                },
+                inspect: {
+                    title: 'Inspect post', surfaces: ['plugin'], dangerLevel: 'safe',
+                    inputSchema: operations.inspectPublication.declaration.input.kind === 'protocolDefined' ? operations.inspectPublication.declaration.input.schema : undefined,
+                    resultSchema: operations.inspectPublication.declaration.resultSchema, run: inspect,
+                },
+                finalize: {
+                    title: 'Finalize post', surfaces: ['plugin'], dangerLevel: 'externalSideEffect',
+                    confirmation: { title: 'Finalize post?' },
+                    inputSchema: operations.finalizePublication.declaration.input.kind === 'protocolDefined' ? operations.finalizePublication.declaration.input.schema : undefined,
+                    resultSchema: operations.finalizePublication.declaration.resultSchema, run: finalize,
+                },
+            },
+        });
+        const extension = await createPluginTestkit({ manifest: contributor.manifest, module: contributor });
+        const fixture = harness();
+        const host = await fixture.actionHost([extension]);
+        // The SDK test host issues real opaque operation handles but its structural
+        // fixture omits descriptors. Supply the catalog's public descriptor projection.
+        const descriptor = contributor.manifest.contributes.targetedPluginContributions![0]!.descriptor;
+        const targetedContributions: TargetedContributionsService = {
+            observeForSelf<T>(point: Parameters<TargetedContributionsService['observeForSelf']>[0]) {
+                return {
+                    async readCurrent() {
+                        const snapshot = host.readTargetedContributionFixture(point);
+                        return { ...snapshot, contributions: snapshot.contributions.map(entry =>
+                            ({ ...entry, descriptor }) as T) };
+                    },
+                    dispose() {},
+                };
+            },
+        };
+        const options = { ...fixture.context(1000), services: { targetedContributions } };
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+        try {
+            await expect(host.invokeAction(SOCIAL_ACTIONS.providersList, {}, options)).resolves.toMatchObject({
+                providers: expect.arrayContaining([expect.objectContaining({ service })]),
+            });
+            await expect(host.invokeAction(SOCIAL_ACTIONS.publish, {
+                contributedAccount: { ...target, accountId: 'other' }, parts: [{ text: 'Do not send' }],
+            }, options)).rejects.toMatchObject({ code: 'connected_account_not_authorized' });
+            const scheduled = await host.invokeAction(SOCIAL_ACTIONS.schedule, {
+                contributedAccount: target, parts: [{ text: 'Approved copy' }], project, scheduledAt: 2000, campaign: 'launch',
+            }, options) as { scheduledPostId: string };
+            expect(send).not.toHaveBeenCalled();
+            const fire = { contributedAccount: target, scheduledPostId: scheduled.scheduledPostId };
+            clock.mockReturnValue(2000);
+            const due = { ...fixture.context(2000, true), services: { targetedContributions } };
+            await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledPublish, fire, due))
+                .resolves.toMatchObject({ status: 'published', posts: [{ id: 'public' }] });
+            await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledPublish, fire, due))
+                .rejects.toMatchObject({ code: 'already_settled' });
+            expect(send).toHaveBeenCalledOnce();
+            expect(inspect).toHaveBeenCalledExactlyOnceWith({ account: target, container }, expect.anything());
+            expect(finalize).toHaveBeenCalledExactlyOnceWith({ account: target, container }, expect.anything());
+            expect(send.mock.calls[0]?.[0]).toMatchObject({ account: target, part: { text: 'Approved copy' } });
+            expect(fixture.materialize).not.toHaveBeenCalled();
+        } finally { clock.mockRestore(); await host.dispose(); await extension.dispose(); }
+    });
+
+    it('groups saved campaigns and schedules the approved CTA through the existing reply Action', async () => {
+        const fixture = harness();
+        const host = await fixture.actionHost();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+        try {
+            const first = await host.invokeAction(SOCIAL_ACTIONS.schedule, {
+                account, parts: [{ text: 'Post' }], project, scheduledAt: 2000, campaign: 'launch', keywordListIds: ['audience'],
+            }, fixture.context(1000)) as { scheduledPostId: string };
+            await schedulePost(fixture);
+            clock.mockReturnValue(2000);
+            await host.invokeAction(SOCIAL_ACTIONS.scheduledPublish, { account, scheduledPostId: first.scheduledPostId }, fixture.context(2000, true));
+            await expect(host.invokeAction(SOCIAL_ACTIONS.scheduledList, { campaign: 'launch' }, fixture.context(2001)))
+                .resolves.toMatchObject({ items: [{ id: first.scheduledPostId, campaign: 'launch', keywordListIds: ['audience'] }] });
+            const part = { text: 'See the guide https://growth.example' };
+            await expect(host.invokeAction(SOCIAL_ACTIONS.autoPlug, { scheduledPostId: first.scheduledPostId, part, project }, fixture.context(2001)))
+                .resolves.toMatchObject({ scheduledAt: 1_802_000 });
+            expect(fixture.trigger).toHaveBeenLastCalledWith('workflow.trigger.add', expect.objectContaining({
+                inputs: { account, postId: '1', part },
+                target: { kind: 'inline', definition: expect.objectContaining({
+                    blocks: [expect.objectContaining({ actionId: 'happier.social/actions/post-reply' })],
+                }) },
+                trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'once', scheduledAt: 1_802_000 } },
+            }), expect.anything());
+            expect(fixture.calls).toHaveLength(1);
+        } finally { clock.mockRestore(); await host.dispose(); }
+    });
+
+    it('writes an editable learning Artifact without optional plugins and excludes immature posts', async () => {
+        const fixture = harness();
+        const host = await fixture.actionHost();
+        const day = 86_400_000;
+        const now = day * 90;
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+        try {
+            for (const [id, age] of [['old', 31], ['eligible', 5], ['feedback', 2.5], ['recent', 1]] as const) {
+                await fixture.store.put({ id, account, scheduledAt: now - day * age, parts: [{ text: id }],
+                    automationId: null, outcome: { status: 'published', publishedAt: now - day * age,
+                        posts: [{ id, url: 'https://social.example/' + id }] },
+                }, { expectedRevision: 'absent' });
+            }
+            await expect(host.invokeAction(SOCIAL_ACTIONS.weeklyLearning, {}, fixture.context(now)))
+                .resolves.toEqual({ artifactId: 'learning-artifact', posts: 2 });
+            const [, write] = fixture.trigger.mock.calls.find(([id]) => id === 'artifact.create')!;
+            const artifact = getActionSpec('artifact.create').inputSchema.parse(write);
+            expect(artifact.header.kind).toBe('markdown');
+            expect('body' in artifact && artifact.body).toContain('https://social.example/eligible');
+            expect('body' in artifact && artifact.body).toContain('likes 0');
+            expect('body' in artifact && artifact.body).not.toMatch(/social\.example\/(old|recent)/u);
+            expect(fixture.trigger.mock.calls.filter(([id]) => typeof id === 'object').map(([id, input]) => [id, input])).toEqual([
+                [{ pluginId: 'happier.social', localId: SOCIAL_ACTIONS.metrics }, { account, postId: 'feedback' }],
+            ]);
+            expect(fixture.calls).toHaveLength(0);
+        } finally { clock.mockRestore(); await host.dispose(); }
+    });
+
+    it('sends revised evergreen copy through the normal publish approval', async () => {
+        const fixture = harness();
+        const host = await fixture.actionHost();
+        try {
+            await fixture.store.put({ id: 'evergreen', account, scheduledAt: 2000, parts: [{ text: 'Original' }],
+                automationId: null, campaign: 'launch', outcome: { status: 'published', publishedAt: 2000 } },
+            { expectedRevision: 'absent' });
+            const revisedParts = [{ text: 'Approved again?' }];
+            await expect(host.invokeAction(SOCIAL_ACTIONS.evergreen, {
+                scheduledPostId: 'evergreen', revisedParts,
+            }, fixture.context(3000))).resolves.toMatchObject({ kind: 'approval_request_created', artifactId: 'approved-draft' });
+            expect(fixture.trigger).toHaveBeenLastCalledWith({ pluginId: 'happier.social', localId: SOCIAL_ACTIONS.publish }, {
+                account, campaign: 'launch', parts: revisedParts,
+            }, expect.anything());
+            expect(fixture.calls).toHaveLength(0);
+        } finally { await host.dispose(); }
     });
 });

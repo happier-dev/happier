@@ -1,6 +1,7 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { refusal, type Adapter, type Part, type Post } from './providers/contract.js';
+import { refusal, type Adapter, type Part, type Post, type PublicationAttempt, type PublicationOptions, type Container, asPost } from './providers/contract.js';
 
 export { xAdapter } from './providers/x.js';
 export { linkedinAdapter } from './providers/linkedin.js';
@@ -16,6 +17,7 @@ export function validateParts(adapter: Adapter, parts: readonly Part[]) {
     if (parts.length === 0) throw refusal('invalid_input');
     if (parts.length > 1 && !constraints.threadSupported) throw refusal('unsupported_by_provider');
     for (const part of parts) {
+        adapter.validatePart?.(part);
         if (adapter.countLength(part.text) > constraints.maxLength) throw refusal('too_long');
         const media = part.media ?? [];
         if (!part.text.trim() && !media.length) throw refusal('invalid_input');
@@ -31,14 +33,19 @@ export function validateParts(adapter: Adapter, parts: readonly Part[]) {
     }
 }
 
-export async function publishThread(acquire: () => Promise<Adapter>, parts: readonly Part[], previous: readonly Post[] = []): Promise<PublishOutcome> {
+export async function publishThread(acquire: () => Promise<Adapter>, parts: readonly Part[], previous: readonly Post[] = [], options: PublicationOptions = {}): Promise<PublishOutcome> {
     const adapter = await acquire();
     validateParts(adapter, parts);
     const posts = [...previous];
+    const { checkpoint, ...attempt } = options;
     for (const [index, part] of parts.entries()) {
         try {
             const parent = posts.at(-1);
-            posts.push(await adapter.publish(part, parent ? { parent, root: posts[0]! } : undefined));
+            const key = options.key === undefined ? undefined : `${options.key}:${previous.length + index}`;
+            posts.push(asPost(await adapter.createPublication(part, parent ? { parent, root: posts[0]! } : undefined, {
+                ...attempt, key, resume: index === 0 ? attempt.resume : undefined,
+                checkpoint: checkpoint && (container => checkpoint(container, posts)),
+            })));
         } catch (error) {
             if (isPluginError(error) && error.code === 'outcome_unknown') {
                 return { status: 'outcome_unknown', posts, failedIndex: previous.length + index, profileUrl: adapter.info.profileUrl };
@@ -50,4 +57,25 @@ export async function publishThread(acquire: () => Promise<Adapter>, parts: read
         }
     }
     return { status: 'published', posts };
+}
+
+export async function finishContainer(
+    { signal }: { signal: AbortSignal }, container: Container, options: PublicationAttempt,
+    inspect: NonNullable<Adapter['inspectPublication']>, finalize: NonNullable<Adapter['finalizePublication']>,
+) {
+    const sleep = options.sleep ?? ((ms: number) => delay(ms, undefined, { signal }));
+    for (;;) {
+        signal.throwIfAborted();
+        const result = await inspect(container);
+        if (result.status !== 'ready' && result.status !== 'processing') return result;
+        if (container.finalizing) return { status: 'outcome_unknown' } as const;
+        if (container.expiresAt !== undefined && Date.now() >= container.expiresAt) {
+            return { status: 'failed', cause: { code: 'provider_container_expired' } } as const;
+        }
+        if (result.status === 'ready') {
+            await options.checkpoint?.({ ...container, finalizing: true });
+            return finalize(container);
+        }
+        await sleep(result.retryAfterMs);
+    }
 }

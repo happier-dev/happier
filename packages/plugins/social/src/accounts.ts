@@ -5,16 +5,19 @@ import {
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { BSKY_DEFAULT_SERVICE, BlueskySessions, type BlueskyLogin } from './providers/bluesky.js';
-import { field, jsonBody, refusal, type Identity, type Transport } from './providers/contract.js';
+import { asObject, field, jsonBody, list, request, refusal, type Identity, type Transport } from './providers/contract.js';
 import { linkedInIdentity } from './providers/linkedin.js';
 import { X_API, xIdentity } from './providers/x.js';
+import { devtoIdentity } from './providers/devto.js';
+import { mastodonIdentity } from './providers/mastodon.js';
+import { FACEBOOK_GRAPH, INSTAGRAM_GRAPH, META_GRAPH_VERSION, THREADS_GRAPH } from './providers/meta.js';
 
 export const SOCIAL_GRANT_KEY = 'HAPPIER_SOCIAL_GRANT';
 type OAuthGrant = Awaited<ReturnType<typeof retainedGrant>>;
 type BlueskyGrant = { serviceUrl: string; session: Awaited<ReturnType<BlueskySessions['get']>> };
 export type SocialGrant = OAuthGrant | BlueskyGrant;
 
-function materializeGrant(grant: SocialGrant) {
+function materializeGrant(grant: SocialGrant | { token: string; identity: Identity; origin?: string; configuration?: Record<string, unknown> }) {
     return { kind: 'environment' as const, env: { [SOCIAL_GRANT_KEY]: JSON.stringify(grant) } };
 }
 
@@ -74,7 +77,57 @@ function presentation(identity: Identity, scopes: string[], expiresAtMs?: number
     };
 }
 
-type OAuthProvider = keyof typeof oauth;
+type OAuthProvider = keyof typeof oauth | keyof typeof metaOAuth;
+const metaOAuth = {
+    instagram: {
+        authorizationUrl: 'https://www.instagram.com/oauth/authorize', tokenUrl: 'https://api.instagram.com/oauth/access_token',
+        scopes: ['instagram_business_basic', 'instagram_business_content_publish'],
+        graph: INSTAGRAM_GRAPH, prefix: 'ig',
+    },
+    'facebook-pages': {
+        authorizationUrl: 'https://www.facebook.com' + META_GRAPH_VERSION + '/dialog/oauth',
+        tokenUrl: FACEBOOK_GRAPH + META_GRAPH_VERSION + '/oauth/access_token',
+        scopes: ['pages_show_list', 'pages_manage_posts', 'pages_read_engagement'],
+        graph: FACEBOOK_GRAPH, prefix: 'fb',
+    },
+    threads: {
+        authorizationUrl: 'https://www.threads.net/oauth/authorize', tokenUrl: THREADS_GRAPH + '/oauth/access_token',
+        scopes: ['threads_basic', 'threads_content_publish'],
+        graph: THREADS_GRAPH, prefix: 'th',
+    },
+} as const;
+
+async function metaExchange(io: Transport, endpoint: string, values: Record<string, string>) {
+    const url = new URL(endpoint);
+    url.search = new URLSearchParams(values).toString();
+    const response = await request(io, { url: url.href });
+    const data = jsonBody(response);
+    return {
+        token: field(data.access_token, 'reconnect_required'),
+        expiresAtMs: typeof data.expires_in === 'number' && data.expires_in > 0 ? Date.now() + data.expires_in * 1000 : undefined,
+    };
+}
+
+async function metaAccount(io: Transport, provider: keyof typeof metaOAuth, token: string, pageId?: string) {
+    if (provider === 'facebook-pages') {
+        const { data } = jsonBody(await request(io, {
+            url: FACEBOOK_GRAPH + META_GRAPH_VERSION + '/me/accounts?fields=id,name,access_token,tasks',
+        }, { token }));
+        const page = list(data).find(value => value.id === pageId);
+        if (!page || !Array.isArray(page.tasks) || !page.tasks.includes('CREATE_CONTENT')) throw refusal('reconnect_required');
+        const id = field(page.id);
+        const name = field(page.name);
+        return { token: field(page.access_token, 'reconnect_required'),
+            identity: { id, handle: name, displayName: name, profileUrl: 'https://www.facebook.com/' + encodeURIComponent(id) } };
+    }
+    const ig = provider === 'instagram';
+    const root = metaOAuth[provider].graph + (ig ? META_GRAPH_VERSION : '/v1.0');
+    const profile = jsonBody(await request(io, { url: root + '/me?fields=id,username' }, { token }));
+    const handle = field(profile.username);
+    return { token, identity: { id: field(profile.id), handle, displayName: handle,
+        profileUrl: (ig ? 'https://www.instagram.com/' : 'https://www.threads.net/@') + encodeURIComponent(handle) } };
+}
+
 type CredentialReader = ConnectedAccountReadContext['credentials'];
 
 async function retainedGrant(credentials: CredentialReader, signal: AbortSignal) {
@@ -91,7 +144,8 @@ async function retainedGrant(credentials: CredentialReader, signal: AbortSignal)
 }
 
 function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
-    const config = oauth[provider];
+    const meta = provider === 'instagram' || provider === 'threads' || provider === 'facebook-pages' ? provider : undefined;
+    const config = provider === 'x' || provider === 'linkedin' ? oauth[provider] : metaOAuth[provider];
     async function exchange(io: Transport, clientId: string, clientSecret: string, form: URLSearchParams) {
         let response;
         try {
@@ -134,7 +188,7 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
                 try {
                     const clientId = field(context.configuration.values.clientId, 'reconnect_required');
                     const secret = field(await context.configuration.getSecret('clientSecret', { signal }), 'reconnect_required');
-                    const authorizationUrl = buildOAuthAuthorizationCodeUrl(config.authorizationUrl, input, { clientId, scopes: config.scopes });
+                    const authorizationUrl = buildOAuthAuthorizationCodeUrl(config.authorizationUrl, input, { clientId, scopes: [...config.scopes] });
                     if (!authorizationUrl) throw refusal('reconnect_required');
                     await context.attemptCredentials.set('oauthClientId', clientId, { signal });
                     await context.attemptCredentials.set('oauthClientSecret', secret, { signal });
@@ -149,17 +203,27 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
                     const clientId = field(await store.get('oauthClientId', { signal }), 'reconnect_required');
                     const secret = field(await store.get('oauthClientSecret', { signal }), 'reconnect_required');
                     const grant = await exchange(io, clientId, secret, buildOAuthAuthorizationCodeForm(input, clientId));
-                    const identity = await config.identify(io, grant.token);
-                    await store.set('token', grant.token, { signal });
+                    const long = meta ? await metaExchange(io,
+                        metaOAuth[meta].graph + (meta === 'facebook-pages' ? META_GRAPH_VERSION + '/oauth/access_token' : '/access_token'),
+                        { grant_type: meta === 'facebook-pages' ? 'fb_exchange_token' : metaOAuth[meta].prefix + '_exchange_token',
+                            client_secret: secret, ...(meta === 'facebook-pages'
+                                ? { client_id: clientId, fb_exchange_token: grant.token } : { access_token: grant.token }) }) : undefined;
+                    const selected = meta && long ? await metaAccount(io, meta, long.token,
+                        typeof context.configuration.values.pageId === 'string' ? context.configuration.values.pageId : undefined) : undefined;
+                    const identity = selected?.identity ?? ('identify' in config ? await config.identify(io, grant.token) : undefined);
+                    if (!identity) throw refusal('reconnect_required');
+                    await store.set('token', selected?.token ?? grant.token, { signal });
+                    if (long) await store.set('metaUserToken', long.token, { signal });
                     await store.set('providerId', identity.id, { signal });
                     await store.set('handle', identity.handle, { signal });
                     await store.set('displayName', identity.displayName, { signal });
                     await store.set('profileUrl', identity.profileUrl, { signal });
-                    const scopes = grant.scopes ?? config.scopes;
+                    const scopes = grant.scopes ?? [...config.scopes];
                     await store.set('scopes', scopes.join(' '), { signal });
                     if (grant.refreshToken) await store.set('refreshToken', grant.refreshToken, { signal });
-                    if (grant.expiresAtMs !== undefined) await store.set('expiresAtMs', String(grant.expiresAtMs), { signal });
-                    return presentation(identity, scopes, grant.expiresAtMs);
+                    const expiry = long ? long.expiresAtMs : grant.expiresAtMs;
+                    if (expiry !== undefined) await store.set('expiresAtMs', String(expiry), { signal });
+                    return presentation(identity, scopes, expiry);
                 } catch (error) { return authFailure(error, signal); }
             },
             async cancel() {},
@@ -178,6 +242,20 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
             try {
                 const stored = await retainedGrant(context.credentials, signal);
                 const get = (name: string) => context.credentials.get(name, { signal });
+                if (meta) {
+                    const userToken = field(await get('metaUserToken'), 'reconnect_required');
+                    const refreshed = meta === 'facebook-pages' ? undefined : await metaExchange(io,
+                        metaOAuth[meta].graph + '/refresh_access_token',
+                        { grant_type: metaOAuth[meta].prefix + '_refresh_token', access_token: userToken });
+                    const selected = await metaAccount(io, meta, refreshed?.token ?? userToken, stored.identity.id);
+                    if (selected.identity.id !== stored.identity.id) throw refusal('reconnect_required');
+                    const stage = context.stagedCredentials;
+                    await stage.set('token', selected.token, { signal });
+                    if (refreshed) await stage.set('metaUserToken', refreshed.token, { signal });
+                    const expiry = refreshed?.expiresAtMs ?? stored.expiresAtMs;
+                    if (expiry !== undefined) await stage.set('expiresAtMs', String(expiry), { signal });
+                    return presentation(selected.identity, stored.scopes, expiry);
+                }
                 const refreshToken = field(await get('refreshToken'), 'reconnect_required');
                 const clientId = field(await get('oauthClientId'), 'reconnect_required');
                 const secret = field(await get('oauthClientSecret'), 'reconnect_required');
@@ -284,13 +362,74 @@ function oauthDescriptor(provider: OAuthProvider, title: string) {
         declaration: { title, authentication: { defaultModeId: 'oauth', modes: [{
             id: 'oauth', title: 'Sign in with ' + title, kind: 'oauthAuthorizationCode' as const, pkce: 'required' as const,
             outcomeReconciliation: 'none' as const, browserReachability: 'unreachable' as const,
-            scopes: oauth[provider].scopes, configuration: byoApplication,
+            scopes: provider === 'x' || provider === 'linkedin' ? oauth[provider].scopes : [...metaOAuth[provider].scopes],
+            configuration: provider === 'facebook-pages' ? {
+                ...byoApplication, fields: [...byoApplication.fields, textField('pageId', 'Facebook Page ID', false)],
+            } : byoApplication,
         }] } },
         runtime: oauthRuntime(provider),
     };
 }
 
+function manualTokenDescriptor(service: 'mastodon' | 'devto', title: string) {
+    const mastodon = service === 'mastodon';
+    const tokenField = textField('token', mastodon ? 'OAuth access token' : 'Personal API key', true);
+    const originField = { ...textField('origin', 'Instance URL', false), semantic: 'connectedAccountOrigin' as const };
+    const mode: Extract<ConnectedAccountRuntime['authentication']['modes'][string], { kind: 'manual' }> = {
+        kind: 'manual',
+        async complete(input, context, options) {
+            const io = transport(context, options);
+            try {
+                const token = field(input.fields.token, 'invalid_input');
+                const origin = mastodon ? URL.parse(field(context.configuration.values.origin, 'invalid_input')) : undefined;
+                if (mastodon && (!origin || origin.protocol !== 'https:' || origin.href !== origin.origin + '/')) throw refusal('invalid_input');
+                const identity = origin ? await mastodonIdentity(io, origin.origin, token) : await devtoIdentity(io, token);
+                const store = context.attemptCredentials;
+                await store.set('token', token, { signal: io.signal });
+                if (origin) await store.set('origin', origin.origin, { signal: io.signal });
+                await store.set('providerId', identity.id, { signal: io.signal });
+                await store.set('handle', identity.handle, { signal: io.signal });
+                await store.set('displayName', identity.displayName, { signal: io.signal });
+                await store.set('profileUrl', identity.profileUrl, { signal: io.signal });
+                return presentation(identity, []);
+            } catch (error) { return authFailure(error, io.signal); }
+        },
+    };
+    const status: ConnectedAccountRuntime['status'] = async (context, options) => {
+        const io = transport(context, options);
+        try {
+            const { identity } = await retainedGrant(context.credentials, io.signal);
+            return presentation(identity, []);
+        } catch (error) { return healthFailure(error, io.signal); }
+    };
+    const runtime: ConnectedAccountRuntime = {
+        authentication: { modes: { token: mode } }, status, refresh: status,
+        async revoke() { return { status: 'remoteUnsupported' }; },
+        async materialize(input, context, options) {
+            if (input.kind !== 'environment' || input.keys.length !== 1 || input.keys[0] !== SOCIAL_GRANT_KEY) throw refusal('credential_unavailable');
+            const io = transport(context, options);
+            const grant = await retainedGrant(context.credentials, io.signal);
+            if (!mastodon) return materializeGrant(grant);
+            const origin = field(await context.credentials.get('origin', { signal: io.signal }), 'reconnect_required');
+            const response = await io.http.request({ url: origin + '/api/v2/instance', redirect: 'error' }, { signal: io.signal });
+            const configuration = response.status === 200 ? asObject(jsonBody(response).configuration) : undefined;
+            return materializeGrant({ ...grant, origin, configuration });
+        },
+    };
+    return {
+        declaration: { title, authentication: { defaultModeId: 'token', modes: [{
+            ...appPasswordDeclaration, id: 'token', title: tokenField.title, fields: [tokenField],
+            ...(mastodon ? { configuration: { scope: 'account' as const, changeBehavior: 'reconnect' as const, fields: [originField] } } : {}),
+        }] } }, runtime,
+    };
+}
+
 export const connectedAccounts = {
+    mastodon: manualTokenDescriptor('mastodon', 'Mastodon'),
+    devto: manualTokenDescriptor('devto', 'Dev.to'),
+    instagram: oauthDescriptor('instagram', 'Instagram Business or Creator'),
+    'facebook-pages': oauthDescriptor('facebook-pages', 'Facebook Pages'),
+    threads: oauthDescriptor('threads', 'Threads'),
     x: oauthDescriptor('x', 'X'),
     linkedin: oauthDescriptor('linkedin', 'LinkedIn'),
     bluesky: {

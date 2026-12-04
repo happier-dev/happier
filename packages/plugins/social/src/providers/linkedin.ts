@@ -1,5 +1,5 @@
 import { measureApprovalPostLength } from '@happier-dev/protocol/actions';
-import { asObject, field, header, json, jsonBody, list, refusal, request, type Adapter, type Grant, type Media, type Part, type Transport } from './contract.js';
+import { publication, asObject, field, header, json, jsonBody, list, refusal, request, type Adapter, type Grant, type Media, type Part, type Transport } from './contract.js';
 
 export const LINKEDIN_API = 'https://api.linkedin.com';
 const apiHeaders = { 'linkedin-version': '202610', 'x-restli-protocol-version': '2.0.0' };
@@ -15,7 +15,10 @@ export async function linkedInIdentity(transport: Transport, token: string) {
     };
 }
 
-export function linkedinAdapter(transport: Transport, { token, identity, scopes = [] }: Grant & { scopes?: readonly string[] }): Adapter {
+export const linkedinConstraints = { maxLength: 3000, lengthUnit: 'chars', threadSupported: false,
+            replyReadSupported: true, maxImages: 20, maxImageSizeBytes: null, maxVideoSizeBytes: 5_000_000_000 } as const;
+
+export function linkedinAdapter(transport: Transport, { token, identity, scopes = [] }: Grant & { scopes?: readonly string[] }) {
     const canReadReplies = scopes.includes('r_member_social_feed');
     const canReply = scopes.includes('w_member_social') || scopes.includes('w_member_social_feed');
     const actor = 'urn:li:person:' + identity.id;
@@ -61,10 +64,9 @@ export function linkedinAdapter(transport: Transport, { token, identity, scopes 
         return { id: video };
     }
     return {
-        info: { ...identity, provider: 'linkedin', constraints: { maxLength: 3000, lengthUnit: 'chars', threadSupported: false,
-            replyReadSupported: canReadReplies, replyWriteSupported: canReply,
-            maxImages: 20, maxImageSizeBytes: null, maxVideoSizeBytes: 5_000_000_000 } },
+        info: { ...identity, provider: 'linkedin', constraints: { ...linkedinConstraints, replyReadSupported: canReadReplies, replyWriteSupported: canReply } },
         countLength: text => measureApprovalPostLength(text, 'chars'),
+        createPublication(part) { return publication(() => this.publish(part)); },
         async publish(part) {
             const uploaded = [];
             for (const media of part.media ?? []) {
@@ -108,5 +110,5 @@ export function linkedinAdapter(transport: Transport, { token, identity, scopes 
                 nextCursor: typeof next === 'string' ? new URL(next, url).searchParams.get('start') : null,
             };
         },
-    };
+    } satisfies Adapter & { publish(part: Part): Promise<import("./contract.js").Post> };
 }

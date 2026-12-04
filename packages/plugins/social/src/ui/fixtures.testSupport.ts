@@ -4,7 +4,7 @@ import type {
   SocialScheduledPostFacts,
 } from './model.js';
 
-/** The lab's Fathom launch week (Growth Pack lab R3), seeded the way a person's real queue reads. */
+/** The lab's Lumen launch week (Growth Pack lab R3), seeded the way a person's real queue reads. */
 export const NOW = Date.UTC(2026, 11, 2, 9, 0); // Wed, Dec 2 2026, 10:00 in Zurich
 export const ZONE = 'Europe/Zurich';
 const at = (day: number, hour: number, minute = 0) =>
@@ -13,21 +13,21 @@ const dec = (day: number, hour: number, minute = 0) =>
   Date.UTC(2026, 11, day, hour - 1, minute);
 
 export const X_ACCOUNT: SocialAccountFacts = {
-  id: 'x-fathomdev',
+  id: 'x-lumendev',
   network: 'x',
-  handle: '@fathomdev',
-  displayName: 'Fathom',
-  profileUrl: 'https://x.com/fathomdev',
+  handle: '@lumendev',
+  displayName: 'Lumen',
+  profileUrl: 'https://x.com/lumendev',
   reconnectRequired: false,
-  connectionNote: 'Fathom · your X app “Fathom for Happier”',
+  connectionNote: 'Lumen · your X app “Lumen for Happier”',
   constraints: { maxLength: 280, lengthUnit: 'weighted' },
 };
 export const BLUESKY_ACCOUNT: SocialAccountFacts = {
-  id: 'bsky-fathom',
+  id: 'bsky-lumen',
   network: 'bluesky',
-  handle: '@fathom.dev',
-  displayName: 'Fathom',
-  profileUrl: 'https://bsky.app/profile/fathom.dev',
+  handle: '@lumen.dev',
+  displayName: 'Lumen',
+  profileUrl: 'https://bsky.app/profile/lumen.dev',
   reconnectRequired: false,
   connectionNote: 'App password · bsky.social',
   constraints: { maxLength: 300, lengthUnit: 'graphemes' },
@@ -44,13 +44,13 @@ export const ACCOUNTS = [X_ACCOUNT, BLUESKY_ACCOUNT, LINKEDIN_ACCOUNT] as const;
 
 export const LAUNCH_THREAD = [
   {
-    text: 'Fathom 1.42 is out. Search that understands your codebase, not just your filenames. Ask “where do we retry webhooks?” and land on the line.',
+    text: 'Lumen 1.42 is out. Search that understands your codebase, not just your filenames. Ask “where do we retry webhooks?” and land on the line.',
     media: [
       {
         path: '~/Design/demo-1.42.mp4',
         kind: 'video' as const,
         altText:
-          'Screen recording: a question typed into Fathom jumps to retryWebhook',
+          'Screen recording: a question typed into Lumen jumps to retryWebhook',
       },
     ],
   },
@@ -60,12 +60,12 @@ export const LAUNCH_THREAD = [
       {
         path: '~/Design/hero-1.42.png',
         kind: 'image' as const,
-        altText: 'Fathom 1.42 release graphic with four feature tiles',
+        altText: 'Lumen 1.42 release graphic with four feature tiles',
       },
     ],
   },
   {
-    text: 'Free for open source. Read the full notes: fathom.dev/changelog/1-42',
+    text: 'Free for open source. Read the full notes: lumen.dev/changelog/1-42',
   },
 ];
 
@@ -122,6 +122,8 @@ export const SCHEDULED: readonly SocialScheduledPostFacts[] = [
     id: 'launch-thread',
     accountId: X_ACCOUNT.id,
     scheduledAt: dec(3, 9),
+    campaign: 'launch-1-43',
+    keywordListIds: ['launch-audience'],
     outcome: null,
     automationEnabled: true,
     machineName: 'dev-box-2',
@@ -131,6 +133,7 @@ export const SCHEDULED: readonly SocialScheduledPostFacts[] = [
     id: 'webhook-retries',
     accountId: BLUESKY_ACCOUNT.id,
     scheduledAt: dec(10, 14),
+    campaign: 'launch-1-43',
     outcome: null,
     automationEnabled: true,
     machineName: 'dev-box-2',
@@ -149,11 +152,11 @@ export const SCHEDULED: readonly SocialScheduledPostFacts[] = [
     machineName: 'dev-box-2',
     outcome: {
       status: 'published',
-      posts: [{ id: 'p1', url: 'https://x.com/fathomdev/status/1' }],
+      posts: [{ id: 'p1', url: 'https://x.com/lumendev/status/1' }],
     },
     parts: [
       {
-        text: 'Fathom 1.41: a pricing page that answers the question before you ask it.',
+        text: 'Lumen 1.41: a pricing page that answers the question before you ask it.',
       },
     ],
   },
@@ -179,8 +182,8 @@ export const PARTIAL: SocialScheduledPostFacts = {
     failedIndex: 2,
     cause: { code: 'rate_limited' },
     posts: [
-      { id: 'a', url: 'https://x.com/fathomdev/status/101' },
-      { id: 'b', url: 'https://x.com/fathomdev/status/102' },
+      { id: 'a', url: 'https://x.com/lumendev/status/101' },
+      { id: 'b', url: 'https://x.com/lumendev/status/102' },
     ],
   },
   parts: LAUNCH_THREAD,
@@ -189,15 +192,18 @@ export const PARTIAL: SocialScheduledPostFacts = {
 export const PUBLISHED: readonly SocialPublishedPost[] = [
   {
     id: 'pricing-thread',
+    recordId: 'pricing-out',
+    campaign: 'pricing-1-41',
     account: X_ACCOUNT,
     publishedAt: at(12, 15),
-    url: 'https://x.com/fathomdev/status/1',
-    metrics: { views: 14_200, likes: 212, reposts: 38, siteClicks: 186 },
+    url: 'https://x.com/lumendev/status/1',
+    metrics: { asOf: at(13, 9), counts: { views: 14_200, likes: 212, reposts: 38 } },
+    site: { status: 'measured', siteClicks: 186, signUps: 9, asOf: at(13, 9) },
     parts: [
       {
-        text: 'Fathom 1.41: a pricing page that answers the question before you ask it. Every plan now shows what it costs for your repo count.',
+        text: 'Lumen 1.41: a pricing page that answers the question before you ask it. Every plan now shows what it costs for your repo count.',
       },
-      { text: 'Self-hosted is still free for open source. fathom.dev/pricing' },
+      { text: 'Self-hosted is still free for open source. lumen.dev/pricing' },
     ],
     replies: [
       {
@@ -228,10 +234,12 @@ export const PUBLISHED: readonly SocialPublishedPost[] = [
   },
   {
     id: 'pricing-linkedin',
+    recordId: 'pricing-linkedin-record',
     account: LINKEDIN_ACCOUNT,
     publishedAt: at(10, 8, 30),
     url: 'https://www.linkedin.com/feed/update/1',
-    metrics: { views: 3_100, likes: 88, reposts: 4, siteClicks: 41 },
+    metrics: { asOf: at(11, 9), counts: { views: 3_100, likes: 88, reposts: 4 } },
+    site: { status: 'notMeasured', reason: 'analyticsMissing' },
     parts: [{ text: 'Why we rebuilt our pricing page around one question.' }],
     replies: [
       {

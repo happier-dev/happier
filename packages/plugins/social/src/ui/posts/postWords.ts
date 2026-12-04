@@ -1,5 +1,6 @@
 import { createElement } from 'react';
 import { Text, usePluginTranslation } from '@happier-dev/plugin-ui';
+import type { HappierSocialNetwork } from '@happier-dev/plugin-ui/components';
 import {
   describeSocialWhen,
   type SocialAccountFacts,
@@ -15,14 +16,36 @@ export type SocialClock = Readonly<{
   timeZone: string;
 }>;
 
-const NETWORK_NAMES: Readonly<Record<SocialNetwork, string>> = {
+/** The networks Social's providers register (`providerRegistry.ts` service ids), as people name them. */
+const NETWORK_NAMES: Readonly<Partial<Record<SocialNetwork, string>>> = {
   x: 'X',
   linkedin: 'LinkedIn',
   bluesky: 'Bluesky',
+  instagram: 'Instagram',
+  'facebook-pages': 'Facebook',
+  threads: 'Threads',
+  mastodon: 'Mastodon',
+  devto: 'DEV',
+};
+
+/** Each service id's anatomy in the shared social preview; a contributed network without one reads as X does. */
+const PREVIEW_NETWORKS: Readonly<Partial<Record<SocialNetwork, HappierSocialNetwork>>> = {
+  x: 'x',
+  linkedin: 'linkedin',
+  bluesky: 'bluesky',
+  instagram: 'instagram',
+  'facebook-pages': 'facebook',
+  threads: 'threads',
+  mastodon: 'mastodon',
+  devto: 'devto',
 };
 
 export function networkName(network: SocialNetwork): string {
-  return NETWORK_NAMES[network];
+  return NETWORK_NAMES[network] ?? network;
+}
+
+export function previewNetwork(network: SocialNetwork): HappierSocialNetwork | undefined {
+  return PREVIEW_NETWORKS[network];
 }
 
 export function renderNetworkMark(network: SocialNetwork) {

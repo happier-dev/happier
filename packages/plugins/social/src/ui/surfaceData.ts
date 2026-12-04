@@ -5,7 +5,11 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { Constraints } from '../providers/contract.js';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../actionIds.js';
-import { projectSocialQueue, type SocialAccountFacts, type SocialOutcome, type SocialPartFacts } from './model.js';
+import { projectSocialQueue, type SocialAccountFacts, type SocialOptionalPlugin, type SocialOutcome, type SocialPartFacts } from './model.js';
+
+export function providerOperand(account: HistoryRow['account']) {
+  return { [account.service.pluginId === SOCIAL_PLUGIN_ID ? 'account' : 'contributedAccount']: account };
+}
 
 export const socialRef = (localId: string) => ({ pluginId: SOCIAL_PLUGIN_ID, localId });
 
@@ -18,6 +22,8 @@ type HistoryRow = Readonly<{
   outcome: SocialOutcome | null;
   automation: Automation | null;
   contentHash?: string;
+  campaign?: string;
+  keywordListIds?: readonly string[];
 }>;
 
 async function readHistory(host: PluginUiHostApi, signal: AbortSignal) {
@@ -39,12 +45,24 @@ async function readHistory(host: PluginUiHostApi, signal: AbortSignal) {
 
 async function readAccounts(host: PluginUiHostApi, signal: AbortSignal): Promise<SocialAccountFacts[]> {
   const { accounts } = await host.executeAction('connectedServices.accounts.list', {}, { signal });
+  const external = accounts.some(({ account }) => account.ref.service.pluginId !== SOCIAL_PLUGIN_ID);
+  const known = new Set<string>();
+  if (external) {
+    try {
+      const catalog = await host.executeAction(socialRef(SOCIAL_ACTIONS.providersList), {}, { signal, machineAvailability: 'current' });
+      if (catalog && typeof catalog === 'object' && 'providers' in catalog && Array.isArray(catalog.providers)) {
+        for (const descriptor of catalog.providers as { service: HistoryRow['account']['service'] }[]) {
+          known.add(JSON.stringify([descriptor.service.pluginId, descriptor.service.localId]));
+        }
+      }
+    } catch { signal.throwIfAborted(); }
+  }
   return accounts.flatMap(({ account }) => {
     const { accountId, service } = account.ref;
     const network = service.localId;
-    if (service.pluginId !== SOCIAL_PLUGIN_ID || (network !== 'x' && network !== 'linkedin' && network !== 'bluesky')) return [];
+    if (service.pluginId !== SOCIAL_PLUGIN_ID && !known.has(JSON.stringify([service.pluginId, network]))) return [];
     const name = account.displayName ?? accountId;
-    return [{ id: accountId, network, handle: name, displayName: name, reconnectRequired: account.status === 'needs_reauth' }];
+    return [{ id: accountId, network, service, handle: name, displayName: name, reconnectRequired: account.status === 'needs_reauth' }];
   });
 }
 
@@ -54,7 +72,7 @@ async function readPostingAccounts(host: PluginUiHostApi, signal: AbortSignal): 
     if (account.reconnectRequired) return account;
     try {
       const info = await host.executeAction(socialRef(SOCIAL_ACTIONS.accountInfo), {
-        account: { service: socialRef(account.network), accountId: account.id },
+        ...providerOperand({ service: account.service ?? socialRef(account.network), accountId: account.id }),
       }, { signal, machineAvailability: 'current' });
       if (!info || typeof info !== 'object' || !('profileUrl' in info) || typeof info.profileUrl !== 'string') return account;
       const facts = info as { profileUrl: string; handle: string; displayName: string; constraints?: Constraints };
@@ -64,6 +82,32 @@ async function readPostingAccounts(host: PluginUiHostApi, signal: AbortSignal): 
       return account;
     }
   }));
+}
+
+/**
+ * One Action from each optional plugin Social reaches; the runtime's own discovery says whether it is installed and
+ * enabled here (`unknown_action` or a disabled refusal both read as unavailable). Read once per page mount.
+ */
+const OPTIONAL_PLUGIN_PROBES = {
+  design: 'happier.design/actions/guide',
+  seo: 'happier.seo/actions/keywords/list',
+  analytics: 'happier.telemetry/actions/events/referral-channels',
+} as const;
+type OptionalPluginName = keyof typeof OPTIONAL_PLUGIN_PROBES;
+
+async function readOptionalPlugins(host: PluginUiHostApi, signal: AbortSignal) {
+  const probe = async (id: string): Promise<SocialOptionalPlugin> => {
+    try {
+      await host.executeAction('action.spec.get', { id, includeOutputSchema: false }, { signal });
+      return 'available';
+    } catch {
+      signal.throwIfAborted();
+      return 'unavailable';
+    }
+  };
+  const names = Object.keys(OPTIONAL_PLUGIN_PROBES) as OptionalPluginName[];
+  const found = await Promise.all(names.map(name => probe(OPTIONAL_PLUGIN_PROBES[name])));
+  return Object.fromEntries(names.map((name, index) => [name, found[index]!])) as Record<OptionalPluginName, SocialOptionalPlugin>;
 }
 
 export function useSocialRead<T>(host: PluginUiHostApi, read: (host: PluginUiHostApi, signal: AbortSignal) => Promise<T>) {
@@ -82,6 +126,12 @@ export function useSocialRead<T>(host: PluginUiHostApi, read: (host: PluginUiHos
   return [result, reload] as const;
 }
 
+/** Undefined while discovery runs; the page treats that as not installed so nothing offers what may be absent. */
+export function useOptionalPlugins(host: PluginUiHostApi) {
+  const [read] = useSocialRead(host, readOptionalPlugins);
+  return read?.status === 'fulfilled' ? read.value : undefined;
+}
+
 export function useSocialData(host: PluginUiHostApi, withPostingFacts = false) {
   const [historyRead, reloadHistory] = useSocialRead(host, readHistory);
   const [accountsRead, reloadAccounts] = useSocialRead(host, withPostingFacts ? readPostingAccounts : readAccounts);
@@ -98,7 +148,7 @@ export function useSocialData(host: PluginUiHostApi, withPostingFacts = false) {
       const { automation } = row;
       const machineName = automation?.project?.machineId ?? '';
       return {
-        ...row, accountId: row.account.accountId, machineName, automationEnabled: automation?.enabled ?? false,
+        ...row, accountId: row.account.accountId, service: row.account.service, machineName, automationEnabled: automation?.enabled ?? false,
         ...(automation?.missedSchedules?.some(scheduled => scheduled.dueAt === row.scheduledAt)
           ? { occurrence: { state: 'missed' as const, machineName } } : {}),
       };

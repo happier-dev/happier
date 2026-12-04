@@ -10,6 +10,7 @@ import {
   ItemGroup,
   LocalDateTimeField,
   Row,
+  Select,
   Stack,
   Text,
   TextField,
@@ -26,17 +27,21 @@ import type {
   SocialAccountFacts,
   SocialNetwork,
   SocialPartFacts,
+  SocialPostMetrics,
   SocialPublishedPost,
   SocialPublishedPostRef,
   SocialQueuedPost,
   SocialReply,
+  SocialSiteAttribution,
 } from '../model.js';
 import {
   attentionWords,
   compactNumber,
+  previewNetwork,
   timeWords,
   whenWords,
   type SocialClock,
+  type SocialTranslate,
 } from './postWords.js';
 
 /** What the person can ask for from a post; the page's owner routes each through its Action or host intent. */
@@ -55,6 +60,15 @@ export type SocialPostIntents = Readonly<{
   saveScheduled?: (post: SocialQueuedPost, patch: { parts?: readonly SocialPartFacts[]; scheduledAt?: number }) => Promise<boolean>;
   reconcile?: (post: SocialQueuedPost, resolution: { status: 'failed' } | { status: 'published'; posts: readonly SocialPublishedPostRef[] }) => Promise<boolean>;
   openSettings: () => void;
+  /** The post's own performance read on open (`published-metrics`); absent, the page shows the facts it was given. */
+  renderPublishedMetrics?: (post: SocialPublishedPost, narrow: boolean) => ReactNode;
+  /** Ask an agent to add Happier Analytics to the site, so the post's visits can be counted. */
+  addAnalytics?: () => void;
+  /** One timed follow-up reply after the post went out (`social-auto-plug-schedule`). */
+  scheduleAutoPlug?: (post: SocialPublishedPost, plug: Readonly<{ text: string; delayMinutes: number }>) => Promise<boolean>;
+  /** Post it again through the evergreen Action, unchanged or reworded by an agent; either asks under Approval settings. */
+  repostEvergreen?: (post: SocialPublishedPost) => void;
+  rewordEvergreen?: (post: SocialPublishedPost) => void;
 }>;
 
 export type SocialNetworkMark = (network: SocialNetwork) => ReactNode;
@@ -165,7 +179,8 @@ export function previewParts(
   }));
 }
 
-function ThreadPreview(
+/** A post exactly as its network shows it: the shared thread preview with the account's own limit and anatomy. */
+export function ThreadPreview(
   props: Readonly<{
     account: SocialAccountFacts;
     parts: readonly SocialPartFacts[];
@@ -177,11 +192,13 @@ function ThreadPreview(
   const theme = usePluginTheme();
   const { constraints } = props.account;
   const mark = props.mark(props.account.network);
+  const network = previewNetwork(props.account.network);
   return (
     <HappierSocialThreadPreview
       theme={theme}
       parts={previewParts(props.parts)}
       narrow={props.narrow}
+      {...(network === undefined ? {} : { network })}
       testID="social.thread"
       author={{
         name: props.account.displayName,
@@ -411,32 +428,13 @@ export function PublishedPostDetail(
   const waiting = post.replies.filter((reply) => !reply.answered).length;
   return (
     <Stack gap="large" testID={`social.published.detail.${post.id}`}>
-      {post.metrics === null ? null : (
-        <FactStrip
-          layout="columns"
+      {props.intents.renderPublishedMetrics ? props.intents.renderPublishedMetrics(post, props.narrow) : (
+        <PerformanceFacts
+          metrics={post.metrics}
+          site={post.site}
+          clock={clock}
           narrow={props.narrow}
-          facts={[
-            {
-              key: 'views',
-              label: t('plugins.social.metric.views', 'Views'),
-              value: compactNumber(post.metrics.views, clock.locale),
-            },
-            {
-              key: 'likes',
-              label: t('plugins.social.metric.likes', 'Likes'),
-              value: compactNumber(post.metrics.likes, clock.locale),
-            },
-            {
-              key: 'reposts',
-              label: t('plugins.social.metric.reposts', 'Reposts'),
-              value: compactNumber(post.metrics.reposts, clock.locale),
-            },
-            {
-              key: 'clicks',
-              label: t('plugins.social.metric.siteClicks', 'Site clicks'),
-              value: compactNumber(post.metrics.siteClicks, clock.locale),
-            },
-          ]}
+          {...(props.intents.addAnalytics ? { onAddAnalytics: props.intents.addAnalytics } : {})}
         />
       )}
       <Stack gap="small">
@@ -479,6 +477,188 @@ export function PublishedPostDetail(
           />
         ))}
       </ItemGroup>}
+      {props.intents.scheduleAutoPlug || props.intents.repostEvergreen ? (
+        <AfterPosted post={post} clock={clock} intents={props.intents} />
+      ) : null}
     </Stack>
+  );
+}
+
+/** The network's own counts in a fixed order, then any other count it reports, each under its own name. */
+const COUNT_ORDER = ['views', 'impressions', 'likes', 'reposts', 'replies', 'bookmarks'] as const;
+
+function countLabel(t: SocialTranslate, name: string): string {
+  switch (name) {
+    case 'views': return t('plugins.social.metric.views', 'Views');
+    case 'impressions': return t('plugins.social.metric.impressions', 'Impressions');
+    case 'likes': return t('plugins.social.metric.likes', 'Likes');
+    case 'reposts': return t('plugins.social.metric.reposts', 'Reposts');
+    case 'replies': return t('plugins.social.metric.replies', 'Replies');
+    case 'bookmarks': return t('plugins.social.metric.bookmarks', 'Bookmarks');
+    default: return name.slice(0, 1).toUpperCase() + name.slice(1);
+  }
+}
+
+/**
+ * A post's performance: what the network reports beside what Happier Analytics measured on the site, never blended.
+ * A count nobody measured reads "Not measured", never 0; a network that reports nothing says so in one line.
+ */
+export function PerformanceFacts(
+  props: Readonly<{
+    /** `unsupported`: this network shares no per-post numbers; `null`: none were read. */
+    metrics: SocialPostMetrics | 'unsupported' | null;
+    site: SocialSiteAttribution;
+    clock: SocialClock;
+    narrow: boolean;
+    onAddAnalytics?: () => void;
+  }>,
+): ReactElement {
+  const t = usePluginTranslation();
+  const { metrics, site, clock } = props;
+  const notMeasured = t('plugins.social.metric.notMeasured', 'Not measured');
+  const counts = metrics !== null && metrics !== 'unsupported' ? metrics.counts : {};
+  const names = [
+    ...COUNT_ORDER.filter((name) => counts[name] !== undefined),
+    ...Object.keys(counts).filter((name) => !(COUNT_ORDER as readonly string[]).includes(name)),
+  ];
+  const siteDetail = site.status === 'measured'
+    ? t('plugins.social.metric.site.source', 'Happier Analytics')
+    : site.reason === 'analyticsMissing'
+      ? t('plugins.social.metric.site.missing', 'Analytics not connected')
+      : t('plugins.social.metric.site.none', 'No tagged visits yet');
+  const facts = [
+    ...names.map((name) => ({
+      key: name,
+      label: countLabel(t, name),
+      value: compactNumber(counts[name]!, clock.locale),
+    })),
+    {
+      key: 'siteClicks',
+      label: t('plugins.social.metric.siteClicks', 'Site clicks'),
+      value: site.status === 'measured' ? compactNumber(site.siteClicks, clock.locale) : notMeasured,
+      detail: siteDetail,
+      testID: 'social.metric.siteClicks',
+    },
+    {
+      key: 'signUps',
+      label: t('plugins.social.metric.signUps', 'Sign-ups'),
+      value: site.status === 'measured' && site.signUps !== undefined ? compactNumber(site.signUps, clock.locale) : notMeasured,
+      detail: siteDetail,
+      testID: 'social.metric.signUps',
+    },
+  ];
+  return (
+    <Stack gap="small" testID="social.performance">
+      <FactStrip layout="columns" narrow={props.narrow} facts={facts} />
+      {metrics === 'unsupported' ? (
+        <Text variant="meta" tone="secondary"
+          value={t('plugins.social.metric.unsupported', 'This network shares no numbers per post.')} />
+      ) : null}
+      {site.status === 'notMeasured' && site.reason === 'analyticsMissing' ? (
+        <Row gap="small" align="center" testID="social.performance.analyticsMissing">
+          <Stack grow>
+            <Text variant="meta" tone="secondary" value={t('plugins.social.metric.site.missing.reason',
+              'Happier Analytics isn\u2019t on your site, so visits from this post can\u2019t be counted.')} />
+          </Stack>
+          {props.onAddAnalytics ? (
+            <Button title={t('plugins.social.action.addAnalytics', 'Add Analytics with agent')} variant="plain" size="small"
+              onPress={props.onAddAnalytics} testID="social.performance.addAnalytics" />
+          ) : null}
+        </Row>
+      ) : null}
+    </Stack>
+  );
+}
+
+const PLUG_DELAYS = [30, 60, 180] as const;
+
+/**
+ * Rules for this post only, after it went out: one timed follow-up reply, and an evergreen repost. Each runs as an
+ * Automation under the person's Approval settings; nothing here waits on likes or reads the network's insights.
+ */
+function AfterPosted(
+  props: Readonly<{ post: SocialPublishedPost; clock: SocialClock; intents: SocialPostIntents }>,
+): ReactElement {
+  const t = usePluginTranslation();
+  const { post, clock, intents } = props;
+  const [text, setText] = useState('');
+  const [delay, setDelay] = useState<number>(PLUG_DELAYS[0]);
+  const [busy, setBusy] = useState(false);
+  const [scheduled, setScheduled] = useState(false);
+  const open = post.publishedAt + delay * 60_000 > clock.now;
+  const delayLabel = (minutes: number) => minutes < 60
+    ? t('plugins.social.plug.minutes', '{count} min', { count: minutes })
+    : t('plugins.social.plug.hours', '{count} h', { count: minutes / 60 });
+  return (
+    <ItemGroup
+      title={t('plugins.social.after.title', 'After it\u2019s posted')}
+      description={t('plugins.social.after.description',
+        'Rules for this post only. Each runs as an Automation and follows your Approval settings.')}
+      testID="social.after"
+    >
+      {intents.scheduleAutoPlug ? (
+        <Stack gap="small" testID="social.autoPlug">
+          <Item
+            title={t('plugins.social.plug.title', 'Auto-plug')}
+            subtitle={scheduled
+              ? t('plugins.social.plug.scheduled', 'Follow-up scheduled {delay} after it\u2019s posted.', { delay: delayLabel(delay) })
+              : open
+                ? t('plugins.social.plug.description',
+                  'Reply once, {delay} after it\u2019s posted. You approve the reply like the post; likes never trigger it.',
+                  { delay: delayLabel(delay) })
+                : t('plugins.social.plug.elapsed', 'The follow-up time for this post has passed.')}
+            subtitleNumberOfLines={3}
+          />
+          {open && !scheduled ? (
+            <>
+              <Select
+                label={t('plugins.social.plug.delay', 'When')}
+                presentation="segmented"
+                options={PLUG_DELAYS.map((minutes) => ({ value: minutes, label: delayLabel(minutes) }))}
+                value={delay}
+                onChange={(value) => { if (typeof value === 'number') setDelay(value); }}
+                testID="social.autoPlug.delay"
+              />
+              <TextField label={t('plugins.social.plug.text', 'Follow-up reply')} value={text} onChange={setText} multiline
+                testID="social.autoPlug.text" />
+              <Row gap="small">
+                <Button
+                  title={t('plugins.social.plug.schedule', 'Schedule follow-up')}
+                  variant="secondary"
+                  size="small"
+                  disabled={busy || !text.trim()}
+                  onPress={async () => {
+                    setBusy(true);
+                    try { if (await intents.scheduleAutoPlug!(post, { text: text.trim(), delayMinutes: delay })) setScheduled(true); }
+                    finally { setBusy(false); }
+                  }}
+                  testID="social.autoPlug.schedule"
+                />
+              </Row>
+            </>
+          ) : null}
+        </Stack>
+      ) : null}
+      {intents.repostEvergreen ? (
+        <Item
+          title={t('plugins.social.evergreen.title', 'Evergreen')}
+          subtitle={t('plugins.social.evergreen.description',
+            'Post it again later. A reworded repost asks for your approval like any new post; unchanged copy uses the approval it already has.')}
+          subtitleNumberOfLines={4}
+          accessory={(
+            <Row gap="small">
+              {intents.rewordEvergreen ? (
+                <Button title={t('plugins.social.evergreen.reword', 'Reword with agent')} variant="plain" size="small"
+                  onPress={() => intents.rewordEvergreen!(post)} testID="social.evergreen.reword" />
+              ) : null}
+              <Button title={t('plugins.social.evergreen.repost', 'Repost')} variant="secondary" size="small"
+                onPress={() => intents.repostEvergreen!(post)} testID="social.evergreen.repost" />
+            </Row>
+          )}
+          accessoryWraps
+          testID="social.evergreen"
+        />
+      ) : null}
+    </ItemGroup>
   );
 }

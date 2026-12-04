@@ -1,7 +1,8 @@
+import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { HttpRequest, HttpResponse, HttpService } from '@happier-dev/plugin-sdk/http';
 
-export type Provider = 'x' | 'linkedin' | 'bluesky';
+export type Provider = string;
 export type Identity = { id: string; handle: string; displayName: string; profileUrl: string };
 export type Grant = { token: string; identity: Identity };
 export type Transport = { http: Pick<HttpService, 'request'>; signal: AbortSignal };
@@ -10,12 +11,15 @@ export type Media = {
     name: string;
     size: number;
     altText?: string;
+    deliveryUrl?: string;
+    artifact?: { artifactId: string; revision: { bodyVersion: number; headerVersion?: number } };
     read(start: number, end: number): Promise<Uint8Array>;
 };
-export type Part = { text: string; media?: readonly Media[] };
+export type Article = { title: string; canonicalUrl?: string; tags?: readonly string[] };
+export type Part = { text: string; article?: Article; media?: readonly Media[] };
 export type Post = { id: string; url: string; cid?: string };
 export type ReplyTarget = { root: Post; parent: Post };
-export type Replies = { items: { id: string; text: string; author: string; url?: string }[]; nextCursor: string | null };
+export type Replies = { items: readonly { id: string; text: string; author: string; url?: string }[]; nextCursor: string | null };
 export type Constraints = {
     maxLength: number;
     lengthUnit: 'chars' | 'graphemes' | 'weighted';
@@ -24,15 +28,53 @@ export type Constraints = {
     replyWriteSupported?: boolean;
     maxImages: number;
     maxImageSizeBytes: number | null;
-    maxVideoSizeBytes: number;
+    maxVideoSizeBytes: number | null;
+};
+export type PublicationFailure = { code: string; details?: JsonValue };
+export type PublicationResult =
+    | { status: 'completed'; post: Post }
+    | { status: 'outcome_unknown' }
+    | { status: 'failed'; cause: PublicationFailure; error?: PluginError };
+export type Container = { id: string; createdAt: number; expiresAt?: number; finalizing?: boolean };
+export type Inspection = PublicationResult | { status: 'processing'; retryAfterMs: number } | { status: 'ready' };
+export type PublicationAttempt = {
+    key?: string;
+    resume?: Container;
+    checkpoint?(container: Container): Promise<void>;
+    sleep?(milliseconds: number): Promise<void>;
+};
+export type PublicationOptions = Omit<PublicationAttempt, 'checkpoint'> & {
+    checkpoint?(container: Container, posts: readonly Post[]): Promise<void>;
 };
 export type Adapter = {
     info: Identity & { provider: Provider; constraints: Constraints };
     countLength(text: string): number;
-    publish(part: Part, reply?: ReplyTarget): Promise<Post>;
-    reply(targetId: string, part: Part, rootPostId?: string): Promise<Post>;
-    listReplies(postId: string, cursor?: string): Promise<Replies>;
+    validatePart?(part: Part): void;
+    createPublication(part: Part, reply?: ReplyTarget, options?: PublicationAttempt): Promise<PublicationResult>;
+    inspectPublication?(container: Container): Promise<Inspection>;
+    finalizePublication?(container: Container): Promise<PublicationResult>;
+    reply?(targetId: string, part: Part, rootPostId?: string, key?: string): Promise<Post>;
+    listReplies?(postId: string, cursor?: string): Promise<Replies>;
+    readPostMetrics?(postId: string): Promise<{ asOf: number; counts: Record<string, number> }>;
 };
+
+export async function publication(send: () => Promise<Post>): Promise<PublicationResult> {
+    try {
+        return { status: 'completed', post: await send() };
+    } catch (error) {
+        if (!isPluginError(error)) throw error;
+        if (error.code === 'outcome_unknown') return { status: 'outcome_unknown' };
+        return { status: 'failed', cause: {
+            code: error.code, ...(error.details === undefined ? {} : { details: error.details }),
+        }, error };
+    }
+}
+
+export function asPost(result: PublicationResult): Post {
+    if (result.status === 'completed') return result.post;
+    if (result.status === 'failed') throw result.error ?? new PluginError(result.cause);
+    throw refusal('outcome_unknown');
+}
 
 export function refusal(code: string, details?: Record<string, string | number>) {
     return new PluginError({ code, ...(details ? { details } : {}) });

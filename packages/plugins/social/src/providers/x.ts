@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { measureApprovalPostLength } from '@happier-dev/protocol/actions';
-import { asObject, field, json, jsonBody, list, refusal, request, type Adapter, type Grant, type Media, type Part, type ReplyTarget, type Transport } from './contract.js';
+import { publication, asObject, field, json, jsonBody, list, refusal, request, type Adapter, type Grant, type Media, type Part, type ReplyTarget, type Transport } from './contract.js';
 
 export const X_API = 'https://api.x.com';
 const uploadUrl = X_API + '/2/media/upload';
@@ -46,7 +46,10 @@ async function upload(transport: Transport, token: string, media: Media) {
     return id;
 }
 
-export function xAdapter(transport: Transport, { token, identity }: Grant): Adapter {
+export const xConstraints = { maxLength: 280, lengthUnit: 'weighted', threadSupported: true,
+            replyReadSupported: true, maxImages: 4, maxImageSizeBytes: 5_000_000, maxVideoSizeBytes: 8_000_000_000 } as const;
+
+export function xAdapter(transport: Transport, { token, identity }: Grant) {
     const postUrl = (id: string) => 'https://x.com/i/web/status/' + encodeURIComponent(id);
     async function publish(part: Part, reply?: ReplyTarget) {
         const mediaIds: string[] = [];
@@ -60,9 +63,9 @@ export function xAdapter(transport: Transport, { token, identity }: Grant): Adap
         return { id, url: postUrl(id) };
     }
     return {
-        info: { ...identity, provider: 'x', constraints: { maxLength: 280, lengthUnit: 'weighted', threadSupported: true,
-            replyReadSupported: true, maxImages: 4, maxImageSizeBytes: 5_000_000, maxVideoSizeBytes: 8_000_000_000 } },
+        info: { ...identity, provider: 'x', constraints: xConstraints },
         countLength: text => measureApprovalPostLength(text, 'weighted'), publish,
+        createPublication: (part, target) => publication(() => publish(part, target)),
         reply: (id, part) => publish(part, { root: { id, url: postUrl(id) }, parent: { id, url: postUrl(id) } }),
         async listReplies(postId, cursor) {
             if (!/^\d+$/u.test(postId)) throw refusal('invalid_input');
@@ -76,5 +79,5 @@ export function xAdapter(transport: Transport, { token, identity }: Grant): Adap
                 return { id, text: field(item.text), author: field(item.author_id), url: postUrl(id) };
             }), nextCursor: typeof next === 'string' ? next : null };
         },
-    };
+    } satisfies Adapter & { publish: typeof publish };
 }

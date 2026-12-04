@@ -15,15 +15,21 @@ export const jsonValue = defineProtocolJsonValue();
 export const sha256 = defineProtocolString({ pattern: '^[a-f0-9]{64}$' });
 const attachmentFields = { path: text, altText: text.optional() };
 const postText = defineProtocolString();
+const article = defineProtocolObject({ title: text, canonicalUrl: text.optional(), tags: defineProtocolArray(text).optional() }, closed);
+export const providerOperand = {
+    account: ConnectedAccountActionFormSelectionV1Schema.optional(),
+    contributedAccount: QualifiedConnectedAccountRefSchema.optional(),
+};
+export const campaignFields = { campaign: text.optional(), keywordListIds: defineProtocolArray(text).optional() };
 export const part = defineProtocolObject({
-    text: postText,
+    text: postText, article: article.optional(),
     media: defineProtocolArray(defineProtocolObject(attachmentFields, closed)).optional(),
 }, closed);
 export const parts = defineProtocolArray(part, { minItems: 1 });
 export const selection = ConnectedAccountActionFormSelectionV1Schema;
 
 const storedParts = defineProtocolArray(defineProtocolObject({
-    text: postText,
+    text: postText, article: article.optional(),
     media: defineProtocolArray(defineProtocolObject({
         ...attachmentFields, sha256: sha256.optional(), artifactId: text.optional(),
         artifactRevision: defineProtocolObject({ bodyVersion: timestamp, headerVersion: timestamp.optional() }, closed).optional(),
@@ -39,8 +45,9 @@ export function hashBytes(bytes: string | Uint8Array) {
 }
 
 export function hashContent(draft: readonly StoredPart[]) {
-    return hashBytes(JSON.stringify(draft.map(({ text, media }) => [
+    return hashBytes(JSON.stringify(draft.map(({ text, media, article }) => [
         text, (media ?? []).map(attachment => [attachment.sha256, attachment.altText ?? null]),
+        ...(article ? [[article.title, article.canonicalUrl ?? null, article.tags ?? []]] : []),
     ])));
 }
 
@@ -51,7 +58,7 @@ export function recordedPosts(outcome: Record<string, unknown>): readonly Post[]
 export const scheduledPosts = defineAccountCollection({
     id: 'scheduled-posts', schemaVersion: 1, rowIdField: 'id', identityFields: ['id'], serverReadable: ['id'], indexes: [],
     schema: defineProtocolObject({
-        id: text, account: QualifiedConnectedAccountRefSchema, parts: storedParts, scheduledAt: timestamp, contentHash: sha256.optional(),
+        id: text, account: QualifiedConnectedAccountRefSchema, parts: storedParts, scheduledAt: timestamp, ...campaignFields, contentHash: sha256.optional(),
         automationId: defineProtocolUnion([text, defineProtocolLiteral(null)]), outcome: jsonValue,
     }, closed),
 });
