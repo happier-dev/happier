@@ -21,8 +21,8 @@ import {
     type ResolvedAllowance,
 } from './accountLimits';
 import { lockAlwaysOnCapacityInTx, readAccountPlanAddOnsInTx } from './accountPlanAddOns';
-import { reserveHostedUsageBucketInTx } from './hostedUsageBucket';
-import { readAlwaysOnMonthlyOffer } from './plansConfig';
+import { MAX_HOSTED_USAGE_BUCKET_UNITS, reserveHostedUsageBucketInTx } from './hostedUsageBucket';
+import { readAlwaysOnMonthlyOffer, readHostedGrowthPlanLimits, type HostedGrowthMetric } from './plansConfig';
 
 export { formatUtcUsagePeriod, type HostedUsageBucketKey, type HostedUsageBucketMetric, type HostedUsageBucketRecord } from './hostedUsageBucket';
 
@@ -641,6 +641,24 @@ export async function admitHostedHomeCreationInTx(
     const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, now);
     if (!hosted.ok) return hosted;
     return checkFiniteAllowance(hosted.allowances.hostedHomesMax, currentHostedHomesCount, 1, 'hosted_homes_limit');
+}
+
+/** Growth uses the effective funded tier and the same Account/Team owner as hosted Plans. */
+export async function reserveHostedGrowthUsageInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    env: NodeJS.ProcessEnv;
+    now: Date;
+    metric: HostedGrowthMetric;
+    units: number;
+}>) {
+    const hosted = await readHostedAccountLimitsInTx(tx, input.accountId, input.env, input.now, { includeVoiceBilling: false });
+    if (!hosted.ok) return hosted;
+    const growth = readHostedGrowthPlanLimits(input.env, hosted.plan?.id ?? null);
+    if (!growth.ok) return growth;
+    const limit = hosted.selfHosted ? MAX_HOSTED_USAGE_BUCKET_UNITS : growth.limits?.[input.metric] ?? 0;
+    const owner = hosted.team ? { ownerKind: 'team', ownerId: hosted.team.id } as const
+        : { ownerKind: 'account', ownerId: input.accountId } as const;
+    return reserveHostedUsageBucketInTx(tx, { ...owner, metric: input.metric, delta: input.units, limit, now: input.now });
 }
 
 /** Canonical `hostedAnalyticsCrawlPagesPerMonth` admission owner. */
