@@ -789,8 +789,10 @@ it('says why no agent can suggest, per Machine, starting no run; Choose a starte
 it('returns from machine setup to Describe without losing the draft', async () => {
   suggestionBoundary({ machinesList: async () => ({ items: [] }) });
   type DialogChrome = Parameters<NonNullable<React.ComponentProps<typeof NewAppScreen>['setChrome']>>[0];
+  let latestChrome: DialogChrome = null;
   function Dialog({ screen }: { screen: React.ReactElement<React.ComponentProps<typeof NewAppScreen>> }) {
     const [chrome, setChrome] = React.useState<DialogChrome>(null);
+    latestChrome = chrome;
     return <>{React.cloneElement(screen, { setChrome })}{chrome?.kind === 'card' ? chrome.footer : null}</>;
   }
   const { fixture, screen, onClose } = await openDescribe(
@@ -805,7 +807,10 @@ it('returns from machine setup to Describe without losing the draft', async () =
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.addMachine')).toBeTruthy());
     await screen.pressByTestIdAsync('newApp.auto.addMachine');
     expect(screen.findByTestId('newApp.addMachine')).toBeTruthy();
-    await screen.pressByTestIdAsync('newApp.back');
+    const chrome = latestChrome as DialogChrome;
+    const back = chrome?.kind === 'card' ? chrome.back : undefined;
+    expect(back?.testID).toBe('newApp.back');
+    await act(async () => back!.onPress());
     expect(screen.findByTestId('newApp.auto.description')?.props.value).toBe(description);
     expect(onClose).not.toHaveBeenCalled();
     expect(calls('execution.run.start')).toHaveLength(0);

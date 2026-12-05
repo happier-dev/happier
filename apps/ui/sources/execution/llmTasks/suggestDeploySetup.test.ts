@@ -6,7 +6,10 @@ import type { LlmTaskRunnerConfigV1 } from '@happier-dev/protocol/llm/tasks/llmT
 
 const { execute } = vi.hoisted(() => ({ execute: vi.fn() }));
 // The UI transport adapter delegates into the real Action executor; only its host ports are fixtures.
-vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', () => ({ createFrontDoorActionExecute: () => execute }));
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>(),
+    createFrontDoorActionExecute: () => execute,
+}));
 import { suggestDeploySetup } from './suggestDeploySetup';
 import { notifyExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import { publishCommittedAppShellPluginUiProjection } from '@/components/appShell/plugins/committedPluginUiProjection';
