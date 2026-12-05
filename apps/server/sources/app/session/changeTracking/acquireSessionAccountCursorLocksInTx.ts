@@ -41,6 +41,12 @@ type SessionAudienceContext = {
   [heldSessionAudiences]?: HeldSessionAudience[];
 };
 
+const admissionStrength: Readonly<Record<AccountAdmissionIntent, number>> = {
+  content: 0,
+  serializing: 1,
+  exclusive: 2,
+};
+
 function sameIds(left: readonly string[], right: readonly string[]): boolean {
   return (
     left.length === right.length &&
@@ -174,12 +180,13 @@ export async function acquireSessionAccountCursorLocksInTx(
   if (!sessionAccountCursorLocksHoldSessionRows()) return [];
   const requestedSessionIds = [...new Set(sessionIds)].sort();
   const requestedAccountIds = [...new Set(additionalAccountIds)].sort();
+  const requestedIntent = options?.intent ?? 'content';
   const matchHeldScopes = (context: SessionAudienceContext | undefined) =>
     context?.[heldSessionAudiences]?.filter(
       (scope) =>
         sameIds(scope.sessionIds, requestedSessionIds) &&
         sameIds(scope.additionalAccountIds, requestedAccountIds) &&
-        scope.intent === (options?.intent ?? 'content') &&
+        admissionStrength[scope.intent] >= admissionStrength[requestedIntent] &&
         scope.includeLifecyclePublications ===
           (options?.includeLifecyclePublications === true) &&
         scope.readAdditionalAccountIdsInTx ===

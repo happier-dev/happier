@@ -76,8 +76,8 @@ export function startHomeMonitorWorker(options: Readonly<{
         if (!probeAdmission.ok) return;
         const settle = async (pending: NonNullable<StoredHomeMonitor['pending']>, failures: number) => {
             await inTx(async tx => {
-                await acquireWorkflowPublicationLocksInTx(tx, { accountId, automationIds: [trigger.automationId] });
-                const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'content');
+                await acquireWorkflowPublicationLocksInTx(tx, { accountId, automationIds: [trigger.automationId] }, { intent: 'exclusive' });
+                const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'exclusive');
                 const retained = { ...state, pending, consecutiveFailures: failures };
                 const updated = await tx.automationTrigger.updateMany({ where: claimed,
                     data: { definitionEnvelope: JSON.stringify(retained) } });

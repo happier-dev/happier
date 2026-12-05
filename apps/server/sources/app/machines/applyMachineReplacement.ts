@@ -157,7 +157,7 @@ export async function clearMachineReplacement(params: Readonly<{
             assignments: { some: { machineId: params.oldMachineId, enabled: true } } },
         sourceTriggerWhere: { enabled: true, remainingOccurrences: 1, automation: { accountId: params.accountId,
             enabled: true, deletedAt: null, assignments: { some: { machineId: params.oldMachineId, enabled: true } } } },
-    });
+    }, { intent: "exclusive" });
     await params.tx.machine.update({
         where: { accountId_id: { accountId: params.accountId, id: params.oldMachineId } },
         data: {

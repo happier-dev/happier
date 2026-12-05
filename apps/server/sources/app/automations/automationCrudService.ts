@@ -1177,10 +1177,10 @@ async function tryRejoinAutomationTriggerCreateTx(params: Readonly<{
     await admitAutomationDeploymentMutationInTx(params.tx, params);
     await acquireWorkflowPublicationLocksInTx(params.tx, { accountId: params.accountId,
         automationIds: [params.automationId], ...requestedLifecycleSourceScope([params.request.trigger]),
-        sourceTriggerWhere: { automationId: params.automationId } });
+        sourceTriggerWhere: { automationId: params.automationId } }, { intent: "exclusive" });
     const fence = await acquireAccountEncryptionTransitionFenceInTx(
         params.tx,
-        params.accountId, "content",
+        params.accountId, "exclusive",
     );
     if (fence.status !== "ready") return null;
     const automation = await loadAutomationTx(params.tx, {
@@ -5018,6 +5018,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
                 ?? (params.input.executionRecipe?.v === 2 ? params.input.executionRecipe.deploymentEnvironment : undefined) } : {}),
     });
     const triggerInputs = resolveAutomationCreateTriggerInputs(params.input);
+    const hasRunLifecycleTrigger = triggerInputs.some((item) => item.trigger.kind === "runLifecycle");
     await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId,
         automationIds: isAutomationCurrentUpsertInput(params.input) ? [params.input.automationId] : [],
         ...(isAutomationCurrentUpsertInput(params.input)
@@ -5027,7 +5028,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
                     executionRecipe: params.input.executionRecipe, triggers: triggerInputs.map(item => item.trigger) } } : {}),
         ...requestedLifecycleSourceScope(triggerInputs.map(item => item.trigger), params.input.scopeSessionId),
         machineIds: (params.input.assignments ?? []).map(assignment => assignment.machineId),
-    });
+    }, hasRunLifecycleTrigger ? { intent: "exclusive" } : undefined);
     if (isAutomationCurrentUpsertInput(params.input)) {
         const rejoined = await tryRejoinAutomationCreateTx({
             tx,
@@ -5292,13 +5293,14 @@ export async function updateAutomation(params: {
 }): Promise<AutomationListItem | null> {
     return await inTx(async (tx) => {
         await lockAutomationDeploymentEnvironmentInTx(tx, { automationId: params.automationId });
+        const lockIntent = params.input.enabled !== false ? "exclusive" as const : "content" as const;
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId],
             sourceTriggerWhere: { automationId: params.automationId },
             automationDefinitionWrite: { id: params.automationId, accountId: params.accountId,
                 workflowDefinitionId: params.input.workflowDefinitionId, scopeSessionId: params.input.scopeSessionId,
                 executionRecipe: params.input.executionRecipe },
-            machineIds: (params.input.assignments ?? []).map(assignment => assignment.machineId) });
-        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
+            machineIds: (params.input.assignments ?? []).map(assignment => assignment.machineId) }, { intent: lockIntent });
+        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, lockIntent);
         if (accountFence.status !== "ready") return null;
         const existing = await loadAutomationTx(tx, {
             accountId: params.accountId,
@@ -5737,6 +5739,7 @@ export async function reconcileAutomationDefinition(params: Readonly<{
 
     return await inTx(async (tx) => {
         await lockAutomationDeploymentEnvironmentInTx(tx, { automationId: params.automationId });
+        const lockIntent = params.input.enabled !== false ? "exclusive" as const : "content" as const;
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId],
             sourceTriggerWhere: { automationId: params.automationId },
             ...requestedLifecycleSourceScope(params.input.triggers.map(item => item.trigger), params.input.scopeSessionId),
@@ -5744,10 +5747,10 @@ export async function reconcileAutomationDefinition(params: Readonly<{
                 workflowDefinitionId: params.input.workflowDefinitionId, scopeSessionId: params.input.scopeSessionId,
                 executionRecipe: params.input.executionRecipe,
                 triggers: params.input.triggers.flatMap(item => item.trigger ? [item.trigger] : []) },
-            machineIds: params.input.assignments.map(assignment => assignment.machineId) });
+            machineIds: params.input.assignments.map(assignment => assignment.machineId) }, { intent: lockIntent });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
             tx,
-            params.accountId, "content",
+            params.accountId, lockIntent,
         );
         if (accountFence.status !== "ready") return null;
         const existing = await loadAutomationTx(tx, {
@@ -6143,7 +6146,7 @@ export async function createAutomationTrigger(params: Readonly<{
         if (rejoined) return rejoined;
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
             tx,
-            params.accountId, "content",
+            params.accountId, "exclusive",
         );
         if (accountFence.status !== "ready") return null;
         const automation = await loadAutomationTx(tx, {
@@ -6259,14 +6262,16 @@ export async function updateAutomationTrigger(params: Readonly<{
         params.trigger?.kind === "pluginEvent" ? params.trigger : null,
     );
     return await inTx(async (tx) => {
+        const onlyDisables = automationTriggerPatchOnlyDisables(params);
         await admitAutomationDeploymentMutationInTx(tx, { ...params,
-            ...(automationTriggerPatchOnlyDisables(params) ? { removal: true } : {}) });
+            ...(onlyDisables ? { removal: true } : {}) });
+        const lockIntent = onlyDisables ? "content" as const : "exclusive" as const;
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId,
             automationIds: [params.automationId], ...requestedLifecycleSourceScope([params.trigger]),
-            sourceTriggerWhere: { automationId: params.automationId } });
+            sourceTriggerWhere: { automationId: params.automationId } }, { intent: lockIntent });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
             tx,
-            params.accountId, "content",
+            params.accountId, lockIntent,
         );
         if (accountFence.status !== "ready") return null;
         const automation = await loadAutomationTx(tx, {
@@ -6776,8 +6781,8 @@ export async function runAutomationNow(params: {
     }
     return await rejoinAutomationOccurrenceInsertRace(async () => await inTx(async (tx) => {
         await admitAutomationDeploymentMutationInTx(tx, params);
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId] });
-        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [params.automationId] }, { intent: "exclusive" });
+        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "exclusive");
         if (accountFence.status !== "ready") return null;
 
 

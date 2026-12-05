@@ -586,10 +586,10 @@ async function admitEncryptedAutomationEventV1(params: Readonly<{
         }
 
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId,
-            automationIds: missing.map(({ definition }) => definition.automationId) });
+            automationIds: missing.map(({ definition }) => definition.automationId) }, { intent: "exclusive" });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
             tx,
-            params.accountId, "content",
+            params.accountId, "exclusive",
         );
         if (!matchesAutomationAccountContentIdentityAtFence(accountFence, params.hostEvidence.accountCurrentness)) {
             return AutomationEventAdmitHttpResultV1Schema.parse({
@@ -992,10 +992,10 @@ export async function admitAutomationEventV1(params: Readonly<{
         // The canonical Account transition fence serializes automatic-cause
         // capacity and supplies the one current mode/key/version witness.
         await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId,
-            automationIds: missingGroups.map(({ definition }) => definition.automationId) });
+            automationIds: missingGroups.map(({ definition }) => definition.automationId) }, { intent: "exclusive" });
         const accountFence = await acquireAccountEncryptionTransitionFenceInTx(
             tx,
-            params.accountId, "content",
+            params.accountId, "exclusive",
         );
         if (!matchesAutomationAccountContentIdentityAtFence(accountFence, hostEvidence.accountCurrentness)) {
             return assertAllResults(

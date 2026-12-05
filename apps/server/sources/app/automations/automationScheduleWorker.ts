@@ -140,8 +140,8 @@ export async function runAutomationScheduleWorkerPass(params: Readonly<{
             await acquireWorkflowPublicationLocksInTx(tx, {
                 accountId,
                 triggerIds: candidates.map((candidate) => candidate.id),
-            });
-            const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "content");
+            }, { intent: "exclusive" });
+            const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "exclusive");
             if (accountFence.status !== "ready") return [];
             return await admitDueAutomationScheduleTriggersTx({
                 tx,

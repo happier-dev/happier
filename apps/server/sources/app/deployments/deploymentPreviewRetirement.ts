@@ -56,7 +56,7 @@ export async function retireDeploymentPreviewsForSourceReplacementInTx(tx: Tx, i
         automationIds: changed.map(job => job.id), sourceTriggerWhere: { automation: {
             deploymentEnvironment: { projectSourceId: input.projectSourceId },
             deploymentPreviewRole: 'preview_admission', deletedAt: null,
-        } } });
+        } } }, cleanupJobs.length > 0 ? { intent: 'exclusive' } : undefined);
     for (const job of admissionJobs) {
         if (!await disableAutomationInTx(tx, { accountId: job.accountId, automationId: job.id })) {
             throw new AutomationValidationError('Preview admission Workflow is unavailable');

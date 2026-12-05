@@ -677,8 +677,8 @@ export async function admitEncryptedAutomationConversationV1(params: Readonly<{
             );
         }
 
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [hostEvidence.automationId] });
-        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [hostEvidence.automationId] }, { intent: "exclusive" });
+        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "exclusive");
         // The sealed arm is only meaningful for an Account whose persisted mode
         // is E2EE under the exact content key the host sealed with.
         if (!matchesAutomationAccountContentIdentityAtFence(accountFence, hostEvidence.accountCurrentness)) {
@@ -767,8 +767,8 @@ export async function admitAutomationConversationV1(params: Readonly<{
             return blocked(disposition === "mismatch" ? "occurrenceConflict" : "temporarilyUnavailable");
         }
 
-        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [input.automationId] });
-        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
+        await acquireWorkflowPublicationLocksInTx(tx, { accountId: params.accountId, automationIds: [input.automationId] }, { intent: "exclusive" });
+        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "exclusive");
         if (accountFence.status !== "ready") return blocked("temporarilyUnavailable");
         // The plain Action transports plaintext sender/text/context. An
         // encrypted Account must use the sealed host-evidence arm instead; the

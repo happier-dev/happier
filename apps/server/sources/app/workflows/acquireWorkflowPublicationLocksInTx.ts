@@ -77,12 +77,29 @@ function machineTargetKey(accountId: string, machineId: string): string {
     return `${accountId}\u0000${machineId}`;
 }
 
+const admissionStrength: Readonly<Record<AccountAdmissionIntent, number>> = {
+    content: 0,
+    serializing: 1,
+    exclusive: 2,
+};
+
+function hasCoveredIntent(
+    intents: ReadonlySet<AccountAdmissionIntent>,
+    requested: AccountAdmissionIntent,
+): boolean {
+    const needed = admissionStrength[requested];
+    for (const held of intents) {
+        if (admissionStrength[held] >= needed) return true;
+    }
+    return false;
+}
+
 function isScopeAlreadyCovered(
     state: AcquiredWorkflowPublicationLocks,
     scope: WorkflowPublicationScope,
     intent: AccountAdmissionIntent,
 ): boolean {
-    if (!state.intents.has(intent)) return false;
+    if (!hasCoveredIntent(state.intents, intent)) return false;
     if (
         scope.automationWhere !== undefined
         || scope.sourceTriggerWhere !== undefined
@@ -173,7 +190,7 @@ export async function acquireWorkflowPublicationLocksInTx(
         discussionId: scope.discussionId, actorAccountId: scope.accountId,
         additionalAccountIds: captured.accountIds, additionalSessionIds: captured.sessionIds,
     });
-    const needsCursorLocks = !state.intents.has(intent)
+    const needsCursorLocks = !hasCoveredIntent(state.intents, intent)
         || captured.accountIds.some((id) => !state.accountIds.has(id))
         || captured.sessionIds.some((id) => !state.sessionIds.has(id));
     if (needsCursorLocks) {
