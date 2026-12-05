@@ -36,7 +36,9 @@ import {
   createGithubAutomationEventCheckpointRowId,
   createGithubAutomationEventCheckpointRowV1,
   isGithubAutomationEventCheckpointRowV1,
+  queryGithubAutomationEventCheckpointGroup,
   type GithubAutomationEventCheckpointRowV1,
+  type StoredGithubAutomationEventCheckpointRowV1 as StoredCheckpointRowV1,
 } from './githubAutomationEventCheckpoint.js';
 import {
   createGithubApiClient,
@@ -139,8 +141,6 @@ type LoadedCheckpointV1 = Readonly<{
   cursor: GithubRepositoryEventsCursorV1;
   historyGap: boolean;
 }>;
-
-type StoredCheckpointRowV1 = PluginCollectionRow<Readonly<Record<string, JsonValue>>>;
 
 type GithubAutomationObservedSourceCandidateV1 =
   | Readonly<{ kind: 'source'; source: GithubAutomationObservedSourceV1 }>
@@ -1749,9 +1749,17 @@ export function createGithubAutomationEventCheckpointedPullObserver(
     // were admitted above. One operation binding remains alive through every
     // native read, per-row processor and CAS; no sibling borrows retired services.
     const collection = requireGithubAccountStorage(actionContext).collection(GITHUB_AUTOMATION_EVENT_CHECKPOINT_COLLECTION);
-    const checkpointReads: GithubGroupCheckpointReadV1[] = observing.map(member => ({ source: member,
-      checkpoint: collection.get(checkpointRowId(member), { signal: actionContext.signal }),
-    }));
+    const signal = actionContext.signal;
+    const groupRows = observing.length > 1 && observing.length <= PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1
+      ? queryGithubAutomationEventCheckpointGroup(collection, observing.map(member => member.definition), signal)
+      : undefined;
+    const checkpointReads: GithubGroupCheckpointReadV1[] = observing.map(member => {
+      const rowId = checkpointRowId(member);
+      return {
+        source: member,
+        checkpoint: groupRows === undefined ? collection.get(rowId, { signal }) : groupRows.then(rows => rows.get(rowId) ?? null),
+      };
+    });
     let candidate: Promise<GithubGroupProviderCandidateV1 | null> | undefined;
     const readCandidate = () => candidate ??= readGroupProviderCandidate({ context: actionContext, members: checkpointReads,
       now, isCurrent: attempt.isCurrent, ...(deliveredRunId === undefined ? {} : { deliveredRunId }),

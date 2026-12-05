@@ -20,6 +20,7 @@ import type {
 import {
   GITHUB_AUTOMATION_EVENT_CHECKPOINT_COLLECTION,
   GITHUB_AUTOMATION_EVENT_CHECKPOINT_FIELD,
+  GITHUB_AUTOMATION_EVENT_CHECKPOINT_INDEX_ID,
   createGithubAutomationEventCheckpointRowId as createGithubAutomationEventCheckpointRowIdOwner,
   type GithubAutomationEventCheckpointRowV1,
 } from './githubAutomationEventCheckpoint.js';
@@ -255,7 +256,7 @@ function createCheckpointCollection(
   });
 
   let remainingQueryFailures = settings.queryFailureCount ?? 0;
-  const query = vi.fn(async (request: Readonly<{ cursor?: string; limit?: number }>) => {
+  const query = vi.fn(async (request: Parameters<CheckpointCollection['query']>[0]) => {
     if (remainingQueryFailures > 0) {
       remainingQueryFailures -= 1;
       throw new PluginError({
@@ -263,8 +264,13 @@ function createCheckpointCollection(
         message: 'checkpoint Collection query failed',
       });
     }
+    const index = GITHUB_AUTOMATION_EVENT_CHECKPOINT_COLLECTION.indexes.find(({ id }) => id === request.index);
+    const prefixes = request.prefixes ?? [request.prefix ?? []];
     const ordered = [...rows.values()]
-      .sort((left, right) => left.rowId.localeCompare(right.rowId));
+      .filter(({ value }) => prefixes.some(prefix => prefix.every((part, position) =>
+        part === value[index!.fields[position]!.field],
+      )))
+      .sort((left, right) => left.rowId < right.rowId ? -1 : left.rowId > right.rowId ? 1 : 0);
     const available = request.cursor === undefined
       ? ordered
       : ordered.filter((row) => row.rowId > request.cursor!);
@@ -2004,14 +2010,14 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(http.request).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])('shares one provider scan across a new subscriber and a retained ETag; checkpoint safe: %s', async checkpointSafe => {
+  it.each([true, false])('batches present and missing checkpoints while sharing one provider scan; checkpoint safe: %s', async checkpointSafe => {
     const retained = definition({ automationId: 'retained-subscriber', sourceSelectorId: sourceSelectorA });
     const fresh = definition({ automationId: 'new-subscriber', sourceSelectorId: sourceSelectorB });
     const retainedRow = checkpointRow({ automationId: retained.automationId, sourceSelectorId: retained.sourceSelectorId });
     const checkpoints = createCheckpointCollection([retainedRow]);
     const admitted: AutomationEventAdmitInput[] = [];
     const actions = { execute: vi.fn(async (action: string, input: unknown) => {
-      if (action === 'automation.event.sources.list') return sourceListResult(input, '7', [retained, fresh]);
+      if (action === 'automation.event.sources.list') return sourceListResult(input, '7', [fresh, retained]);
       if (action === 'automation.event.source.status.report') return {};
       if (action === 'automation.event.admit') {
         admitted.push(AutomationEventAdmitInputV1Schema.parse(input));
@@ -2039,16 +2045,36 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(admitted[0]).toMatchObject({ occurrenceId: 'github:repository:77:event:new',
       definitions: [expect.objectContaining({ automationId: retained.automationId })] });
     expect(checkpoints.rowCount()).toBe(2);
-    expect(checkpoints.read(retainedRow.id)).toMatchObject({ value: { payload: { cursor: {
+    expect(checkpoints.read(retainedRow.id)).toMatchObject({ revision: checkpointSafe ? 2 : 1, value: { payload: { cursor: {
       seenEventIds: checkpointSafe ? ['old', 'new'] : ['old'],
     } } } });
-    expect(checkpoints.read(createGithubAutomationEventCheckpointRowId({ automationId: fresh.automationId,
-      sourceSelectorId: fresh.sourceSelectorId }))).toMatchObject({ value: { payload: { cursor: {
-      seenEventIds: ['old', 'new'], observationStartsAtMs: 2_000,
-    } } } });
+    const freshRowId = createGithubAutomationEventCheckpointRowId(fresh);
+    expect(checkpoints.read(freshRowId)).toMatchObject({ revision: 1, value: { payload: {
+      cursor: { seenEventIds: ['old', 'new'], observationStartsAtMs: 2_000, observedAtMs: 2_000, etag: 'current-etag' },
+      lastContiguousOccurrenceId: null,
+      baseline: { kind: 'currentHead', establishedAt: 2_000 },
+    } } });
+    const writes = new Map(checkpoints.put.mock.calls.map(([row, options]) => [row.id, options.expectedRevision]));
+    expect(writes).toEqual(new Map<string, number | 'absent'>([
+      [freshRowId, 'absent'],
+      ...(checkpointSafe ? [[retainedRow.id, 1] as const] : []),
+    ]));
+    const groupedReads = checkpoints.query.mock.calls.filter(([request]) => request.prefixes !== undefined);
+    expect(vi.mocked(checkpoints.collection.get).mock.calls).toHaveLength(0);
+    expect(groupedReads).toHaveLength(1);
+    expect(groupedReads[0]?.[0]).toMatchObject({
+      index: GITHUB_AUTOMATION_EVENT_CHECKPOINT_INDEX_ID.byAutomationEventSource,
+      prefixes: expect.arrayContaining([fresh, retained].map(source =>
+        [source.triggerId, source.eventRef.pluginId, source.eventRef.localId, source.sourceSelectorId],
+      )),
+    });
+    expect(groupedReads[0]?.[0].prefixes).toHaveLength(2);
   });
 
-  it('coalesces one repository read while preserving independent trigger checkpoints', async () => {
+  it.each([
+    { pageSize: 2, reads: 1 },
+    { pageSize: 1, reads: 2 },
+  ])('coalesces one repository read across $reads checkpoint pages while preserving independent triggers', async ({ pageSize, reads }) => {
     const definitions = [
       definition({ automationId: 'automation-a', sourceSelectorId: sourceSelectorA }),
       definition({ automationId: 'automation-b', sourceSelectorId: sourceSelectorB }),
@@ -2056,7 +2082,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     const checkpoints = createCheckpointCollection([
       checkpointRow({ automationId: 'automation-a', sourceSelectorId: sourceSelectorA }),
       checkpointRow({ automationId: 'automation-b', sourceSelectorId: sourceSelectorB }),
-    ]);
+    ], { pageSize });
     let releaseHttp: ((value: HttpBoundaryResponse) => void) | undefined;
     const httpResponse = new Promise<HttpBoundaryResponse>((resolve) => { releaseHttp = resolve; });
     const http = {
@@ -2153,6 +2179,8 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     });
     await cycle;
 
+    expect(vi.mocked(checkpoints.collection.get).mock.calls).toHaveLength(0);
+    expect(checkpoints.query.mock.calls.filter(([request]) => request.prefixes !== undefined)).toHaveLength(reads);
     expect(admitted).toHaveLength(4);
     expect(admitted.every((request) => request.definitions.length === 1)).toBe(true);
     expect(admitted).toContainEqual(expect.objectContaining({
