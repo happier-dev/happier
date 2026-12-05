@@ -14654,7 +14654,6 @@ settingsSession: {
             quotaAutomationStartFailed: "無法啟動配額自動化。",
             dismissedSources: '已隱藏的來源',
             dismissalsUnreadable: '無法讀取已隱藏的來源。',
-            foundCaption: "加入來源後才會統計原生用量",
             privacyShort: "Happier 只保存用量數字，不保存提示、回覆或檔案",
             coveragePurpose: "所選歷史記錄報告的內容",
             unpricedPurpose: "沒有價格的 token",

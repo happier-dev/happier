@@ -18845,7 +18845,6 @@ settingsSession: {
           },
           sources: {
             // usage-board:sources
-            foundCaption: "L’usage natif est compté après l’ajout d’une source",
             privacyShort: "Happier conserve les chiffres d’usage, jamais les prompts, réponses ou fichiers",
             coveragePurpose: "Ce que rapporte l’historique sélectionné",
             unpricedPurpose: "Jetons sans tarif",

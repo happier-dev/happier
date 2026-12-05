@@ -16962,7 +16962,6 @@ settingsSession: {
           costNotPriced: "Cost sense preu",
           captionPeriod: "privat",
         }, sources: {
-            foundCaption: "L’ús natiu es compta després d’afegir una font",
             privacyShort: "Happier desa xifres d’ús, mai indicacions, respostes ni fitxers",
             coveragePurpose: "Què informa l’historial seleccionat",
             unpricedPurpose: "Tokens sense preu",

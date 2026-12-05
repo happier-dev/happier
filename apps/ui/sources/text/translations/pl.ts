@@ -17909,7 +17909,6 @@ settingsSession: {
       costNotPriced: "Koszt bez ceny",
       captionPeriod: "prywatne",
     }, sources: {
-      foundCaption: "Natywne użycie jest liczone po dodaniu źródła",
       privacyShort: "Happier zapisuje liczby użycia, nigdy prompty, odpowiedzi ani pliki",
       coveragePurpose: "Co zgłasza wybrana historia",
       unpricedPurpose: "Tokeny bez ceny",

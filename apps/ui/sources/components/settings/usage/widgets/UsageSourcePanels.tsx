@@ -161,9 +161,9 @@ export function UsageUnpricedWidget(props: UsageBodyProps) {
     {/* The card's title already says what these tokens are; the figure needs no second label (design clarity 1203 #19). */}
     <HappierDataMetric theme={theme} testID={`${props.testID}.tokens`} size="stat"
       label={t('usage.board.sources.unpricedPurpose')} value={total ?? '—'} unit={t('usage.board.page.tokensUnit')}
+      // The title already says these tokens carry no price; the caption keeps only what would mislead without it (82E).
       valueFormatter={formatTokenCount} caption={total === undefined ? t('usage.board.page.notMeasuredYet')
-        : [t('usage.board.page.unpricedCaption'),
-          !pageHasDetail && facts?.some(fact => !fact.complete) ? t('usage.board.page.factIncomplete') : null].filter(Boolean).join(' · ')} />
+        : !pageHasDetail && facts?.some(fact => !fact.complete) ? t('usage.board.page.factIncomplete') : undefined} />
     <UsageModelPricesLine slice={props.slice} serverId={props.serverId} testID={`${props.testID}.prices`} />
     <UsageCoverageLine slice={props.slice} sources={['accounting']} onRetry={props.model.refresh} testID={`${props.testID}.coverage`} />
   </View>;

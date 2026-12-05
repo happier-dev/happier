@@ -81,7 +81,9 @@ export function UsageSourcesWidget(
   const presentation = useWidgetPresentation();
   // Online machines first (they can answer now), then by name; offline ones wait quietly.
   const ordered = React.useMemo(() => projectUsageSourcesMachines(machines, nowMs, lifetime?.isCurrent() ? lifetime.scope : null), [machines, nowMs, lifetime, reachabilityRevision]);
-  useWidgetFrameBodyCaption(t('usage.board.sources.foundCaption'));
+  // No definition beside the title: each found folder's Add and the "to add" counts already say native usage waits
+  // for its source (82E: one quiet system).
+  useWidgetFrameBodyCaption(false);
   const inventory = React.useMemo(() => UsageSourceInventoryScopeSchema.safeParse(props.input), [props.input]);
   if (!inventory.success) return <SurfaceStateCard testID={`${props.testID}.invalid`} kind="unavailable"
     replacesContent title={t('usage.board.page.queryInvalidTitle')} reason={t('usage.board.page.queryInvalidReason')} />;

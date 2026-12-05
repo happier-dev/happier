@@ -21880,7 +21880,6 @@ const enUsage = {
     },
     sources: {
       // usage-board:sources
-      foundCaption: "Native usage is counted after you add a source",
       privacyShort: "Happier keeps usage numbers, never prompts, replies or files",
       coveragePurpose: "What the selected history reports",
       unpricedPurpose: "Tokens without a price",

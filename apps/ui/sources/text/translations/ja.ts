@@ -19254,7 +19254,6 @@ settingsSession: {
           },
           sources: {
             // usage-board:sources
-            foundCaption: "ネイティブの使用量はソース追加後に集計されます",
             privacyShort: "Happier が保存するのは使用量の数値だけで、プロンプト・返信・ファイルは保存しません",
             coveragePurpose: "選択した履歴が報告する内容",
             unpricedPurpose: "価格がないトークン",

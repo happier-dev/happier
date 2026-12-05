@@ -19079,7 +19079,6 @@ settingsSession: {
           },
           sources: {
             // usage-board:sources
-            foundCaption: "O uso nativo é contado após adicionar uma fonte",
             privacyShort: "O Happier guarda números de uso, nunca prompts, respostas ou ficheiros",
             coveragePurpose: "O que o histórico selecionado informa",
             unpricedPurpose: "Tokens sem preço",

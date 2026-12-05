@@ -18615,7 +18615,6 @@ settingsSession: {
           },
           sources: {
             // usage-board:sources
-            foundCaption: "添加来源后才会统计原生用量",
             privacyShort: "Happier 只保存用量数字，不保存提示、回复或文件",
             coveragePurpose: "所选历史记录报告的内容",
             unpricedPurpose: "没有价格的 token",

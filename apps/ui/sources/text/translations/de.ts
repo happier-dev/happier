@@ -19121,7 +19121,6 @@ settingsSession: {
           },
           sources: {
             // usage-board:sources
-            foundCaption: "Native Nutzung wird erst nach dem Hinzufügen einer Quelle gezählt",
             privacyShort: "Happier speichert Nutzungszahlen, nie Prompts, Antworten oder Dateien",
             coveragePurpose: "Was der ausgewählte Verlauf meldet",
             unpricedPurpose: "Tokens ohne Preis",

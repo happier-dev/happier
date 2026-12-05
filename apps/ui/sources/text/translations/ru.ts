@@ -18923,7 +18923,6 @@ settingsSession: {
           },
           sources: {
             // usage-board:sources
-            foundCaption: "Нативное использование учитывается после добавления источника",
             privacyShort: "Happier хранит цифры использования, но не промпты, ответы или файлы",
             coveragePurpose: "Что сообщает выбранная история",
             unpricedPurpose: "Токены без цены",
