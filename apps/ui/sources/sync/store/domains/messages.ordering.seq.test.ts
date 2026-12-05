@@ -28,13 +28,13 @@ function createHarness(initial: any) {
     return { get, domain };
 }
 
-function buildStreamSegmentMeta(updatedAtMs: number) {
+function buildStreamSegmentMeta(updatedAtMs: number, segmentState: 'streaming' | 'complete' = 'streaming') {
     return {
         happierStreamSegmentV1: {
             v: 1,
             segmentKind: 'assistant',
             segmentLocalId: 'assistant-segment-1',
-            segmentState: 'streaming',
+            segmentState,
             startedAtMs: 1_000,
             updatedAtMs,
         },
@@ -46,6 +46,53 @@ beforeEach(() => {
 });
 
 describe('messages domain: ordering', () => {
+    it.each(['terminal snapshot first', 'streaming checkpoint first'] as const)(
+        'reconciles an unsequenced assistant preview when the %s arrives with an older timestamp',
+        (firstStoredSnapshot) => {
+            const { get, domain } = createHarness({});
+            const localId = 'assistant-segment-1';
+            const preview: NormalizedMessage = {
+                id: localId, localId, createdAt: 1_000, isSidechain: false, role: 'agent',
+                content: [{ type: 'text', text: 'Partial rep', uuid: 'reply', parentUUID: null }],
+                meta: buildStreamSegmentMeta(5_000),
+            };
+            const later: NormalizedMessage = {
+                id: 'later', seq: 3, localId: null, createdAt: 6_000, isSidechain: false, role: 'user',
+                content: { type: 'text', text: 'Next prompt' },
+            };
+            const orderedRows = (): Message[] => {
+                const transcript = get().sessionMessages.s1;
+                return transcript.messageIdsOldestFirst.map((id: string) => transcript.messagesById[id]);
+            };
+
+            domain.applyMessages('s1', [preview]);
+            const renderedId = orderedRows()[0]!.id;
+            domain.applyMessages('s1', [later]);
+            expect(orderedRows().map((row) => row.realID)).toEqual(['later', localId]);
+
+            const stored = { ...preview, id: 'stored-reply', seq: 2 };
+            if (firstStoredSnapshot === 'streaming checkpoint first') {
+                domain.applyMessages('s1', [{
+                    ...stored,
+                    content: [{ type: 'text', text: 'Part', uuid: 'reply', parentUUID: null }],
+                    meta: buildStreamSegmentMeta(3_000),
+                }]);
+                expect(orderedRows()[0]).toMatchObject({ id: renderedId, realID: stored.id, seq: 2, text: 'Partial rep' });
+            }
+
+            domain.applyMessages('s1', [{
+                ...stored,
+                content: [{ type: 'text', text: 'Complete reply', uuid: 'reply', parentUUID: null }],
+                meta: buildStreamSegmentMeta(4_000, 'complete'),
+            }]);
+            domain.applyMessages('s1', [{ ...preview, meta: buildStreamSegmentMeta(5_500) }]);
+            expect(orderedRows()).toMatchObject([
+                { id: renderedId, realID: stored.id, seq: 2, text: 'Complete reply' },
+                { realID: 'later' },
+            ]);
+        },
+    );
+
     it.each(['pending', 'approved', 'canceled'] as const)('keeps an older %s question between committed rows as the transcript grows', (status) => {
         const request = { tool: 'AskUserQuestion', kind: 'user_action', arguments: { questions: [] }, createdAt: 150 };
         const session = createSessionFixture({ id: 's1', agentStateVersion: 1,
