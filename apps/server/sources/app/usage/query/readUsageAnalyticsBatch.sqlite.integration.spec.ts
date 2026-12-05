@@ -5,7 +5,7 @@ import { db } from '@/storage/db';
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prismaClientConstruction';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { captureUsageAnalyticsBatchInTx } from './readUsageAnalyticsBatch';
+import { captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from './readUsageAnalyticsBatch';
 
 describe('SQLite usage accounting batch capture', () => {
     let harness: LightSqliteHarness;
@@ -41,13 +41,14 @@ describe('SQLite usage accounting batch capture', () => {
             await db.usageEvent.createMany({ data: rows });
             const run = async (sessionIds?: string[]) => {
                 statements.length = 0;
-                const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 10_000, endMs: 11_200 },
+                const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 10_000, endMs: 11_200 }, includeSeries: false,
                     filters: sessionIds ? { sessionIds } : undefined });
-                const snapshot = await client.$transaction(async tx => {
-                    const batch = await captureUsageAnalyticsBatchInTx(tx, account.id, [query]);
-                    return batch.snapshots.get(getUsageAnalyticsQueryRequestKey(query));
-                });
+                const queries = [query, { ...query, includeSeries: true }, { ...query, breakdowns: ['agent'] }]
+                    .map(value => UsageAnalyticsQueryRequestSchema.parse(value));
+                const batch = await client.$transaction(tx => captureUsageAnalyticsBatchInTx(tx, account.id, queries));
+                const snapshot = batch.snapshots.get(getUsageAnalyticsQueryRequestKey(query));
                 const bodies = statements.filter(statement => statement.query.includes('inputTokens'));
+                const evidenceReads = statements.length - bodies.length;
                 const explain = await Promise.all(bodies.map(async statement => {
                     const params: unknown = JSON.parse(statement.params);
                     if (!Array.isArray(params)) throw new Error('Expected SQLite statement bind array');
@@ -55,8 +56,18 @@ describe('SQLite usage accounting batch capture', () => {
                     return plan.map(step => step.detail);
                 }));
                 console.info(JSON.stringify({ kind: 'usage-accounting-batch-capture', bodyRows: snapshot?.rows.length,
-                    bodyReads: bodies.length, evidenceReads: statements.length - bodies.length, explain }));
-                return { snapshot, bodies, evidenceReads: statements.length - bodies.length, explain };
+                    bodyReads: bodies.length, evidenceReads, explain }));
+                const projected = await projectUsageAnalyticsBatch(batch, queries, false);
+                const values = projected.results.map(result => {
+                    if (!('value' in result)) throw new Error(`Usage projection failed: ${result.error}`);
+                    return result.value;
+                });
+                const expected = sessionIds ? rows.length / sessions.length : rows.length;
+                expect(values.map(value => value.totals.tokens.total)).toEqual([expected, expected, expected]);
+                expect(values[1]?.series).toEqual(expect.arrayContaining([expect.objectContaining({ tokens: expect.objectContaining({ total: expected }) })]));
+                expect(values[2]?.breakdowns?.agent).toEqual([expect.objectContaining({ key: 'codex',
+                    tokens: expect.objectContaining({ total: expected }) })]);
+                return { snapshot, bodies, evidenceReads, explain };
             };
             const all = await run();
             expect(all.snapshot?.rows.map(row => row.id)).toEqual(rows.map(row => row.id));
