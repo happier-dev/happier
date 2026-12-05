@@ -59,19 +59,13 @@ import {
   type UsageCoachSnapshot,
 } from './usageCoachController';
 import { projectUsageCoachFindings, projectUsageCoachTrend, readUsageCoachFailureMessage, readUsageCoachState, restoreUsageCoachFinding, USAGE_COACH_COVERAGE_SOURCES } from './usageCoachPresentation';
-import { isUsageCoachGlance } from './usageWidgetBatch';
+import { isUsageCoachGlance, isUsageCoachStrip } from './usageWidgetFirstRead';
+export { isUsageCoachStrip };
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useUsageDisclosureCommand } from './usageMountedControls';
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
-/** Below this body width the Overview strip's three columns would crush their titles; it lists instead. */
-const STRIP_MIN_WIDTH_PX = 760;
 const STRIP_FINDINGS = 3;
-/** On Overview, at the strip's width, the Coach is three findings in a row; its loading state holds that room. */
-export function isUsageCoachStrip(presentation: ReturnType<typeof useWidgetPresentation>): boolean {
-  return isUsageCoachGlance(presentation)
-    && (presentation?.geometry?.width ?? 0) >= STRIP_MIN_WIDTH_PX;
-}
 const DETECTOR_GLYPHS: Readonly<Record<UsageCoachDetectorId, IconName>> = {
   duplicated_instructions: 'file-text',
   model_misfit: 'cpu',

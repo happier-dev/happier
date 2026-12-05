@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { useUsageAgentRecordingBuckets } from './usageWidgetBatch';
+import { dailyShowsPeak, useUsageDailyChartShape } from './usageWidgetFirstRead';
+export { useUsageDailyChartShape };
 import { View } from 'react-native';
 import { UsageAccountingMetricSchema, getUsageQueryKey, type UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { useUnistyles } from 'react-native-unistyles';
@@ -44,33 +46,9 @@ import {
   type UsageBodyProps,
   UsageBodyNoUsage,
   UsageBodyReading,
-  useUsageChartPlotPx,
-  USAGE_CHART_FRAME_PX,
   joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 
-/** Only a roomy, full-size Daily draws the peak figure above its plot; a phone and a compact card do not. */
-function dailyShowsPeak(phone: boolean, compact: boolean): boolean {
-  return !phone && !compact;
-}
-
-/**
- * Daily's plot height and the room its settled chart holds, decided before its first paint from the room its frame
- * declares (`useUsageChartPlotPx`). A compact card (Small, Wide) fits its one row; every other size draws the
- * declared plot, so a taller partner or its own drawn box never re-sizes it after it draws (sweep 1110 #8). The
- * plot's floor leaves the peak figure's room inside the 120 px a plot keeps, so a Medium card still holds the
- * legend and the coverage note.
- */
-export function useUsageDailyChartShape(): Readonly<{ kind: 'chart'; plotPx: number; peak: boolean }> {
-  const presentation = useWidgetPresentation();
-  const phone = useDeviceType() === 'phone';
-  const peak = dailyShowsPeak(phone, false);
-  const plotPx = useUsageChartPlotPx(phone ? 140 : 120 - USAGE_CHART_FRAME_PX.peak, { peak });
-  // A compact card is a fixed viewport: its measured room is its container's, never its content's.
-  if (presentation?.size === 'small' || presentation?.size === 'wide')
-    return { kind: 'chart', plotPx: Math.max(1, (presentation.geometry?.height ?? 96) - USAGE_CHART_FRAME_PX.chrome / 2), peak: false };
-  return { kind: 'chart', peak, plotPx };
-}
 
 /**
  * The card's name for the bars its period draws ("Hourly usage" for Today, "Daily usage" for days, "Weekly usage" for a

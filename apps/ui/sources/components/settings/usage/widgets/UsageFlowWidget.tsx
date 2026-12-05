@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useUsageFlowPlotPx } from './usageWidgetFirstRead';
 import { useUsageAgentRecordingBuckets } from './usageWidgetBatch';
 import { UsageAccountingMetricSchema } from '@happier-dev/protocol/inputs/usageQuery';
 import { View } from 'react-native';
@@ -43,21 +44,11 @@ import {
   type UsageBodyProps,
   isUsageReadOutstanding,
   UsageBodyReading,
-  useUsageChartPlotPx,
   joinUsageCaption, useUsageCardCaptionFacts,
 } from './usageBodyKit';
 import { UsageRiverStyleBody } from './UsageChartStyleBodies';
 import { projectUsageFlowModel } from './usageChartModels';
 
-/** One body per widget: its Style own-input picks the encoding of the same question. */
-function useUsageFlowPlotPx(): number {
-  return useUsageChartPlotPx(120);
-}
-
-export function UsageFlowReading(props: Readonly<{ testID: string }>) {
-  const height = useUsageFlowPlotPx();
-  return <UsageBodyReading testID={props.testID} shape={{ kind: 'chart', plotPx: height }} />;
-}
 
 export function UsageFlowWidget(props: UsageBodyProps) {
   const style = props.presentation?.style;

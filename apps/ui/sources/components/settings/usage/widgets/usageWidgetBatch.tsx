@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { UsageWidgetBodyBatchContext, useUsageWidgetPageHasCoverageDetail } from './usageWidgetPageContext';
+import { isUsageCoachGlance } from './usageWidgetFirstRead';
+export { isUsageCoachGlance, useUsageWidgetPageHasCoverageDetail };
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
@@ -97,18 +100,13 @@ export function isUsageQueryWidget(id: string): id is UsageQueryWidgetId {
   return Object.hasOwn(USAGE_WIDGET_DEMAND, id);
 }
 
-/** A sized Coach outside its full view presents findings from the compact facts. */
-export function isUsageCoachGlance(presentation: ReturnType<typeof useWidgetPresentation>): boolean {
-  return presentation?.size !== undefined && presentation.size !== 'large';
-}
 
 type UsageWidgetBodyResource = Pick<UsageWidgetResource, 'entry' | 'lifetime'>;
-type UsageWidgetBodyBatch = Readonly<{
+export type UsageWidgetBodyBatch = Readonly<{
   clauses: UsageWidgetBatchClauses;
   register(id: string, registration: BoundRegistration): () => void;
   resource: UsageWidgetBodyResource;
 }>;
-const UsageWidgetBodyBatchContext = React.createContext<UsageWidgetBodyBatch | null>(null);
 const NO_WIDGET_QUERIES: readonly Registration[] = Object.freeze([]);
 
 type UsageWidgetBatch = Readonly<{
@@ -735,11 +733,4 @@ export function useUsageWidgetPageNothingRecorded(): boolean {
     const batch = React.useContext(UsageWidgetBatchContext);
     const nothing = useUsageWidgetBatchSelection(readUsagePageNothingRecorded, Object.is);
     return batch !== null && nothing;
-}
-
-export function useUsageWidgetPageHasCoverageDetail(): boolean {
-    const batch = React.useContext(UsageWidgetBodyBatchContext);
-    // Coverage belongs to the page from its first frame, including the time
-    // before its inventory responds. Loading does not transfer it to a body.
-    return batch !== null;
 }

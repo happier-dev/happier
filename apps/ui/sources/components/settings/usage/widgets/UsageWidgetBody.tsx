@@ -6,13 +6,11 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { UsageBuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
-import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useWidgetFrameResourceActivity } from '@/components/widgets/frame/widgetFrameResourceActivity';
 import { t } from '@/text';
-import { UsageBodyReadFailed, UsageBodyReading, type UsageBodyProps, type UsageWidgetPresentationInputs } from './usageBodyKit';
+import { UsageBodyReadFailed, type UsageBodyProps, type UsageWidgetPresentationInputs } from './usageBodyKit';
 import { UsageExactHistoryDemandContext } from './usageMountedControls';
-import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { useUsageWidgetModel, useUsageWidgetDemandModel } from './usageWidgetBatch';
 import type { UsageQueryWidgetId, UsageWidgetDemand } from './usageWidgetQueryDemandHost';
 import { useUsageQueryActions } from './useUsageQueryActions';
@@ -22,9 +20,9 @@ import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveU
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
 import { UsagePeriodSummaryWidget } from './UsagePeriodSummaryWidget';
-import { UsageCostFactsReading } from './UsageCostFactsReading';
+import { UsageWidgetFirstRead } from './usageWidgetFirstRead';
 import { UsageCostFactsWidget } from './UsageCostFactsWidget';
-import { UsageFlowReading, UsageFlowWidget } from './UsageFlowWidget';
+import { UsageFlowWidget } from './UsageFlowWidget';
 import { UsageEfficiencyWidget } from './UsageEfficiencyWidget';
 import { UsageBreakdownsWidget } from './UsageBreakdownsWidget';
 import { UsageCapacityWidget } from './UsageCapacityWidget';
@@ -34,7 +32,7 @@ import { UsagePlanFitWidget } from './UsagePlanFitWidget';
 import { UsageProjectLedgerWidget } from './UsageProjectLedgerWidget';
 import { UsageSessionValueWidget } from './UsageSessionValueWidget';
 import { UsageOutcomesWidget } from './UsageOutcomesWidget';
-import { UsageCoachWidget, isUsageCoachStrip } from './UsageCoachWidget';
+import { UsageCoachWidget } from './UsageCoachWidget';
 import { UsageRhythmStyleIdentity, UsageRhythmWidget } from './UsageRhythmWidget';
 import { UsageParallelWidget } from './UsageParallelWidget';
 import { UsageHumanLoopWidget } from './UsageHumanLoopWidget';
@@ -232,12 +230,6 @@ const UsageQueryWidgetContent = React.memo(function UsageQueryWidgetContent(prop
     presentation={ownInputs}
     coveragePresentation={props.coveragePresentation}
   /> : null, [Body, props.id, model.refresh, slice, props.serverId, props.testID, props.coveragePresentation, ownInputs]);
-  // A first read holds the room of the shape that lands (Period summary's figures, the Coach's strip), so the
-  // widgets below it do not move when the facts arrive; every other body holds three list rows.
-  const presentation = useWidgetPresentation();
-  const readingShape = props.id === 'usage_period_summary' ? { kind: 'summary' as const }
-    : props.id === 'usage_capacity' ? { kind: 'capacity' as const }
-    : props.id === 'usage_coach' && isUsageCoachStrip(presentation) ? { kind: 'strip' as const } : undefined;
   if (!query)
     return (
       <SurfaceStateCard
@@ -263,21 +255,10 @@ const UsageQueryWidgetContent = React.memo(function UsageQueryWidgetContent(prop
     // Pending is never zero: the rows' space is held until the first facts arrive.
     // Daily holds its chart's room under the name its bars will have, so neither moves when the facts arrive.
     if (props.id === 'usage_daily') return <UsageDailyReading query={query} testID={`${props.testID}.loading`} />;
-    if (props.id === 'usage_flow' && style !== 'agentRiver') return <UsageFlowReading testID={`${props.testID}.loading`} />;
-    if (readingShape) return <UsageBodyReading testID={`${props.testID}.loading`} shape={readingShape} />;
-    // Cost facts lead with figures: its first read holds a figure-led block, never list rows (r223 #66).
-    if (props.id === 'usage_cost_facts') return <UsageCostFactsReading testID={`${props.testID}.loading`} />;
     return (
       <>
         {props.id === 'usage_rhythm' ? <UsageRhythmStyleIdentity style={style} /> : null}
-        <ItemLoadStateRows
-          testID={`${props.testID}.loading`}
-          state={{ kind: 'loading' }}
-          rows={3}
-          lines={2}
-          shape="list"
-          accessibilityLabel={t('usage.board.page.loading')}
-        />
+        <UsageWidgetFirstRead id={props.id} input={props.input} testID={`${props.testID}.loading`} />
       </>
     );
   }
