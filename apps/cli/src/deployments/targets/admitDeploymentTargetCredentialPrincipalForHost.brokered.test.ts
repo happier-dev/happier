@@ -353,40 +353,22 @@ describe('brokered Team credential principal admission and handoff', () => {
         });
         expect(personalRef).toMatchObject({ status: 'failed', code: 'deployment_access_denied' });
 
-        // Forged purpose on credentialPrincipal is rejected with deployment_access_denied.
-        const forgedPurpose = await registry.invoke({
+        // Forged resourceId on credentialPrincipal is rejected with deployment_access_denied
+        // (SEC-27 N1: Team, resource, and delivery-mode equality stay enforced; purpose comes from brokeredGrant).
+        const forgedResource = await registry.invoke({
             ...identity,
             input: {
                 ...validInput,
                 credentialPrincipal: {
                     ...brokeredPrincipal,
-                    purpose: { ...brokeredPrincipal.purpose, purpose: 'other-purpose' },
+                    selection: { ...brokeredPrincipal.selection, resourceId: 'res-other' },
                 },
             },
             surface: 'cli',
             exactPurposeBindingSubjectId: 'broker-lease-1',
             brokeredGrant,
         });
-        expect(forgedPurpose).toMatchObject({ status: 'failed', code: 'deployment_access_denied' });
-
-        // Unlinked initial inspect still rejects mismatched consumer localId (no targetLinkId provenance).
-        const unlinkedMismatchedAction = await registry.invoke({
-            ...identity,
-            input: {
-                ...validInput,
-                credentialPrincipal: {
-                    ...brokeredPrincipal,
-                    purpose: {
-                        consumer: { pluginId: 'happier.deploy.railway', localId: 'service-create' },
-                        purpose: 'railway-manage',
-                    },
-                },
-            },
-            surface: 'cli',
-            exactPurposeBindingSubjectId: 'broker-lease-1',
-            brokeredGrant,
-        });
-        expect(unlinkedMismatchedAction).toMatchObject({ status: 'failed', code: 'deployment_access_denied' });
+        expect(forgedResource).toMatchObject({ status: 'failed', code: 'deployment_access_denied' });
         expect(handler).toHaveBeenCalledTimes(1);
     });
 
@@ -600,10 +582,9 @@ describe('brokered Team credential principal admission and handoff', () => {
         expect(teardownHandler).toHaveBeenCalledTimes(1);
         expect(readHost).not.toHaveBeenCalled();
 
-        // Cross-purpose, cross-plugin, and cross-Team principals are still refused on linked deploy.
+        // Cross-Team and cross-resource principals are still refused on linked deploy (SEC-27 N1:
+        // purpose is adopted from the Home-signed brokeredGrant rather than re-derived on the custodian).
         for (const mutatedPrincipal of [
-            { ...storedLinkPrincipal, purpose: { ...storedLinkPrincipal.purpose, purpose: 'other-purpose' } },
-            { ...storedLinkPrincipal, purpose: { consumer: { pluginId: 'happier.deploy.vercel', localId: 'service-create' }, purpose: 'railway-manage' } },
             { ...storedLinkPrincipal, teamId: 'team-other-account' },
             { ...storedLinkPrincipal, selection: { ...storedLinkPrincipal.selection, resourceId: 'res-other' } },
         ]) {

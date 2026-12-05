@@ -484,28 +484,19 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                         credentialPrincipal: principal.data,
                         credentialRef: credentialRef.data,
                     }, '');
-                    const targetLinkId = readInputPath(input.input, 'targetLinkId');
-                    // Linked role actions (deploy, observe, logs, teardown, variables, domains, etc.)
-                    // carry the stored TargetLink's creation/inspection provenance in credentialPrincipal.purpose,
-                    // while Home signed brokeredGrant.purpose for the currently invoked role action.
-                    // Mirror admitDeploymentTargetRoleForHost: require exact consumer+purpose match on unlinked
-                    // initial intents, and same plugin + same connected-account purpose on linked target roles.
-                    const hasLinkedTarget = Boolean(roles?.length) && typeof targetLinkId === 'string' && targetLinkId.length > 0;
-                    const purposeMatches = hasLinkedTarget
-                        ? admitted.purpose.consumer.pluginId === input.brokeredGrant.purpose.consumer.pluginId
-                            && admitted.purpose.purpose === input.brokeredGrant.purpose.purpose
-                        : sameStrictJsonValue(admitted.purpose, input.brokeredGrant.purpose);
+                    // The executed Action and leased purpose come from the Home-signed brokeredGrant.
+                    // Enforce Team, resource, and delivery-mode equality against the request principal
+                    // and adopt the signed grant's purpose directly without re-deriving linked/unlinked rules.
                     if (admitted.kind !== 'team'
                         || admitted.teamId !== input.brokeredGrant.teamId
                         || admitted.selection.deliveryMode !== 'brokered'
-                        || admitted.selection.resourceId !== input.brokeredGrant.resourceId
-                        || !purposeMatches) {
+                        || admitted.selection.resourceId !== input.brokeredGrant.resourceId) {
                         throw new PluginError({
                             code: 'deployment_access_denied',
                             message: 'Brokered credential principal does not match admitted Team grant',
                         });
                     }
-                    admittedTeamPrincipal = admitted;
+                    admittedTeamPrincipal = { ...admitted, purpose: input.brokeredGrant.purpose };
                 }
                 if (!input.isCurrent()) return unavailable('plugin_action_generation_retired');
                 // Validate input-type schemas and static choices on the custodian without
@@ -668,6 +659,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     }),
                 ),
                 value: input.input,
+                ...(input.requesterAccountId !== undefined ? { requesterAccountId: input.requesterAccountId } : {}),
                 ...(admittedPurposeTarget ? { admittedPurposeTarget } : {}),
                 ...(admittedTeamPrincipal ? { admittedTeamPrincipal } : {}),
                 ...(params.resolveOptionalAccess
@@ -711,6 +703,7 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     }),
                 ),
                 value: input.input,
+                ...(input.requesterAccountId !== undefined ? { requesterAccountId: input.requesterAccountId } : {}),
                 ...(input.admittedPurposeTarget ? { admittedPurposeTarget: input.admittedPurposeTarget } : {}),
                 ...(input.admittedTeamPrincipal ? { admittedTeamPrincipal: input.admittedTeamPrincipal } : {}),
                 ...(params.resolveOptionalAccess
