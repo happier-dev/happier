@@ -389,7 +389,8 @@ export const DeploymentServingReceipt = React.memo(
                 {built.glyph ? <WorkStatusGlyph status={built.glyph} testIDSuffix="deployment-serving-built" /> : null}
                 {/* A phone wraps the line rather than cutting the builder's name (R10 D12: "Built on NLDW6-…"). */}
                 {built.text ? <Text variant="meta" numberOfLines={props.phone ? 2 : 1} style={styles.receiptText}>
-                  {built.railpack || hasLog ? `${built.text} ·` : built.text}
+                  {/* The separator keeps to the last word (a no-break space), so a wrapped phone line never ends on a lone "·". */}
+                  {built.railpack || hasLog ? `${built.text}\u00A0·` : built.text}
                 </Text> : null}
                 {built.railpack || hasLog ? <TextLinkButton testID="project-deployments.environment.serving.log" tone="quiet" size="meta"
                   label={t(built.railpack ? 'projects.deployments.preparation.railpack.buildPlan' : 'projects.deployments.deployLog')}
