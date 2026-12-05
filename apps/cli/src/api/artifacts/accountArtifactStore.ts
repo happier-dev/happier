@@ -471,6 +471,7 @@ function raceRetainedNoticeWaiter<T>(promise: Promise<T>, signal?: AbortSignal):
 
 export function createAccountArtifactStore(params: Readonly<{
   getAccountEncryptionMode: (options?: AccountEncryptionModeReadOptions) => Promise<ConnectedServiceAccountEncryptionMode>;
+  readOnlyAccountEncryptionMode?: (signal?: AbortSignal) => Promise<ConnectedServiceAccountEncryptionMode>;
   savedBy?: ArtifactSavedByV1;
   resolveServerFeaturesSnapshot?: ArtifactQueryHintFeatures;
 }> & (Readonly<{ credentials: StoredCredentials; accountContent?: never }>
@@ -684,6 +685,10 @@ export function createAccountArtifactStore(params: Readonly<{
     }
     return params.getAccountEncryptionMode({ ...options, usage: 'identity', throwOnTransportError: true });
   };
+  const readPassiveAccountMode = (options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders;
+    signal?: AbortSignal }>) => params.readOnlyAccountEncryptionMode && !options?.authorizationHeaders
+      ? params.readOnlyAccountEncryptionMode(options?.signal)
+      : readAccountMode(options);
   const assertOwnerAccountMode = async (stored: Pick<StoredArtifact, 'access' | 'encryptionMode'>,
     timing?: { accountModeMs: number; codecMs: number },
     options?: Readonly<{ authorizationHeaders?: ArtifactRequestAuthorizationHeaders; signal?: AbortSignal }>,
@@ -809,7 +814,8 @@ export function createAccountArtifactStore(params: Readonly<{
     includeSharedAudience?: boolean;
   }>, openedCodec?: Codec): Promise<AccountArtifact> => {
     options?.signal?.throwIfAborted();
-    const codec = openedCodec ?? await timeWebLatencyPhase('artifact.read.open', () => openStored(stored, undefined, options));
+    const codec = openedCodec ?? await timeWebLatencyPhase('artifact.read.open', () => openStored(stored, undefined, options,
+      stored.access === 'owner' && options?.prepareRecipients === false ? readPassiveAccountMode(options) : undefined));
     const { header, body, provenance } = await timeWebLatencyPhase('artifact.read.decode', async () => ({
       header: decode(codec, stored.header), body: decodeBody(codec, stored.body),
       provenance: readProvenance(await openProvenanceCodec(stored), stored.provenance, stored.id, stored.bodyVersion),
@@ -1014,7 +1020,8 @@ export function createAccountArtifactStore(params: Readonly<{
         }
         const stored = parseStoredArtifactHeader(item.artifact);
         if (!stored) throw Object.assign(new Error('artifact_read_invalid'), { code: 'artifact_read_invalid' });
-        if (stored.access === 'owner') admittedMode ??= readAccountMode(options);
+        if (stored.access === 'owner') admittedMode ??= options?.prepareRecipients === false
+          ? readPassiveAccountMode(options) : readAccountMode(options);
         const codec = await openStored(stored, undefined, options, admittedMode);
         const header = decode(codec, stored.header);
         if (!header || typeof header !== 'object' || Array.isArray(header) || Object.keys(header).length === 0) {

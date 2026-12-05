@@ -2122,7 +2122,8 @@ export async function startDaemon(
           && configuration.activeServerId === deploymentAccountHomeServerId,
       },
       agentIsolation,
-      approvalStore: createCliApprovalsArtifactStore({ credentials }),
+      approvalStore: createCliApprovalsArtifactStore({ credentials,
+        resolveServerFeaturesSnapshot: () => readServerFeaturesSnapshot(serverFeaturesSnapshotStore, refreshServerFeaturesSnapshot) }),
       readDaemonRights: () => apiMachineForSessions?.getMachineAdminAccessRights()
         ?? { observation: machineAdminAccessRoutes.observer.read(), freshness: 'stale' },
       signal: homeTransportCancellation.signal,

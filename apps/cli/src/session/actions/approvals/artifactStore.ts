@@ -12,7 +12,9 @@ import {
   type AccountEncryptionModeReadOptions,
   type ConnectedServiceAccountEncryptionMode,
 } from '@/api/client/connectedServiceCredentialApi';
-import { createAccountArtifactStore, type AccountArtifact, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
+import { createAccountArtifactStore, type AccountArtifact, type ArtifactQueryHintFeatures, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { PromptLibraryStoredArtifact } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import { createCliPromptLibraryStore } from '@/settings/prompts/promptLibraryStore';
@@ -73,6 +75,7 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
   serverId?: string;
   serverHttpBaseUrl?: string;
   operationContext?: SavedSecretOperationContextV1;
+  resolveServerFeaturesSnapshot?: ArtifactQueryHintFeatures;
   getAccountEncryptionMode?: (options?: AccountEncryptionModeReadOptions) => Promise<ConnectedServiceAccountEncryptionMode>;
   approvalAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders;
   /** This store belongs to one deciding invocation and will consume its own preview basis. */
@@ -110,9 +113,22 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
     : createConnectedServiceCredentialApi(params.credentials);
   const getAccountEncryptionMode = params.getAccountEncryptionMode
     ?? ((options?: AccountEncryptionModeReadOptions) => accountModeApi!.getAccountEncryptionMode(options));
+  const readOnlyAccountEncryptionMode = (signal?: AbortSignal) => timeWebLatencyPhase('approval.account_mode', async () => {
+    if (params.getAccountEncryptionMode) return params.getAccountEncryptionMode({ signal });
+    try {
+      return (await readAccountEncryptionCurrentnessForRead({ credentials: params.credentials, token: params.credentials.token,
+        serverBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(), signal })).mode;
+    } catch (error) {
+      // Older Homes expose persisted mode without the currentness projection.
+      if (signal?.aborted || classifyServerEndpointError(error).statusCode !== 404) throw error;
+      return getAccountEncryptionMode({ signal, usage: 'fresh-authority', throwOnTransportError: true });
+    }
+  });
   const rawAccountArtifactStore = createAccountArtifactStore({
     credentials: params.credentials,
-    resolveServerFeaturesSnapshot: () => fetchServerFeaturesSnapshot({ serverUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl() }),
+    readOnlyAccountEncryptionMode,
+    resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot
+      ?? (() => fetchServerFeaturesSnapshot({ serverUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl() })),
     getAccountEncryptionMode: options => timeWebLatencyPhase('approval.account_mode', () => getAccountEncryptionMode(options)),
   });
   type ApprovalUpdateHandle = NonNullable<Awaited<ReturnType<typeof rawAccountArtifactStore.readForUpdate>>>;
@@ -336,8 +352,10 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
     approvalsRecoverExecuting: ({ machineId }) => recoverExecutingApprovals({ machineId, accountArtifactStore,
       approvalsUpdate: store.approvalsUpdate, targetActionApprovalsUpdate: store.targetActionApprovalsUpdate }),
     approvalsList: args => listApprovalArtifactsV1({ ...args,
-      readPage: options => accountArtifactStore.list(options),
-      read: artifactId => accountArtifactStore.read(artifactId),
+      readPage: options => accountArtifactStore.list(options,
+        params.approvalAuthorizationHeaders ? readAuthorizationAccountMode(params.approvalAuthorizationHeaders)
+          : () => readOnlyAccountEncryptionMode(options.signal), params.approvalAuthorizationHeaders),
+      read: readApprovalArtifact,
     }),
 
     ...creation,

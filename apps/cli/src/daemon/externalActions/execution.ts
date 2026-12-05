@@ -780,6 +780,7 @@ resolveServerFeaturesSnapshot?: () =>
         ? createCliApprovalsArtifactStore({ credentials, serverId: params.serverId,
             serverHttpBaseUrl: requesterAccountContext?.serverHttpBaseUrl ?? params.serverBaseUrl,
             operationContext: requesterAccountContext?.savedSecretOperationContext,
+            resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
             retainTargetDecisionBasis: true }) : undefined;
       const invocationContributedApprovalReplay = requesterAccountContext || externalActionContributedApprovalReplay
         ? createDaemonExternalActionContributedApprovalReplay({ credentials,

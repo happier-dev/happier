@@ -23,6 +23,7 @@ import {
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 
 import { createCliApprovalsArtifactStore } from './artifactStore';
+import { createServerFeaturesSnapshotStore, readServerFeaturesSnapshot } from '@/features/serverFeaturesSnapshotStore';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createLocalServiceActionConfirmationNonceV1, LocalServiceActionResultV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
@@ -73,6 +74,28 @@ vi.mock('@/configuration', () => ({ configuration: {
 } }));
 
 const rows = new Map<string, Record<string, unknown>>();
+
+it('uses the admitted daemon feature projection for the Approval Artifact kind', async () => {
+  const fetchSnapshot = vi.fn(async () => ({ status: 'ready' as const, provenance: 'authenticated' as const,
+    features: FeaturesResponseSchema.parse({ features: { artifacts: { queryHints: { enabled: true } } }, capabilities: {} }),
+  }));
+  const features = createServerFeaturesSnapshotStore({ fetchSnapshot });
+  await features.refresh();
+  const input = {
+    credentials: { token: 'synthetic-token', encryption: null },
+    getAccountEncryptionMode: async () => 'plain' as const,
+    resolveServerFeaturesSnapshot: () => readServerFeaturesSnapshot(features, features.refresh),
+  };
+  const store = createCliApprovalsArtifactStore(input);
+  const request = ApprovalRequestV1Schema.parse({
+    v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+    createdBy: { surface: 'system' }, actionId: 'session.model.set', actionArgs: {},
+    summary: 'Change model',
+  });
+  const { artifactId: approvalId } = await store.approvalsCreate({ request });
+  expect(rows.get(approvalId)?.kind).toBe('v1:other:approval_request.v1');
+  expect(fetchSnapshot).toHaveBeenCalledTimes(1);
+});
 
 beforeEach(() => {
   rows.clear();

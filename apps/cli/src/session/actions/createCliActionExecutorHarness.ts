@@ -332,6 +332,7 @@ export function createCliActionExecutorHarness(
         credentials: requester.credentials, serverId: params.serverId,
         serverHttpBaseUrl: requester.serverHttpBaseUrl,
         ...(fullRequester ? { operationContext: fullRequester.savedSecretOperationContext } : {}),
+        resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
         ...(mode ? { getAccountEncryptionMode: async () => mode } : {}),
       });
       return {
@@ -352,6 +353,7 @@ export function createCliActionExecutorHarness(
       ? createCliApprovalsArtifactStore({
         credentials: params.credentials, serverId: params.serverId,
         serverHttpBaseUrl: params.serverHttpBaseUrl,
+        resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
         getAccountEncryptionMode: async () => patBinding.accountEncryptionMode!,
         approvalAuthorizationHeaders: async request => {
           const signed = resolveExternalActionServerRequestHeaders({
@@ -504,6 +506,7 @@ export function createCliActionExecutorHarness(
       const authorizedStore = args.authorizationHeaders ? createCliApprovalsArtifactStore({
         credentials, serverId: params.serverId, serverHttpBaseUrl: serverUrl,
         approvalAuthorizationHeaders: args.authorizationHeaders,
+        resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
         getAccountEncryptionMode: async () => args.accountEncryptionMode ?? 'unknown',
       }) : null;
       const getApproval = authorizedStore?.approvalsGet ?? deps.approvalsGet;
@@ -581,7 +584,7 @@ export function createCliActionExecutorHarness(
               && request.qualifiedActionId === workflow.qualifiedActionId
               && coordinator.getLiveWaiterCount(args.artifactId) === 0) {
               const store = authorizedStore ?? createCliApprovalsArtifactStore({ credentials,
-                serverId: params.serverId, serverHttpBaseUrl: serverUrl });
+                serverId: params.serverId, serverHttpBaseUrl: serverUrl, resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot });
               const updated = await runWithServerHttpBaseUrl(serverUrl, () => store.targetActionApprovalsUpdate({
                 artifactId: args.artifactId,
                 request: { ...request, status: 'canceled', updatedAtMs: Math.max(Date.now(), request.updatedAtMs) },

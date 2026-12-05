@@ -1087,9 +1087,25 @@ describe('createCliApprovalsArtifactStore', () => {
       body: payload.body, bodyVersion: version, dataEncryptionKey: openPayload!.dataEncryptionKey,
       seq: version, createdAt: 1, updatedAt: version,
     } });
-    mockGet.mockImplementationOnce(async () => fullRecord(openPayload!, 1));
-    await expect(store.executionRunHostActionApprovalsGet({ artifactId: created.artifactId }))
+    const modeReads: string[] = [];
+    mockGet.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === '/v1/account/encryption/currentness') {
+        modeReads.push(path);
+        return { status: 200, data: { mode: 'e2ee', version: 1, updatedAt: 1, signingKeyFingerprint: 'signing',
+          contentKeyFingerprint: 'content', recipientEnvelopeReadiness: { status: 'available' } } };
+      }
+      if (path === '/v1/account/encryption') {
+        modeReads.push(path);
+        return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+      }
+      return fullRecord(openPayload!, 1);
+    });
+    const readStore = createCliApprovalsArtifactStore({ credentials });
+    await expect(readStore.executionRunHostActionApprovalsGet({ artifactId: created.artifactId }))
       .resolves.toEqual(request);
+    expect(modeReads).toEqual(['/v1/account/encryption/currentness']);
+    mockGet.mockReset();
 
     // The executor's initial family read must classify this same stored body;
     // host-family routing must not need another independent Artifact read.

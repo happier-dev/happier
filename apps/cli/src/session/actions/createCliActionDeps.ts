@@ -554,6 +554,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const approvalsStore = params.decisionApprovalStore ?? (params.credentials ? createCliApprovalsArtifactStore({ credentials: params.credentials,
     serverId: params.serverId ?? configuration.activeServerId, serverHttpBaseUrl: params.serverHttpBaseUrl,
     operationContext: params.savedSecretOperationContext,
+    resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
     ...(params.admittedAccountEncryptionMode !== undefined
       ? { getAccountEncryptionMode: async () => params.admittedAccountEncryptionMode! } : {}) }) : null);
   const artifactAuthorizationForContext = (context: ActionExecutorContext | undefined, effectActionId: string) => {
