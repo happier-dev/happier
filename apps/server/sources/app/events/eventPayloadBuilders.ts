@@ -508,6 +508,7 @@ export function buildAccountChangeWakeUpdate(
     changes?: Readonly<{ changeKinds: readonly ChangeKind[]; entityIds: readonly string[];
         artifactKinds?: readonly string[];
         discussionSettingsChangedIds?: readonly string[];
+        discussionAppend?: UpdatePayload['discussionAppend'];
         teamSharedResourcesAffect?: false;
         sessionSystemRecords?: readonly SessionSystemRecordInvalidationV1[];
         /** Every change's row facts are pushed to this Session's audience. */
@@ -517,6 +518,7 @@ export function buildAccountChangeWakeUpdate(
         id: updateId,
         seq: changeCursor,
         ...(changes?.discussionSettingsChangedIds ? { discussionSettingsChangedIds: [...changes.discussionSettingsChangedIds] } : {}),
+        ...(changes?.discussionAppend ? { discussionAppend: changes.discussionAppend } : {}),
         ...(changes?.teamSharedResourcesAffect === false ? { teamSharedResourcesAffect: false as const } : {}),
         body: { t: 'account-change', ...(changes ? {
             changeKinds: [...changes.changeKinds], entityIds: [...changes.entityIds],

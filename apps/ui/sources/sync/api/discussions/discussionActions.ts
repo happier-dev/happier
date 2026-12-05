@@ -72,6 +72,8 @@ const CLIENT_ACTION_OUTPUT_SCHEMAS = { ...DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1,
 type ClientActionInputs = DiscussionActionInputV1ById & { 'doc.comment.reply': DocCommentReplyInputV1; 'doc.edit.propose': DocEditProposeInputV1 };
 type ClientActionResult<T extends keyof ClientActionInputs> = z.infer<(typeof CLIENT_ACTION_OUTPUT_SCHEMAS)[T]>;
 type CreationCrypto = Pick<AdapterOptions, 'accountMode' | 'encryption' | 'ownerContentPublicKeyFingerprint'>;
+export type DiscussionMutationKeyContext = Readonly<Pick<DiscussionSummaryV1, 'id' | 'encryptionMode' | 'keyReadiness' | 'dataEncryptionKey'>>;
+
 type AdapterOptions = Readonly<{
     scope: ServerAccountScope;
     serverIdentityId?: string;
@@ -84,6 +86,7 @@ type AdapterOptions = Readonly<{
     createTaskOptions?: () => TaskResourceClientOptionsV1;
     availability: SessionCollaborationAvailability;
     attachmentSources?: readonly PreparedAttachmentSource[];
+    mutationKeyContext?: DiscussionMutationKeyContext;
     assertCurrent?: () => void;
 }>;
 function failure(errorCode: string) { return { ok: false as const, errorCode, error: errorCode }; }
@@ -118,6 +121,11 @@ async function readTransportJson(options: AdapterOptions, path: string, method: 
     }
     return payload;
 }
+async function readMutationKey(options: AdapterOptions, discussionId: string, signal?: AbortSignal, taskThread?: DiscussionSummaryV1 | null) {
+    const held = options.mutationKeyContext;
+    return resourceKey(options, taskThread ?? (held?.id === discussionId ? held : await getRawDiscussion(options, discussionId, signal)));
+}
+
 async function resourceKey(options: AdapterOptions, row: Pick<DiscussionSummaryV1, 'encryptionMode' | 'keyReadiness' | 'dataEncryptionKey' | 'taskKey'>,
     workClass: CryptoWorkerWorkClass = 'interactive'): Promise<ResourceDataKey | null> {
     if (!row.keyReadiness) return null;
@@ -365,7 +373,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     encryption: key.mode === 'e2ee' ? createBinaryContentEncryption(key.dataKey) : null, assertCurrent });
             } else if (actionId === 'discussion.post' || actionId === 'discussion.reply') {
                 const args = DiscussionPostInputV1Schema.parse(input);
-                const key = await resourceKey(options, taskThread ?? await getRawDiscussion(options, args.discussionId, signal));
+                const key = await readMutationKey(options, args.discussionId, signal, taskThread);
                 if (!key) return failure('discussion_encryption_mode_mismatch');
                 mutationKey = key;
                 const content = DiscussionMessageContentV1Schema.parse(args.content);
@@ -393,7 +401,7 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     encryption: key.mode === 'e2ee' ? createBinaryContentEncryption(key.dataKey) : null, assertCurrent });
             } else if (actionId === 'discussion.rename') {
                 const args = DiscussionRenameInputV1Schema.parse(input);
-                const key = await resourceKey(options, await getRawDiscussion(options, args.discussionId, signal));
+                const key = await readMutationKey(options, args.discussionId, signal);
                 const sealed = await sealSessionStoredContent(resourceStoredContentContext(key), StrictJsonValueSchema.parse({ v: 1, title: args.title }));
                 if (sealed.status !== 'ready') return failure('discussion_encryption_mode_mismatch');
                 body = buildDiscussionMutationRequestBodyV1({ kind: 'rename', titleContent: sealed.content });
@@ -496,11 +504,11 @@ export async function readHomeCollaborationAvailability(serverId: string): Promi
 }
 
 export async function executeDiscussionActionInAccountContext(account: LazyActionAccountContext, availability: SessionCollaborationAvailability,
-    args: Parameters<DiscussionAction>[0], attachmentSources?: readonly PreparedAttachmentSource[]) {
+    args: Parameters<DiscussionAction>[0], attachmentSources?: readonly PreparedAttachmentSource[], mutationKeyContext?: DiscussionMutationKeyContext) {
     account.assertCurrent();
     const scope = { serverId: account.serverId, accountId: account.accountId };
     const request = (path: string, init?: RequestInit) => account.request(path, init, { retry: 'none' });
-    return createDiscussionActionAdapter({ scope, serverIdentityId: account.serverIdentityId, request, encryption: null, availability, attachmentSources,
+    return createDiscussionActionAdapter({ scope, serverIdentityId: account.serverIdentityId, request, encryption: null, availability, attachmentSources, mutationKeyContext,
         assertCurrent: () => account.assertCurrent(),
         createTaskOptions: () => createUiTaskResourceOptions({ ...scope, credentials: account.credentials,
             request: account.request, signal: args.signal, requireCurrent: () => account.assertCurrent(),
@@ -633,10 +641,10 @@ type DiscussionApprovalCallbacks<T> = Readonly<{
 export function createDiscussionClient(options: Readonly<{ scope: ServerAccountScope; availability: SessionCollaborationAvailability }>) {
     const run = async <T extends keyof ClientActionInputs>(actionId: T, input: ClientActionInputs[T], signal?: AbortSignal,
         onSessionTargetsResolved?: ActionExecutorContext['onSessionTargetsResolved'], attachmentSources?: readonly PreparedAttachmentSource[],
-        continuation?: DiscussionApprovalCallbacks<ClientActionResult<T>>): Promise<DiscussionClientOutcome<ClientActionResult<T>>> => {
+        continuation?: DiscussionApprovalCallbacks<ClientActionResult<T>>, mutationKeyContext?: DiscussionMutationKeyContext): Promise<DiscussionClientOutcome<ClientActionResult<T>>> => {
         if (options.availability === 'unavailable') return { kind: 'failed', errorCode: 'unsupported_action' };
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        const result = await createDefaultActionExecutor(attachmentSources ? { discussionAttachmentSources: attachmentSources } : undefined).execute(actionId, input, { surface: 'ui', serverId: options.scope.serverId,
+        const result = await createDefaultActionExecutor(attachmentSources || mutationKeyContext ? { discussionAttachmentSources: attachmentSources, discussionMutationKeyContext: mutationKeyContext } : undefined).execute(actionId, input, { surface: 'ui', serverId: options.scope.serverId,
             expectedAccountId: options.scope.accountId,
             ...(onSessionTargetsResolved ? { onSessionTargetsResolved } : {}),
             ...(signal ? { signal } : {}) });
@@ -670,7 +678,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
     const post = async (input: Omit<z.infer<typeof DiscussionPostInputV1Schema>, 'discussionId' | 'mentionedAccountIds' | 'mentionedSessionIds' | 'attachmentSources'> &
         ({ discussionId: string } | { anchorTask: import('@happier-dev/protocol/tasks/entryRefV1').TriageEntryRefV1 }) & {
         mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; attachmentSources?: readonly PreparedAttachmentSource[];
-    }, signal?: AbortSignal): Promise<DiscussionPostOutcome> => {
+    }, signal?: AbortSignal, mutationKeyContext?: DiscussionMutationKeyContext): Promise<DiscussionPostOutcome> => {
         if ('anchorTask' in input) {
             const { attachmentSources, mentionedAccountIds, mentionedSessionIds, ...args } = input;
             return run(input.replyTarget ? 'discussion.reply' : 'discussion.post', {
@@ -710,7 +718,7 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
             discussionId: input.discussionId, localId: input.localId, content: input.content,
             mentionedAccountIds: input.mentionedAccountIds === undefined ? undefined : [...input.mentionedAccountIds],
             mentionedSessionIds: input.mentionedSessionIds === undefined ? undefined : [...input.mentionedSessionIds], replyTarget: input.replyTarget,
-        }, signal, undefined, input.attachmentSources);
+        }, signal, undefined, input.attachmentSources, undefined, mutationKeyContext);
     };
     /** A batch codec read on the captured Account: its requests and encryption stay that Account's for the whole read. */
     const readOnAccount = async <T,>(signal: AbortSignal | undefined,
@@ -803,7 +811,8 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
         },
         post,
         reply: post,
-        rename: (discussionId: string, title: string, signal?: AbortSignal) => run('discussion.rename', { discussionId, title }, signal),
+        rename: (discussionId: string, title: string, signal?: AbortSignal, mutationKeyContext?: DiscussionMutationKeyContext) =>
+            run('discussion.rename', { discussionId, title }, signal, undefined, undefined, undefined, mutationKeyContext),
         archive: (discussionId: string, signal?: AbortSignal) => run('discussion.archive', { discussionId }, signal),
         restore: (discussionId: string, signal?: AbortSignal) => run('discussion.restore', { discussionId }, signal),
         readState: (discussionId: string, lastReadSeq: number, signal?: AbortSignal) => run('discussion.read_state.set', { discussionId, lastReadSeq }, signal),

@@ -152,6 +152,7 @@ export type HomeAccountChangeEvent = Readonly<{
     managedMachineRowsOnly?: true;
     /** Exact settings invalidation from a secondary Home's Account wake. */
     discussionSettingsChangedIds?: readonly string[];
+    discussionAppend?: Readonly<NonNullable<UpdateContainer['discussionAppend']>>;
     /** Exact producer domain fact; absence retains Discussion access/recovery revalidation. */
     discussionAffects?: boolean;
     /** Exact resource/source/access producer fact; absence stays conservative. */
@@ -219,6 +220,7 @@ type HomeAccountChangeDetails = Readonly<{
     /** Canonical planner row ids; absent remains a full inventory recovery. */
     managedMachineChangedIds?: readonly string[];
     discussionSettingsChangedIds?: readonly string[];
+    discussionAppend?: HomeAccountChangeEvent['discussionAppend'];
     discussionAffects?: boolean;
     savedSecretCatalogAffects?: boolean;
     /** A known Settings document change, optionally alongside other addressed changes. */
@@ -509,7 +511,7 @@ export function publishHomeAccountChangeWake(
     wake: HomeAccountChangeWake,
     source: 'socket' | 'catch-up-pending',
     isSessionListMember?: (sessionId: string) => boolean,
-    routing?: Readonly<Pick<UpdateContainer, 'discussionSettingsChangedIds' | 'teamSharedResourcesAffect'>>,
+    routing?: Readonly<Pick<UpdateContainer, 'discussionSettingsChangedIds' | 'discussionAppend' | 'teamSharedResourcesAffect'>>,
     options?: Readonly<{ changedAccountSettingsKeys?: readonly string[] }>,
 ): HomeAccountChangeEvent {
     if (wake.t === 'account-change') {
@@ -527,6 +529,7 @@ export function publishHomeAccountChangeWake(
             ...(source === 'socket' && routing?.discussionSettingsChangedIds ? {
                 discussionSettingsChangedIds: routing.discussionSettingsChangedIds,
             } : {}),
+            ...(source === 'socket' && routing?.discussionAppend ? { discussionAppend: routing.discussionAppend } : {}),
             ...(routing?.teamSharedResourcesAffect === false && wake.changeKinds?.length === 1
                 && wake.changeKinds[0] === 'session' ? { teamSharedResourcesAffect: false } : {}),
             ...(recordIds?.length ? { providerAccountUsageRecordIds: recordIds } : {}),
@@ -740,6 +743,7 @@ export function publishHomeAccountChangeForRouting(
         // Account consumers still need a conservative, content-free wake.
         ...(details?.discussionSettingsChangedIds
             ? { discussionSettingsChangedIds: Object.freeze([...details.discussionSettingsChangedIds]) } : {}),
+        ...(details?.discussionAppend ? { discussionAppend: Object.freeze({ ...details.discussionAppend }) } : {}),
         ...(details?.discussionAffects !== undefined ? { discussionAffects: details.discussionAffects }
             : workflowRunOnly ? { discussionAffects: false } : {}),
         ...(details?.savedSecretCatalogAffects !== undefined ? { savedSecretCatalogAffects: details.savedSecretCatalogAffects } : {}),

@@ -118,6 +118,32 @@ async function adapter(mode: 'plain' | 'e2ee', transport: ReturnType<typeof http
 }
 const context = { surface: 'ui' as const, serverId: scope.serverId };
 
+it('seals and opens an E2EE post with the held envelope and keeps the cold summary fallback', async () => {
+    const transport = http('e2ee');
+    const owner = await adapter('e2ee', transport);
+    await owner({ actionId: 'discussion.create', input, context });
+    const details = await owner({ actionId: 'discussion.get', input: { discussionId: 'discussion-a' }, context });
+    const { DiscussionDetailsResultV1Schema } = await import('@happier-dev/protocol/discussions/actions');
+    const summary = DiscussionDetailsResultV1Schema.parse(details).discussion;
+    const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+    const calls: string[] = [];
+    const request: typeof transport.request = (path, init) => {
+        calls.push(`${init?.method} ${path}`);
+        return transport.request(path, init);
+    };
+    const options = { scope, request, encryption, availability: 'available' } as const;
+    const send = async (localId: string, hold: boolean) => {
+        const execute = createDiscussionActionAdapter({ ...options, ...(hold ? { mutationKeyContext: summary } : {}) });
+        return execute({ actionId: 'discussion.reply', context, input: { discussionId: summary.id, localId, content,
+            replyTarget: { kind: 'message', messageId: transport.messages[0]!.id } } });
+    };
+    expect(await send('warm', true)).toMatchObject({ message: { content, seq: 2 } });
+    expect(transport.posts[0]).toMatchObject({ content: { t: 'encrypted' } });
+    expect(calls.splice(0)).toEqual(['POST /v1/discussions/discussion-a/messages']);
+    expect(await send('cold', false)).toMatchObject({ message: { content, seq: 3 } });
+    expect(calls).toEqual(['GET /v1/discussions/discussion-a', 'POST /v1/discussions/discussion-a/messages']);
+});
+
 describe('Discussion key-opening demand', () => {
     it('opens task comments for a recipient whose only envelope is the Task key', async () => {
         const transport = http('e2ee');

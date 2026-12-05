@@ -301,6 +301,8 @@ export const DiscussionParticipantsPopover = React.memo(
     const [open, setOpen] = React.useState(false);
     const anchorRef = React.useRef<View>(null);
     const management = props.management ?? null;
+    const watchRoster = management?.watchRoster;
+    React.useEffect(() => open ? watchRoster?.() : undefined, [open, watchRoster]);
     const resolving = management?.ownerLeave.kind === 'transfer_or_archive';
     const close = React.useCallback(() => {
       management?.cancelLeave();
@@ -1029,6 +1031,8 @@ export function DiscussionParticipantsPanel(
   }>,
 ) {
   const management = props.management ?? null;
+  const watchRoster = management?.watchRoster;
+  React.useEffect(() => watchRoster?.(), [watchRoster]);
   const resolving = management?.ownerLeave.kind === 'transfer_or_archive';
   const [bodyHeight, setBodyHeight] = React.useState<number | null>(null);
   return (
@@ -1098,6 +1102,8 @@ export function DiscussionAgentsPanel(
     canManage: boolean;
   }>,
 ) {
+  const watchRoster = props.management?.watchRoster;
+  React.useEffect(() => watchRoster?.(), [watchRoster]);
   if (!props.roster) {
     return <View testID="discussion-agents-tab" style={styles.panel}>
       <EmptyState layout="line" lineLoading title={t('session.collaboration.discussion.participants.loading')} />

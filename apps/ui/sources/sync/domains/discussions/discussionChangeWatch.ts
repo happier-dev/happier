@@ -14,6 +14,7 @@ export type MountedDiscussionChangeWatch = Readonly<{
 export type DiscussionMessageChanges = Readonly<{
     seqs: ReadonlySet<number>;
     exactOnly: boolean;
+    appendedSeq?: number;
 }>;
 
 type ActiveWatch = Readonly<{
@@ -70,6 +71,12 @@ export function watchMountedDiscussions(input: Readonly<{
         if (!areServerProfileIdentifiersEquivalent(event.serverId, watch.address.serverId) || event.feedPageConsumed) return;
         if (event.discussionAffects === false || isArtifactWakeAwaitingClassifiedFeed(event)) return;
         for (const id of event.discussionSettingsChangedIds ?? []) watch.onSettingsInvalidated?.(id);
+        if (event.discussionAppend) {
+            const { discussionId, seq } = event.discussionAppend;
+            watch.onInvalidated([discussionId], new Map(), undefined, undefined,
+                new Map([[discussionId, { seqs: new Set([seq]), exactOnly: false, appendedSeq: seq }]]));
+            return;
+        }
         // Ordinary focused wakes are followed by their detailed page. A blocked
         // cursor/snapshot repair instead requests current projections without
         // claiming that the missing historical page was materialized. A local
@@ -131,7 +138,9 @@ export function publishMountedDiscussionChanges(input: Readonly<{
         if (messages.latestSeq !== undefined) seqs.add(messages.latestSeq);
         if (seqs.size > 0) messageChanges.set(change.entityId, {
             seqs,
-            exactOnly: messages.latestSeq !== undefined && messages.previousResourceCursor <= after,
+            exactOnly: messages.append !== true && messages.latestSeq !== undefined && messages.previousResourceCursor <= after,
+            ...(messages.append === true && messages.latestSeq !== undefined && messages.previousResourceCursor <= after
+                && seqs.size === 1 ? { appendedSeq: messages.latestSeq } : {}),
         });
     }
     const readStateOnlyIds = new Set([...readStateOnly].filter(([, only]) => only).map(([id]) => id));

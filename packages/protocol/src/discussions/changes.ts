@@ -19,6 +19,8 @@ export const DiscussionChangeHintV1Schema = z.strictObject({
   settingsChangedAt: z.optional(z.union([z.literal(true), z.number().check(z.int(), z.minimum(1))])),
   messageChanges: z.optional(z.strictObject({
     latestSeq: z.optional(z.number().check(z.int(), z.minimum(1))),
+    /** The latest sequence was allocated by an append, rather than edited in place. */
+    append: z.optional(z.literal(true)),
     previousResourceCursor: z.number().check(z.int(), z.minimum(0)),
     previous: z.array(z.strictObject({
       seq: z.number().check(z.int(), z.minimum(1)),

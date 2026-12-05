@@ -788,6 +788,8 @@ export const DiscussionInviteButton = React.memo(
     const phone = useSurfaceStateSize() === 'phone';
     const [open, setOpen] = React.useState(false);
     const anchorRef = React.useRef<View>(null);
+    const watchRoster = props.draft ? undefined : props.management?.watchRoster;
+    React.useEffect(() => open ? watchRoster?.() : undefined, [open, watchRoster]);
     const close = React.useCallback(() => setOpen(false), []);
     // The candidate list owns its scroll (SelectionList contract), so the popover's surface does not
     // scroll; the list gets what the pinned header and operation line leave of the popover's height.

@@ -179,12 +179,7 @@ async function prepareLongDiscussion(configureSocket?: (socket: Socket) => void,
     if (created.kind !== 'succeeded') throw new Error(JSON.stringify(created));
     const root = fixture.messages[0]!;
     let archived = false;
-    let participantAccounts = ['alice', ...Array.from({ length: 4 }, (_, index) => `person-${index}`)]
-        .map(accountId => SessionMessageAccountActorV1Schema.parse({ v: 1, accountId, profile: {
-            name: accountId === 'alice' ? 'Alice' : `Person ${accountId.at(-1)}`,
-            firstName: accountId === 'alice' ? 'Alice' : `Person ${accountId.at(-1)}`,
-            lastName: null, username: accountId, avatarUrl: null,
-        } }));
+    let participantAccounts = roster.accountActors ?? [];
     const newMessage = (seq: number): typeof root => ({ ...root, id: `message-${seq}`, localId: `local-${seq}`, seq,
         authorAccountId: `person-${seq % 4}`, accountActor: { v: 1, accountId: `person-${seq % 4}`,
             profile: { name: `Person ${seq % 4}`, firstName: null, lastName: null, username: null, avatarUrl: null } },
@@ -867,7 +862,7 @@ it('keeps unaffected mounted message rows quiet when one message arrives in a 30
         .toEqual({ renders: 0, commits: 0 });
 });
 
-it('warm-mounts retained former rows from the current roster actor and exposes that author to the composer', async () => {
+it('updates retained former rows from the current summary and exposes that author to the demanded composer roster', async () => {
     const { serverId, fixture, newMessage, repository, roster, setRoster, setParticipantAccounts } = await prepareLongDiscussion();
     const bobActor = SessionMessageAccountActorV1Schema.parse({
         v: 1,
@@ -915,7 +910,7 @@ it('warm-mounts retained former rows from the current roster actor and exposes t
         producerV1: null,
     };
     fixture.messages.splice(0, fixture.messages.length, root, unrelated, bobStart, bobOlder, carolLatest);
-    setParticipantAccounts([historicalFormerBob]);
+    setParticipantAccounts([...(roster.accountActors ?? []), bobActor]);
     setRoster({ ...roster, accountActors: [...(roster.accountActors ?? []), bobActor] });
     await repository.refreshDiscussion('committed-thread');
     expect(repository.getSnapshot().threads['committed-thread']?.messages.slice(2, 4)
@@ -945,6 +940,7 @@ it('warm-mounts retained former rows from the current roster actor and exposes t
     expect([...unrelatedCounters, ...bobCounters].every(Boolean)).toBe(true);
     for (const counter of [...unrelatedCounters, ...bobCounters]) counter?.reset();
 
+    setParticipantAccounts([...(roster.accountActors ?? []), historicalFormerBob]);
     setRoster({ ...roster, accountActors: [...(roster.accountActors ?? []), historicalFormerBob] });
     await act(async () => { publishMountedDiscussionChanges({ serverId, accountId: 'alice', changes: [
         { kind: 'discussion', entityId: 'committed-thread', cursor: 1, changedAt: 2, hint: null },
@@ -967,6 +963,7 @@ it('warm-mounts retained former rows from the current roster actor and exposes t
     ]);
 
     for (const counter of [...unrelatedCounters, ...bobCounters]) counter?.reset();
+    setParticipantAccounts([bobActor]);
     setRoster({ ...roster, accountActors: [...(roster.accountActors ?? []), bobActor] });
     await act(async () => { publishMountedDiscussionChanges({ serverId, accountId: 'alice', changes: [
         { kind: 'discussion', entityId: 'committed-thread', cursor: 2, changedAt: 3, hint: null },
@@ -1030,6 +1027,94 @@ it('keeps the workspace census demanded by real Workflow editors', async () => {
     await vi.waitFor(() => expect(memory.getCurrent().workspaceRefs).toEqual([workspace]));
 });
 
+it.each([['post', 'focused'], ['reply', 'focused'], ['post', 'secondary'], ['reply', 'secondary']] as const)
+    ('commits an opened Discussion %s once and consumes its append echo without reads (%s Home)', async (kind, home) => {
+    const { serverId, serverUrl, repository, fixture, newMessage } = await prepareLongDiscussion();
+    const id = 'committed-thread';
+    const detailPath = `/v1/discussions/${id}`;
+    const count = (start: number) => homes.requests.slice(start).flatMap(request => {
+        const path = request.path.split('?')[0];
+        return path === detailPath || path === `${detailPath}/messages` ? [`${request.method} ${path}`] : [];
+    });
+    const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const publish = (seq: number) => {
+        const update = UpdateContainerSchema.parse({ id: `append-${seq}`, seq, createdAt: seq,
+            body: { t: 'account-change', changeKinds: ['discussion'], entityIds: [id] },
+            discussionAppend: { discussionId: id, seq } });
+        if (update.body.t !== 'account-change') throw new Error('Expected the Account wake');
+        publishHomeAccountChangeWake(serverId, update.body, home === 'secondary' ? 'socket' : 'catch-up-pending', undefined, update);
+        if (home === 'focused') publishMountedDiscussionChanges({ serverId, accountId: 'alice', afterCursor: seq - 1, changes: [
+            { kind: 'discussion', entityId: id, cursor: seq, changedAt: seq,
+                hint: { v: 1, discussions: true, changes: { resource: true },
+                    messageChanges: { latestSeq: seq, append: true, previousResourceCursor: seq - 1, previous: [] } } },
+        ] });
+    };
+    const unmount = repository.mount({ discussionId: id });
+    const releaseResponse = createDeferred<void>();
+    try {
+        await repository.refreshDiscussion(id);
+        const start = homes.requests.length;
+        const earlyEcho = kind === 'reply';
+        if (earlyEcho) {
+            const route = `POST ${detailPath}/messages`;
+            const append = homes.findByServerUrl(serverUrl)!.answers.get(route)!;
+            homes.answer(serverId, route, { select: async (input, request) => ({
+                ...await append.select!(input, request), respondAfter: releaseResponse.promise,
+            }) });
+        }
+        const pending = repository.post({ discussionId: id, localId: 'cost-post',
+            content: { v: 1, parts: [{ t: 'text', text: 'My new message' }] },
+            ...(kind === 'reply' ? { replyTarget: { kind: 'message' as const, messageId: fixture.messages[0]!.id } } : {}) });
+        if (earlyEcho) {
+            await vi.waitFor(() => expect(fixture.messages.at(-1)?.seq).toBe(301));
+            publish(301);
+            await flushHookEffects();
+            releaseResponse.resolve();
+        }
+        const result = await pending;
+        expect(result).toMatchObject({ kind: 'succeeded', value: { message: { seq: 301 } } });
+        if (!earlyEcho) publish(301);
+        await flushHookEffects();
+        const ownRequests = count(start);
+
+        fixture.messages.push(newMessage(302));
+        const remoteStart = homes.requests.length;
+        publish(302);
+        await vi.waitFor(() => expect(repository.getSnapshot().threads[id]?.messages.at(-1)?.seq).toBe(302));
+        expect({ ownRequests, remoteRequests: count(remoteStart) }).toEqual({
+            ownRequests: [`POST ${detailPath}/messages`],
+            remoteRequests: [`GET ${detailPath}`, `GET ${detailPath}/messages`, `GET ${detailPath}`],
+        });
+    } finally { releaseResponse.resolve(); unmount(); }
+});
+
+it('loads the participant roster only when Invite or mention suggestions are requested', async () => {
+    const { serverId, repository } = await prepareLongDiscussion();
+    const path = '/v1/discussions/committed-thread/participants';
+    const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane">
+        <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active />
+    </SurfaceStateSizeProvider></AppPaneProvider>);
+    await vi.waitFor(() => expect(repository.getSnapshot().threads['committed-thread']?.messages).toHaveLength(300));
+    await flushHookEffects();
+    const openReads = homes.requestsFor(path).length;
+    await act(async () => { publishMountedDiscussionChanges({ serverId, accountId: 'alice', changes: [
+        { kind: 'discussion', entityId: 'committed-thread', cursor: 1, changedAt: 2, hint: null },
+    ] }); });
+    await flushHookEffects();
+    const closedReads = homes.requestsFor(path).length - openReads;
+    const beforeMention = homes.requestsFor(path).length;
+    await act(async () => {
+        const rows = await discussionSuggestions(screen)('@person', new AbortController().signal);
+        expect(rows.some(row => row.label === 'Person 0')).toBe(true);
+    });
+    const mentionReads = homes.requestsFor(path).length - beforeMention;
+    const beforeInvite = homes.requestsFor(path).length;
+    await act(async () => screen.pressByTestId('session-discussion-invite'));
+    await flushHookEffects();
+    const inviteReads = homes.requestsFor(path).length - beforeInvite;
+    expect({ openReads, closedReads, mentionReads, inviteReads }).toEqual({ openReads: 0, closedReads: 0, mentionReads: 1, inviteReads: 1 });
+});
+
 it('shares the mounted roster across queries, refreshes one invalidation, and still denies Send at the server', async () => {
     const { serverId, repository, fixture, roster, setRoster } = await prepareLongDiscussion();
     const screen = await renderScreen(<AppPaneProvider><SurfaceStateSizeProvider size="pane">
@@ -1074,7 +1159,7 @@ it('shares the mounted roster across queries, refreshes one invalidation, and st
     expect(fixture.messages).toHaveLength(300);
     console.info('Discussion roster cost', { queries: 4, queryReads, membershipReads, deniedSends });
     expect(await retainedSuggestions('@person', new AbortController().signal)).toEqual([]);
-    expect({ queryReads, membershipReads, hasNewMember }).toEqual({ queryReads: 0, membershipReads: 1, hasNewMember: true });
+    expect({ queryReads, membershipReads, hasNewMember }).toEqual({ queryReads: 1, membershipReads: 0, hasNewMember: true });
 });
 
 it('presents a refused Session invitation during Send without an unknown delivery or Retry', async () => {
@@ -1139,13 +1224,13 @@ it('retries an unavailable roster through the mounted acquisition owner, not thr
     const rows = await discussionSuggestions(screen)('@person', new AbortController().signal);
     const retry = rows.find(row => row.listStatus?.kind === 'retry')?.listStatus;
     expect(retry?.kind).toBe('retry');
-    expect(homes.requestsFor(path)).toHaveLength(starts);
+    expect(homes.requestsFor(path)).toHaveLength(starts + 1);
     unavailable = false;
     await act(async () => { if (retry?.kind === 'retry') retry.retry(); });
     await flushHookEffects();
     const refreshed = await discussionSuggestions(screen)('@person', new AbortController().signal);
     expect(refreshed.some(row => row.label === 'Person 0')).toBe(true);
-    expect(homes.requestsFor(path)).toHaveLength(starts + 1);
+    expect(homes.requestsFor(path)).toHaveLength(starts + 2);
 });
 
 it('advances a visible message age without rerendering its message body', async () => {
@@ -1491,9 +1576,8 @@ it('detail-navigation.T2 demands the real Discussion companion only while open a
     expect(screen.findHostByTestId('discussion-participants-tab')).toBeNull();
     expect(screen.findHostByTestId('discussion-agents-tab')).toBeNull();
     const input = screen.root.findByType(AgentInput);
-    // Chat already demands the shared roster for recipients, mentions and header faces.
-    // Opening a companion must reuse that acquisition, never add a second participant reader.
     const rosterReads = homes.requestsFor('/v1/discussions/committed-thread/participants').length;
+    expect(rosterReads).toBe(0);
     const before = homes.requests.length;
     const read = (column: 'main' | 'side') => ({ kind: 'shell.column' as const, column, read: () => publication.current!.readColumn(column) });
     expect(publication.current!.readColumn('main').openNavigationCustomizer).toBeTypeOf('function');
@@ -1510,10 +1594,10 @@ it('detail-navigation.T2 demands the real Discussion companion only while open a
     await vi.waitFor(() => expect(selected).toEqual(['participants', 'chat']));
     expect(screen.findHostByTestId('discussion-participants-tab')).toBeNull();
     expect(screen.root.findByType(AgentInput)).toBe(input);
-    expect(homes.requestsFor('/v1/discussions/committed-thread/participants')).toHaveLength(rosterReads);
+    expect(homes.requestsFor('/v1/discussions/committed-thread/participants')).toHaveLength(rosterReads + 1);
     const companionRequests = homes.requests.slice(before).map(request => request.path);
     console.info('detail-navigation.T2 additional Home paths', companionRequests);
-    expect(companionRequests.filter(path => path.startsWith('/v1/discussions/'))).toEqual([]);
+    expect(companionRequests.filter(path => path.startsWith('/v1/discussions/'))).toEqual(['/v1/discussions/committed-thread/participants']);
     const settled = commits;
     await act(async () => publishMountedDiscussionChanges({ serverId, accountId: accountLifetime.scope.accountId,
         changes: [{ kind: 'discussion', entityId: 'another-discussion', cursor: 2, changedAt: 2, hint: null }] }));

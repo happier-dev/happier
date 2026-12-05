@@ -12,6 +12,7 @@ import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { inTx, type Tx } from '@/storage/inTx';
 import { kvMutate } from '@/app/kv/kvMutate';
+import { eventRouter } from '@/app/events/eventRouter';
 import { acquireDiscussionMutationAccountsInTx } from './access';
 import { createDiscussion } from './mutations';
 import { archiveDiscussion } from './mutations';
@@ -99,6 +100,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Discussion arch
         const maxRetries = process.env.HAPPIER_DB_TX_MAX_RETRIES;
         process.env.HAPPIER_DB_TX_MAX_RETRIES = '0';
         const original = db.$transaction;
+        const emitUpdate = vi.spyOn(eventRouter, 'emitUpdate');
         let publishingPeer = false;
         let published = false;
         let attempts = 0;
@@ -140,10 +142,30 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Discussion arch
             expect(response.statusCode, response.body).toBe(200);
             const posted = DiscussionPostResponseV1Schema.parse(response.json());
             expect(posted).toMatchObject({ messageSeq: 2, message: { localId: payload.localId, seq: 2 } });
+            const change = await db.accountChange.findUniqueOrThrow({
+                where: { accountId_kind_entityId: { accountId: current.owner.id, kind: 'discussion', entityId: current.discussionId } },
+            });
+            expect(change.hint).toMatchObject({ messageChanges: { latestSeq: posted.message.seq, append: true } });
+            expect(emitUpdate).toHaveBeenCalledWith(expect.objectContaining({
+                userId: current.owner.id,
+                payload: expect.objectContaining({ discussionAppend: { discussionId: current.discussionId, seq: 2 } }),
+            }));
             expect(await db.account.findUniqueOrThrow({ where: { id: current.owner.id } })).toMatchObject({ seq: current.initialCursor + 2 });
             expect(attempts).toBe(1);
+            db.$transaction = original;
+            const next = await current.app.inject({ method: 'POST',
+                url: DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', current.discussionId),
+                payload: { ...payload, localId: randomUUID() } });
+            expect(next.statusCode, next.body).toBe(200);
+            const latestAppend = await db.accountChange.findUniqueOrThrow({
+                where: { accountId_kind_entityId: { accountId: current.owner.id, kind: 'discussion', entityId: current.discussionId } },
+            });
+            expect(latestAppend.hint).toMatchObject({ messageChanges: {
+                latestSeq: 3, append: true, previousResourceCursor: change.cursor, previous: [],
+            } });
         } finally {
             db.$transaction = original;
+            emitUpdate.mockRestore();
             if (maxRetries === undefined) delete process.env.HAPPIER_DB_TX_MAX_RETRIES;
             else process.env.HAPPIER_DB_TX_MAX_RETRIES = maxRetries;
             await current.close();

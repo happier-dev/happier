@@ -52,6 +52,7 @@ type SingleRecipientChipProps = Readonly<{
 /** Several recipients at once from a caller-owned controlled model (a Discussion's participants, C3 DISC-18). */
 type MultiRecipientChipProps = Readonly<{
     multi: RecipientMultiSelectModel<unknown>;
+    onIntent?: () => void;
     ctx: AgentInputExtraActionChipRenderContext;
 }>;
 
@@ -82,13 +83,16 @@ const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRe
     const accessibilityLabel = multi.summaryDetail ? `${label} · ${multi.summaryDetail}` : label;
     const selection = React.useMemo(() => ({ kind: 'multiple' as const, selectedIds: new Set(multi.selectedIds) }), [multi.selectedIds]);
     const rootStep = React.useMemo(() => buildRecipientMultiSelectRootStep(multi), [multi]);
-    if (multi.targets.length === 0 && multi.selectedIds.length === 0) return null;
+    if (!props.onIntent && multi.targets.length === 0 && multi.selectedIds.length === 0) return null;
     return (
         <>
             <View ref={anchorRef} collapsable={false} style={stylesheet.anchor}>
                 <Pressable
                     testID="agent-input-recipient-chip"
-                    onPress={() => setOpen((v) => !v)}
+                    onPress={() => {
+                        if (!open) props.onIntent?.();
+                        setOpen(!open);
+                    }}
                     style={({ pressed }) => props.ctx.chipStyle(Boolean(pressed))}
                     accessibilityRole="button"
                     accessibilityLabel={accessibilityLabel}

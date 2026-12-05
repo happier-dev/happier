@@ -156,7 +156,7 @@ async function insertMessageInTx(tx: Tx, input: Readonly<{
 
 async function publishChangedInTx(
     tx: Tx, discussionId: string, accessChanged = false,
-    options?: Readonly<{ audienceAccountIds?: readonly string[]; skipPublicationAudienceRecheck?: boolean }>,
+    options?: Readonly<{ audienceAccountIds?: readonly string[]; skipPublicationAudienceRecheck?: boolean; appendedMessageSeq?: number }>,
 ): Promise<readonly string[]> {
     const { audienceAccountIds, cursors } = await captureDiscussionReaderPublicationInTx({ tx, discussionId, accessChanged, ...options });
     scheduleDiscussionBadgeRefreshInTx({ tx, accountIds: cursors.map(row => row.accountId) });
@@ -741,7 +741,8 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         outcome: terminalOutcome ?? { kind: 'answer', publicationRef: { kind: 'discussion',
             discussion: { serverId: returned.data.serverId, discussionId: discussion.id }, messageId: message.id } },
     })) throw new Error('Discussion publication lost its original reply custody');
-    const audienceAccountIds = await publishChangedInTx(tx, discussion.id);
+    const audienceAccountIds = await publishChangedInTx(tx, discussion.id, false,
+        producer === undefined && !newDocRoot ? { appendedMessageSeq: allocated.messageSeq } : undefined);
     const admittedMessage = admitDiscussionStoredMessage(message, context.storageMode);
     if (!admittedMessage.ok) throw new Error(`Posted Discussion message projection failed: ${admittedMessage.error}`);
     const actors = await projectDiscussionAccountActorsInTx(tx, [admittedMessage.value], [], new Map([[discussion.id, audienceAccountIds]]));

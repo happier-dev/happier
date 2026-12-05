@@ -102,6 +102,8 @@ export function useDiscussionParticipantManagement(input: Readonly<{
     const roster = projection?.accountLifetime === accountLifetime && projection.discussionId === discussionId
         && input.enabled && live ? projection.roster : null;
     const latestRead = React.useRef<ReturnType<DiscussionRepository['participants']> | null>(null);
+    const admitted = React.useRef<typeof projection>(null);
+    const demand = React.useRef(0);
     const refresh = React.useCallback(async (signal?: AbortSignal) => {
         if (discussionId === null || !isCurrent() || !accountLifetime || signal?.aborted) return;
         setLoad(previous => previous?.accountLifetime === accountLifetime && previous.discussionId === discussionId
@@ -113,6 +115,7 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             // An earlier read cannot undo a newer membership/policy admission.
             if (latestRead.current !== read || !isCurrent() || signal?.aborted) return;
             if (outcome.kind === 'succeeded') {
+                admitted.current = { accountLifetime, discussionId, roster: outcome.value };
                 setProjection(previous => {
                     const sameDiscussion = previous?.accountLifetime === accountLifetime && previous.discussionId === discussionId;
                     const roster = sameDiscussion ? reconcileDiscussionParticipantRoster(previous.roster, outcome.value) : outcome.value;
@@ -122,6 +125,7 @@ export function useDiscussionParticipantManagement(input: Readonly<{
                     && previous.status === 'ready' && previous.errorCode === null ? previous
                     : { accountLifetime, discussionId, status: 'ready', errorCode: null });
             } else {
+                admitted.current = null;
                 if (repository.getSnapshot().threads[discussionId]?.status === 'revoked') setProjection(null);
                 setLoad({ accountLifetime, discussionId, status: 'error', errorCode: outcome.kind === 'failed' ? outcome.errorCode : 'approval_request_created' });
             }
@@ -130,6 +134,21 @@ export function useDiscussionParticipantManagement(input: Readonly<{
             if (latestRead.current === read && isCurrent() && !signal?.aborted) setLoad({ accountLifetime, discussionId, status: 'error', errorCode: 'offline' });
         } finally { if (latestRead.current === read) latestRead.current = null; }
     }, [accountLifetime, discussionId, isCurrent, repository]);
+    const ensureRoster = React.useCallback(async () => {
+        if (!isCurrent()) return null;
+        const retained = admitted.current;
+        if (retained?.accountLifetime === accountLifetime && retained.discussionId === discussionId) return retained.roster;
+        try { await (latestRead.current ?? refresh()); }
+        catch { return null; }
+        const currentRoster = admitted.current;
+        return isCurrent() && currentRoster?.accountLifetime === accountLifetime && currentRoster.discussionId === discussionId
+            ? currentRoster.roster : null;
+    }, [accountLifetime, discussionId, isCurrent, refresh]);
+    const watchRoster = React.useCallback(() => {
+        demand.current += 1;
+        if (demand.current === 1 && !latestRead.current) void refresh();
+        return () => { demand.current -= 1; };
+    }, [refresh]);
     React.useEffect(() => {
         if (discussionId === null || !input.enabled || !accountLifetime?.isCurrent()) return;
         const abort = new AbortController();
@@ -137,10 +156,22 @@ export function useDiscussionParticipantManagement(input: Readonly<{
         // Resource changes still re-admit the roster, including policy/access.
         const watch = watchMountedDiscussions({ scope: accountLifetime.scope, address: { serverId: accountLifetime.scope.serverId },
             onInvalidated: (discussionIds, _revisions, _readStateOnlyIds, _docArtifactIds, messageChanges) => {
-                if (discussionIds.includes(discussionId) && !messageChanges?.get(discussionId)?.exactOnly) void refresh(abort.signal);
+                const change = messageChanges?.get(discussionId);
+                if (!discussionIds.includes(discussionId) || change?.exactOnly || change?.appendedSeq !== undefined) return;
+                admitted.current = null;
+                if (demand.current > 0) void refresh(abort.signal);
+                else {
+                    latestRead.current = null;
+                    setProjection(null);
+                }
             } });
-        void refresh(abort.signal);
-        return () => { watch.dispose(); retirement.dispose(); abort.abort(); };
+        return () => {
+            watch.dispose();
+            retirement.dispose();
+            abort.abort();
+            admitted.current = null;
+            latestRead.current = null;
+        };
     }, [accountLifetime, discussionId, input.enabled, refresh]);
     const [result, setResult] = React.useState<Readonly<{ accountLifetime: ServerAccountScopeLifetime | null;
         discussionId: string; operation: DiscussionParticipantManagementOperation; modelAttempt?: ModelAttempt }> | null>(null);
@@ -304,6 +335,6 @@ export function useDiscussionParticipantManagement(input: Readonly<{
     }, [accountLifetime, currentResult, input.summary?.capabilities.manageAccess, machines, operation, roster]);
     const currentLoad = load?.accountLifetime === accountLifetime && load.discussionId === discussionId && live ? load : null;
     return { roster, status: currentLoad?.status ?? 'idle', errorCode: currentLoad?.errorCode ?? null,
-        operation, modelParticipants, ownerLeave, refresh, inviteExecutable, setPolicy, remove, sessionAddress,
+        operation, modelParticipants, ownerLeave, refresh, ensureRoster, watchRoster, inviteExecutable, setPolicy, remove, sessionAddress,
         requestLeave, transferAndLeave, archiveInsteadOfLeave, cancelLeave, retry };
 }

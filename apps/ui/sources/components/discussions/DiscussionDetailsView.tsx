@@ -773,6 +773,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         roster: participantManagement.roster,
         participantAccounts: discussion?.participantAccounts,
         enabled: !drafting && props.active && thread?.status !== 'revoked' });
+    const summaryParticipants = React.useMemo(() => ({
+        accountIds: [...new Set([...(discussion?.ownerAccountId ? [discussion.ownerAccountId] : []),
+            ...(discussion?.participantAccounts ?? []).filter(actor => actor.accessibility === 'current').map(actor => actor.accountId)])],
+        agents: (discussion?.participantSessionIds ?? []).map(() => 'session' as const),
+    }), [discussion?.ownerAccountId, discussion?.participantAccounts, discussion?.participantSessionIds]);
     // The viewer's own unacknowledged message is authored with their scoped profile, not "Collaborator".
     const viewerProfile = useShareViewerProfile(props.scope);
     const viewer = React.useMemo(() => ({ serverId: props.scope.serverId, accountId: props.scope.accountId, profile: viewerProfile }), [props.scope.accountId, props.scope.serverId, viewerProfile]);
@@ -789,7 +794,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         const historicalLabel = historicalActorLabels.get(accountId);
         if (historicalLabel) return historicalLabel;
         return actor ? resolveAccountActorPresentation(actor, props.scope).name : null;
-    }, [historicalActorLabels, participantProfiles.accounts, props.scope]);
+    }, [participantProfiles.accounts, historicalActorLabels, props.scope]);
     // Mentions and receiver holds identify Sessions, but grant no Session read
     // authority. Only this Home's accessible title projection supplies labels.
     const mentionedSessionAddresses = React.useMemo(() => [...new Set(messages.flatMap((message) => [
@@ -940,7 +945,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         return sessionId ? [{ serverId: props.scope.serverId, sessionId }] : [];
     }), [props.scope.serverId, roster?.participants]);
     const rosterSessionTitles = useSessionDisplayNameProjections(rosterSessionAddresses, useDiscussionSessionLabelProjection());
-    const rosterSessionIds = React.useMemo(() => rosterSessionAddresses.map((address) => address.sessionId), [rosterSessionAddresses]);
+    const rosterSessionIds = React.useMemo(() => roster ? rosterSessionAddresses.map((address) => address.sessionId)
+        : discussion?.participantSessionIds ?? [], [discussion?.participantSessionIds, roster, rosterSessionAddresses]);
     const recipientLabel = React.useCallback((participant: DiscussionParticipantRefV1): string => {
         if (participant.kind === 'session') {
             const index = rosterSessionAddresses.findIndex((address) => address.sessionId === participant.sessionId);
@@ -961,7 +967,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             participantAccounts.get(participant.accountId), props.scope);
         return <Avatar id={avatar.id} imageUrl={avatar.imageUrl ?? null} size={ICON_SIZE.md} />;
     }, [participantAccounts, props.scope]);
-    const recipientSelection = useDiscussionRecipientSelection({ draft, roster, label: recipientLabel, icon: recipientIcon });
+    const recipientSelection = useDiscussionRecipientSelection({ draft, roster, ensureRoster: participantManagement.ensureRoster, label: recipientLabel, icon: recipientIcon });
     const initialSummaryRef = React.useRef(props.initialSummary);
     initialSummaryRef.current = props.initialSummary;
     React.useEffect(() => {
@@ -1492,7 +1498,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             onRetryMutation={repository.retry}
             onRetryDelivery={isCommittedDisplayMessage(item.message) && repository.canRetryDelivery(item.message)
                 ? repository.retryDelivery : undefined}
-            onDismissMutation={dismissRefusal}
+            onDismissMutation={pendingMutation ? dismissRefusal : undefined}
             clockEnabled={presenceEligible}
             attachmentReader={attachmentReader}
         />;
@@ -1577,8 +1583,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 actions={headerActions}
                 // Who is in it leads the line (lab T2-A); live presence follows the faces when someone is here.
                 metaLeadingKind="mark"
-                metaLeading={roster || presenceLabel ? <View style={styles.presenceRow}>
-                            {roster ? <DiscussionRosterFaces roster={roster} serverId={props.scope.serverId} accountActors={participantProfiles.accounts} viewerAccountId={props.scope.accountId} accessibilityLabel={formatDiscussionRosterLine(summarizeDiscussionRoster(roster))} /> : null}
+                metaLeading={roster || summaryParticipants.accountIds.length > 0 || presenceLabel ? <View style={styles.presenceRow}>
+                            {roster ? <DiscussionRosterFaces roster={roster} serverId={props.scope.serverId} accountActors={participantProfiles.accounts} viewerAccountId={props.scope.accountId} accessibilityLabel={formatDiscussionRosterLine(summarizeDiscussionRoster(roster))} />
+                                : <DiscussionRosterFaces members={summaryParticipants}
+                                    serverId={props.scope.serverId} accountActors={participantProfiles.accounts} viewerAccountId={props.scope.accountId}
+                                    accessibilityLabel={t('session.collaboration.discussion.participants.title')} />}
                             {presenceLabel ? <>
                                 <DiscussionPresenceFaces serverId={props.scope.serverId} viewers={presentViewers} stale={presenceStale} />
                                 <Text testID="session-discussion-presence" accessibilityLiveRegion="polite" style={styles.headerMeta} numberOfLines={1}>{presenceLabel}</Text>
@@ -1730,7 +1739,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     : <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard testID="session-discussion-read-only" size="line" kind="denied" title={t('session.collaboration.discussion.locked')} /></View>}
                 </>}
         composer={externalComment || (discussion.archivedAt === null && discussion.capabilities.postMessages) ? { scope: props.scope, accountLifetime: props.accountLifetime, address: props.target.address, discussionId,
-            roster, onRefreshParticipants: refreshRoster, availability: 'available', disabled: composerBlocked || mutationsDisabled,
+            roster, onRefreshParticipants: refreshRoster, ensureParticipantRoster: participantManagement.ensureRoster, availability: 'available', disabled: composerBlocked || mutationsDisabled,
             onSend: (content, attachments) => void send(content, attachments), draftAddress,
             prepareParticipantMentions, extraActionChips: runChips, recipients: recipientChoices, contextItems, ...props.composerPresentation } : null}
     />;
@@ -1827,7 +1836,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
     pendingMutation: DiscussionRepositoryMutation | null;
     onRetryMutation: (localId: string) => void;
     onRetryDelivery?: DiscussionRepository['retryDelivery'];
-    onDismissMutation: () => void;
+    onDismissMutation?: () => void;
     clockEnabled: boolean;
     attachmentReader: DiscussionAttachmentReader;
 }>) => {
@@ -1998,7 +2007,7 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                 key={approval.artifact.id} approval={approval} serverId={props.serverId}
                 requesterAccountActor={message.requesterAccountActor} returnHref={props.returnHref} />)}
             {pendingMutation && !isTransientMutationStatus(pendingMutation) && mutationStatusLabel(pendingMutation) ? <Text testID={`session-discussion-message-status-${message.localId}`} accessibilityLiveRegion="polite" style={pendingMutation.status === 'failed' ? styles.error : styles.deliveryStatus}>{mutationStatusLabel(pendingMutation)}</Text> : null}
-            {pendingMutation ? <MutationRecovery mutation={pendingMutation} onRetry={() => void props.onRetryMutation(pendingMutation.localId)} onDismiss={props.onDismissMutation} /> : null}
+            {pendingMutation && props.onDismissMutation ? <MutationRecovery mutation={pendingMutation} onRetry={() => void props.onRetryMutation(pendingMutation.localId)} onDismiss={props.onDismissMutation} /> : null}
             {decisionOpen && decisionSource ? <SaveMemoryDecisionSheet
                 seed={seedMemoryDecisionFromMessage(decisionSource, textOf(message.content, props.resolveAccountLabel, props.resolveSessionLabel))}
                 anchorRef={decisionAnchorRef} onClose={() => setDecisionOpen(false)}

@@ -7,6 +7,7 @@ import { notifyDiscussionHumanPresenceAccessChanged } from '@/app/session/humanP
 
 type DiscussionReaderPublicationInput = Readonly<{
     tx: Tx; discussionId: string; additionalAccountIds?: readonly string[]; accessChanged?: boolean; messageSeq?: number; settingsChanged?: true;
+    appendedMessageSeq?: number;
     audienceAccountIds?: readonly string[];
     skipPublicationAudienceRecheck?: boolean;
 }>;
@@ -23,9 +24,10 @@ export async function captureDiscussionReaderPublicationInTx(input: DiscussionRe
 }>> {
     const audience = input.audienceAccountIds ?? await resolveDiscussionAudienceInTx(input.tx, input.discussionId);
     const base = input.settingsChanged ? DISCUSSION_SETTINGS_CHANGE_HINT_V1 : DISCUSSION_CHANGE_HINT_V1;
-    const hint: DiscussionChangeHintV1 = input.messageSeq === undefined ? base : {
+    const messageSeq = input.appendedMessageSeq ?? input.messageSeq;
+    const hint: DiscussionChangeHintV1 = messageSeq === undefined ? base : {
         ...base,
-        messageChanges: { latestSeq: input.messageSeq, previousResourceCursor: 0, previous: [] },
+        messageChanges: { latestSeq: messageSeq, ...(input.appendedMessageSeq === undefined ? {} : { append: true }), previousResourceCursor: 0, previous: [] },
     };
     const cursors = await markDiscussionAudiencesChangedInTx(input.tx,
         new Map([[input.discussionId, [...audience, ...input.additionalAccountIds ?? []]]]), input.accessChanged, hint,

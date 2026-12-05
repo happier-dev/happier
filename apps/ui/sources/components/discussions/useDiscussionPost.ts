@@ -71,12 +71,14 @@ export function useDiscussionPost(input: Readonly<{
     const send = React.useCallback(async (textContent: DiscussionMessageContentV1, attachments?: DiscussionAttachmentSendSubmission) => {
         if (discussionId === null || !canPost || composerBlocked) { attachments?.settle('failed', 'canceled'); return; }
         const replyTarget = draft.replyTarget ?? undefined;
-        const content = recipientSelection.prepareContent(textContent, { replyTarget });
+        const preparedContent = recipientSelection.prepareContent(textContent, { replyTarget });
+        const deferredCurrentness = preparedContent instanceof Promise ? draft.captureSubmittedCurrentness().currentness : undefined;
+        const content = preparedContent instanceof Promise ? await preparedContent : preparedContent;
         if (!content) { attachments?.settle('failed', 'canceled'); return; }
         if (mutation) dismissRefusal();
         const id = randomUUID();
         const draftSubmission = draft.captureSubmittedCurrentness({ kind: 'post', discussionId, localId: id,
-            ...(replyTarget ? { replyTarget } : {}) }, { content });
+            ...(replyTarget ? { replyTarget } : {}) }, { content, retainedCurrentness: deferredCurrentness });
         setLocalId(id);
         const posted = repository.post({ discussionId, localId: id, content, ...readDiscussionMentionedParticipantIdsV1(content),
             ...(replyTarget ? { replyTarget } : {}), draftSubmission,

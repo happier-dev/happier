@@ -101,6 +101,21 @@ it.each(['focused', 'secondary'] as const)('refreshes only the mounted settings 
     }
 });
 
+it('reuses the opened summary root when the ordinary history tail starts later', async () => {
+    const id = 'discussion-a';
+    const requests: string[] = [];
+    const repository = createDiscussionRepository({ scope, address, client: httpClient(async path => {
+        requests.push(path);
+        if (path === `/v1/discussions/${id}`) return response({ discussion: {
+            ...storedSummary(id), firstMessage: storedMessage(id, 1), messageSeq: 2,
+        } });
+        return response({ messages: [storedMessage(id, 2)], hasMoreOlder: true, messageSeq: 2 });
+    }) });
+    await repository.refreshDiscussion(id, undefined, { includeFirstMessage: true });
+    expect(repository.getSnapshot().threads[id]?.messages.map(row => row.seq)).toEqual([1, 2]);
+    expect(requests.filter(path => path.includes('/messages'))).toEqual([`/v1/discussions/${id}/messages`]);
+});
+
 it('does not publish an empty ready thread from a summary before its first history read', async () => {
     const history = createDeferred<Response>();
     const requests: string[] = [];

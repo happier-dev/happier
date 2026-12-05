@@ -871,6 +871,8 @@ function deferActionPort<T>(create: () => T): () => T {
   sessionMessageComposerSubmission?: SessionMessageComposerSubmission;
   /** Captured local file sources for this invocation; approval stores descriptors only. */
   discussionAttachmentSources?: readonly import('@/sync/domains/attachments/prepareAttachmentPayloads').PreparedAttachmentSource[];
+  /** The mounted Discussion's key envelope, carried only through the immediate UI Action. */
+  discussionMutationKeyContext?: import('@/sync/api/discussions/discussionActions').DiscussionMutationKeyContext;
   /** Selected-Machine hook delivery; Action admission and approval stay in this executor. */
   pluginSessionHookManagementAction?: NonNullable<ActionExecutorDeps['pluginSessionHookManagementAction']>;
   /** Mounted host resolver carrying an explicitly complete selected-Home corpus. */
@@ -6132,7 +6134,7 @@ async function readActionMachineRows(account: LazyActionAccountContext, machineI
 function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
   discussionAttachmentSources?: readonly import('@/sync/domains/attachments/prepareAttachmentPayloads').PreparedAttachmentSource[],
   onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>,
-  homeReads?: Pick<NonNullable<DefaultActionExecutorOptions>, 'homeDomainReadCurrentness' | 'onHomeDomainReadResponse'>,
+  homeReads?: Pick<NonNullable<DefaultActionExecutorOptions>, 'homeDomainReadCurrentness' | 'onHomeDomainReadResponse' | 'discussionMutationKeyContext'>,
 ): Readonly<{
   sessionAccessAction: NonNullable<ActionExecutorDeps['sessionAccessAction']>;
   machineAccessAction: NonNullable<ActionExecutorDeps['machineAccessAction']>;
@@ -6381,7 +6383,7 @@ function createCapturedScopeFamilyPorts(account: LazyActionAccountContext,
       account.assertCurrent();
       const availability = await readCollaborationAvailability();
       const { executeDiscussionActionInAccountContext } = await import('@/sync/api/discussions/discussionActions');
-      const result = await executeDiscussionActionInAccountContext(account, availability, args, discussionAttachmentSources);
+      const result = await executeDiscussionActionInAccountContext(account, availability, args, discussionAttachmentSources, homeReads?.discussionMutationKeyContext);
       account.assertResultCurrent(getActionSpec(args.actionId).sideEffectClass);
       return result;
     },

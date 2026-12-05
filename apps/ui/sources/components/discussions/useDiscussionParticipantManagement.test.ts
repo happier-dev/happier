@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { useEffect } from 'react';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, answerDiscussionThreadForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -9,6 +10,7 @@ import { DiscussionModelParticipantLaunchV1Schema } from '@happier-dev/protocol/
 import { DiscussionErrorResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { resolveSessionModelLabel } from '@/sync/domains/models/modelOptions';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
@@ -41,6 +43,9 @@ it('publishes an Account accessibility change when the participant and grant row
 
 async function fixture() {
     const serverId = await homes.addHome({ name: 'Review', serverUrl: 'https://management.test', accountId: 'alice', currentAccount: true });
+    const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
     const scope = { serverId, accountId: 'alice' };
     const thread = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
     const client = createDiscussionClient({ scope, availability: 'available' });
@@ -64,8 +69,11 @@ async function fixture() {
     const hook = await renderHook((selectedDiscussionId: string) => {
         const bindings = useServerCredentialAccountScopeBindings([serverId]);
         const accountLifetime = bindings.get(serverId) ?? null;
-        return useDiscussionParticipantManagement({ accountLifetime, discussionId: selectedDiscussionId, repository, enabled,
+        const management = useDiscussionParticipantManagement({ accountLifetime, discussionId: selectedDiscussionId, repository, enabled,
             summary: repository.getSnapshot().threads[selectedDiscussionId]?.summary ?? null });
+        const { watchRoster } = management;
+        useEffect(() => enabled ? watchRoster() : undefined, [enabled, watchRoster]);
+        return management;
     }, { initialProps: discussionId });
     await vi.waitFor(() => expect(hook.getCurrent().roster?.discussionId).toBe(discussionId));
     const mutation = (changed = true) => {

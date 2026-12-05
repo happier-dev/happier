@@ -105,13 +105,15 @@ export const SESSION_RECIPIENT_CHIP_KEY = 'participants-recipient';
 export function createRecipientMultiSelectActionChip(params: Readonly<{
     isReadOnly: boolean;
     model: RecipientMultiSelectModel<unknown>;
+    onIntent?: () => void;
 }>): AgentInputExtraActionChip | undefined {
     const { model } = params;
-    if (params.isReadOnly || (model.targets.length === 0 && model.selectedIds.length === 0)) return undefined;
+    if (params.isReadOnly || (!params.onIntent && model.targets.length === 0 && model.selectedIds.length === 0)) return undefined;
     const label = resolveRecipientMultiSelectLabel(model);
     return {
         key: SESSION_RECIPIENT_CHIP_KEY,
         controlId: 'recipient',
+        onIntent: params.onIntent,
         // Every multi-recipient composer seats its To chip on the line above the input (owner 2026-11-17).
         placement: { ...getRecipientActionChipPlacement('discussion'), line: 'header', pending: model.selectedIds.length > 0 },
         stabilityKey: JSON.stringify([model.selectedIds, model.targets.map((target) => [target.id, target.label, target.subtitle ?? null])]),
@@ -126,7 +128,7 @@ export function createRecipientMultiSelectActionChip(params: Readonly<{
             onSelect: () => {},
             maxHeightCap: 360,
         },
-        render: (ctx: AgentInputExtraActionChipRenderContext) => <RecipientChip multi={model} ctx={ctx} />,
+        render: (ctx: AgentInputExtraActionChipRenderContext) => <RecipientChip multi={model} ctx={ctx} onIntent={params.onIntent} />,
     };
 }
 

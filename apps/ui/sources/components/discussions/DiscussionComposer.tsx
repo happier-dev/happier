@@ -166,9 +166,10 @@ export function DiscussionComposer(props: Readonly<{
     accountLifetime: ServerAccountScopeLifetime;
     address: DiscussionHomeAddress;
     discussionId?: string;
-    /** The page's admitted roster; autocomplete filters it, never reacquires it. */
+    /** The page's shared participant roster. */
     roster?: DiscussionParticipantRoster | null;
     onRefreshParticipants?: () => Promise<unknown>;
+    ensureParticipantRoster?: () => Promise<DiscussionParticipantRoster | null>;
     availability: SessionCollaborationAvailability;
     value: DiscussionComposerValue;
     onChange: (value: DiscussionComposerValue) => void;
@@ -291,7 +292,6 @@ export function DiscussionComposer(props: Readonly<{
         const isCurrent = () => mounted.current && accountLifetime.isCurrent() && !signal.aborted
             && currentContext.current.accountLifetime === accountLifetime
             && currentContext.current.discussionId === props.discussionId
-            && currentContext.current.roster === context.roster
             && currentContext.current.invited === context.invited
             && !currentContext.current.disabled && currentContext.current.availability === 'available';
         if (!isCurrent()) return [];
@@ -300,18 +300,21 @@ export function DiscussionComposer(props: Readonly<{
         const client = createDiscussionClient({ scope, availability: context.availability });
         const parsedQuery = parseComposerSuggestionQuery(query);
         const scopedQuery = parsedQuery?.trigger === '@' ? resolveComposerSuggestionScope('@', parsedQuery.query) : null;
-        const [sessionAcquisition, peopleAcquisition] = await Promise.allSettled([
+        const [sessionAcquisition, peopleAcquisition, admittedRoster] = await Promise.allSettled([
             scopedQuery && (scopedQuery.kind === null || scopedQuery.kind === 'session')
                 ? client.listCandidates({ source: 'sessions' }, signal) : null,
             scopedQuery && (scopedQuery.kind === null || scopedQuery.kind === 'accountMention')
                 ? client.listCandidates({ source: 'people', query: scopedQuery.scopedQuery }, signal) : null,
+            scopedQuery ? props.ensureParticipantRoster?.() : undefined,
         ]);
         if (!isCurrent()) return [];
         const sessionCandidates = sessionAcquisition.status === 'fulfilled' ? sessionAcquisition.value : null;
         const peopleCandidates = peopleAcquisition.status === 'fulfilled' ? peopleAcquisition.value : null;
         // Candidate acquisition is demand driven. The roster retains already
         // admitted people, Sessions and model slots beside the ordinary Invite candidates.
-        const roster = props.discussionId && context.roster?.discussionId === props.discussionId ? context.roster : null;
+        const acquired = admittedRoster.status === 'fulfilled' ? admittedRoster.value : undefined;
+        const candidateRoster = acquired === undefined ? context.roster : acquired;
+        const roster = props.discussionId && candidateRoster?.discussionId === props.discussionId ? candidateRoster : null;
         const sessions: Array<NonNullable<ComposerSuggestionCatalogs['sessions']>[number]> = [];
         const sessionIds = new Set<string>();
         const modelParticipants: DiscussionModelParticipantV1[] = [];
@@ -413,7 +416,7 @@ export function DiscussionComposer(props: Readonly<{
             }
         }
         return isCurrent() ? suggestions : [];
-    }, [accountLifetime, availability, candidateRetry, props.discussionId, props.invited, props.roster, props.onRefreshParticipants, recordingVisibility, scope.serverId, scope.accountId]);
+    }, [accountLifetime, availability, candidateRetry, props.discussionId, props.invited, props.roster, props.onRefreshParticipants, props.ensureParticipantRoster, recordingVisibility, scope.serverId, scope.accountId]);
 
     const onSendProp = props.onSend;
     const prepareParticipantMentions = props.prepareParticipantMentions;
@@ -530,14 +533,14 @@ export function DiscussionComposer(props: Readonly<{
         disabled: externalComment !== undefined || controlsDisabled || availability !== 'available',
     }), [availability, controlsDisabled, externalComment, filePickerRef, pasteClipboardImage]);
     const mentionChips = React.useMemo(() => {
-        const recipientChip = recipients ? createRecipientMultiSelectActionChip({ isReadOnly: controlsDisabled, model: recipients }) : undefined;
+        const recipientChip = recipients ? createRecipientMultiSelectActionChip({ isReadOnly: controlsDisabled, model: recipients, onIntent: props.onRefreshParticipants }) : undefined;
         // The Session order: Send to, then the paperclip, then the page's own controls.
         return [...(recipientChip ? [recipientChip] : []), attachChip, createMentionActionChip({
             label: t('session.collaboration.discussion.composer.mention'),
             disabled: controlsDisabled,
             onMention: insertMention,
         }), ...(pageChips ?? [])];
-    }, [attachChip, controlsDisabled, insertMention, pageChips, recipients]);
+    }, [attachChip, controlsDisabled, insertMention, pageChips, props.onRefreshParticipants, recipients]);
     const draftAttachments = props.value.attachments;
     const hasEntryDrafts = (draftAttachments?.length ?? 0) > 0;
     const attachmentEntries = useAppShellPluginUiProjection(view => areServerAccountScopesEqual(view.accountLifetime?.scope, scope)

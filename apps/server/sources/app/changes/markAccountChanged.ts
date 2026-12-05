@@ -161,11 +161,15 @@ async function coalesceDiscussionChangeHintInTx(
     let messageChanges: DiscussionChangeHintV1['messageChanges'];
     if (previousMessages || next.messageChanges) {
         const previous = new Map(previousMessages?.previous.map(row => [row.seq, row.cursor]));
-        if (previousMessages?.latestSeq !== undefined) previous.set(previousMessages.latestSeq, current.cursor);
+        if (previousMessages?.latestSeq !== undefined && previousMessages.append !== true) {
+            previous.set(previousMessages.latestSeq, current.cursor);
+        }
         if (latestSeq !== undefined) previous.delete(latestSeq);
         messageChanges = {
             ...(latestSeq === undefined ? {} : { latestSeq }),
-            previousResourceCursor: previousMessages?.latestSeq === undefined ? current.cursor : previousMessages.previousResourceCursor,
+            ...(next.messageChanges?.append === true ? { append: true } : {}),
+            previousResourceCursor: previousMessages?.latestSeq === undefined || previousMessages.append === true
+                ? current.cursor : previousMessages.previousResourceCursor,
             previous: Array.from(previous, ([seq, cursor]) => ({ seq, cursor })),
         };
     }
@@ -225,6 +229,12 @@ function scheduleAccountChangeWake(
         });
         if (wake.changeKinds.size === 0) return;
         const rows = wake.rows ? [...wake.rows.values()] : undefined;
+        // Secondary Homes can consume the same append fact directly when the
+        // transaction's wake covers exactly one committed Discussion row.
+        const onlyChange = wake.fromCursor === wake.cursor && rows?.length === 1 ? rows[0] : undefined;
+        const messageChange = onlyChange?.kind === 'discussion' ? readDiscussionChangeHintV1(onlyChange.hint)?.messageChanges : undefined;
+        const discussionAppend = onlyChange && messageChange?.append === true && messageChange.latestSeq !== undefined
+            ? { discussionId: onlyChange.entityId, seq: messageChange.latestSeq } : undefined;
         const teamCountsUnaffected = rows?.length && rows.every(row => row.kind === 'session'
             && !sessionChangeAffectsTeamSharedResourcesV1(row, wake.fromCursor - 1));
         if (logger.isLevelEnabled('debug')) logger.debug({
@@ -243,6 +253,7 @@ function scheduleAccountChangeWake(
                 ...(teamCountsUnaffected ? { teamSharedResourcesAffect: false as const } : {}),
                 ...(wake.artifactKinds ? { artifactKinds: [...wake.artifactKinds] } : {}),
                 ...(wake.discussionSettingsChangedIds ? { discussionSettingsChangedIds: [...wake.discussionSettingsChangedIds] } : {}),
+                ...(discussionAppend ? { discussionAppend } : {}),
                 ...(wake.sessionSystemRecords ? { sessionSystemRecords: [...wake.sessionSystemRecords.values()] } : {}),
             }),
             recipientFilter: { type: 'account-stored-content-v3',

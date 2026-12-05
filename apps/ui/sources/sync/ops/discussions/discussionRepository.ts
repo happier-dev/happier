@@ -14,7 +14,7 @@ import type {
     DiscussionMessageContentV1} from '@happier-dev/protocol/discussions/content';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionDraftCurrentness } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
-import type { createDiscussionClient, DiscussionClientOutcome, DiscussionPostOutcome } from '@/sync/api/discussions/discussionActions';
+import type { createDiscussionClient, DiscussionClientOutcome, DiscussionMutationKeyContext, DiscussionPostOutcome } from '@/sync/api/discussions/discussionActions';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { watchMountedDiscussions, type DiscussionMessageChanges, type MountedDiscussionChangeWatch } from '@/sync/domains/discussions/discussionChangeWatch';
 import type { DiscussionAnchorV1, DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
@@ -28,6 +28,7 @@ import type { DiscussionAttentionQueryV1 } from '@happier-dev/protocol/discussio
 import { classifyAccountActorLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
 import { DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1, matchesDiscussionListAnchorKindV1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
 import type { PreparedAttachmentSource } from '@/sync/domains/attachments/prepareAttachmentPayloads';
+import { DISCUSSION_RECENT_AUTHOR_AVATAR_STACK_V1 } from '@happier-dev/protocol/discussions/models';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export type DiscussionRepositoryClient = Readonly<Pick<ReturnType<typeof createDiscussionClient>,
@@ -38,8 +39,8 @@ export type DiscussionRepositoryClient = Readonly<Pick<ReturnType<typeof createD
     get(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     read: ReturnType<typeof createDiscussionClient>['read'];
     create(input: Readonly<{ creationLocalId: string; messageLocalId: string; title: string; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; anchor?: DiscussionAnchorV1; participants?: readonly NonNullable<DiscussionCreateInputV1['participants']>[number][]; onResolvedParticipants?: (participants: readonly DiscussionInitialParticipantV1[]) => void; replyTarget?: DiscussionReplyTargetV1; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionCreateResultV1>>;
-    post(input: Readonly<{ discussionId: string; localId: string; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; replyTarget?: DiscussionReplyTargetV1; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal): Promise<DiscussionPostOutcome>;
-    rename(discussionId: string, title: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
+    post(input: Readonly<{ discussionId: string; localId: string; content: DiscussionMessageContentV1; mentionedAccountIds?: readonly string[]; mentionedSessionIds?: readonly string[]; replyTarget?: DiscussionReplyTargetV1; attachmentSources?: readonly PreparedAttachmentSource[] }>, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext): Promise<DiscussionPostOutcome>;
+    rename(discussionId: string, title: string, signal?: AbortSignal, keyContext?: DiscussionMutationKeyContext): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     archive(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     restore(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
     readState(discussionId: string, lastReadSeq: number, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionReadStateResultV1>>;
@@ -1150,7 +1151,7 @@ export function createDiscussionRepository(options: Readonly<{
             if (!summaryResult.ok) return;
         }
         const thread = snapshot.threads[discussionId];
-        if (demand?.includeFirstMessage && (thread?.status === 'ready' || thread?.status === 'locked')
+        if (demand?.includeFirstMessage && !thread?.summary?.firstMessage && (thread?.status === 'ready' || thread?.status === 'locked')
             && !thread.messages.some(message => message.seq === 1)) {
             await readMessagePage(discussionId, { afterSeq: 0 }, signal);
         }
@@ -1249,18 +1250,29 @@ export function createDiscussionRepository(options: Readonly<{
         markMutationObservedSuccess(intent.creationLocalId);
     };
 
-    const completePost = (intent: PostIntent, value: DiscussionPostResultV1) => {
+    const completePost = (intent: PostIntent, value: DiscussionPostResultV1) => batchPublications(() => {
         const retained = snapshot.threads[intent.discussionId] ?? emptyThread();
+        const summary = retained.summary;
+        const { id, localId, seq, authorAccountId, accountActor, requesterAccountActor, producerV1, content, createdAt } = value.message;
+        const contiguous = retained.newestHistorySeq !== undefined && seq === retained.newestHistorySeq + 1;
+        if (summary && value.messageSeq === seq && seq === summary.messageSeq + 1 && authorAccountId === options.scope.accountId && producerV1 === null) {
+            applySummary({ ...summary, messageSeq: seq, latestMessage: { id, localId, seq, authorAccountId, accountActor,
+                requesterAccountActor, producerV1, content, createdAt },
+                recentAuthorAccountIds: [authorAccountId, ...summary.recentAuthorAccountIds.filter(id => id !== authorAccountId)]
+                    .slice(0, DISCUSSION_RECENT_AUTHOR_AVATAR_STACK_V1),
+            });
+        }
         updateThread(intent.discussionId, {
-            ...retained,
+            ...(snapshot.threads[intent.discussionId] ?? retained),
             messages: mergeDiscussionMessages(retained.messages, [value.message]),
-            messageSeq: value.messageSeq,
-            status: value.message.content === null ? 'locked' : 'ready',
+            ...(contiguous ? { newestHistorySeq: seq } : {}),
+            messageSeq: Math.max(retained.messageSeq, value.messageSeq),
+            status: retained.incomplete || value.message.content === null ? 'locked' : 'ready',
             errorCode: null,
             incomplete: retained.incomplete || value.message.content === null,
         });
         markMutationObservedSuccess(intent.localId);
-    };
+    });
 
     const findCreatedDiscussionInList = async (
         intent: CreateIntent,
@@ -1412,10 +1424,34 @@ export function createDiscussionRepository(options: Readonly<{
         return outcome;
     };
 
+    // A Home wake can arrive before the corresponding HTTP response.
+    const pendingPosts = new Map<string, Set<Promise<DiscussionPostOutcome>>>();
+    const readMutationKeyContext = (discussionId: string): DiscussionMutationKeyContext | undefined => {
+        const row = snapshot.threads[discussionId]?.summary;
+        if (row?.keyReadiness && (row.encryptionMode === 'plain' || row.dataEncryptionKey !== null)) return row;
+    };
+    const invalidateMutationKeyContext = (discussionId: string, context: DiscussionMutationKeyContext | undefined, code: string) => {
+        const thread = snapshot.threads[discussionId];
+        const summary = thread?.summary;
+        if (context && thread && summary && context.encryptionMode === summary.encryptionMode && context.dataEncryptionKey === summary.dataEncryptionKey
+            && (code === 'discussion_data_key_changed' || code === 'discussion_encryption_mode_mismatch')) {
+            updateThread(discussionId, { ...thread, summary: { ...summary, dataEncryptionKey: null, keyReadiness: false } });
+        }
+    };
     const executePost = async (intent: PostIntent, signal?: AbortSignal): Promise<DiscussionRepositoryMutationOutcome<DiscussionPostResultV1>> => {
         const operationEpoch = captureOperation(intent.discussionId);
         recordMutation(intent, 'sending');
-        const outcome = await client.post(intent, signal);
+        const context = readMutationKeyContext(intent.discussionId);
+        const pending = client.post(intent, signal, context);
+        const posts = pendingPosts.get(intent.discussionId) ?? new Set();
+        posts.add(pending);
+        pendingPosts.set(intent.discussionId, posts);
+        let outcome: DiscussionPostOutcome;
+        try { outcome = await pending; }
+        finally {
+            posts.delete(pending);
+            if (posts.size === 0) pendingPosts.delete(intent.discussionId);
+        }
         if (!isCurrentOperation(operationEpoch)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
         if (outcome.kind === 'succeeded') {
             completePost(intent, outcome.value);
@@ -1433,7 +1469,10 @@ export function createDiscussionRepository(options: Readonly<{
         // An invitation refusal denies the proposed participant, not the loaded
         // thread. Retain the submitted draft and its definite failed attempt.
         if (outcome.stage !== 'participant_invitation' && isExplicitAccessLoss(outcome.errorCode)) purgeDiscussion(intent.discussionId, outcome.errorCode);
-        else recordMutation(intent, 'failed', { errorCode: outcome.errorCode, failureCause: outcome.failureCause, recovery: recoveryForFailure(outcome.errorCode) });
+        else {
+            if (outcome.stage !== 'participant_invitation') invalidateMutationKeyContext(intent.discussionId, context, outcome.errorCode);
+            recordMutation(intent, 'failed', { errorCode: outcome.errorCode, failureCause: outcome.failureCause, recovery: recoveryForFailure(outcome.errorCode) });
+        }
         return outcome;
     };
 
@@ -1519,6 +1558,26 @@ export function createDiscussionRepository(options: Readonly<{
                 await Promise.all(anchors.flatMap(anchor => (['active', 'archived'] as const)
                     .map(state => listInFlight.get(listReadKey(state, anchor)))));
                 if (epoch !== accessLossEpoch) return;
+                if (changed?.appendedSeq !== undefined && !docSourceChanged) {
+                    const seq = changed.appendedSeq;
+                    const covered = () => {
+                        const thread = snapshot.threads[discussionId];
+                        return thread?.summary && thread.summary.messageSeq >= seq && (thread.newestHistorySeq ?? 0) >= seq
+                            && thread.messages.some(message => message.seq === seq && message.authorAccountId === options.scope.accountId && message.producerV1 === null);
+                    };
+                    const pending = pendingPosts.get(discussionId);
+                    if (!covered() && pending) await Promise.allSettled(pending);
+                    if (epoch !== accessLossEpoch) return;
+                    if (covered()) {
+                        const thread = snapshot.threads[discussionId]!;
+                        const revision = revisions.get(discussionId);
+                        if (revision !== undefined && revision > (thread.changeRevision ?? 0)) {
+                            updateThread(discussionId, { ...thread, changeRevision: revision });
+                            notifySummaryObservers(discussionId);
+                        }
+                        return;
+                    }
+                }
                 const retained = anchors.map(anchor => ({ anchor, collection: getListSnapshot(anchor) }));
                 const retainedSummary = snapshot.threads[discussionId]?.summary;
                 const root = retainedSummary?.anchor?.kind === 'doc' ? retainedSummary.firstMessage : undefined;
@@ -1890,7 +1949,10 @@ export function createDiscussionRepository(options: Readonly<{
         },
         async rename(discussionId: string, title: string, signal?: AbortSignal) {
             const operationEpoch = captureOperation(discussionId);
-            return applyLifecycleOutcome(discussionId, await client.rename(discussionId, title, signal), operationEpoch);
+            const context = readMutationKeyContext(discussionId);
+            const outcome = await client.rename(discussionId, title, signal, context);
+            if (outcome.kind === 'failed' && isCurrentOperation(operationEpoch)) invalidateMutationKeyContext(discussionId, context, outcome.errorCode);
+            return applyLifecycleOutcome(discussionId, outcome, operationEpoch);
         },
         async archive(discussionId: string, signal?: AbortSignal) {
             const operationEpoch = captureOperation(discussionId);
