@@ -13,7 +13,9 @@ import { openPinnedHttpStream, type PinnedHttpStreamRequest } from '@/network/pi
 import { createTeamCredentialBrokerSourceOwner } from './teamCredentialBrokerSourceOwner';
 import { startDaemonProviderBrokerRuntime } from './daemonProviderBrokerRuntime';
 import { admitProviderBrokerTestStream } from './providerBroker.testkit';
-import { PROVIDER_BROKER_ENDPOINT_PATH_HEADER } from './providerBrokerPrivateProtocol';
+import { PROVIDER_BROKER_ENDPOINT_PATH_HEADER, PROVIDER_BROKER_MODEL_ID_HEADER,
+  PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH } from './providerBrokerPrivateProtocol';
+import { createTeamCredentialExternalModelCatalog } from './teamCredentialModelCatalog';
 import { deleteProviderConnectionV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { ProviderBrokerOpenResponseV1Schema, ProviderBrokerRequestAdmissionResponseV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { openExactSessionTeamCredentialProviderBinding } from './sessionTeamCredentialProviderBinding';
@@ -403,7 +405,6 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
         actorAccountId: outsiderId,
         request: { ...openInput.request, initiatorMachineId: outsiderMachine.id, consumer: { kind: 'session', sessionId: outsiderSession.id } },
       })).resolves.toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
-      return;
     }
 
     const upstreamRequests: PinnedHttpStreamRequest[] = [];
@@ -500,16 +501,19 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
       teamId: home.team.id, resourceId: resource.id, expectedResourceRevision: resource.revision,
       source: fixture.source, application, modelId: 'gpt-5.1', sourceRevision: catalog.sourceRevision,
       signal: new AbortController().signal,
-    })).toMatchObject({ endpointTemplateId: 'cloudflare-responses', protocol: 'openai-responses' });
+    })).toMatchObject({ endpointTemplateId: sourceKind === 'custom' ? 'openai-responses' : 'cloudflare-responses',
+      protocol: 'openai-responses' });
     expect(await sourceOwner.selectSourceMember({ source: fixture.source, application,
       signal: new AbortController().signal })).not.toBeNull();
+    const modelCatalog = createTeamCredentialExternalModelCatalog([catalog]);
+    if (!modelCatalog) throw new Error('Expected request-policy models');
     let sequence = 0;
     const trustRoots = [{ keyId: 'cf-u3-home', publicKey: Buffer.from(signingKey.publicKey).toString('base64url') }];
     const runtime = await startDaemonProviderBrokerRuntime({ machineId: home.broker.id,
       sourceOwner, nowMs: () => 150, createRequestId: () => `cf-u3-${++sequence}`,
       resolveTrustRoots: () => trustRoots,
       resolveRequestPolicy: async () => ({ resourceRevision: resource.revision, sourceRevision: catalog.sourceRevision,
-        source: fixture.source, application, modelCatalog: catalog, policy: null }),
+        source: fixture.source, application, modelCatalog, policy: null }),
       admitRequest: async request => throughJsonTransport(ProviderBrokerRequestAdmissionResponseV1Schema.parse(
         await admitTeamCredentialProviderBrokerRequest({ authenticatedBrokerAccountId: home.custodian.id,
           request: { v: 1, authority: request.authority, expectedResourceRevision: request.expectedResourceRevision,
@@ -524,22 +528,33 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
         verifyAuthority: () => true }),
     });
     onTestFinished(runtime.close);
-    const send = async () => {
+    const send = async (method: 'GET' | 'POST' = 'POST') => {
       const target = await admitProviderBrokerTestStream(runtime,
         { v: 1, kind: 'provider_broker', authority: opened.authority }, trustRoots, 150);
-      const body = JSON.stringify({ model: 'gpt-5.1', input: 'reply', stream: true });
+      const request = [method === 'GET'
+        ? `GET ${PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH} HTTP/1.1`
+        : 'POST /v1/responses HTTP/1.1', 'Host: 127.0.0.1', 'Connection: close'];
+      if (method === 'GET') {
+        request.push(`${PROVIDER_BROKER_MODEL_ID_HEADER}: gpt-5.1`, '', '');
+      } else {
+        const body = JSON.stringify({ model: 'gpt-5.1', input: 'reply', stream: true });
+        request.push('Content-Type: application/json', 'Authorization: Bearer actor-must-not-cross',
+          `Content-Length: ${Buffer.byteLength(body)}`, '', body);
+      }
       return new Promise<string>((resolve, reject) => {
         const socket = connect({ host: '127.0.0.1', port: target.port });
         const chunks: Buffer[] = [];
-        socket.once('connect', () => socket.write(target.localCapability + [
-          'POST /v1/responses HTTP/1.1', 'Host: 127.0.0.1', 'Connection: close', 'Content-Type: application/json',
-          'Authorization: Bearer actor-must-not-cross', `Content-Length: ${Buffer.byteLength(body)}`, '', body,
-        ].join('\r\n')));
+        socket.once('connect', () => socket.write(target.localCapability + request.join('\r\n')));
         socket.on('data', chunk => chunks.push(chunk));
         socket.once('error', reject);
         socket.once('close', () => resolve(Buffer.concat(chunks).toString('utf8')));
       });
     };
+    if (sourceKind === 'custom') {
+      const metadata = await send('GET');
+      expect(metadata).toContain('HTTP/1.1 204');
+      expect(metadata).toContain(`${PROVIDER_BROKER_ENDPOINT_PATH_HEADER}: /v1`);
+    }
     expect(upstreamRequests).toHaveLength(0);
     const permitted = await send();
     expect(permitted).toContain('HTTP/1.1 200');
@@ -548,15 +563,19 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     expect(permitted).not.toContain(token);
     expect(upstreamRequests).toHaveLength(1);
     const sent = upstreamRequests[0]!;
-    expect(sent.headers.authorization).toBeUndefined();
-    expect(sent.headers['x-api-key']).toBeUndefined();
     expect(sent.url).toBe(baseUrl + '/responses');
     expect(sent.validatedAddresses).toEqual(['1.1.1.1']);
+    expect(custody.acquire).not.toHaveBeenCalled();
+    if (sourceKind === 'custom') {
+      expect(sent.headers.authorization).toBe(`Bearer ${token}`);
+      return;
+    }
+    expect(sent.headers.authorization).toBeUndefined();
+    expect(sent.headers['x-api-key']).toBeUndefined();
     expect(sent.headers).toMatchObject({
       'cf-aig-authorization': `Bearer ${token}`,
       'cf-aig-collect-log': 'false', 'cf-aig-no-wholesale': 'true', 'cf-aig-skip-cache': 'true',
     });
-    expect(custody.acquire).not.toHaveBeenCalled();
     upstreamStatus = 401;
     rotateOnUnauthorized = true;
     expect(await send()).toContain('HTTP/1.1 401');

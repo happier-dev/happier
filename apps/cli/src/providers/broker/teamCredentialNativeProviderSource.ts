@@ -155,8 +155,9 @@ export async function prepareTeamCredentialNativeProviderSource(
       accountSettings: snapshot.settings, savedSecretMaterializer, providerSettings,
       registry, dnsEvidenceByEndpointUrl });
     if (!resolved.ok) return resolved;
-    if (resolved.snapshot.provider.identity.pluginId !== input.application.implementationIdentity.pluginId
-      || resolved.snapshot.provider.identity.localId !== input.application.implementationIdentity.localId) return fail();
+    const provider = resolved.snapshot.provider;
+    if (!provider || provider.identity.pluginId !== input.application.implementationIdentity.pluginId
+      || provider.identity.localId !== input.application.implementationIdentity.localId) return fail();
     const providerTicket = projectProviderBindingAuthorizationTicketReference(authorization.ticket);
     if (input.expectedProviderTicket !== undefined && providerTicket !== input.expectedProviderTicket) return fail();
     return { ok: true as const, ticket: authorization.ticket, providerTicket,
@@ -185,7 +186,7 @@ export async function prepareTeamCredentialNativeProviderSource(
           endpoint: { ...captured.snapshot.endpoint, credentialTransport: captured.snapshot.credentialRef.transport },
         });
         if (!admitted.ok) return admitted;
-        return await materializeProviderConnectionBrokerSource({ expected: captured.snapshot, registry,
+        return await materializeProviderConnectionBrokerSource({ expected: captured.snapshot, requireContribution: true, registry,
           dnsEvidenceByEndpointUrl: captured.dnsEvidenceByEndpointUrl, getAccountSettingsSnapshot: input.getAccountSettingsSnapshot });
       }).catch(error => fail('provider_authorization_changed', error));
       if (!material.ok) return material;
