@@ -18,6 +18,7 @@ import {
     getDiscussion,
     listDiscussions,
     readDiscussionMessages,
+    readDiscussionSummaries,
     readExactDiscussionMessages,
 } from "@/app/discussions/queries";
 import { setDiscussionReadCursor } from "@/app/discussions/readState";
@@ -32,7 +33,7 @@ import { listDiscussionGrants, setDiscussionGrant, removeDiscussionGrant, listDi
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewInputV1Schema,
     DiscussionSecondOpinionPreviewResponseV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { previewDiscussionSecondOpinion } from '@/app/discussions/secondOpinion';
-import { DiscussionAttentionQueryV1Schema, DiscussionAttentionResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionAttentionQueryV1Schema, DiscussionAttentionResponseV1Schema, DiscussionReadBatchRequestV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { readDiscussionAttention } from '@/app/discussions/attentionFacts';
 import { DiscussionSettingsSetRequestV1Schema, DiscussionSettingsResponseV1Schema } from '@happier-dev/protocol/discussions/settings';
 import { getDiscussionSettings, setDiscussionSettings } from '@/app/discussions/settings';
@@ -200,6 +201,22 @@ export function registerDiscussionRoutes(app: Fastify) {
         });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
         return reply.send(result.value);
+    });
+
+    discussionsApp.post(DISCUSSION_HTTP_PATHS_V1.readBatch, {
+        preHandler: app.authenticate,
+        config: { allowApiToken: true, rateLimit },
+        errorHandler: discussionRouteErrorHandler,
+        schema: {
+            body: DiscussionReadBatchRequestV1Schema,
+            response: { 200: DiscussionReadBatchResponseV1Schema, ...PresentUserDiscussionErrorResponses },
+        },
+    }, async (request, reply) => {
+        const result = await readDiscussionSummaries({
+            actorAccountId: request.userId, discussionIds: request.body.discussionIds,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+        });
+        return result.ok ? reply.send(result.value) : reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
     });
 
     discussionsApp.post(DISCUSSION_HTTP_PATHS_V1.collection, {

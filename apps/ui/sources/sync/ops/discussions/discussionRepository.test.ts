@@ -10,7 +10,7 @@ import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/
 import { DiscussionListResultV1Schema, DiscussionDetailsResultV1Schema,
     DiscussionReadResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
-import { createDiscussionActionAdapter, readDiscussionAttentionPage, type DiscussionClientOutcome } from '@/sync/api/discussions/discussionActions';
+import { createDiscussionActionAdapter, readDiscussionAttentionPage, readDiscussionSummaries, type DiscussionClientOutcome } from '@/sync/api/discussions/discussionActions';
 import { Encryption } from '@/sync/encryption/encryption';
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredContent';
@@ -714,6 +714,34 @@ it('rechecks only a changed Doc root and withdraws its source-refused content wi
     } finally { leave(); repository.clear(); }
 });
 
+it('revalidates absent retained Doc roots in one summary request and withdraws omitted threads', async () => {
+    const requests: string[] = [];
+    let listChanged = false;
+    const rows = ['doc-thread-a', 'doc-thread-b'].map(id => ({ ...storedSummary(id),
+        anchor: { kind: 'doc' as const, doc: { ref: { kind: 'doc' as const, serverId: scope.serverId, artifactId: 'source-doc' },
+            revision: { headerVersion: 1, bodyVersion: 1 } } }, firstMessage: storedMessage(id, 1) }));
+    const { firstMessage: _root, ...archived } = rows[0]!;
+    const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
+        const url = new URL(path, 'https://home.invalid');
+        if (url.pathname === '/v1/discussions') return response({ discussions: listChanged ? [] : rows, nextCursor: null });
+        requests.push(path);
+        if (path === '/v1/discussions/read-batch') {
+            expect(JSON.parse(String(init?.body))).toEqual({ discussionIds: rows.map(row => row.id) });
+            return response({ discussions: [{ ...archived, archivedAt: 1 }] });
+        }
+        return path.endsWith(archived.id)
+            ? response({ discussion: { ...archived, archivedAt: 1 } })
+            : response({ error: 'discussion_not_found' }, 404);
+    }) });
+    await repository.refreshDocList('source-doc');
+    expect(repository.getDocListSnapshot('source-doc').items).toHaveLength(2);
+    listChanged = true;
+    await repository.refreshDocList('source-doc');
+    expect(requests).toEqual(['/v1/discussions/read-batch']);
+    expect(repository.getSnapshot().threads[archived.id]?.summary?.archivedAt).toBe(1);
+    expect(repository.getSnapshot().threads[rows[1]!.id]).toMatchObject({ summary: null, status: 'revoked' });
+});
+
 it('refreshes a changed closed Discussion without hydrating retained histories from the open rail', async () => {
     const requests: string[] = [];
     const ids = ['discussion-a', 'discussion-b', 'discussion-c'];
@@ -986,7 +1014,8 @@ function draftSubmission(kind: 'newDiscussion' | 'discussion' = 'newDiscussion')
 /** Compose the real resource HTTP/crypto adapter; only its request leaves this process. */
 function httpClient(request: (path: string, init?: RequestInit) => Promise<Response>,
     crypto: Partial<Pick<Parameters<typeof createDiscussionActionAdapter>[0], 'accountMode' | 'encryption' | 'ownerContentPublicKeyFingerprint'>> = {}): DiscussionRepositoryClient {
-    const execute = createDiscussionActionAdapter({ scope, availability: 'available', accountMode: 'plain', encryption: null, request, ...crypto });
+    const adapter = { scope, availability: 'available', accountMode: 'plain', encryption: null, request, ...crypto } as const;
+    const execute = createDiscussionActionAdapter(adapter);
     function opened<T>(schema: { parse(value: unknown): T }, value: unknown): DiscussionClientOutcome<T> {
         if (value && typeof value === 'object' && 'errorCode' in value && typeof value.errorCode === 'string') {
             return { kind: 'failed', errorCode: value.errorCode };
@@ -998,7 +1027,8 @@ function httpClient(request: (path: string, init?: RequestInit) => Promise<Respo
         | 'discussion.access.grants.set' | 'discussion.access.grants.remove', input: unknown, signal?: AbortSignal) =>
         opened(DiscussionAccessGrantMutationResponseV1Schema, await execute({ actionId, input, context, signal }));
     return client({
-        attention: (input, signal) => readDiscussionAttentionPage({ scope, availability: 'available', accountMode: 'plain', encryption: null, request, ...crypto }, input, signal),
+        attention: (input, signal) => readDiscussionAttentionPage(adapter, input, signal),
+        readBatch: (ids, signal) => readDiscussionSummaries(adapter, ids, signal),
         list: async (input = {}, signal) => opened(DiscussionListResultV1Schema, await execute({ actionId: 'discussion.list', input, context, signal })),
         get: async (discussionId, signal) => opened(DiscussionDetailsResultV1Schema, await execute({ actionId: 'discussion.get', input: { discussionId }, context, signal })),
         read: async (discussionId, input = {}, signal) => opened(DiscussionReadResultV1Schema, await execute({ actionId: 'discussion.read', input: { discussionId, ...input }, context, signal })),

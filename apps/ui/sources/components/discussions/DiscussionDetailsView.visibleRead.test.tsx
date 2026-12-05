@@ -140,6 +140,7 @@ function installNetwork(rows: () => readonly DiscussionOpenedMessageV1[], lastRe
     const create = vi.fn<DiscussionRepositoryClient['create']>(async () => ({ kind: 'failed', errorCode: 'discussion_invalid_mention' }));
     const post = vi.fn<DiscussionRepositoryClient['post']>(async () => ({ kind: 'failed', errorCode: 'discussion_invalid_mention' }));
     const client: DiscussionRepositoryClient = {
+        readBatch: async () => ({ kind: 'failed', errorCode: 'unexpected-test-read' }),
         attention: async () => ({ kind: 'failed', errorCode: 'unexpected-test-read' }),
         getSettings: async () => ({ kind: 'failed', errorCode: 'unexpected-test-read' }),
         setSettings: async () => ({ kind: 'failed', errorCode: 'unexpected-test-write' }),

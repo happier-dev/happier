@@ -80,6 +80,7 @@ export type DiscussionErrorResponseV1 = z.infer<typeof DiscussionErrorResponseV1
 export const DISCUSSION_HTTP_PATHS_V1 = Object.freeze({
   collection: '/v1/discussions',
   attention: '/v1/discussions/attention',
+  readBatch: '/v1/discussions/read-batch',
   discussion: '/v1/discussions/:discussionId',
   settings: '/v1/discussions/:discussionId/settings',
   archive: '/v1/discussions/:discussionId/archive',
@@ -102,6 +103,20 @@ export const DISCUSSION_HTTP_PATHS_V1 = Object.freeze({
 } as const);
 
 export const DISCUSSION_LIST_ARCHIVE_ACCEPT_V1 = 'application/vnd.happier.discussion-list-archive+json';
+
+export const DiscussionReadBatchRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  discussionIds: z.array(DiscussionIdSchema),
+}));
+
+export const DiscussionReadBatchResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  discussions: z.array(DiscussionSummaryV1Schema),
+  // Only explicit refusals already exposed by the exact read. Private and missing IDs are omitted.
+  refusals: z.optional(z.array(z.strictObject({
+    discussionId: DiscussionIdSchema,
+    error: DiscussionErrorResponseV1Schema.shape.error,
+  }))),
+}));
+export type DiscussionReadBatchResponseV1 = z.infer<typeof DiscussionReadBatchResponseV1Schema>;
 
 export const DiscussionListResponseV1Schema = lazyZodSchema(() => z.strictObject({
   discussions: z.array(DiscussionSummaryV1Schema),

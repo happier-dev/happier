@@ -44,7 +44,8 @@ import { projectDiscussionSecondOpinionPreviewInputV1 } from '@happier-dev/proto
 import { DiscussionCandidatesListInputV1Schema, DiscussionCandidatesListResultV1Schema, projectDiscussionInviteCandidatesV1 } from '@happier-dev/protocol/discussions/actions';
 import { DISCUSSION_LIST_ARCHIVE_ACCEPT_V1, DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DiscussionAttentionResponseV1Schema, DiscussionExactMessagesRequestV1Schema,
     DiscussionExactMessagesResponseV1Schema, type DiscussionAttentionQueryV1, type DiscussionExactMessagesRequestV1 } from '@happier-dev/protocol/discussions/api';
-import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
+import type { DiscussionOpenedMessageV1, DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
+import { DiscussionReadBatchRequestV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionAttentionResultV1Schema, type DiscussionAttentionResultV1 } from '@happier-dev/protocol/discussions/actions';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/discussions/actions';
 import { DiscussionSettingsResponseV1Schema, type DiscussionSettingsV1 } from '@happier-dev/protocol/discussions/settings';
@@ -572,6 +573,28 @@ export async function readDiscussionAttentionPage(options: AdapterOptions, input
     }
 }
 
+export async function readDiscussionSummaries(options: AdapterOptions, discussionIds: readonly string[], signal?: AbortSignal):
+    Promise<DiscussionClientOutcome<{
+        discussions: readonly DiscussionOpenedSummaryV1[];
+        refusals: ReadonlyMap<string, string>;
+    }>> {
+    if (options.availability === 'unavailable') return { kind: 'failed', errorCode: 'unsupported_action' };
+    try {
+        const value = DiscussionReadBatchResponseV1Schema.parse(await readTransportJson(options, DISCUSSION_HTTP_PATHS_V1.readBatch,
+            'POST', DiscussionReadBatchRequestV1Schema.parse({ discussionIds }), signal));
+        const context = { surface: 'ui' as const, serverId: options.scope.serverId };
+        const discussions = await Promise.all(value.discussions.map(row =>
+            openSummary(options, row, options.scope.serverId, context, 'bulk')));
+        signal?.throwIfAborted();
+        return { kind: 'succeeded', value: {
+            discussions, refusals: new Map(value.refusals?.map(({ discussionId, error }) => [discussionId, error])),
+        } };
+    } catch (error) {
+        return { kind: 'failed', errorCode: signal?.aborted ? 'canceled' : isDemoUnavailable(error) ? DEMO_UNAVAILABLE
+            : error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'outcome_unknown' };
+    }
+}
+
 /** Exact messages grouped by Discussion, each group opened with its own key; titles are `null` where unreadable. */
 export type DiscussionExactMessagesResult = Readonly<{
     discussions: readonly Readonly<{ discussionId: string; title: string | null; messages: readonly DiscussionOpenedMessageV1[] }>[];
@@ -719,6 +742,8 @@ export function createDiscussionClient(options: Readonly<{ scope: ServerAccountS
     return {
         attention: (input: DiscussionAttentionQueryV1 = {}, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionAttentionResultV1>> =>
             readOnAccount(signal, adapter => readDiscussionAttentionPage(adapter, input, signal)),
+        readBatch: (discussionIds: readonly string[], signal?: AbortSignal) =>
+            readOnAccount(signal, adapter => readDiscussionSummaries(adapter, discussionIds, signal)),
         /** One exact read of messages across Discussions (a storage page's files), opened on this device. */
         exactMessages: (messages: DiscussionExactMessagesRequestV1['messages'], signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionExactMessagesResult>> =>
             readOnAccount(signal, adapter => readDiscussionExactMessages(adapter, messages, signal)),

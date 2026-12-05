@@ -32,6 +32,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export type DiscussionRepositoryClient = Readonly<Pick<ReturnType<typeof createDiscussionClient>,
     'participants' | 'setParticipantPolicy' | 'invite' | 'inviteExecutableParticipant' | 'removeParticipant' | 'leave' | 'transferOwner' | 'listGrants' | 'setGrant' | 'removeGrant' | 'getSettings' | 'setSettings'> & {
+    readBatch: ReturnType<typeof createDiscussionClient>['readBatch'];
     attention(input?: DiscussionAttentionQueryV1, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionAttentionResultV1>>;
     list(input?: DiscussionListInputV1, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionListResultV1>>;
     get(discussionId: string, signal?: AbortSignal): Promise<DiscussionClientOutcome<DiscussionDetailsResultV1>>;
@@ -884,13 +885,12 @@ export function createDiscussionRepository(options: Readonly<{
             applyListPages(state, replacement.some((page) => page.incomplete) ? 'locked' : 'ready', null, anchorSessionId);
             if (isDocListAnchor(anchorSessionId) && input.complete && !cursor) {
                 const admittedIds = new Set(queryPages[state].flatMap(page => page.rows.map(row => row.id)));
-                for (const row of retained.items) {
-                    if (admittedIds.has(row.id) || !row.firstMessage) continue;
-                    // Absence from the scoped query is not proof of resource
-                    // revocation (it may have been archived). Recheck the exact
-                    // retained root through the ordinary access-loss owner so a
-                    // source refusal withdraws its thread as well as its row.
-                    if (await refreshSummary(row.id, signal) && snapshot.threads[row.id]?.summary?.archivedAt === null) {
+                const absent = retained.items.filter(row => !admittedIds.has(row.id) && row.firstMessage);
+                // An absent row may have been archived. Revalidate resource access
+                // together, then recheck the exact source of each still-active root.
+                const readable = await readSummaryBatch(absent.map(row => row.id), signal);
+                for (const row of absent) {
+                    if (row.firstMessage && readable.has(row.id) && snapshot.threads[row.id]?.summary?.archivedAt === null) {
                         await readExactMessage(row.id, row.firstMessage.id, signal);
                     }
                 }
@@ -1032,6 +1032,31 @@ export function createDiscussionRepository(options: Readonly<{
         return null;
     };
 
+    const settleSummaryRead = (discussionId: string, outcome: DiscussionClientOutcome<DiscussionOpenedSummaryV1>,
+        retained: DiscussionRepositoryThreadSnapshot, changeRevision?: number) => {
+        if (outcome.kind !== 'succeeded') {
+            const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
+            if (isExplicitAccessLoss(code)) {
+                purgeDiscussion(discussionId, code);
+                return { ok: false as const };
+            }
+            const status = statusForFailure(code);
+            updateThread(discussionId, { ...(snapshot.threads[discussionId] ?? retained), status, errorCode: code });
+            if (changeRevision !== undefined) notifySummaryObservers(discussionId);
+            return { ok: false as const, failure: { status, errorCode: code } };
+        }
+        applySummary(outcome.value, { changeRevision });
+        if (changeRevision !== undefined || retained.errorCode) notifySummaryObservers(discussionId);
+        return { ok: true as const };
+    };
+
+    const trackSummaryRead = (discussionId: string, pending: Promise<boolean>) => {
+        const tracked = pending.finally(() => {
+            if (summaryInFlight.get(discussionId) === tracked) summaryInFlight.delete(discussionId);
+        });
+        summaryInFlight.set(discussionId, tracked);
+    };
+
     const refreshSummaryInternal = (
         discussionId: string,
         signal?: AbortSignal,
@@ -1047,31 +1072,58 @@ export function createDiscussionRepository(options: Readonly<{
             const retained = snapshot.threads[discussionId] ?? emptyThread();
             const outcome = await client.get(discussionId, signal);
             if (!isCurrentOperation(operationEpoch)) return { ok: false as const };
-            if (outcome.kind !== 'succeeded') {
-                const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
-                if (isExplicitAccessLoss(code)) {
-                    purgeDiscussion(discussionId, code);
-                    return { ok: false as const };
-                }
-                const status = statusForFailure(code);
-                updateThread(discussionId, {
-                    ...(snapshot.threads[discussionId] ?? retained),
-                    status, errorCode: code,
-                });
-                if (changeRevision !== undefined) notifySummaryObservers(discussionId);
-                return { ok: false as const, failure: { status, errorCode: code } };
-            }
-            applySummary(outcome.value.discussion, { changeRevision });
-            if (changeRevision !== undefined || retained.errorCode) notifySummaryObservers(discussionId);
-            return { ok: true as const };
+            return settleSummaryRead(discussionId, outcome.kind === 'succeeded'
+                ? { kind: 'succeeded', value: outcome.value.discussion } : outcome, retained, changeRevision);
         })();
-        const tracked = pending.then(result => result.ok).finally(() => { if (summaryInFlight.get(discussionId) === tracked) summaryInFlight.delete(discussionId); });
-        summaryInFlight.set(discussionId, tracked);
+        trackSummaryRead(discussionId, pending.then(result => result.ok));
         return pending;
     };
 
     const refreshSummary = (discussionId: string, signal?: AbortSignal, changeRevision?: number): Promise<boolean> =>
         refreshSummaryInternal(discussionId, signal, changeRevision).then(result => result.ok);
+
+    const readSummaryBatch = async (discussionIds: readonly string[], signal?: AbortSignal): Promise<ReadonlySet<string>> => {
+        if (discussionIds.length === 0 || signal?.aborted) return new Set();
+        if (discussionIds.length === 1) {
+            const id = discussionIds[0]!;
+            return new Set(await refreshSummary(id, signal) ? [id] : []);
+        }
+        const operations = discussionIds.map(id => ({ id, epoch: captureOperation(id), preceding: summaryInFlight.get(id) }));
+        const pending = (async () => {
+            await Promise.all(operations.map(operation => operation.preceding));
+            const ids = operations.filter(operation => isCurrentOperation(operation.epoch)).map(operation => operation.id);
+            const readable = new Set<string>();
+            if (ids.length === 0 || signal?.aborted) return readable;
+            const outcome = await client.readBatch(ids, signal);
+            const summaries = new Map(outcome.kind === 'succeeded' ? outcome.value.discussions.map(row => [row.id, row]) : []);
+            return batchPublications(() => {
+                for (const { id, epoch } of operations) {
+                    if (!isCurrentOperation(epoch)) continue;
+                    const summary = summaries.get(id);
+                    const resolution: DiscussionClientOutcome<DiscussionOpenedSummaryV1> = outcome.kind !== 'succeeded' ? outcome
+                        : summary ? { kind: 'succeeded', value: summary }
+                            : { kind: 'failed', errorCode: outcome.value.refusals.get(id) ?? 'discussion_not_found' };
+                    const result = settleSummaryRead(id, resolution, snapshot.threads[id] ?? emptyThread());
+                    if (result.ok) readable.add(id);
+                }
+                return readable;
+            });
+        })();
+        for (const id of discussionIds) trackSummaryRead(id, pending.then(readable => readable.has(id)));
+        return pending;
+    };
+
+    const refreshSummaries = async (discussionIds: readonly string[], signal?: AbortSignal): Promise<void> => {
+        const cold: string[] = [];
+        const existing: Promise<boolean>[] = [];
+        for (const id of new Set(discussionIds)) {
+            if (snapshot.threads[id]) continue;
+            const pending = summaryInFlight.get(id);
+            if (pending) existing.push(pending);
+            else cold.push(id);
+        }
+        await Promise.all([readSummaryBatch(cold, signal), ...existing]);
+    };
 
     const refreshDiscussion = async (
         discussionId: string,
@@ -1777,6 +1829,7 @@ export function createDiscussionRepository(options: Readonly<{
         loadMoreList,
         loadCompleteList,
         refreshSummary,
+        refreshSummaries,
         refreshAnchoredList(anchorSessionId: string, state: 'active' | 'archived', signal?: AbortSignal) { return refreshList(state, signal, anchorSessionId); },
         loadMoreAnchoredList(anchorSessionId: string, state: 'active' | 'archived', signal?: AbortSignal) { return loadMoreList(state, signal, anchorSessionId); },
         refreshDiscussion,

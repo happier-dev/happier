@@ -1791,6 +1791,13 @@ composed flow; missing or disabled support fails closed as `discussions_unavaila
 This is an in-progress 0.3 development contract, not a public release or a claim of completed
 package, database-reconciliation or loaded-runtime validation.
 
+`POST /v1/discussions/read-batch` accepts `{ discussionIds: [...] }` and returns
+the requested summaries the Account can read. The endpoint deduplicates IDs and
+omits private and missing Discussions alike. Explicit refusals exposed by the
+detail endpoint, such as a Team authentication requirement, appear in `refusals`.
+The client opens encrypted summary content locally. This additive 0.3 development
+endpoint requires matching client and Home builds for multi-Discussion reads.
+
 `POST /v1/discussions/messages/read` accepts `{ messages: [{ discussionId, messageId }] }`
 from a signed-in Account. It returns requested messages grouped by Discussion with
 the title envelope and the viewer's exact-message `keyContext`. Each group contains

@@ -1,4 +1,4 @@
-import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_MAX_PAGE_SIZE_V1, DiscussionListQueryV1Schema, isDiscussionMessagesSelectionValidV1, type DiscussionDetailsResponseV1, type DiscussionExactMessagesRequestV1, type DiscussionExactMessagesResponseV1, type DiscussionListQueryV1, type DiscussionListResponseV1, type DiscussionMessagesResponseV1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_MAX_PAGE_SIZE_V1, DiscussionListQueryV1Schema, isDiscussionMessagesSelectionValidV1, type DiscussionDetailsResponseV1, type DiscussionReadBatchResponseV1, type DiscussionExactMessagesRequestV1, type DiscussionExactMessagesResponseV1, type DiscussionListQueryV1, type DiscussionListResponseV1, type DiscussionMessagesResponseV1 } from '@happier-dev/protocol/discussions/api';
 import { DISCUSSION_ITEM_COMMENT_ANCHOR_KINDS_V1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
 import { DiscussionAnchorV1Schema, DiscussionReplyTargetV1Schema } from '@happier-dev/protocol/discussions/replyTargets';
 import type { DiscussionSummaryV1, DiscussionMessageV1 } from '@happier-dev/protocol/discussions/models';
@@ -636,11 +636,37 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
 }
 
 /** Exact reads never confirm identity to an unauthorized principal. */
+function readSummaryContextsInTx(tx: Tx, input: Reader, discussionIds: readonly string[], refusals: Map<string, DiscussionFailureCode>) {
+    return resolveDiscussionContextsInTx(tx, { discussionIds, accountId: input.actorAccountId,
+        authentication: input.authentication, includeActorAudience: true, includeDiscussionRow: true, refusals });
+}
+
+/** Read exact summaries under the same access admission as a Discussion detail read. */
+export async function readDiscussionSummaries(input: Reader & Readonly<{ discussionIds: readonly string[] }>):
+    Promise<DiscussionResult<DiscussionReadBatchResponseV1>> {
+    return inReadSnapshot(async tx => {
+        const summaries: DiscussionSummaryV1[] = [];
+        const refusals = new Map<string, DiscussionFailureCode>();
+        for (const ids of portableQueryChunks({ values: [...new Set(input.discussionIds)], bindingsPerValue: 1 })) {
+            const contexts = await readSummaryContextsInTx(tx, input, ids, refusals);
+            const discussions = [...contexts.values()].flatMap(context => context.discussionRow ? [context.discussionRow] : []);
+            if (discussions.length === 0) continue;
+            const projected = await projectDiscussionsForViewerInTx(tx, { contexts, discussions,
+                viewerAccountId: input.actorAccountId, authentication: input.authentication });
+            if (!projected.ok) return projected;
+            summaries.push(...projected.value);
+        }
+        return discussionSuccess({ discussions: summaries, ...(refusals.size === 0 ? {} : {
+            refusals: [...refusals].map(([discussionId, error]) => ({ discussionId, error })),
+        }) });
+    });
+}
+
 export async function getDiscussion(input: Reader & Readonly<{ discussionId: string }>): Promise<DiscussionResult<DiscussionDetailsResponseV1>> {
     return inReadSnapshot(async tx => {
         const refusals = new Map<string, DiscussionFailureCode>();
-        const context = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId, accountId: input.actorAccountId,
-            authentication: input.authentication, includeActorAudience: true, includeDiscussionRow: true, refusals });
+        const contexts = await readSummaryContextsInTx(tx, input, [input.discussionId], refusals);
+        const context = contexts.get(input.discussionId);
         if (!context) return discussionFailure(refusals.get(input.discussionId) ?? 'discussion_not_found');
         const discussion = context.discussionRow;
         if (!discussion) return discussionFailure('discussion_not_found');

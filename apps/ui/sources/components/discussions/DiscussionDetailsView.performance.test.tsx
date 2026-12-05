@@ -791,19 +791,33 @@ it.each([false, true])('opens the confirmed thread once and reports a device per
     }
 });
 
-it('reads a cold Discussion title without reading its 300 message bodies', async () => {
-    const { serverId, repository } = await prepareLongDiscussion();
+it('reads three cold Discussion titles with one summary request and no message reads', async () => {
+    const { serverId, repository, fixture } = await prepareLongDiscussion();
+    const discussion = fixture.stored()!.discussion;
+    const entries = [['committed-thread', 'Long discussion'], ['second-thread', 'Second'], ['third-thread', 'Third']] as const;
+    const discussions = entries.map(([id, title]) => ({ ...discussion, id, titleContent: { t: 'plain', v: { v: 1, title } } }));
+    for (const summary of discussions.slice(1)) {
+        homes.answer(serverId, `GET /v1/discussions/${summary.id}`, { body: { discussion: summary } });
+    }
+    homes.answer(serverId, 'POST /v1/discussions/read-batch', { select: input => {
+        expect(input).toEqual({ discussionIds: entries.map(([id]) => id) });
+        return { body: { discussions } };
+    } });
     const start = homes.requests.length;
     const address = { serverId };
-    const discussionIds = ['committed-thread'];
+    const discussionIds = [...entries.map(([id]) => id), 'second-thread'];
     const titles = await renderHook(() => useDiscussionTitles({ address, discussionIds }));
-    await vi.waitFor(() => expect(titles.getCurrent().get('committed-thread')).toBe('Long discussion'));
+    await vi.waitFor(() => expect(titles.getCurrent()).toEqual(new Map(entries)));
     await flushHookEffects();
-    const reads = homes.requests.slice(start).filter(request => request.path.includes('/v1/discussions/'))
+    const reads = () => homes.requests.slice(start).filter(request => request.path.includes('/v1/discussions/'))
         .map(request => request.path);
-    console.info('Discussion title reads', reads);
-    expect(reads.filter(path => path.includes('/messages'))).toEqual([]);
+    expect(reads()).toEqual(['/v1/discussions/read-batch']);
     expect(repository.getSnapshot().threads['committed-thread']?.messages ?? []).toHaveLength(0);
+
+    const warm = await renderHook(() => useDiscussionTitles({ address, discussionIds }));
+    expect(warm.getCurrent()).toEqual(new Map(entries));
+    await flushHookEffects();
+    expect(reads()).toEqual(['/v1/discussions/read-batch']);
 });
 
 it('keeps unaffected mounted message rows quiet when one message arrives in a 300-message Discussion', async () => {

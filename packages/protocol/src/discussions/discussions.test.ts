@@ -588,6 +588,7 @@ describe('session discussion API schemas', () => {
     expect(DISCUSSION_HTTP_PATHS_V1).toEqual({
       collection: '/v1/discussions',
       attention: '/v1/discussions/attention',
+      readBatch: '/v1/discussions/read-batch',
       discussion: '/v1/discussions/:discussionId',
       archive: '/v1/discussions/:discussionId/archive',
       restore: '/v1/discussions/:discussionId/restore',

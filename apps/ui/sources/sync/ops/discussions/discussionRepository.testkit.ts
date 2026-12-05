@@ -49,6 +49,7 @@ export function client(overrides: Partial<DiscussionRepositoryClient> = {}): Dis
     return {
         attention: async () => ({ kind: 'succeeded', value: { v: 1, serverId: address.serverId, discussions: [], nextCursor: null, incomplete: false } }),
         list: vi.fn<DiscussionRepositoryClient['list']>().mockResolvedValue({ kind: 'succeeded', value: listResult([], null) }),
+        readBatch: vi.fn<DiscussionRepositoryClient['readBatch']>().mockResolvedValue({ kind: 'failed', errorCode: 'unexpected-test-read' }),
         get: vi.fn<DiscussionRepositoryClient['get']>().mockResolvedValue({ kind: 'failed', errorCode: 'not_found' }),
         read: vi.fn<DiscussionRepositoryClient['read']>().mockResolvedValue({ kind: 'succeeded', value: readResult([], false, 0) }),
         create: vi.fn<DiscussionRepositoryClient['create']>().mockResolvedValue({ kind: 'failed', errorCode: 'not_implemented' }),

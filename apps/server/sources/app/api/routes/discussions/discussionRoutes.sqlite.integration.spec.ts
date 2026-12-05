@@ -3,7 +3,7 @@ import Fastify, { type FastifyRequest } from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { DISCUSSION_HTTP_PATHS_V1 } from "@happier-dev/protocol";
-import { DiscussionAttentionResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionAttentionResponseV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -189,6 +189,43 @@ describe("Session discussion HTTP transport (SQLite)", () => {
         registerDiscussionRoutes(app);
         return { app, actor };
     }
+
+    it('reads three authorized summaries in one batch and omits private and missing Discussions', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await makeShareEligibleForTest(other.id, [owner.id]);
+        const create = async (actorAccountId: string, title: string, shared = false) => {
+            const result = await createDiscussion({ authentication, actorAccountId, request: {
+                creationLocalId: crypto.randomUUID(), titleContent: plainTitle(title),
+                participants: shared ? [{ kind: 'account', accountId: owner.id }] : [],
+                firstMessage: { localId: crypto.randomUUID(), content: plainBody('Review'), mentionedAccountIds: [] },
+            } });
+            if (!result.ok) throw new Error(result.error);
+            return result.value.discussion.id;
+        };
+        const ids = [
+            await create(owner.id, 'First'),
+            await create(owner.id, 'Second'),
+            await create(other.id, 'Shared', true),
+        ];
+        const privateId = await create(other.id, 'Private');
+        const { app } = createApp(owner.id);
+        try {
+            const response = await app.inject({ method: 'POST', url: '/v1/discussions/read-batch',
+                payload: { discussionIds: [...ids, ids[0], privateId, 'missing'] } });
+            expect(response.statusCode).toBe(200);
+            const { discussions, refusals } = DiscussionReadBatchResponseV1Schema.parse(response.json());
+            expect(discussions.map(row => row.id).sort()).toEqual([...ids].sort());
+            expect(refusals ?? []).toEqual([]);
+            for (const id of ids) {
+                const exact = await app.inject({ method: 'GET', url: `/v1/discussions/${id}` });
+                expect(exact.statusCode).toBe(200);
+                expect(discussions.find(row => row.id === id)).toEqual(exact.json().discussion);
+            }
+            const refused = await app.inject({ method: 'GET', url: `/v1/discussions/${privateId}` });
+            expect(refused.statusCode).toBe(404);
+        } finally { await app.close(); }
+    });
 
     it('stores the Discussion check-in override with live management authority and preserves inherit versus never pause', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });

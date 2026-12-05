@@ -84,23 +84,26 @@ export function useDiscussionTitleReadings(input: Readonly<{
     const requested = React.useRef(new Set<string>());
     // The repository whose reads settled these ids: a replaced repository starts with none settled.
     const [settled, setSettled] = React.useState<Readonly<{ repository: typeof repository; ids: ReadonlySet<string> }>>({ repository, ids: NO_IDS });
-    const markSettled = React.useCallback((owner: NonNullable<typeof repository>, discussionId: string) => setSettled(previous => {
-        const ids = previous.repository === owner ? previous.ids : NO_IDS;
-        return ids.has(discussionId) ? previous : { repository: owner, ids: new Set(ids).add(discussionId) };
-    }), []);
     React.useEffect(() => {
         requested.current = new Set();
     }, [repository]);
     React.useEffect(() => {
         if (!repository) return;
+        const threads = repository.getSnapshot().threads;
+        const cold: string[] = [];
+        const held: string[] = [];
         for (const discussionId of discussionIds) {
             if (titles.has(discussionId) || requested.current.has(discussionId)) continue;
             requested.current.add(discussionId);
-            // A thread the repository already holds has had its read; only a cold one is fetched.
-            if (repository.getSnapshot().threads[discussionId]) markSettled(repository, discussionId);
-            else void repository.refreshSummary(discussionId).finally(() => markSettled(repository, discussionId));
+            (threads[discussionId] ? held : cold).push(discussionId);
         }
-    }, [discussionIds, markSettled, repository, titles]);
+        const markSettled = (completed: readonly string[]) => setSettled(previous => {
+            const ids = previous.repository === repository ? previous.ids : NO_IDS;
+            return { repository, ids: new Set([...ids, ...completed]) };
+        });
+        if (held.length > 0) markSettled(held);
+        if (cold.length > 0) void repository.refreshSummaries(cold).finally(() => markSettled(cold));
+    }, [discussionIds, repository, titles]);
 
     const settledIds = settled.repository === repository ? settled.ids : NO_IDS;
     const resolvingKey = wanted && (supportResolving || repository)

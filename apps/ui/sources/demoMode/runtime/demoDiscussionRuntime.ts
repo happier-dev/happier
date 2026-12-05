@@ -2,7 +2,7 @@ import {
     DiscussionGetInputV1Schema, DiscussionListInputV1Schema, DiscussionPostInputV1Schema,
     DiscussionReadInputV1Schema, DiscussionReplyInputV1Schema, type DiscussionOpenedMessageV1, type DiscussionOpenedSummaryV1,
 } from '@happier-dev/protocol/discussions/actions';
-import { DISCUSSION_HTTP_PATHS_V1, DiscussionExactMessagesRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_HTTP_PATHS_V1, DiscussionExactMessagesRequestV1Schema, DiscussionReadBatchRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { matchesDiscussionListAnchorKindV1 } from '@happier-dev/protocol/discussions/listing/discussionListFilterV1';
 import type { DiscussionMessageV1, DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
 import { DISCUSSION_DEFAULT_PAGE_SIZE_V1 } from '@happier-dev/protocol/discussions/query';
@@ -18,6 +18,11 @@ const missing = { ok: false, error: 'discussion_not_found', errorCode: 'discussi
 
 function storeMessage({ messageRef: _ref, content, ...message }: DiscussionOpenedMessageV1): DiscussionMessageV1 {
     return { ...message, content: { t: 'plain', v: content } };
+}
+
+async function readDemoDiscussionBody(input: RequestInfo | URL | undefined, init?: RequestInit): Promise<unknown> {
+    return input instanceof Request && init?.body === undefined ? input.json()
+        : typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
 }
 
 export function registerDemoDiscussion(backend: DemoBackend, story: DemoStory['discussion'], scope: ServerAccountScope,
@@ -88,19 +93,24 @@ export function registerDemoDiscussion(backend: DemoBackend, story: DemoStory['d
     backend.registerAction('discussion.reply', input => post(DiscussionReplyInputV1Schema.parse(input)));
 
     backend.registerHttp(DISCUSSION_HTTP_PATHS_V1.exactMessages, async (_url, init, input) => {
-        const payload: unknown = input instanceof Request && init?.body === undefined ? await input.json()
-            : typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
-        const selection = DiscussionExactMessagesRequestV1Schema.parse(payload);
+        const selection = DiscussionExactMessagesRequestV1Schema.parse(await readDemoDiscussionBody(input, init));
         const ids = new Set(selection.messages.filter(ref => ref.discussionId === discussionId).map(ref => ref.messageId));
         const matches = messages.filter(message => ids.has(message.id));
         return Response.json({ discussions: matches.length
             ? [{ discussionId, titleContent, keyContext, messages: matches.map(storeMessage) }] : [] });
     });
-    backend.registerHttp(DISCUSSION_HTTP_PATHS_V1.attention, url => {
+    const storedSummary = (): DiscussionSummaryV1 => {
         const { title: _title, latestMessage, firstMessage: _first, ...row } = summary;
         const { content, ...latest } = latestMessage;
-        const discussion: DiscussionSummaryV1 = { ...row, titleContent, latestMessage: { ...latest,
+        return { ...row, titleContent, latestMessage: { ...latest,
             ...(content === undefined ? {} : { content: { t: 'plain', v: content } }) } };
+    };
+    backend.registerHttp(DISCUSSION_HTTP_PATHS_V1.readBatch, async (_url, init, input) => {
+        const { discussionIds } = DiscussionReadBatchRequestV1Schema.parse(await readDemoDiscussionBody(input, init));
+        return Response.json({ discussions: discussionIds.includes(discussionId) ? [storedSummary()] : [] });
+    });
+    backend.registerHttp(DISCUSSION_HTTP_PATHS_V1.attention, url => {
+        const discussion = storedSummary();
         const requested = url.searchParams.get('discussionId');
         const frontier = Number(url.searchParams.get('afterCursor') ?? summary.lastReadSeq ?? 0);
         const cursor = Number(url.searchParams.get('cursor') ?? Infinity);
