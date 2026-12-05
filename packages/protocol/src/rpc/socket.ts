@@ -437,6 +437,8 @@ export type SocketRpcRequestPayload = Readonly<{
   continuationReturn?: SocketRpcContinuationReturnV1;
   /** Payload-free diagnostics only; never grants cancellation or execution custody. */
   traceId?: string;
+  /** Optional initiator code metadata. Home consumes it locally without relaying it. */
+  requestOrigin?: string;
   /** Caller offers this decoder for one response. The Home forwards only a recognized version. */
   responseContentVersion?: 1;
   /** Cooperative cancel requests stop work but retain this call's own result ACK. */

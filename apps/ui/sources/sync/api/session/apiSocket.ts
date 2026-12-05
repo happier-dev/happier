@@ -1,3 +1,5 @@
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { uiRequestOrigin } from '@/sync/http/requestOrigin';
 import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import Constants from 'expo-constants';
@@ -776,7 +778,7 @@ class ApiSocket {
         sessionId: string,
         method: string,
         params: A,
-        options?: { timeoutMs?: number | null; onIssued?: () => void; signal?: AbortSignal; transferRouting?: SessionTransferRoutingV1 },
+        options?: { timeoutMs?: number | null; onIssued?: () => void; signal?: AbortSignal; transferRouting?: SessionTransferRoutingV1; requestOrigin?: RequestOriginDeclaration },
     ): Promise<R> {
         const local = dispatchDemoRpc<R>({ target: { kind: 'session', id: sessionId }, method,
             payload: params, signal: options?.signal, onIssued: options?.onIssued });
@@ -792,6 +794,7 @@ class ApiSocket {
             if (!usePlaintextParams && !sessionEncryption) throw new Error(`Session encryption not found for ${sessionId}`);
             return await callSocketRpc<R>({
                 socket: this.requireRpcSocket(),
+                origin: uiRequestOrigin(options?.requestOrigin),
                 randomBytes: getRandomBytes,
                 target: { kind: 'session', id: sessionId },
                 method,
@@ -902,6 +905,7 @@ class ApiSocket {
             waitForResultOnCancel?: boolean;
             requestId?: string;
             readAdmission?: MachineRpcReadAdmission;
+            requestOrigin?: RequestOriginDeclaration;
             decodeResult?: (raw: unknown) => R;
             /** Reports the content mode this exact call is sealed with. */
             onContentMode?: (mode: 'plain' | 'e2ee') => void;
@@ -909,6 +913,7 @@ class ApiSocket {
             accountId?: string;
         },
     ): Promise<R> {
+        const origin = uiRequestOrigin(options?.requestOrigin, options?.requestId);
         const local = dispatchDemoRpc<R>({ target: { kind: 'machine', id: machineId }, method,
             payload: params, signal: options?.signal, onIssued: options?.onIssued }, options?.decodeResult);
         if (local) return local;
@@ -972,6 +977,7 @@ class ApiSocket {
                 },
                 resolve: async sharedSignal => await callSocketRpc<R>({
                 socket,
+                origin,
                 randomBytes: getRandomBytes,
                 target: { kind: 'machine', id: machineId },
                 method,

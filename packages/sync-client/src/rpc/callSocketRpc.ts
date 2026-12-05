@@ -1,3 +1,4 @@
+import { createRequestOrigin, encodeRequestOrigin, type RequestOrigin } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { resolveSessionBrowserRpcCapabilityV1, resolveSocketRpcSessionAuthorization, SOCKET_RPC_AUTHORIZATION_CONTEXT_KINDS, SocketRpcTimeoutMsSchema } from '@happier-dev/protocol/socketRpc';
 import { ANSWERING_CLIENT_RPC_PREFIX_V1, SocketRpcAnsweringClientV1Schema, type SocketRpcAnsweringClientV1 } from '@happier-dev/protocol/socketRpc';
@@ -220,6 +221,7 @@ export async function callSocketRpc<R>(params: Readonly<{
   workspaceSyncSeedRouting?: WorkspaceSyncSeedRoutingV1;
   originalActionEnvelope?: ExternalActionRequestEnvelope;
   signal?: AbortSignal; onIssued?: () => void; requestId?: string;
+  origin?: RequestOrigin;
   /** Send cooperative cancellation while retaining this call's result custody. */
   waitForResultOnCancel?: boolean;
   /** Records the transport reply before asynchronous result admission/decoding. */
@@ -296,6 +298,8 @@ export async function callSocketRpc<R>(params: Readonly<{
     }) === null) {
       throw new Error('Original Project envelope does not match its signed carrier');
     }
+    const traceId = requestId ?? createSocketRpcRequestId();
+    const origin = params.origin ?? createRequestOrigin({ process: 'unattributed' });
     const payload: SocketRpcRequestPayload = {
       method: answeringClient ? `${params.target.id}:${ANSWERING_CLIENT_RPC_PREFIX_V1}${params.method}` : method,
       params: encoded,
@@ -313,7 +317,8 @@ export async function callSocketRpc<R>(params: Readonly<{
       ...(originalActionEnvelope ? { originalActionEnvelope } : {}),
       // requestId also opts into cancellation custody. Ordinary calls need an
       // observational identity without changing their disconnect semantics.
-      ...(requestId ? { requestId } : { traceId: createSocketRpcRequestId() }),
+      ...(requestId ? { requestId } : { traceId }),
+      requestOrigin: encodeRequestOrigin({ ...origin, traceId: origin.traceId ?? traceId }),
       ...(waitForResultOnCancel ? { waitForResultOnCancel: true } : {}),
       ...(params.onContinuation ? { continuation: true } : {}),
       ...(timeoutMs === undefined ? {} : { timeoutMs }),

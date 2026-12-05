@@ -1,3 +1,4 @@
+import { REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { errorCodes, type FastifyBodyParser, type FastifyInstance } from "fastify";
 import type { FastifyCorsOptions } from "@fastify/cors";
 import { billingRoutes } from "@/app/billing/registerBillingRoutes";
@@ -126,6 +127,7 @@ export const API_CORS_ALLOWED_HEADERS = [
     'authorization',
     'content-type',
     'x-happier-request-purpose',
+    REQUEST_ORIGIN_HEADER,
     AUTHORITY_CEILING_HEADER_V1,
     EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER,

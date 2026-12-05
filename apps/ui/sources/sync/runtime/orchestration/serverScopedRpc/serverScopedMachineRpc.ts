@@ -1,3 +1,4 @@
+import { uiRequestOrigin } from '@/sync/http/requestOrigin';
 import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import {
     callSocketRpc,
@@ -371,6 +372,7 @@ async function machineRpcWithServerTransport<R, A>(
                         params.preparePayload?.(timeoutBudget.resolveRemainingTimeoutMs()) ?? params.payload,
                         {
                             timeoutMs,
+                            ...(params.requestOrigin ? { requestOrigin: params.requestOrigin } : {}),
                             ...(params.requestId ? { requestId: params.requestId } : {}),
                             ...(params.authorization ? { authorization: params.authorization } : {}),
                             onIssued: activeOnIssued,
@@ -634,6 +636,7 @@ async function machineRpcWithServerTransport<R, A>(
                 async (timeoutMs) => {
                     try {
                         return await callSocketRpc<R>({
+                            origin: uiRequestOrigin(params.requestOrigin, params.requestId),
                             randomBytes: getRandomBytes,
                             socket,
                             target: { kind: 'machine', id: context.machineId },

@@ -102,6 +102,7 @@ describe('createApiCorsOptions', () => {
           SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER,
           AUTHORITY_CEILING_HEADER_V1,
           'x-happier-request-purpose',
+          'x-happier-request-origin',
         ].join(','),
       },
     });
@@ -133,6 +134,7 @@ describe('createApiCorsOptions', () => {
     );
     expect(preflight.headers['access-control-allow-headers']).toContain(AUTHORITY_CEILING_HEADER_V1);
     expect(preflight.headers['access-control-allow-headers']).toContain('x-happier-request-purpose');
+    expect(preflight.headers['access-control-allow-headers']).toContain('x-happier-request-origin');
     expect(response.headers['server-timing']).toBe('happier_v2_sessions_total;dur=1.000');
     expect(response.headers['access-control-expose-headers']).toContain('server-timing');
     expect(response.headers['x-happier-retry-reason']).toBe('server_unavailable');

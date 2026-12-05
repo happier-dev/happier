@@ -1,3 +1,5 @@
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { uiRequestOrigin } from '@/sync/http/requestOrigin';
 import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import { callSocketRpc } from '@happier-dev/sync-client';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -352,6 +354,15 @@ export async function executeOriginalAccountActionTransport(params: OriginalAcco
     return await executeOriginalAccountActionTransportWithAdmission(params);
 }
 
+const ACTION_REQUEST_ORIGIN = {
+    owner: 'external-action', purpose: 'dispatch-action',
+    callSite: 'sync/api/externalActionAccountTransport.ts#issue',
+} satisfies RequestOriginDeclaration;
+const ACTION_MINT_ORIGIN = {
+    owner: 'external-action', purpose: 'mint-execution-proof',
+    callSite: 'sync/api/externalActionAccountTransport.ts#executeOriginalAccountActionTransportWithAdmission',
+} satisfies RequestOriginDeclaration;
+
 async function executeOriginalAccountActionTransportWithAdmission(params: OriginalAccountActionTransportParams,
     admitted?: Readonly<{ spawnInput?: SessionSpawnNewActionAuthoringInputV2 }>): Promise<ActionExecuteResult> {
     const { account, binding } = params;
@@ -445,7 +456,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const mint = await account.request(bindExternalActionExecutionAuthorizationHttpPathV1(binding.actionId), {
             method: 'POST', headers, body: JSON.stringify(mintRequest),
             ...(params.signal ? { signal: params.signal } : {}),
-        }, { includeAuth: true, retry: 'none' });
+        }, { includeAuth: true, retry: 'none', requestOrigin: ACTION_MINT_ORIGIN, requestTraceId: binding.requestId });
         let minted: unknown;
         try { minted = await mint.json(); } catch { return failure('admission_unavailable'); }
         account.assertCurrent();
@@ -584,7 +595,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 });
                 try {
                     account.assertCurrent();
-                    const final = await callSocketRpc<unknown>({ socket, randomBytes: getRandomBytes,
+                    const final = await callSocketRpc<unknown>({ origin: uiRequestOrigin(ACTION_REQUEST_ORIGIN, binding.requestId), socket, randomBytes: getRandomBytes,
                         target: { kind: 'machine', id: machineId }, method: RPC_METHODS.DAEMON_PLUGIN_UI_HOST_RESOURCE_FOLLOW,
                         params: request, content: { mode: 'plain' }, timeoutMs: null, signal,
                         onContinuation: async raw => {
@@ -638,6 +649,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const init = { method: 'POST', headers, body, signal };
         let issued = false;
         const options = { includeAuth: true, retry: 'none' as const,
+            requestOrigin: ACTION_REQUEST_ORIGIN, requestTraceId: binding.requestId,
             ...(params.timeoutMs === undefined ? {} : { timeoutMs: params.timeoutMs }),
             onIssued: () => { issued = true; onIssued?.(); },
         };

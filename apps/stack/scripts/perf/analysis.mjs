@@ -13,9 +13,9 @@ export function safeUrl(raw) {
   return (url.origin === 'http://relative.invalid' ? '' : url.origin) + redactPublicShareCapabilityUrl(url.pathname);
 }
 
-export function requestFingerprint(request, salt) {
+export function requestFingerprint(request, salt, semanticHeaders) {
   return createHash('sha256').update(salt).update(JSON.stringify([
-    request.method, request.url, request.postData ?? '', request.hasPostData ?? false,
+    request.method, request.url, request.postData ?? '', request.hasPostData ?? false, semanticHeaders,
   ])).digest('hex');
 }
 

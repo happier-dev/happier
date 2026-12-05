@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
 import { runNodeCapture } from '../testkit/core/run_node_capture.mjs';
@@ -158,4 +158,64 @@ test('saved census check prints a range, flow and endpoint delta for each RED ro
   const result = await runNodeCapture([a, `--input=${path}`, `--budgets=${budget}`, '--commit-range=abc1234..012bcde']);
   assert.equal(result.code, 1, result.stderr);
   assert.match(result.stdout, /RED abc1234\.\.012bcde birth routes:GET \/v2\/changes.*\+2/);
+});
+
+test('attributes requests and distinguishes explicit waste from missing evidence', () => {
+  const request = (id, timestamp, extra = {}) => ({
+    method: 'GET', url: `https://home.test/v2/sessions/${id}`, timestamp,
+    origin: { process: 'daemon', owner: 'session-detail', purpose: 'hydrate',
+      callSite: 'session/transport/http/sessionsHttp.ts#readSession' },
+    ...extra,
+  });
+  const a = 'ca12ca12ca12ca12ca12', b = 'cb12cb12cb12cb12cb12';
+  const result = summarizeCensusFlow({
+    flow: 'birth', usableAt: 8, pushWindows: [{ process: 'daemon', openedAt: 1, closedAt: 7 }],
+    requests: [request(a, 2), request(a, 4), request(a, 6), request(b, 3,
+      { disposition: { criticalPath: true, outcome: 'discarded', timestamp: 5 } }),
+      request(b, 9), { method: 'GET', url: 'https://home.test/v1/features', timestamp: 10 }],
+  });
+  const attributed = result.attribution.find(row => row.process === 'daemon');
+  assert.deepEqual(attributed, {
+    flow: 'birth', endpoint: 'GET /v2/sessions/:id', process: 'daemon', owner: 'session-detail',
+    purpose: 'hydrate', callSite: 'session/transport/http/sessionsHttp.ts#readSession', count: 5,
+    repeated: 3, fanOutTargets: 2, readsWhilePushOpen: 3, unusedCriticalReads: 1, criticalReadObservations: 1,
+  });
+  assert.equal(result.attribution.find(row => row.endpoint === 'GET /v1/features').purpose, 'unattributed');
+  assert.equal(JSON.stringify(result.attribution).includes(a), false);
+});
+
+test('projects multi-process observations through the existing census without retaining trace or exact identity', async t => {
+  const temp = await createTempFixture(t, { prefix: 'happier-census-origin-' });
+  const script = fileURLToPath(new URL('./request-census.mjs', import.meta.url));
+  const observations = temp.path('observations.json');
+  const output = temp.path('run.json');
+  const traceId = 'c3b9dd37-bc10-4f2e-bd40-b06f33afbdca';
+  const base = { method: 'GET', url: '/v2/changes?after=private-cursor', timestamp: 1 };
+  await writeFile(observations, JSON.stringify({ flows: { birth: { requests: [
+    { ...base, origin: `1;daemon;session-inventory;resume;daemon/resume.ts#fetchPage;${traceId}`,
+      fingerprint: 'private-exact-key', journeyId: 'private-journey' },
+    { ...base, process: 'session-host', fingerprint: null },
+    { ...base, process: 'session-host', fingerprint: null },
+  ] } } }));
+  const result = await runNodeCapture([script, `--observations=${observations}`, `--out=${output}`]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.match(result.stdout, /birth \| GET \/v2\/changes \| daemon \| session-inventory \| resume .*unobserved/);
+  const projected = await readFile(output, 'utf8');
+  assert.doesNotMatch(projected, /private-|c3b9dd37/);
+  const rows = JSON.parse(projected).flows.birth.attribution;
+  assert.equal(rows.find(row => row.process === 'session-host').repeated, 0);
+});
+
+test('attributes an identical request to the second caller within the same journey', () => {
+  const request = (owner, timestamp, journeyId) => ({
+    method: 'GET', url: '/v2/changes?after=13', timestamp, journeyId,
+    origin: { process: 'daemon', owner, purpose: 'read-changes', callSite: `daemon/${owner}.ts#readChanges` },
+  });
+  const result = summarizeCensusFlow({ requests: [
+    request('reconnect', 3, 'journey-a'),
+    request('warmup', 1, 'journey-a'),
+    request('warmup', 4, 'journey-b'),
+  ] });
+  assert.equal(result.attribution.find(row => row.owner === 'reconnect').repeated, 1);
+  assert.equal(result.attribution.find(row => row.owner === 'warmup').repeated, 0);
 });

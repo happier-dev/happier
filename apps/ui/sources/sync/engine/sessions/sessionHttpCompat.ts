@@ -1,3 +1,5 @@
+import type { ServerFetchOptions } from '@/sync/http/client';
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { SessionListQueryResponseV1Schema, type SessionListQueryResponseV1 } from '@happier-dev/protocol/sessions/listing/response';
 import { V2SessionListResponseSchema, V2SessionRecordSchema, V2SessionByIdNotFoundSchema, type V2SessionListResponse, type V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import { parseSessionRuntimeActivityProjectionFields } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
@@ -10,7 +12,7 @@ import {
 } from '@/sync/runtime/syncPerformanceTelemetry';
 import { HappyError } from '@/utils/errors/errors';
 
-type SessionRequest = (path: string, init: RequestInit) => Promise<Response>;
+type SessionRequest = (path: string, init: RequestInit, options?: ServerFetchOptions) => Promise<Response>;
 export type SessionListPageSource =
     | Readonly<{ kind: 'ordinary'; path: string; allowV1Fallback: boolean }>
     | Readonly<{ kind: 'query'; body: SessionListQueryV1; allowV1Fallback: false }>;
@@ -374,6 +376,11 @@ export function buildSessionListQueryRequestBody(params: Readonly<{
     };
 }
 
+const REQUEST_ORIGIN = {
+    owner: 'session-list', purpose: 'read-list-page',
+    callSite: 'sync/engine/sessions/sessionHttpCompat.ts#fetchSessionListPageCompat',
+} satisfies RequestOriginDeclaration;
+
 export async function fetchSessionListPageCompat(params: Readonly<{
     request: SessionRequest;
     token: string;
@@ -427,7 +434,7 @@ export async function fetchSessionListPageCompat(params: Readonly<{
     const v2Response = await syncPerformanceTelemetry.measureAsync(
         'sync.sessions.snapshot.fetchPage.request',
         params.telemetryFields,
-        async () => params.request(requestPath, requestInit),
+        async () => params.request(requestPath, requestInit, { requestOrigin: REQUEST_ORIGIN }),
     );
     const v2TelemetryFields = {
         ...(params.telemetryFields ?? {}),

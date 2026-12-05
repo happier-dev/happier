@@ -1,3 +1,4 @@
+import { cliRequestOrigin } from '@/api/client/requestOrigin';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD,
@@ -138,7 +139,7 @@ export function createManagedGuestActivityTransport(input: Pick<ManagedMachineAc
         if (failure) throw failure;
         const rpcSocket = connection.socket;
         if (!machineId || !rpcSocket) throw new ManagedMachineControllerError('admission_unavailable');
-        const result = await callSocketRpc({ socket: rpcSocket,
+        const result = await callSocketRpc({ origin: cliRequestOrigin(), socket: rpcSocket,
             target: { kind: 'machine', id: machineId }, method, params, content: { mode: 'plain' },
             timeoutMs: null, ...(signal ? { signal } : {}),
             ...(signed && externalAction ? { createExternalActionExecution: (request) => {

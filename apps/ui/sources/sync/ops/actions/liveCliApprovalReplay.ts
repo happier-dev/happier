@@ -1,3 +1,4 @@
+import { uiRequestOrigin } from '@/sync/http/requestOrigin';
 import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import { callSocketRpc } from '@happier-dev/sync-client';
 import { ActionExecuteResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -54,7 +55,7 @@ export async function replayLiveCliApproval(params: ReplayInput & Readonly<{
             });
             try {
                 assertCurrent();
-                const raw = await callSocketRpc<unknown>({ socket, randomBytes: getRandomBytes,
+                const raw = await callSocketRpc<unknown>({ origin: uiRequestOrigin(), socket, randomBytes: getRandomBytes,
                     target: { kind: 'machine', id: originScope },
                     method: LIVE_CLI_APPROVAL_DECIDE_METHOD,
                     params: { artifactId: params.artifactId, decision: 'approve',

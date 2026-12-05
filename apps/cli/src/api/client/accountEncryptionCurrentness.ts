@@ -13,6 +13,13 @@ import { SignedHomeAuthorizationHttpError } from './homeAuthorizationHttpFailure
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
 import { classifyServerEndpointError } from './classifyServerEndpointError';
 import { admitCliReportedAccountMode } from './accountModeAdmission';
+import { requestOriginHeaders } from './requestOrigin';
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+
+const CURRENTNESS_ORIGIN = {
+  owner: 'account-encryption', purpose: 'read-currentness',
+  callSite: 'api/client/accountEncryptionCurrentness.ts#fetchAccountEncryptionCurrentnessFromServer',
+} satisfies RequestOriginDeclaration;
 
 export class AccountEncryptionCurrentnessUnavailableError extends Error {
   readonly code = 'account_encryption_currentness_unavailable' as const;
@@ -40,6 +47,7 @@ type AccountEncryptionCurrentnessRead = Readonly<{
   /** The in-hand credential behind `token`; without it custody is read for the bearer. */
   credentials?: AccountE2eeCustodyHolder;
   authorizationHeaders?: Readonly<Record<string, string>>;
+  requestOrigin?: RequestOriginDeclaration;
   /** Provisioning checks readiness without binding retained historical material. */
   allowCredentialRecovery?: boolean;
   request?: () => Promise<Readonly<{ status: number; data: unknown }>>;
@@ -62,9 +70,12 @@ export async function fetchAccountEncryptionCurrentnessFromServer(params: Accoun
   const readCurrentness = params.request ?? (async () => await axios.get(
     `${serverBaseUrl}/v1/account/encryption/currentness`,
     {
-      headers: params.authorizationHeaders ?? {
-        ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-        Authorization: `Bearer ${params.token}`,
+      headers: {
+        ...(params.authorizationHeaders ?? {
+          ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+          Authorization: `Bearer ${params.token}`,
+        }),
+        ...requestOriginHeaders(params.requestOrigin ?? CURRENTNESS_ORIGIN),
       },
       timeout: params.timeoutMs ?? resolveConnectedServicesServerApiTimeoutMs(),
       validateStatus: () => true,

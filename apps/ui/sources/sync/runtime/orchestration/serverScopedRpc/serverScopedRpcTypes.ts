@@ -1,3 +1,4 @@
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
 import type { SocketRpcContinuationHandler } from '@happier-dev/sync-client';
 
@@ -31,6 +32,7 @@ export type ExactHomeMachineAdmission = Readonly<{
 export type ServerScopedMachineRpcParams<A, R = unknown> = Readonly<{
     machineId: string;
     method: string;
+    requestOrigin?: RequestOriginDeclaration;
     payload: A;
     /** Admit online presence using the exact Home row, and reuse it to open scoped transport. */
     exactHomeMachineAdmission?: ExactHomeMachineAdmission;

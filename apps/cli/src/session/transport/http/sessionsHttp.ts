@@ -1,3 +1,5 @@
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { requestOriginHeaders } from '@/api/client/requestOrigin';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import type { UsageSessionTimingV1, UsageTimingBoundsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -315,6 +317,11 @@ function resolveRequestedSessionDetailAccessProjectionVersion(params: Readonly<{
     });
 }
 
+const REQUEST_ORIGIN = {
+  owner: 'session-detail', purpose: 'read-session-detail',
+  callSite: 'session/transport/http/sessionsHttp.ts#getSessionByIdResponse',
+} satisfies RequestOriginDeclaration;
+
 const sessionByIdInFlightRequests = new Map<string, Promise<SessionByIdHttpResponse>>();
 
 function buildSessionByIdInFlightKey(params: Readonly<{
@@ -380,6 +387,7 @@ async function getSessionByIdResponse(params: Readonly<{
         ...(resolvedAuthorizationHeaders ?? { Authorization: `Bearer ${params.token}` }),
         'Content-Type': 'application/json',
         'X-Happier-Request-Purpose': requestPurpose,
+        ...requestOriginHeaders({ ...REQUEST_ORIGIN, purpose: requestPurpose }),
       },
       ...(params.signal ? { signal: params.signal } : {}),
       timeout: deadlineRemainingMs
@@ -394,6 +402,7 @@ async function getSessionByIdResponse(params: Readonly<{
         ...resolvedAuthorizationHeaders,
         'Content-Type': 'application/json',
         'X-Happier-Request-Purpose': requestPurpose,
+        ...requestOriginHeaders({ ...REQUEST_ORIGIN, purpose: requestPurpose }),
       },
       timeout: configuration.sessionControlHttpTimeoutMs,
       validateStatus: () => true,
@@ -417,6 +426,7 @@ async function getSessionByIdResponse(params: Readonly<{
       Authorization: `Bearer ${params.token}`,
       'Content-Type': 'application/json',
       'X-Happier-Request-Purpose': requestPurpose,
+      ...requestOriginHeaders({ ...REQUEST_ORIGIN, purpose: requestPurpose }),
     },
     timeout: timeoutMs,
     validateStatus: () => true,
@@ -1297,6 +1307,16 @@ function readDeclaredResponseBytes(headers: unknown): number | null {
   return Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : null;
 }
 
+const SESSION_LIST_ORIGIN = {
+  owner: 'session-list', purpose: 'read-page',
+  callSite: 'session/transport/http/sessionsHttp.ts#fetchSessionListPage',
+} satisfies RequestOriginDeclaration;
+
+const SESSION_BATCH_ORIGIN = {
+  owner: 'session-detail', purpose: 'read-batch',
+  callSite: 'session/transport/http/sessionsHttp.ts#fetchSessionSnapshotsBatch',
+} satisfies RequestOriginDeclaration;
+
 export async function fetchSessionListPage(params: Readonly<{
   token: string;
   resolveAuthorizationHeaders?: (request: Readonly<{
@@ -1308,6 +1328,7 @@ export async function fetchSessionListPage(params: Readonly<{
   archivedOnly?: boolean;
   signal?: AbortSignal;
   observeHttp?: SessionReadHttpObserver;
+  requestOrigin?: RequestOriginDeclaration;
 }>): Promise<Readonly<{
   sessions: RawCompactSessionListRow[];
   nextCursor: string | null;
@@ -1347,6 +1368,7 @@ export async function fetchSessionListPage(params: Readonly<{
     headers: {
       ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
       ...authorizationHeaders,
+      ...requestOriginHeaders(params.requestOrigin ?? SESSION_LIST_ORIGIN),
       'Content-Type': 'application/json',
     },
     ...(params.signal ? { signal: params.signal } : {}),
@@ -1454,7 +1476,8 @@ export async function fetchSessionSnapshotsBatch(params: SessionSnapshotBatchPar
     if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
     const batchStartedAtMs = performance.now();
     const response = await axios.post<unknown>(`${serverUrl}${path}`, body, {
-      headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorizationHeaders,
+      headers: { ...requestOriginHeaders(SESSION_BATCH_ORIGIN),
+        ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorizationHeaders,
         ...(params.reason ? { 'X-Happier-Request-Purpose': `session-detail:${params.reason}` } : {}),
         'Content-Type': 'application/json' },
       ...(params.signal ? { signal: params.signal } : {}),
@@ -1559,7 +1582,13 @@ type SessionListQueryHttpParams = Readonly<{
   query: SessionListQueryV1;
   resolveAuthorizationHeaders?: SessionListDocumentAuthorization;
   signal?: AbortSignal;
+  requestOrigin?: RequestOriginDeclaration;
 }>;
+
+const SESSION_QUERY_ORIGIN = {
+  owner: 'session-list', purpose: 'query-page',
+  callSite: 'session/transport/http/sessionsHttp.ts#fetchSessionsQueryPagePayload',
+} satisfies RequestOriginDeclaration;
 
 async function fetchSessionsQueryPagePayload(params: SessionListQueryHttpParams): Promise<unknown> {
   if (params.signal?.aborted) {
@@ -1580,6 +1609,7 @@ async function fetchSessionsQueryPagePayload(params: SessionListQueryHttpParams)
       headers: {
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
         ...authorizationHeaders,
+        ...requestOriginHeaders(params.requestOrigin ?? SESSION_QUERY_ORIGIN),
         'Content-Type': 'application/json',
       },
       ...(params.signal ? { signal: params.signal } : {}),

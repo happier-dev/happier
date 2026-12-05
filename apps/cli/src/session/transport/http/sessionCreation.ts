@@ -1,3 +1,5 @@
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { requestOriginHeaders } from '@/api/client/requestOrigin';
 import type { ExternalSessionSourceDatesV1 } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import axios from '@/api/client/credentialAxios';
 import { type AxiosResponse } from 'axios';
@@ -49,6 +51,11 @@ function readManagedSessionBirthHeader(machineId: string | undefined, token: str
 }
 
 
+const REQUEST_ORIGIN = {
+  owner: 'session-birth', purpose: 'commit-session-birth',
+  callSite: 'session/transport/http/sessionCreation.ts#postSessionCreationRequest',
+} satisfies RequestOriginDeclaration;
+
 /** One HTTP boundary for the API client's and seeded creator's Session birth. */
 export async function postSessionCreationRequest<T>(params: Readonly<{
   serverUrl: string;
@@ -89,6 +96,7 @@ export async function postSessionCreationRequest<T>(params: Readonly<{
   };
   const response = await axios.post<T>(`${params.serverUrl}/v1/sessions`, body, {
     headers: {
+      ...requestOriginHeaders(REQUEST_ORIGIN),
       ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
       ...(params.requestLaunchWitness ? { [SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1]: '1' } : {}),
       ...(managedBirthHeader ? { [MANAGED_SESSION_BIRTH_HEADER_V1]: managedBirthHeader } : {}),

@@ -1,3 +1,4 @@
+import { cliRequestOrigin } from '@/api/client/requestOrigin';
 import { publishDaemonHostEvent } from '@/daemon/events/publishDaemonHostEvent';
 import { registerManagedRepositoryHookFromHome } from './machine/writeManagedRepositoryHookFromHome';
 import { projectAccountEntitiesInvalidationForHost } from '@/daemon/events/accountEntityInvalidation';
@@ -4764,6 +4765,7 @@ export class ApiMachineClient {
             throw Object.assign(new Error('role_rpc_origin_unavailable'), { code: 'role_rpc_origin_unavailable' });
         }
         return await callSocketRpc({
+            origin: cliRequestOrigin(),
             socket, target: { kind: 'session', id: request.sessionId }, method: request.method,
             params: request.input, content: request.content,
             ...(request.origin ? { authorization: { kind: 'session.action' as const, sessionId: request.sessionId, origin: request.origin } } : {}),
@@ -5305,7 +5307,7 @@ export class ApiMachineClient {
                 || destination.installationId !== seedRouting.sourceWriterTarget.sourceWriter.installationId
                 || this.socket !== socket || !socket.connected || configuration.activeServerId !== this.machineRuntimeServerId
                 || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) throw unavailable();
-            return readMachineActionRpcResult(await callSocketRpc({ socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
+            return readMachineActionRpcResult(await callSocketRpc({ origin: cliRequestOrigin(), socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
                 params: input.request, content: createWorkspaceSyncTargetContent({ destination, method: `${input.machineId}:${input.method}`, routing: seedRouting }),
                 workspaceSyncSeedRouting: input.seedCarrier ? { ...seedRouting, carrierPublicKey: input.seedCarrier.publicKey } : seedRouting,
                 ...(packet ? { workspaceSyncSourceExecution: packet } : {}), timeoutMs: null,
@@ -5347,7 +5349,7 @@ export class ApiMachineClient {
                     installationPublicKey: decodeBase64(destination.installationPublicKey, 'base64url') })
                 : signedAuthorization;
             if (!forwardedAuthorization || !await input.context.verifyMachineAdmissionCurrent?.()) throw unavailable();
-            return readMachineActionRpcResult(await callSocketRpc({ socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
+            return readMachineActionRpcResult(await callSocketRpc({ origin: cliRequestOrigin(), socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
                 params: input.request, content: createWorkspaceSyncTargetContent({ destination,
                     method: `${input.machineId}:${input.method}`, routing: originalSourceRouting }),
                 workspaceSyncSourceRouting: originalSourceRouting, timeoutMs: null,
@@ -5404,7 +5406,7 @@ export class ApiMachineClient {
                 machineId: destination.machineId, installationId: destination.installationId,
                 installationPublicKey: decodeBase64(destination.installationPublicKey, 'base64url'), randomBytes, data: teardown.data,
             }) : signedAuthorization;
-            const result = readMachineActionRpcResult(await callSocketRpc({ socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
+            const result = readMachineActionRpcResult(await callSocketRpc({ origin: cliRequestOrigin(), socket, target: { kind: 'machine', id: input.machineId }, method: input.method,
                 params: input.request, content, workspaceSyncSourceWriterTargetRouting: writerTarget,
                 ...removalContinuation,
                 ...(projectSourceExecution ? { workspaceSyncSourceExecution: projectSourceExecution } : {}),
@@ -5461,7 +5463,7 @@ export class ApiMachineClient {
                 encryptRaw: async value => codec.encodeRpc(value), decryptRaw: async value => codec.decodeRpc(value),
             } };
         }
-        return readMachineActionRpcResult(await callSocketRpc({ socket,
+        return readMachineActionRpcResult(await callSocketRpc({ origin: cliRequestOrigin(), socket,
             target: { kind: 'machine', id: input.machineId }, method: input.method,
             params: input.request, content, ...input.routing, timeoutMs: null,
             ...removalContinuation,

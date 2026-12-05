@@ -1,8 +1,10 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": [],
+  "jsPlugins": ["./scripts/request-origin-lint.mjs"],
   "categories": { "correctness": "off" },
   "rules": {
+    "request-origin/declared-purpose": "warn",
     "no-debugger": "error",
     "no-dupe-keys": "error",
     "constructor-super": "error",

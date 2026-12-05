@@ -1,3 +1,4 @@
+import { cliRequestOrigin } from '@/api/client/requestOrigin';
 import { randomUUID } from 'node:crypto';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import tweetnacl from 'tweetnacl';
@@ -103,6 +104,7 @@ export async function callSessionRpc(params: CallSessionRpcParams): Promise<unkn
           } : undefined;
         const requestId = randomUUID();
         const result = await withWebLatencyTrace(requestId, () => timeWebLatencyPhase('session.rpc.ack', () => callSocketRpc({
+          origin: cliRequestOrigin(),
           socket,
           target: { kind: 'session', id: params.sessionId },
           method,

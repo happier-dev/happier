@@ -1,3 +1,4 @@
+import { projectRequestOriginForLog, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
 import pino from 'pino';
 import { createHash } from 'node:crypto';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
@@ -124,12 +125,14 @@ export function createLoggingTransportTargets(env: NodeJS.ProcessEnv = process.e
 export function serializeHttpRequestForLog(request: {
   method?: unknown;
   url?: unknown;
-  headers?: { host?: unknown } | undefined;
+  headers?: { host?: unknown; [REQUEST_ORIGIN_HEADER]?: unknown } | undefined;
   hostname?: unknown;
   socket?: { remoteAddress?: unknown; remotePort?: unknown } | undefined;
 }): Record<string, unknown> {
   const url = typeof request.url === 'string' ? request.url : '';
+  const requestOrigin = projectRequestOriginForLog(request.headers?.[REQUEST_ORIGIN_HEADER]);
   return {
+    ...(requestOrigin ? { requestOrigin } : {}),
     method: typeof request.method === 'string' ? request.method : undefined,
     url: redactHttpRequestUrlForLog(url),
     host:
@@ -155,8 +158,10 @@ function serializeHttpResponseForLog(reply: Pick<import('fastify').FastifyReply,
     ? kind : 'unknown';
   const authority = request?.authAuthority;
   const rawPurpose = request?.headers['x-happier-request-purpose'];
+  const requestOrigin = projectRequestOriginForLog(request?.headers[REQUEST_ORIGIN_HEADER]);
   return {
     statusCode: reply.statusCode,
+    ...(requestOrigin ? { requestOrigin } : {}),
     accountAlias: authTokenKind !== 'unknown' && typeof request?.userId === 'string' && request.userId.length > 0
       ? `acct_${createHash('sha256').update(request.userId).digest('hex').slice(0, 12)}`
       : 'unknown',

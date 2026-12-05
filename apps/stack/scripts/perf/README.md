@@ -596,11 +596,52 @@ change kinds of `account-change` wakes), and list or snapshot reads. The
 `snapshotReads` total includes Session batches and lists, full organization
 reads, Machine lists and Artifact lists. Scoped organization reads are
 separate. Re-measure budgets that predate this classification on the same
-workload before comparing that total. The census covers browser traffic.
-It reports a possible poll when three GETs for the same URL return the same
-body after an incoming socket event in one flow. The report shows only the
-sanitized route and count. Event ordering leaves the initiating callback
-unknown. No headers, bodies, query values or text are saved.
+workload before comparing that total.
+
+The attribution table groups HTTP requests and outgoing Socket.IO RPCs by
+flow, endpoint, process, owner, purpose and call site. Put a
+`RequestOriginDeclaration` at the owning helper. For example, an owner can
+declare `{ owner: 'session-list', purpose: 'read-page', callSite:
+'session/transport/http/sessionsHttp.ts#fetchSessionListPage' }` with
+`satisfies RequestOriginDeclaration`. Pass it via `serverFetch` options in
+UI or `requestOriginHeaders(declaration)` in CLI request headers. When a
+shared helper serves different callers, pass the caller's declaration or use
+the existing typed reason. Oxlint warns about missing declarations at direct
+calls to the canonical HTTP clients. Undeclared requests carry
+`unattributed`. In development and QA the client samples one project-relative
+frame outside the transport for one in sixteen such calls.
+
+Home's existing request log projects the code labels from
+`x-happier-request-origin`. The client reuses a known existing trace when
+available. No trace IDs added by the origin record, headers, bodies, query
+values or text are saved in the census. Browser requests carry the header
+on same-origin Homes and to the exact opted-in QA Home. Ordinary
+cross-origin browser requests preserve legacy Home preflight behavior. The
+census can still sample the browser initiator stack in that case.
+
+Repeated requests are counted within a measured journey. Fan-out highlights
+distinct read targets on the same item route. Three or more matching reads
+inside a verified open push-channel interval flag a polling candidate.
+A separate after-socket signal uses matching GET responses. These counts
+establish timing or repetition. They leave the triggering callback unknown.
+A critical read counts as unused before usable when its consumer recorded
+that it discarded the result or first used it after the usable boundary. The presentation says
+`unobserved` where that evidence is absent.
+
+Use the same summarizer for local multi-process evidence. Pass
+`--observations=capture.json --out=run.json` with
+`{ "flows": { "birth": { "requests": [], "frames": [], "pushWindows": [] } } }`.
+A request row can carry `method`, `url`, `process`, `origin` (the wire value
+or structured code record), `timestamp`, and an optional capture-local
+`fingerprint` and `journeyId`. Supply `fingerprint: null` when an already
+redacted row lacks exact identity. Push windows carry `process`,
+`openedAt`, and optional `closedAt`. An authoritative consumer can supply
+`disposition: { criticalPath: true, outcome: 'used' | 'discarded', timestamp }`
+on its request row, and the flow can supply `usableAt` from its existing
+journey instrumentation. Put these timestamps on the same clock. The
+browser path observes WebSocket RPC frames, with Engine.IO long-polling RPC
+attribution requiring fixture-side observations.
+
 It also installs this directory's PERF probe (`browser-probe.js`, counts mode)
 on every document, so each flow records React `commits` and `renders` (budgeted
 totals), long-task `blockedMs` and the most-rendered components; `--attribution`

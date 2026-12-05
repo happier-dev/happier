@@ -1,3 +1,5 @@
+import { REQUEST_ORIGIN_HEADER, readRequestOrigin } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { requestOriginHeaders } from './requestOrigin';
 import { createServer } from 'node:http';
 import { describe, expect, it } from 'vitest';
 
@@ -13,6 +15,38 @@ import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
 describe('credential-bearing Home HTTP redirects', () => {
+  it('carries attribution to Home and strips it on an allowed cross-origin redirect', async () => {
+    const observed: unknown[] = [];
+    const destination = createServer((request, response) => {
+      observed.push(request.headers[REQUEST_ORIGIN_HEADER]);
+      response.end('{}');
+    });
+    await new Promise<void>(resolve => destination.listen(0, '127.0.0.1', resolve));
+    const address = destination.address();
+    if (!address || typeof address === 'string') throw new Error('Missing redirect listener');
+    const home = createServer((request, response) => {
+      observed.push(request.headers[REQUEST_ORIGIN_HEADER]);
+      response.writeHead(302, { location: `http://127.0.0.1:${address.port}/next` }).end();
+    });
+    await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+    const issuer = home.address();
+    if (!issuer || typeof issuer === 'string') throw new Error('Missing Home listener');
+    const declaration = { owner: 'fixture', purpose: 'read-test-row', callSite: 'api/client/redirect.ts#readRow' };
+    try {
+      await axios.get(`http://127.0.0.1:${issuer.port}/v1/rows`, { headers: {
+        ...requestOriginHeaders(declaration), Authorization: 'Bearer fixture-read',
+      } });
+      expect(readRequestOrigin(observed[0])).toEqual({ ...declaration, process: 'cli' });
+      expect(observed).toHaveLength(2);
+      expect(observed[1]).toBeUndefined();
+    } finally {
+      await Promise.all([home, destination].map(listener => new Promise<void>((resolve, reject) => {
+        listener.closeAllConnections();
+        listener.close(error => error ? reject(error) : resolve());
+      })));
+    }
+  });
+
   it('preserves a caller redirect refusal for same-origin HTTP 307', async () => {
     let redirectedRequests = 0;
     const server = createServer((request, response) => {

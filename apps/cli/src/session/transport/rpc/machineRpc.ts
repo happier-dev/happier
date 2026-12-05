@@ -1,3 +1,5 @@
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { cliRequestOrigin } from '@/api/client/requestOrigin';
 import { readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sessionSections';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { fetchAccountMachineReplacements } from '@/api/machine/fetchAccountMachineReplacements';
@@ -161,6 +163,11 @@ export class MachineRpcEncryptionModeMismatchError extends RpcError {
 }
 
 /** The public caller retains V2 creation identity; the existing exact target reader selects private custody. */
+const REQUESTER_SPAWN_ORIGIN = {
+  owner: 'session-birth', purpose: 'dispatch-review-child',
+  callSite: 'session/transport/rpc/machineRpc.ts#dispatchRequesterSessionSpawnNewRpc',
+} satisfies RequestOriginDeclaration;
+
 export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
   credentials: StoredCredentials; input: unknown; serverId: string; serverUrl: string; serverIdentityId?: string;
   context?: ActionExecutorContext & Partial<Pick<RpcHandlerContext, 'workspaceSyncSourceExecution'
@@ -194,6 +201,7 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
       && params.context.verifyMachineAdmissionCurrent && await params.context.verifyMachineAdmissionCurrent()) return null;
     const result = SessionSpawnNewResultV1Schema.safeParse(await callExactMachineRpc({ credentials: requester.credentials,
       serverUrl: params.serverUrl, machineId, method: RPC_METHODS.SESSION_SPAWN_NEW, request: parsed.data,
+      requestOrigin: REQUESTER_SPAWN_ORIGIN,
       authorityCeiling: 'account_automation', timeoutMs: null, requireCurrentMachine: true, requiredMachineKind: 'persistent',
       externalAction: { context: params.context, effectActionId: 'session.spawn_new',
         installationId: params.externalActionMachineInstallationId, privateKey: params.externalActionMachineRequestPrivateKey },
@@ -511,6 +519,7 @@ export async function callExactMachineRpc(params: Readonly<{
   machineId: string;
   serverUrl?: string;
   method: string;
+  requestOrigin?: RequestOriginDeclaration;
   /** Host-owned original invocation correlation; ordinary calls retain a fresh id. */
   requestId?: string;
   authorization?: SocketRpcAuthorizationContext;
@@ -848,6 +857,7 @@ export async function callExactMachineRpc(params: Readonly<{
           if (!accountRpc && moveChild && !seal) throw new Error('Requester Account custody unavailable');
           const createExternalActionExecution = accountRpc ? undefined : createExecution(transportAuthorization);
           return await callSocketRpc({
+            origin: cliRequestOrigin(params.requestOrigin),
             socket,
             target: { kind: 'machine', id: machineId },
             method: params.method,

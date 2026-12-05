@@ -1,3 +1,5 @@
+import type { ServerFetchOptions } from '@/sync/http/client';
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema,
     type SessionReadBatchResponseV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
@@ -21,7 +23,7 @@ export class SessionPartsInvalidResponseError extends Error {
 }
 
 export type SessionPartsReadOptions = Readonly<{
-    request: (path: string, init: RequestInit) => Promise<Response>;
+    request: (path: string, init: RequestInit, options?: ServerFetchOptions) => Promise<Response>;
     readTransport?: CapturedServerReadTransport;
     sessionIds: readonly string[];
     underSessionId?: string;
@@ -38,6 +40,11 @@ export type SessionPartsReadOptions = Readonly<{
     /** Validated parts from each settled physical batch, fenced per borrower. */
     onResult?: (sessionId: string, part: SessionReadPart, chunk: ScopedBatchResolutionContext) => void;
 }>;
+
+const REQUEST_ORIGIN = {
+    owner: 'session-detail', purpose: 'read-session-parts',
+    callSite: 'sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority.ts#prepareSessionPartsRead',
+} satisfies RequestOriginDeclaration;
 
 /** The one parsed Session-parts acquisition owner; admission and opening remain per borrower. */
 export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 'sessionIds'>) {
@@ -99,8 +106,8 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
                             return parsed.data;
                         };
                         const body = transport
-                            ? await transport.read(path, init, params.retry ? { retry: params.retry } : undefined, consume)
-                            : await consume(await params.request(path, init));
+                            ? await transport.read(path, init, { requestOrigin: REQUEST_ORIGIN, retry: params.retry }, consume)
+                            : await consume(await params.request(path, init, { requestOrigin: REQUEST_ORIGIN }));
                         const expected = new Set(sessionIds);
                         const completed = new Map<string, SessionReadPart>();
                         for (const row of body.results) {

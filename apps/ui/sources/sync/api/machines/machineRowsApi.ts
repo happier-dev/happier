@@ -1,3 +1,5 @@
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import type { ServerFetchOptions } from '@/sync/http/client';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MachinePublishedRowWireV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MACHINE_PRESENCE_EVENTS_PROJECTION_V1, MachinePresenceTransitionsV1Schema } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
@@ -107,7 +109,7 @@ export function prepareMachineRows(params: MachineRowsReadOptions) {
 
 export type PreparedMachineRows = ReturnType<typeof prepareMachineRows>;
 
-type MachineRowsRequest = (path: string, init: RequestInit) => Promise<Response>;
+type MachineRowsRequest = (path: string, init: RequestInit, options?: ServerFetchOptions) => Promise<Response>;
 type MachineRowsSource = Pick<MachineRowsReadOptions, 'projection'> & (
     Readonly<{ readTransport: CapturedServerReadTransport; request?: MachineRowsRequest }>
     | Readonly<{ readTransport?: CapturedServerReadTransport; request: MachineRowsRequest }>
@@ -117,6 +119,11 @@ export async function readMachineRows(params: MachineRowsSource & Readonly<{ mac
     if (!params.readTransport) return readMachineRowsBatch(params, params.machineIds, params.signal);
     return await prepareMachineRows({ ...params, readTransport: params.readTransport }).read(params.machineIds);
 }
+
+const REQUEST_ORIGIN = {
+    owner: 'machine-rows', purpose: 'read-machine-rows',
+    callSite: 'sync/api/machines/machineRowsApi.ts#readMachineRowsBatch',
+} satisfies RequestOriginDeclaration;
 
 async function readMachineRowsBatch(source: MachineRowsSource, ids: readonly string[], signal?: AbortSignal) {
     const emptyBody = { machineIds: [] as string[] };
@@ -146,9 +153,9 @@ async function readMachineRowsBatch(source: MachineRowsSource, ids: readonly str
             return MachineReadBatchResponseV1Schema.parse(await response.json());
         };
         const body = source.readTransport
-            ? await source.readTransport.read('/v1/machines/read-batch', init, undefined, consume)
+            ? await source.readTransport.read('/v1/machines/read-batch', init, { requestOrigin: REQUEST_ORIGIN }, consume)
             // Request-only API-token/embed Accounts have no shared read transport.
-            : await consume(await source.request!('/v1/machines/read-batch', init));
+            : await consume(await source.request!('/v1/machines/read-batch', init, { requestOrigin: REQUEST_ORIGIN }));
         const expected = new Set(machineIds);
         for (const row of body.results) {
             if (!expected.delete(row.machineId) || (row.status === 'found' && row.machine.id !== row.machineId)) {

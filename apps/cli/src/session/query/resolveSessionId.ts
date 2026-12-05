@@ -1,3 +1,4 @@
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { SESSION_LOOKUP_BY_TAGS_TAG_MAX_CODE_UNITS_V2 } from '@happier-dev/protocol/sessions/control/contract';
 import { resolveSessionIdPrefixScanMaxPages } from './sessionIdPrefixScanBudget';
 
@@ -12,6 +13,11 @@ import {
   resolveSessionDetailAccessProjectionVersion,
   type RawSessionRecord,
 } from '@/session/transport/http/sessionsHttp';
+
+const SESSION_PREFIX_LOOKUP_ORIGIN = {
+  owner: 'session-lookup', purpose: 'resolve-session-id-prefix',
+  callSite: 'session/query/resolveSessionId.ts#resolveSessionIdOrPrefix',
+} satisfies RequestOriginDeclaration;
 
 export type ResolveSessionIdResult =
   | { ok: true; sessionId: string; rawSession?: RawSessionRecord }
@@ -187,6 +193,7 @@ export async function resolveSessionIdOrPrefix(params: Readonly<{
       const page: Awaited<ReturnType<typeof fetchSessionListQueryPage>>
         | Awaited<ReturnType<typeof fetchSessionListPage>> = useCurrentAccessQuery
         ? await fetchSessionListQueryPage({
+            requestOrigin: SESSION_PREFIX_LOOKUP_ORIGIN,
             token: params.credentials.token,
             query: {
               v: 1,
@@ -205,6 +212,7 @@ export async function resolveSessionIdOrPrefix(params: Readonly<{
             ...(params.signal ? { signal: params.signal } : {}),
           })
         : await fetchSessionListPage({
+            requestOrigin: SESSION_PREFIX_LOOKUP_ORIGIN,
             token: params.credentials.token,
             cursor,
             limit: 200,

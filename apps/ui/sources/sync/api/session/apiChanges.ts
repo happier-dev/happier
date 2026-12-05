@@ -1,3 +1,4 @@
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
 import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -10,6 +11,11 @@ import {
     CursorGoneErrorSchema,
     type ChangeEntry,
 } from '@happier-dev/protocol/changes';
+
+const REQUEST_ORIGIN = {
+    owner: 'account-changes', purpose: 'read-catchup-page',
+    callSite: 'sync/api/session/apiChanges.ts#fetchChanges',
+} satisfies RequestOriginDeclaration;
 
 export async function fetchChanges(params: {
     credentials: AuthCredentials;
@@ -48,7 +54,7 @@ export async function fetchChanges(params: {
                 },
             },
             // /v2/changes enforces limit <= 500; this is a bounded native recovery page.
-            { includeAuth: false, recoveryRead: 'paged' },
+            { includeAuth: false, requestOrigin: REQUEST_ORIGIN, recoveryRead: 'paged' },
         );
     } catch {
         return { status: 'error' };

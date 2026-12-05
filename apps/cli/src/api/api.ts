@@ -1,3 +1,5 @@
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { requestOriginHeaders } from './client/requestOrigin';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -285,6 +287,11 @@ const PeerMediationRouteGrantRefusalSchema = lazyZodSchema(() => z.object({
   reasonCode: z.string().check(z.regex(/^[a-z][a-z0-9_]*$/u)),
 }));
 
+const RUNNER_BROKER_ORIGIN = {
+  owner: 'runner-broker', purpose: 'authorize-readiness',
+  callSite: 'api/api.ts#authorizeRunnerBrokerReadiness',
+} satisfies RequestOriginDeclaration;
+
 export class ApiClient {
 
   static async create(credential: StoredCredentials) {
@@ -516,6 +523,7 @@ export class ApiClient {
       request,
       {
         headers: {
+          ...requestOriginHeaders(RUNNER_BROKER_ORIGIN),
           Authorization: `Bearer ${this.credential.token}`,
           'Content-Type': 'application/json',
         },

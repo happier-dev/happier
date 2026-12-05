@@ -26,7 +26,7 @@ type ScopedServerAccountRequestContext = Extract<
     { scope: 'scoped' }
 >;
 
-export type ServerAccountRequestOptions = Readonly<Pick<ServerFetchOptions, 'onIssued' | 'retry' | 'recoveryRead' | 'timeoutMs'>>;
+export type ServerAccountRequestOptions = Readonly<Pick<ServerFetchOptions, 'onIssued' | 'retry' | 'recoveryRead' | 'timeoutMs' | 'requestOrigin' | 'requestTraceId'>>;
 export type ServerAccountResponseRequest = ServerResponseRequest<ServerAccountRequestOptions>;
 type RawServerAccountRequest = (path: string, init?: RequestInit, options?: ServerAccountRequestOptions) => Promise<Response>;
 
@@ -84,6 +84,8 @@ export function createServerRequestForExplicitServerScope(params: Readonly<{
                 headers,
             },
             ...(options?.onIssued ? { onIssued: options.onIssued } : {}),
+            ...(options?.requestOrigin ? { requestOrigin: options.requestOrigin } : {}),
+            ...(options?.requestTraceId ? { requestTraceId: options.requestTraceId } : {}),
         };
         return consumeResponse ? await runtimeFetchWithServerReachability(requestParams, consumeResponse)
             : await runtimeFetchWithServerReachability(requestParams);

@@ -1,3 +1,5 @@
+import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { HOME_ORIGIN_PRIVATE_HEADERS, writeHomeRequestOrigin } from './requestOrigin';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { log } from '@/log';
 import { readServerReadInactivityTimeoutMs } from '@/sync/runtime/connectivity/serverReachabilityTuning';
@@ -68,6 +70,8 @@ export type ServerFetchOptions = Readonly<{
     /** Read-only POSTs opt in. Unpaged native reads remain cancellable without a total deadline. */
     recoveryRead?: 'paged' | 'unbounded' | false;
     includeAuth?: boolean;
+    requestOrigin?: RequestOriginDeclaration;
+    requestTraceId?: string;
     expectedActiveServer?: ExpectedActiveServerFetchBasis;
     /**
      * When `none`, skip reachability gating and endpoint supervision. The canonical
@@ -501,6 +505,7 @@ async function requestAtEndpoint<T>(
     const headers = compatibility?.status === 'available'
         ? compatibility.headers
         : stripAccountStoredContentCompatibilityHeader(init?.headers);
+    writeHomeRequestOrigin(headers, absoluteRequestUrl, activeServerUrl, options.requestOrigin, options.requestTraceId);
     normalizeRequestBodyHeaders(headers, init?.body);
     const rejectedFirstKeyBearerKey =
         resolveRejectedFirstKeyBearerKey({
@@ -758,7 +763,7 @@ async function requestAtEndpoint<T>(
                         homeCarrier ? (url, init) => {
                             markIssued();
                             return homeCarrier.request(String(url), init ?? {});
-                        } : (url, init) => runtimeFetchManualResponse(url, init, markIssued));
+                        } : (url, init) => runtimeFetchManualResponse(url, init, markIssued), HOME_ORIGIN_PRIVATE_HEADERS);
                 } catch (error) {
                     if (issued && probeReportScope && !requestController.signal.aborted
                         && !(error instanceof CredentialRequestRedirectError)

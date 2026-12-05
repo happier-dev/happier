@@ -1,3 +1,4 @@
+import { cliRequestOrigin } from '@/api/client/requestOrigin';
 import { callSocketRpc } from '@happier-dev/sync-client';
 import { approveManagedMachineEnrollment, respondToManagedInstallation } from '@happier-dev/protocol/machines/managed/installationResponse';
 import { ManagedAcceptedV1Schema, ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -68,7 +69,7 @@ export function createCliManagedInstallationRespond(params: Readonly<{
                 connectTimeoutMs: resolveSessionControlSocketConnectTimeoutMs(), signal,
             }, async (socket, connect, requestSignal) => {
                 await connect();
-                return parseResponse(await callSocketRpc({ socket, target: { kind: 'machine', id: response.controller!.machineId },
+                return parseResponse(await callSocketRpc({ origin: cliRequestOrigin(), socket, target: { kind: 'machine', id: response.controller!.machineId },
                     method: RPC_METHODS.CAPABILITIES_INVOKE,
                     params: { id: 'tool.systemTasks', method: 'respond', params: response },
                     content: { mode: 'plain' }, timeoutMs: null, signal: requestSignal }));

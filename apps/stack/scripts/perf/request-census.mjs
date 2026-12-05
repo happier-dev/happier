@@ -11,7 +11,10 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { deflateRawSync } from 'node:zlib';
-import { networkRouteClass, safeUrl, socketFrameClassification } from './analysis.mjs';
+import { randomBytes } from 'node:crypto';
+import { RPC_METHODS } from '../../../../packages/protocol/src/rpc/methods.ts';
+import { compactRequestOriginFrame, encodeRequestOrigin, readRequestOrigin, REQUEST_ORIGIN_HEADER } from '../../../../packages/protocol/src/telemetryRequestOrigin.ts';
+import { networkRouteClass, requestFingerprint, safeUrl, socketFrameClassification } from './analysis.mjs';
 
 // Route classes that materialize collections, including paged reads.
 export const SNAPSHOT_ROUTE_CLASSES = Object.freeze(['session-read-batch', 'session-list', 'organization-full', 'machine-list', 'artifact-list']);
@@ -46,7 +49,8 @@ function summarizeProbe(probe) {
 
 // One flow window: requests started inside it, socket frames received/sent inside
 // it and, when the browser probe ran, the React work it recorded.
-export function summarizeCensusFlow({ requests = [], frames = [], probe = null, preflights = [], assets = [] }) {
+export function summarizeCensusFlow({ flow = 'unspecified', requests = [], frames = [], probe = null, preflights = [], assets = [],
+  pushWindows = [], usableAt = null }) {
   const routes = {}, routeClasses = {}, socket = {}, wakeKinds = {}, routeBytes = {}, socketBytes = {}, routeFields = {}, socketFields = {};
   const bytes = { up: 0, httpEncoded: 0, httpDecoded: 0, preflights: preflights.length, preflightEncoded: 0,
     assets: assets.length, assetsCached: 0, assetEncoded: 0, assetDecoded: 0, wsUp: 0, wsDown: 0, wsFramesUp: 0, wsFramesDown: 0, wsDownMaxFrame: 0, wsDownFramesOver1KiB: 0,
@@ -105,7 +109,86 @@ export function summarizeCensusFlow({ requests = [], frames = [], probe = null, 
     }
   }
   const repeatReadsAfterSocket = repeatedReadsAfter(requests, firstSocketEventAt);
-  return { requests: requests.length, socketEvents, snapshotReads, routes, routeClasses, socket, wakeKinds, bytes, routeBytes, socketBytes, repeatReadsAfterSocket, ...(Object.keys(routeFields).length ? { routeFields } : {}), ...(Object.keys(socketFields).length ? { socketFields } : {}), ...summarizeProbe(probe) };
+  const attribution = summarizeRequestAttribution({ flow, requests, frames, pushWindows, usableAt });
+  return { requests: requests.length, socketEvents, snapshotReads, routes, routeClasses, socket, wakeKinds, bytes, routeBytes, socketBytes, repeatReadsAfterSocket, attribution, ...(Object.keys(routeFields).length ? { routeFields } : {}), ...(Object.keys(socketFields).length ? { socketFields } : {}), ...summarizeProbe(probe) };
+}
+
+const knownRpcMethods = new Set(Object.values(RPC_METHODS));
+const readOnlyMethods = new Set(['GET', 'HEAD']);
+const processRoles = new Set(['ui', 'cli', 'daemon', 'session-host']);
+
+function attributedRpcCall(frame, salt) {
+  if (frame.direction !== 'sent' || (frame.opcode ?? 1) !== 1) return null;
+  const payload = frame.payload ?? '';
+  // Client Socket.IO EVENT frames may contain an acknowledgement number.
+  const callPrefix = /^42(?:\d+)?\["rpc-call",/u.exec(payload);
+  if (!callPrefix) return null;
+  try {
+    const [, call] = JSON.parse(payload.slice(payload.indexOf('[')));
+    const method = typeof call?.method === 'string' ? call.method.slice(call.method.indexOf(':') + 1) : '';
+    if (!method) return null;
+    const { traceId, requestId, requestOrigin, ...callContent } = call;
+    return { endpoint: `RPC ${knownRpcMethods.has(method) ? method : 'other'}`,
+      timestamp: frame.timestamp, process: frame.process ?? 'ui', origin: readRequestOrigin(requestOrigin),
+      fingerprint: requestFingerprint({ method: 'RPC', postData: JSON.stringify(callContent) }, salt) };
+  } catch {
+    return null;
+  }
+}
+
+function summarizeRequestAttribution({ flow, requests, frames, pushWindows, usableAt }) {
+  const groups = new Map();
+  const salt = randomBytes(16);
+  const rpcCalls = frames.map(frame => attributedRpcCall(frame, salt)).filter(Boolean);
+  const seenRequests = new Set();
+  const order = request => Number.isFinite(request.timestamp) ? request.timestamp : Infinity;
+  for (const request of [...requests, ...rpcCalls].sort((a, b) => order(a) - order(b))) {
+    const origin = typeof request.origin === 'string' ? readRequestOrigin(request.origin)
+      : request.origin ? readRequestOrigin(encodeRequestOrigin(request.origin)) : undefined;
+    const endpoint = request.endpoint ?? censusRouteKey(request.method, request.url);
+    const process = origin?.process ?? (processRoles.has(request.process) ? request.process : 'unattributed');
+    const owner = origin?.owner ?? 'unattributed';
+    const purpose = origin?.purpose ?? 'unattributed';
+    const callSite = origin?.callSite ?? 'unattributed';
+    const key = JSON.stringify([flow, endpoint, process, owner, purpose, callSite]);
+    const entry = groups.get(key) ?? {
+      row: { flow, endpoint, process, owner, purpose, callSite, count: 0, repeated: 0,
+        fanOutTargets: 0, readsWhilePushOpen: 0, unusedCriticalReads: 0, criticalReadObservations: 0 },
+      targets: new Set(), activePushReads: new Map(),
+    };
+    groups.set(key, entry);
+    entry.row.count++;
+    const readOnly = request.readOnly ?? readOnlyMethods.has(request.method);
+    const exact = Object.hasOwn(request, 'fingerprint') ? request.fingerprint
+      : readOnlyMethods.has(request.method) ? request.url : undefined;
+    const identity = typeof exact === 'string'
+      ? JSON.stringify([request.journeyId ?? flow, process, endpoint, exact]) : undefined;
+    if (identity) {
+      if (seenRequests.has(identity)) entry.row.repeated++;
+      seenRequests.add(identity);
+    }
+    if (!readOnly) continue;
+    // A fan-out candidate needs distinct item paths with a common route shape.
+    if (request.url && censusRouteKey(request.method, request.url).includes('/:id')) {
+      entry.targets.add(new URL(request.url, 'http://relative.invalid').pathname);
+    }
+    if (identity && pushWindows.some(push => push.process === process
+        && request.timestamp >= push.openedAt && request.timestamp < (push.closedAt ?? Infinity))) {
+      entry.activePushReads.set(identity, (entry.activePushReads.get(identity) ?? 0) + 1);
+    }
+    const observation = request.disposition;
+    if (Number.isFinite(usableAt) && observation?.criticalPath
+        && (observation.outcome === 'used' || observation.outcome === 'discarded')
+        && request.timestamp <= usableAt && request.timestamp <= observation.timestamp) {
+      entry.row.criticalReadObservations++;
+      if (observation.outcome === 'discarded' || observation.timestamp > usableAt) entry.row.unusedCriticalReads++;
+    }
+  }
+  return [...groups.values()].map(({ row, targets, activePushReads }) => ({
+    ...row, fanOutTargets: targets.size > 1 ? targets.size : 0,
+    readsWhilePushOpen: [...activePushReads.values()].reduce((sum, count) => sum + (count >= 3 ? count : 0), 0),
+  })).sort((a, b) => [a.flow, a.endpoint, a.process, a.owner, a.purpose, a.callSite].join(' ').localeCompare(
+    [b.flow, b.endpoint, b.process, b.owner, b.purpose, b.callSite].join(' ')));
 }
 
 // Three identical reads after a socket event surface a poll candidate. Timing alone
@@ -239,7 +322,7 @@ const LONG_PROMPT = 'Write the integers from 1 to 400 separated by single spaces
 const STREAM_PROMPT = 'lsl 1 200 30';
 const FIRST_ROW = `[...document.querySelectorAll('[data-testid^="transcript-item-"]')].some(e => e.getClientRects().length > 0)`;
 
-async function attach(cdpEndpoint, pageId, { attribution = false } = {}) {
+async function attach(cdpEndpoint, pageId, { attribution = false, serverOrigin } = {}) {
   const { connectPage } = await import('./cdp.mjs');
   const cdp = await connectPage(cdpEndpoint, pageId);
   await cdp.send('Network.enable');
@@ -250,10 +333,16 @@ async function attach(cdpEndpoint, pageId, { attribution = false } = {}) {
   const probe = `globalThis.__HAPPIER_PERF_CAPTURE_MODE__ = 'counts'; globalThis.__HAPPIER_PERF_DIAGNOSTICS__ = ${attribution};\n`
     + await readFile(new URL('./browser-probe.js', import.meta.url), 'utf8');
   await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: probe });
+  const originFlag = `globalThis.__HAPPIER_PERF_REQUEST_ORIGIN__ = ${JSON.stringify(serverOrigin)}`;
+  const originScript = await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: originFlag });
+  await evaluate(cdp, originFlag);
   // A background tab is a hidden runtime: the app idles it and refuses Home
   // probes, so every count would describe a different program. Keep it in front.
   await cdp.send('Page.bringToFront');
-  return cdp;
+  return { cdp, async clearOrigin() {
+    await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: originScript.identifier });
+    await evaluate(cdp, `if (globalThis.__HAPPIER_PERF_REQUEST_ORIGIN__ === ${JSON.stringify(serverOrigin)}) delete globalThis.__HAPPIER_PERF_REQUEST_ORIGIN__`);
+  } };
 }
 
 // Throughput/latency presets (WebPageTest connectivity profiles), applied through
@@ -289,7 +378,26 @@ const hashBody = async body => {
 
 function recorder(cdp, serverOrigin, { shapes = false } = {}) {
   let window = null, lastRequestAt = Date.now();
-  const inflight = new Map();
+  const inflight = new Map(), push = new Map();
+  let untagged = 0;
+  cdp.on('Network.webSocketCreated', ({ requestId, url }) => {
+    try {
+      const endpoint = new URL(url);
+      const origin = endpoint.origin.replace(/^ws/u, 'http');
+      if (origin === serverOrigin && endpoint.pathname.startsWith('/v1/updates')) push.set(requestId, {});
+    } catch { /* The browser may observe unrelated transports. */ }
+  });
+  cdp.on('Network.webSocketHandshakeResponseReceived', ({ requestId, timestamp, response }) => {
+    if (!push.has(requestId) || response.status !== 101) return;
+    const active = { process: 'ui', openedAt: timestamp };
+    push.set(requestId, active);
+    window?.pushWindows.push(active);
+  });
+  cdp.on('Network.webSocketClosed', ({ requestId, timestamp }) => {
+    const active = push.get(requestId);
+    if (active) active.closedAt = timestamp;
+    push.delete(requestId);
+  });
   const isServer = url => { try { const u = new URL(url); return u.origin === serverOrigin || (/^\/v\d+\//.test(u.pathname) && !u.pathname.endsWith('.bundle')); } catch { return false; } };
   // Engine.IO long-polling carries socket traffic; its bodies are not responses worth hashing.
   const isPolling = url => { try { return new URL(url).pathname.startsWith('/v1/updates'); } catch { return false; } };
@@ -299,6 +407,22 @@ function recorder(cdp, serverOrigin, { shapes = false } = {}) {
     const kind = method === 'OPTIONS' || event.type === 'Preflight' ? 'preflight' : isServer(url) ? 'request' : 'asset';
     if (kind !== 'asset') lastRequestAt = Date.now();
     const row = { method, url, timestamp: event.timestamp, requestBytes: postData ? Buffer.byteLength(postData) : 0, encodedBytes: 0, decodedBytes: 0, cached: false };
+    if (kind === 'request') {
+      const header = Object.entries(event.request.headers ?? {}).find(([name]) => name.toLowerCase() === REQUEST_ORIGIN_HEADER)?.[1];
+      row.origin = readRequestOrigin(header);
+      row.process = 'ui';
+      const identityHeaders = Object.entries(event.request.headers ?? {})
+        .map(([name, value]) => [name.toLowerCase(), value])
+        .filter(([name]) => name !== REQUEST_ORIGIN_HEADER).sort(([a], [b]) => a.localeCompare(b));
+      row.fingerprint = event.request.hasPostData && postData === undefined
+        ? undefined : requestFingerprint(event.request, window.salt, identityHeaders);
+      row.readOnly = !isPolling(url) && (readOnlyMethods.has(method) || /^(?:POST \/v2\/sessions\/read-batch|POST \/v1\/(?:machines\/read-batch|artifacts\/read))$/u.test(censusRouteKey(method, url)));
+      if (!row.origin?.callSite && (untagged++ & 15) === 0) {
+        const callSite = event.initiator?.stack?.callFrames?.map(frame =>
+          compactRequestOriginFrame(`${frame.url}:${frame.lineNumber + 1}:${frame.columnNumber + 1}`)).find(Boolean);
+        if (callSite) row.origin = { process: 'ui', owner: 'unattributed', purpose: 'unattributed', ...row.origin, callSite };
+      }
+    }
     inflight.set(event.requestId, { kind, row, window });
     window[kind === 'request' ? 'requests' : kind === 'preflight' ? 'preflights' : 'assets'].push(row);
   });
@@ -334,8 +458,9 @@ function recorder(cdp, serverOrigin, { shapes = false } = {}) {
     });
   }
   return {
-    async start() {
-      window = { requests: [], preflights: [], assets: [], frames: [], pending: [], startMs: Date.now() }; lastRequestAt = Date.now();
+    async start(flow = window?.flow) {
+      window = { flow, salt: randomBytes(16), requests: [], preflights: [], assets: [], frames: [], pending: [],
+        pushWindows: [...push.values()].filter(active => active.openedAt !== undefined), startMs: Date.now() }; lastRequestAt = Date.now();
       await evaluate(cdp, 'globalThis.__happierPerfProbe?.reset()');
     },
     // A document load replaces the page, so its probe starts counting at the new document.
@@ -387,7 +512,17 @@ const setHidden = (cdp, hidden) => evaluate(cdp, `(() => { const h = ${hidden}; 
 const push = (cdp, path) => evaluate(cdp, `(() => { history.pushState({}, '', ${JSON.stringify(path)}); dispatchEvent(new PopStateEvent('popstate', { state: {} })); return true; })()`);
 
 async function runLive(options) {
-  const cdp = await attach(options.cdp, options['page-id'], { attribution: Boolean(options.attribution) });
+  const { cdp, clearOrigin } = await attach(options.cdp, options['page-id'], {
+    attribution: Boolean(options.attribution), serverOrigin: new URL(options.server).origin,
+  });
+  try {
+    return await runAttached(options, cdp);
+  } finally {
+    try { await clearOrigin(); } finally { cdp.close(); }
+  }
+}
+
+async function runAttached(options, cdp) {
   const rec = recorder(cdp, new URL(options.server).origin, { shapes: Boolean(options.shapes) });
   if (options.throttle) {
     const profile = THROTTLE_PROFILES[options.throttle];
@@ -402,7 +537,7 @@ async function runLive(options) {
     if (!selected.includes(flow)) return;
     process.stdout.write(`${flow} ... `);
     await cdp.send('Page.bringToFront');
-    await rec.start();
+    await rec.start(flow);
     try {
       const detail = await action();
       if (await evaluate(cdp, 'document.visibilityState') !== 'visible') throw new Error('page was hidden during the flow');
@@ -533,7 +668,6 @@ async function runLive(options) {
     await setHidden(cdp, false);
     return { awayMs, ...(await settle()) };
   });
-  cdp.close();
   return { at: new Date().toISOString(), ui: new URL(options.ui).origin, flows };
 }
 
@@ -563,6 +697,20 @@ export function formatBytesTable(run) {
   return lines.join('\n');
 }
 
+export function formatAttributionTable(run) {
+  const lines = [
+    '| flow | endpoint | process | owner | purpose | call site | count | repeated | fan-out targets | reads while push open | critical reads unused before usable / observed |',
+    '|---|---|---|---|---|---|---:|---:|---:|---:|---:|',
+  ];
+  for (const flow of Object.values(run.flows)) {
+    for (const row of flow.attribution ?? []) {
+      const dispositions = row.criticalReadObservations ? `${row.unusedCriticalReads} / ${row.criticalReadObservations}` : 'unobserved';
+      lines.push(`| ${row.flow} | ${row.endpoint} | ${row.process} | ${row.owner} | ${row.purpose} | ${row.callSite} | ${row.count} | ${row.repeated} | ${row.fanOutTargets} | ${row.readsWhilePushOpen} | ${dispositions} |`);
+    }
+  }
+  return lines.length > 2 ? lines.join('\n') : '';
+}
+
 function parseArgs(argv) {
   const options = {};
   for (const arg of argv) {
@@ -590,13 +738,23 @@ async function main() {
   }
   let run;
   if (options.input) run = JSON.parse(await readFile(options.input, 'utf8'));
-  else {
-    if (!options.cdp || !options.ui || !options.server) throw new Error('--cdp, --ui and --server are required (or --input=run.json)');
+  else if (options.observations) {
+    // Fixture collectors can supply local evidence from multiple processes in a
+    // common clock. Only the normal census projection is written.
+    const { flows } = JSON.parse(await readFile(options.observations, 'utf8'));
+    run = { flows: Object.fromEntries(Object.entries(flows).map(([flow, capture]) => [
+      flow, { status: 'ok', ...summarizeCensusFlow({ ...capture, flow }) },
+    ])) };
+    if (options.out) await writeFile(options.out, JSON.stringify(run, null, 1) + '\n', { mode: 0o600 });
+  } else {
+    if (!options.cdp || !options.ui || !options.server) throw new Error('--cdp, --ui and --server are required (or --input=run.json or --observations=capture.json)');
     run = await runLive(options);
     if (options.out) await writeFile(options.out, JSON.stringify(run, null, 1) + '\n', { mode: 0o600 });
   }
   console.log(formatCensusTable(run));
   console.log(formatBytesTable(run));
+  const attribution = formatAttributionTable(run);
+  if (attribution) console.log(attribution);
   if (!options.budgets) return 0;
   const result = checkCensusBudgets(run, JSON.parse(await readFile(options.budgets, 'utf8')));
   for (const row of result.failures) console.log(formatCensusBudgetBreach(row, commitRange));

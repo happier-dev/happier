@@ -1,3 +1,4 @@
+import { uiRequestOrigin } from '@/sync/http/requestOrigin';
 import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import { callSocketRpc } from '@happier-dev/sync-client';
 import { ManagedInstallationResponseV1Schema, type ManagedInstallationResponseV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -40,7 +41,7 @@ export async function invokeManagedInstallationResponse(params: Readonly<{
             }, () => { transferred = true; return transport.release; }), signal });
             try {
                 account.assertCurrent();
-                const raw = await callSocketRpc<unknown>({ randomBytes: getRandomBytes, socket,
+                const raw = await callSocketRpc<unknown>({ origin: uiRequestOrigin(), randomBytes: getRandomBytes, socket,
                     target: { kind: 'machine', id: controller.machineId }, method: RPC_METHODS.CAPABILITIES_INVOKE,
                     params: { id: 'tool.systemTasks', method: 'respond', params: input }, content: { mode: 'plain' },
                     timeoutMs: null, signal, onIssued: () => account.assertCurrent() });

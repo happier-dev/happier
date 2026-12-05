@@ -7,13 +7,18 @@ import { encodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION
   EXTERNAL_ACTION_HTTP_BODY_HEADER_V1, EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1,
   EXTERNAL_ACTION_HTTP_READ_BODY_MARKER_V1 } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 
-const privateActionProofHeaders = new Set(EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1);
+import { encodeRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
+import { cliRequestOrigin } from './requestOrigin';
+
+const privateActionProofHeaders = new Set([...EXTERNAL_ACTION_HTTP_PROOF_HEADERS_V1, REQUEST_ORIGIN_HEADER]);
 
 function carriesExecutionAuthorization(value: unknown): boolean {
   return typeof value === 'string' && value.length > 0;
 }
 
 function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | undefined) {
+  const attribution = config?.headers && Object.keys(config.headers).some(key => key.toLowerCase() === REQUEST_ORIGIN_HEADER)
+    ? undefined : encodeRequestOrigin(cliRequestOrigin());
   let executionProof: 'header' | 'body' | false | undefined;
   let requestUrl: string | undefined;
   let method = config?.method ?? client.defaults.method ?? 'GET';
@@ -21,6 +26,7 @@ function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | undefi
   const beforeRedirect = config?.beforeRedirect ?? client.defaults.beforeRedirect;
   const transforms = config?.transformRequest ?? client.defaults.transformRequest;
   const frameAuthorization: AxiosRequestTransformer = function (data, headers) {
+    if (attribution && !headers.has(REQUEST_ORIGIN_HEADER)) headers.set(REQUEST_ORIGIN_HEADER, attribution);
     const logicalMethod = (this.method ?? 'get').toLowerCase();
     executionProof = carriesExecutionAuthorization(headers.get(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)) ? 'header' : false;
     if (!['get', 'post', 'put', 'patch', 'delete'].includes(logicalMethod)) return data;

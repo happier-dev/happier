@@ -176,6 +176,29 @@ describe('structured errors', () => {
     },
   );
 
+  it('projects only code attribution from the request origin header', () => {
+    const output: string[] = [];
+    const logger = structuredErrorLogger;
+    const previousLevel = logger.level;
+    const stream = Reflect.get(logger, pino.symbols.streamSym);
+    logger.level = 'info';
+    Reflect.set(logger, pino.symbols.streamSym, { write: (chunk: string) => output.push(chunk) });
+    try {
+      const trace = 'b7fe7c95-e68f-47b6-bf5d-5eae2c1fcb4a';
+      const request = { url: '/v2/changes', headers: {
+        'x-happier-request-origin': `1;ui;account-changes;read-catchup-page;sync/api/session/apiChanges.ts#fetchChanges;${trace}`,
+        authorization: 'PRIVATE_SENTINEL',
+      } };
+      logger.info({ req: request, res: { statusCode: 200, request } }, 'request completed');
+      const record = JSON.parse(output.join(''));
+      expect(record.req.requestOrigin).toEqual({ process: 'ui', owner: 'account-changes', purpose: 'read-catchup-page',
+        callSite: 'sync/api/session/apiChanges.ts#fetchChanges' });
+      expect(record.res.requestOrigin).toEqual(record.req.requestOrigin);
+      expect(output.join('')).not.toContain(trace);
+      expect(output.join('')).not.toContain('PRIVATE_SENTINEL');
+    } finally { Reflect.set(logger, pino.symbols.streamSym, stream); logger.level = previousLevel; }
+  });
+
   it('preserves non-enumerable error details under the existing error field', async () => {
     setBunRuntime(true);
     const logger = structuredErrorLogger;

@@ -11,9 +11,15 @@ import { runNodeCapture } from '../apps/stack/scripts/testkit/core/run_node_capt
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const oxlint = join(repoRoot, 'node_modules/oxlint/bin/oxlint');
 
+async function copyLintConfig(fixture) {
+  await mkdir(fixture.path('scripts'), { recursive: true });
+  await Promise.all(['.oxlintrc.json', 'scripts/request-origin-lint.mjs'].map(file =>
+    copyFile(join(repoRoot, file), fixture.path(file))));
+}
+
 test('UI protocol imports use published subpaths while other packages may use the root', async (t) => {
   const fixture = await createTempFixture(t, { prefix: 'happier-protocol-import-policy-' });
-  await copyFile(join(repoRoot, '.oxlintrc.json'), fixture.path('.oxlintrc.json'));
+  await copyLintConfig(fixture);
   await mkdir(fixture.path('apps/ui/sources'), { recursive: true });
   await mkdir(fixture.path('packages/example'), { recursive: true });
   await writeFile(fixture.path('apps/ui/sources/root.ts'), "import { Value } from '@happier-dev/protocol';\nexport { Value };\n");
@@ -32,10 +38,7 @@ test('root lint policy catches defects in authored code and both UI contribution
   const fixture = await createTempFixture(t, {
     prefix: 'happier-oxlint-policy-',
   });
-  await copyFile(
-    join(repoRoot, '.oxlintrc.json'),
-    fixture.path('.oxlintrc.json'),
-  );
+  await copyLintConfig(fixture);
   await mkdir(fixture.path('apps/ui/sources'), { recursive: true });
   await mkdir(fixture.path('scripts/build'), { recursive: true });
   await mkdir(fixture.path('packages/plugins/example/src/ui'), {
@@ -191,4 +194,26 @@ test('sync fallback owners report failures or explain why their recovery is obse
     for (const line of findSilentSyncCatches(path, content)) findings.push(`${path}:${line}`);
   }
   assert.deepEqual(findings, [], 'report these fallbacks or add a reasoned // fallback: annotation');
+});
+
+test('warns when canonical Home HTTP calls omit a purpose declaration', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-request-origin-policy-' });
+  await copyLintConfig(fixture);
+  await mkdir(fixture.path('apps/ui/sources'), { recursive: true });
+  await mkdir(fixture.path('apps/cli/src'), { recursive: true });
+  await writeFile(fixture.path('apps/ui/sources/fetch.ts'), [
+    "import { serverFetch as read } from '@/sync/http/client';",
+    "void read('/v2/changes');",
+    "void read('/v2/changes', {}, { requestOrigin: CHANGE_PAGE });",
+  ].join('\n'));
+  await writeFile(fixture.path('apps/cli/src/fetch.ts'), [
+    "import home from '@/api/client/credentialAxios';",
+    "void home.get('/v2/changes');",
+    "void home.get('/v2/changes', { headers: { ...requestOriginHeaders(CHANGE_PAGE) } });",
+  ].join('\n'));
+  const result = await runNodeCapture([oxlint, '--format=json'], { cwd: fixture.root });
+  assert.equal(result.code, 0, result.stdout + result.stderr);
+  const diagnostics = JSON.parse(result.stdout).diagnostics;
+  assert.equal(diagnostics.length, 2);
+  assert.ok(diagnostics.every(row => row.code === 'request-origin(declared-purpose)' && row.severity === 'warning'));
 });

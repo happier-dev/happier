@@ -1,3 +1,4 @@
+import { HOME_ORIGIN_PRIVATE_HEADERS, writeHomeRequestOrigin } from '@/sync/http/requestOrigin';
 import { mergeAbortSignals, throwIfAborted } from '@/utils/runtime/abortSignals';
 import { runtimeFetchManualResponse } from '@/utils/system/runtimeFetch';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
@@ -59,6 +60,8 @@ type ReachableFetchParams = Readonly<{
     runtimeOrigin?: string;
     /** Called after reachability/origin guards pass and immediately before dispatch. */
     onIssued?: () => void;
+    requestOrigin?: ServerFetchOptions['requestOrigin'];
+    requestTraceId?: string;
 }>;
 
 export function runtimeFetchWithServerReachability(params: ReachableFetchParams): Promise<Response>;
@@ -104,6 +107,9 @@ async function performReachableFetch<T>(params: ReachableFetchParams, consumeRes
     const headers = compatibility?.status === 'available'
         ? compatibility.headers
         : stripAccountStoredContentCompatibilityHeader(params.init.headers);
+    const transportOrigin = tryParseUrl(params.runtimeOrigin ?? params.serverUrl);
+    writeHomeRequestOrigin(headers, tryParseUrl(params.url, params.runtimeOrigin ?? params.serverUrl),
+        transportOrigin, params.requestOrigin, params.requestTraceId);
     normalizeRequestBodyHeaders(headers, params.init.body);
     const explicitAuthHeader = headers.get('Authorization') ?? '';
     const bearerTokenFromHeader = (() => {
@@ -175,7 +181,7 @@ async function performReachableFetch<T>(params: ReachableFetchParams, consumeRes
         let response: Response;
         try {
             response = await fetchWithCredentialRedirectRefusal(params.url, { ...params.init, headers, signal },
-                (url, init) => runtimeFetchManualResponse(url, init, markIssued));
+                (url, init) => runtimeFetchManualResponse(url, init, markIssued), HOME_ORIGIN_PRIVATE_HEADERS);
         } catch (error) {
             if (issued && !signal?.aborted) reportServerUnreachable(params.serverUrl, error, effectiveToken);
             throw error;

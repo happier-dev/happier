@@ -1,3 +1,4 @@
+import { projectRequestOriginForLog } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from 'node:util';
@@ -1233,6 +1234,8 @@ export function registerSocketRpcHandlers(params: Readonly<{
 
     params.socket.on(SOCKET_RPC_EVENTS.CALL, async (data: unknown, acknowledge?: (response: unknown) => void) => {
         const startedAt = Date.now();
+        const requestOrigin = data && typeof data === 'object'
+            ? projectRequestOriginForLog(Reflect.get(data, 'requestOrigin')) : undefined;
         const parsedRequestId = readOptionalSocketRpcRequestId(data);
         // Diagnostics cannot opt a caller into cancellation. Keep requestId's
         // existing admission/cleanup path, and ignore malformed trace metadata.
@@ -1275,6 +1278,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
         try {
             if (callerTraceId) log({ module: 'websocket-rpc', event: 'rpc-call-received',
                 requestId: callerTraceId, callerSocketId: params.socket.id,
+                ...(requestOrigin ? { requestOrigin } : {}),
             }, 'RPC call received');
             // Runner socket compositions are restricted RPC receivers. A future
             // Runner-originated call needs its own explicit source authority;

@@ -1,3 +1,4 @@
+import { uiRequestOrigin } from '@/sync/http/requestOrigin';
 import { dispatchDemoRpc } from '@/sync/runtime/demoDispatchSlots';
 import {
   callSocketRpc,
@@ -115,6 +116,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
     if (params.signal?.aborted) throw createSocketRpcAbortError();
     if (cryptoContext.encryptionMode === 'plain') {
       return await callSocketRpc<R>({
+        origin: uiRequestOrigin(),
         randomBytes: getRandomBytes,
         socket,
         target: { kind: 'session', id: params.sessionId },
@@ -156,6 +158,7 @@ async function callScopedSessionRpc<R, A>(params: Readonly<{
     }
 
     return await callSocketRpc<R>({
+      origin: uiRequestOrigin(),
       randomBytes: getRandomBytes,
       socket,
       target: { kind: 'session', id: params.sessionId },

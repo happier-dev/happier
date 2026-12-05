@@ -1,3 +1,4 @@
+import { readRequestOrigin } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { createServer } from 'node:http';
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { Server, type Socket as ServerSocket } from 'socket.io';
@@ -55,6 +56,21 @@ afterEach(async () => {
   await destroy?.();
   if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
 });
+it('passes the transport origin over a real Machine RPC without enabling cancellation', async () => {
+  const socket = await setup();
+  const origin = { process: 'daemon', owner: 'session-birth', purpose: 'dispatch-review-child',
+    callSite: 'session/transport/rpc/machineRpc.ts#dispatchRequesterSessionSpawnNewRpc' } as const;
+  const observed: unknown[] = [];
+  server.sockets.sockets.forEach(remote => remote.on('rpc-call', (packet, acknowledge) => {
+    observed.push({ origin: readRequestOrigin(packet.requestOrigin), requestId: packet.requestId, traceId: packet.traceId });
+    acknowledge({ ok: true, result: 'accepted' });
+  }));
+  await expect(callSocketRpc({ socket, target: { kind: 'machine', id: 'target' }, method: RPC_METHODS.SESSION_SPAWN_NEW,
+    params: {}, content: { mode: 'plain' }, origin })).resolves.toBe('accepted');
+  expect(observed).toEqual([{ origin: { ...origin, traceId: observed[0]?.traceId },
+    requestId: undefined, traceId: expect.stringMatching(/^rpc_/) }]);
+});
+
 it.each(['plain', 'e2ee'] as const)('preserves an acknowledged handler failure through the real %s socket transport', async mode => {
   const socket = await setup();
   const content = mode === 'plain' ? { mode: 'plain' } as const : cipher();
@@ -332,7 +348,7 @@ it.each(['plain', 'e2ee'] as const)('retains the teardown root for its captured 
 it.each(['plain', 'e2ee'] as const)('correlates each ordinary %s issuance without opting into cancellation', async mode => {
   const socket = await setup();
   const content = mode === 'plain' ? { mode: 'plain' } as const : cipher();
-  const packets: { traceId?: unknown; requestId?: unknown; timeoutMs?: unknown }[] = [];
+  const packets: { traceId?: unknown; requestId?: unknown; timeoutMs?: unknown; requestOrigin?: unknown }[] = [];
   let cancellations = 0;
   server.sockets.sockets.forEach(remote => {
     remote.on('rpc-cancel', () => { cancellations += 1; });
@@ -354,6 +370,7 @@ it.each(['plain', 'e2ee'] as const)('correlates each ordinary %s issuance withou
   for (const packet of packets) {
     expect(packet).not.toHaveProperty('requestId');
     expect(packet.timeoutMs).toBeNull();
+    expect(readRequestOrigin(packet.requestOrigin)?.traceId).toBe(packet.traceId);
   }
   expect(cancellations).toBe(0);
 });
