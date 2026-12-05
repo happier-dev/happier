@@ -734,6 +734,9 @@ export const DeploymentReceiptGetResultV1Schema = lazyZodSchema(() => z.union([
       targetUrl: z.nullable(z.string()),
       /** The serving runtime has no attached Domain. Older hosts omit this fact. */
       domainless: z.optional(z.literal(true)),
+      machineId: z.optional(DeploymentIdentifierV1Schema),
+      health: z.optional(z.enum(['healthy', 'unhealthy'])),
+      services: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
     })),
     cancellationConsequence: z.optional(DeploymentCancellationConsequenceV1Schema),
     /** Admitted read-time presentation fact. Absent on older readers, never inferred by clients. */

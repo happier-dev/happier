@@ -47,6 +47,7 @@ async function mountOverview(
   admittedReview?: Readonly<{ reviewId: string }>,
   beforePreviewRead?: (signal?: AbortSignal) => Promise<void>,
   environmentsResourcePayload?: Record<string, unknown>,
+  machineDisplayNames?: Readonly<Record<string, string>>,
 ) {
   const transportOptions = {
     pullRequestState: 'open',
@@ -161,6 +162,12 @@ async function mountOverview(
           return { digest };
         },
         openDeployment: ({ request }) => { opened.push(request); },
+        ...(machineDisplayNames ? {
+          readMachineDisplayName: async ({ request: target }) => {
+            const displayName = machineDisplayNames[target.machineId];
+            return displayName ? { status: 'ready' as const, displayName } : { status: 'unavailable' as const };
+          },
+        } : {}),
         executeAction: async ({ action, input: actionInput, signal, requestId }) => {
           if (typeof action === 'string' || actionInput === undefined)
             throw new Error('Expected registered GitHub Action');
@@ -517,5 +524,100 @@ describe('the PR Overview Preview step', () => {
     );
     await vi.waitFor(() => detail.getByText('The ask'));
     expect(previewReads).toHaveLength(0);
+  });
+
+  it('projects Machine, health, and services from the existing receipt read and draws "Machine · health · services" under the preview host', async () => {
+    const { detail, agentRead } = await mountOverview(
+      {
+        operation: 'deploy',
+        domainState: 'active',
+        receiptHealth: ['healthy'],
+        receiptServices: ['web', 'worker', 'postgres'],
+      },
+      'srv_preview',
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { 'preview-machine': 'vps-1' },
+    );
+    await vi.waitFor(() => detail.getByText('pr-1284.example.test'));
+    await vi.waitFor(() => detail.getByText('vps-1 · health check passing · web, worker, postgres'));
+    const projected = GithubPreviewResultV1Schema.parse(await agentRead());
+    expect(projected).toMatchObject({
+      kind: 'preview',
+      previews: [{
+        kind: 'preview',
+        state: 'ready',
+        machineId: 'preview-machine',
+        health: 'healthy',
+        services: ['web', 'worker', 'postgres'],
+      }],
+    });
+  });
+
+  it('draws failing health in the facts line when any member reports unhealthy', async () => {
+    const { detail, agentRead } = await mountOverview(
+      {
+        operation: 'deploy',
+        domainState: 'active',
+        receiptHealth: ['healthy', 'unhealthy'],
+        receiptServices: ['web', 'worker'],
+      },
+      'srv_preview',
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { 'preview-machine': 'vps-1' },
+    );
+    await vi.waitFor(() => detail.getByText('vps-1 · health check failing · web, worker'));
+    const projected = GithubPreviewResultV1Schema.parse(await agentRead());
+    expect(projected).toMatchObject({
+      kind: 'preview',
+      previews: [{ kind: 'preview', health: 'unhealthy' }],
+    });
+  });
+
+  it('omits health cleanly when health is unknown or absent and never renders "—"', async () => {
+    const { detail, agentRead } = await mountOverview(
+      {
+        operation: 'deploy',
+        domainState: 'active',
+        receiptHealth: ['unknown'],
+        receiptServices: ['web', 'worker', 'postgres'],
+      },
+      'srv_preview',
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { 'preview-machine': 'vps-1' },
+    );
+    await vi.waitFor(() => detail.getByText('vps-1 · web, worker, postgres'));
+    await expect(detail.getByText(/—/)).rejects.toThrow();
+    const projected = GithubPreviewResultV1Schema.parse(await agentRead());
+    expect(projected.kind).toBe('preview');
+    if (projected.kind !== 'preview' || projected.previews[0]?.kind !== 'preview') {
+      throw new Error('Expected a ready preview projection');
+    }
+    expect(projected.previews[0].health).toBeUndefined();
+  });
+
+  it('omits Machine cleanly when display name is unavailable instead of leaking raw machineId', async () => {
+    const { detail } = await mountOverview(
+      {
+        operation: 'deploy',
+        domainState: 'active',
+        receiptHealth: ['healthy'],
+        receiptServices: ['web', 'api'],
+      },
+      'srv_preview',
+    );
+    await vi.waitFor(() => detail.getByText('health check passing · web, api'));
+    await expect(detail.getByText(/preview-machine/)).rejects.toThrow();
   });
 });

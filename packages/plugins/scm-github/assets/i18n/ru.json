@@ -1126,6 +1126,8 @@
   "plugins.github.ui.preview.count": "Превью: {count}",
   "plugins.github.ui.preview.open": "Открыть",
   "plugins.github.ui.preview.redeployNote": "Каждый push в {branch} развёртывает его заново · удаляется при закрытии #{number}",
+  "plugins.github.ui.preview.health.healthy": "проверка состояния пройдена",
+  "plugins.github.ui.preview.health.unhealthy": "проверка состояния не пройдена",
   "plugins.github.ui.notifications.title": "Уведомления",
   "plugins.github.ui.notifications.subject": "Подписка и закрепление",
   "plugins.github.ui.notifications.subscribed": "Подписка",

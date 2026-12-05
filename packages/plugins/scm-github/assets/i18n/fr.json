@@ -1126,6 +1126,8 @@
   "plugins.github.ui.preview.count": "{count} aperçus",
   "plugins.github.ui.preview.open": "Ouvrir",
   "plugins.github.ui.preview.redeployNote": "Chaque push sur {branch} le redéploie · supprimé à la fermeture de #{number}",
+  "plugins.github.ui.preview.health.healthy": "vérification d’état réussie",
+  "plugins.github.ui.preview.health.unhealthy": "vérification d’état échouée",
   "plugins.github.ui.notifications.title": "Notifications",
   "plugins.github.ui.notifications.subject": "Abonnement et épingle",
   "plugins.github.ui.notifications.subscribed": "Abonné",

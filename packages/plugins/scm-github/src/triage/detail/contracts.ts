@@ -181,6 +181,12 @@ export const GithubPreviewResultV1Schema = defineProtocolUnion([
           defineProtocolLiteral('outdated'),
         ]),
         targetUrl: defineProtocolUnion([defineProtocolString({ minLength: 1 }), defineProtocolLiteral(null)]),
+        machineId: defineProtocolString({ minLength: 1 }).optional(),
+        health: defineProtocolUnion([
+          defineProtocolLiteral('healthy'),
+          defineProtocolLiteral('unhealthy'),
+        ]).optional(),
+        services: defineProtocolArray(defineProtocolString({ minLength: 1 })).optional(),
         publication: defineProtocolUnion([
           defineProtocolObject({ kind: defineProtocolLiteral('current') }, { policy: 'closed' }),
           defineProtocolObject({ kind: defineProtocolLiteral('unpublished'), input: GithubPullRequestPreviewStatusInputV1Schema }, { policy: 'closed' }),

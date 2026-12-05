@@ -1126,6 +1126,8 @@
   "plugins.github.ui.preview.count": "{count} anteprime",
   "plugins.github.ui.preview.open": "Apri",
   "plugins.github.ui.preview.redeployNote": "Ogni push su {branch} la ridistribuisce · rimossa alla chiusura di #{number}",
+  "plugins.github.ui.preview.health.healthy": "controllo di integrità riuscito",
+  "plugins.github.ui.preview.health.unhealthy": "controllo di integrità non riuscito",
   "plugins.github.ui.notifications.title": "Notifiche",
   "plugins.github.ui.notifications.subject": "Iscrizione e fissaggio",
   "plugins.github.ui.notifications.subscribed": "Iscritto",

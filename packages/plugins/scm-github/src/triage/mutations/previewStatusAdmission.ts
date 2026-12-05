@@ -126,9 +126,10 @@ export async function readGithubPreviewDeployment(request: Pick<Request, 'server
   if (!isOwnServerPreviewTargetV1(templateLink))
     return { kind: 'refused', reason: 'provider_native_preview' };
 
-  const { targetUrl, deployedSha: servingSha } = provenance;
+  const { targetUrl, deployedSha: servingSha, machineId, health, services } = provenance;
   return { kind: 'deployment' as const, environment, deployment: current, provenance, servingSha,
-    state: projectDeploymentPreviewStateV1(current, targetUrl), targetUrl, ...controller };
+    state: projectDeploymentPreviewStateV1(current, targetUrl), targetUrl, ...controller,
+    ...(machineId ? { machineId } : {}), ...(health ? { health } : {}), ...(services?.length ? { services } : {}) };
 }
 
 /** Caller text can assert an address, but only the shared private owner supplies it. */

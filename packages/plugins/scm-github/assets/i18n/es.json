@@ -1126,6 +1126,8 @@
   "plugins.github.ui.preview.count": "{count} vistas previas",
   "plugins.github.ui.preview.open": "Abrir",
   "plugins.github.ui.preview.redeployNote": "Cada push a {branch} la vuelve a desplegar · se elimina cuando se cierra #{number}",
+  "plugins.github.ui.preview.health.healthy": "comprobación de estado correcta",
+  "plugins.github.ui.preview.health.unhealthy": "comprobación de estado fallida",
   "plugins.github.ui.notifications.title": "Notificaciones",
   "plugins.github.ui.notifications.subject": "Suscripción y fijación",
   "plugins.github.ui.notifications.subscribed": "Suscrito",

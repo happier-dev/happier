@@ -9,6 +9,48 @@ import { openDeploymentReceiptForHost } from './readReceiptForHost';
 type Receipt = Extract<z.infer<typeof DeploymentReceiptGetResultV1Schema>, { ok: true }>;
 type OpenedEnvironment = Awaited<ReturnType<typeof readDeploymentEnvironmentForHost>>;
 
+type PreviewHealth = 'healthy' | 'unhealthy';
+
+function nonEmptyServices(values: readonly string[] | undefined): readonly string[] {
+    if (!values || values.length === 0) return [];
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const value of values) {
+        const trimmed = value.trim();
+        if (trimmed.length === 0 || seen.has(trimmed)) continue;
+        seen.add(trimmed);
+        result.push(trimmed);
+    }
+    return result;
+}
+
+/** Project Machine, health, and services synchronously from the already-opened receipt and runtime link. */
+function projectPreviewRuntimeFacts(
+    link: OpenedEnvironment['targetLinks'][number],
+    receiptContent: Awaited<ReturnType<typeof openDeploymentReceiptForHost>>['content'],
+): Readonly<{ machineId?: string; health?: PreviewHealth; services?: readonly string[] }> {
+    const machineId = receiptContent.machines[0] ?? link.machines[0];
+    let health: PreviewHealth | undefined;
+    if (receiptContent.machineResults.length > 0) {
+        if (receiptContent.machineResults.every(member => member.health === 'healthy')) health = 'healthy';
+        else if (receiptContent.machineResults.some(member => member.health === 'unhealthy')) health = 'unhealthy';
+    }
+    const composeServices = receiptContent.sourceIntent?.kind === 'repository'
+        ? receiptContent.sourceIntent.compose?.services
+        : undefined;
+    const services = [
+        nonEmptyServices(receiptContent.ownServer?.approvedInputBasis.services),
+        nonEmptyServices(receiptContent.services),
+        nonEmptyServices(composeServices),
+        nonEmptyServices(receiptContent.images.map(image => image.service)),
+    ].find(list => list.length > 0);
+    return {
+        ...(machineId ? { machineId } : {}),
+        ...(health ? { health } : {}),
+        ...(services ? { services } : {}),
+    };
+}
+
 /** A live child owns its selected runtime. A completed teardown owns only its exact retained link. */
 function findDeploymentPreviewReceiptRuntimeLinkV1(
     environment: OpenedEnvironment['environment'],
@@ -48,7 +90,8 @@ export async function readDeploymentPreviewStatusForHost(
         || environment.previewTargetLinkId !== preview.runtimeTargetLinkId
         || environment.previewPullRequestId !== preview.pullRequestId) return detail;
 
-    const { sourceIntent } = (await openDeploymentReceiptForHost(receipt, context, host)).content;
+    const receiptContent = (await openDeploymentReceiptForHost(receipt, context, host)).content;
+    const { sourceIntent } = receiptContent;
     if (sourceIntent?.kind !== 'repository' || !sourceIntent.sha || sourceIntent.projectSourceId !== environment.projectSourceId
         || sourceIntent.pullRequestHead?.number !== preview.pullRequestNumber) return detail;
 
@@ -74,9 +117,11 @@ export async function readDeploymentPreviewStatusForHost(
             cursor = page.nextCursor ?? undefined;
         } while (targetUrl === null && cursor !== undefined);
     }
+    const runtimeFacts = projectPreviewRuntimeFacts(link, receiptContent);
     return DeploymentReceiptGetResultV1Schema.parse({ ...detail, previewStatus: {
         templateEnvironmentId: preview.templateEnvironmentId, runtimeTargetLinkId: preview.runtimeTargetLinkId,
         repository: preview.repository, pullRequestId: preview.pullRequestId, pullRequestNumber: preview.pullRequestNumber,
         deployedSha: sourceIntent.sha, targetUrl, ...(domainless ? { domainless: true } : {}),
+        ...runtimeFacts,
     } });
 }

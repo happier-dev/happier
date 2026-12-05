@@ -1126,6 +1126,8 @@
   "plugins.github.ui.preview.count": "{count} pré-visualizações",
   "plugins.github.ui.preview.open": "Abrir",
   "plugins.github.ui.preview.redeployNote": "Cada push para {branch} a reimplanta · removida quando #{number} for fechado",
+  "plugins.github.ui.preview.health.healthy": "verificação de saúde aprovada",
+  "plugins.github.ui.preview.health.unhealthy": "verificação de saúde falhou",
   "plugins.github.ui.notifications.title": "Notificações",
   "plugins.github.ui.notifications.subject": "Inscrição e fixação",
   "plugins.github.ui.notifications.subscribed": "Subscrito",

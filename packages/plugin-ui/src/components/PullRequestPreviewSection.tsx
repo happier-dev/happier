@@ -18,6 +18,7 @@ import { Step } from './Step.js';
 import { Text } from './Text.js';
 
 type PreviewState = 'needsApproval' | 'deploying' | 'ready' | 'failed' | 'removed' | 'outdated';
+type PreviewHealth = 'healthy' | 'unhealthy';
 type Controller = ReturnType<typeof ProtocolDeploymentControllerAvailabilityV1Schema.parse>;
 type Environment = Readonly<{ environmentId: string; controller?: Controller }>;
 
@@ -30,6 +31,10 @@ export type PullRequestPreviewChild<Failure = unknown> = Environment & (
       servingSha: string;
       state: PreviewState;
       targetUrl: string | null;
+      machineId?: string;
+      machineName?: string;
+      health?: PreviewHealth;
+      services?: readonly string[];
     }>
 );
 
@@ -55,7 +60,7 @@ type MarkerState = 'passed' | 'failed' | 'running' | 'open';
 type OpenDeployment = (request: Omit<OpenDeploymentRequest, 'serverId'>) => void;
 type ChildPresentation<Failure, Child extends PullRequestPreviewChild<Failure>> = Pick<
   PullRequestPreviewSectionProps<Failure, Child>, 'closed' | 'text' | 'describeFailure' | 'renderFailureDetails' | 'renderPublication'
-  | 'pullRequest'> & Readonly<{ child: Child; headSha: string; open: OpenDeployment | null; grouped: boolean }>;
+  | 'pullRequest' | 'serverId'> & Readonly<{ child: Child; headSha: string; open: OpenDeployment | null; grouped: boolean }>;
 
 const shortSha = (sha: string): string => sha.slice(0, 7);
 
@@ -268,7 +273,7 @@ function PreviewDetail<Failure, Child extends PullRequestPreviewChild<Failure>>(
   const grouped = result.previews.length > 1;
   const trailing = grouped ? text('preview.count', '{count} previews', { count: result.previews.length }) : label;
   const rows = result.previews.map(child => previewRows({ ...childProps,
-    child, grouped, headSha: result.headSha, text, open }));
+    child, grouped, headSha: result.headSha, serverId, text, open }));
   const details = result.previews.map(child => child.kind === 'unavailable' && childProps.renderFailureDetails
     ? <React.Fragment key={child.environmentId}>{childProps.renderFailureDetails(child.failure)}</React.Fragment> : null);
   const redeploys = result.previews.some(child => childPhase(child) === 'ready' && !needsCleanup(child, childProps.closed));
@@ -298,9 +303,10 @@ function redeployNote(text: PluginTranslate, pullRequest: PullRequestPreviewSect
 
 /** A preview's rows inside its pull request's card: the address when it is live, else the one sentence that leads; null when it has nothing past the step's sentence. */
 function previewRows<Failure, Child extends PullRequestPreviewChild<Failure>>({
-  child, grouped, headSha, closed, open, text, describeFailure, renderPublication, pullRequest,
+  child, grouped, headSha, serverId, closed, open, text, describeFailure, renderPublication, pullRequest,
 }: ChildPresentation<Failure, Child>): React.ReactElement | null {
-  const url = child.kind === 'preview' && child.state === 'ready' ? child.targetUrl : null;
+  const readyChild = child.kind === 'preview' && child.state === 'ready' ? child : null;
+  const url = readyChild ? readyChild.targetUrl : null;
   const cleanup = needsCleanup(child, closed);
   const phase = childPhase(child);
   const removedReason = phase === 'removed' && pullRequest
@@ -315,8 +321,8 @@ function previewRows<Failure, Child extends PullRequestPreviewChild<Failure>>({
   if (url === null && !sentence && !controllerUnavailable && publication === null) return null;
   return (
     <React.Fragment key={child.environmentId}>
-      {url !== null
-        ? <PreviewAddressRow url={url} logs={cleanup ? null : next} text={text} />
+      {url !== null && readyChild !== null
+        ? <PreviewAddressRow url={url} child={readyChild} serverId={serverId} logs={cleanup ? null : next} text={text} />
         : sentence
           ? <Item title={grouped ? previewSentence(text, child) : reason ?? previewSentence(text, child)}
               {...(grouped && reason !== null ? { subtitle: reason } : {})} accessoryWraps
@@ -375,13 +381,71 @@ function previewHost(url: string): string {
   return url.replace(/^[a-z][a-z0-9+.-]*:\/\//iu, '').replace(/\/$/u, '');
 }
 
+/** Resolve a Machine's display name from the host's already-observed Machine store (zero network requests). */
+function useMachineDisplayName(serverId: string | null, machineId: string | null): string | null {
+  const host = usePluginHostApi();
+  const offered = host.version().methods.includes('readMachineDisplayName');
+  const [displayName, setDisplayName] = React.useState<string | null>(null);
+  React.useEffect(() => {
+    if (!offered || serverId === null || machineId === null) {
+      setDisplayName(null);
+      return undefined;
+    }
+    const controller = new AbortController();
+    void host.readMachineDisplayName({ serverId, machineId }, { signal: controller.signal })
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          setDisplayName(result.status === 'ready' ? result.displayName : null);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setDisplayName(null);
+      });
+    return () => { controller.abort(); };
+  }, [host, offered, serverId, machineId]);
+  return displayName;
+}
+
+/** Format "Machine · health · services" under the preview host (lab d5d/pr), omitting unknown parts rather than emitting "—". */
+function formatPreviewFacts(
+  machine: string | null,
+  health: PreviewHealth | undefined,
+  services: readonly string[] | undefined,
+  text: PluginTranslate,
+): string | null {
+  const parts: string[] = [];
+  if (machine !== null && machine.trim().length > 0) parts.push(machine.trim());
+  if (health === 'healthy') parts.push(text('preview.health.healthy', 'health check passing'));
+  else if (health === 'unhealthy') parts.push(text('preview.health.unhealthy', 'health check failing'));
+  const serviceNames = (services ?? []).map(name => name.trim()).filter(name => name.length > 0);
+  if (serviceNames.length > 0) parts.push(serviceNames.join(', '));
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
 /** A ready preview's address: the URL comes only from the read owner's ready fact. */
 function PreviewAddressRow({
-  url, logs, text,
-}: Readonly<{ url: string; logs: React.ReactNode; text: PluginTranslate }>): React.ReactElement {
+  url, child, serverId, logs, text,
+}: Readonly<{
+  url: string;
+  child: Extract<PullRequestPreviewChild, { kind: 'preview' }>;
+  serverId: string | null;
+  logs: React.ReactNode;
+  text: PluginTranslate;
+}>): React.ReactElement {
+  const resolvedMachineName = useMachineDisplayName(
+    serverId,
+    child.machineName ? null : (child.machineId ?? null),
+  );
+  const facts = formatPreviewFacts(
+    child.machineName ?? resolvedMachineName,
+    child.health,
+    child.services,
+    text,
+  );
   return (
     <Item
       title={previewHost(url)}
+      {...(facts !== null ? { subtitle: facts } : {})}
       icon={<Icon name="globe" size="small" tone="secondary" />}
       accessoryWraps
       accessory={

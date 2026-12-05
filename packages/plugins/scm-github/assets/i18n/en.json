@@ -1127,6 +1127,8 @@
   "plugins.github.ui.preview.count": "{count} previews",
   "plugins.github.ui.preview.open": "Open",
   "plugins.github.ui.preview.redeployNote": "Every push to {branch} redeploys it · removed when #{number} closes",
+  "plugins.github.ui.preview.health.healthy": "health check passing",
+  "plugins.github.ui.preview.health.unhealthy": "health check failing",
   "plugins.github.ui.notifications.title": "Notifications",
   "plugins.github.ui.notifications.subject": "Subscription and pin",
   "plugins.github.ui.notifications.subscribed": "Subscribed",

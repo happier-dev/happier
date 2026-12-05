@@ -1126,6 +1126,8 @@
   "plugins.github.ui.preview.count": "{count} previsualitzacions",
   "plugins.github.ui.preview.open": "Obre",
   "plugins.github.ui.preview.redeployNote": "Cada push a {branch} la torna a desplegar · s’elimina quan es tanca #{number}",
+  "plugins.github.ui.preview.health.healthy": "comprovació d’estat correcta",
+  "plugins.github.ui.preview.health.unhealthy": "comprovació d’estat fallida",
   "plugins.github.ui.notifications.title": "Notificacions",
   "plugins.github.ui.notifications.subject": "Subscripció i fixació",
   "plugins.github.ui.notifications.subscribed": "Subscrit",

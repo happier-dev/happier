@@ -1126,6 +1126,8 @@
   "plugins.github.ui.preview.count": "{count} Vorschauen",
   "plugins.github.ui.preview.open": "Öffnen",
   "plugins.github.ui.preview.redeployNote": "Jeder Push auf {branch} stellt sie neu bereit · wird entfernt, wenn #{number} geschlossen wird",
+  "plugins.github.ui.preview.health.healthy": "Health-Check bestanden",
+  "plugins.github.ui.preview.health.unhealthy": "Health-Check fehlgeschlagen",
   "plugins.github.ui.notifications.title": "Benachrichtigungen",
   "plugins.github.ui.notifications.subject": "Abonnement und Anheften",
   "plugins.github.ui.notifications.subscribed": "Abonniert",

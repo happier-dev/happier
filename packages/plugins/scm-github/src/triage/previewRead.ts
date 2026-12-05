@@ -67,6 +67,9 @@ export async function readGithubPreview(input: unknown, context: GithubTriageInv
         return { kind: 'preview' as const, operation: preview.deployment.operation, state, environmentId, deploymentId: preview.deployment.id,
           ...(preview.controller ? { controller: preview.controller } : {}),
           servingSha: preview.servingSha, targetUrl,
+          ...(preview.machineId ? { machineId: preview.machineId } : {}),
+          ...(preview.health ? { health: preview.health } : {}),
+          ...(preview.services ? { services: preview.services } : {}),
           ...(publication ? { publication } : {}) };
       } catch (error) { context.signal.throwIfAborted(); return withActionFailureDiagnostic({ kind: 'unavailable' as const, environmentId,
         failure: classifyGithubPreviewReadFailure('deployment_unavailable', context.requestId, error) },

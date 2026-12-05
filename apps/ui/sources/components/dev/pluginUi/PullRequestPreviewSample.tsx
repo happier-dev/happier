@@ -30,6 +30,13 @@ const preview = (
     state === 'ready'
       ? `https://pr-142${environmentId === 'web' ? '' : `-${environmentId}`}.preview.happier.dev`
       : null,
+  ...(state === 'ready'
+    ? {
+        machineName: 'vps-1',
+        health: 'healthy' as const,
+        services: environmentId === 'web' ? ['web', 'worker', 'postgres'] : [environmentId],
+      }
+    : {}),
   ...extra,
 });
 

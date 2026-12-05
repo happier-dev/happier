@@ -1887,6 +1887,9 @@ export type DeploymentsActionResultById = {
             deployedSha: string;
             targetUrl: null | string;
             domainless?: true | undefined;
+            machineId?: string | undefined;
+            health?: 'healthy' | 'unhealthy' | undefined;
+            services?: string[] | undefined;
         };
         cancellationConsequence?: undefined | {
             kind: 'may-leave-service-down-until-rollback' | 'service-down-until-rollback';

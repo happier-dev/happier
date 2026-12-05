@@ -78,6 +78,8 @@ export function previewStatusTransport(options: Readonly<{
   publicationReadDenied?: boolean; publicationReadFailure?: 'transport' | 'malformed';
   controllerState?: 'available' | 'paused' | 'unknown';
   noReceipt?: boolean; headerOnlyReceipt?: boolean;
+  receiptHealth?: readonly ('unknown' | 'healthy' | 'unhealthy' | 'unverified')[];
+  receiptServices?: readonly string[];
 }> = {}) {
   const childId = options.childId ?? 'preview-child';
   const pullRequestId = options.pullRequestId ?? '1284';
@@ -105,7 +107,7 @@ export function previewStatusTransport(options: Readonly<{
     ...(options.tombstoned && environmentId === childId ? { deletedAtMs: 2 } : {}),
     ...reference(id), createdByAccountId: 'preview-owner', createdAtMs: 1, updatedAtMs: 1 });
   const sourceIntent = { kind: 'repository', projectSourceId: 'preview-source', sourceRevision: 1, sha: OBSERVED_HEAD,
-    compose: { path: 'compose.yaml', services: ['app'], profiles: [] }, pullRequestHead: { number: 1284 } };
+    compose: { path: 'compose.yaml', services: options.receiptServices ? [...options.receiptServices] : ['app'], profiles: [] }, pullRequestHead: { number: 1284 } };
   const provenance = { v: 1, templateEnvironmentId: 'preview-template', runtimeTargetLinkId: 'template-runtime',
     repository, pullRequestId, pullRequestNumber: 1284,
     author: { id: 'preview-author', login: 'preview-author' }, headRepository: repository };
@@ -168,9 +170,18 @@ export function previewStatusTransport(options: Readonly<{
           ? readDeploymentDomainServingUrlV1({ hostname: options.domainHostname ?? 'pr-1284.example.test',
               target: { service: 'app', containerPort: 3000, ...(options.domainPath ? { path: options.domainPath } : {}) } })
           : null;
+        const previewHealth = options.receiptHealth && options.receiptHealth.length > 0
+          ? options.receiptHealth.every(state => state === 'healthy') ? 'healthy' as const
+            : options.receiptHealth.some(state => state === 'unhealthy') ? 'unhealthy' as const
+            : undefined
+          : undefined;
+        const previewServices = options.receiptServices ? [...options.receiptServices] : ['app'];
         return { ok: true, deployment, previewStatus: { templateEnvironmentId: second ? 'preview-second-template' : templateEnvironmentId,
           runtimeTargetLinkId: second ? 'preview-second-template-runtime' : runtimeTargetLinkId,
           repository, pullRequestId, pullRequestNumber, deployedSha: OBSERVED_HEAD, targetUrl,
+          machineId: 'preview-machine',
+          ...(previewHealth ? { health: previewHealth } : {}),
+          ...(previewServices.length > 0 ? { services: previewServices } : {}),
           ...(!second && options.operation === 'deploy' && !options.receiptState && !options.domainState ? { domainless: true } : {}) } };
       }
       if (actionId === 'deployments.domains.list' && request.environmentId === 'preview-second') return { ok: true,
@@ -192,7 +203,22 @@ export function previewStatusTransport(options: Readonly<{
         return { artifact: { artifactId: id, ownerAccountId: 'preview-owner', access: 'owner', publicAudience: 'none',
           header: { kind: receipt ? 'deployment-receipt.v1' : domain ? 'deployment-domain.v1' : 'deployment-environment.v1', title: 'Preview' },
           revision: { headerVersion: 1, bodyVersion: options.artifactRevision ?? 1 }, seq: 1, createdAt: 1, updatedAt: 1,
-          body: JSON.stringify(receipt ? { sourceIntent } : domain
+          body: JSON.stringify(receipt ? {
+            sourceIntent,
+            ...(options.receiptHealth ? {
+              machines: ['preview-machine'],
+              machineResults: options.receiptHealth.map((health, index) => ({
+                machineId: index === 0 ? 'preview-machine' : `preview-machine-${index + 1}`,
+                installationId: `preview-installation-${index + 1}`,
+                activation: 'succeeded',
+                health,
+                steps: [],
+              })),
+            } : {}),
+            ...(options.receiptServices ? {
+              ownServer: { approvedInputBasis: { services: [...options.receiptServices] } },
+            } : {}),
+          } : domain
             ? { hostname: id === 'preview-second-domain-content' ? 'second.example.test' : options.domainHostname ?? 'pr-1284.example.test',
               target: { service: 'app', containerPort: 3000, ...(options.domainPath ? { path: options.domainPath } : {}) } }
             : { previewProvenance: id === 'preview-second-content' ? { ...provenance,

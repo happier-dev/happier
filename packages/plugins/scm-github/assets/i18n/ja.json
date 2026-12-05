@@ -1126,6 +1126,8 @@
   "plugins.github.ui.preview.count": "{count} 件のプレビュー",
   "plugins.github.ui.preview.open": "開く",
   "plugins.github.ui.preview.redeployNote": "{branch} へのプッシュごとに再デプロイ · #{number} がクローズされると削除",
+  "plugins.github.ui.preview.health.healthy": "ヘルスチェック正常",
+  "plugins.github.ui.preview.health.unhealthy": "ヘルスチェック失敗",
   "plugins.github.ui.notifications.title": "通知",
   "plugins.github.ui.notifications.subject": "購読とピン留め",
   "plugins.github.ui.notifications.subscribed": "購読中",

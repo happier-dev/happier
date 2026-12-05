@@ -1126,6 +1126,8 @@
   "plugins.github.ui.preview.count": "{count} 个预览",
   "plugins.github.ui.preview.open": "打开",
   "plugins.github.ui.preview.redeployNote": "每次推送到 {branch} 都会重新部署 · #{number} 关闭时移除",
+  "plugins.github.ui.preview.health.healthy": "健康检查通过",
+  "plugins.github.ui.preview.health.unhealthy": "健康检查失败",
   "plugins.github.ui.notifications.title": "通知",
   "plugins.github.ui.notifications.subject": "订阅和置顶",
   "plugins.github.ui.notifications.subscribed": "已订阅",
