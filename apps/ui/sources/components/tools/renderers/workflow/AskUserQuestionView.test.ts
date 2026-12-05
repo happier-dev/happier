@@ -19,7 +19,7 @@ const setResumeChoice = vi.fn();
 let supportsAnswersInPermission = true;
 let supportsStructuredQuestionAnswersV1 = false;
 let attachedSessionTerminalAvailable = true;
-let attachedSessionTerminalUnavailableReason: 'missing_machine' | 'terminal_disabled' | 'cli_update_required' | null = null;
+let attachedSessionTerminalUnavailableReason: 'missing_machine' | 'terminal_disabled_local' | 'terminal_disabled_server' | 'cli_update_required' | null = null;
 let activeAskUserQuestionRequest: { tool: string; kind?: 'user_action'; source?: string } | null = null;
 let activeAskUserQuestionRequestId = 'toolu_1';
 

@@ -88,8 +88,12 @@ function resolveAttachedTerminalUnavailableMessage(
     switch (reason) {
         case 'missing_machine':
             return t('terminalEmbedded.errors.missingMachineTarget');
-        case 'terminal_disabled':
-            return t('terminalEmbedded.errors.disabled');
+        case 'terminal_disabled_local':
+            return t('terminalEmbedded.errors.disabledLocally');
+        case 'terminal_disabled_server':
+            return t('terminalEmbedded.errors.disabledOnServer');
+        case 'terminal_disabled_unavailable':
+            return t('terminalEmbedded.errors.disabledUnavailable');
         case 'cli_update_required':
             return t('deps.ui.notAvailableUpdateCli');
         default:

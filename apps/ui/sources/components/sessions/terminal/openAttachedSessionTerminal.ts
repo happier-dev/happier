@@ -14,7 +14,9 @@ export type AttachedSessionTerminalUnavailableReason =
     | 'missing_session'
     | 'session_not_attachable'
     | 'missing_machine'
-    | 'terminal_disabled'
+    | 'terminal_disabled_local'
+    | 'terminal_disabled_server'
+    | 'terminal_disabled_unavailable'
     | 'cli_update_required';
 
 /**
@@ -50,7 +52,11 @@ export function useOpenAttachedSessionTerminal(sessionId: string | null): Readon
         : !machineTarget
             ? 'missing_machine'
             : !terminalAvailability.terminalEnabled
-                ? 'terminal_disabled'
+                ? (terminalAvailability.terminalDisabledReason === 'local'
+                    ? 'terminal_disabled_local'
+                    : terminalAvailability.terminalDisabledReason === 'server'
+                        ? 'terminal_disabled_server'
+                        : 'terminal_disabled_unavailable')
                 : machine?.metadata?.daemonTerminalSessionAttachSupported !== true
                     ? 'cli_update_required'
                     : null;

@@ -104,9 +104,15 @@ vi.mock('@/sync/domains/state/storage', () => ({
     }),
 }));
 
+const availabilityState = vi.hoisted(() => ({
+    terminalEnabled: true as boolean,
+    terminalDisabledReason: null as 'local' | 'server' | 'unavailable' | null,
+}));
+
 vi.mock('./useSessionTerminalAvailability', () => ({
     useSessionTerminalAvailability: () => ({
-        terminalEnabled: true,
+        terminalEnabled: availabilityState.terminalEnabled,
+        terminalDisabledReason: availabilityState.terminalDisabledReason,
         dockLocation: 'sidebar',
     }),
 }));
@@ -125,6 +131,8 @@ describe('useOpenAttachedSessionTerminal', () => {
         layoutState.platformOS = 'web';
         cockpitState.registration = null;
         machineState.sessionAttachSupported = true;
+        availabilityState.terminalEnabled = true;
+        availabilityState.terminalDisabledReason = null;
         sessionState.session = {
             id: 'session-1',
             active: true,
@@ -211,6 +219,45 @@ describe('useOpenAttachedSessionTerminal', () => {
         }));
         expect(paneState.openRight).not.toHaveBeenCalled();
         expect(paneState.setRightTab).not.toHaveBeenCalled();
+    });
+
+    it('reports a local disabled reason when the user toggled the feature off', async () => {
+        availabilityState.terminalEnabled = false;
+        availabilityState.terminalDisabledReason = 'local';
+        const { useOpenAttachedSessionTerminal } = await import('./openAttachedSessionTerminal');
+
+        const hook = await renderHook(() => useOpenAttachedSessionTerminal('session-1'));
+
+        expect(hook.getCurrent()).toEqual(expect.objectContaining({
+            available: false,
+            unavailableReason: 'terminal_disabled_local',
+        }));
+    });
+
+    it('reports a server disabled reason when the server operator has the feature off', async () => {
+        availabilityState.terminalEnabled = false;
+        availabilityState.terminalDisabledReason = 'server';
+        const { useOpenAttachedSessionTerminal } = await import('./openAttachedSessionTerminal');
+
+        const hook = await renderHook(() => useOpenAttachedSessionTerminal('session-1'));
+
+        expect(hook.getCurrent()).toEqual(expect.objectContaining({
+            available: false,
+            unavailableReason: 'terminal_disabled_server',
+        }));
+    });
+
+    it('reports an unavailable reason when the terminal is neither user- nor operator-fixable', async () => {
+        availabilityState.terminalEnabled = false;
+        availabilityState.terminalDisabledReason = 'unavailable';
+        const { useOpenAttachedSessionTerminal } = await import('./openAttachedSessionTerminal');
+
+        const hook = await renderHook(() => useOpenAttachedSessionTerminal('session-1'));
+
+        expect(hook.getCurrent()).toEqual(expect.objectContaining({
+            available: false,
+            unavailableReason: 'terminal_disabled_unavailable',
+        }));
     });
 
     it.each([
