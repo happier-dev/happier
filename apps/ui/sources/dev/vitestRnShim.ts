@@ -97,7 +97,14 @@ export async function loadVitestModuleForNodeRequire<T>(
 ): Promise<Readonly<{ module: T; dispose: () => void }>> {
     // Never inspect Vitest's evaluated flag: it is also set for rejected modules.
     // Awaiting the actual import proves that no partial namespace is exposed.
-    const namespace = await load();
+    return installVitestModuleForNodeRequire(moduleUrl, await load());
+}
+
+/** Publish a module whose Vitest import has already settled. */
+export function installVitestModuleForNodeRequire<T>(
+    moduleUrl: URL,
+    namespace: T,
+): Readonly<{ module: T; dispose: () => void }> {
     const { createRequire } = getVitestNodeBuiltin<NodeBuiltinModule>('node:module');
     const { fileURLToPath } = getVitestNodeBuiltin<NodeBuiltinUrl>('node:url');
     const nodeRequire = createRequire(moduleUrl);

@@ -1,0 +1,249 @@
+// Load the Account fixture before modules that depend on its platform boundaries.
+import { ACCOUNT_ID, ACCOUNT_TOKEN, type SyncAccountChangeCatchUpHarness, type SyncAccountChangeWakeSchedulingHarness, account, changesResponse, jsonResponse, restoreTestAccount, syncRuntime } from './accountChangeCatchUpTestFixture';
+import { describe, expect, it } from 'vitest';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { TeamLabelEnvelopeRepairsV1Schema, type TeamLabelEnvelopeBindingV1 } from '@happier-dev/protocol/teams';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { createPrivateLabelClientForAccountContext } from '@/sync/ops/privateLabels/privateLabelClient';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+
+describe('sync AccountChange catch-up projection · Team envelope repair', () => {
+    it.each([
+        { entity: 'team_group', field: 'name' },
+        { entity: 'team_group', field: 'description' },
+        { entity: 'team_credential_resource', field: 'displayName' },
+    ] as const)('automatically distributes an existing $entity $field on the membership-change wake', async ({ entity, field }) => {
+        const credentials = { token: ACCOUNT_TOKEN, secret: encodeBase64(new Uint8Array(32).fill(71), 'base64url') };
+        const owner = await createEncryptionFromAuthCredentials(credentials);
+        const newcomer = await createEncryptionFromAuthCredentials({ token: 'hdr.eyJzdWIiOiJuZXcifQ.sig',
+            secret: encodeBase64(new Uint8Array(32).fill(72), 'base64url') });
+        const recipient = (accountId: string, key: Uint8Array) => ({
+            account: { kind: 'account' as const, accountId, firstName: null, lastName: null, username: null, avatarUrl: null },
+            readiness: { status: 'available' as const, contentPublicKey: encodeBase64(key, 'base64'),
+                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(key) }, envelopeStatus: 'missing' as const,
+        });
+        const binding = { entity, field, id: 'label-before-join' } as TeamLabelEnvelopeBindingV1;
+        const labelClient = createPrivateLabelClientForAccountContext({ accountId: ACCOUNT_ID, isCurrent: () => true,
+            resolveContentEncryptionMode: async () => 'e2ee', decryptEncryptionKey: key => owner.decryptEncryptionKey(key),
+            request: async () => ({ ok: true, body: { contentEncryptionMode: 'e2ee', recipients: [recipient(ACCOUNT_ID, owner.contentDataKey)] } }),
+        });
+        const stored = await labelClient.seal({ owner: { kind: 'team', teamId: 'team-before-join' }, binding, value: 'Saved before join' });
+        if (!stored) throw new Error('Expected sealed fixture');
+        const projection = { content: stored.content, recipientEnvelope: stored.recipients[0]!.envelope };
+        let joined = false;
+        let repaired: ReturnType<typeof TeamLabelEnvelopeRepairsV1Schema.parse> | null = null;
+        await restoreTestAccount({ credentials, accountMode: 'e2ee', physicalRequest: (url, init) => {
+            if (new URL(url).pathname === '/v1/account/encryption/currentness') {
+                return Promise.resolve(jsonResponse(createAccountEncryptionCurrentnessFixtureForCredentials(credentials)));
+            }
+            if (new URL(url).pathname !== '/v2/teams/label-envelopes') return undefined;
+            if (init?.method === 'PATCH') {
+                repaired = TeamLabelEnvelopeRepairsV1Schema.parse(JSON.parse(String(init.body)));
+                return Promise.resolve(jsonResponse({ ok: true }));
+            }
+            return Promise.resolve(jsonResponse({ teams: joined ? [{ teamId: 'team-before-join',
+                labels: [{ binding, label: projection,
+                    recipients: [recipient(ACCOUNT_ID, owner.contentDataKey), recipient('new', newcomer.contentDataKey)] }] }] : [] }));
+        } });
+        joined = true;
+        changesResponse.mockResolvedValueOnce({ changes: [{ cursor: 1, changedAt: 1, kind: 'account',
+            entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: null }], nextCursor: 1 });
+        const runtime = syncRuntime as unknown as SyncAccountChangeCatchUpHarness;
+        await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+        await waitForHomeGovernance(() => expect(repaired).not.toBeNull());
+        const published = TeamLabelEnvelopeRepairsV1Schema.parse(repaired).labels[0]!.label;
+        expect(published.content).toEqual(stored.content);
+        const newEnvelope = published.recipients.find(row => row.accountId === 'new');
+        const reader = createPrivateLabelClientForAccountContext({ accountId: 'new', isCurrent: () => true,
+            resolveContentEncryptionMode: async () => 'e2ee', request: async () => null,
+            decryptEncryptionKey: key => newcomer.decryptEncryptionKey(key) });
+        expect(await reader.open({ binding, label: { content: published.content,
+            recipientEnvelope: newEnvelope?.envelope ?? null }, readPolicy: { kind: 'team-resource' } })).toBe('Saved before join');
+    });
+
+    it('opens a preset for a later Team member after Sessions settles, using one bootstrap census and no preset screen', async () => {
+        const { default: nacl } = await import('tweetnacl');
+        const { openManagedMachinePresetContentV1, sealManagedMachinePresetContentV1 } =
+            await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+        const { MachinePresetActionInputSchemasV1 } = await import('@happier-dev/protocol/machines/managed/machinePresetActionsV1');
+        const managerCredentials = { token: ACCOUNT_TOKEN, secret: encodeBase64(new Uint8Array(32).fill(75), 'base64url') };
+        const manager = await createEncryptionFromAuthCredentials(managerCredentials);
+        const member = nacl.box.keyPair();
+        const censusRecipient = (accountId: string, key: Uint8Array, envelopeStatus: 'missing' | 'prepared') => ({
+            account: { kind: 'account' as const, accountId, name: null, firstName: null, lastName: null, username: null, avatarUrl: null },
+            readiness: { status: 'available' as const, contentPublicKey: encodeBase64(key),
+                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(key) },
+            envelopeStatus,
+        });
+        const author = censusRecipient(ACCOUNT_ID, manager.contentDataKey, 'missing');
+        const homeId = 'srv_owed_preset_fixture';
+        const id = 'existing-team-preset';
+        const sealed = sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee', content: { v: 1, name: 'Saved before join', setup: { scripts: [{ body: 'echo ready' }] } },
+            recipientCensus: [author], randomBytes: nacl.randomBytes });
+        let recipients = [...sealed.recipients];
+        let revision = 0;
+        const openForMember = () => openManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee',
+            content: sealed.content, recipients, accountId: 'later-member', accountKey: member.secretKey });
+        expect(openForMember()).toBeNull();
+
+        const requests: string[] = [];
+        let labelCensuses = 0;
+        const owed = '/v1/machines/presets/recipient-census/owed';
+        const update = '/v1/machines/presets/update';
+        const sessionListStarted = createDeferred<void>();
+        const sessionListReply = createDeferred<Response>();
+        const repairReads: string[] = [];
+        const restore = restoreTestAccount({ credentials: managerCredentials, accountMode: 'e2ee', serverIdentityId: homeId,
+            physicalRequest: (url, init) => {
+                const path = new URL(url).pathname;
+                if (path === '/v2/sessions') {
+                    sessionListStarted.resolve();
+                    return sessionListReply.promise.then(response => response.clone());
+                }
+                if (path.endsWith('/owed')) repairReads.push(path);
+                if (path === '/v1/account/encryption/currentness') {
+                    return Promise.resolve(jsonResponse(createAccountEncryptionCurrentnessFixtureForCredentials(managerCredentials)));
+                }
+                if (path === '/v2/teams/label-envelopes') {
+                    labelCensuses++;
+                    return Promise.resolve(jsonResponse({ teams: [] }));
+                }
+                if (!path.startsWith('/v1/machines/presets/')) return undefined;
+                requests.push(`${init?.method ?? 'GET'} ${path}`);
+                if (path === owed) return Promise.resolve(jsonResponse({ items: revision === 0 ? [{
+                    homeId, id, expectedRevision: revision, recipients,
+                    census: { kind: 'ready', contentEncryptionMode: 'e2ee', recipients: [
+                        { ...author, envelopeStatus: 'prepared' },
+                        censusRecipient('later-member', member.publicKey, 'missing'),
+                    ] },
+                }] : [] }));
+                if (path !== update) return undefined;
+                const parsed = MachinePresetActionInputSchemasV1['machines.presets.update'].parse(JSON.parse(String(init?.body)));
+                expect(parsed).toMatchObject({ homeId, id, expectedRevision: revision });
+                expect(Object.keys(parsed.patch)).toEqual(['recipients']);
+                recipients = parsed.patch.recipients ?? [];
+                revision++;
+                return Promise.resolve(jsonResponse({ kind: 'saved', preset: { id, homeId, revision, content: sealed.content,
+                    contentEncryptionMode: 'e2ee', owner: { kind: 'team', teamId: 'preset-team' }, recipients } }));
+            },
+        });
+        void restore.catch(() => {});
+        const awaitRepairs = async () => {
+            // Restore imports the Engine before starting the held Sessions read.
+            const runtime = syncRuntime as unknown as {
+                teamLabelEnvelopeSync: { awaitQueue(): Promise<void> };
+                teamResourceEnvelopeSync: { awaitQueue(): Promise<void> };
+            };
+            await Promise.all([runtime.teamLabelEnvelopeSync.awaitQueue(), runtime.teamResourceEnvelopeSync.awaitQueue()]);
+        };
+        try {
+            await sessionListStarted.promise;
+            await awaitRepairs();
+            expect(repairReads).toEqual([]);
+            expect(openForMember()).toBeNull();
+        } finally {
+            sessionListReply.resolve(jsonResponse({ sessions: [], nextCursor: null, hasNext: false }));
+            await restore;
+        }
+        await waitForHomeGovernance(() => expect(labelCensuses).toBe(1));
+        await awaitRepairs();
+        expect(repairReads).toEqual([
+            '/v1/account/saved-secrets/resources/envelope-census/owed',
+            '/v1/tasks/recipients/owed',
+            '/v1/artifacts/access/recipients/owed',
+            owed,
+        ]);
+        expect(requests).toEqual([`GET ${owed}`, `POST ${update}`]);
+        expect(openForMember()).toMatchObject({ name: 'Saved before join' });
+    });
+
+    // A Saved Secret shared with a Team before someone joined owes that member an envelope only its
+    // custodian can write. The membership-change wake is when the custodian learns of it, so it asks
+    // the owed census there too, not only when the custodian happens to open Saved Secrets.
+    // Owned Tasks and Artifacts shared with a Team or Group owe later members a key the same way. With nothing
+    // owed, each owner's owed census, including Machine Presets, costs exactly one request.
+    it.each(['e2ee', 'plain'] as const)('asks only usable key holders to repair on boot and a replayed Team change (%s)', async mode => {
+        let failLabelRead = false;
+        const owedReads: string[] = [];
+        const labelReads: string[] = [];
+        const repairReads: string[] = [];
+        const presetOwedPath = '/v1/machines/presets/recipient-census/owed';
+        const expectedRepairReads = [
+            'GET /v1/artifacts/access/recipients/owed',
+            `GET ${presetOwedPath}`,
+            'GET /v1/tasks/recipients/owed',
+        ];
+        const credentials = mode === 'e2ee'
+            ? { token: ACCOUNT_TOKEN, secret: encodeBase64(new Uint8Array(32).fill(73), 'base64url') }
+            : { token: ACCOUNT_TOKEN };
+        await restoreTestAccount({ credentials, accountMode: mode, physicalRequest: (url, init) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/encryption/currentness' && 'secret' in credentials) {
+                return Promise.resolve(jsonResponse(createAccountEncryptionCurrentnessFixtureForCredentials(credentials)));
+            }
+            if (path === '/v2/teams/label-envelopes') {
+                labelReads.push(init?.method ?? 'GET');
+                if (failLabelRead) {
+                    failLabelRead = false;
+                    return Promise.resolve(Response.json({}, { status: 503 }));
+                }
+                return Promise.resolve(jsonResponse({ teams: [] }));
+            }
+            // The Task inventory and any per-resource census are the reverted O(owned) walk; record them too.
+            if (path === '/v1/tasks' || path === presetOwedPath || path.endsWith('/recipients/owed') || path.endsWith('/recipients/census') || path.endsWith('/access/recipients')) {
+                repairReads.push(`${init?.method ?? 'GET'} ${path}`);
+                return Promise.resolve(jsonResponse(path === '/v1/tasks' ? { tasks: [] } : path === presetOwedPath ? { items: [] } : { items: [], nextCursor: null }));
+            }
+            if (path !== '/v1/account/saved-secrets/resources/envelope-census/owed') return undefined;
+            owedReads.push(init?.method ?? 'GET');
+            return Promise.resolve(jsonResponse({ resources: [] }));
+        } });
+        const runtime = syncRuntime as unknown as SyncAccountChangeWakeSchedulingHarness & {
+            teamLabelEnvelopeSync: { awaitQueue(): Promise<void> };
+            teamResourceEnvelopeSync: { awaitQueue(): Promise<void> };
+        };
+        const { getActiveServerAccountScope } = await import('./domains/scope/activeServerAccountScope');
+        await waitForHomeGovernance(() => expect(getActiveServerAccountScope()).not.toBeNull());
+        await Promise.all([runtime.teamLabelEnvelopeSync.awaitQueue(), runtime.teamResourceEnvelopeSync.awaitQueue()]);
+        expect({ labels: labelReads, savedSecrets: owedReads, repaired: repairReads.sort() }).toEqual({
+            labels: mode === 'e2ee' ? ['GET'] : [],
+            savedSecrets: mode === 'e2ee' ? ['GET'] : [],
+            repaired: mode === 'e2ee' ? expectedRepairReads : [],
+        });
+        owedReads.length = 0;
+        labelReads.length = 0;
+        repairReads.length = 0;
+        changesResponse.mockResolvedValueOnce({ changes: [{ cursor: 1, changedAt: 1, kind: 'account',
+            entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: null }], nextCursor: 1 });
+        await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+        if (mode === 'e2ee') await waitForHomeGovernance(() => {
+            expect(owedReads).toEqual(['GET']);
+            expect(repairReads.sort()).toEqual(expectedRepairReads);
+        });
+        await Promise.all([runtime.teamLabelEnvelopeSync.awaitQueue(), runtime.teamResourceEnvelopeSync.awaitQueue()]);
+        expect(labelReads).toEqual(mode === 'e2ee' ? ['GET'] : []);
+        if (mode === 'plain') expect(repairReads).toEqual([]);
+        await runtime.resumeSync('socket-reconnect');
+        await Promise.all([runtime.teamLabelEnvelopeSync.awaitQueue(), runtime.teamResourceEnvelopeSync.awaitQueue()]);
+        expect({ labels: labelReads, savedSecrets: owedReads, repaired: repairReads.sort() }).toEqual({
+            labels: mode === 'e2ee' ? ['GET'] : [], savedSecrets: mode === 'e2ee' ? ['GET'] : [],
+            repaired: mode === 'e2ee' ? expectedRepairReads : [],
+        });
+        labelReads.length = 0;
+        owedReads.length = 0;
+        repairReads.length = 0;
+        failLabelRead = mode === 'e2ee';
+        changesResponse.mockResolvedValueOnce({ changes: [{ cursor: 2, changedAt: 2, kind: 'account',
+            entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: null }], nextCursor: 2 });
+        await runtime.resumeSync('socket-reconnect');
+        await Promise.all([runtime.teamLabelEnvelopeSync.awaitQueue(), runtime.teamResourceEnvelopeSync.awaitQueue()]);
+        expect({ labels: labelReads, savedSecrets: owedReads, repaired: repairReads.sort() }).toEqual({
+            labels: mode === 'e2ee' ? ['GET', 'GET'] : [], savedSecrets: mode === 'e2ee' ? ['GET'] : [],
+            repaired: mode === 'e2ee' ? expectedRepairReads : [],
+        });
+    });
+});
