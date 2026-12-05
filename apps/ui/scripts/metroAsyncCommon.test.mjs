@@ -303,3 +303,75 @@ test('production SPA HTML preloads the shared code route layouts require without
   assert.ok(!html.includes(`href="/app/${routeOnly.filename}"`), 'shared code only some routes use is not preloaded');
   assert.ok(!serializeHtmlWithAssets({ ...params, isExporting: false, devBundleUrl: '/index.bundle' }).includes(chromeUrl));
 });
+
+/** The fixture graph through the app's configured serializer: the same path an export takes, plugins included. */
+async function serializeThroughAppConfig({ platform, dev = false }) {
+  const { serializer } = require('../metro.config.js');
+  const modules = [makeModule('index', [['a', 'async'], ['worker', 'worker']], 'global.entryRan = true;'),
+    makeModule('a', [['shared']]), makeModule('shared'), makeModule('worker', [['shared']])];
+  const ids = new Map();
+  const graph = { dependencies: new Map(modules.map(module => [module.path, module])), entryPoints: new Set([modules[0].path]),
+    transformOptions: { platform, dev, customTransformOptions: { baseUrl: '/app' } } };
+  const { artifacts } = await serializer.customSerializer(modules[0].path, [], graph, {
+    projectRoot: '/serializer-fixture', serverRoot: '/serializer-fixture', dev,
+    runModule: true, modulesOnly: false, includeAsyncPaths: false,
+    processModuleFilter: () => true, shouldAddToIgnoreList: () => false,
+    createModuleId: file => { if (!ids.has(file)) ids.set(file, ids.size); return ids.get(file); },
+    getRunModuleStatement: id => `__r(${JSON.stringify(id)});`,
+    sourceMapUrl: 'https://app.test/app/index.js.map',
+    serializerOptions: { output: 'static', splitChunks: true, exporting: true, includeSourceMaps: true },
+  });
+  return artifacts.filter(asset => asset.type === 'js');
+}
+
+/** Runs one emitted script the way a document does; resolves whether its entry module ran before the script returned. */
+function runScript(script, { url, document }) {
+  // Development web scripts open with Expo's environment prelude.
+  const context = vm.createContext({ __DEV__: false, __METRO_GLOBAL_PREFIX__: '', console, queueMicrotask, document, process: { env: {} } });
+  context.global = context;
+  vm.runInContext(runtimeSource, context);
+  vm.runInContext(script.source, context, { filename: url });
+  return { context, ranAtTopLevel: context.entryRan === true };
+}
+
+const debugIdOf = script => script.source.match(/^\/\/# debugId=(.+)$/m)?.[1];
+
+test('an exported web entry evaluates its modules from a microtask; native and development entries stay at top level', async () => {
+  const entryOf = scripts => scripts.find(script => script.metadata.modulePaths.includes('/serializer-fixture/index.js'));
+  const web = runScript(entryOf(await serializeThroughAppConfig({ platform: 'web' })), { url: 'evaluator.js' });
+  assert.equal(web.ranAtTopLevel, false, 'the web entry must not evaluate modules under its own top-level frame');
+  await null;
+  assert.equal(web.context.entryRan, true, 'the deferred entry runs before any other task');
+
+  for (const variant of [{ platform: 'ios' }, { platform: 'android' }, { platform: 'web', dev: true }]) {
+    const entry = entryOf(await serializeThroughAppConfig(variant));
+    assert.equal(runScript(entry, { url: 'evaluator.js' }).ranAtTopLevel, true, JSON.stringify(variant));
+  }
+});
+
+test('every exported web script registers its debug id under the URL Sentry resolves for its frames; native keeps the Sentry registration', async t => {
+  const sentryRequire = createRequire(require.resolve('@sentry/react-native/package.json'));
+  const { getFilenameToDebugIdMap } = sentryRequire('@sentry/core');
+  const { defaultStackParser } = sentryRequire('@sentry/react');
+  const { createDebugIdSnippet } = require('@sentry/react-native/dist/js/tools/utils');
+  t.after(() => { delete globalThis._sentryDebugIds; });
+
+  const scripts = await serializeThroughAppConfig({ platform: 'web' });
+  assert.ok(scripts.length >= 3, 'fixture emits entry, lazy and worker scripts');
+  const expected = {};
+  globalThis._sentryDebugIds = {};
+  for (const script of scripts) {
+    const url = `https://app.test/app/${script.filename}`;
+    assert.ok(debugIdOf(script), `${script.filename} carries the debug id its source map is uploaded under`);
+    expected[url] = debugIdOf(script);
+    // A worker has no script element; there the registration keeps the captured stack, whose frame is its own URL.
+    const isWorker = script.metadata.modulePaths.includes('/serializer-fixture/worker.js');
+    const { context } = runScript(script, isWorker ? { url } : { url: 'evaluator.js', document: { currentScript: { src: url } } });
+    Object.assign(globalThis._sentryDebugIds, context._sentryDebugIds);
+  }
+  assert.deepEqual(getFilenameToDebugIdMap(defaultStackParser), expected);
+
+  for (const script of await serializeThroughAppConfig({ platform: 'ios' })) {
+    assert.ok(script.source.includes(createDebugIdSnippet(debugIdOf(script))), `${script.filename} keeps Sentry's own registration`);
+  }
+});

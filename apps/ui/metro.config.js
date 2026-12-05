@@ -12,6 +12,8 @@ const { matchPackageExport, substitutePackageExportTarget } = require('../../pac
 const {
   getSentryExpoConfig
 } = require("@sentry/react-native/metro");
+const { getDefaultConfig } = require("expo/metro-config");
+const { keyWebDebugIdsByScriptUrl, runWebModulesFromMicrotask } = require('./scripts/metroWebScriptStart.cjs');
 
 const generatedWorkletModulePrefixes = [
   "react-native-worklets/__generatedWorklets/",
@@ -128,6 +130,11 @@ function resolveGeneratedWorkletsWatchFolders() {
 const config = getSentryExpoConfig(__dirname, {
   // Enable CSS support for web
   isCSSEnabled: true,
+  // Sentry appends its debug-id plugin to this list; the web registration rewrites that module, so it follows it.
+  getDefaultConfig: (projectRoot, options) => getDefaultConfig(projectRoot, {
+    ...options,
+    unstable_beforeAssetSerializationPlugins: [...options.unstable_beforeAssetSerializationPlugins, keyWebDebugIdsByScriptUrl],
+  }),
 });
 
 // METROPOOL 2026-10-25: ~377 MiB/worker, no host-admission Metro share; measured latency knee is 16; MEM's 8-worker trial lowered peaks but slowed bundles.
@@ -184,6 +191,7 @@ const existingGetModulesRunBeforeMainModule = existingSerializer.getModulesRunBe
 const existingCreateModuleIdFactory = existingSerializer.createModuleIdFactory;
 config.serializer = {
   ...existingSerializer,
+  customSerializer: runWebModulesFromMicrotask(existingSerializer.customSerializer),
   getModulesRunBeforeMainModule(dirname) {
     const existingModules = typeof existingGetModulesRunBeforeMainModule === "function"
       ? existingGetModulesRunBeforeMainModule(dirname)
