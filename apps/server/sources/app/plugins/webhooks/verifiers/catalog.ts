@@ -42,7 +42,7 @@ export type PluginWebhookSignedVerifierV1 = Readonly<{
     createVerifier(secret: string, request?: SignatureRequest): PluginWebhookStreamingSignatureVerifierV1;
 }> & Readonly<{
     deliveryIdHeader?: string;
-    readVerifiedBody?(rawBody: Uint8Array, deliveryId?: string): VerifiedWebhookBody | null;
+    readVerifiedBody?(rawBody: Uint8Array, now: Date): VerifiedWebhookBody | null;
 }>;
 
 /**
@@ -201,14 +201,16 @@ const SIGNED_VERIFIERS_V1: Readonly<Record<PluginWebhookSignedVerifierKindV1, Pl
         deliveryIdHeader: 'linear-delivery',
         eventHeader: 'linear-event',
         createVerifier: (secret) => createHmacSha256HexSignatureVerifierV1(secret, SENTRY_SHA256_SIGNATURE_PATTERN),
-        readVerifiedBody(rawBody, deliveryId) {
-            if (!deliveryId) return null;
+        readVerifiedBody(rawBody, now) {
             const parsed = z.object({
                 type: z.enum(['Issue', 'Comment']),
                 actor: z.object({ type: z.literal('user'), id: z.uuid() }),
+                webhookTimestamp: z.number(),
             }).safeParse(parseVerifiedJson(rawBody));
-            return parsed.success ? { providerDeliveryId: deliveryId,
-                sender: { kind: 'linearActorAllowListV1', senderId: parsed.data.actor.id } } : null;
+            if (!parsed.success || !Number.isSafeInteger(parsed.data.webhookTimestamp)
+                || Math.abs(now.getTime() - parsed.data.webhookTimestamp) > 60_000) return null;
+            return { providerDeliveryId: createHash('sha256').update(rawBody).digest('hex'),
+                sender: { kind: 'linearActorAllowListV1', senderId: parsed.data.actor.id } };
         },
     },
     gitlab_token_v1: {

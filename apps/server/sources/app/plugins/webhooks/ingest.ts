@@ -194,7 +194,7 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
                 finalized = true;
                 for (const candidate of verifiers) {
                     if (candidate.verifier.verify(signatureHeader)) {
-                        const body = signed.readVerifiedBody?.(rawBody, headerDeliveryId) ?? null;
+                        const body = signed.readVerifiedBody?.(rawBody, now) ?? null;
                         if (signed.readVerifiedBody && body === null) return null;
                         if (body !== null) {
                             if ('challenge' in body) return { kind: "challenge", challenge: body.challenge };

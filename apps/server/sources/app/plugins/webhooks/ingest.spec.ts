@@ -13,7 +13,10 @@ const signature = (body = BODY) => `sha256=${createHmac("sha256", "secret").upda
 
 describe("plugin webhook durable ingress owner", () => {
     it('admits only a signed Linear delivery from an explicitly allowed user', async () => {
+        const now = new Date('2026-12-05T12:00:00.000Z');
         const base = accountEndpointDependencies();
+        const committedDigests = new Map<string, string>();
+        const onCommittedWake = vi.fn();
         const resolveEndpoint = vi.fn(async (params: Parameters<NonNullable<typeof base.resolveEndpoint>>[0]) => {
             const endpoint = await base.resolveEndpoint(params);
             return endpoint && { ...endpoint, routingPolicy: {
@@ -24,22 +27,34 @@ describe("plugin webhook durable ingress owner", () => {
             findRoute: vi.fn(async () => ({ routeId: 'route-1', verifierKind: 'linear_hmac_sha256_v1' as const,
                 routingKind: 'accountEndpoint' as const, policyVersion: 1 as const })),
             resolveEndpoint,
+            admitDelivery: vi.fn(async (params: Parameters<PluginWebhookIngestDependenciesV1['admitDelivery']>[0]) => {
+                const previous = committedDigests.get(params.deliveryIdentityDigest);
+                if (previous) return { kind: 'duplicate' as const, deliveryId: previous };
+                committedDigests.set(params.deliveryIdentityDigest, 'delivery-1');
+                params.onCommittedWake?.({ accountId: 'account-1', targetMachineId: 'machine-1', accountChangeCursor: 1 });
+                return { kind: 'admitted' as const, deliveryId: 'delivery-1' };
+            }),
         };
         const body = Buffer.from(JSON.stringify({ type: 'Comment', action: 'create', actor: {
-            id: 'b5ea5f1f-8adc-4f52-b4bd-ab4e84cf51ba', type: 'user' }, data: { id: 'comment-1' }, webhookTimestamp: Date.now() }));
-        const ingest = (rawBody: Uint8Array, signature: string) => ingestPluginWebhookV1({
-            opaqueRouteId: 'opaque-1', rawBody,
-            headers: { 'linear-delivery': 'delivery-1', 'linear-event': 'Comment', 'linear-signature': signature },
+            id: 'b5ea5f1f-8adc-4f52-b4bd-ab4e84cf51ba', type: 'user' }, data: { id: 'comment-1' }, webhookTimestamp: now.getTime() }));
+        const ingest = (rawBody: Uint8Array, signature: string, deliveryId = 'delivery-1', receivedAt = now) => ingestPluginWebhookV1({
+            opaqueRouteId: 'opaque-1', rawBody, now: receivedAt, onCommittedWake,
+            headers: { 'linear-delivery': deliveryId, 'linear-event': 'Comment', 'linear-signature': signature },
             dependencies: deps,
         });
         const sign = (rawBody: Uint8Array) => createHmac('sha256', 'secret').update(rawBody).digest('hex');
-        await expect(ingest(body, sign(body))).resolves.toMatchObject({ kind: 'accepted' });
-        expect(deps.admitDelivery).toHaveBeenCalledTimes(1);
+        await expect(ingest(body, sign(body))).resolves.toMatchObject({ kind: 'accepted', duplicate: false });
+        await expect(ingest(body, sign(body), 'changed-unsigned-header')).resolves.toMatchObject({ kind: 'accepted', duplicate: true });
+        expect(onCommittedWake).toHaveBeenCalledTimes(1);
+        expect(deps.admitDelivery).toHaveBeenCalledTimes(2);
+        await expect(ingest(body, sign(body), 'stale-replay', new Date(now.getTime() + 60_001)))
+            .resolves.toMatchObject({ statusCode: 401 });
+        expect(deps.admitDelivery).toHaveBeenCalledTimes(2);
         vi.mocked(deps.admitDelivery).mockClear();
         await expect(ingest(body, sign(Buffer.from('tampered')))).resolves.toMatchObject({ statusCode: 401 });
         expect(deps.admitDelivery).not.toHaveBeenCalled();
         const unlisted = Buffer.from(JSON.stringify({ type: 'Comment', action: 'create', actor: {
-            id: 'aacdca22-6266-4c0a-ab3c-8fa70a26765c', type: 'user' }, data: { id: 'comment-1' }, webhookTimestamp: Date.now() }));
+            id: 'aacdca22-6266-4c0a-ab3c-8fa70a26765c', type: 'user' }, data: { id: 'comment-1' }, webhookTimestamp: now.getTime() }));
         await expect(ingest(unlisted, sign(unlisted))).resolves.toMatchObject({ statusCode: 401 });
         expect(deps.admitDelivery).not.toHaveBeenCalled();
     });
