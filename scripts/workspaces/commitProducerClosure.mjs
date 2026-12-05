@@ -151,8 +151,11 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
       const resolved = ts.resolveModuleName(specifier, resolve(repo, file), options, host,
         resolutionCaches.get(options)).resolvedModule;
       const target = resolved && repoPath(resolved.resolvedFileName);
-      if (!resolved) result = trackedAsset(file, specifier, options) || (!trackedOnly && ignoredOnDisk(file, specifier, options))
-        ? { kind: 'external' } : { kind: 'missing' };
+      if (!resolved) {
+        const asset = trackedAsset(file, specifier, options);
+        result = asset ? { kind: 'asset', path: asset } : !trackedOnly && ignoredOnDisk(file, specifier, options)
+          ? { kind: 'external' } : { kind: 'missing' };
+      }
       else if (blobs.has(target)) result = { kind: 'file', path: target, extension: resolved.extension };
       else if (trackedOnly) result = { kind: 'missing' };
     }
@@ -198,7 +201,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
       const middle = star < 0 ? '' : specifier.slice(head.length, specifier.length - tail.length);
       for (const target of targets) candidates.push(repoPath(resolve(base, target.replace('*', middle))));
     }
-    return candidates.some(path => blobs.has(path));
+    return candidates.find(path => blobs.has(path));
   };
   // Build output (generated routes, dist) is ignored by Git and never a committed producer.
   const ignoredOnDisk = (file, specifier, options) => {
@@ -606,7 +609,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
     return found;
   };
 
-  return { tree: rev, blobs, read, prefetch, resolveImport, optionsFor, workspaces, exportsOf, exportsName, moduleSearchTerms, findings };
+  return { tree: rev, blobs, read, prefetch, resolveImport, optionsFor, workspaces, exportsOf, exportsName, moduleSearchTerms, findings, importsOf };
 }
 
 export function commitChangedPaths({ repo, base, tree }) {
@@ -615,6 +618,39 @@ export function commitChangedPaths({ repo, base, tree }) {
   const paths = [];
   for (let index = 0; index < records.length; index += 2) paths.push({ status: records[index], path: records[index + 1] });
   return paths;
+}
+
+/**
+ * Walk the producer resolver's transitive imports from the packet. A newly
+ * added file can shadow a resolved path or satisfy a previously missing edge.
+ */
+export function commitImportsOverlap({ paths, intervening, preparedTree, replayedTree, readView }) {
+  let frontier = paths.filter(({ status, path }) => status !== 'D' && COMMIT_SOURCE_PATH.test(path)).map(({ path }) => path);
+  if (!frontier.length || !intervening.length) return false;
+  const before = readView(preparedTree);
+  const addedOrRetyped = intervening.some(({ status }) => status === 'A' || status === 'T');
+  const after = addedOrRetyped ? readView(replayedTree) : before;
+  const changed = new Set(intervening.map(({ path }) => path));
+  const seen = new Set(frontier);
+  while (frontier.length) {
+    before.prefetch(frontier);
+    const next = [];
+    for (const file of frontier) {
+      for (const { specifier } of before.importsOf(file).imports) {
+        const target = before.resolveImport(file, specifier);
+        if (changed.has(target.path)) return true;
+        if (addedOrRetyped) {
+          const replayed = after.resolveImport(file, specifier);
+          if (target.kind !== replayed.kind || target.path !== replayed.path || target.extension !== replayed.extension) return true;
+        }
+        if (target.kind !== 'file' || seen.has(target.path) || !COMMIT_SOURCE_PATH.test(target.path)) continue;
+        seen.add(target.path);
+        next.push(target.path);
+      }
+    }
+    frontier = next;
+  }
+  return false;
 }
 
 /** Check packet sources and importers of exports the packet removes from the resulting tree. */

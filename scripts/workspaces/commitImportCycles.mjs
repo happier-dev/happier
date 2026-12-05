@@ -32,7 +32,7 @@ const DECLARATION = /\.d\.[cm]?ts$/u;
 const STATIC_IMPORT = /(?:^|[\n;])[ \t]*(?:import|export)(?![ \t]+type[\s{*])(?:[^'";]*?[\s}*]from)?\s*['"]([^'"\n]+)['"]/gu;
 const IMPORT_REQUIRE = /\bimport\s+[\w$]+\s*=\s*require\(\s*['"]([^'"\n]+)['"]\s*\)/gu;
 
-const RESOLUTION_INPUT = /(?:^|\/)(?:package\.json|tsconfig[^/]*\.json)$/u;
+export const RESOLUTION_INPUT = /(?:^|\/)(?:package\.json|tsconfig[^/]*\.json)$/u;
 // HEAD moves every few minutes and each environment seeds the next, so a short history suffices.
 const RESOLUTION_FILES_KEPT = 24;
 const nul = text => text.split('\0').filter(Boolean);

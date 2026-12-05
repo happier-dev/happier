@@ -510,7 +510,7 @@ async function compareSelectedEntryLoads({ repo, base, tree, installDir, root, s
 }
 
 /** Run the manifest writer's scoped check before publishing the candidate tree. */
-export async function checkCommitBundledPluginManifestFreshness({ repo, tree, paths, env }) {
+export async function checkCommitBundledPluginManifestFreshness({ repo, tree, paths, env, recordInputs }) {
   const selected = new Set(paths.filter(path => !TEST_OR_DOC.test(path)).flatMap(path => {
     const id = /^packages\/plugins\/([a-z0-9-]+)\//u.exec(path)?.[1]
       ?? /^apps\/cli\/assets\/bundled-plugin-manifests\/([a-z0-9-]+)\.json$/u.exec(path)?.[1];
@@ -534,6 +534,7 @@ export async function checkCommitBundledPluginManifestFreshness({ repo, tree, pa
     if (tracked.some(file => file === path || file.startsWith(`${path}/`))) capturePaths.push(path);
   }
 
+  recordInputs?.([...capturePaths, ...harnessPaths]);
   return await withMountedCommitTree({ repo, tree, installDir: repo, root: defaultRoot(),
     paths: capturePaths, env, timings: {}, waitForDependencies: false }, async ({ dir }) => {
     const { deriveRevisionGeneratedInputs } = await import(new URL('apps/stack/scripts/build/source_revision.mjs', tooling).href);
@@ -578,12 +579,15 @@ function sdkGeneratedOutputFindings(result, dir) {
 }
 
 /** Run the owning renderers against the same captured tree the commit gate judges. */
-export async function checkCommitGeneratedOutputFreshness({ repo, tree, paths, env }) {
+export async function checkCommitGeneratedOutputFreshness({ repo, tree, paths, env, recordInputs }) {
   const touched = inputs => paths.some(path => inputs.some(input => path === input || path.startsWith(`${input}/`)));
   const sourceTouched = inputs => paths.some(path => !TEST_OR_DOC.test(path)
     && inputs.some(input => path === input || path.startsWith(`${input}/`)));
   const git = gitAt(repo);
-  const hasWorkspace = path => git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
+  const hasWorkspace = path => {
+    recordInputs?.([path]);
+    return git(['ls-tree', '--name-only', tree, '--', path]).length > 0;
+  };
   const protocolSource = 'packages/protocol/src';
   const sdkSourceTouched = paths.some(path => path.startsWith(`${SDK_ROOT}/src/`)
     && path !== SDK_TOOLCHAIN_OUTPUT && !TEST_OR_DOC.test(path));
@@ -616,6 +620,7 @@ export async function checkCommitGeneratedOutputFreshness({ repo, tree, paths, e
     ...(api ? ['scripts/api-governance', 'scripts/workspaces'] : []),
     ...(toolchain ? SDK_TOOLCHAIN_MANIFESTS : []),
     ...(dto ? ['scripts/workspaces', 'apps/stack/scripts/utils/proc/runtimeImportProbe.mjs'] : [])])];
+  recordInputs?.(capturePaths);
   // Some candidate fixture trees lack optional root config. An absent checked output
   // is different: its producer must see the absence and return a drift finding.
   const tracked = git(['ls-tree', '-r', '--name-only', '-z', tree, '--', ...capturePaths]).toString().split('\0').filter(Boolean);

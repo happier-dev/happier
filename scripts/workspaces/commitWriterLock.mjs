@@ -58,7 +58,7 @@ export async function withCommitLock(options, run) {
 }
 
 async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label = 'commit-gate', arrival, plan,
-  onPublishedHold, restoresHead }, run) {
+  onPublishedHold, restoresHead, refresh }, run) {
   const currentHead = () => git(['rev-parse', '--verify', ref]).trim();
   const withoutLock = async () => await run(moveRef, plan && await plan());
   if (process.platform === 'win32') return await withoutLock();
@@ -71,9 +71,10 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
   const at = Number(arrival);
   const arrived = String(Number.isSafeInteger(at) && at > 0 ? at : Date.now()).padStart(16, '0');
   // Keep the existing sortable ticket spelling so writers already waiting see the priority too.
-  const rank = restoresHead ? '0'.repeat(16) : arrived;
-  const sequence = restoresHead ? arrived : '';
-  const name = `${rank}-${sequence}${basename(draft).slice('.writer-'.length)}`;
+  const priorityPrefix = '0'.repeat(16);
+  const suffix = basename(draft).slice('.writer-'.length);
+  const priorityName = `${priorityPrefix}-${arrived}${suffix}`;
+  let name = restoresHead ? priorityName : `${arrived}-${suffix}`;
   let dir = draft;
   let mark;
   let lock;
@@ -90,8 +91,8 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
     dir = join(queue, name);
 
     const tickets = () => readdirSync(queue).filter(entry => /^\d{16}-\w+$/u.test(entry));
-    const pendingRepair = () => tickets().sort().find(entry => {
-      if (!entry.startsWith('0000000000000000-') || entry >= name) return false;
+    const pendingPriority = () => tickets().sort().find(entry => {
+      if (!entry.startsWith(priorityPrefix) || entry >= name) return false;
       const record = readRecord(join(queue, entry, 'writer'));
       return record?.repo === repo && record.ref === scopeRef && record.restoresHead;
     });
@@ -106,17 +107,14 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
 
     // Dead ordinary writers never delay a live writer. Reap their records outside the ref lock.
     for (const entry of tickets()) {
-      if (entry < name && !entry.startsWith('0000000000000000-')) await pruneTicket(entry, false);
+      if (entry < name && !entry.startsWith(priorityPrefix)) await pruneTicket(entry, false);
     }
     let prepared;
     for (;;) {
-      if (plan && (!prepared || prepared.head !== currentHead())) {
-        if (prepared) console.error('commit gate: prepared ref moved; rechecking before publication');
-        prepared = await plan();
-      }
-      const repair = pendingRepair();
-      if (repair) {
-        await pruneTicket(repair, true);
+      if (plan && !prepared) prepared = await plan();
+      const priority = pendingPriority();
+      if (priority) {
+        await pruneTicket(priority, true);
         continue;
       }
 
@@ -124,9 +122,26 @@ async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label
       const waitingAt = performance.now();
       await flock(repo, lock, ['-x']);
       lockedAt = performance.now();
-      if (!pendingRepair() && (!plan || prepared.head === currentHead())) {
+      if (!pendingPriority()) {
         if (plan) console.error(`commit gate: ref lock acquisition ${Math.round(lockedAt - waitingAt)} ms`);
-        break;
+        const head = plan && currentHead();
+        if (plan && prepared.head !== head) {
+          prepared = refresh && await refresh(prepared, head);
+          if (!prepared) {
+            // Reserve the next publication turn using the same ticket that
+            // already protects verified HEAD repairs. Keep admission outside flock.
+            if (refresh && name !== priorityName) {
+              writeFileSync(join(dir, 'writer'), JSON.stringify({ repo, ref: scopeRef, restoresHead: true }));
+              renameSync(dir, join(queue, priorityName));
+              name = priorityName;
+              dir = join(queue, name);
+            }
+            console.error(refresh
+              ? 'commit gate: prepared ref moved; priority recheck before publication'
+              : 'commit gate: prepared ref moved; rechecking before publication');
+          }
+        }
+        if (!plan || prepared) break;
       }
       closeSync(lock);
       lock = undefined;

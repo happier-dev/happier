@@ -14,7 +14,7 @@ const hasFlock = process.platform !== 'win32' && spawnSync('flock', ['--version'
 
 for (const dependencySucceeds of [false, true]) {
   test(
-    `a source packet publishes while a dependency packet prepares (${dependencySucceeds ? 'rechecks moved HEAD' : 'isolates failure'})`,
+    `a source packet publishes while a dependency packet prepares (${dependencySucceeds ? 'reuses verdict for disjoint HEAD' : 'isolates failure'})`,
     { skip: !hasFlock }, async t => {
     const repo = await mkdtemp(join(tmpdir(), 'happier-exact-commit-gate-'));
     t.after(() => rm(repo, { recursive: true, force: true }));
@@ -103,10 +103,10 @@ for (const dependencySucceeds of [false, true]) {
     }
 
     const dependencyResult = await dependent;
-    assert.equal((await readFile(join(repo, 'dependency-admissions'), 'utf8')).trim(), base + '\n' + clean);
+    assert.equal((await readFile(join(repo, 'dependency-admissions'), 'utf8')).trim(), dependencySucceeds ? base : base + '\n' + clean);
     const capturedDependencyInputs = '{"name":"server","dependencies":{"@fixture/exact":"1.0.0"}}\nlockfileVersion: "9.0"\n';
     const inputTrace = await readFile(calls, 'utf8');
-    assert.equal(inputTrace, 'base\n' + capturedDependencyInputs + 'selected\n' + capturedDependencyInputs);
+    assert.equal(inputTrace, 'base\n' + capturedDependencyInputs + (dependencySucceeds ? '' : 'selected\n' + capturedDependencyInputs));
     if (dependencySucceeds) {
       assert.equal(dependencyResult.status, 0, dependencyResult.output);
       assert.equal(git(['rev-parse', 'HEAD^']), clean);
@@ -118,5 +118,104 @@ for (const dependencySucceeds of [false, true]) {
     }
     assert.match(await readFile(join(repo, 'apps/server/package.json'), 'utf8'), /@fixture\/foreign/u);
     assert.equal(await readFile(join(repo, 'pnpm-lock.yaml'), 'utf8'), '# foreign lockfile\n');
+  });
+}
+
+
+for (const overlap of [false, true]) {
+  test(overlap
+    ? 'a transitive producer change grants priority before the full recheck'
+    : 'unrelated ref advances during preparation do not send a frozen packet back through admission', { skip: !hasFlock }, async t => {
+    const repo = await mkdtemp(join(tmpdir(), 'happier-moving-commit-gate-'));
+    t.after(() => rm(repo, { recursive: true, force: true }));
+    const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+    const write = (name, contents, options) => writeFile(join(repo, name), contents, options);
+    git('init', '--quiet');
+    git('config', 'user.name', 'Commit Gate Fixture');
+    git('config', 'user.email', 'commit-gate@example.invalid');
+    await write('selected.mjs', 'export const selected = 0;\n');
+    await write('middle.mjs', "export { leaf } from './leaf.mjs';\n");
+    await write('leaf.mjs', 'export const leaf = 0;\n');
+    await write('later.txt', 'base\n');
+    await write('unrelated.mjs', 'export const unrelated = 0;\n');
+    git('add', '.');
+    git('commit', '-qm', 'test: base');
+    const base = git('rev-parse', 'HEAD');
+    const ref = git('symbolic-ref', 'HEAD');
+    const selected = "export { leaf as selected } from './middle.mjs';";
+    await write('selected.mjs', selected + '\n');
+    git('add', 'selected.mjs');
+    const candidate = git('commit-tree', git('write-tree'), '-p', base, '-m', 'test: selected');
+    git('read-tree', base);
+    await write('later.txt', 'later\n');
+    git('add', 'later.txt');
+    const later = git('commit-tree', git('write-tree'), '-p', base, '-m', 'test: later writer');
+    git('read-tree', base);
+    await write('selected.mjs', 'export const selected = 2; // other lane working bytes\n');
+    await write('message', 'test: selected\n');
+    await mkdir(join(repo, 'apps/stack/bin'), { recursive: true });
+    await write('apps/stack/bin/hstack-exec', `#!/bin/sh
+set -eu
+while [ "$1" != -- ]; do shift; done; shift
+if [ -n "\${TEST_LATER:-}" ]; then
+  "$@"
+  : > later-prepared
+  exit
+fi
+if [ -f admissions ] && [ -n "$TEST_OVERLAP" ]; then
+  TEST_LATER=1 HAPPIER_COMMIT_GATE_ARRIVED_AT=2 "$TEST_NODE" "$TEST_GATE" \
+    --candidate="$TEST_PEER" --ref="$TEST_REF" --packet="$PWD/later-packet" --message="$PWD/message" > later-log 2>&1 &
+  peer=$!
+  while [ ! -f later-prepared ]; do
+    if ! kill -0 "$peer" 2>/dev/null; then cat later-log >&2; exit 92; fi
+    sleep 0.02
+  done
+fi
+"$@"
+printf '%s\n' admitted >> admissions
+if [ "$(wc -l < admissions)" -eq 1 ]; then
+  for value in 1 2; do
+    path=unrelated.mjs
+    binding=unrelated
+    if [ "$value" = 2 ] && [ -n "$TEST_OVERLAP" ]; then path=leaf.mjs; binding=leaf; fi
+    printf 'export const %s = %s;\n' "$binding" "$value" > "$path"
+    export TEST_CHANGED_PATH="$path"
+    GIT_INDEX_FILE="$PWD/.git/peer-index" flock -x .git/p03-commit-partial.lock sh -ec '
+      git read-tree HEAD
+      git add "$TEST_CHANGED_PATH"
+      parent=$(git rev-parse HEAD)
+      next=$(git commit-tree "$(git write-tree)" -p "$parent" -m "test: unrelated winner")
+      git update-ref HEAD "$next" "$parent"
+      printf "%s\n" "$next" >> winners
+    '
+  done
+fi
+  `, { mode: 0o755 });
+    const env = { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: '1', TEST_OVERLAP: overlap ? 'yes' : '',
+      TEST_NODE: process.execPath, TEST_GATE: gate, TEST_PEER: later, TEST_REF: ref };
+    const child = spawn(process.execPath, [gate, '--candidate=' + candidate, '--ref=' + ref,
+      '--packet=' + join(repo, 'packet'), '--message=' + join(repo, 'message')], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '';
+    for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output += chunk; });
+    const [status] = await once(child, 'close');
+    assert.equal(status, 0, output);
+    const winners = (await readFile(join(repo, 'winners'), 'utf8')).trim().split('\n');
+    assert.equal(winners.length, 2);
+    if (overlap) {
+      const expires = performance.now() + 10_000;
+      while (git('show', 'HEAD:later.txt') !== 'later') {
+        assert.ok(performance.now() < expires, await readFile(join(repo, 'later-log'), 'utf8'));
+        await delay(20);
+      }
+      assert.equal(git('rev-parse', 'HEAD^^'), winners[1]);
+      assert.match(output, /priority recheck before publication/u);
+      assert.equal(git('show', 'HEAD:leaf.mjs'), 'export const leaf = 2;');
+    } else {
+      assert.equal(git('rev-parse', 'HEAD^'), winners[1]);
+      assert.equal(git('show', 'HEAD:unrelated.mjs'), 'export const unrelated = 2;');
+    }
+    assert.equal(git('show', 'HEAD:selected.mjs'), selected);
+    assert.match(await readFile(join(repo, 'selected.mjs'), 'utf8'), /other lane working bytes/u);
+    assert.equal(await readFile(join(repo, 'admissions'), 'utf8'), overlap ? 'admitted\nadmitted\n' : 'admitted\n');
   });
 }
