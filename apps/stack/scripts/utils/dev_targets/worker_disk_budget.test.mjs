@@ -253,6 +253,7 @@ test('admission and maintenance reclaim expired target scratch siblings while re
         await writeFile(join(procRoot, '42/status'), `State:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
         await writeFile(join(procRoot, '42/maps'), '');
         await writeFile(join(procRoot, '42/environ'), '');
+        await writeFile(join(procRoot, '42/cmdline'), '');
         await symlink(held, join(procRoot, '42/cwd'));
         const result = await admitWorkerDiskBudget({ repoDir, cacheBaseDir, scratchRoot, procRoot, maintenance,
           commandClass: 'runtime-build', observeFilesystem: () => ({ device: 'fixture', availableBytes: maintenance ? 1e9 : 0, totalBytes: 2e9 }) });
@@ -342,6 +343,7 @@ test('roomy-worker maintenance preserves held, fresh and unknown runtime-build c
   await mkdir(join(procRoot, '42/fd'), { recursive: true });
   await writeFile(join(procRoot, '42/status'), `State:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
   await writeFile(join(procRoot, '42/environ'), '');
+  await writeFile(join(procRoot, '42/cmdline'), '');
   await writeFile(join(procRoot, '42/maps'), '');
   const old = new Date(Date.now() - 48 * 3600000);
   for (const name of ['linux-x64', 'darwin-arm64', 'store', '.incoming-happier-runtime-build-old', 'unrelated']) {
@@ -436,6 +438,7 @@ test('unknown same-user visibility retains scratch, but other-user processes do 
   await writeFile(join(procRoot, '43/status'), `State:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
   await writeFile(join(procRoot, '43/maps'), '');
   await writeFile(join(procRoot, '43/environ'), '');
+  await writeFile(join(procRoot, '43/cmdline'), '');
   await symlink(held, join(procRoot, '43/cwd'));
   // Procfs inode ownership can differ from the process UID (dumpability).
   // Foreign status UIDs, not this same-user fixture directory, decide visibility.

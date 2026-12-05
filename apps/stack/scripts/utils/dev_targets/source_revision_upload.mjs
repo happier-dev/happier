@@ -1,6 +1,7 @@
 import { lstat, readdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { sourceRevisionUploadFileNamePattern } from './source_revision_upload_paths.mjs';
 
 const entry = './apps/stack/scripts/utils/dev_targets/source_revision_upload.mjs';
 
@@ -15,7 +16,7 @@ export async function sweepSourceRevisionUploads({ root, dryRun = false, procRoo
     if (!(await lstat(root)).isDirectory()) return result;
     candidates = [];
     for (const name of await readdir(root)) {
-      if (!/^source-revision-.+\.json\.gz$/.test(name)) continue;
+      if (!sourceRevisionUploadFileNamePattern.test(name)) continue;
       const path = join(root, name);
       const info = await lstat(path).catch(error => { if (error.code !== 'ENOENT') throw error; });
       if (info?.isFile() && (ownerUid === undefined || info.uid === ownerUid) && info.mtimeMs < cutoff) candidates.push({ path, info });

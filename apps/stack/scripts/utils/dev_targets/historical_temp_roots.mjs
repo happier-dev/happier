@@ -4,6 +4,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { getHappierTempRootForUid, isHappierTempRootForUid, readHappierTempDirOwnerForDirectory, readHappierTempDirOwnerLiveness } from '../../../../../packages/cli-common/tempDirOwnership.mjs';
 import { removeOwnedDirectorySync } from '../fs/fs.mjs';
+import { readSourceRevisionUploadCommandPaths } from './source_revision_upload_paths.mjs';
 
 // Approved historical sweep: legitimate builds run <=3h and watchers <=2h.
 // A full day is the explicit margin, not an admission or execution deadline.
@@ -85,6 +86,7 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pr
         }
       }
       if (bindingsOnly) continue;
+      for (const path of readSourceRevisionUploadCommandPaths(readFileSync(join(processRoot, 'cmdline'), 'utf8').split('\0'))) addBinding(path);
       for (const link of [join(processRoot, 'cwd'), ...readdirSync(join(processRoot, 'fd')).map(fd => join(processRoot, 'fd', fd))]) {
         try {
           const target = readlinkSync(link);

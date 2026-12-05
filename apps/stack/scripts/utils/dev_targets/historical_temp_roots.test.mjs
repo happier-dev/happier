@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile, utimes, symlink, access, rm, link, stat, chmod } from 'node:fs/promises';
@@ -17,6 +18,7 @@ test('historical sweep uses exactly two real process censuses independent of can
       await mkdir(join(proc, '42', 'fd'), { recursive: true });
       await writeFile(join(proc, '42', 'status'), `State:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
       await writeFile(join(proc, '42', 'environ'), '');
+      await writeFile(join(proc, '42', 'cmdline'), '');
       await writeFile(join(proc, '42', 'maps'), '');
       await symlink(root, join(proc, '42', 'cwd'));
       const old = new Date(Date.now() - 48 * 3600000);
@@ -51,6 +53,7 @@ test('final census follows every tree recheck and retains references acquired si
   await mkdir(join(proc, '42', 'fd'), { recursive: true });
   await writeFile(join(proc, '42', 'status'), `State:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
   await writeFile(join(proc, '42', 'environ'), '');
+  await writeFile(join(proc, '42', 'cmdline'), '');
   await writeFile(join(proc, '42', 'maps'), '');
   const cwd = join(proc, '42', 'cwd');
   await symlink(root, cwd);
@@ -128,6 +131,7 @@ test('procfs ESRCH completes custody census while unreadable live processes reta
       await mkdir(join(processRoot, 'fd'), { recursive: true });
       await writeFile(join(processRoot, 'status'), `State:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
       await writeFile(join(processRoot, 'environ'), '');
+      await writeFile(join(processRoot, 'cmdline'), '');
       await writeFile(join(processRoot, 'maps'), '');
       await symlink(root, join(processRoot, 'cwd'));
       const candidate = join(temp, 'hstack-completed');
@@ -198,6 +202,7 @@ test('historical retention reclaims read-only Go-cache trees without changing he
   await mkdir(join(proc, '42', 'fd'), { recursive: true });
   await writeFile(join(proc, '42', 'status'), `State:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
   await writeFile(join(proc, '42', 'environ'), '');
+  await writeFile(join(proc, '42', 'cmdline'), '');
   await writeFile(join(proc, '42', 'maps'), '');
   await mkdir(outside);
   await writeFile(join(outside, 'keep'), 'separately owned data');
@@ -236,6 +241,7 @@ test('same-UID procfs permission denial uses complete read-only observation, nev
   await mkdir(join(proc, '42', 'fd'), { recursive: true });
   await writeFile(join(proc, '42', 'status'), `Name:\tunknown-native\nState:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
   await writeFile(join(proc, '42', 'environ'), `PRIVATE_SECRET=must-not-be-emitted\0TMPDIR=${join(temp, 'happier-inherited')}\0`);
+  await writeFile(join(proc, '42', 'cmdline'), '');
   await writeFile(join(proc, '42', 'maps'), '');
   const old = new Date(Date.now() - 48 * 3600000);
   for (const name of ['happier-old', 'happier-held', 'happier-inherited']) {
@@ -356,6 +362,7 @@ test('historical sweep reclaims only old known roots with no cwd, fd or mapped-f
   await symlink(join(temp, 'happier-fd', 'data'), join(proc, '42', 'fd', '9'));
   await symlink(join(temp, 'yarn--live', 'data'), join(proc, '42', 'fd', '11'));
   await symlink(join(temp, 'happier-collision') + '2/data', join(proc, '42', 'fd', '10'));
+  await writeFile(join(proc, '42', 'cmdline'), '');
   await writeFile(join(proc, '42', 'maps'), `1-2 r--p 0 00:00 1 ${join(temp, 'happier-mapped', 'data')}\n`);
   await utimes(join(temp, 'happier-recent-child', 'data'), new Date(), new Date());
   await utimes(join(temp, 'yarn--recent-child', 'data'), new Date(), new Date());
@@ -400,6 +407,7 @@ test('unavailable fresh process observation settles the sweep and reports retain
   await mkdir(join(proc, '42', 'fd'), { recursive: true });
   await writeFile(join(proc, '42', 'status'), `State:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
   await writeFile(join(proc, '42', 'environ'), '');
+  await writeFile(join(proc, '42', 'cmdline'), '');
   await writeFile(join(proc, '42', 'maps'), '');
   await symlink(root, join(proc, '42', 'cwd'));
   const historical = new Date(Date.now() - 48 * 3600000);
@@ -431,6 +439,7 @@ test('sweep retains inherited TMPDIR and test roots before a detached process fi
   await mkdir(join(proc, '42', 'fd'), { recursive: true });
   await writeFile(join(proc, '42', 'status'), 'State:\tS (sleeping)\n');
   await symlink(root, join(proc, '42', 'cwd'));
+  await writeFile(join(proc, '42', 'cmdline'), '');
   await writeFile(join(proc, '42', 'maps'), '');
   const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
   for (const name of ['hstack-command', 'happier-test']) {
@@ -460,6 +469,7 @@ test('owner-supplied staging candidates reuse historical custody and retain mapp
     await utimes(join(parent, name), old, old);
   }
   await link(join(parent, 'darwin-arm64', 'output'), join(root, 'mapped-output'));
+  await writeFile(join(proc, '42', 'cmdline'), '');
   await writeFile(join(proc, '42', 'maps'), `1-2 r--p 0 00:00 1 ${join(root, 'mapped-output')}\n`);
   await symlink(join(parent, 'unknown'), join(parent, 'linux-x64'));
   const result = reapHistoricalTempRoots(parent, proc, { candidateNames: ['linux-arm64', 'darwin-arm64', 'linux-x64'] });
@@ -529,6 +539,7 @@ test('process census stats each mapped path once and never stats kernel-object d
     await writeFile(join(proc, pid, 'status'), `State:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
     await writeFile(join(proc, pid, 'environ'), '');
     const mapped = pid === '42' ? `1-2 r--p 0 00:00 1 ${join(parent, 'hstack-mapped', 'data')}\n` : '';
+    await writeFile(join(proc, pid, 'cmdline'), '');
     await writeFile(join(proc, pid, 'maps'), `${Array(5).fill(`1-2 r-xp 0 00:00 1 ${library}\n`).join('')}${mapped}`);
     await symlink(root, join(proc, pid, 'cwd'));
     await symlink('socket:[123]', join(proc, pid, 'fd', '3'));

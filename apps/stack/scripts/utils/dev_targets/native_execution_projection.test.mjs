@@ -29,6 +29,7 @@ test('worker maintenance retains sibling mirrors without controller sync inactiv
   await mkdir(join(proc, '42/fd'), { recursive: true });
   await writeFile(join(proc, '42/status'), `State:\tS\nUid:\t${Array(4).fill(process.getuid()).join('\t')}\n`);
   await writeFile(join(proc, '42/environ'), '');
+  await writeFile(join(proc, '42/cmdline'), '');
   await writeFile(join(proc, '42/maps'), '');
   const config = { version: 3, targets: [{ name: 'worker', platform: 'posix', ssh: 'worker', repoDir, cliHomeDir }] };
   const commandTargets = ['expired', 'held', 'fresh', 'invalid-owner'].map(name => resolveCommandRepositoryConfig(config, {

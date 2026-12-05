@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
@@ -56,6 +57,7 @@ test('pre-allocation reclaims oldest registered scratch and preserves process re
   mkdirSync(join(proc, 'fd'), { recursive: true });
   writeFileSync(join(proc, 'status'), `Uid: ${process.getuid()} ${process.getuid()} ${process.getuid()} ${process.getuid()}\n`);
   writeFileSync(join(proc, 'environ'), '');
+  writeFileSync(join(proc, 'cmdline'), '');
   writeFileSync(join(proc, 'maps'), '');
   symlinkSync(cwd, join(proc, 'cwd'));
   symlinkSync(opened, join(proc, 'fd', '10'));
