@@ -5,6 +5,7 @@ import { lstat, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { SESSION_RPC_METHODS, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { projectSocketRpcTargetAcknowledgementV1, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
+import { createRequestOrigin, encodeRequestOrigin } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { createSocketIoManagerStub } from '@/testkit/backends/apiSessionSocketHarness';
 
 // Isolated Happier home: descriptors are written under the active server directory.
@@ -543,6 +544,31 @@ describe('same-machine Session RPC channel (callSessionRpc router)', () => {
       expect(live.seen).toHaveLength(0);
     } finally { await live.retire(); }
     expect(await findDescriptors(`${testHome}/servers`)).toEqual([]);
+  });
+
+  it('accepts request origin without forwarding it and refuses unknown packet fields', async () => {
+    const live = await host();
+    try {
+      const receive = vi.spyOn(live.manager, 'handleRequest');
+      const [file] = await findDescriptors(`${testHome}/servers`);
+      const descriptor = JSON.parse(await readFile(file!, 'utf8'));
+      const packet = {
+        method: `${SESSION}:${SESSION_RPC_METHODS.EXECUTION_RUN_LIST}`,
+        params: { probe: 1 },
+        requestOrigin: encodeRequestOrigin(createRequestOrigin({ process: 'daemon' })),
+      };
+
+      await expect(post(descriptor.endpoint.path, { packet, callerAuthority: 'present_user' })).resolves.toEqual({ status: 200 });
+      expect(receive).toHaveBeenCalledOnce();
+      const [received] = receive.mock.calls[0]!;
+      expect(received).toMatchObject({ method: packet.method, params: packet.params });
+      expect(received).not.toHaveProperty('requestOrigin');
+
+      await expect(post(descriptor.endpoint.path, {
+        packet: { ...packet, unexpectedField: true }, callerAuthority: 'present_user',
+      })).resolves.toEqual({ status: 403 });
+      expect(receive).toHaveBeenCalledOnce();
+    } finally { await live.retire(); }
   });
 
   it('registers a credential the daemon is about to serve in that hosted Session first, so the same turn masks it', async () => {
