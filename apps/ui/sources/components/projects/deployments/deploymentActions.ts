@@ -6,7 +6,7 @@ import { MachineServicesListResultV1Schema } from '@happier-dev/protocol/actions
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { z } from 'zod/mini';
 import type { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DeploymentDomainAttachedVerifyResultV1Schema, DeploymentActionOutputSchemasV1, DeploymentEnvironmentCreateResultV1Schema, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1, type DeploymentHostedEnvironmentCreateInputV1Schema, type DeploymentTargetLinkInputV1, type DeploymentTargetLinkIntentInputV1, type DeploymentTargetLinkProviderIntentInputV1, type DeploymentTargetLinkCreateIntentInputV1, type DeploymentHostedTargetLinkInputV1, type DeploymentEnvironmentHeaderV1, type DeploymentEnvironmentUpdateInputV1, type DeploymentDeployInputV1, type DeploymentRollbackInputV1, type DeploymentTargetUnlinkInputV1, type DeploymentEnvironmentDeleteInputV1, type DeploymentCancelInputV1, type DeploymentRestartInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentDomainAttachedVerifyResultV1Schema, DeploymentActionOutputSchemasV1, DeploymentEnvironmentCreateResultV1Schema, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1, type DeploymentEnvironmentCreationReviewV1, type DeploymentHostedEnvironmentCreateInputV1Schema, type DeploymentTargetLinkInputV1, type DeploymentTargetLinkIntentInputV1, type DeploymentTargetLinkProviderIntentInputV1, type DeploymentTargetLinkCreateIntentInputV1, type DeploymentHostedTargetLinkInputV1, type DeploymentEnvironmentHeaderV1, type DeploymentEnvironmentUpdateInputV1, type DeploymentDeployInputV1, type DeploymentRollbackInputV1, type DeploymentTargetUnlinkInputV1, type DeploymentEnvironmentDeleteInputV1, type DeploymentCancelInputV1, type DeploymentRestartInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentBindingsPatchInputV1, DeploymentTeardownActionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { type DeploymentDeployIntentInputV1, type DeploymentHostedDeployIntentInputV1, type DeploymentHostedRollbackIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import type { DeploymentPromoteIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentPromoteIntentV1';
@@ -39,13 +39,13 @@ import { DeploymentMoveToRepositoryResultV1Schema, type DeploymentMoveToReposito
 import { DeploymentPrepareResultV1Schema, type DeploymentPrepareInputV1 } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import type { DeploymentCreationDefaultsV1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
 
-type PreparedCreate = Omit<DeploymentEnvironmentCreateInputV1, 'serverId' | 'projectSourceId'>;
+export type PreparedCreate = Omit<DeploymentEnvironmentCreateInputV1, 'serverId' | 'projectSourceId'>;
 /** A repository Environment the Home places with no Machine (`controllerMachineId: null`). */
 export type DeploymentUiHostedCreateInput = Omit<z.infer<typeof DeploymentHostedEnvironmentCreateInputV1Schema>, 'serverId' | 'requestKey'>
     & Readonly<{ requestKey?: string }>;
 export type DeploymentUiCreateInput = Omit<DeploymentEnvironmentCreateIntentInputV1,
     'serverId' | 'requestKey' | 'mode'> & Readonly<{ requestKey?: string }>;
-type PreparedLink = Omit<DeploymentTargetLinkInputV1, 'serverId'>;
+export type PreparedLink = Omit<DeploymentTargetLinkInputV1, 'serverId'>;
 /** The parent Action authors native or provider content through its canonical preparation owner. */
 export type DeploymentUiLinkInput = (Omit<DeploymentTargetLinkIntentInputV1, 'serverId' | 'requestKey' | 'source'> & Readonly<{
     source?: Extract<NonNullable<DeploymentTargetLinkIntentInputV1['source']>, { kind: 'host' }>;
@@ -53,7 +53,7 @@ export type DeploymentUiLinkInput = (Omit<DeploymentTargetLinkIntentInputV1, 'se
 }>) | (Omit<DeploymentTargetLinkProviderIntentInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>)
     | (Omit<DeploymentTargetLinkCreateIntentInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>)
     | (Omit<DeploymentHostedTargetLinkInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>);
-type PreparedRollback = Omit<DeploymentRollbackInputV1, 'serverId'>;
+export type PreparedRollback = Omit<DeploymentRollbackInputV1, 'serverId'>;
 /** Only the controller authors teardown candidates, including native resource inventory. */
 export type DeploymentUiTeardownInput = DeploymentTeardownActionInputV1 extends infer T
     ? T extends unknown ? Omit<T, 'serverId'> : never : never;
@@ -77,14 +77,161 @@ export type DeploymentUiTelemetryResult = DeploymentEnvironmentTelemetrySetSucce
 export type DeploymentUiDomainDnsPreviewInput = Omit<DeploymentDomainPreviewInputV1, 'serverId' | 'mode' | 'requestKey'>
     & Readonly<{ requestKey?: string }>;
 
-type DeploymentStepConfirmation = NonNullable<NonNullable<Parameters<typeof createFrontDoorActionExecute>[1]>['presentUserActionConfirmation']>;
+export type DeploymentStepConfirmation = NonNullable<NonNullable<Parameters<typeof createFrontDoorActionExecute>[1]>['presentUserActionConfirmation']>;
+export type DeploymentActionOutput<K extends keyof typeof DeploymentActionOutputSchemasV1> =
+    z.infer<(typeof DeploymentActionOutputSchemasV1)[K]>;
+type DeploymentEnvironmentUpdateSuccess = Extract<DeploymentActionOutput<'deployments.environments.update'>, { ok: true }>;
+export type DeploymentUiPreparedConfigurationDefaults =
+    NonNullable<DeploymentEnvironmentUpdateSuccess['creationDefaults']>
+    & Readonly<{ backupSourceChoices?: DeploymentEnvironmentUpdateSuccess['backupSourceChoices'] }>;
+export type DeploymentUiDeployInput =
+    | Omit<DeploymentDeployInputV1, 'serverId'>
+    | Omit<DeploymentDeployIntentInputV1, 'serverId'>
+    | Omit<DeploymentHostedDeployIntentInputV1, 'serverId'>
+    | Pick<DeploymentDeployInputV1, 'environmentId' | 'targetLinkId'>
+    | Pick<DeploymentDeployIntentInputV1, 'environmentId' | 'targetLinkId' | 'sha' | 'whenBusy' | 'sourceMethod'>;
+export interface DeploymentUiPreparedProtectionEdit {
+    readonly previousProtection: DeploymentEnvironmentHeaderV1['protection'];
+    readonly protection: DeploymentEnvironmentHeaderV1['protection'];
+    save(operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.environments.update'>>;
+}
+export interface DeploymentUiPreparedCreate {
+    readonly input: DeploymentEnvironmentCreateInputV1 | DeploymentEnvironmentCreateIntentInputV1;
+    readonly review: DeploymentEnvironmentCreationReviewV1 | null;
+    run(): Promise<z.infer<typeof DeploymentEnvironmentCreateResultV1Schema>>;
+}
+export type DeploymentUiInspectPlatformTargetResult =
+    | Readonly<{ ok: true; value: unknown }>
+    | Readonly<{
+        ok: false;
+        code: string;
+        approvalArtifactId?: string;
+        details?: unknown;
+        requestId?: string;
+        failureCause?: HappyError['failureCause'];
+    }>;
+
+export interface DeploymentActions {
+    readMoveServices(input: Readonly<{ machineId: string; environmentId: string }>): Promise<z.infer<typeof MachineServicesListResultV1Schema>>;
+    prepare(input: DeploymentPrepareInputV1, workspaceMachineId: string): Promise<z.infer<typeof DeploymentPrepareResultV1Schema>>;
+    moveToRepository(input: Omit<DeploymentMoveToRepositoryInputV1, 'serverId'>, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentMoveToRepositoryResultV1Schema>>;
+    prepareConfigurationDefaults(
+        environment: DeploymentEnvironmentHeaderV1,
+        defaultsFor: NonNullable<DeploymentEnvironmentUpdateInputV1['defaultsFor']>,
+    ): Promise<DeploymentUiPreparedConfigurationDefaults>;
+    preparePreviewWatcher(
+        environment: DeploymentEnvironmentHeaderV1,
+        previewTemplate: NonNullable<DeploymentEnvironmentContentV1['previewTemplate']>,
+    ): Promise<NonNullable<DeploymentEnvironmentUpdateSuccess['previewWatcher']>>;
+    preparePreviewForkPolicy(
+        environment: DeploymentEnvironmentHeaderV1,
+        placement: Pick<NonNullable<DeploymentEnvironmentContentV1['previewTemplate']>, 'repository' | 'runtimeTargetLinkId'>,
+        operation?: UiActionOperation,
+    ): Promise<NonNullable<DeploymentEnvironmentUpdateSuccess['forkEligibility']>>;
+    runBackup(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.run'>>;
+    backupInventory(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.inventory'>>;
+    instantiateTemplate(input: Omit<DeploymentTemplateInstantiateInputV1, 'serverId'>, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentTemplateInstantiateResultV1Schema>>;
+    backupHistory(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.history'>>;
+    missedBackupSchedules(input: Readonly<{ environmentId: string }>): Promise<NonNullable<z.infer<typeof WorkflowTriggerListResultV1Schema>['sets'][number]['missedSchedules']>[number][]>;
+    verifyBackup(input: Omit<DeploymentBackupVerifyInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.verify'>>;
+    testBackupDestination(input: Omit<DeploymentBackupInventoryInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.test'>>;
+    backupScheduleSets(input: Readonly<{ environmentId: string }>): Promise<z.infer<typeof WorkflowTriggerListResultV1Schema>['sets']>;
+    addBackupSchedule(input: Readonly<{
+        environmentId: string;
+        configuration: DeploymentBackupConfigurationV1;
+        schedule: NonNullable<DeploymentCreationDefaultsV1['backupSchedule']>;
+        controllerMachineId: string;
+    }>): Promise<z.infer<typeof WorkflowTriggerWriteResultV1Schema>>;
+    pruneBackups(input: Omit<DeploymentBackupPruneInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.prune'>>;
+    teardown(input: DeploymentUiTeardownInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.teardown'>>;
+    cancel(input: Omit<DeploymentCancelInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.cancel'>>;
+    readLogs(input: Omit<Extract<DeploymentLogsReadInputV1, { kind: 'build' }>, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.logs.read'>>;
+    addDomain(input: DeploymentUiDomainAddInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.domains.add'>>;
+    setMaintenance(input: Readonly<{ environmentId: string; enabled: boolean }>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.environments.maintenance.set'>>;
+    removeDomain(input: DeploymentUiDomainInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.domains.remove'>>;
+    previewDomainDns(input: DeploymentUiDomainDnsPreviewInput, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentDomainDnsPreviewResultV1Schema>>;
+    offerDomainAddress(input: DeploymentUiDomainDnsPreviewInput, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentDomainAddressOfferResultV1Schema>['addressOffer']>;
+    offerTemporaryDomainAddress(input: DeploymentUiDomainDnsPreviewInput, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentDomainTemporaryOfferResultV1Schema>['temporaryOffer']>;
+    verifyDomain(
+        input: Omit<DeploymentDomainAttachedVerifyInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>,
+        operation?: UiActionOperation,
+    ): Promise<z.infer<typeof DeploymentDomainAttachedVerifyResultV1Schema>>;
+    createDomainDns(
+        input: Omit<DeploymentDomainDnsInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>,
+        operation?: UiActionOperation,
+    ): Promise<DeploymentActionOutput<typeof DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1>>;
+    unlink(input: Omit<DeploymentTargetUnlinkInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.targets.unlink'>>;
+    deleteEnvironment(input: Omit<DeploymentEnvironmentDeleteInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.environments.delete'>>;
+    readObservation(
+        input: Omit<z.infer<typeof DeploymentActionInputSchemasV1['deployments.observation.get']>, 'serverId'>,
+        operation?: UiActionOperation,
+    ): Promise<DeploymentActionOutput<'deployments.observation.get'>>;
+    saveWorkflow(definitionId: string, definition: WorkflowDefinitionV1, title: string): Promise<z.infer<typeof WorkflowDefinitionCreateResultV1Schema>>;
+    setBindings(input: DeploymentUiBindingsInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.bindings.set'>>;
+    configureBackup(
+        environment: Pick<DeploymentEnvironmentHeaderV1, 'id' | 'revision'>,
+        input: DeploymentUiBackupConfigureInput,
+        operation?: UiActionOperation,
+    ): Promise<DeploymentActionOutput<'deployments.backups.configure'>>;
+    updateEnvironment(
+        environment: DeploymentEnvironmentHeaderV1,
+        patch: NonNullable<DeploymentEnvironmentUpdateInputV1['patch']>,
+        operation?: UiActionOperation,
+        previewWatcher?: Exclude<DeploymentEnvironmentUpdateInputV1['previewWatcher'], 'options'>,
+    ): Promise<DeploymentActionOutput<'deployments.environments.update'>>;
+    updateWorkerBuilds(
+        environment: DeploymentEnvironmentHeaderV1,
+        builds: NonNullable<DeploymentEnvironmentUpdateInputV1['cloudflareWorkerBuilds']>,
+        operation?: UiActionOperation,
+    ): Promise<DeploymentActionOutput<'deployments.environments.update'>>;
+    setPreviewBindings(
+        environment: DeploymentEnvironmentHeaderV1,
+        template: NonNullable<DeploymentEnvironmentContentV1['previewTemplate']>,
+        input: DeploymentUiBindingsInput,
+        operation?: UiActionOperation,
+    ): Promise<DeploymentActionOutput<'deployments.environments.update'>>;
+    setTelemetry(
+        environment: Pick<DeploymentEnvironmentHeaderV1, 'id' | 'revision'>,
+        input: DeploymentUiTelemetryInput,
+        operation?: UiActionOperation,
+    ): Promise<DeploymentUiTelemetryResult>;
+    setController(
+        environment: Pick<DeploymentEnvironmentHeaderV1, 'id' | 'revision'>,
+        controllerMachineId: string,
+        operation?: UiActionOperation,
+    ): Promise<DeploymentActionOutput<'deployments.environments.controller.set'>>;
+    prepareProtectionEdit(
+        environment: DeploymentEnvironmentHeaderV1,
+        protection: DeploymentEnvironmentHeaderV1['protection'],
+    ): DeploymentUiPreparedProtectionEdit;
+    prepareCreate(
+        input: DeploymentUiCreateInput,
+        operation?: UiActionOperation,
+        confirmation?: DeploymentStepConfirmation,
+        retainReview?: boolean,
+    ): Promise<DeploymentUiPreparedCreate>;
+    createHosted(
+        input: DeploymentUiHostedCreateInput,
+        operation?: UiActionOperation,
+        confirmation?: DeploymentStepConfirmation,
+    ): Promise<z.infer<typeof DeploymentEnvironmentCreateResultV1Schema>>;
+    create(input: PreparedCreate, operation?: UiActionOperation): Promise<z.infer<typeof DeploymentEnvironmentCreateResultV1Schema>>;
+    checkPlatformTarget(input: Omit<DeploymentTargetCheckInputV1, 'serverId'>): Promise<z.infer<typeof DeploymentTargetCheckResultV1Schema>>;
+    inspectPlatformTarget(actionId: string, input: Record<string, unknown>, operation?: UiActionOperation): Promise<DeploymentUiInspectPlatformTargetResult>;
+    link(input: PreparedLink | DeploymentUiLinkInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.targets.link'>>;
+    deploy(input: DeploymentUiDeployInput, operation?: UiActionOperation, confirmation?: DeploymentStepConfirmation): Promise<DeploymentActionOutput<'deployments.deploy'>>;
+    restart(input: Omit<DeploymentRestartInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.restart'>>;
+    promote(input: Omit<DeploymentPromoteIntentInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.promote'>>;
+    restore(input: DeploymentUiRestoreInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.backups.restore'>>;
+    rollback(input: PreparedRollback | DeploymentUiRollbackInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.rollback'>>;
+}
 
 export function deploymentControllerActionTarget(machineId: string | null): UiActionOperation['externalActionTarget'] {
     return machineId === null ? undefined : { kind: 'machine', machineId };
 }
 
 /** Prepared content is admitted by the Action owner under the captured Home/Account. */
-export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, projectSourceId?: string) {
+export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, projectSourceId?: string): DeploymentActions {
     const execute = createFrontDoorUiActionExecutor(undefined, {
         serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
     });

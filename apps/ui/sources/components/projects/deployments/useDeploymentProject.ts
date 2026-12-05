@@ -3,25 +3,37 @@ import { createDeploymentReadControllerV1, isDeploymentReadDemandActiveV1, type 
 import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isAccountCurrentnessEntityIdV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
-import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange, type HomeAccountChangeEvent } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { useModalFocusEligibility } from '@/modal/context/ModalContentIdContext';
-import { createDeploymentActions } from './deploymentActions';
+import { createDeploymentActions, type DeploymentActions } from './deploymentActions';
 import { createDeploymentReadTransport } from './deploymentReadTransport';
 import { projectDeploymentEnvironmentTabResult, useDeploymentCollection } from './useDeploymentReads';
 
-type ProjectOwner = Readonly<{
-    controller: DeploymentReadControllerV1;
-    actions: ReturnType<typeof createDeploymentActions> | null;
+export interface DeploymentProjectOwner {
+    readonly controller: DeploymentReadControllerV1;
+    readonly actions: DeploymentActions | null;
     start(): void;
     acquireDemand(): () => void;
     subscribeActivityWake(listener: () => void): () => void;
-}>;
-const projects = new WeakMap<ServerAccountScopeLifetime, Map<string | undefined, ProjectOwner>>();
+}
+export interface DeploymentProjectHandle {
+    readonly controller: DeploymentReadControllerV1 | null;
+    readonly actions: DeploymentActions | null;
+}
+export interface DeploymentProjectRouteHandle {
+    readonly lifetime: ServerCredentialAccountScopeBinding | null;
+    readonly resolution: ServerCredentialAccountScopeResolution;
+    readonly scope: ServerAccountScope | null;
+    readonly controller: DeploymentReadControllerV1 | null;
+    readonly actions: DeploymentActions | null;
+    readonly demand: DeploymentReadDemandV1;
+}
+const projects = new WeakMap<ServerAccountScopeLifetime, Map<string | undefined, DeploymentProjectOwner>>();
 
 /** One routing projection from Home socket wakes to deployment reads. */
 export function readDeploymentHomeWake(event: HomeAccountChangeEvent) {
@@ -64,7 +76,7 @@ function getDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime, project
         activityObservers.clear();
         if (sources?.get(projectSourceId) === owner) sources.delete(projectSourceId);
     }
-    const owner: ProjectOwner = {
+    const owner: DeploymentProjectOwner = {
         controller, actions: projectSourceId === undefined ? null : createDeploymentActions(lifetime, projectSourceId),
         start() {
             if (retired || stopChanges || !lifetime.isCurrent()) return;
@@ -107,7 +119,7 @@ function getDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime, project
     return owner;
 }
 
-export function readDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime, projectSourceId: string | undefined) {
+export function readDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime, projectSourceId: string | undefined): DeploymentProjectOwner {
     const owner = getDeploymentProjectOwner(lifetime, projectSourceId);
     owner.start();
     return owner;
@@ -115,7 +127,7 @@ export function readDeploymentProjectOwner(lifetime: ServerAccountScopeLifetime,
 
 /** Account-wide and selected-Source consumers share the same lifetime/push owner. */
 function useDeploymentOwner(lifetime: ServerAccountScopeLifetime | null, projectSourceId: string | undefined,
-    enabled: boolean, demand: DeploymentReadDemandV1) {
+    enabled: boolean, demand: DeploymentReadDemandV1): DeploymentProjectHandle {
     const scopeOwner = enabled && lifetime?.isCurrent() ? readServerAccountScopeOwnerLifetime(lifetime) : null;
     // Construct the shared controller before first commit. Only committed consumers
     // bind it to Home changes or acquire any read demand.
@@ -130,7 +142,7 @@ function useDeploymentOwner(lifetime: ServerAccountScopeLifetime | null, project
 
 /** One Source shares its demand owner only within the captured Account lifetime. */
 export function useDeploymentProject(lifetime: ServerAccountScopeLifetime | null, projectSourceId: string | null,
-    demand: DeploymentReadDemandV1) {
+    demand: DeploymentReadDemandV1): DeploymentProjectHandle {
     return useDeploymentOwner(lifetime, projectSourceId ?? undefined, projectSourceId !== null, demand);
 }
 
@@ -144,7 +156,7 @@ export function useActiveDeploymentAccountLifetime(): ServerAccountScopeLifetime
 }
 
 /** A remounted route can show the exact Account's admitted rows while its own credential binding settles. */
-export function useDeploymentProjectRoute(serverId: string | null, projectSourceId: string | null, demand: DeploymentReadDemandV1) {
+export function useDeploymentProjectRoute(serverId: string | null, projectSourceId: string | null, demand: DeploymentReadDemandV1): DeploymentProjectRouteHandle {
     const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
     const lifetime = binding?.isCurrent() ? binding : null;
     const project = useDeploymentProject(lifetime, projectSourceId, demand);
