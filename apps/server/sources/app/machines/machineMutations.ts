@@ -1,3 +1,4 @@
+import { auth } from "@/app/auth/auth";
 import { revokeAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { decodeMachineStoredContent, encodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { removeAutomationMachineAssignmentsTx } from "@/app/automations/automationMachineAssignmentRemoval";
@@ -28,7 +29,7 @@ import {
     type MachineRegistrationReplacementResult,
 } from "./applyVerifiedMachineRegistrationReplacement";
 import { MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
-import { machineInstallationPublicKeysEqual, type VerifiedMachineInstallationIdentity } from "./installationProof";
+import { matchesMachineInstallationIdentity, type VerifiedMachineInstallationIdentity } from "./installationProof";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { admitRegisteredPersistentMachineInTx } from "@/app/plans/accountPlanEntitlement";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
@@ -131,11 +132,56 @@ type MachineTerminalBinding = Readonly<{
     installationPublicKey: Uint8Array | null;
 }>;
 
-type MachineRegistrationCredential = Readonly<{
+export type MachineRegistrationCredential = Readonly<{
+    legacySignIn?: true;
+    tokenEpoch?: number;
+    currentSignInId?: string;
     managedEnrollment?: MachineEnrollmentCorrelationV1;
     signInId?: string;
     rePairInstallation?: VerifiedMachineInstallationIdentity;
 }>;
+
+/** The legacy bearer can reconnect an incumbent but cannot introduce or retire installation identity. */
+export function assertLegacyMachineRegistrationAllowed(
+    machine: MachineTerminalBinding | null,
+    identity: VerifiedMachineInstallationIdentity | null,
+    credential: MachineRegistrationCredential,
+): void {
+    if (credential.legacySignIn && (
+        !machine || credential.managedEnrollment || identity?.replacesMachineId
+        || (identity && !matchesMachineInstallationIdentity(machine, identity))
+    )) {
+        throw new MachineRegistrationReplacementError(403, "machine_registration_sign_in_required");
+    }
+}
+
+/** A signed registration that installs a key must carry a live, real sign-in, not a pairing correlation. */
+export async function requireCurrentMachineInstallationSignInInTx(
+    tx: Tx,
+    accountId: string,
+    credential: MachineRegistrationCredential,
+): Promise<string | undefined> {
+    if (credential.tokenEpoch === undefined || credential.managedEnrollment) return undefined;
+    if (!credential.currentSignInId || !await auth.isSignedCredentialCurrent(tx, {
+        accountId, tokenEpoch: credential.tokenEpoch, signInId: credential.currentSignInId,
+    })) {
+        throw new MachineRegistrationReplacementError(403, "machine_registration_sign_in_required");
+    }
+    return credential.currentSignInId;
+}
+
+/** Check the durable binding after registration, including the replacement owner's transfer path. */
+export async function assertMachineInstallationSignInBoundInTx(
+    tx: Tx,
+    machineId: string,
+    signInId: string | undefined,
+): Promise<void> {
+    if (!signInId) return;
+    const bound = await tx.machine.findUnique({ where: { signInId }, select: { id: true } });
+    if (bound?.id !== machineId) {
+        throw new MachineRegistrationReplacementError(409, "machine_registration_sign_in_conflict");
+    }
+}
 
 function supportsRegistrationCredentialBinding(machine: MachineTerminalBinding, { managedEnrollment }: MachineRegistrationCredential): boolean {
     return !managedEnrollment && !machine.deploymentAppDeploymentId && !machine.replacedByMachineId && isPersistentMachine(machine);
@@ -160,8 +206,7 @@ export async function bindMachineRegistrationCredentialInTx(
     const previousSignInId = machine.signInId;
     if (explicitlyRePairing && (
         !supportsRegistrationCredentialBinding(machine, credential) || !previousSignInId || !signInId
-        || machine.installationId !== explicitlyRePairing.installationId
-        || !machineInstallationPublicKeysEqual(machine.installationPublicKey, explicitlyRePairing.installationPublicKey)
+        || !matchesMachineInstallationIdentity(machine, explicitlyRePairing)
     )) {
         throw new MachineRegistrationReplacementError(409, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE);
     }
@@ -180,7 +225,7 @@ export async function bindMachineRegistrationCredentialInTx(
     }
     await tx.machine.update({
         where: { accountId_id: { accountId: machine.accountId, id: machine.id } },
-        data: { signInId },
+        data: { signInId, installationKeyIsPredecessor: false },
     });
 }
 
@@ -201,8 +246,7 @@ export async function createMachineWithInstallationIdentityInTx(
         managedEnrollment?: MachineEnrollmentCorrelationV1;
         declarationBodies?: ManagedDeclarationBodies;
         registrationAccountsAcquired?: boolean;
-        signInId?: string;
-    }>,
+    }> & MachineRegistrationCredential,
 ): Promise<Readonly<{
     machine: Awaited<ReturnType<Tx["machine"]["create"]>> & Readonly<{
         managedResource: Awaited<ReturnType<Tx["managedMachine"]["findUnique"]>>;
@@ -212,6 +256,10 @@ export async function createMachineWithInstallationIdentityInTx(
     const declarationBodies = params.registrationAccountsAcquired
         ? params.declarationBodies
         : await acquireMachineRegistrationAccountsInTx(tx, params);
+    assertLegacyMachineRegistrationAllowed(null, params.installationIdentity, params);
+    const requiredSignInId = params.installationIdentity
+        ? await requireCurrentMachineInstallationSignInInTx(tx, params.accountId, params)
+        : undefined;
     // Persistent registration must recheck Account mode in its creation transaction;
     // Runner content is admitted separately against its signed activation facts.
     if (isPersistentMachine(params)) {
@@ -289,6 +337,7 @@ export async function createMachineWithInstallationIdentityInTx(
         : null;
 
     if (params.managedEnrollment) await linkMachineEnrollmentInTx(tx, params.managedEnrollment, params.accountId, machine.id, declarationBodies, params.signInId);
+    await assertMachineInstallationSignInBoundInTx(tx, machine.id, requiredSignInId);
     const [enrolled] = params.managedEnrollment
         ? await withManagedWakeAvailabilityInTx(tx, [await tx.machine.findUniqueOrThrow({ where: { id: machine.id }, select: {
             managedResource: true,

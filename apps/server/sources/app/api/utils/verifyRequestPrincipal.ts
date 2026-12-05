@@ -24,6 +24,7 @@ export type VerifiedRequestPrincipal = Readonly<{
     accountId: string;
     tokenEpoch?: number;
     signIn?: VerifiedAuthToken["signIn"];
+    legacySignIn?: true;
     kind: AuthTokenKind;
     authority: AuthTokenProvenanceAny["authority"];
     legacy: boolean;
@@ -192,6 +193,7 @@ export async function verifyRequestPrincipal(input: Readonly<{
             accountId: verified.userId,
             ...(verified.tokenEpoch !== undefined ? { tokenEpoch: verified.tokenEpoch } : {}),
             ...(verified.signIn ? { signIn: verified.signIn } : {}),
+            ...(verified.legacySignIn ? { legacySignIn: true } : {}),
             kind: provenance.kind,
             ...(verified.terminalCredential ? { terminalCredential: verified.terminalCredential } : {}),
             authority: effectiveAuthority.data,

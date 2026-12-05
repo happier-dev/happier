@@ -5322,6 +5322,18 @@ The frontier does not infer Account mode from keys or create encryption material
 
 ### Machine metadata + daemon state
 
+At the unreleased 0.3 cutover, a legacy Home bearer can reconnect an existing
+Machine with its stored installation identity. It cannot register a Machine,
+attach or replace an installation key, or retire a different Machine through
+registration. Ordinary contemporary registration installs or changes a key
+with its verified current sign-in bound in the same transaction. An offline
+0.2 E2EE Machine with an unchanged registered key can enter the predecessor
+cohort. The migration records predecessor installation provenance once.
+Registration and key changes establish current provenance, which replacement
+and undo preserve. A later upgrade request requires a current legacy sign-in
+of the same Account and a signature from that installation. A retained 0.2 Machine
+without an installation key requires re-pairing.
+
 - In unreleased 0.3 source, an Account-authenticated registration with a valid
   installation signature may rebind that Account's existing Machine id to a
   different installation id or public key. Registration preserves the incumbent
@@ -5334,7 +5346,7 @@ The frontier does not infer Account mode from keys or create encryption material
   rotates its local Machine id without making the rebound Machine a replacement
   candidate, then uses normal daemon restart/registration (or the next manual
   daemon start). No installation history is retained: a later explicit, valid
-  same-Account registration can rebind again. Missing/invalid legacy socket proof
+  same-Account registration with the current bound sign-in can rebind again. Missing/invalid legacy socket proof
   remains unverified and cannot authorize installation-bound RPCs.
 - The Kept local-history review date travels in the existing Machine metadata
   content. The daemon writes it through the Account-mode Machine codec and the

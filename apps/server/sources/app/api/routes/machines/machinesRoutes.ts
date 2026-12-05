@@ -1,6 +1,6 @@
 import { MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE } from "@happier-dev/protocol/machines/identity/installationIdentity";
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
-import { resolveInstallationIdentityUpdate, updateMachineInstallationIdentityInTx } from "@/app/machines/installationIdentityUpdate";
+import { changesMachineInstallationKey, resolveInstallationIdentityUpdate, updateMachineInstallationIdentityInTx } from "@/app/machines/installationIdentityUpdate";
 import { Fastify } from "../../types";
 import { withManagedWakeAvailabilityInTx } from '@/app/machines/managed/managedWakeAvailability';
 import { z } from "zod/mini";
@@ -28,6 +28,9 @@ import {
 } from "@/app/machines/installationProof";
 import {
     acquireMachineRegistrationAccountsInTx,
+    assertLegacyMachineRegistrationAllowed,
+    assertMachineInstallationSignInBoundInTx,
+    requireCurrentMachineInstallationSignInInTx,
     bindMachineRegistrationCredentialInTx,
     createMachineWithInstallationIdentityInTx,
     MachineRegistrationLimitError,
@@ -592,10 +595,22 @@ export function machinesRoutes(app: Fastify) {
         const terminalCredential = request.authTerminalCredential;
         const registrationCredential = {
             managedEnrollment,
-            signInId: terminalCredential?.pendingDeploymentAppEnrollment && !managedEnrollment
-                ? undefined : terminalCredential?.signInId ?? request.authSignInId,
+            legacySignIn: request.authLegacySignIn,
+            tokenEpoch: request.authTokenEpoch,
+            currentSignInId: request.authSignInId,
+            signInId: request.authLegacySignIn || (terminalCredential?.pendingDeploymentAppEnrollment && !managedEnrollment)
+                ? undefined : request.authSignInId ?? terminalCredential?.signInId,
             ...(rePairSignIn && verifiedInstallationIdentity ? { rePairInstallation: verifiedInstallationIdentity } : {}),
         };
+
+        try {
+            assertLegacyMachineRegistrationAllowed(machine, verifiedInstallationIdentity, registrationCredential);
+        } catch (error) {
+            if (error instanceof MachineRegistrationReplacementError) {
+                return reply.code(error.statusCode).send({ error: "invalid-params", reason: error.reason });
+            }
+            throw error;
+        }
 
         if (machine) {
             if (machine.revokedAt) {
@@ -674,10 +689,14 @@ export function machinesRoutes(app: Fastify) {
                         return { error: 'machine_storage_mode_mismatch' as const };
                     }
 
+                    assertLegacyMachineRegistrationAllowed(current, verifiedInstallationIdentity, registrationCredential);
                     const currentInstallationIdentityUpdate = resolveInstallationIdentityUpdate(current, verifiedInstallationIdentity);
                     if (!currentInstallationIdentityUpdate.ok) {
                         return { error: 'invalid_installation_identity' as const, reason: currentInstallationIdentityUpdate.reason };
                     }
+                    const requiredSignInId = changesMachineInstallationKey(currentInstallationIdentityUpdate.data)
+                        ? await requireCurrentMachineInstallationSignInInTx(tx, userId, registrationCredential)
+                        : undefined;
                     if (!managedEnrollment) await bindMachineRegistrationCredentialInTx(tx, current, registrationCredential);
                     const currentWantsInstallationUpdate = Object.keys(currentInstallationIdentityUpdate.data).length > 0;
 
@@ -708,6 +727,7 @@ export function machinesRoutes(app: Fastify) {
                     }
 
                     if (managedEnrollment) await linkMachineEnrollmentInTx(tx, managedEnrollment, userId, updatedMachine.id, declarationBodies, registrationCredential.signInId);
+                    await assertMachineInstallationSignInBoundInTx(tx, updatedMachine.id, requiredSignInId);
                     const rowForSerialization: SerializableMachineRequestRow = managedEnrollment
                         ? { ...updatedMachine, managedResource: undefined }
                         : { ...updatedMachine, managedResource: current.managedResource };
@@ -859,8 +879,12 @@ export function machinesRoutes(app: Fastify) {
                                     }).then(decodeMachineStoredContent);
                                     if (!current || current.revokedAt) throw new ManagedMachineError("enrollment_retired");
                                     let winningMachine: Omit<typeof current, 'managedResource'> = current;
+                                    assertLegacyMachineRegistrationAllowed(current, verifiedInstallationIdentity, registrationCredential);
                                     const identityUpdate = resolveInstallationIdentityUpdate(current, verifiedInstallationIdentity);
                                     if (!identityUpdate.ok) throw new MachineRegistrationReplacementError(400, identityUpdate.reason);
+                                    const requiredSignInId = changesMachineInstallationKey(identityUpdate.data)
+                                        ? await requireCurrentMachineInstallationSignInInTx(tx, userId, registrationCredential)
+                                        : undefined;
                                     if (Object.keys(identityUpdate.data).length > 0) {
                                         winningMachine = await updateMachineInstallationIdentityInTx(tx, current, identityUpdate.data);
                                         await markAccountChanged(tx, { accountId: userId, kind: 'machine', entityId: current.id });
@@ -873,6 +897,7 @@ export function machinesRoutes(app: Fastify) {
                                             replacesMachineId: verifiedInstallationIdentity.replacesMachineId, reason: automaticReplacementReason,
                                             signInId: readMachineRegistrationCredentialToBind(winningMachine, registrationCredential) });
                                     }
+                                    await assertMachineInstallationSignInBoundInTx(tx, winningMachine.id, requiredSignInId);
                                     const rowForSerialization: SerializableMachineRequestRow = managedEnrollment
                                         ? { ...winningMachine, managedResource: undefined }
                                         : { ...winningMachine, managedResource: current.managedResource };

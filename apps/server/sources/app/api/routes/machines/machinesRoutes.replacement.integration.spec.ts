@@ -8,6 +8,7 @@ import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, signMac
     buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } from "@happier-dev/protocol";
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
+import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { randomUUID } from "node:crypto";
 import { eventRouter } from "@/app/events/eventRouter";
 import { applyVerifiedMachineRegistrationReplacement } from "@/app/machines/applyVerifiedMachineRegistrationReplacement";
@@ -84,10 +85,18 @@ describe("machinesRoutes machine replacement", () => {
         if (connected) connectedMachines.add('m2');
     }
 
+    async function signedCredential(kind: "account" | "terminal", extras?: Record<string, unknown>) {
+        const signInId = await inTx(tx => createAccountSignInInTx(tx, { accountId, kind }));
+        return auth.createToken(accountId, extras, {
+            signIn: { existing: signInId }, kind, authority: kind === "terminal" ? "account_automation" : "present_user",
+        });
+    }
+
     it("carries the registering terminal credential across automatic replacement and signs it out on removal", async () => {
-        const session = randomUUID();
-        const terminal = await auth.createToken(accountId, { session }, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
-        const person = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+        const terminal = await signedCredential("terminal", { session: randomUUID() });
+        const signInId = (await auth.verifyToken(terminal))?.signIn?.id;
+        expect(signInId).toBeDefined();
+        const person = await signedCredential("account");
         const disconnected: string[] = [];
         eventRouter.setIo({ to: rooms => ({
             emit: () => undefined,
@@ -100,18 +109,19 @@ describe("machinesRoutes machine replacement", () => {
             const rejoin = await request("POST", "/v1/machines", terminal, { id: "m1", metadata: "opaque" });
             expect(rejoin.statusCode).toBe(200);
             expect(await db.machine.findUniqueOrThrow({ where: { id: "m1" }, select: { signInId: true } }))
-                .toEqual({ signInId: session });
+                .toEqual({ signInId });
             const sibling = await request("POST", "/v1/machines", terminal, proposal());
-            expect(sibling.statusCode).toBe(200);
-            expect(await db.machine.findUniqueOrThrow({ where: { id: "m2" }, select: { signInId: true } }))
-                .toEqual({ signInId: null });
+            expect(sibling.statusCode).toBe(409);
+            expect(await db.machine.findUnique({ where: { id: "m2" } })).toBeNull();
             const replacement = await request("POST", "/v1/machines", terminal, proposal("m1"));
             expect(replacement.statusCode).toBe(200);
             expect(replacement.json()).toMatchObject({ machine: { id: "m2" }, machineReplacement: { status: "applied" } });
+            expect(await db.machine.findUniqueOrThrow({ where: { id: "m2" }, select: { signInId: true } }))
+                .toEqual({ signInId });
             expect(disconnected).toEqual([getMachineSocketRoom(accountId, "m1")]);
             expect((await request("GET", "/v1/machines", terminal)).statusCode).toBe(200);
             expect((await request("POST", "/v1/machines/m2/revoke", person)).statusCode).toBe(200);
-            expect(disconnected).toContain(getSignInRevocationSocketRoom(accountId, session));
+            expect(disconnected).toContain(getSignInRevocationSocketRoom(accountId, signInId!));
             expect((await request("GET", "/v1/machines", terminal)).statusCode).toBe(401);
             const refused = await request("POST", "/v1/machines", person, proposal());
             expect(refused.statusCode).toBe(410);
@@ -120,8 +130,8 @@ describe("machinesRoutes machine replacement", () => {
     });
 
     it("keeps the incumbent terminal credential bound through ordinary registration with another credential", async () => {
-        const incumbent = await auth.createToken(accountId, { session: randomUUID() }, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
-        const other = await auth.createToken(accountId, { session: randomUUID() }, { signIn: { none: "readiness" }, kind: "terminal", authority: "account_automation" });
+        const incumbent = await signedCredential("terminal", { session: randomUUID() });
+        const other = await signedCredential("terminal", { session: randomUUID() });
         const person = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
 
         await withAuthenticatedTestApp(machinesRoutes, async app => {
@@ -150,12 +160,14 @@ describe("machinesRoutes machine replacement", () => {
     }
 
     const createPairedCredential = (signIn: "new" | { none: "readiness" }) =>
-        auth.createToken(accountId, { session: randomUUID() }, { signIn, kind: "terminal", authority: "account_automation" });
+        signIn === "new"
+            ? signedCredential("terminal", { session: randomUUID() })
+            : auth.createToken(accountId, { session: randomUUID() }, { signIn, kind: "terminal", authority: "account_automation" });
 
     it("retires the incumbent credential and socket on explicit same-Machine re-pair, then Remove retires the new credential", async () => {
         const incumbent = await createPairedCredential("new");
         const fresh = await createPairedCredential("new");
-        const third = await auth.createToken(accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const third = await signedCredential("account");
         const freshSignInId = (await auth.verifyToken(fresh))?.signIn?.id;
         if (!freshSignInId) throw new Error("Fresh terminal credential has no sign-in row");
 
@@ -214,7 +226,7 @@ describe("machinesRoutes machine replacement", () => {
     it("leaves a legacy incumbent bound when it has no sign-in row to retire", async () => {
         const legacy = await createPairedCredential({ none: "readiness" });
         const fresh = await createPairedCredential("new");
-        const third = await auth.createToken(accountId, undefined, { signIn: "new", kind: "account", authority: "present_user" });
+        const third = await signedCredential("account");
         const freshSignInId = (await auth.verifyToken(fresh))?.signIn?.id;
         if (!freshSignInId) throw new Error("Fresh terminal credential has no sign-in row");
 

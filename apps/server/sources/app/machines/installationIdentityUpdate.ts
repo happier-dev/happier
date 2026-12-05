@@ -16,6 +16,12 @@ export function resolveMachineContentPublicKeyFingerprintForStorage(params: Read
     return isPlainMachineDataKeyMarker(params.dataEncryptionKey) ? null : params.contentPublicKeyFingerprint;
 }
 
+type InstallationIdentityWrites = Extract<InstallationIdentityUpdateResolution, { ok: true }>["data"];
+
+export function changesMachineInstallationKey(data: InstallationIdentityWrites): boolean {
+    return data.installationId !== undefined || data.installationPublicKey !== undefined;
+}
+
 type ExistingMachineInstallationIdentity = Readonly<{
     dataEncryptionKey: Uint8Array | null;
     installationId?: string | null;
@@ -110,9 +116,13 @@ export async function readInstallationReplacementPublicationAccountIdsInTx(tx: T
 export async function updateMachineInstallationIdentityInTx(
     tx: Tx,
     machine: ExistingMachineInstallationIdentity & Readonly<{ id: string; accountId: string }>,
-    data: Extract<InstallationIdentityUpdateResolution, { ok: true }>["data"],
+    data: InstallationIdentityWrites,
 ) {
-    const updated = await tx.machine.update({ where: { accountId_id: { accountId: machine.accountId, id: machine.id } }, data }).then(decodeMachineStoredContent);
+    const changesKey = changesMachineInstallationKey(data);
+    const updated = await tx.machine.update({
+        where: { accountId_id: { accountId: machine.accountId, id: machine.id } },
+        data: { ...data, ...(changesKey ? { installationKeyIsPredecessor: false } : {}) },
+    }).then(decodeMachineStoredContent);
     if (data.installationId && data.installationId !== machine.installationId) {
         const where = installationReplacementFilter(machine.accountId, machine.id, data.installationId);
         const managed = await tx.managedMachine.findMany({ where });
@@ -126,7 +136,7 @@ export async function updateMachineInstallationIdentityInTx(
             for (const owner of owners) await invalidatePresetInTx(tx, owner);
         }
     }
-    if (data.installationId !== undefined || data.installationPublicKey !== undefined) {
+    if (changesKey) {
         afterTx(tx, () => eventRouter.disconnectMachineAndSessionSockets({
             accountId: machine.accountId, machineId: machine.id, sessionBindings: [],
         }));

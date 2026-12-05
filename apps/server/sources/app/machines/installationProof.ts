@@ -119,6 +119,14 @@ export function validateMachineInstallationProof(params: Readonly<{
     };
 }
 
+export function matchesMachineInstallationIdentity(
+    machine: Readonly<{ installationId: string | null; installationPublicKey: Uint8Array | null }>,
+    identity: Pick<VerifiedMachineInstallationIdentity, "installationId" | "installationPublicKey">,
+): boolean {
+    return machine.installationId === identity.installationId
+        && machineInstallationPublicKeysEqual(machine.installationPublicKey, identity.installationPublicKey);
+}
+
 export function machineInstallationPublicKeysEqual(a: Uint8Array | null | undefined, b: Uint8Array | null | undefined): boolean {
     if (!a || !b) return false;
     if (a.byteLength !== b.byteLength) return false;
