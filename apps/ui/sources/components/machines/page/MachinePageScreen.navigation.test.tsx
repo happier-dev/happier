@@ -3,8 +3,8 @@ import * as React from 'react';
 import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
-import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createSessionFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
@@ -96,10 +96,11 @@ it('refreshes the open Machine without fetching the rest of the fleet', async ()
 });
 
 /** Mounts the Machine page on its Overview for a stopped, plain Machine; machine RPCs never answer. */
-async function mountMachinePage() {
+async function mountMachinePage(overrides?: Parameters<typeof createMachineFixture>[0]) {
     const serverId = 'srv_machine_navigation';
     await prepareSessionDraftPersistenceStorage();
-    const machine = createMachineFixture({ id: 'navigation-machine', active: false, activeAt: 0, storageMode: 'plain', isShared: false });
+    const machine = createHydratedPlainMachineFixture({ id: 'navigation-machine', accountId: 'account-a',
+        machine: { active: false, activeAt: 0, isShared: false, ...overrides } });
     const row = createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine });
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://machine-navigation.example.test', serverIdentityId: serverId,
         request: async (url, init) => {
@@ -122,11 +123,46 @@ async function mountMachinePage() {
         <PresentedDetailNavigationProvider><MachinePageScreen /></PresentedDetailNavigationProvider>
     </AuthProvider>);
     onTestFinished(() => screen.unmount());
-    return screen;
+    return { screen, serverId: connection.serverId };
 }
 
+it('projects one Activity summary for a Session transition and updates the header and Work here', async () => {
+    const at = Date.now();
+    const machine = { id: 'navigation-machine', active: true, activeAt: at, updatedAt: at, daemonStateVersion: 2,
+        daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+            host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } } } };
+    const { screen, serverId } = await mountMachinePage(machine);
+    const activity = await import('@/activity/source/buildActivityOverviewFromSource');
+    const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+    const { t } = await import('@/text');
+    const fixture = createSessionFixture();
+    const sessions = Array.from({ length: 2_000 }, (_, index) => createSessionFixture({
+        id: `working-${index}`, serverId, seq: 1, active: true, presence: 'online', thinking: true,
+        thinkingAt: at, activeAt: at, updatedAt: at,
+        metadata: { ...fixture.metadata!, machineId: index % 400 === 0 ? machine.id : `worker-${index % 400}` },
+    }));
+    const publish = (next: typeof sessions) => storage.getState().applyServerScopedSessionListRows(
+        serverId, next.map(session => buildSessionListRenderableFromSession(session)), { source: 'ordinary', mode: 'append' });
+    await act(async () => publish(sessions));
+    const expectWorking = (count: number) => {
+        expect(screen.getTextContent()).toContain(t('machineAttention.machine.working', { count }));
+        expect(screen.getTextContent()).toContain(t('machineDetailPage.work.working', { count }));
+    };
+    await vi.waitFor(() => expectWorking(5));
+    const walk = activity.forEachActivitySummaryCandidate;
+    let candidateVisits = 0;
+    const projection = vi.spyOn(activity, 'forEachActivitySummaryCandidate').mockImplementation((params, visit) => walk(params, candidate => {
+        candidateVisits++;
+        visit(candidate);
+    }));
+    onTestFinished(() => { projection.mockRestore(); });
+    await act(async () => publish([{ ...sessions[0]!, seq: 2, thinking: false }]));
+    expectWorking(4);
+    expect(candidateVisits).toBe(2_000);
+});
+
 /** Selecting chrome on a stopped Machine never starts it, and the column Action goes away with the page. */
-async function expectQuietUnmount(screen: Awaited<ReturnType<typeof mountMachinePage>>) {
+async function expectQuietUnmount(screen: Awaited<ReturnType<typeof mountMachinePage>>['screen']) {
     expect(probe.rpc.mock.calls.some(([call]) => /wake|power|start/i.test(String(call.method)))).toBe(false);
     await screen.unmount();
     expect(await invokeScopeAction('shell.column.get', { column: 'main' })).toEqual({
@@ -135,7 +171,7 @@ async function expectQuietUnmount(screen: Awaited<ReturnType<typeof mountMachine
 }
 
 it('detail-navigation.Machine: lists core pages without mounting siblings and opens Customize without machine reads', async () => {
-    const screen = await mountMachinePage();
+    const { screen } = await mountMachinePage();
     const listed = await invokeScopeAction('shell.column.get', { column: 'main' });
     // The seven bar tabs, and the folded ones the column Action still selects (agents navigate by Action).
     expect(listed).toMatchObject({ available: true, activeTab: 'overview',
@@ -171,7 +207,7 @@ it.each([
     ['tools', 'machine-tools'],
     ['security', 'machine-security-tab'],
 ] as const)('detail-navigation.Machine: the column Action selects the %s tab', async (tab, body) => {
-    const screen = await mountMachinePage();
+    const { screen } = await mountMachinePage();
     await act(async () => {
         expect(await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab })).toEqual({ ok: true });
     });
@@ -195,7 +231,7 @@ it.each([
     ['setup', 'machine-setup'],
     ['sandboxes', 'machine-sandboxes-tab'],
 ] as const)('detail-navigation.Machine: the column Action opens folded %s under its tab', async (tab, body) => {
-    const screen = await mountMachinePage();
+    const { screen } = await mountMachinePage();
     await act(async () => {
         expect(await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab })).toEqual({ ok: true });
     });
@@ -205,7 +241,7 @@ it.each([
 });
 
 it.each(['network', 'sharing', 'isolation'] as const)('detail-navigation.Machine: Security pushes its %s page with a way back', async (page) => {
-    const screen = await mountMachinePage();
+    const { screen } = await mountMachinePage();
     await act(async () => { router.setParams({ tab: 'security', page }); });
     expect(screen.findByTestId(`machine-security-${page}-page`)).not.toBeNull();
     expect(screen.findByTestId('machine-security-page-back')).not.toBeNull();

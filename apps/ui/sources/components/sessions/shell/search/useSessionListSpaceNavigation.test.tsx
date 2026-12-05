@@ -35,6 +35,7 @@ describe('Session space navigation', () => {
         const { useSessionListViewFilterController } = await import('./useSessionListViewFilterController');
         const { useSessionListSpaceNavigation } = await import('./useSessionListSpaceNavigation');
         const { MachineWorkHereSection } = await import('@/components/machines/page/MachineWorkHereSection');
+        const { MachineWorkingCountsProvider } = await import('@/components/machines/work/machineWorkingCounts');
         const { router } = await import('expo-router');
         const { selectCollectionSpace } = await import('@/sync/domains/session/listing/sessionListSpaces');
         const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
@@ -57,8 +58,10 @@ describe('Session space navigation', () => {
                 await vi.waitFor(() => expect(list!.getCurrent().controller.spacesReady).toBe(true));
                 await act(async () => list!.getCurrent().controller.setSearchQuery('discard previous narrowing'));
             }
-            const work = await renderScreen(<MachineWorkHereSection serverId={account.scope.serverId}
-                machineId="target-machine" accountScope={account.scope} online={false} isServerSwitching={false} />);
+            const work = await renderScreen(<MachineWorkingCountsProvider>
+                <MachineWorkHereSection serverId={account.scope.serverId} machineId="target-machine"
+                    accountScope={account.scope} online={false} isServerSwitching={false} />
+            </MachineWorkingCountsProvider>);
             vi.mocked(router.navigate).mockClear();
             vi.mocked(router.dismissTo).mockClear();
             await work.pressByTestIdAsync('machine-work-here-sessions');

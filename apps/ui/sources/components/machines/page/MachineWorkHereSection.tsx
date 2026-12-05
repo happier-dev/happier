@@ -3,12 +3,10 @@ import { Platform } from 'react-native';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useOpenAppSection } from '@/components/appShell/workspace/DestinationInstanceHost';
-import {
-  MachineWorkingCountsProvider,
-  useMachineWorkingCount,
-} from '@/components/machines/work/machineWorkingCounts';
+import { useMachineWorkingCount } from '@/components/machines/work/machineWorkingCounts';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { MachineRunsSummaryRow } from '@/components/machines/runs/MachineRunsSummaryRow';
 import { t } from '@/text';
@@ -48,28 +46,15 @@ type Props = Readonly<{
  * global list's retained machine selection. The title says how many
  * sessions are working now, from the one working-count owner.
  */
-export const MachineWorkHereSection = React.memo(
-  function MachineWorkHereSection(
-    props: Props,
-  ) {
-    return (
-      <MachineWorkingCountsProvider>
-        <MachineWorkHereRows {...props} />
-      </MachineWorkingCountsProvider>
-    );
-  },
-);
-
-function MachineWorkHereRows(
-  props: Props,
-) {
+export const MachineWorkHereSection = React.memo(function MachineWorkHereSection(props: Props) {
   const router = useRouter();
   const openSection = useOpenAppSection();
   const door = useMachinesDoor();
+  const presented = useLayoutPresentationActive();
   const working = useMachineWorkingCount({
     serverId: props.serverId,
     machineId: props.machineId,
-  });
+  }, presented);
   const summaries: Readonly<Record<MachineWorkPageId, string | undefined>> = {
     sessions:
       working > 0
@@ -124,4 +109,4 @@ function MachineWorkHereRows(
       ))}
     </ItemGroup>
   );
-}
+});

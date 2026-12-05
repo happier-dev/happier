@@ -59,6 +59,8 @@ import { Typography } from '@/constants/Typography';
 import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { t } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
+import type { MachineResourceKey } from '@/sync/domains/machines/resources/machineRpc';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -116,7 +118,12 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     });
     // What each machine publishes (plan 20): the sentence title, Needs you first, then everything else.
     const attention = useMachineAttention(model.visibleMachineGroups);
-    const needsYouKeys = React.useMemo(() => new Set(selectAttentionSubjects(attention.entries).map(entry => entry.key)), [attention.entries]);
+    const rankedAttention = React.useMemo(() => selectAttentionSubjects(attention.entries), [attention.entries]);
+    const needsYouKeys = React.useMemo(() => new Set(rankedAttention.map(entry => entry.key)), [rankedAttention]);
+    const language = usePreferredLanguage();
+    const fleetSentence = React.useMemo(() => describeFleetTitle({
+        subjects: attention.entries, reportingCount: attention.reportingCount, rankedAttention,
+    }) ?? t('settings.machines'), [attention.entries, attention.reportingCount, language, rankedAttention]);
     const machineCount = collection.machineCount;
     const summarySetting = useMachineSummarySettingValue();
     // Values are live only while the popover is open: one batched demand for the online machines it lists.
@@ -167,11 +174,11 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     const sectionTotals = React.useMemo(() => new Map(sections.map(section => [section.key, section.rows.length])), [sections]);
     const offlineMatches = React.useMemo(() => searching && normalizedQuery && filter.activeCount === 0 ? offlineRows.filter(matches).length : 0,
         [filter.activeCount, matches, normalizedQuery, offlineRows, searching]);
-    const latestGuardAction = React.useMemo(() => selectLatestGuardAction(attention.entries, props.guardSeenAt), [attention.entries, props.guardSeenAt]);
+    const latestGuardAction = React.useMemo(() => searching ? null : selectLatestGuardAction(attention.entries, props.guardSeenAt),
+        [attention.entries, props.guardSeenAt, searching]);
     const demandKeys = React.useMemo(() => presenceRows
         .filter(row => row.kind === 'machine')
         .map(row => ({ serverId: row.serverId, machineId: row.kind === 'machine' ? row.machineId : '' })), [presenceRows]);
-    const refreshing = useMachineResourceRefreshing(demandKeys);
     const [customizing, setCustomizing] = React.useState(false);
 
     const latest = React.useRef(props.close);
@@ -230,14 +237,13 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
         );
     }
 
-    const fleetSentence = describeFleetTitle({ subjects: attention.entries, reportingCount: attention.reportingCount }) ?? t('settings.machines');
     const closeSearch = () => { setQuery(null); setFilters(EMPTY_MACHINE_FILTER); };
     const showOfflineMatches = () => { setQuery(null); setFoldOpen(true); setFoldQuery(normalizedQuery); };
     // One hairline between each section that shows (round 3): blocks are listed in order, and every one after the
     // first carries the rule above it.
     const blocks: Array<Readonly<{ key: string; node: React.ReactNode }>> = [];
-    if (!searching && latestGuardAction) blocks.push({ key: 'since', node: <MachinesSinceYouLastLooked entries={attention.entries} guardSeenAt={props.guardSeenAt} /> });
-    if (!searching && needsYouKeys.size > 0) blocks.push({ key: 'needsYou', node: <MachinesNeedsYouGroup entries={attention.entries} nowMs={nowMs} onOpen={open} /> });
+    if (latestGuardAction) blocks.push({ key: 'since', node: <MachinesSinceYouLastLooked latest={latestGuardAction} /> });
+    if (!searching && rankedAttention.length > 0) blocks.push({ key: 'needsYou', node: <MachinesNeedsYouGroup subjects={rankedAttention} nowMs={nowMs} onOpen={open} /> });
     shownSections.forEach((section, index) => blocks.push({ key: section.key, node: (
         <MachinesPopoverSection
             section={section}
@@ -278,7 +284,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                     {/* A summary that stopped answering says how old it is, with Retry, where the counts stand. */}
                     <PopoverPresence rows={livePresenceRows} groups={model.visibleMachineGroups}
                         managedByServerId={model.managedByServerId} managedFirstAnswerPending={model.managedFirstAnswerPending} />
-                    {refreshing ? <ActivitySpinner testID="sidebar-machines-refreshing" size="small" /> : null}
+                    <PopoverRefreshIndicator keys={demandKeys} />
                     {machineCount > 1 ? (
                         <IconButton
                             testID="sidebar-machines-search"
@@ -615,6 +621,11 @@ const MachinesOfflineFold = React.memo(function MachinesOfflineFold(props: Reado
 });
 
 /** Search (round 3 a5): the search field takes the whole head row; closing it brings the counts back. */
+const PopoverRefreshIndicator = React.memo(function PopoverRefreshIndicator({ keys }: Readonly<{ keys: readonly MachineResourceKey[] }>) {
+    const refreshing = useMachineResourceRefreshing(keys);
+    return refreshing ? <ActivitySpinner testID="sidebar-machines-refreshing" size="small" /> : null;
+});
+
 function MachinesPopoverSearch(props: Readonly<{ value: string; onChangeText: (value: string) => void; onClose: () => void;
     filterButton: React.ReactNode }>) {
     const inputRef = React.useRef<TextInput>(null);

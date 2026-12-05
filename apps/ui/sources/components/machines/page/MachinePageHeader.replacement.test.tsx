@@ -17,6 +17,11 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 const { ModalProvider } = await import('@/modal');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { MachinePageHeader } = await import('./MachinePageHeader');
+const { MachineWorkingCountsProvider } = await import('../work/machineWorkingCounts');
+
+function HeaderWithWorkingCounts(props: React.ComponentProps<typeof MachinePageHeader>) {
+    return <MachineWorkingCountsProvider><MachinePageHeader {...props} /></MachineWorkingCountsProvider>;
+}
 const { MachineDetailsSection } = await import('../details/MachineDetailsSection');
 const { MachineWindowsLaunchSection } = await import('../windows/MachineWindowsLaunchSection');
 
@@ -40,7 +45,7 @@ it.each([
     const publish = (current: typeof machine) => store.getState().applyMachines([current], true, { sourceServerId: serverId,
         activityUpdates: [{ id: current.id, active: true, activeAt: Date.now() }] });
     // The page is handed the admitted record, which carries the live presence the Home answered (a raw fixture has none).
-    const content = (current: typeof machine) => <ModalProvider><MachinePageHeader target={{ machineId: current.id,
+    const content = (current: typeof machine) => <ModalProvider><HeaderWithWorkingCounts target={{ machineId: current.id,
         requestedServerId: serverId, serverId, activeServerId: serverId, machine: store.getState().machines[current.id] ?? current, machineName: 'Source',
         machineSentenceName: 'Source', isServerSwitching: false, isHydratingMachine: false, switchReady: true }}
         // Off the Overview, Start session is the quiet control that carries its reason (offline it leaves the header).
@@ -81,7 +86,7 @@ it.each([
         managedInputRuntime: { nativeReady: false, wakeState: 'asleep', state: 'asleep', newSessionWake: wake } });
     store.getState().applyMachines([machine], true, { sourceServerId: serverId,
         activityUpdates: [{ id: machine.id, active: false, activeAt: machine.activeAt }] });
-    const screen = await renderScreen(<ModalProvider><MachinePageHeader target={{ machineId: machine.id,
+    const screen = await renderScreen(<ModalProvider><HeaderWithWorkingCounts target={{ machineId: machine.id,
         requestedServerId: serverId, serverId, activeServerId: serverId, machine, machineName: 'Lima',
         machineSentenceName: 'Lima', isServerSwitching: false, isHydratingMachine: false, switchReady: true }}
         managedIdentity={null} renaming={false} onRename={() => {}} /></ModalProvider>);
@@ -109,7 +114,7 @@ it('keeps unobserved presence unknown, then follows offline and ready activity a
         machineListByServerId: { ...previous.machineListByServerId, [serverId]: [machine] },
         machineRecordsByServerId: { ...previous.machineRecordsByServerId, [serverId]: { [machine.id]: machine } },
         machineListStatusByServerId: { ...previous.machineListStatusByServerId, [serverId]: 'idle' } });
-    const screen = await renderScreen(<ModalProvider><MachinePageHeader target={{ machineId: machine.id,
+    const screen = await renderScreen(<ModalProvider><HeaderWithWorkingCounts target={{ machineId: machine.id,
         requestedServerId: serverId, serverId, activeServerId: serverId, machine, machineName: 'Source',
         machineSentenceName: 'Source', isServerSwitching: false, isHydratingMachine: false, switchReady: true }}
         managedIdentity={null} renaming={false} onRename={() => {}} /></ModalProvider>);
@@ -153,7 +158,7 @@ it.each(['use', 'manage', 'owner', 'unknown'] as const)('shows Machine administr
     const target = { machineId: machine.id, requestedServerId: serverId, serverId, activeServerId: serverId, machine,
         machineName: 'Source', machineSentenceName: 'Source', isServerSwitching: false, isHydratingMachine: false, switchReady: true };
     const content = (current: typeof machine) => <ModalProvider>
-        <MachinePageHeader target={{ ...target, machine: current }} managedIdentity={null} renaming={false} onRename={() => {}} />
+        <HeaderWithWorkingCounts target={{ ...target, machine: current }} managedIdentity={null} renaming={false} onRename={() => {}} />
         <MachineDetailsSection machine={current} serverId={serverId} />
         <MachineWindowsLaunchSection machine={current} serverId={serverId} windowsTerminalAvailable />
     </ModalProvider>;
@@ -201,7 +206,7 @@ it.each([false, true])('replaces a Machine using its current active fact after a
     const target = { machineId, requestedServerId: serverId, serverId, activeServerId: serverId, machine: store.getState().machines[machineId]!,
         machineName: 'Source', machineSentenceName: 'Source', isServerSwitching: false, isHydratingMachine: false, switchReady: true };
     const screen = await renderScreen(<ModalProvider>
-        <MachinePageHeader target={target} managedIdentity={null} renaming={false} onRename={() => {}} />
+        <HeaderWithWorkingCounts target={target} managedIdentity={null} renaming={false} onRename={() => {}} />
     </ModalProvider>);
     try {
         await act(async () => store.getState().applyMachineActivityUpdates([

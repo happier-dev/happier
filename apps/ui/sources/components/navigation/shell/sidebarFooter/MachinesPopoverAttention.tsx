@@ -11,7 +11,6 @@ import {
     describeMachineAttentionWord,
     describeMachineReasonDetail,
     resolveMachineReasonAction,
-    selectAttentionSubjects,
     selectHeadlineReason,
 } from '@/components/machines/summary/machineResourceSentences';
 import { resolveMachineAttentionWordColor } from '@/components/machines/summary/machineSummaryStripModel';
@@ -40,12 +39,11 @@ import type { MachineAttentionEntry } from '@/components/machines/attention/coll
  * Absent when every machine is calm.
  */
 export const MachinesNeedsYouGroup = React.memo(function MachinesNeedsYouGroup(props: Readonly<{
-    entries: readonly MachineAttentionEntry[];
+    subjects: readonly MachineAttentionEntry[];
     nowMs: number;
     onOpen: (href: string, tag: string) => void;
 }>) {
-    const subjects = React.useMemo(() => selectAttentionSubjects(props.entries), [props.entries]);
-    if (subjects.length === 0) return null;
+    const { subjects } = props;
     return (
         <View testID="sidebar-machines-needs-you" style={stylesheet.needsYou}>
             <CollectionListGroupLabel first title={t('machineAttention.groups.needsYou')} count={subjects.length} />
@@ -172,13 +170,19 @@ function MachineNeedsYouReadings(props: Readonly<{ entry: MachineAttentionEntry;
 }
 
 /** The newest thing the guard did since this device last opened the popover, if any. */
-export function selectLatestGuardAction(entries: readonly MachineAttentionEntry[], guardSeenAt: number): MachineAttentionEntry | null {
-    let found: MachineAttentionEntry | null = null;
+type LatestGuardAction = Readonly<{ entry: MachineAttentionEntry; action: MachineResourceAutomaticActionV1 }>;
+
+export function selectLatestGuardAction(entries: readonly MachineAttentionEntry[], guardSeenAt: number): LatestGuardAction | null {
+    let latestEntry: MachineAttentionEntry | undefined;
+    let latestAction: MachineResourceAutomaticActionV1 | undefined;
     for (const entry of entries) {
-        const at = entry.lastAutomaticAction?.at ?? 0;
-        if (at > guardSeenAt && at > (found?.lastAutomaticAction?.at ?? 0)) found = entry;
+        const action = entry.lastAutomaticAction;
+        if (action && action.at > guardSeenAt && action.at > (latestAction?.at ?? 0)) {
+            latestEntry = entry;
+            latestAction = action;
+        }
     }
-    return found;
+    return latestEntry && latestAction ? { entry: latestEntry, action: latestAction } : null;
 }
 
 /**
@@ -186,16 +190,12 @@ export function selectLatestGuardAction(entries: readonly MachineAttentionEntry[
  * when the act can be undone. It leaves when the popover closes; the Guard tab keeps the log.
  */
 export const MachinesSinceYouLastLooked = React.memo(function MachinesSinceYouLastLooked(props: Readonly<{
-    entries: readonly MachineAttentionEntry[];
-    /** When this device last opened the popover, read before this opening recorded itself. */
-    guardSeenAt: number;
+    latest: LatestGuardAction;
 }>) {
-    const latest = React.useMemo(() => selectLatestGuardAction(props.entries, props.guardSeenAt), [props.entries, props.guardSeenAt]);
-    if (!latest?.lastAutomaticAction) return null;
     return (
         <View testID="sidebar-machines-since-last-looked">
             <CollectionListGroupLabel first title={t('machineAttention.groups.sinceYouLastLooked')} />
-            <GuardActionRow entry={latest} action={latest.lastAutomaticAction} />
+            <GuardActionRow entry={props.latest.entry} action={props.latest.action} />
         </View>
     );
 });

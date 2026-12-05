@@ -15,6 +15,7 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 const { ModalProvider } = await import('@/modal');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { MachinePageHeader } = await import('./MachinePageHeader');
+const { MachineWorkingCountsProvider } = await import('@/components/machines/work/machineWorkingCounts');
 
 afterEach(() => standardCleanup());
 
@@ -50,7 +51,9 @@ async function renderPressedHeader(tab?: 'overview' | 'security') {
     const target = { machineId: machine.id, requestedServerId: serverId, serverId, activeServerId: serverId, machine, online: true,
         machineName: 'Pressed', machineSentenceName: 'Pressed', isServerSwitching: false, isHydratingMachine: false, switchReady: true };
     const screen = await renderScreen(<ModalProvider>
-        <MachinePageHeader target={target} managedIdentity={null} renaming={false} onRename={() => {}} tab={tab} />
+        <MachineWorkingCountsProvider>
+            <MachinePageHeader target={target} managedIdentity={null} renaming={false} onRename={() => {}} tab={tab} />
+        </MachineWorkingCountsProvider>
     </ModalProvider>);
     const dispose = async () => {
         await screen.unmount();

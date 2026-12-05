@@ -24,6 +24,7 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { MachinePageStateContext } = await import('./machinePageContext');
 const { MachineOverview } = await import('./MachineOverview');
+const { MachineWorkingCountsProvider } = await import('@/components/machines/work/machineWorkingCounts');
 const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
 const { useManagedEnrolledMachine } = await import('@/components/settings/machines/managed/ManagedMachineSections');
 const { recordMachineRequestFailed, recordMachineRequestSucceeded, clearMachineRequestReachabilityForTest,
@@ -172,10 +173,10 @@ it('uses the page Home credential scope rather than treating a reachable Machine
     } satisfies MachinePageState;
     const frame = (state: MachinePageState, online = true) => (
         <AuthProvider initialCredentials={{ token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature` }}>
-            <ModalProvider><MachinePageStateContext.Provider value={state}>
+            <ModalProvider><MachineWorkingCountsProvider><MachinePageStateContext.Provider value={state}>
                 <MachineOverview serverId={serverId} machineId={machine.id} machineName="Overview Machine" online={online}
                     params={{ id: 'overview' }} setParams={() => {}} />
-            </MachinePageStateContext.Provider></ModalProvider>
+            </MachinePageStateContext.Provider></MachineWorkingCountsProvider></ModalProvider>
         </AuthProvider>
     );
     const screen = await renderScreen(frame(state));
@@ -261,10 +262,10 @@ it('says what wakes a created machine that is asleep when this Account cannot re
     } satisfies MachinePageState);
     const frame = (value: MachinePageState) => (
         <AuthProvider initialCredentials={{ token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature` }}>
-            <ModalProvider><MachinePageStateContext.Provider value={value}>
+            <ModalProvider><MachineWorkingCountsProvider><MachinePageStateContext.Provider value={value}>
                 <MachineOverview serverId={serverId} machineId={machine.id} machineName="Lima" online={false}
                     params={{ id: 'overview' }} setParams={() => {}} />
-            </MachinePageStateContext.Provider></ModalProvider>
+            </MachinePageStateContext.Provider></MachineWorkingCountsProvider></ModalProvider>
         </AuthProvider>
     );
     // While the managed record is still being read, nothing claims a wake rule that record may say differently.

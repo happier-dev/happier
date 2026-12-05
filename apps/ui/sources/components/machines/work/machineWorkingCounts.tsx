@@ -82,7 +82,7 @@ function createMachineWorkingCountsStore(): MachineWorkingCountsStore {
 const MachineWorkingCountsContext = React.createContext<MachineWorkingCountsStore | null>(null);
 
 /**
- * Mounted by an open machine surface (the rail popover, All machines): it computes the per-machine
+ * Mounted by an open machine surface (the Machine page, rail popover, or All machines): it computes the per-machine
  * working counts once per Activity source change, and each row subscribes to its own number, so a
  * session update on one machine re-renders only that machine's row. Closed surfaces mount nothing.
  * The Activity subscription lives in a leaf beside the rows, so a Session change renders the leaf (and
@@ -90,12 +90,12 @@ const MachineWorkingCountsContext = React.createContext<MachineWorkingCountsStor
  * hidden the leaf is not mounted, so Session churn computes nothing there and the rows keep what they
  * showed until the surface is presented again, when the leaf reads the current counts once.
  */
-export function MachineWorkingCountsProvider(props: Readonly<{ children: React.ReactNode }>) {
+export function MachineWorkingCountsProvider(props: Readonly<{ children: React.ReactNode; enabled?: boolean }>) {
     const presented = useLayoutPresentationActive();
     const [store] = React.useState(createMachineWorkingCountsStore);
     return (
         <MachineWorkingCountsContext.Provider value={store}>
-            {presented ? <MachineWorkingCountsSource store={store} /> : null}
+            {presented && props.enabled !== false ? <MachineWorkingCountsSource store={store} /> : null}
             {props.children}
         </MachineWorkingCountsContext.Provider>
     );
@@ -127,11 +127,15 @@ function useMachineWorkingCountsStore(): MachineWorkingCountsStore {
 }
 
 /** Sessions working on one machine right now (row-local: other machines' changes do not render it). */
-export function useMachineWorkingCount(target: MachineWorkingTarget): number {
+export function useMachineWorkingCount(target: MachineWorkingTarget, presented = true): number {
     const store = useMachineWorkingCountsStore();
     const key = machineWorkingKey(target);
     const read = React.useCallback(() => store.current().byMachine.get(key) ?? 0, [key, store]);
-    return React.useSyncExternalStore(store.subscribe, read, read);
+    return React.useSyncExternalStore(presented ? store.subscribe : subscribeInactive, read, read);
+}
+
+function subscribeInactive(): () => void {
+    return () => {};
 }
 
 /** Sessions working on every machine (the popover header's "20 working"). */

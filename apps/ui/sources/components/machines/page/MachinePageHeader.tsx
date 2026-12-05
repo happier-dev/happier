@@ -59,7 +59,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { describeMachineSentence, readMachinePublishedResources, resolveMachineReasonAction, selectHeadlineReason } from '@/components/machines/summary/machineResourceSentences';
 import { useMachineHeadlineResources } from '@/components/machines/summary/useMachineHeadlineResources';
 import { resolveMachineAttentionWordColor } from '@/components/machines/summary/machineSummaryStripModel';
-import { MachineWorkingCountsProvider, useMachineWorkingCount } from '@/components/machines/work/machineWorkingCounts';
+import { useMachineWorkingCount } from '@/components/machines/work/machineWorkingCounts';
 import { trackEnterFromRectTargets, useEnterFromRect, useEnterFromRectMember } from '@/components/ui/motion/rectFlight';
 import { measureInWindow } from '@/components/ui/popover/measure';
 import { Text } from '@/components/ui/text/Text';
@@ -415,12 +415,10 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
             title={identified ? machineName : t('machineDetailPage.placeholderTitle')}
             titlePending={namePending}
             description={identified && machine && !managedPowerWord && (published || runtimePresence?.showStatus) ? (
-                <MachineWorkingCountsProvider>
-                    <MachineSentence serverId={target.serverId} machineId={machine.id} attention={published?.attention ?? null}
-                        online={target.online && !runtimePresence?.showStatus} readOfflineLine={readOfflineLine}
-                        lastSeenAt={runtimePresence?.lastSeenAt ?? null}
-                        fallback={fallbackDescription} />
-                </MachineWorkingCountsProvider>
+                <MachineSentence serverId={target.serverId} machineId={machine.id} attention={published?.attention ?? null}
+                    online={target.online && !runtimePresence?.showStatus} readOfflineLine={readOfflineLine}
+                    lastSeenAt={runtimePresence?.lastSeenAt ?? null}
+                    fallback={fallbackDescription} />
             ) : fallbackDescription}
             leading={(
                 <PageHeaderMarkSlot testID={props.managedIdentity ? 'machine-detail-managed-mark' : undefined}>

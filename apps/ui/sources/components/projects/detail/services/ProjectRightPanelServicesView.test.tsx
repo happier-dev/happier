@@ -258,6 +258,7 @@ describe('ProjectRightPanelServicesView', () => {
         const { MachineCollectionRail } = await import('@/components/settings/machines/collection/MachineCollectionList');
         const { MachinePageHeader } = await import('@/components/machines/page/MachinePageHeader');
         const { MachineOverview } = await import('@/components/machines/page/MachineOverview');
+        const { MachineWorkingCountsProvider } = await import('@/components/machines/work/machineWorkingCounts');
         const { MachineDetailsSection } = await import('@/components/machines/details/MachineDetailsSection');
         const { MachinePageStateContext } = await import('@/components/machines/page/machinePageContext');
         const { useMachinePagePresenceTarget } = await import('@/components/machines/page/useMachinePageTarget');
@@ -321,9 +322,11 @@ describe('ProjectRightPanelServicesView', () => {
             const presenceTarget = useMachinePagePresenceTarget(target);
             const identity = useManagedMachineHeaderIdentity(enrolled.machine, serverId);
             return <MachinePageStateContext.Provider value={{ target, managedEnrolled: enrolled, refreshKey: 0, reload }}>
-                <MachinePageHeader target={target} managedIdentity={identity} renaming={false} onRename={() => {}} />
-                <MachineOverview serverId={serverId} machineId={machine.id} machineName={launch.name}
-                    online={presenceTarget.online} params={{ id: 'overview' }} setParams={() => {}} />
+                <MachineWorkingCountsProvider>
+                    <MachinePageHeader target={target} managedIdentity={identity} renaming={false} onRename={() => {}} />
+                    <MachineOverview serverId={serverId} machineId={machine.id} machineName={launch.name}
+                        online={presenceTarget.online} params={{ id: 'overview' }} setParams={() => {}} />
+                </MachineWorkingCountsProvider>
             </MachinePageStateContext.Provider>;
         }
         function NativeDetails() {

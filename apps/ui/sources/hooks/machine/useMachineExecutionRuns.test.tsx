@@ -11,6 +11,7 @@ import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { notifyExecutionRunActivityFromUpdate, notifyExecutionRunActivityReconnect } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import { useMachineExecutionRuns, type MachineExecutionRunsInput } from './useMachineExecutionRuns';
+import { MachineWorkingCountsProvider } from '@/components/machines/work/machineWorkingCounts';
 import { MachineWorkHereSection } from '@/components/machines/page/MachineWorkHereSection';
 import { createServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
@@ -110,8 +111,10 @@ describe('useMachineExecutionRuns', () => {
         const served = await home();
         const serverId = served.homes.main!.id;
         rpc.mockResolvedValue({ runs: [run()] });
-        const screen = await renderScreen(<MachineWorkHereSection machineId="machine-one" serverId={serverId}
-            accountScope={createServerAccountScope(serverId, 'alice')} online isServerSwitching={false} />);
+        const screen = await renderScreen(<MachineWorkingCountsProvider>
+            <MachineWorkHereSection machineId="machine-one" serverId={serverId}
+                accountScope={createServerAccountScope(serverId, 'alice')} online isServerSwitching={false} />
+        </MachineWorkingCountsProvider>);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Review storefront'));
         rpc.mockRejectedValue(new RpcError('Run access was refused', 'RPC_FORBIDDEN'));
         await act(async () => { notifyExecutionRunActivityReconnect(serverId); });

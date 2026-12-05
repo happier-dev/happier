@@ -161,16 +161,43 @@ export function useMachineResourceRefreshing(inputs: readonly MachineResourceKey
     const identities = useMachineDaemonReadIdentities(inputs);
     const keys = React.useMemo(() => identities.filter(identity => identity.accountMatches)
         .map(identity => ({ ...identity.key, view })), [identities, view]);
-    const subscribe = React.useCallback((listener: () => void) => {
-        const releases = keys.flatMap(key => [
-            machineResourceStore.observe(key, listener),
-            machineResourceStore.observeRefreshing(key, listener),
-        ]);
-        return () => { for (const release of releases) release(); };
+    const { subscribe, read } = React.useMemo(() => {
+        type Key = (typeof keys)[number];
+        let refreshing: Set<Key> | undefined;
+        return {
+            subscribe(listener: () => void) {
+                const retained = new Set<Key>();
+                const releases = keys.map(key => {
+                    let stopSummary: (() => void) | undefined;
+                    const update = () => {
+                        const wasRefreshing = retained.size > 0;
+                        if (stopSummary && machineResourceStore.getState(key).summary !== null) retained.add(key);
+                        else retained.delete(key);
+                        if (refreshing && wasRefreshing !== (retained.size > 0)) listener();
+                    };
+                    const onRefresh = () => {
+                        // Only an active refresh can change this flag when a sample first arrives or the summary clears.
+                        if (machineResourceStore.isRefreshing(key)) {
+                            stopSummary ??= machineResourceStore.observe(key, update);
+                        } else {
+                            stopSummary?.();
+                            stopSummary = undefined;
+                        }
+                        update();
+                    };
+                    const stopRefresh = machineResourceStore.observeRefreshing(key, onRefresh);
+                    onRefresh();
+                    return () => { stopRefresh(); stopSummary?.(); };
+                });
+                refreshing = retained;
+                return () => {
+                    refreshing = undefined;
+                    for (const release of releases) release();
+                };
+            },
+            read: () => refreshing ? refreshing.size > 0 : keys.some(key =>
+                machineResourceStore.isRefreshing(key) && machineResourceStore.getState(key).summary !== null),
+        };
     }, [keys]);
-    const read = React.useCallback(() => keys.some(key => {
-        const state = machineResourceStore.getState(key);
-        return state.summary !== null && machineResourceStore.isRefreshing(key);
-    }), [keys]);
     return React.useSyncExternalStore(subscribe, read, read);
 }

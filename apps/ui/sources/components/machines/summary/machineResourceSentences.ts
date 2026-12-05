@@ -177,8 +177,9 @@ export function selectAttentionSubjects<T extends MachineAttentionSubject>(subje
  * The machines that need a look, worst first: a resource reason, then services its row shows failing (TH D-H, MB-2).
  * The fleet sentences, the Needs-you list and the "need a look" count all read this one selection.
  */
-export function selectFleetLookSubjects<T extends MachineAttentionSubject>(subjects: readonly T[]): readonly T[] {
-    const attention = selectAttentionSubjects(subjects);
+export function selectFleetLookSubjects<T extends MachineAttentionSubject>(
+    subjects: readonly T[], attention: readonly T[] = selectAttentionSubjects(subjects),
+): readonly T[] {
     const named = new Set(attention);
     return [...attention, ...subjects.filter(subject => !named.has(subject) && (subject.failingServices ?? 0) > 0)];
 }
@@ -188,9 +189,13 @@ export function selectFleetLookSubjects<T extends MachineAttentionSubject>(subje
  * "edge-1 is short on memory", "eadc has 8 failing services", "All calm". `null` while no machine reports
  * resources, so the surface keeps its plain title.
  */
-export function describeFleetTitle(input: Readonly<{ subjects: readonly MachineAttentionSubject[]; reportingCount: number }>): string | null {
+export function describeFleetTitle(input: Readonly<{
+    subjects: readonly MachineAttentionSubject[];
+    reportingCount: number;
+    rankedAttention?: readonly MachineAttentionSubject[];
+}>): string | null {
     if (input.reportingCount === 0) return null;
-    const look = selectFleetLookSubjects(input.subjects);
+    const look = selectFleetLookSubjects(input.subjects, input.rankedAttention);
     if (look.length === 0) return t('machineAttention.fleet.calm');
     if (look.length === 1) {
         const subject = look[0]!;

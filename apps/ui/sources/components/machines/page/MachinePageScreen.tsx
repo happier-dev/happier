@@ -27,6 +27,7 @@ import { t } from '@/text';
 import { runRefreshDiagnosticAction } from '@/utils/system/userInteractionDiagnostics';
 import { useDeviceType } from '@/utils/platform/responsive';
 
+import { MachineWorkingCountsProvider } from '../work/machineWorkingCounts';
 import { MachineArrivalHardening } from '../add/MachineArrivalHardening';
 import { MachinePageHeader } from './MachinePageHeader';
 import { MACHINE_PAGE_COLUMN, MachinePageListHostContext, MachinePageStateContext, type MachinePageState } from './machinePageContext';
@@ -299,6 +300,7 @@ export function MachinePageScreen() {
     return (
         <MachinePagePluginScope pages={pluginPages} target={pluginCatalog.target}>
         <MachinePageStateContext.Provider value={pageState}>
+        <MachineWorkingCountsProvider enabled={!pushedOnPhone}>
             <Stack.Screen options={screenOptions} />
             {ownsScroll ? (
                 // The page draws its own page list (`VirtualizedItemList`) in the height the page has.
@@ -324,6 +326,7 @@ export function MachinePageScreen() {
                 </View>
                 </MachinePagePinnedBarContext.Provider>
             )}
+        </MachineWorkingCountsProvider>
         </MachinePageStateContext.Provider>
         </MachinePagePluginScope>
     );

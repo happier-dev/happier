@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
-import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -433,6 +433,112 @@ describe('SidebarMachinesPopoverContent', () => {
         await vi.waitFor(() => expect(routerPush).toHaveBeenLastCalledWith(`/machines/shared?serverId=${HOME}`));
         await screen.pressByTestIdAsync('sidebar-machines-all');
         expect(routerPush).toHaveBeenLastCalledWith('/machines');
+    });
+
+    it('shows a pending retained-summary refresh again when search closes', async () => {
+        const screen = await renderPopover();
+        const key = { ...SCOPE, expectedAccountId: SCOPE.accountId, machineId: 'mine', view: 'summary' as const };
+        const snapshot = { state: 'reporting', sample: { v: 1, sampledAt: Date.now(), intervalMs: 15_000,
+            cpu: { reported: true, busyPct: 20 }, memory: { reported: true, totalBytes: 100, availableBytes: 80, usedBytes: 20,
+                pressure: { level: 'calm', source: 'psi' } }, disk: { reported: true, volumes: [] },
+            network: { reported: true, rxBps: 12, txBps: 3 } }, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
+        resourceRpc.mockResolvedValue(snapshot);
+        await act(async () => machineResourceStore.read(key));
+        const pending = createDeferred<typeof snapshot>();
+        resourceRpc.mockReturnValueOnce(pending.promise);
+        let refresh: Promise<void> | undefined;
+        const spinner = () => screen.findByTestId('sidebar-machines-refreshing');
+        try {
+            await act(async () => { refresh = machineResourceStore.read(key); });
+            expect(spinner()).not.toBeNull();
+            await screen.pressByTestIdAsync('sidebar-machines-search');
+            expect(spinner()).toBeNull();
+            await screen.pressByTestIdAsync('sidebar-machines-search-close');
+            expect(spinner()).not.toBeNull();
+            await act(async () => { pending.resolve(snapshot); await refresh; });
+            expect(spinner()).toBeNull();
+        } finally {
+            pending.resolve(snapshot);
+            await refresh;
+        }
+    });
+
+    it('holds the accessible fleet title across search edits on a 400-Machine roster', async () => {
+        const sentences = await import('@/components/machines/summary/machineResourceSentences');
+        const fleetTitle = vi.spyOn(sentences, 'describeFleetTitle');
+        const machines = Array.from({ length: 400 }, (_, index) => machine(`worker-${index}`, {
+            daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+                host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 },
+                attention: index < 40 ? { level: 'needs_you', reasons: [{ kind: 'memory_pressure', key: 'memory',
+                    level: 'needs_you', metric: 'memory', pressure: 'critical', swapping: true, since: index + 1 }] }
+                    : { level: 'calm', reasons: [] } } },
+        }));
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines }];
+        state.source = source([]);
+        try {
+            const screen = await renderPopover();
+            const readTitle = () => screen.findAll(node => node.props?.testID === 'sidebar-machines-popover-content'
+                && typeof node.props?.accessibilityLabel === 'string')[0]?.props.accessibilityLabel;
+            expect(readTitle()).toBe('machineAttention.fleet.count:40');
+            await screen.pressByTestIdAsync('sidebar-machines-search');
+            fleetTitle.mockClear();
+            for (const query of ['w', 'wo', 'worker-399']) await act(async () => typing(screen, 'sidebar-machines-search-header')(query));
+            expect(readTitle()).toBe('machineAttention.fleet.count:40');
+            expect(fleetTitle).toHaveBeenCalledTimes(0);
+
+            const changed = { ...machines[0]!, daemonStateVersion: 2, daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+                host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } } } };
+            await act(async () => publishMachineInventoryForTest(SCOPE, [changed, ...machines.slice(1)]));
+            expect(readTitle()).toBe('machineAttention.fleet.count:39');
+        } finally { fleetTitle.mockRestore(); }
+    });
+
+    it('selects one latest guard action across 400 entries and skips guard selection during search', async () => {
+        const attention = await import('@/sync/domains/machines/resources/useMachineAttention');
+        const read = attention.useMachineAttention;
+        const wrapped = new WeakMap<ReturnType<typeof read>['entries'], ReturnType<typeof read>['entries']>();
+        let visits = 0;
+        const instrument = vi.spyOn(attention, 'useMachineAttention').mockImplementation(groups => {
+            const result = read(groups);
+            let entries = wrapped.get(result.entries);
+            if (!entries) {
+                entries = [...result.entries];
+                // Count direct traversals of the held roster; all selection and presentation stay real.
+                Object.defineProperty(entries, Symbol.iterator, { value: function* () {
+                    for (const entry of result.entries) {
+                        visits++;
+                        yield entry;
+                    }
+                } });
+                wrapped.set(result.entries, entries);
+            }
+            return { ...result, entries };
+        });
+        const at = Date.now();
+        const machines = Array.from({ length: 400 }, (_, index) => machine(`guard-${index}`, {
+            daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+                host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] },
+                ...(index > 397 ? { lastAutomaticAction: { at: at + index, kind: 'stopped_session',
+                    entryId: `guard-action-${index}`, undoable: true, facts: { rule: 'idle_sessions' } } } : {}) } },
+        }));
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines }];
+        state.source = source([]);
+        try {
+            const screen = await renderPopover();
+            const undoId = `sidebar-machines-guard.${HOME}.guard-399.undo`;
+            expect(screen.findByTestId(undoId)).not.toBeNull();
+            expect(visits).toBe(400);
+            await screen.pressByTestIdAsync('sidebar-machines-search');
+            expect(screen.findByTestId(undoId)).toBeNull();
+            visits = 0;
+            const latestMachine = machines[399]!;
+            await act(async () => publishMachineInventoryForTest(SCOPE, [...machines.slice(0, -1), { ...latestMachine, daemonStateVersion: 2,
+                daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+                host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } } } }]));
+            expect(visits).toBe(0);
+            await screen.pressByTestIdAsync('sidebar-machines-search-close');
+            expect(screen.findByTestId(`sidebar-machines-guard.${HOME}.guard-398.undo`)).not.toBeNull();
+        } finally { instrument.mockRestore(); }
     });
 
     it('names the popover by what needs a look and lists that machine first under Needs you, not again below', async () => {
