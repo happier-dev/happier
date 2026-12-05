@@ -26,7 +26,7 @@ import {
 } from '../auth/resolution.js';
 import { prepareGeminiNativeMcpShaping } from '../mcp/shaping.js';
 import { createGeminiConnectedServiceRuntimeAuthAdapter } from '../connectedServices/runtimeAuthAdapter.js';
-import { GEMINI_NATIVE_PATH_ENV_KEYS, readGeminiNativePathEnvironment } from '../utils/configPaths.js';
+import { GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY, GEMINI_NATIVE_PATH_ENV_KEYS, readGeminiNativePathEnvironment } from '../utils/configPaths.js';
 
 const geminiRuntimeAuthAdapter = createGeminiConnectedServiceRuntimeAuthAdapter();
 
@@ -92,8 +92,11 @@ async function openGeminiAcpRuntime<Runtime extends Readonly<{ dispose(): void |
   if (!context.services.exec.readEnvironment) {
     throw new PluginError({ code: 'plugin_service_unavailable', message: 'Inherited Session environment is unavailable.' });
   }
+  const launchValues = { ...requestedLaunchEnvironment.values };
+  const nativeConfigSource = launchValues[GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY]?.trim();
+  delete launchValues[GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY];
   const sourceEnv = buildGeminiLaunchEnvironment(
-    requestedLaunchEnvironment.values,
+    launchValues,
     requestedLaunchEnvironment.unset,
     context.services.exec.readEnvironment(GEMINI_NATIVE_PATH_ENV_KEYS),
   );
@@ -102,17 +105,21 @@ async function openGeminiAcpRuntime<Runtime extends Readonly<{ dispose(): void |
   const noTools = request.configuration?.unlistedTools === 'deny' && request.configuration.allowedTools?.length === 0;
   const providerAuth = request.providerBinding ? { type: 'gemini-api-key' as const, cwd: request.cwd } : undefined;
   const providerModel = request.providerBinding?.model;
-  const selectedHome = readGeminiNativePathEnvironment(requestedLaunchEnvironment.values, requestedLaunchEnvironment.unset, {})
+  const selectedHome = readGeminiNativePathEnvironment(launchValues, requestedLaunchEnvironment.unset, {})
     .GEMINI_CLI_HOME?.trim();
   const sessionHome = 'sessionId' in request && selectedHome && isAbsolute(selectedHome) ? selectedHome : undefined;
+  const configSourceEnv = providerAuth && sessionHome && nativeConfigSource && isAbsolute(nativeConfigSource)
+    && !requestedLaunchEnvironment.unset.some(key => key.toUpperCase() === GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY)
+    ? { ...sourceEnv, GEMINI_CLI_HOME: nativeConfigSource }
+    : sourceEnv;
   let shaping: Awaited<ReturnType<typeof prepareGeminiNativeMcpShaping>>;
   let skillsDelivered = request.skills ? true : undefined;
   try {
-    shaping = await prepareGeminiNativeMcpShaping(sourceEnv, request.configuration, request.skills, providerAuth, sessionHome);
+    shaping = await prepareGeminiNativeMcpShaping(configSourceEnv, request.configuration, request.skills, providerAuth, sessionHome);
   } catch (error) {
     if (!request.skills || (isPluginError(error) && !error.retryable)) throw error;
     // Reuse the native-home owner without the optional skills after failed delivery.
-    shaping = await prepareGeminiNativeMcpShaping(sourceEnv, request.configuration, undefined, providerAuth, sessionHome);
+    shaping = await prepareGeminiNativeMcpShaping(configSourceEnv, request.configuration, undefined, providerAuth, sessionHome);
     skillsDelivered = false;
   }
   try {
@@ -130,7 +137,7 @@ async function openGeminiAcpRuntime<Runtime extends Readonly<{ dispose(): void |
     });
     const launchEnvironment = {
       values: {
-        ...requestedLaunchEnvironment.values,
+        ...launchValues,
         ...launchEnvironmentOverrides,
       },
       unset: requestedLaunchEnvironment.unset.filter(

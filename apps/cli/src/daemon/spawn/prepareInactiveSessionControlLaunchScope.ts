@@ -123,6 +123,8 @@ export async function prepareInactiveSessionControlLaunchScope(
     let nativeIdentity: PreparedRequesterNativeIdentity | undefined;
     const connected = await prepareDaemonConnectedServices({
       ...admission, signal, accountSettingsSnapshot: snapshot ?? undefined, options: provider.options,
+      providerMaterialization: provider.attempt?.authorization.sessionBindingMetadata.materialization,
+      profileEnvironmentVariables: profileEnvironment,
       prepareAgentIsolationMember: async request => {
         nativeIdentity = await admission.prepareAgentIsolationMember?.(request);
         return nativeIdentity;

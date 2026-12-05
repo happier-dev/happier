@@ -1,7 +1,8 @@
 import type { AgentConnectedAccountStateSharingDescriptorV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY } from '../utils/configPaths.js';
 
 export const geminiConnectedServiceStateSharingDescriptor = Object.freeze({
-  nativeHome: { environmentKey: 'GEMINI_CLI_HOME', defaultRelativePath: '.' },
+  nativeHome: { environmentKey: 'GEMINI_CLI_HOME', defaultRelativePath: '.', sourceEnvironmentKey: GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY },
   providerSupportStatus: 'supported',
   config: {
     supported: false,

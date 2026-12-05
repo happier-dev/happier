@@ -3,6 +3,7 @@ import { join, posix, win32 } from 'node:path';
 import { PluginError } from '@happier-dev/plugin-sdk';
 
 type EnvLike = Readonly<Record<string, string | undefined>>;
+export const GEMINI_NATIVE_CONFIG_SOURCE_ENV_KEY = 'HAPPIER_GEMINI_NATIVE_CONFIG_SOURCE';
 export const GEMINI_NATIVE_PATH_ENV_KEYS = ['HOME', 'GEMINI_CLI_HOME', 'XDG_CONFIG_HOME',
   'GEMINI_CLI_SYSTEM_SETTINGS_PATH', 'GEMINI_CLI_SYSTEM_DEFAULTS_PATH'] as const;
 

@@ -1259,6 +1259,8 @@ export async function executeSpawnSessionRequest(
                 onCredentialPreflightRefused: transitionLaunch?.credentialRefused,
                 transitionAccountAdmission: transitionLaunch?.accountAdmission,
                 managedPurpose: daemonProviderLaunch.managedPurpose,
+                providerMaterialization: daemonProviderLaunch.attempt?.authorization.sessionBindingMetadata.materialization,
+                profileEnvironmentVariables: profileLaunchEnvironment,
                 normalizedExistingSessionId: launchExistingSessionId,
                 requestedSessionId,
                 effectiveResume,

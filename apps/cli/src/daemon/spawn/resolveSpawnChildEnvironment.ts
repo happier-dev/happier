@@ -96,7 +96,7 @@ export type ResolveSpawnChildEnvironmentResult =
   | ResolveSpawnChildEnvironmentSuccess
   | ResolveSpawnChildEnvironmentFailure;
 
-function expandSpawnProfileEnvironment(
+export function expandSpawnProfileEnvironment(
   profileEnv: Readonly<Record<string, string>>,
   profileId: string | undefined,
   processEnv: NodeJS.ProcessEnv,

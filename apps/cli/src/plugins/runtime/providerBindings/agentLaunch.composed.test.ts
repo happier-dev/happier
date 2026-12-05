@@ -18,6 +18,10 @@ import { createStablePluginExecService } from '@/plugins/runtime/invocation/serv
 import { materializeCapturedAgentProviderBinding } from './adapter';
 import { createForegroundPurposeOwnerFixture } from '@/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
 import { createStablePluginConnectedAccountsHost } from '@/plugins/runtime/invocation/services/connectedAccounts';
+import { prepareDaemonConnectedServices } from '@/daemon/spawn/prepareDaemonConnectedServices';
+import { ApiClient } from '@/api/api';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 
 const cases = [
   { agentId: 'copilot', load: async () => (await import('@happier-dev/plugins-copilot/manifest')).COPILOT_PLUGIN,
@@ -31,7 +35,10 @@ const cases = [
 ] as const;
 
 for (const scenario of cases) {
-  it.each(['create', 'resume'] as const)(`${scenario.agentId} applies its activated Provider binding to a %s ACP process`, async kind => {
+  const launchCases = scenario.agentId === 'gemini' ? ['create', 'resume', 'bare-resume', 'blank-home-resume'] as const : ['create', 'resume'] as const;
+  it.each(launchCases)(`${scenario.agentId} applies its activated Provider binding to a %s ACP process`, async launchCase => {
+    const checksResume = launchCase === 'bare-resume' || launchCase === 'blank-home-resume';
+    const kind = launchCase === 'resume' ? 'resume' : 'create';
     await withTempDir(`happier-provider-${scenario.agentId}-`, async dir => {
       const plugin = await scenario.load();
       const parsed = parsePluginManifest(plugin.manifest);
@@ -51,7 +58,8 @@ for (const scenario of cases) {
       const transcript = join(dir, 'requests.json');
       const script = writeAcpTestAgentScript({ dir, fileName: 'agent.mjs', source: `
         import { createInterface } from 'node:readline';
-        import { readFileSync, writeFileSync } from 'node:fs';
+        import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+        import { dirname, join } from 'node:path';
         const keys = ${JSON.stringify([...support.authIsolation.ownedEnvKeys, 'GEMINI_CLI_HOME', 'GEMINI_CLI_SYSTEM_SETTINGS_PATH'])};
         writeFileSync(process.env.CAPTURE, JSON.stringify({ env: Object.fromEntries(keys.map(key => [key, process.env[key] ?? null])), argv: process.argv.slice(2) }));
         const settingsIndex = process.argv.indexOf('--settings');
@@ -60,6 +68,7 @@ for (const scenario of cases) {
         const modelSelector = value => ({ id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: value,
           options: [{ value: nativeModel, name: droidModel?.displayName ?? 'Selected model' }] });
         const gemini = ${JSON.stringify(scenario.agentId === 'gemini')};
+        const journal = ${checksResume} ? join(process.env.GEMINI_CLI_HOME, '.gemini', 'tmp', 'project', 'chats', 'session.json') : null;
         const requests = [];
         for await (const line of createInterface({ input: process.stdin })) {
           const r = JSON.parse(line); if (r.id === undefined) continue;
@@ -69,6 +78,14 @@ for (const scenario of cases) {
           // session/set_config_option (google-gemini/gemini-cli acpRpcDispatcher.ts).
           if (gemini && r.method === 'session/set_config_option') {
             process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: r.id, error: { code: -32601, message: 'Method not found' } }) + '\\n');
+            continue;
+          }
+          if (journal && r.method === 'session/prompt') {
+            mkdirSync(dirname(journal), { recursive: true });
+            writeFileSync(journal, r.params.sessionId);
+          }
+          if (journal && r.method === 'session/load' && (!existsSync(journal) || readFileSync(journal, 'utf8') !== r.params.sessionId)) {
+            process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: r.id, error: { code: -32603, message: 'Invalid session' } }) + '\\n');
             continue;
           }
           const result = r.method === 'initialize' ? { protocolVersion: 1, agentCapabilities: { loadSession: true } }
@@ -88,6 +105,8 @@ for (const scenario of cases) {
       let publications: ReturnType<typeof createNativeAgentSessionPublications> | undefined;
       let observedSubscription: Readonly<{ dispose(): void }> | undefined;
       let accountHost: ReturnType<typeof createStablePluginConnectedAccountsHost> | undefined;
+      let registryFixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+      let cleanupConnectedHome: (() => void | Promise<void>) | undefined;
       try {
         const registration = host.registration('agents', scenario.agentId);
         const adapter = registration?.providerBinding;
@@ -105,9 +124,10 @@ for (const scenario of cases) {
           runtimeCredentialTransport: transport, compatibilityFingerprint: 'pcf1:composed',
         };
         const secret = `selected-${scenario.agentId}-test-secret`;
+        const prepared = adapter.prepare({ v: 1, agentTargetKey: binding.agentTargetKey, connectionId: 'pc_composed', model: binding.selection.model });
         const materialization = await materializeCapturedAgentProviderBinding({
           resolved: { pluginId: parsed.manifest.id, adapter, support, isCurrent: () => true }, binding,
-          prepared: adapter.prepare({ v: 1, agentTargetKey: binding.agentTargetKey, connectionId: 'pc_composed', model: binding.selection.model }),
+          prepared,
           credential: { kind: 'apiKey', value: secret, transport },
         });
         const composed = await composeProviderBindingMaterialization({ materialization, materializationBaseDir: join(dir, 'providers') });
@@ -116,11 +136,40 @@ for (const scenario of cases) {
         if (materialization.kind === 'configFile') {
           expect(JSON.stringify(materialization.files)).not.toContain(secret);
         }
-        const values: Record<string, string> = { HOME: nativeHome, GEMINI_CLI_HOME: nativeHome, XDG_CONFIG_HOME: join(nativeHome, '.config') };
+        const baseValues: Record<string, string> = { HOME: nativeHome, XDG_CONFIG_HOME: join(nativeHome, '.config'),
+          ...(!checksResume ? { GEMINI_CLI_HOME: nativeHome } : {}) };
         const unset: string[] = [];
         for (const row of composed.providerEnvironmentOverlay) {
           if (row.value === null) unset.push(row.name);
-          else values[row.name] = row.value;
+          else baseValues[row.name] = row.value;
+        }
+        let values = baseValues;
+        let prepareConnectedLaunch: ((resume: boolean) => Promise<Record<string, string>>) | undefined;
+        if (scenario.agentId === 'gemini') {
+          registryFixture = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: [parsed.manifest.id] } });
+          const credentials = { token: 'provider-session-owner-test-token', encryption: null };
+          const connectedLaunch = {
+            credentials, api: await ApiClient.create(credentials), activeServerDir: join(dir, 'server'),
+            connectedServicesMaterializationBaseDir: join(dir, 'materials'), connectedServiceRefreshCoordinator: null,
+            processEnv: { HOME: nativeHome, USERPROFILE: nativeHome, TEST_NATIVE_HOME: nativeHome }, catalogAgentId: 'gemini' as const,
+            pluginRuntimeRegistry: registryFixture.registry, providerMaterialization: prepared.materialization,
+            options: { directory: dir, connectedServices: { v: 2 as const, bindingsByServiceId: {} },
+              connectedServiceMaterializationIdentityV1: { v: 1 as const, id: 'csm_provider-composed', createdAt: 1 } },
+          };
+          prepareConnectedLaunch = async resume => {
+            const profileEnvironmentVariables: Record<string, string> = !checksResume ? { GEMINI_CLI_HOME: '${TEST_NATIVE_HOME}' }
+              : resume && launchCase === 'blank-home-resume' ? { GEMINI_CLI_HOME: ' ' } : {};
+            const result = await prepareDaemonConnectedServices({ ...connectedLaunch,
+              profileEnvironmentVariables,
+              normalizedExistingSessionId: resume ? 'session' : '', requestedSessionId: resume ? '' : 'session',
+              effectiveResume: resume ? 'native-session' : '' });
+            if (!result.ok) throw new Error(JSON.stringify(result.result));
+            cleanupConnectedHome = result.auth?.cleanupOnExit ?? undefined;
+            return { ...(profileEnvironmentVariables.GEMINI_CLI_HOME === ' ' ? { GEMINI_CLI_HOME: ' ' } : {}), ...result.auth?.env };
+          };
+          values = { ...baseValues, ...await prepareConnectedLaunch(kind === 'resume') };
+          if (!checksResume) expect(values.GEMINI_CLI_HOME).toBe(nativeHome);
         }
         const signal = new AbortController().signal;
         publications = createNativeAgentSessionPublications({ agentId: scenario.agentId, session: null,
@@ -204,12 +253,35 @@ for (const scenario of cases) {
           admittedRequest = { ...request, launchEnvironment: { values, unset: [...unset, 'GEMINI_CLI_SYSTEM_SETTINGS_PATH'] } };
         }
         session = await runtime.sessions.open(admittedRequest, contextFixture.context);
+        if (checksResume && prepareConnectedLaunch) {
+          const send = async (target: AgentSessionRuntime, inputId: string) => {
+            const ended = new Promise<void>(resolve => {
+              const watcher = target.watch(event => {
+                if (event.kind !== 'turn-complete') return;
+                watcher.dispose();
+                resolve();
+              });
+            });
+            await expect(target.send({ inputIds: [inputId], input: { text: 'Write this turn' },
+              delivery: { kind: 'newTurn', turnId: inputId } })).resolves.toEqual({ status: 'admitted' });
+            await ended;
+          };
+          await send(session, 'first');
+          await session.dispose();
+          session = undefined;
+          await cleanupConnectedHome?.();
+          cleanupConnectedHome = undefined;
+          const resumedValues = { ...baseValues, ...await prepareConnectedLaunch(true) };
+          session = await runtime.sessions.open({ ...admittedRequest, kind: 'resume', providerSessionId: 'native-session',
+            launchEnvironment: { values: resumedValues, unset: [...unset, 'GEMINI_CLI_SYSTEM_SETTINGS_PATH'] } }, contextFixture.context);
+          await send(session, 'second');
+        }
         const captured: { env: Record<string, string | null>; argv: string[] } = JSON.parse(readFileSync(capture, 'utf8'));
         const launched = captured.env;
         expect(launched[scenario.key]).toBe(secret);
         for (const row of composed.providerEnvironmentOverlay) expect(launched[row.name]).toBe(row.value);
         const requests: { method: string; params?: unknown }[] = JSON.parse(readFileSync(transcript, 'utf8'));
-        expect(requests.map(row => row.method)).toContain(kind === 'create' ? 'session/new' : 'session/load');
+        expect(requests.map(row => row.method)).toContain(kind === 'resume' || checksResume ? 'session/load' : 'session/new');
         const nativeModel = scenario.agentId === 'kilo' ? JSON.parse(values.KILO_CONFIG_CONTENT!).model
           : scenario.agentId === 'droid' ? 'custom:opaque-advertised-id' : scenario.model;
         expect(requests).toContainEqual(scenario.agentId === 'gemini'
@@ -240,7 +312,12 @@ for (const scenario of cases) {
         try { await session?.dispose(); }
         finally {
           try { await contextFixture?.dispose(); }
-          finally { observedSubscription?.dispose(); publications?.dispose(); accountHost?.retire(); cleanup?.(); await host.dispose(); }
+          finally {
+            observedSubscription?.dispose(); publications?.dispose(); accountHost?.retire(); cleanup?.();
+            await cleanupConnectedHome?.();
+            await registryFixture?.dispose();
+            await host.dispose();
+          }
         }
       }
     });
