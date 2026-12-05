@@ -6,7 +6,9 @@ import { resolveConfiguredCodexHome } from '@/backends/codex/utils/resolveConfig
 
 const CODEX_NATIVE_SEARCH_MAX_DEPTH = 8;
 const CODEX_ROLLOUT_SUFFIX_PATTERN = /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl(?:\.zst)?$/i;
-const CODEX_ROLLOUT_ID_PATTERN = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?$/i;
+const CODEX_UUID_SOURCE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const CODEX_UUID_PATTERN = new RegExp(`^${CODEX_UUID_SOURCE}$`, 'i');
+const CODEX_ROLLOUT_ID_PATTERN = new RegExp(`^(${CODEX_UUID_SOURCE})(?:_(${CODEX_UUID_SOURCE}))?$`, 'i');
 
 export type CodexRolloutFilename = Readonly<{
   sessionId: string;
@@ -62,7 +64,7 @@ export function parseCodexRolloutFilename(filePath: string): CodexRolloutFilenam
 /** The immutable physical ID is the second UUID on a continuation, or the original suffix. */
 export function readCodexPhysicalRolloutId(filePath: string): string | undefined {
   const name = parseCodexRolloutFilename(filePath);
-  return name?.turnId ?? name?.sessionId;
+  return normalizeCodexRolloutIdentity(name?.turnId ?? name?.sessionId);
 }
 
 /**
@@ -79,12 +81,11 @@ export function isMatchingCodexRolloutFileName(name: string, vendorResumeId: str
 
 /** Matches discovered rollout identities while preserving exact boundaries for opaque IDs. */
 export function isMatchingCodexRolloutIdentity(candidateId: string | undefined, requestedId: string): boolean {
-  return candidateId === requestedId
-    || (isUuid(candidateId) && isUuid(requestedId) && candidateId.toLowerCase() === requestedId.toLowerCase());
+  return normalizeCodexRolloutIdentity(candidateId) === normalizeCodexRolloutIdentity(requestedId);
 }
 
-function isUuid(value: string | undefined): value is string {
-  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+function normalizeCodexRolloutIdentity(id: string | undefined): string | undefined {
+  return id !== undefined && CODEX_UUID_PATTERN.test(id) ? id.toLowerCase() : id;
 }
 
 /**

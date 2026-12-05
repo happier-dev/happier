@@ -124,7 +124,7 @@ describe('Codex native paginated direct history (0.162.1 contract)', () => {
 
   it('imports across pages when dates are indexed under the physical continuation UUID', async () => {
     const thread = '01900000-1111-7222-8333-000000000001';
-    const segment = '01900000-1111-7222-8333-000000000002';
+    const segment = '01900000-1111-7222-8333-000000000abc';
     const entries = ['u1', 'u2'].map(id => ({ ...message(id, id, 'user'), startedAtMs: null, completedAtMs: null }));
     const f = await fixture(entries);
     f.params.remoteSessionId = thread;
@@ -136,7 +136,7 @@ describe('Codex native paginated direct history (0.162.1 contract)', () => {
     } finally { db.close(); }
     const sessions = join(f.codexHome, 'sessions');
     await mkdir(sessions);
-    await writeFile(join(sessions, `rollout-2026-10-05T01-54-18-${thread}_${segment}.jsonl`),
+    await writeFile(join(sessions, `rollout-2026-10-05T01-54-18-${thread}_${segment.toUpperCase()}.jsonl`),
       paginatedLine(2, 'session_meta', { id: thread, history_mode: 'paginated',
         history_base: { thread_id: thread, end_byte_offset: 200, end_ordinal_exclusive: 2 } }) + '\n');
     const items = await loadDirectSessionTranscriptItems({ readPage: cursor => pageCodexTranscript({
