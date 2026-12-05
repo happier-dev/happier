@@ -1965,7 +1965,10 @@ class Sync {
           // React Native Web mirrors visibilitychange in AppState. Let the document
           // own browser transitions, including hard boundaries AppState cannot express.
           if (!isEmbedWindowContext() && !webDocument) AppState.addEventListener('change', (nextAppState) => {
-              if (this.usesPersistentDesktopSync && nextAppState !== 'active') {
+              // A desktop host never pauses: its socket and reachability stay up while the window
+              // is hidden, so showing it again is not a resume boundary. What changed while hidden
+              // already arrived on the socket; a socket lost meanwhile resumes on its reconnect.
+              if (this.usesPersistentDesktopSync) {
                   this.clearNativeInactiveCheckpointTimer();
                   this.isForeground = true;
                   setServerReachabilityNetworkAllowed(true);

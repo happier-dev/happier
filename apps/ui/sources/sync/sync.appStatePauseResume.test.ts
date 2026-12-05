@@ -92,12 +92,16 @@ const apiSocketDisconnect = vi.hoisted(() => vi.fn(() => {
     for (const handler of socketStatusHandlers) handler('disconnected');
 }));
 const apiSocketConnect = vi.hoisted(() => vi.fn());
+const socketReconnectHandlers = vi.hoisted(() => new Set<() => void>());
 
 vi.mock('@/sync/api/session/apiSocket', () => ({
     apiSocket: {
         onMessage: vi.fn(),
         onError: vi.fn(),
-        onReconnected: vi.fn(),
+        onReconnected: vi.fn((handler: () => void) => {
+            socketReconnectHandlers.add(handler);
+            return () => socketReconnectHandlers.delete(handler);
+        }),
         onStatusChange: vi.fn((handler: (status: 'disconnected' | 'connecting' | 'connected' | 'error') => void) => {
             socketStatusHandlers.add(handler);
             return () => socketStatusHandlers.delete(handler);
@@ -124,6 +128,7 @@ describe('sync AppState pause/resume', () => {
         kvStore.clear();
         appStateHandlers.clear();
         socketStatusHandlers.clear();
+        socketReconnectHandlers.clear();
         appStateAddListener.mockClear();
         appStateCurrentState.value = 'active';
         platformOs.value = 'web';
@@ -448,19 +453,30 @@ describe('sync AppState pause/resume', () => {
         tauriDesktopState.value = true;
         await loadSyncSingletonForTests();
         const { sync } = await import('./sync');
-        const handler = Array.from(appStateHandlers)[0];
-        expect(handler).toBeTruthy();
+        // Use the Sync owner's socket subscribers and drive the transport boundary.
+        sync['subscribeToUpdates']();
+        for (const handler of socketStatusHandlers) handler('connected');
         const resumeSync = vi.spyOn(sync, 'resumeSync');
-        const connectsBefore = apiSocketConnect.mock.calls.length;
+        apiSocketConnect.mockClear();
+        apiSocketDisconnect.mockClear();
 
         for (let i = 0; i < 3; i++) {
-            handler!('background');
-            handler!('active');
+            for (const handler of appStateHandlers) handler('background');
+            for (const handler of appStateHandlers) handler('active');
         }
 
         expect(resumeSync).toHaveBeenCalledTimes(0);
-        expect(apiSocketConnect.mock.calls.length - connectsBefore).toBe(0);
+        expect(apiSocketConnect).not.toHaveBeenCalled();
         expect(apiSocketDisconnect).not.toHaveBeenCalled();
+
+        // A genuine socket gap still reconciles on reconnect while hidden.
+        for (const handler of appStateHandlers) handler('background');
+        for (const handler of socketStatusHandlers) handler('disconnected');
+        for (const handler of socketStatusHandlers) handler('connected');
+        for (const handler of socketReconnectHandlers) handler();
+        for (const handler of appStateHandlers) handler('active');
+
+        expect(resumeSync).toHaveBeenCalledExactlyOnceWith('socket-reconnect');
     });
 
     it('quiesces native crypto worker dispatch on background and resumes it on active', async () => {
