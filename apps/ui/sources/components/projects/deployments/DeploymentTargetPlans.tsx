@@ -152,15 +152,12 @@ type ComparedPlace = Readonly<{ key: string; title: string; pluginId: string; pl
  * offered platform's declared plans side by side in one sheet. Dated declared facts only, as each Where card had them.
  */
 export function DeploymentComparePlansLine(props: Readonly<{ places: readonly ComparedPlace[]; testID: string }>) {
-  const { theme } = useUnistyles();
   const places = props.places.filter((place) => place.plans.length > 0);
   if (places.length === 0) return null;
+  // A quiet link among the sheet's lines (lab f-c1): the sheet it opens says what it compares.
   return (
-    <View style={styles.compareLine}>
-      <TextLinkButton testID={props.testID} size="row" label={t('newApp.deploy.comparePlans')}
-        onPress={() => showDeploymentComparePlans(places, props.testID)} />
-      <Text variant="body" style={{ color: theme.colors.text.secondary }}>{t('newApp.deploy.comparePlansHint')}</Text>
-    </View>
+    <TextLinkButton testID={props.testID} size="body" icon="chart-line" label={t('newApp.deploy.comparePlans')}
+      onPress={() => showDeploymentComparePlans(places, props.testID)} />
   );
 }
 
@@ -168,7 +165,7 @@ export function DeploymentComparePlansLine(props: Readonly<{ places: readonly Co
 export function DeploymentWhereFooter(props: Readonly<{ places: readonly ComparedPlace[]; testID: string; onMorePlatforms: () => void }>) {
   return <View style={styles.whereFooter}>
     <DeploymentComparePlansLine places={props.places} testID={`${props.testID}.comparePlans`} />
-    <TextLinkButton size="meta" label={t('newApp.deploy.morePlatforms')}
+    <TextLinkButton size="body" icon="puzzle-piece" label={t('newApp.deploy.morePlatforms')}
       testID={`${props.testID}.morePlatforms`} onPress={props.onMorePlatforms} />
   </View>;
 }
@@ -349,6 +346,5 @@ const styles = StyleSheet.create((theme) => ({
   compareHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },
   compareHeadTitle: { flexShrink: 1, minWidth: 0 },
   whereFooter: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s16, marginTop: theme.space.s8 },
-  compareLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: theme.space.s8, paddingTop: theme.space.s8 },
   compareSheet: { gap: theme.space.s20 },
 }));

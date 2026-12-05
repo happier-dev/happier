@@ -30,6 +30,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemList } from '@/components/ui/lists/ItemList';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -1043,6 +1044,7 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
 
   return (
     <CorePluginUiPresentationScope>
+      <ItemList>
       <DeploymentEnvironmentDraft
         lifetime={lifetime}
         sourceId={PROJECT_SOURCE_ID}
@@ -1057,6 +1059,7 @@ function SetupSceneModal(props: CustomModalInjectedProps) {
         onSaved={NOOP}
         onDiscard={onClose}
       />
+      </ItemList>
     </CorePluginUiPresentationScope>
   );
 }
@@ -1162,8 +1165,10 @@ function WhereSceneModal(props: CustomModalInjectedProps) {
     [selectedTarget, theme.colors.state.success.foreground, theme.colors.text.secondary, theme.colors.text.tertiary],
   );
 
+  // The body is the wizard's own list (NewAppScreen's `newApp.body`), so it stands on the flow sheet's gutter.
   return (
     <CorePluginUiPresentationScope>
+      <ItemList>
       <ItemGroup surface="none">
         <BareSectionContent>
           <HappierRadioChoiceList<string>
@@ -1182,6 +1187,7 @@ function WhereSceneModal(props: CustomModalInjectedProps) {
           <DeploymentWhereFooter testID="deploy-scene.where" places={DEPLOYMENT_TARGET_PLAN_FIXTURES} onMorePlatforms={NOOP} />
         </BareSectionContent>
       </ItemGroup>
+      </ItemList>
     </CorePluginUiPresentationScope>
   );
 }

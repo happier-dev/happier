@@ -71,6 +71,7 @@ import { PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui'
 import { Ionicons } from '@expo/vector-icons';
 import { CollectionPreviewSample, CollectionSingleLineSample } from '@/components/dev/pluginUi/CollectionPreviewSample';
 import { FindBarSpecimen } from '@/components/dev/pluginUi/FindBarSpecimen';
+import { PluginPullRequestPreviewSample } from '@/components/dev/pluginUi/PullRequestPreviewSample';
 import { SavedSkillCardSpecimen } from '@/components/dev/pluginUi/SavedSkillCardSpecimen';
 import { CorePageAnatomySample, PluginPageAnatomySample } from '@/components/dev/pluginUi/PageAnatomySample';
 import { CoreNavigationColumnSample, PluginNavigationColumnSample } from '@/components/dev/pluginUi/NavigationColumnSample';
@@ -217,7 +218,7 @@ function createDemoSurfaceHost(initial: SurfaceContext): DemoSurfaceHost {
         version: () => ({
             apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
             wireVersion: 1,
-            methods: ['context', 'watchContext'],
+            methods: ['context', 'watchContext', 'openDeployment'],
         }),
         context: async () => current,
         widgetArea: async () => {
@@ -344,6 +345,7 @@ function createDemoSurfaceHost(initial: SurfaceContext): DemoSurfaceHost {
         readClipboard: async () => '',
         writeClipboard: async () => undefined,
         openExternalLink: async () => undefined,
+        openDeployment: async () => undefined,
     } satisfies PluginUiHostApi;
 
     const renderContext = {
@@ -783,12 +785,13 @@ function PluginSurfaceSamples() {
  * produces it. The host calls it with the render context and mounts the result.
  */
 // Defined when the demo first renders: native evaluates every route module at app start.
-let demoSurfaces: Readonly<Record<'demo' | 'pageAnatomy' | 'navigationColumn' | 'collectionPane', ReturnType<typeof defineUiSurface>>> | undefined;
+let demoSurfaces: Readonly<Record<'demo' | 'pageAnatomy' | 'navigationColumn' | 'collectionPane' | 'pullRequestPreview', ReturnType<typeof defineUiSurface>>> | undefined;
 const readDemoSurfaces = () => (demoSurfaces ??= {
     demo: defineUiSurface(PluginSurfaceSamples),
     pageAnatomy: defineUiSurface(PluginPageAnatomySample),
     navigationColumn: defineUiSurface(PluginNavigationColumnSample),
     collectionPane: defineUiSurface(CollectionPreviewSample),
+    pullRequestPreview: defineUiSurface(PluginPullRequestPreviewSample),
 });
 
 /**
@@ -859,6 +862,13 @@ export default function PluginUiSharedPresentationScreen() {
             )
             : null;
     }, [anatomyPresentationHost, host]);
+    const pullRequestPreviewSurface = React.useMemo(() => {
+        if (!host) return null;
+        const entry = readDemoSurfaces().pullRequestPreview(host.renderContext) as React.ReactElement | null;
+        return entry
+            ? React.cloneElement(entry as React.ReactElement<Record<string, unknown>>, { presentationHost: anatomyPresentationHost })
+            : null;
+    }, [anatomyPresentationHost, host]);
     const navigationColumnSurface = React.useMemo(() => {
         if (!host) return null;
         const entry = readDemoSurfaces().navigationColumn(host.renderContext) as React.ReactElement | null;
@@ -879,6 +889,11 @@ export default function PluginUiSharedPresentationScreen() {
     return (
         <ScrollView style={styles.container} testID="dev-plugin-ui-shared-presentation">
             <View style={styles.content}>
+                <View style={styles.section} testID="dev-plugin-ui-pr-preview">
+                    <Text style={styles.sectionTitle}>Pull request preview — GitHub Overview step and Triage badge</Text>
+                    <View style={styles.pluginPaper}>{pullRequestPreviewSurface}</View>
+                </View>
+
                 <View style={styles.section}>
                     <Text style={styles.sectionTitle}>Find bar — every state (Find lab fx / ffind)</Text>
                     <FindBarSpecimen />

@@ -3,7 +3,7 @@ import { ScrollView, View, StyleProp, ViewStyle, Platform, ScrollViewProps, Styl
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { BASE_CONTENT_PADDING_BOTTOM } from '@/components/ui/lists/pageListBottomPadding';
 import { KeyboardAwareScrollView } from '@/components/ui/keyboardAvoidance/KeyboardAwareScrollView';
-import { ListPresentationProvider, type ListPresentation } from './listPresentation';
+import { ListPresentationProvider, useContainedPageGutterPx, type ListPresentation } from './listPresentation';
 import type { PageColumn } from '@/components/ui/layout/contentWidthMode';
 import { usePageContentBackgroundColor } from './usePageContentBackgroundColor';
 import { RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
@@ -108,6 +108,7 @@ export const ItemList = React.memo(React.forwardRef<ScrollView, ItemListProps>((
         scrollEventThrottle,
     });
     const { onWheel: pageOnWheel, ...pageHandlers } = page.handlers;
+    const containedGutterPx = useContainedPageGutterPx();
 
     const setRefs = React.useCallback((node: ScrollView | null) => {
         internalRef.current = node;
@@ -125,7 +126,7 @@ export const ItemList = React.memo(React.forwardRef<ScrollView, ItemListProps>((
         contentContainerStyle: [
             styles.contentContainer,
             presentation === 'page' ? { paddingBottom: 0 } : null,
-            page.contained ? styles.containedGutter : null,
+            page.contained ? (containedGutterPx === null ? styles.containedGutter : { paddingHorizontal: containedGutterPx }) : null,
             fill ? styles.fill : null,
             containerStyle,
             page.bottomChromeHeight > 0 ? { paddingBottom: (presentation === 'page' ? 0 : BASE_CONTENT_PADDING_BOTTOM) + page.bottomChromeHeight } : null,

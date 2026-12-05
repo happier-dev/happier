@@ -216,13 +216,25 @@ export const PageFrameWidthsContext = React.createContext<Readonly<{ outer: numb
  * across their own presentation scopes; a fullscreen modal does not start one.
  */
 const ContainedPageScopeContext = React.createContext(false);
+/** The contained surface's own gutter when it has one (a flow sheet's body edge, the same as its footer's). */
+const ContainedPageGutterContext = React.createContext<number | null>(null);
 
-export function ContainedPageScopeProvider(props: Readonly<{ contained?: boolean; children: React.ReactNode }>) {
-    return <ContainedPageScopeContext.Provider value={props.contained !== false}>{props.children}</ContainedPageScopeContext.Provider>;
+export function ContainedPageScopeProvider(props: Readonly<{ contained?: boolean; gutterPx?: number; children: React.ReactNode }>) {
+    const contained = props.contained !== false;
+    return (
+        <ContainedPageScopeContext.Provider value={contained}>
+            <ContainedPageGutterContext.Provider value={contained ? props.gutterPx ?? null : null}>{props.children}</ContainedPageGutterContext.Provider>
+        </ContainedPageScopeContext.Provider>
+    );
 }
 
 export function useContainedPageScope(): boolean {
     return React.useContext(ContainedPageScopeContext);
+}
+
+/** The gutter a contained list stands its content on; null keeps the sheet inset. */
+export function useContainedPageGutterPx(): number | null {
+    return React.useContext(ContainedPageGutterContext);
 }
 
 export function PageColumnProvider(props: Readonly<{ value: PageColumn; children: React.ReactNode }>) {

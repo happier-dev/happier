@@ -337,14 +337,17 @@ function PreviewAddressRow({
       icon={<Icon name="globe" size="small" tone="secondary" />}
       accessoryWraps
       accessory={
+        // One bordered action, the address itself (lab d5d/pr): the receipt and the copy stay quiet beside it.
         <Row gap="small">
           {next}
           <Action.Copy
             value={url}
+            variant="plain"
             title={text('preview.copy', 'Copy URL')}
           />
           <Action.OpenExternal
             url={url}
+            icon={<Icon name="external" size="small" />}
             title={text('preview.open', 'Open')}
           />
         </Row>

@@ -441,7 +441,9 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                 ) : null}
 
                 {/* A card (not fullscreen) is a contained scope: page lists inside take its width (R-APP-7). */}
-                <ContainedPageScopeProvider contained={framed && !fullscreen}>
+                {/* A flow sheet's lists stand on its one gutter, the footer's edge (deploy-flow-final: 24 wide, 20 on a phone). */}
+                <ContainedPageScopeProvider contained={framed && !fullscreen}
+                    gutterPx={props.header === 'question' ? resolveFlowSheetGutterPx(theme, sheet) : undefined}>
                     {!usesScrollView ? (
                         <View testID={boundsContent ? 'modal-card-body-viewport' : undefined}
                             style={boundsContent ? styles.bodyBounded : styles.bodyUnscrolled}

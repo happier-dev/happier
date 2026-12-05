@@ -53,6 +53,20 @@ describe('ItemList', () => {
         expect(Number(frameBottom ?? 0) + Number(scrollBottom ?? 0)).toBe(HAPPIER_PAGE_METRICS.pagePaddingBottomPx);
         expect(grouped.findAllByTestId('page-frame')).toHaveLength(0);
     });
+    it('stands a flow sheet list on the sheet gutter and any other card list on the sheet inset', async () => {
+        const { ItemList } = await import('./ItemList');
+        const { ContainedPageScopeProvider } = await import('./listPresentation');
+        const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+        const gutter = async (gutterPx?: number) => {
+            const screen = await renderScreen(<ContainedPageScopeProvider gutterPx={gutterPx}>
+                <ItemList><React.Fragment /></ItemList>
+            </ContainedPageScopeProvider>);
+            return readSurfaceStyleProperty(screen.findByType('ScrollView').props.contentContainerStyle, 'paddingHorizontal');
+        };
+        // A flow sheet's body and footer share one edge (deploy-flow-final: 24 wide).
+        expect(await gutter(24)).toBe(24);
+        expect(await gutter()).toBe(HAPPIER_PAGE_METRICS.sheetInsetPx);
+    });
     it('keeps a side of its own beside a collection list, and only there', async () => {
         const { ItemList } = await import('./ItemList');
         const { HAPPIER_PAGE_METRICS } = await import('@happier-dev/plugin-ui/presentation');
