@@ -829,9 +829,13 @@ candidate Git tree. It renders the selected assets from authored declarations
 and refuses publication when their tracked bytes differ. The shared Action help
 and aggregate catalogs stay in the broader report.
 
-The existing rolling checks run full package and app typechecks. An incomplete
-app comparison leaves its checked checkpoint in place so the next run can retry
-the range. The post-commit report compares Protocol and Plugin SDK declarations against
+The rolling verifier checks the newest committed tree independently for packages
+and for each app. It advances the freshness checkpoint as soon as the compiler
+returns a verdict. An incomplete HEAD run retains the last judged checkpoint.
+Green compiler evidence covers older exact reports for that workspace. A RED
+verdict queues attribution from the latest judged-green revision in a separate,
+lower-priority worker.
+The post-commit report compares Protocol and Plugin SDK declarations against
 the exact parent and runs broader entry, bundle, export, and generated-output
 checks. Bundled plugin manifests and affected Plugin SDK Action DTOs use
 their canonical generators in check mode. The report compares failures by

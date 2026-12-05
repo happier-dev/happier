@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import fs, { existsSync, readFileSync } from 'node:fs';
-import { appendFile, mkdir, mkdtemp, readdir, rm, symlink, watch, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, symlink, watch, writeFile } from 'node:fs/promises';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -312,9 +312,7 @@ test('a judged HEAD fix prunes a pending range without probing history', async t
   assert.equal(existsSync(pending), false);
 });
 
-// P03-GATE-TC 2026-11-18: touched apps are checked by the rolling owner after the commit lands. A red range of one commit
-// needs no bisection (the verdict's own head compile names it), so its URGENT goes out with the verdict.
-test('a red range of a single commit is attributed and posted with its verdict, compiling nothing more', async t => {
+test('a red range of a single commit is handed to attribution without another compile', async t => {
   const { repo } = await workspace(t);
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
   const state = await mkdtemp(join(tmpdir(), 'happier-rolling-typecheck-'));
@@ -337,10 +335,14 @@ test('a red range of a single commit is attributed and posted with its verdict, 
   compiled.length = 0;
   const verdict = await rollingHeadTypecheckPass({ ...options, attribute: false });
   assert.deepEqual(compiled, ['c1'], 'only the verdict compile');
-  assert.deepEqual(verdict.attributions.map(entry => entry.commit), [c1]);
+  assert.deepEqual(verdict.attributions, []);
+  assert.equal(verdict.fresh, 1);
   assert.equal(posts.length, 1);
-  assert.match(posts[0], new RegExp(`URGENT — new type errors from ${c1.slice(0, 11)}`, 'u'));
-  assert.equal(await attributeRollingRange(options), null, 'nothing left to attribute');
+  assert.match(posts[0], /attribution pending/u);
+  const attributed = await attributeRollingRange(options);
+  assert.deepEqual(attributed.attributions.map(entry => entry.commit), [c1]);
+  assert.deepEqual(compiled, ['c1'], 'attribution can reuse both sides for an adjacent pair');
+  assert.match(posts[1], new RegExp(`URGENT — new type errors from ${c1.slice(0, 11)}`, 'u'));
 });
 
 test('a scope without a recorded baseline compiles its whole scope instead of recording an unchecked skip', async t => {
@@ -499,7 +501,7 @@ test('a legacy false green is replaced only by an exact compiler baseline', asyn
   assert.match(readFileSync(log, 'utf8'), new RegExp(`ROLLING-BASELINE .*invalidatedBaseline=${base} headTree=[0-9a-f]+ diagnostics=1`, 'u'));
 });
 
-test('a missing package baseline produces a typed failure and rebaselines without a historical compile', async t => {
+test('a clean package HEAD is green without historical baseline rows', async t => {
   const { repo, commit } = await workspace(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-rolling-typecheck-'));
   t.after(() => rm(state, { recursive: true, force: true }));
@@ -517,15 +519,15 @@ test('a missing package baseline produces a typed failure and rebaselines withou
   };
   const result = await rollingHeadTypecheckPass(options);
   assert.deepEqual(sides, ['head']);
-  assert.deepEqual(result.unavailable, ['packages/leaf']);
-  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), /ROLLING-INCOMPLETE .*failure=base:packages\/leaf:baseline-unavailable/u);
+  assert.deepEqual(result.unavailable, []);
+  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), /ROLLING-ok .*greenPackages=packages\/leaf/u);
   assert.equal(readFileSync(checkpoint, 'utf8').trim(), head);
   await commit('packages/leaf/src/index.ts', 'export const value = 4;');
   assert.deepEqual((await rollingHeadTypecheckPass(options)).unavailable, []);
   assert.deepEqual(sides, ['head', 'head']);
 });
 
-test('a current app result remains usable after its historical comparison was incomplete', async t => {
+test('a clean app HEAD is green without historical baseline rows', async t => {
   const { repo, commit } = await workspace(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-rolling-typecheck-'));
   t.after(() => rm(state, { recursive: true, force: true }));
@@ -537,7 +539,7 @@ test('a current app result remains usable after its historical comparison was in
     repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, scope, log: () => {},
     remote: async () => new Map([[scope, []]]),
   };
-  assert.deepEqual((await rollingHeadTypecheckPass(options)).unavailable, [scope]);
+  assert.deepEqual((await rollingHeadTypecheckPass(options)).unavailable, []);
   await commit('apps/cli/src/index.ts', 'export const value = 4;');
   assert.deepEqual((await rollingHeadTypecheckPass(options)).unavailable, []);
   const verdict = readFileSync(join(state, 'verdicts.log'), 'utf8').trimEnd().split('\n').at(-1);
@@ -626,7 +628,7 @@ test('the rolling pass takes its rows from a worker and never compiles on the co
   await commit('packages/leaf/src/index.ts', 'export const value = 3;\n');
   await rollingHeadTypecheckPass(options);
   assert.deepEqual(local, [], 'an unreachable worker never falls back to a controller compile');
-  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8').trim().split('\n').at(-1), /ROLLING-INCOMPLETE scope=packages .*incomplete=packages\/leaf/u);
+  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8').trim().split('\n').at(-1), /ROLLING-INCOMPLETE scope=packages .*failure=head:packages\/leaf:worker-compile-incomplete/u);
 });
 
 test('rolling CLI leaves controller replay available while retaining one verifier owner', { skip: process.platform === 'win32' }, async t => {
@@ -662,12 +664,13 @@ test('rolling CLI leaves controller replay available while retaining one verifie
     }, { lockPath: join(state, 'worktree.lock') });
   });
 
-  await t.test('a second rolling verifier reports the active lease holder', async () => {
+  await t.test('a busy scope retains one owner and the other scopes run independently', async () => {
     await withWorkspaceBundleLock(() => {
       const result = run('--rolling');
-      assert.equal(result.status, 75, result.stdout + result.stderr);
-      assert.match(result.stderr, new RegExp(`did not start: .*rolling\\.lock .*pid=${process.pid}\\b`, 'u'));
-    }, { lockPath: join(state, 'rolling.lock') });
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.match(result.stderr, new RegExp(`did not start: .*rolling-packages\\.lock .*pid=${process.pid}\\b`, 'u'));
+      assert.match(result.stderr, /apps\/ui up to date/u);
+    }, { lockPath: join(state, 'rolling-packages.lock') });
   });
 
   await t.test('an up-to-date verifier explains its successful exit', async () => {
@@ -1328,6 +1331,66 @@ test('rolling includes changed plugins and checks the newest tree of a green ran
   assert.deepEqual(requests, [[git('rev-parse', `${head}^{tree}`), ['packages/plugins/codex', 'apps/desktop']]]);
   assert.deepEqual(result.unavailable, []);
   assert.deepEqual(result.attributions, []);
+});
+
+test('a clean newest HEAD judges a newly selected plugin without compiling historical baseline rows', async t => {
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const base = await commit('README.md', 'previous checkpoint without the plugin rows');
+  await writeFile(join(state, 'rolling-head'), base);
+  await commit('packages/plugins/codex/src/index.ts', 'export const value = 2;');
+  const head = await commit('packages/plugins/codex/src/index.ts', 'export const value = 3;');
+  const headTree = execFileSync('git', ['rev-parse', `${head}^{tree}`], { cwd: repo, encoding: 'utf8' }).trim();
+  const compiled = [];
+  const remote = (tree, dirs) => {
+    compiled.push(tree);
+    return new Map(dirs.map(dir => [dir, []]));
+  };
+  const result = await rollingHeadTypecheckPass({ repo, env, remote, attribute: false, log: () => {} });
+  assert.deepEqual(compiled, [headTree]);
+  assert.deepEqual(result.failures, []);
+  assert.equal(await readFile(join(state, 'rolling-head'), 'utf8'), head);
+  assert.match(await readFile(join(state, 'verdicts.log'), 'utf8'), /ROLLING-ok.*greenPackages=packages\/plugins\/codex,apps\/desktop/u);
+});
+
+test('a later judged-green workspace subsumes older exact reports even before its comparison base', async t => {
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const requested = await commit('packages/leaf/src/index.ts', 'export const value = 2;');
+  const base = await commit('README.md', 'later comparison baseline');
+  const head = await commit('packages/leaf/src/index.ts', 'export const value = 3;');
+  await writeFile(join(state, 'verdicts.log'),
+    `2026-12-05T00:00:00Z ROLLING-ok scope=packages base=${base} head=${head} packages=packages/leaf new=0 1.0s\n`);
+  await queueCommitGateReport({ repo, env, commit: requested });
+  assert.equal(await runNextCommitGateReport({ repo, env, log: () => {}, post: () => {} }), null);
+  assert.equal(await readFile(join(state, 'gate-report-queue'), 'utf8'), '');
+  assert.match(await readFile(join(state, 'verdicts.log'), 'utf8'), /GATE-REPORT-subsumed/u);
+});
+
+test('a red workspace with no cached green stays red after the freshness checkpoint advances', async t => {
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const file = 'packages/leaf/src/index.ts';
+  const base = await commit(file, 'export const value = 2;');
+  await writeFile(join(state, 'rolling-head'), base);
+  const red = await commit(file, 'export const value: string = 3;');
+  const options = { repo, env, attribute: false, post: () => {}, log: () => {},
+    remote: (_tree, dirs) => new Map(dirs.map(dir => [dir, [{ file, line: 1, column: 14, code: 2322, text: 'number is not a string' }]])),
+  };
+  await rollingHeadTypecheckPass(options);
+  const head = await commit(file, 'export const value: string = 4;');
+  await rollingHeadTypecheckPass(options);
+  assert.equal(await readFile(join(state, 'rolling-head'), 'utf8'), head);
+  const verdicts = await readFile(join(state, 'verdicts.log'), 'utf8');
+  assert.match(verdicts, new RegExp(`ROLLING-RED scope=packages base=${red} head=${head}.*greenPackages=-`, 'u'));
+  const pending = JSON.parse(await readFile(join(state, 'attribution-pending-packages.json'), 'utf8'));
+  assert.deepEqual(pending, [{ base, head: red, packages: ['packages/leaf'] }]);
 });
 
 test('the rolling broad report replaces the legacy backlog with one HEAD range on green', { skip: process.platform === 'win32' }, async t => {
