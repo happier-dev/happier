@@ -28,7 +28,7 @@ import { createBrowserAutomationReverseDispatcher } from '@/daemon/browser/autom
 import { isVoiceConversationActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { isSettingsDeclarationActionIdV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { isWorkspaceActionId } from '@happier-dev/protocol/actions/workspaceActionFamily';
-import { isSessionClientControlActionId, isSessionOrganizationAppearanceActionId } from '@happier-dev/protocol/actions/actionIds';
+import { isSessionClientControlActionId, isSessionOrganizationAppearanceActionId, SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readWidgetActionSessionTargetV1, readWidgetActionSurfaceV1 } from '@happier-dev/protocol/widgets/actionsV1';
 
 export type ClientActionMachineRpc = Readonly<{
@@ -115,10 +115,14 @@ export function createClientActionReverseDispatcher(
     // A qualified widget surface owns its destination. A Usage/Project area
     // must not inherit the invoking Agent's unrelated viewed-Session room.
     const widgetSurface = readWidgetActionSurfaceV1(input);
-    const targetSessionId = widgetSurface ? readWidgetActionSessionTargetV1(widgetSurface)?.sessionId ?? null : composerRef
+    // Pending Send needs the App that has loaded the retained row in the target Session.
+    const pendingTarget = actionId === SESSION_PENDING_SEND_NOW_ACTION_ID_V1
+      && input && typeof input === 'object' && 'sessionId' in input && typeof input.sessionId === 'string'
+      ? input.sessionId : null;
+    const targetSessionId = pendingTarget ?? (widgetSurface ? readWidgetActionSessionTargetV1(widgetSurface)?.sessionId ?? null : composerRef
       ? typeof composerRef === 'object' && 'sessionId' in composerRef && typeof composerRef.sessionId === 'string'
         ? composerRef.sessionId : null
-      : callerSessionId ? readCliActionBoundSessionId(callerSessionId) : null;
+      : callerSessionId ? readCliActionBoundSessionId(callerSessionId) : null);
     const originAction = PluginExecutionOriginActionIdSchema.safeParse(actionId);
     const originInput = originAction.success ? PluginExecutionOriginActionInputSchemas[originAction.data].parse(input) : null;
     const workflowViewAction = isWorkflowLibraryViewActionId(actionId) || isWorkflowRunViewActionId(actionId);

@@ -846,10 +846,11 @@ function createPendingSendToolObserver(params: AssistantCompletionObservationPar
         const input = calls.get(data.callId);
         for (const candidate of readHappierActionToolResultCandidates(data.output, input)) {
           const value = asRecord(candidate);
-          if (data.isError === true && value?.errorCode === 'permission_exceeds_ceiling' && value.ok !== true) {
-            return { kind: 'pending_send_tool', outcome: {
-              kind: 'action_refused', actionId: SESSION_PENDING_SEND_NOW_ACTION_ID_V1, code: 'permission_exceeds_ceiling',
-            } };
+          if (data.isError === true && value?.ok !== true) {
+            const parsed = SessionPendingSendToolOutcomeV1Schema.safeParse({
+              kind: 'action_refused', actionId: SESSION_PENDING_SEND_NOW_ACTION_ID_V1, code: value?.errorCode,
+            });
+            if (parsed.success) return { kind: 'pending_send_tool', outcome: parsed.data };
           }
           if (data.isError !== true) {
             const receipt = value?.ok === true ? value.result : candidate;

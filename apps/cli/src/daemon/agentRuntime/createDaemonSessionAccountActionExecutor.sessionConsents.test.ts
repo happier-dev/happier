@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountSettingsSchema } from '@happier-dev/protocol';
 import type { ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { sessionUiActionClientRpcMethod, UiActionDispatchRequestV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import {
   normalizeActionsSettingsV1,
   type ActionsSettingsV1,
@@ -29,6 +31,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { AgentRuntimeDaemonServiceRequestV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
+import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -320,6 +323,7 @@ async function forwardSessionAction(
   action: 'machines.list' | 'action.invoke' | typeof pendingSend = 'machines.list',
   permissionMode: 'default' | 'read-only' = 'default',
   nativeDispatch = false,
+  receivingClient: 'mounted' | 'absent' = 'mounted',
 ) {
   const credentials = credentialsFor(action === pendingSend ? teamGuestId : 'owner', tokenSalt);
   const approvals: unknown[] = [];
@@ -355,10 +359,19 @@ async function forwardSessionAction(
             approvals.push(request);
             return { artifactId: 'consent-approval' };
           },
-        clientActionExecute: async ({ input }) => {
-          deliveries.push(input);
-          return { ok: true, result: { type: 'retry_scheduled' } };
-        },
+        clientActionExecute: createClientActionReverseDispatcher(() => ({
+          hasConnectedClientRpcHandler: method => receivingClient === 'mounted'
+            && method === sessionUiActionClientRpcMethod(heldInput.sessionId),
+          async callConnectedClientRpc(method, request, options) {
+            if (receivingClient === 'absent' || method !== sessionUiActionClientRpcMethod(heldInput.sessionId)
+              || options.principalAccountId !== teamGuestId) {
+              return { ok: false, errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE };
+            }
+            options.onIssued();
+            deliveries.push(UiActionDispatchRequestV1Schema.parse(request).input);
+            return { ok: true, result: { v: 1, execution: { ok: true, result: { type: 'retry_scheduled' } } } };
+          },
+        })),
         machinesList: async () => {
           listed++;
           return { items: [] };
@@ -539,12 +552,21 @@ describe('Team guest forwarding held Pending delivery to the shared approval own
     expect(deliveries).toEqual([]);
   });
 
-  it('runs a Pending delivery without creating an approval when the source Session allows it', async () => {
+  it.each(['mounted', 'absent'] as const)('reports Allow delivery for a stopped target (target client: %s)', async receivingClient => {
     serveSession({ boundSessionId: sessionId, actionId: pendingSend, mode: 'allowed' });
-    const { outcome, deliveries } = await forwardSessionAction(pendingToolSettings, 'pending-allow', pendingSend);
-    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, result: { type: 'retry_scheduled' } });
+    const { nativeResult, deliveries } = await forwardSessionAction(
+      pendingToolSettings, `pending-allow-${receivingClient}`, pendingSend, 'default', true, receivingClient,
+    );
     expect((await listPendingApprovals(teamGuestId)).items).toEqual([]);
-    expect(deliveries).toEqual([heldInput]);
+    if (receivingClient === 'mounted') {
+      expect(nativeResult?.isError, JSON.stringify(nativeResult?.output)).not.toBe(true);
+      expect(JSON.stringify(nativeResult?.output)).toContain('retry_scheduled');
+      expect(deliveries).toEqual([heldInput]);
+    } else {
+      expect(nativeResult).toMatchObject({ isError: true });
+      expect(JSON.stringify(nativeResult?.output)).toContain('client_not_connected');
+      expect(deliveries).toEqual([]);
+    }
   });
 
   it('preserves the read-only ceiling used by the signed Team guest replay', async () => {

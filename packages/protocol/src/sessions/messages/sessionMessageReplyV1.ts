@@ -17,6 +17,7 @@ import { SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '../../actions/actionIds.j
 import { ActionApprovalRequestCreatedResultSchema } from '../../actions/actionExecutionResult.js';
 import { DiscussionAddressingV1Schema, DiscussionAddressV1Schema } from '../../discussions/references.js';
 import { SessionMessageReplyPublicationV1Schema } from './sessionMessageReplyPublicationV1.js';
+import { SessionAutoResumeRefusalV1Schema } from '../metadata/sessionExplicitStopV1.js';
 export { SessionMessageReplyPublicationV1Schema, SessionMessageReplyPublicationFailureV1Schema,
   classifySessionMessageReplyPublicationFailureV1 } from './sessionMessageReplyPublicationV1.js';
 export type { SessionMessageReplyPublicationV1, SessionMessageReplyPublicationFailureV1 } from './sessionMessageReplyPublicationV1.js';
@@ -47,7 +48,10 @@ const SessionMessageReplyResultV1Schema = lazyZodSchema(() => z.strictObject({
 export const SessionPendingSendToolOutcomeV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('action_refused'), actionId: z.literal(SESSION_PENDING_SEND_NOW_ACTION_ID_V1),
-    code: z.literal('permission_exceeds_ceiling'),
+    code: z.union([
+      SessionAutoResumeRefusalV1Schema,
+      z.enum(['permission_exceeds_ceiling', 'client_not_connected', 'target_unavailable', 'pending_message_not_loaded', 'forbidden']),
+    ]),
   }),
   z.strictObject({
     kind: z.literal('waiting_for_approval'),

@@ -558,7 +558,7 @@ describe('CLI host Message admission', () => {
     expect(content).toMatchObject({ t: 'plain', v: { meta: { happierInputRequestV1: { replyIntent: { mode: 'wait' } } } } });
   });
 
-  it.each(['refusal', 'approval', 'other-turn'] as const)('settles a Pending Send tool %s from the accepted turn without consuming an answer', async scenario => {
+  it.each(['refusal', 'approval', 'allow-no-client', 'allow-held', 'allow-offline', 'other-turn'] as const)('settles a Pending Send tool %s from the accepted turn without consuming an answer', async scenario => {
     const sessionId = 'cmv3hostadmissionaaaaaaaaa';
     const localId = 'original-pending-wait';
     const createdAt = Date.now();
@@ -568,7 +568,10 @@ describe('CLI host Message admission', () => {
     let content: unknown;
     const observations: unknown[] = [];
     const approval = { kind: 'approval_request_created', actionId: 'session.pending.sendNow', artifactId: 'guest-approval' } as const;
-    const result = scenario === 'approval' ? approval : { errorCode: 'permission_exceeds_ceiling', error: 'Unavailable in read-only mode' };
+    const refusalCode = scenario === 'allow-no-client' ? 'client_not_connected'
+      : scenario === 'allow-held' ? 'held_by_person'
+      : scenario === 'allow-offline' ? 'machine_unavailable' : 'permission_exceeds_ceiling';
+    const result = scenario === 'approval' ? approval : { errorCode: refusalCode, error: refusalCode };
     const toolCaches = {
       toolCallCanonicalNameByProviderAndId: new Map<string, { rawToolName: string; canonicalToolName: string }>(),
       permissionToolCallRawInputByProviderAndId: new Map<string, unknown>(),
@@ -626,7 +629,7 @@ describe('CLI host Message admission', () => {
     } else {
       expect(sent).toMatchObject({ status: 'replied', localId, inputMessageRef: { messageId: 'committed-input' },
         outcome: scenario === 'approval' ? { kind: 'waiting_for_approval', approval }
-          : { kind: 'action_refused', actionId: 'session.pending.sendNow', code: 'permission_exceeds_ceiling' } });
+          : { kind: 'action_refused', actionId: 'session.pending.sendNow', code: refusalCode } });
       expect(SessionMessageSendResultV1Schema.parse(sent)).toEqual(sent);
     }
     expect(observations).toEqual([{ kind: 'release' }]);

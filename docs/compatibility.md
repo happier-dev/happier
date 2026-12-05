@@ -303,7 +303,11 @@ cannot read the extended failure outcome. No database migration is needed.
 
 A waiting Session Send can return `action_refused` or `waiting_for_approval`
 when its accepted turn records the corresponding Pending Send tool result.
-The second outcome carries the existing approval receipt. Original-input
+Allow routes the exact held input to the app viewing the target Session. If
+that app is absent, Send reports `action_refused` with `client_not_connected`
+and the item stays queued. A refusal from the target app, such as
+`held_by_person`, retains its code. `waiting_for_approval` carries the
+existing approval receipt. Original-input
 reply custody and the transcript format keep their existing shapes. Use a
 matching 0.3 result reader for these two outcomes, as earlier strict readers
 may reject the added variants.

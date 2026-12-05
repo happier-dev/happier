@@ -1,6 +1,6 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, type ActionId } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, SESSION_PENDING_SEND_NOW_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { ActionSurfaceSchema, ActionRequiredAuthoritySchema, getActionSpec, requiresRequesterAppReview, resolveActionExecutionPlacementForInput } from './actionSpecs.js';
 import type { ActionExecuteResult, ActionExecutorContext } from './executor/types.js';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema, type ActionExecuteFailure } from './actionExecutionResult.js';
@@ -252,6 +252,11 @@ export function clientActionUnavailable(actionId: ThemeActionId): ActionExecuteF
 export function clientActionUnavailable(actionId: ActionId): ActionExecuteResult;
 export function clientActionUnavailable(actionId: ActionId): ActionExecuteResult {
   if (isThemeActionId(actionId)) return { ok: false, errorCode: 'client_not_connected', error: 'client_not_connected' };
+  if (actionId === SESSION_PENDING_SEND_NOW_ACTION_ID_V1) return {
+    ok: false, errorCode: 'client_not_connected', error: 'client_not_connected', effectAttempted: false,
+    details: { reason: 'client_unavailable', recovery: { kind: 'connect_client', rpcMethod: RPC_METHODS.UI_ACTION_EXECUTE,
+      instruction: 'Open the target Session in a signed-in Happier app, then request Send now again.' } },
+  };
   if (actionId === 'session.pending.retry') return { ok: false, errorCode: 'unavailable', error: 'noClient',
     details: { reason: 'client_unavailable', recovery: { kind: 'connect_client', rpcMethod: RPC_METHODS.UI_ACTION_EXECUTE,
       instruction: 'Open this Session on the Happier client that originally sent the queued message, then request the retry again.' } } };
