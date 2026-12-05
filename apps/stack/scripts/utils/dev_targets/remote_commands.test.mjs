@@ -583,6 +583,67 @@ test('cold replica bootstrap refuses before source transition, while a materiali
   assert.equal(run().status, 0, 'a warm replica does not copy its resident tree again');
 });
 
+test('new private replica creation enforces the target disk floor and preserves its typed refusal through sync preparation', { skip: process.platform === 'win32' }, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'hstack-replica-floor-' });
+  const bin = join(root, 'bin'), stackBaseDir = join(root, 'stack'), sourceDir = join(root, 'source');
+  await Promise.all([bin, stackBaseDir, sourceDir].map(path => mkdir(path)));
+  await writeFile(join(sourceDir, 'package.json'), '{}');
+  const executorRepoDir = join(root, 'primary');
+  await symlink(fileURLToPath(new URL('../../../../../', import.meta.url)), executorRepoDir, 'dir');
+  // Model a separate POSIX worker at the OS boundary: disable Linux host
+  // reclamation so this refusal test never sweeps the runner's /var/tmp.
+  const workerOs = join(root, 'worker-os.mjs');
+  await writeFile(workerOs, "Object.defineProperty(process, 'platform', { value: 'darwin' });\n");
+  const binaries = {
+    node: `#!/bin/sh\nexec '${process.execPath}' --import '${workerOs}' --preserve-symlinks-main "$@"\n`,
+    df: '#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 1000000 999936 64 100%% /\\n"\n',
+    ssh: '#!/bin/sh\nfor command; do :; done\nexec /bin/sh -c "$command"\n',
+    mutagen: '#!/bin/sh\nexit 90\n',
+  };
+  for (const [name, content] of Object.entries(binaries)) {
+    await writeFile(join(bin, name), content, { mode: 0o700 });
+  }
+  const target = { name: 'worker', platform: 'posix', ssh: 'worker', executorRepoDir,
+    repoDir: join(root, 'replica'), cliHomeDir: join(root, 'home'),
+    hostDiskFloorBytes: 131072, remotePath: [bin, ...process.env.PATH.split(':')] };
+  const run = configured => spawnSync('/bin/sh', ['-c', buildRemoteEnsureDirectoriesCommand(configured,
+    { commandReplica: true, requiredAdditionalBytes: 2 })], { encoding: 'utf8' });
+  const control = run({ ...target, hostDiskFloorBytes: 0, repoDir: join(root, 'control') });
+  assert.equal(control.status, 0, control.stderr);
+  assert.equal(run({ ...target, hostDiskFloorBytes: 65536, repoDir: join(root, 'at-floor') }).status, 0,
+    'creation at the configured floor remains valid when source bytes fit');
+  const refused = run(target);
+  assert.equal(refused.status, 76, 'enough space for source must not bypass the configured worker floor');
+  const refusal = JSON.parse(refused.stdout.trim());
+  assert.equal(refusal.code, 'WORKER_DISK_FLOOR_NOT_MET');
+  assert.equal(refusal.minimumFreeBytes, target.hostDiskFloorBytes);
+  assert.equal(refusal.filesystems[0].availableBytes, 65536);
+  await assert.rejects(access(target.repoDir), { code: 'ENOENT' });
+  const config = { version: 3, targets: [target],
+    runtimePlacement: { server: { mode: 'local' }, expo: { mode: 'local' }, daemon: { mode: 'local' } },
+    commandExecution: { mode: 'auto', targets: [target.name], fallback: 'error' } };
+  await writeFile(join(stackBaseDir, 'dev-targets.json'), JSON.stringify(config));
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HAPPIER_STACK_STORAGE_DIR: join(root, 'storage') };
+  await assert.rejects(prepareDevTargetCommandSync({ stackBaseDir, sourceDir, targets: [target], env }), error => {
+    assert.equal(error.code, 'DEV_TARGET_REPLICA_BOOTSTRAP_FAILED');
+    assert.equal(error.errors[0].code, refusal.code);
+    assert.equal(error.errors[0].minimumFreeBytes, refusal.minimumFreeBytes);
+    assert.equal(error.errors[0].filesystems[0].availableBytes, 65536);
+    return true;
+  });
+  await mkdir(target.repoDir);
+  await writeFile(join(target.repoDir, 'package.json'), '{}');
+  assert.equal(run(target).status, 0, 'existing materialized replicas bypass creation admission below the floor');
+  const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir, sourceDir, env });
+  await mkdir(dirname(runtime.projectFile), { recursive: true });
+  await writeFile(runtime.projectFile, renderMutagenProject({ sourceDir, targets: [target], config,
+    ownerId: INDEPENDENT_DEV_TARGET_SYNC_OWNER }));
+  await writeFile(runtime.syncServiceStateFile, JSON.stringify({ version: 1, state: 'ready',
+    targets: { [target.name]: { state: 'ready' } } }));
+  assert.deepEqual(await prepareDevTargetCommandSync({ stackBaseDir, sourceDir, targets: [target], env }),
+    { excludedTargets: [] }, 'a ready existing replica skips creation admission through the real sync entry');
+});
+
 test('command synchronization measures actual synchronized source before making a cold replica', { skip: process.platform === 'win32' }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-cold-source-' });
   const sourceDir = join(root, 'source'), bin = join(root, 'bin'), stackBaseDir = join(root, 'stack');

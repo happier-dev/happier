@@ -94,6 +94,13 @@ async function defaultEnsureReplicaRoots({ targets, stackBaseDir, env, commandRe
       result = await ensure(await sourceBytes());
     }
     if (result?.code !== 0) {
+      let refusal;
+      try { refusal = JSON.parse(result.out); } catch { /* A transport failure may have no worker result. */ }
+      if (refusal?.admitted === false && typeof refusal.code === 'string') {
+        throw Object.assign(new Error(`[dev-targets] ${target.name} ${refusal.code}: ${refusal.reason}; `
+          + refusal.filesystems.map(filesystem => `free=${filesystem.availableBytes} path=${filesystem.path}`).join('; ')),
+        refusal, { target: target.name });
+      }
       throw new Error(`[dev-targets] ${target.name} replica directory bootstrap failed`);
     }
     return result.out?.split(/\r?\n/).includes('__HAPPIER_COMMAND_REPLICA_UNMATERIALIZED__') ? target.name : null;

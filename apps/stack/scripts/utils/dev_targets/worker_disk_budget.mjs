@@ -127,7 +127,9 @@ export async function inspectWorkerDiskBudget({ repoDir, cacheBaseDir, commandCl
   const filesystems = [...observations.values()];
   const belowFloor = filesystems.some(fs => fs.availableBytes < minimumFreeBytes);
   const admitted = !belowFloor && filesystems.every(fs => fs.availableBytes > requiredAdditionalBytes);
-  return { admitted, commandClass, filesystems, reason: admitted ? 'ready'
+  return { admitted, commandClass, filesystems,
+    ...(belowFloor ? { code: 'WORKER_DISK_FLOOR_NOT_MET', minimumFreeBytes } : {}),
+    reason: admitted ? 'ready'
     : filesystems.some(fs => fs.availableBytes === 0) ? 'worker write filesystem exhausted'
       : belowFloor ? `worker disk headroom below configured host floor (${minimumFreeBytes} bytes free required)`
       : `worker disk headroom below measured additional writes (requires>${requiredAdditionalBytes} bytes free)` };

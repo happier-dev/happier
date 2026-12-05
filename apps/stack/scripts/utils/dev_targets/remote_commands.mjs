@@ -2136,7 +2136,9 @@ export function buildRemoteEnsureDirectoriesCommand(target, options = {}) {
       if (!Number.isSafeInteger(options.requiredAdditionalBytes) || options.requiredAdditionalBytes < 0) {
         throw new Error('[dev-targets] invalid replica source byte measurement');
       }
-      sourceAdmission.push(`node ${posixQuote(posix.join(target.executorRepoDir, 'apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs'))} --admit --source-materialization --class=source-replica ${posixQuote(`--repo=${target.repoDir}`)} ${posixQuote(`--cache=${posix.join(target.cliHomeDir, 'cache')}`)} ${posixQuote(`--required-additional-bytes=${options.requiredAdditionalBytes}`)} >/dev/null`);
+      const diskFloor = target.hostDiskFloorBytes === undefined ? ''
+        : ` ${posixQuote(`--minimum-free-bytes=${target.hostDiskFloorBytes}`)}`;
+      sourceAdmission.push(`node ${posixQuote(posix.join(target.executorRepoDir, 'apps/stack/scripts/utils/dev_targets/worker_disk_budget.mjs'))} --admit --source-materialization --class=source-replica ${posixQuote(`--repo=${target.repoDir}`)} ${posixQuote(`--cache=${posix.join(target.cliHomeDir, 'cache')}`)} ${posixQuote(`--required-additional-bytes=${options.requiredAdditionalBytes}`)}${diskFloor}`);
     }
     if (!probeOnly) sourceAdmission.push('fi');
   }

@@ -19,6 +19,9 @@ test('disk admission applies the configured host floor in addition to class dema
     observeFilesystem: () => ({ device: 'fixture', totalBytes, availableBytes }) };
   const below = await inspectWorkerDiskBudget(options);
   assert.equal(below.admitted, false);
+  assert.equal(below.code, 'WORKER_DISK_FLOOR_NOT_MET');
+  assert.equal(below.minimumFreeBytes, minimumFreeBytes);
+  assert.equal(below.filesystems[0].availableBytes, availableBytes);
   assert.match(below.reason, /25000000000/);
   availableBytes = minimumFreeBytes;
   assert.equal((await inspectWorkerDiskBudget(options)).admitted, true);

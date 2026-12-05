@@ -1,5 +1,8 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { access, chmod, cp, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -7,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { prepareCommandProtocolExports } from './native_execution_projection.mjs';
 import { inspectDependencyRefresh, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, withDependencyRefresh } from '../proc/dependency_refresh.mjs';
+import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
+import { withPatchedProcessEnv } from '../../testkit/core/env_scope.mjs';
 
 const entry = fileURLToPath(new URL('./native_execution_projection.mjs', import.meta.url));
 
@@ -214,6 +219,57 @@ test('borrowed sibling publishes exports with its lender tools without installin
   });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(await readFile(join(protocol, 'prepared'), 'utf8'), 'lender');
+});
+
+test('cold worker dependency installation preserves the disk owner floor refusal and leaves admitted loans usable', {
+  skip: process.platform !== 'linux' ? 'Linux command scratch custody' : false,
+}, async t => {
+  const { withRemoteValidationDependencies } = await import('./remote_validation_dependency_view.mjs');
+  const { root } = await createTempFixture(t, { prefix: 'hstack-dependency-floor-' });
+  const commandTemp = await mkdtemp('/var/tmp/hstack-');
+  t.after(() => rm(commandTemp, { recursive: true, force: true }));
+  const workerRepoDir = join(root, 'worker'), repoDir = join(root, 'replica');
+  const bin = join(root, 'bin'), scratchRoot = join(root, 'scratch');
+  await Promise.all([workerRepoDir, repoDir, bin, scratchRoot].map(path => mkdir(path)));
+  for (const repo of [workerRepoDir, repoDir]) {
+    await writeFile(join(repo, 'package.json'), '{"private":true,"packageManager":"pnpm@12.14.0"}');
+    await writeFile(join(repo, 'pnpm-workspace.yaml'), 'packages: []\n');
+    await writeFile(join(repo, 'pnpm-lock.yaml'), '# matching installation\n');
+  }
+  await mkdir(join(workerRepoDir, 'node_modules'));
+  await writeFile(join(workerRepoDir, 'node_modules/installed-tool'), 'admitted dependency');
+  await writeFile(join(bin, 'df'), '#!/bin/sh\nprintf "Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 1000000 999936 64 100%% /\\n"\n', { mode: 0o700 });
+  const installerStarted = join(root, 'installer-started');
+  await writeFile(join(bin, 'pnpm'), `#!/bin/sh\nif [ "$1" = --version ]; then printf '12.14.0\\n'; exit 0; fi\nprintf invoked > '${installerStarted}'\nexit 91\n`, { mode: 0o700 });
+  withPatchedProcessEnv(t, { PATH: bin + delimiter + process.env.PATH, TMPDIR: scratchRoot });
+  // The modeled worker exposes no historical system scratch. All other
+  // filesystem observations, custody and reclamation logic remain real.
+  const readDirectory = fs.readdirSync;
+  const systemScratch = t.mock.method(fs, 'readdirSync', (path, ...args) =>
+    path === '/var/tmp' ? [] : readDirectory(path, ...args));
+  syncBuiltinESMExports();
+  t.after(() => { systemScratch.mock.restore(); syncBuiltinESMExports(); });
+  const env = { ...process.env, HAPPIER_STACK_HOME_DIR: join(root, 'home'),
+    HAPPIER_STACK_STORAGE_DIR: join(root, 'storage'), HAPPIER_STACK_PM_CACHE_BASE_DIR: join(root, 'cache'),
+    HAPPIER_STACK_SKIP_REFRESH_DEPS: '1', HAPPIER_REMOTE_EXEC_COMMAND_TEMP: commandTemp,
+    HAPPIER_ADMISSION_HOST_DISK_FLOOR_BYTES: '131072' };
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: workerRepoDir, env });
+  await publishDependencyRefreshMarker({ installDir: workerRepoDir, identity: installIdentity });
+  const call = run => withRemoteValidationDependencies({ repoDir, workerRepoDir, env, log: () => {} }, run);
+  await call(async ({ borrowed }) => {
+    assert.equal(borrowed, true);
+    assert.equal(await readFile(join(repoDir, 'node_modules/installed-tool'), 'utf8'), 'admitted dependency');
+  });
+  await writeFile(join(repoDir, 'pnpm-lock.yaml'), '# cold dependency identity\n');
+  await assert.rejects(call(() => assert.fail('refused installation must never launch validation')), error => {
+    assert.equal(error.code, 'WORKER_DISK_FLOOR_NOT_MET');
+    assert.equal(error.minimumFreeBytes, 131072);
+    assert.equal(error.filesystems[0].availableBytes, 65536);
+    return true;
+  });
+  await assert.rejects(access(installerStarted), { code: 'ENOENT' });
+  await assert.rejects(stat(join(repoDir, 'node_modules')), { code: 'ENOENT' });
+  assert.equal(await readFile(join(workerRepoDir, 'node_modules/installed-tool'), 'utf8'), 'admitted dependency');
 });
 
 test('finite worker validation keeps private links and caches and recovers interrupted views', {

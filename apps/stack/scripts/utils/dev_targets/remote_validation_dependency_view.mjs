@@ -113,7 +113,7 @@ export async function withRemoteValidationDependencies({
       repoDir, cacheBaseDir, commandClass: 'dependency-install', additionalScratchRoots: ['/var/tmp'],
       minimumFreeBytes,
     });
-    if (!budget.admitted) throw Object.assign(new Error(budget.reason), { code: 'HAPPIER_WORKER_DISK_LOW' });
+    if (!budget.admitted) throw Object.assign(new Error(budget.reason), budget);
   };
   const result = await withDependencyRefreshLock(mutation, async custody => {
     if (!await allAbsent()) return { existing: true };
