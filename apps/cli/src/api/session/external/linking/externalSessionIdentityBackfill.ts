@@ -151,8 +151,8 @@ async function deriveRowIdentity(
  * identity through the one claim owner (first claimant in listing order wins,
  * as the Account scan's first match did), then records the Machine as done in
  * the per-Account KV. An interrupted run records nothing and reruns at the
- * next daemon start; `link.ensure` keeps its scan fallback until then and
- * never waits for this.
+ * next admitted External read; `link.ensure` keeps its scan fallback
+ * until then.
  */
 export async function runExternalSessionIdentityBackfill(params: Readonly<{
   credentials: StoredCredentials;

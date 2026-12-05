@@ -11,7 +11,7 @@ import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtim
 import { logger } from '@/ui/logger';
 
 /**
- * Daemon start: index this Machine's released external-session identities once
+ * Index this Machine's released external-session identities on demand
  * (see `runExternalSessionIdentityBackfill`). Source keys come from the current
  * Agent projection; a hosted Session's source is the configured source that
  * holds its native id, resolved by the current global External Sessions owner.

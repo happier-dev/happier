@@ -2286,8 +2286,8 @@ export async function startDaemon(
       void pluginRuntimeInitialization.then(() => pluginRuntimeOwner.refreshMachineRoleAdmission())
         .catch(error => logger.warn('[DAEMON RUN] Machine role plugin admission refresh failed', error));
     });
-    // Startup and capture share the same Machine identity backfill. A failed
-    // pass leaves capture pending for its next ordinary publication boundary.
+    // External reads and capture share the legacy Machine repair on demand. A
+    // failed pass leaves custody with the caller until its next ordinary retry.
     let externalSessionIdentityBackfill: { machineId: string; readiness: Promise<boolean> } | undefined;
     const waitForExternalSessionIdentityBackfill = (): Promise<boolean> => {
       const binding = machineId;
@@ -2312,7 +2312,6 @@ export async function startDaemon(
       externalSessionIdentityBackfill = { machineId: binding, readiness };
       return readiness;
     };
-    void waitForExternalSessionIdentityBackfill();
     await accountCatalogReadiness;
     const registryUpdateCheck = createCliRegistryUpdateCheck({ credentials, secretSources: daemonSecretSources, signal: homeTransportCancellation.signal });
     const checkRegistryUpdates = () => startBackgroundRegistryUpdateCheck(registryUpdateCheck);
