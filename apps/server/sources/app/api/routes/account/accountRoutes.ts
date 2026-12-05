@@ -1,4 +1,5 @@
 import { registerAccountPlanRoute } from "@/app/plans/registerAccountPlanRoute";
+import { registerPublicPlansRoute } from "@/app/plans/registerPublicPlansRoute";
 import { type Fastify } from "../../types";
 import { registerAccountProfileRoute } from "./registerAccountProfileRoute";
 import { registerAccountIdentityVisibilityRoute } from "./registerAccountIdentityVisibilityRoute";
@@ -33,6 +34,7 @@ import { registerConnectedMetadataRoutes } from '@/app/account/connectedAccounts
 import { registerPrivateLabelRecipientCensusRoute } from './registerPrivateLabelRecipientCensusRoute';
 
 export function accountRoutes(app: Fastify): void {
+    registerPublicPlansRoute(app);
     registerAccountPlanRoute(app);
     registerAccountProfileRoute(app);
     registerAccountIdentityVisibilityRoute(app);
