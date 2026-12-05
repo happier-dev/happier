@@ -18498,7 +18498,7 @@ settingsSession: {
       paceWithin: "W granicach równomiernego tempa",
       legendEvenPace: "│ równomierne tempo",
       legendHatched: "kreskowanie = zużycie do odnowienia przy tym tempie",
-      estimatedFrom: ({ count }: { count: string | number }) => `szacunek na podstawie odczytów (${count})`,
+      estimatedFrom: ({ count }: { count: string | number }) => `szacunek na podstawie ${count} ${plural({ count: Number(count), one: 'odczytu', few: 'odczytów', many: 'odczytów' })}`,
       rangeFrom: ({ min, max, count }: { min: string | number; max: string | number; count: string | number }) => `tempo od ${min} do ${max}× · liczba odczytów: ${count}`,
       burnObserved: "Wykorzystano",
       burnProjected: "Przy tym tempie",

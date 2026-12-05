@@ -18273,7 +18273,7 @@ settingsSession: {
             paceWithin: "Dentro do ritmo uniforme",
             legendEvenPace: "│ ritmo uniforme",
             legendHatched: "hachurado = o que este ritmo usa antes da renovação",
-            estimatedFrom: ({ count }: { count: string | number }) => `estimado a partir de ${count} leituras`,
+            estimatedFrom: ({ count }: { count: string | number }) => `estimado a partir de ${count} ${plural({ count: Number(count), singular: 'leitura', plural: 'leituras' })}`,
             rangeFrom: ({ min, max, count }: { min: string | number; max: string | number; count: string | number }) => `ritmo entre ${min}–${max}× em ${count} ${plural({ count: Number(count), singular: 'leitura', plural: 'leituras' })}`,
             burnObserved: "Usado",
             burnProjected: "Neste ritmo",

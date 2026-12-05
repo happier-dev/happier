@@ -18039,7 +18039,7 @@ settingsSession: {
             paceWithin: "Dans le rythme régulier",
             legendEvenPace: "│ rythme régulier",
             legendHatched: "hachuré = ce que ce rythme consomme avant la réinitialisation",
-            estimatedFrom: ({ count }: { count: string | number }) => `estimé à partir de ${count} relevés`,
+            estimatedFrom: ({ count }: { count: string | number }) => `estimé à partir de ${count} ${plural({ count: Number(count), singular: 'relevé', plural: 'relevés' })}`,
             rangeFrom: ({ min, max, count }: { min: string | number; max: string | number; count: string | number }) => `rythme entre ${min} et ${max}× sur ${count} ${plural({ count: Number(count), singular: 'relevé', plural: 'relevés' })}`,
             burnObserved: "Utilisé",
             burnProjected: "À ce rythme",

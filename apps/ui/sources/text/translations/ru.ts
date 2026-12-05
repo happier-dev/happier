@@ -18115,7 +18115,7 @@ settingsSession: {
             paceWithin: "В пределах равномерного темпа",
             legendEvenPace: "│ равномерный темп",
             legendHatched: "штриховка — сколько этот темп израсходует до сброса",
-            estimatedFrom: ({ count }: { count: string | number }) => `оценка по ${count} замерам`,
+            estimatedFrom: ({ count }: { count: string | number }) => `оценка по ${count} ${plural({ count: Number(count), one: 'замеру', few: 'замерам', many: 'замерам' })}`,
             rangeFrom: ({ min, max, count }: { min: string | number; max: string | number; count: string | number }) => `темп ${min}–${max}× по ${count} ${plural({ count: Number(count), one: 'замеру', few: 'замерам', many: 'замерам' })}`,
             burnObserved: "Использовано",
             burnProjected: "При этом темпе",

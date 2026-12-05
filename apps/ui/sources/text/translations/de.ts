@@ -18327,7 +18327,7 @@ settingsSession: {
             paceWithin: "Im gleichmäßigen Tempo",
             legendEvenPace: "│ gleichmäßiges Tempo",
             legendHatched: "schraffiert = was dieses Tempo bis zur Zurücksetzung verbraucht",
-            estimatedFrom: ({ count }: { count: string | number }) => `geschätzt aus ${count} Messungen`,
+            estimatedFrom: ({ count }: { count: string | number }) => `geschätzt aus ${count} ${plural({ count: Number(count), singular: 'Messung', plural: 'Messungen' })}`,
             rangeFrom: ({ min, max, count }: { min: string | number; max: string | number; count: string | number }) => `Tempo lag bei ${min}–${max}× über ${count} ${plural({ count: Number(count), singular: 'Messung', plural: 'Messungen' })}`,
             burnObserved: "Genutzt",
             burnProjected: "Bei diesem Tempo",

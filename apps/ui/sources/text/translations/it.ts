@@ -18540,7 +18540,7 @@ settingsSession: {
             paceWithin: "Entro il ritmo uniforme",
             legendEvenPace: "│ ritmo uniforme",
             legendHatched: "tratteggiato = ciò che questo ritmo usa prima dell'azzeramento",
-            estimatedFrom: ({ count }: { count: string | number }) => `stimato da ${count} letture`,
+            estimatedFrom: ({ count }: { count: string | number }) => `stimato da ${count} ${plural({ count: Number(count), singular: 'lettura', plural: 'letture' })}`,
             rangeFrom: ({ min, max, count }: { min: string | number; max: string | number; count: string | number }) => `ritmo tra ${min}–${max}× su ${count} ${plural({ count: Number(count), singular: 'lettura', plural: 'letture' })}`,
             burnObserved: "Usato",
             burnProjected: "A questo ritmo",
