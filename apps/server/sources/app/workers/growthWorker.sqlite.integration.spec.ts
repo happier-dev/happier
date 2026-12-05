@@ -192,9 +192,10 @@ describe('Growth worker SQLite execution', () => {
             occurrenceSignal: signal(),
             admittedMedia: new Map(),
             http: {
-                async request() {
+                async request(request) {
                     return {
                         status: 201,
+                        finalUrl: request.url,
                         headers: { 'content-type': 'application/json' },
                         body: new TextEncoder().encode(JSON.stringify({ data: { id: 'tweet-1' } })),
                     };

@@ -74,7 +74,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv) {
     return {
         crawl: (job: SeoCrawlJob) => run(job.signal, signal => executeSeoCrawl(job, env, signal)),
         publish: ({ requesterAccountId, signal, occurrenceSignal, admittedMedia, ...job }: SocialPublishJob) =>
-            run(AbortSignal.any([signal, occurrenceSignal]), async attemptSignal => {
+            run<SocialPublishResult>(AbortSignal.any([signal, occurrenceSignal]), async attemptSignal => {
                 let bucket: Awaited<ReturnType<typeof reserveHostedGrowthUsageInTx>> | undefined;
                 if (requesterAccountId) {
                     bucket = await inTx(tx => reserveHostedGrowthUsageInTx(tx, {
@@ -102,7 +102,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv) {
                         },
                     });
                     settledUnits = 1;
-                    result = { ok: true as const, value };
+                    result = { ok: true, value };
                 } catch (error) {
                     result = growthFailure(error, attemptSignal);
                 } finally {

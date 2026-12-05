@@ -6,6 +6,7 @@ import { mintManagedMachineSecretUseInTx } from '@/app/account/savedSecrets/admi
 import { readRuntimeWorkerWakeSecretInTx } from './hostedWorkerExecution';
 import { hostedMachineProvisionerTargets, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import {
     admitHostedPresetSandbox,
@@ -115,13 +116,15 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
         let body: unknown;
         try { body = await response.json(); } catch { throw new ManagedMachineError('provider_unavailable'); }
         if (!body || typeof body !== 'object' || Array.isArray(body)
-            || !('nativeResource' in body) || !body.nativeResource
-            || typeof body.nativeResource !== 'object' || Array.isArray(body.nativeResource)
-            || Object.getPrototypeOf(body.nativeResource) !== Object.prototype
+            || !('nativeResource' in body)
             || ('metadata' in body && (body.metadata === null || typeof body.metadata !== 'object' || Array.isArray(body.metadata)))) {
             throw new ManagedMachineError('provider_unavailable');
         }
         if ('metadata' in body && Object.getPrototypeOf(body.metadata) !== Object.prototype) {
+            throw new ManagedMachineError('provider_unavailable');
+        }
+        const nativeResource = StrictJsonValueSchema.safeParse(body.nativeResource);
+        if (!nativeResource.success || !isJsonObject(nativeResource.data)) {
             throw new ManagedMachineError('provider_unavailable');
         }
         const encodedKey = 'installationPublicKey' in body ? body.installationPublicKey : undefined;
@@ -138,7 +141,7 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
             || encodeBase64(installationPublicKey, variant) !== (variant === 'base64url' ? encodedKey.replace(/=+$/, '') : encodedKey)) {
             throw new ManagedMachineError('provider_unavailable');
         }
-        return { nativeResource: body.nativeResource, installationPublicKey,
+        return { nativeResource: nativeResource.data, installationPublicKey,
             ...('metadata' in body ? { metadata: body.metadata as Record<string, unknown> } : {}) };
     };
 }

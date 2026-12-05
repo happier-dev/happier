@@ -188,8 +188,9 @@ export function resolveLimitTable(env: NodeJS.ProcessEnv): LimitTable {
             };
             const inheritedSpendLimits: Partial<AccountLimitsV1> = {};
             for (const key of SPEND_BEARING_HOSTED_LIMIT_KEYS_V1) {
-                if (limits[key] === undefined && base[key] !== undefined) {
-                    inheritedSpendLimits[key] = base[key];
+                const baseLimit = base[key];
+                if (limits[key] === undefined && typeof baseLimit === "number") {
+                    inheritedSpendLimits[key] = baseLimit;
                 }
             }
             return {

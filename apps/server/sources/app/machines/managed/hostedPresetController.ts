@@ -223,7 +223,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         ...(input.metadata ?? {}),
     };
     let metadata: string;
-    let dataEncryptionKey: Uint8Array | null;
+    let dataEncryptionKey: Uint8Array<ArrayBuffer> | null;
     if (mode === 'plain') {
         if (input.encryptedMetadata !== undefined || (input.dataEncryptionKey != null
             && !machineStoredContentMatchesAccountMode({ mode: 'plain', metadata: encodePlainMachineStoredContent(initialMetadata), dataEncryptionKey: input.dataEncryptionKey }))) {
@@ -233,7 +233,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         dataEncryptionKey = new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'));
     } else if (input.encryptedMetadata !== undefined) {
         metadata = input.encryptedMetadata;
-        dataEncryptionKey = input.dataEncryptionKey ?? null;
+        dataEncryptionKey = input.dataEncryptionKey == null ? null : new Uint8Array(input.dataEncryptionKey);
     } else {
         if (input.dataEncryptionKey != null || !currentness.currentness.contentPublicKey) {
             throw new ManagedMachineError('admission_unavailable');

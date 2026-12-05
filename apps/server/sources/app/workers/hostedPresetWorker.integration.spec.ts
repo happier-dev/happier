@@ -374,18 +374,25 @@ it.each(['complete', 'missing-project'] as const)('provisions Vercel from the ad
     } finally { await worker.stop(); }
 });
 
-it.each([undefined, '', 'not a key!', encodeBase64(new Uint8Array(31), 'base64')])(
-    'fails closed for missing or invalid sandbox installation key %s', async installationPublicKey => {
-        const provision = createHostedPresetSandboxProvisioner({ env: {
-            HAPPIER_HOSTED_PRESET_PROVISIONER_URL: 'https://sandbox.example',
-        }, fetch: async () => new Response(JSON.stringify({ nativeResource: { vmId: 'sandbox' },
-            installationPublicKey }), { status: 200 }) });
-        await expect(provision({ job: { kind: 'hosted_runtime_controller_job', homeId,
-            requesterAccountId: randomUUID(), requestId: randomUUID(), presetId: randomUUID() },
-            managed: { id: randomUUID() } as Parameters<typeof provision>[0]['managed'],
-            signal: new AbortController().signal })).rejects.toMatchObject({ code: 'provider_unavailable' });
+it.each([
+    ...[undefined, '', 'not a key!', encodeBase64(new Uint8Array(31), 'base64')].map(installationPublicKey => ({
+        reason: 'installation key',
+        body: JSON.stringify({ nativeResource: { vmId: 'sandbox' }, installationPublicKey }),
+    })),
+    {
+        reason: 'non-finite resource field',
+        body: JSON.stringify({ installationPublicKey: encodeBase64(new Uint8Array(32), 'base64') })
+            .replace(/}$/, ',"nativeResource":{"vmId":1e999}}'),
     },
-);
+])('fails closed for invalid sandbox provisioning response ($reason)', async ({ body }) => {
+    const provision = createHostedPresetSandboxProvisioner({ env: {
+        HAPPIER_HOSTED_PRESET_PROVISIONER_URL: 'https://sandbox.example',
+    }, fetch: async () => new Response(body, { status: 200 }) });
+    await expect(provision({ job: { kind: 'hosted_runtime_controller_job', homeId,
+        requesterAccountId: randomUUID(), requestId: randomUUID(), presetId: randomUUID() },
+        managed: { id: randomUUID() } as Parameters<typeof provision>[0]['managed'],
+        signal: new AbortController().signal })).rejects.toMatchObject({ code: 'provider_unavailable' });
+});
 
 it('delivers remote Redis wakes once and ignores this process publisher', async () => {
     const connection = Object.assign(new EventEmitter(), {

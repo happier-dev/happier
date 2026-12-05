@@ -1,5 +1,6 @@
 import type { PluginInvocationContext, PluginAccountApi } from '@happier-dev/plugin-sdk';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createFetchPluginHttpRuntime, type HttpService } from '@happier-dev/cli-common/plugins/http';
 import { createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed/nativeObservationWait';
@@ -67,8 +68,14 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
         result = await invoke('reconcile', { nativeOperation: (result.nativeOperationRef as { value: unknown }).value });
     }
     if (result.kind !== 'bound') throw new PluginError({ code: 'provider_unavailable' });
-    const nativeResource = (result.resource as { value?: unknown })?.value;
-    if (!nativeResource || typeof nativeResource !== 'object') throw new PluginError({ code: 'provider_unavailable' });
+    const resource = result.resource;
+    const parsedResource = StrictJsonValueSchema.safeParse(
+        resource && typeof resource === 'object' && 'value' in resource ? resource.value : undefined,
+    );
+    if (!parsedResource.success || !isJsonObject(parsedResource.data)) {
+        throw new PluginError({ code: 'provider_unavailable' });
+    }
+    const nativeResource = parsedResource.data;
     const command = 'umask 077; mkdir -p "$HOME/.happier"; test -s "$HOME/.happier/installation-ed25519.pem" || openssl genpkey -algorithm Ed25519 -out "$HOME/.happier/installation-ed25519.pem"; openssl pkey -in "$HOME/.happier/installation-ed25519.pem" -pubout -outform DER | tail -c 32 | base64 | tr "+/" "-_" | tr -d "=\\n"';
     const executed = await invoke(provisioner.bootstrapTransport.exec, { resource: nativeResource,
         argv: ['sh', '-c', command], allowWake: false });
@@ -80,5 +87,5 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
         publicKey = decodeBase64(encoded, 'base64url');
         if (publicKey.length !== 32 || encodeBase64(publicKey, 'base64url') !== encoded) throw new Error('Invalid public key');
     } catch { throw new PluginError({ code: 'provider_unavailable' }); }
-    return { nativeResource: nativeResource as Record<string, unknown>, installationPublicKey: publicKey };
+    return { nativeResource, installationPublicKey: publicKey };
 }

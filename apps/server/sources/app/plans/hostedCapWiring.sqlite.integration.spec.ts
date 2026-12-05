@@ -17,6 +17,7 @@ import {
     admitConcurrentInteractiveRunInTx,
     admitRegisteredPersistentMachineInTx,
 } from "@/app/plans/accountPlanEntitlement";
+import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { applySessionTurnMutation } from "@/app/session/sessionWriteService";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -184,6 +185,7 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
     });
 
     it("enforces concurrentInteractiveRuns at applySessionTurnMutation for Free (30) and Pro (250), excluding subagents and mid-stream updates", async () => {
+        const authentication = createPresentUserSessionAccessAuthentication();
         const now = new Date();
         const freeAccount = await db.account.create({
             data: { publicKey: `pk-${randomUUID()}`, encryptionMode: "plain", plan: null },
@@ -223,7 +225,7 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
         // 30th top-level turn succeeds
         const thirtieth = await applySessionTurnMutation({
             actorUserId: freeAccount.id,
-            authentication: { kind: "account_token" },
+            authentication,
             mutation: {
                 v: 1,
                 sessionId: freeSession.id,
@@ -239,7 +241,7 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
         // 31st top-level turn is refused with concurrent_interactive_runs_limit (limit: 30, current: 30)
         const refusedFree = await applySessionTurnMutation({
             actorUserId: freeAccount.id,
-            authentication: { kind: "account_token" },
+            authentication,
             mutation: {
                 v: 1,
                 sessionId: freeSession.id,
@@ -262,7 +264,7 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
         // Subagent (workDepth: 1) is NOT blocked even at the 30-run cap
         const subagent = await applySessionTurnMutation({
             actorUserId: freeAccount.id,
-            authentication: { kind: "account_token" },
+            authentication,
             mutation: {
                 v: 1,
                 sessionId: freeSession.id,
@@ -278,7 +280,7 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
         // Existing turn completion (mid-stream / terminal) is NEVER dropped at the cap
         const completed = await applySessionTurnMutation({
             actorUserId: freeAccount.id,
-            authentication: { kind: "account_token" },
+            authentication,
             mutation: {
                 v: 1,
                 sessionId: freeSession.id,
@@ -303,7 +305,7 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
         });
         const twoFiftieth = await applySessionTurnMutation({
             actorUserId: proAccount.id,
-            authentication: { kind: "account_token" },
+            authentication,
             mutation: {
                 v: 1,
                 sessionId: proSession.id,
@@ -318,7 +320,7 @@ describe("Live production wiring of hosted plan caps (machines, interactive runs
 
         const refusedPro = await applySessionTurnMutation({
             actorUserId: proAccount.id,
-            authentication: { kind: "account_token" },
+            authentication,
             mutation: {
                 v: 1,
                 sessionId: proSession.id,

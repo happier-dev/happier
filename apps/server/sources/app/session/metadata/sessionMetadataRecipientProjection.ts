@@ -373,7 +373,7 @@ export function projectSessionMetadataForRecipient(params: Readonly<{
         metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
         ...(session.projectKey !== undefined ? { projectKey: session.projectKey } : {}),
         ...(botPausedAt !== undefined ? { botPausedAt } : {}),
-        agentState,
+        agentState: null,
         ...(descriptor.displayProjectionV1 ? { displayProjectionV1: descriptor.displayProjectionV1 } : {}),
         agentStateVersion: session.agentStateVersion,
     };
