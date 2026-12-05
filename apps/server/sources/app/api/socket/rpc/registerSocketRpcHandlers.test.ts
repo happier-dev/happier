@@ -4851,6 +4851,11 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
                 v: 1, registered: [retained], rejected: [],
             });
         }
+
+        machineFindFirstMock.mockResolvedValue({ revokedAt: null, replacedByMachineId: null, installationId: 'installation-1' });
+        await triggerSocketHandler(daemon, SOCKET_RPC_EVENTS.REGISTER, { method: withdrawn });
+        expect(rooms.get(room)?.has(daemon)).toBe(true);
+        expect(daemon.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTERED, { method: withdrawn });
     });
 
     it("keeps a re-registered current-context owner after its stale unregister leave settles", async () => {

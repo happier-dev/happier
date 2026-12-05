@@ -867,6 +867,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
     ephemeralRunnerAdmission?: RestrictedSocketAdmission | null;
 }>): void {
     const ownedMethods = new Set<string>();
+    const pendingRegistrations = new Map<string | null, symbol>();
     // Caller request ids are meaningful only within this authenticated socket.
     // The relay maps them to server-minted target ids, so a caller cannot name
     // or cancel another caller's in-flight work at a shared target.
@@ -1050,7 +1051,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const previousPresence = (availability && machineScopedSocketMachineId === null || managedGuestActivity) && !ownedMethods.has(method)
                 ? await readRegisteredRpcTargetPresence({ userId: params.userId, io: params.io, method })
                 : "present";
-            return { method, availability, machineScopedSocketMachineId, managedGuestActivity, previousPresence, reject };
+            return { method, availability, machineScopedSocketMachineId, managedGuestActivity, previousPresence };
         } catch (error) {
             logRegistrationFailure(error);
             reject("Internal error", true);
@@ -1061,6 +1062,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
         admitted: NonNullable<Awaited<ReturnType<typeof admitRegistration>>>,
         becameAvailable: boolean,
         reportRegistered: (method: string) => void,
+        reportError: (error: RegistrationRejection) => void,
     ) => {
         const { method, availability, machineScopedSocketMachineId, managedGuestActivity } = admitted;
         try {
@@ -1101,7 +1103,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
             }
         } catch (error) {
             logRegistrationFailure(error);
-            admitted.reject("Internal error", true);
+            reportError({ type: "register", method, error: "Internal error", retryable: true });
         }
     };
 
@@ -1111,54 +1113,60 @@ export function registerSocketRpcHandlers(params: Readonly<{
         const offer = payload?.batch !== undefined && !params.ephemeralRunnerAdmission
             && readMachineScopedSocketMachineId(params.socket)
             ? SocketRpcRegistrationBatchOfferV1Schema.safeParse(payload.batch) : null;
-        const roomFor = (method: string) => buildRpcMethodRoom({ userId: params.userId, method });
-        if (!offer?.success) {
-            const admitted = await admitRegistration(method, error => params.socket.emit(SOCKET_RPC_EVENTS.ERROR, error));
-            if (!admitted) return;
-            try {
-                await params.socket.join(roomFor(admitted.method));
-            } catch (error) {
-                logRegistrationFailure(error);
-                admitted.reject("Internal error", true);
-                return;
-            }
-            if (!params.socket.connected) return;
-            const becameAvailable = admitted.previousPresence === "absent" && !ownedMethods.has(admitted.method);
-            ownedMethods.add(admitted.method);
-            writeSocketRegisteredRpcMethods(params.socket, ownedMethods);
-            await finishRegistration(admitted, becameAvailable, method => params.socket.emit(SOCKET_RPC_EVENTS.REGISTERED, { method }));
-            return;
-        }
-
-        const receipt: SocketRpcRegistrationBatchReceiptV1 = { v: 1, registered: [], rejected: [] };
+        const receipt: SocketRpcRegistrationBatchReceiptV1 | null = offer?.success ? { v: 1, registered: [], rejected: [] } : null;
+        const methods = new Set([method, ...(offer?.success ? offer.data.remainingMethods.map(normalizeRpcMethodName) : [])]);
+        const registration = Symbol();
+        // Record the entire offer before its first admission read. An unregister
+        // can withdraw any method in the packet while an earlier method waits.
+        for (const candidateMethod of methods) pendingRegistrations.set(candidateMethod, registration);
+        const isPending = (method: string | null) => pendingRegistrations.get(method) === registration;
+        const reportError = (error: RegistrationRejection) => {
+            if (receipt) receipt.rejected.push(error);
+            else params.socket.emit(SOCKET_RPC_EVENTS.ERROR, error);
+        };
+        const reportRegistered = (method: string) => {
+            if (receipt) receipt.registered.push(method);
+            else params.socket.emit(SOCKET_RPC_EVENTS.REGISTERED, { method });
+        };
         const admitted: NonNullable<Awaited<ReturnType<typeof admitRegistration>>>[] = [];
         // Process untrusted methods through the same admission, without issuing all
         // of their authorization reads concurrently from a single packet.
-        for (const candidateMethod of new Set([method, ...offer.data.remainingMethods.map(normalizeRpcMethodName)])) {
-            const candidate = await admitRegistration(candidateMethod, error => receipt.rejected.push(error));
+        for (const candidateMethod of methods) {
+            if (!isPending(candidateMethod)) continue;
+            const candidate = await admitRegistration(candidateMethod, error => {
+                if (isPending(candidateMethod)) reportError(error);
+            });
             if (candidate) admitted.push(candidate);
+        }
+        const current = admitted.filter(candidate => isPending(candidate.method));
+        for (const candidateMethod of methods) {
+            if (isPending(candidateMethod)) pendingRegistrations.delete(candidateMethod);
         }
         if (!params.socket.connected) return;
         try {
-            if (admitted.length > 0) await params.socket.join(admitted.map(({ method }) => roomFor(method)));
+            if (current.length > 0) {
+                const rooms = current.map(({ method }) => buildRpcMethodRoom({ userId: params.userId, method }));
+                const joining = params.socket.join(receipt ? rooms : rooms[0]);
+                if (joining) await joining;
+            }
         } catch (error) {
             logRegistrationFailure(error);
-            for (const candidate of admitted) candidate.reject("Internal error", true);
-            params.socket.emit(SOCKET_RPC_EVENTS.REGISTERED_BATCH, receipt);
+            for (const { method } of current) reportError({ type: "register", method, error: "Internal error", retryable: true });
+            if (receipt) params.socket.emit(SOCKET_RPC_EVENTS.REGISTERED_BATCH, receipt);
             return;
         }
         if (!params.socket.connected) return;
         // On Machine sockets the acknowledgement is projected synchronously
         // before post-registration side effects, just like a singleton receipt.
-        const outcomes = admitted.map(candidate => {
+        const outcomes = current.map(candidate => {
             const becameAvailable = candidate.previousPresence === "absent" && !ownedMethods.has(candidate.method);
             ownedMethods.add(candidate.method);
             return { candidate, becameAvailable };
         });
-        if (admitted.length > 0) writeSocketRegisteredRpcMethods(params.socket, ownedMethods);
+        if (current.length > 0) writeSocketRegisteredRpcMethods(params.socket, ownedMethods);
         const effects = outcomes.map(({ candidate, becameAvailable }) =>
-            finishRegistration(candidate, becameAvailable, method => receipt.registered.push(method)));
-        params.socket.emit(SOCKET_RPC_EVENTS.REGISTERED_BATCH, receipt);
+            finishRegistration(candidate, becameAvailable, reportRegistered, reportError));
+        if (receipt) params.socket.emit(SOCKET_RPC_EVENTS.REGISTERED_BATCH, receipt);
         await Promise.all(effects);
     });
 
@@ -1173,6 +1181,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 params.socket.emit(SOCKET_RPC_EVENTS.ERROR, { type: "unregister", error: "Invalid method name" });
                 return;
             }
+            pendingRegistrations.delete(method);
             if (ownedMethods.has(method)) {
                 ownedMethods.delete(method);
                 writeSocketRegisteredRpcMethods(params.socket, ownedMethods);
@@ -2803,6 +2812,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
 
     params.socket.on("disconnect", async () => {
         disconnected = true;
+        pendingRegistrations.clear();
         transferRelayLifecycle.disconnectSocket(params.socket.id);
         for (const active of activeCancellations.values()) {
             cancelActiveSocketRpcCall({ io: params.io, active, retireAck: true });
