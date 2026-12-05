@@ -1,7 +1,7 @@
 import {
   classifyProviderLimitEvidence,
 } from '@happier-dev/plugin-sdk/connected-accounts';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
 import { PI_QUALIFIED_CONNECTED_ACCOUNT_PURPOSES, PI_REQUEST_AUTH_PURPOSE_ROWS } from '../auth/services/qualifiedPurposes.js';
 
 type RuntimeLimitCategory = ReturnType<typeof classifyProviderLimitEvidence>['category'];
