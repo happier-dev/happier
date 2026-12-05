@@ -15,7 +15,7 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { getUsageQueryBatchKey, getUsageQueryKey, normalizeUsageQuery, normalizeUsageQueryBatchInput } from '@happier-dev/protocol/inputs/usageQuery';
 import { ProviderAccountUsagePageProjectionWriteV1Schema, QualifiedProviderAccountUsageHistoryRequestV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
-import { QualifiedConnectedServiceUsageSourceResolveV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedServiceUsageSourceResolveV4Schema, type QualifiedConnectedServiceUsageSourceV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, WidgetAreaLayoutV1Schema,
@@ -24,6 +24,7 @@ import { renderScreen, standardCleanup, flushHookEffects, findAllHostTestInstanc
 import { createServedHomeAccountToken, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createLayoutArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
+import { serveEmptyProviderUsageCoverage } from '@/dev/testkit/harness/providerUsageCoverageHttpBoundary';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -1927,6 +1928,13 @@ describe('mounted Usage page scope commands', () => {
                         resetAtMs: nowMs + 86_400_000, windowDurationMs: 7 * 86_400_000 }] }),
             };
         }) : [];
+        const resolveAllowance = (requested: QualifiedConnectedServiceUsageSourceV4 | null) => {
+            const account = requested?.bindingKind === 'account'
+                ? otherAccounts.find(candidate => candidate.ref.accountId === requested.ref.accountId) : undefined;
+            return account ? { source: account.source, recordId: account.record.recordId,
+                providerAccountId: account.ref.accountId, fetchedAt: nowMs, staleAfterMs: record.staleAfterMs }
+                : { source, recordId: record.recordId, providerAccountId: ref.accountId, fetchedAt: nowMs, staleAfterMs: record.staleAfterMs };
+        };
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-plans-read-retry.test', accountId: 'account-a',
             profile: { connectedAccountsV4: [ref, ...otherAccounts.map(account => account.ref)].map(accountRef => ({
@@ -1945,13 +1953,11 @@ describe('mounted Usage page scope commands', () => {
                     ownershipReads += 1;
                     const requested = partialAllowances ? parseQualifiedConnectedAccountV4StructuredQueryValue(
                         QualifiedConnectedServiceUsageSourceResolveV4Schema, request.url.searchParams.get('source')) : null;
-                    const account = requested?.bindingKind === 'account'
-                        ? otherAccounts.find(candidate => candidate.ref.accountId === requested.ref.accountId) : undefined;
-                    if (account) return Response.json({ source: account.source, recordId: account.record.recordId,
-                        providerAccountId: account.ref.accountId, fetchedAt: nowMs, staleAfterMs: 600_000 });
                     return ownershipRefused ? Response.json({ error: 'ownership_unproven' }, { status: 409 })
-                        : Response.json({ source, recordId: record.recordId, providerAccountId: ref.accountId, fetchedAt: nowMs, staleAfterMs: 600_000 });
+                        : Response.json(resolveAllowance(requested));
                 }
+                const coverage = serveEmptyProviderUsageCoverage(request, resolveAllowance);
+                if (coverage) return coverage;
                 if (request.path === '/v4/connect/qualified/provider-account-usage/record') {
                     const account = otherAccounts.find(candidate => candidate.record.recordId === request.url.searchParams.get('recordId'));
                     return failed && !account
