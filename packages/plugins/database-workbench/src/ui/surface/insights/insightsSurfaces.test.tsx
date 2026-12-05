@@ -25,6 +25,7 @@ import {
   DatabaseCaptureResourceSnapshotV1Schema,
   DatabaseCaptureQueriesListInputV1Schema,
   DatabaseFindingBriefBuildInputV1Schema,
+  DatabaseFindingReadResultV1Schema,
   DatabaseOperationInputV1Schema,
   type DatabaseStatsObservationV1,
 } from '@happier-dev/plugin-sdk/database';
@@ -723,11 +724,13 @@ describe('Database Insights surfaces', () => {
     ] }));
     const dismiss = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) => ({ ok: true }));
     const openAutomationEvent = vi.fn(async (_request: unknown) => {});
-    const finding = { ...observation, v: 1 as const, kind: 'statements' as const, coverage: { status: 'complete' as const },
+    const findingRead = DatabaseFindingReadResultV1Schema.parse({ ok: true, finding: { ...observation,
       target: descriptor.target, normalizedShape: LINES, summary: { records: 1, calls: '2100000', totalTimeMs: 441000 },
-      verification: { read: statementByKey('q-lines'), basis } };
+      verification: { read: statementByKey('q-lines'), basis } } });
+    if (!findingRead.ok) throw new Error('fixture has a native finding');
+    const { finding } = findingRead;
     const detail = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) =>
-      projectNativeJsonValueForTransport({ ok: true, finding }));
+      projectNativeJsonValueForTransport(findingRead));
     const handoff = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({
       ok: true, result: { kind: 'composed', destination: { kind: 'newSessionDraft' } },
     }));
