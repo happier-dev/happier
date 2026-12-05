@@ -1,6 +1,10 @@
 import 'fake-indexeddb/auto';
+import { act } from 'react-test-renderer';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { pipeline, Readable, Transform, type Duplex } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import type { Fastify } from '../../../server/sources/app/api/types';
@@ -14,14 +18,19 @@ import { resolveProviderAccountUsageRecentHistoryRangesV1 } from '@happier-dev/p
 import type { QualifiedProviderAccountUsageHistoryResponseV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistorySchemasV1';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedConnectedServiceUsageSourceResolutionV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { PENDING_RESET_STARTS_READ_BATCH_PATH } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { getUsageQueryKey } from '@happier-dev/protocol/inputs/usageQuery';
-import { UsageEventIngestRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { UsageQueryBatchResultSchema } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageEventIngestRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
+import { WidgetInstanceV1Schema, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { createUsageSnapshot } from '../../../server/sources/app/api/routes/connect/providerAccountUsageTestkit';
 import { accountRoutes } from '../../../server/sources/app/api/routes/account/accountRoutes';
+import { artifactsRoutes } from '../../../server/sources/app/api/routes/artifacts/artifactsRoutes';
 import { registerAuthPingRoute } from '../../../server/sources/app/api/routes/auth/registerAuthPingRoute';
 import { changesRoutes } from '../../../server/sources/app/api/routes/changes/changesRoutes';
 import { featuresRoutes } from '../../../server/sources/app/api/routes/features/featuresRoutes';
@@ -248,6 +257,7 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
     let heldChangesRead: Promise<void> | undefined;
     let onChangesRequest: (() => void) | undefined;
     let beforeSummaryWrite: (() => Promise<void>) | undefined;
+    let nativeIngressOffline = false;
 
     beforeAll(async () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-usage-rig-quota-', initAuth: true, initEncrypt: true,
@@ -263,6 +273,12 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
             }
             if (request.method === 'PUT' && request.url === '/v4/connect/qualified/provider-account-usage/day-summaries') {
                 await beforeSummaryWrite?.();
+            }
+        });
+        app.addHook('preHandler', async (request, reply) => {
+            if (nativeIngressOffline && request.method === 'POST'
+                && (request.url === USAGE_NATIVE_EVENT_INGEST_BATCH_PATH || request.url === '/v2/usage-events')) {
+                return reply.code(503).send({ error: 'unavailable' });
             }
         });
         app.addHook('onSend', (request, reply, payload, done) => {
@@ -360,6 +376,7 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
         registerAuthPingRoute(app);
         registerQualifiedConnectedAccountCredentialRoutesV4(app);
         accountRoutes(app);
+        artifactsRoutes(app);
         sessionPendingRoutes(app);
         registerSessionListingRoutes(app);
         registerSessionOrganizationRoutes(app);
@@ -1259,6 +1276,181 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
             }), { usageAccountingAffects: true, feedPageConsumed: true })).toBe(1);
         } finally { stopObserving(); retireConnectedAccountDescriptorProjection(accountLifetime); }
     }, 90_000);
+
+    it('serves the same machine, Agent, source and period to the Usage Resource and an agent Action', async () => {
+        const webStorage = installLocalStorageMock();
+        onTestFinished(webStorage.restore);
+        const { createAccountServerActionDeps } = await import('../../../cli/src/api/accountServerActionDeps');
+        const { createUnavailableActionTransportDeps } = await import('../../../cli/src/testkit/actionTransportDeps');
+        const account = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const machines = await Promise.all(['selected', 'other'].map(async name => db.machine.create({
+            data: { id: randomUUID(), accountId: account.id, metadata: JSON.stringify({ name }) }, select: { id: true },
+        })));
+        const session = await db.session.create({ data: { accountId: account.id, tag: 'usage-filter-parity',
+            encryptionMode: 'plain', metadata: '{}' }, select: { id: true } });
+        const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
+        const { send } = makeRigHttp(origin, token);
+        const now = Date.now();
+        const selected = { machineId: machines[0]!.id, agentId: 'codex', source: 'codex_app_server', observedAt: now - HOUR };
+        const controls = [selected, { ...selected, machineId: machines[1]!.id }, { ...selected, agentId: 'claude' },
+            { ...selected, source: 'native' }, { ...selected, observedAt: now - 2 * DAY }];
+        for (const [index, facts] of controls.entries()) {
+            const total = index + 10;
+            await send('/v2/usage-events', 'POST', UsageEventIngestRequestSchema.parse({
+                ...facts, sessionId: session.id, externalKey: `filter-${index}`, turnId: `turn-${index}`, scope: 'turn_delta',
+                isCumulative: false, tokens: { input: total, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total },
+                cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD' },
+            }));
+        }
+        const context = await restoreRigAccount(origin, account.id, { token });
+        const { serverId } = context.accountLifetime.scope;
+        const executor = createActionExecutor({
+            ...createUnavailableActionTransportDeps(),
+            ...createAccountServerActionDeps({ token, credentials: { token, encryption: null }, serverId,
+                serverHttpBaseUrl: origin, isCredentialCurrent: () => context.accountLifetime.isCurrent() }),
+        });
+        const query = normalizeUsageQuery({
+            period: { startMs: now - DAY, endMs: now }, agents: [selected.agentId], machines: [selected.machineId],
+            sources: [selected.source], includeQuota: false, includeComparison: false, includeSessionEvidence: false,
+            includeWorkEvidence: false, includeCoach: false,
+        });
+        const input = { queries: [query] };
+        const entry = getUsageQueryResourceStore(context).getEntry({
+            hostRead: 'usage.query', input: projectNativeJsonValueForTransport(input),
+        });
+        const release = entry.subscribe(() => {}, true);
+        try {
+            const result = await executor.execute(USAGE_QUERY_ACTION_ID_V1, input, { surface: 'mcp', serverId });
+            expect(result).toMatchObject({ ok: true });
+            const action = UsageQueryBatchResultSchema.parse(result.ok ? result.result : undefined).results[0]!;
+            expect(action).toMatchObject({ key: getUsageQueryKey(query), requestedQuery: query, shownQuery: query,
+                accounting: { totals: { eventCount: 1, tokens: { total: 10 } } } });
+            await expect.poll(() => entry.getSnapshot().value, { timeout: 20_000 }).toBeDefined();
+            await expect.poll(() => entry.getSnapshot().pending, { timeout: 20_000 }).toBe('idle');
+            const ui = decodeUsageQueryResource(entry.getSnapshot().value!).results[0]!;
+            expect(ui).toMatchObject({ key: action.key, requestedQuery: action.requestedQuery, shownQuery: action.shownQuery,
+                accounting: { totals: action.accounting!.totals, coverage: { status: action.accounting!.coverage?.status } } });
+        } finally { release(); }
+    }, 60_000);
+
+    it('holds consented native observations while Home is unavailable and publishes each recovered revision', async () => {
+        const webStorage = installLocalStorageMock();
+        onTestFinished(webStorage.restore);
+        const { readOrCreateDeviceLocalSecretStorage } = await import('../../../cli/src/daemon/deviceLocalSecretStorage');
+        const { ExecutionBudgetRegistry } = await import('../../../cli/src/daemon/executionBudget/ExecutionBudgetRegistry');
+        const { createNativeUsageCaptureStore } = await import('../../../cli/src/usage/collector/nativeUsageCaptureState');
+        const { createNativeUsageCollector } = await import('../../../cli/src/usage/collector/nativeUsageCollector');
+        const { createUsageObservationPublisher } = await import('../../../cli/src/usage/createUsageObservationPublisher');
+        const directory = await mkdtemp(join(tmpdir(), 'happier-rig-native-'));
+        onTestFinished(() => rm(directory, { recursive: true, force: true }));
+        const account = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: account.id,
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER), metadata: encodePlainMachineStoredContent({ name: 'Native fixture' }) },
+            select: { id: true } });
+        const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
+        const context = await restoreRigAccount(origin, account.id, { token });
+        const authority = { ...context.accountLifetime.scope, machineId: machine.id };
+        const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
+        const store = createNativeUsageCaptureStore({ authority, storage, path: join(directory, 'source.sealed') });
+        const publisher = createUsageObservationPublisher({ token, apiServerUrl: origin, emitUsageEvent: () => null });
+        const descriptor = { agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
+            source: { kind: 'claudeProjects', root: directory }, sourceKey: directory, root: directory, supported: true };
+        const now = Date.now();
+        let visiblePages = 1;
+        let onSourceChange: (() => void) | undefined;
+        const collector = createNativeUsageCollector({ authority, storage, store, budgetRegistry: new ExecutionBudgetRegistry(),
+            discoverSources: async () => [descriptor], resolveRoot: async () => descriptor,
+            async readAccounting(source) {
+                // This boundary represents the Agent's external transcript reader.
+                const page = Number(source.cursor ?? 0);
+                if (page >= visiblePages) return { ok: true, value: { outcome: 'unchanged' } };
+                const observationId = `inference-${page}`;
+                return { ok: true, value: { outcome: 'advanced', nextCursor: String(page + 1), coverage: { complete: true },
+                    observations: [{ nativeSessionId: 'native-thread', inferenceId: observationId, observedAt: now - HOUR + page,
+                        observation: { provider: 'claude', source: 'native', scope: 'turn_delta', key: observationId, modelId: 'claude-sonnet-4-6',
+                            tokens: { input: 7, output: 5, total: 12, cacheRead: null, cacheWrite: null, reasoning: null },
+                            cost: null, contextUsedTokens: null, contextWindowTokens: null } }] } };
+            },
+            subscribeSource: async (_source, notify) => { onSourceChange = notify; return { dispose() {} }; },
+            publishNativeBatch: publisher.publishNativeBatch,
+            deleteHistory: async () => { throw new Error('Unexpected native history deletion'); },
+        });
+        const query = normalizeUsageQuery({ period: { startMs: now - DAY, endMs: now }, sources: ['native'],
+            includeComparison: false, includeQuota: false, includeSessionEvidence: false, includeWorkEvidence: false });
+        const entry = getUsageQueryResourceStore(context).getEntry({ hostRead: 'usage.query',
+            input: projectNativeJsonValueForTransport({ queries: [query] }) });
+        const release = entry.subscribe(() => {}, true);
+        const expectTotal = async (total: number) => {
+            await entry.refresh();
+            const { value } = entry.getSnapshot();
+            const result = value && decodeUsageQueryResource(value).results[0];
+            expect(result?.accounting?.totals.tokens.total).toBe(total);
+        };
+        try {
+            const [source] = await collector.discover();
+            expect(source).toMatchObject({ consent: 'disabled', pendingCount: 0, asOfMs: null });
+            nativeIngressOffline = true;
+            await collector.setConsent(source!.sourceId, true);
+            await collector.flushPending();
+            expect((await collector.get(source!.sourceId))[0]).toMatchObject({ consent: 'enabled', pendingCount: 1 });
+
+            nativeIngressOffline = false;
+            onSourceChange!();
+            await collector.flushPending();
+            expect((await collector.get(source!.sourceId))[0]).toMatchObject({ status: 'ready', pendingCount: 0 });
+            await expectTotal(12);
+            visiblePages = 2;
+            onSourceChange!();
+            await collector.flushPending();
+            await expectTotal(24);
+        } finally {
+            nativeIngressOffline = false;
+            release();
+            await collector.dispose();
+        }
+    }, 60_000);
+
+    it('saves Usage widgets through Actions and follows the Project only on Project placement', async () => {
+        const webStorage = installLocalStorageMock();
+        onTestFinished(webStorage.restore);
+        const { createDefaultActionExecutor } = await import('../sync/ops/actions/defaultActionExecutor');
+        const account = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
+        const restored = await restoreRigAccount(origin, account.id, { token });
+        const { serverId, accountId } = restored.accountLifetime.scope;
+        const executor = createDefaultActionExecutor();
+        const actionContext = { surface: 'ui' as const, authority: 'present_user' as const, serverId,
+            expectedAccountId: accountId };
+        const home = { serverId, accountId, owner: { kind: 'home' } } satisfies WidgetSurfaceRefV1;
+        const project = { serverId, accountId, owner: { kind: 'project', projectId: 'usage-project' } } satisfies WidgetSurfaceRefV1;
+        const summary = {
+            v: 1, definition: { kind: 'builtin', id: 'usage_period_summary' },
+            bindings: {
+                period: { kind: 'value', value: { relative: 'today' } },
+                metric: { kind: 'value', value: 'tokens' },
+                costBasis: { kind: 'value', value: 'auto' },
+                session: { kind: 'value', value: null },
+            },
+        };
+        const homeInstance = WidgetInstanceV1Schema.parse({ ...summary, id: 'home-summary' });
+        const projectInstance = WidgetInstanceV1Schema.parse({ ...summary, id: 'project-summary', bindings: {
+            ...summary.bindings, projects: { kind: 'context', slot: 'projects' },
+        } });
+        for (const [surface, instance] of [[home, homeInstance], [project, projectInstance]] as const) {
+            const added = await executor.executeConfirmed('widgets.item.add', { surface, instance }, actionContext);
+            expect(added.ok, added.ok ? undefined : `${surface.owner.kind}: ${added.errorCode}`).toBe(true);
+            expect(await executor.execute('widgets.item.list', { surface }, actionContext)).toMatchObject({ ok: true,
+                result: { instances: expect.arrayContaining([expect.objectContaining({ instance })]) } });
+        }
+        expect(await executor.execute('widgets.item.inputs.validate', {
+            ref: { surface: project, instanceId: projectInstance.id }, bindings: projectInstance.bindings,
+        }, actionContext)).toMatchObject({ ok: true, result: { status: 'ready', input: { projects: [project.owner.projectId], metric: 'tokens' } } });
+        const homeInputs = await executor.execute('widgets.item.inputs.validate', {
+            ref: { surface: home, instanceId: homeInstance.id }, bindings: homeInstance.bindings,
+        }, actionContext);
+        expect(homeInputs).toMatchObject({ ok: true, result: { status: 'ready', input: { metric: 'tokens' } } });
+        expect(homeInputs).not.toHaveProperty('result.input.projects');
+    }, 60_000);
 
     it('settles a connected account that requires reauthentication without requesting history', async () => {
         const webStorage = installLocalStorageMock();
