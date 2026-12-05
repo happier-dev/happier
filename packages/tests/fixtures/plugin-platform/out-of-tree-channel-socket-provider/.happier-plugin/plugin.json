@@ -286,11 +286,6 @@
                   ],
                   "additionalProperties": false
                 },
-                "recommendedMaximumObservationAgeMs": {
-                  "type": "integer",
-                  "minimum": 0,
-                  "maximum": 9007199254740991
-                },
                 "sharedEndpointInputModes": {
                   "type": "array",
                   "items": {
@@ -405,6 +400,301 @@
                     "localId"
                   ],
                   "additionalProperties": false
+                },
+                "webhookEndpointBinding": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "const": "capabilityUrlV1"
+                        },
+                        "checkId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 2000
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "checkId"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "const": "accountEndpointV1"
+                        },
+                        "credential": {
+                          "const": "serverGenerated"
+                        },
+                        "telegramStatusNoticeBinding": {
+                          "type": "object",
+                          "properties": {
+                            "resourceId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 128
+                            },
+                            "resourceRevision": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            },
+                            "botId": {
+                              "type": "string",
+                              "pattern": "^[1-9][0-9]{0,19}$"
+                            }
+                          },
+                          "required": [
+                            "resourceId",
+                            "resourceRevision",
+                            "botId"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "routingPolicy": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "const": "telegramSenderAllowListV1"
+                                },
+                                "chatId": {
+                                  "type": "string",
+                                  "pattern": "^-?[1-9][0-9]*$(?![\\s\\S])"
+                                },
+                                "messageThreadId": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^[1-9][0-9]*$(?![\\s\\S])"
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "allowedSenderIds": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^[1-9][0-9]*$(?![\\s\\S])"
+                                  },
+                                  "minItems": 1
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "chatId",
+                                "messageThreadId",
+                                "allowedSenderIds"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "const": "emailSenderAllowListV1"
+                                },
+                                "allowedSenderIds": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^[^\\s<>@]+@[^\\s<>@]+$(?![\\s\\S])"
+                                  },
+                                  "minItems": 1
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "allowedSenderIds"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "const": "linearActorAllowListV1"
+                                },
+                                "allowedSenderIds": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^[0-9a-fA-F-]{36}$(?![\\s\\S])"
+                                  },
+                                  "minItems": 1
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "allowedSenderIds"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "credential"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "const": "githubSharedInstallationV1"
+                        },
+                        "installationId": {
+                          "type": "string",
+                          "pattern": "^[1-9][0-9]{0,19}$"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "installationId"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "const": "slackSharedInstallationV1"
+                        },
+                        "teamId": {
+                          "type": "string",
+                          "pattern": "^T[A-Z0-9]+$"
+                        },
+                        "appId": {
+                          "type": "string",
+                          "pattern": "^A[A-Z0-9]+$"
+                        },
+                        "routingPolicy": {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "const": "slackSenderAllowListV1"
+                            },
+                            "allowedSenderIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[UW][A-Z0-9]+$(?![\\s\\S])"
+                              },
+                              "minItems": 1
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "allowedSenderIds"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "teamId",
+                        "appId"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "kind": {
+                          "const": "discordSharedInstallationV1"
+                        },
+                        "applicationId": {
+                          "type": "string",
+                          "pattern": "^[1-9][0-9]{0,19}$"
+                        },
+                        "scope": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "const": "guildChannel"
+                                },
+                                "guildId": {
+                                  "type": "string",
+                                  "pattern": "^[1-9][0-9]{0,19}$"
+                                },
+                                "channelId": {
+                                  "type": "string",
+                                  "pattern": "^[1-9][0-9]{0,19}$"
+                                },
+                                "guildJoinedAtMs": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "guildId",
+                                "channelId",
+                                "guildJoinedAtMs"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "const": "directMessage"
+                                },
+                                "userId": {
+                                  "type": "string",
+                                  "pattern": "^[1-9][0-9]{0,19}$"
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "userId"
+                              ],
+                              "additionalProperties": false
+                            }
+                          ]
+                        },
+                        "routingPolicy": {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "const": "discordSenderAllowListV1"
+                            },
+                            "allowedSenderIds": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "pattern": "^[1-9][0-9]{0,19}$"
+                              },
+                              "minItems": 1
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "allowedSenderIds"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "applicationId",
+                        "scope"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
                 }
               },
               "required": [
@@ -440,7 +730,8 @@
         ],
         "surfaces": [
           "plugin",
-          "ui"
+          "ui",
+          "agent"
         ],
         "placementBindings": [
           "commandPalette"
@@ -682,7 +973,8 @@
         ],
         "surfaces": [
           "plugin",
-          "ui"
+          "ui",
+          "agent"
         ],
         "placementBindings": [
           "commandPalette"
@@ -1184,7 +1476,8 @@
         ],
         "surfaces": [
           "plugin",
-          "ui"
+          "ui",
+          "agent"
         ],
         "placementBindings": [
           "commandPalette"
@@ -1695,7 +1988,8 @@
         ],
         "surfaces": [
           "plugin",
-          "ui"
+          "ui",
+          "agent"
         ],
         "placementBindings": [
           "commandPalette"
