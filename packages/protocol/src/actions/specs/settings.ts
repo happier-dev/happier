@@ -1,7 +1,7 @@
 import { lazyActionSpecArray , type ActionSpecArrayConcat } from '../lazyActionSpecValue.js';
 import { SETTINGS_DECLARATION_ACTION_IDS_V1, SettingsDeclarationActionInputSchemasV1, SettingsDeclarationActionOutputSchemasV1 } from '../settingsDeclarationActionFamily.js';
 import { ACTION_POLICY_ACTION_IDS, ActionPolicyInputSchemas, ActionPolicyOutputSchemas } from '../actionPolicyActionFamily.js';
-import { BUILT_IN_SETTINGS_DECLARATIONS_V1, describeSettingsDeclarationApprovalSummaryV1, projectSettingsDeclarationApprovalInputV1, readBuiltInSettingDeclarationV1, readBuiltInSettingsOperationApprovalPolicyV1, readBuiltInSettingsWriteSafetyV1, readBuiltInSettingsPermissionChangingV1 } from '../settings/settingsDeclarations.js';
+import { BUILT_IN_SETTINGS_DECLARATIONS_V1, BUILT_IN_SETTINGS_WRITE_APPROVAL_POLICY_V1, describeSettingsDeclarationApprovalSummaryV1, projectSettingsDeclarationApprovalInputV1, readBuiltInSettingDeclarationV1, readBuiltInSettingsOperationApprovalPolicyV1, readBuiltInSettingsWriteSafetyV1, readBuiltInSettingsPermissionChangingV1 } from '../settings/settingsDeclarations.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 
 const policyTargetVisibleWhen = { op: 'not', predicate: { op: 'or', any: [
@@ -44,7 +44,7 @@ export const SETTINGS_ADMINISTRATION_ACTION_SPECS: ActionSpecArrayConcat<readonl
     prompting: { voiceHotPath: id !== 'settings.invoke' },
     // Personal preferences carry their safety at the declaration; security and unknown anchors retain danger.
     ...(id === 'settings.set' || id === 'settings.reset' ? {
-      approvalPolicy: { uiConfirmation: 'direct' as const }, safetyForInput: readBuiltInSettingsWriteSafetyV1,
+      approvalPolicy: BUILT_IN_SETTINGS_WRITE_APPROVAL_POLICY_V1, safetyForInput: readBuiltInSettingsWriteSafetyV1,
       permissionChangingForInput: readBuiltInSettingsPermissionChangingV1,
     } : {}),
     ...(id === 'settings.invoke' ? { permissionChangingForInput: (input: unknown) => readBuiltInSettingsPermissionChangingV1(input, 'invoke'), approvalPolicy: {

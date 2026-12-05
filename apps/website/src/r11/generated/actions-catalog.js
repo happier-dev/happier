@@ -9,7 +9,7 @@ export const SURFACE_COUNTS = {"ui":1693,"agent":1694,"mcp":1617,"cli":1423,"voi
 /** Counts for feature copy that names specific Action id prefixes. */
 export const FEATURE_ACTION_COUNTS = {"discussions":29,"secrets":9,"sharedSecrets":10,"teamCredentials":23,"apiTokens":5};
 /** Default when an agent calls the Action: runs, asks first, or asks only for some inputs. */
-export const TIER_COUNTS = {"allowed":942,"ask":817,"some":9};
+export const TIER_COUNTS = {"allowed":940,"ask":819,"some":9};
 /** Browsing areas, each a group of id families. */
 export const AREAS = [{"id":"sessions","label":"Sessions & subagents","n":320},{"id":"workflows","label":"Workflows & automations","n":119},{"id":"code","label":"Code, files & reviews","n":241},{"id":"machines","label":"Machines & deployments","n":403},{"id":"computer","label":"Computer use & browser","n":135},{"id":"teams","label":"Teams, access & approvals","n":214},{"id":"agents","label":"Agents, providers & plugins","n":201},{"id":"app","label":"App, voice & settings","n":135}];
 /** [family, count, area], largest first. */

@@ -240,10 +240,7 @@ export function useProcessesController(
             MachineProcessesStartAgainResultV1Schema.safeParse(value),
           );
           if (result.kind === 'declined') return;
-          const started =
-            result.kind === 'ok' &&
-            (result.value.status === 'started' ||
-              outcome.serviceStartResponse !== undefined);
+          const started = result.kind === 'ok' && result.value.status === 'started';
           const wakes =
             result.kind === 'ok' &&
             result.value.status === 'already_wakes_on_next_message';

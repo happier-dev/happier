@@ -59,9 +59,11 @@ type MachineProcessesActionSpec<Id extends MachineProcessesActionId> =
 function processSpec<const Id extends MachineProcessesActionId>([id, title, description, rpcMethod, command, sideEffectClass, safety]:
   readonly [Id, string, string, string, string, 'read' | 'write' | 'danger', 'safe' | 'danger']): MachineProcessesActionSpec<Id> {
   return {
-  id, approval: safety === 'danger' ? { result: 'required' } : { result: 'none' }, title,
+  id, approval: safety === 'danger' || id === 'machines.processes.startAgain' ? { result: 'required' } : { result: 'none' }, title,
   description,
   safety, sideEffectClass, placements: [], executionPlacement: 'machine',
+  // The retained ref can resolve to a service launch. Admission cannot infer its owner from the opaque ref.
+  ...(id === 'machines.processes.startAgain' ? { approvalPolicy: { agentDefault: 'authority' as const, uiConfirmation: 'direct' as const } } : {}),
   ...(id === 'machines.processes.stop' ? { approvalPolicy: { uiConfirmation: 'direct' as const } } : {}),
   ...(id === 'machines.processes.kill' ? { approvalPolicy: { uiConfirmation: 'policy' as const } } : {}),
   toolExposure: { agent: 'discoverable_only' },

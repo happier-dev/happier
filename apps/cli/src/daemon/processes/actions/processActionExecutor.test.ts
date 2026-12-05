@@ -23,6 +23,11 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { registerDaemonProcessesRpcHandlers } from '@/rpc/handlers/daemonProcesses';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { MachineProcessesStartAgainInputV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -455,6 +460,64 @@ describe('process Actions through the canonical ownership and tree owners', () =
             .toMatchObject({ status: 'ended', outcomes: [{ outcome: 'ended', freedBytes: state === 'restarted' ? 5000 : 3000 }] });
         expect(f.rows.has(21)).toBe(true);
         expect(f.signals).toEqual([]);
+    });
+
+    it('asks before starting the retained service for a Session agent, then starts the same target once', async () => {
+        const request = { machineId: 'machine', targetId: 'managed:svc' };
+        const starts: (typeof request)[] = [];
+        const adapters = createProcessActionOwnerAdapters({
+            // The native service host is the effect boundary of this composition.
+            startService: async saved => {
+                starts.push(saved);
+                return { protocolVersion: 1, ...saved, status: 'succeeded',
+                    snapshot: { v: 1, machineId: saved.machineId, updatedAt: 1000, targets: [] } };
+            },
+        });
+        const f = fixture(adapters);
+        const endedService: HappierProcessRoot = { ...f.roots[1]!, owner: { kind: 'service', serviceId: 'svc' }, live: false };
+        const savedService = adapters.captureServiceRoot({ root: endedService, wayBack: [
+            { label: 'start_again', actionId: 'localServices.launcher.start', input: request },
+        ] });
+        f.roots[1] = { ...endedService, startAgain: savedService.startAgain };
+        f.rows.delete(30);
+        const input = { machineId: 'machine', ref: processRef(endedService.pid, endedService.start) };
+        let artifact: ApprovalRequest | null = null;
+        const settings = normalizeActionsSettingsV1({ v: 1 });
+        const actions = createActionExecutor({
+            readActionsSettings: () => settings,
+            // Approval storage and the Home's original-admission verification are boundaries.
+            approvalsCreate: async ({ request }) => { artifact = ApprovalRequestV2Schema.parse(request); return { artifactId: 'start-approval' }; },
+            approvalsGet: async () => artifact,
+            approvalsUpdate: async ({ request }) => {
+                if (!artifact) throw new Error('Expected the retained approval');
+                const transition = decideApprovalRequestTransition(artifact, request);
+                if (!transition.ok) return transition;
+                artifact = ApprovalRequestV2Schema.parse(request);
+                return { ok: true };
+            },
+            isApprovalExecutionOriginCurrent: async () => true,
+            sessionSendMessage: async ({ localId }) => ({ status: 'accepted', localId }),
+            machineProcessesAction: ({ input, context, signal }) =>
+                f.executor.startAgain(MachineProcessesStartAgainInputV1Schema.parse(input), guest, {
+                    signal, actionContext: context, rpcContext: { signal: signal ?? new AbortController().signal },
+                }),
+        });
+        const proposed = await actions.execute('machines.processes.startAgain', input, {
+            surface: 'agent', authority: 'account_automation', serverId: 'server', serverIdentityId: 'server',
+            runtimeAccountId: 'guest', actionRequestId: 'start-request', defaultSessionId: 'guest-session',
+            defaultSessionMachineId: 'machine', actionCaller: { kind: 'session', sessionId: 'guest-session', starterDepth: 0, turnDepth: 0 },
+        });
+        expect(proposed).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: 'start-approval' } });
+        expect(starts).toEqual([]);
+
+        const accept = () => actions.execute('approval.request.decide', { artifactId: 'start-approval', decision: 'approve' }, {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: 'server', serverIdentityId: 'server', runtimeAccountId: 'guest', defaultSessionMachineId: 'machine',
+        });
+        const accepted = await accept();
+        expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+        expect(await accept()).toMatchObject({ ok: true, result: { status: 'executed' } });
+        expect(starts).toEqual([request]);
     });
 
     it('retains an ended root only after successful Stop and fresh exact-generation absence, preserving its Start declaration', async () => {

@@ -678,6 +678,7 @@ describe('machine process Actions through the captured UI Home', () => {
         if (decision === 'accept') {
             expect(reviewEffect.mock.calls[0][0]).toMatchObject({ target, reviewedEffectDigest: 'b'.repeat(64) });
             expect(rpc.machine.mock.calls[1][0]).toMatchObject({ machineId: 'm', payload: { ...request, expectedEffectDigest: 'b'.repeat(64) } });
+            expect(outcome.processAction).toEqual({ ok: true, result: { status: 'started' } });
             expect(outcome.serviceStartResponse).toMatchObject({ status: 'succeeded' });
         } else expect(outcome.processAction).toMatchObject({ ok: true, result: { status: 'refused' } });
     });

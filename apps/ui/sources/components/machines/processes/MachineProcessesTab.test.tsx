@@ -1087,6 +1087,34 @@ describe('MachineProcessesTab', () => {
     });
   });
 
+  it('shows failure when the retained service start is refused', async () => {
+    retirePresentationNotice();
+    const answer = createProcessesAnswer();
+    answer.owners = answer.owners.map(owner => owner.owner.kind === 'service' ? { ...owner, canStartAgain: true } : owner);
+    const targetId = 'managed:website';
+    const target = { id: targetId, machineId: 'machine', title: 'Website', source: 'managed_service',
+      sourceClass: { kind: 'managed_service', managedServiceId: 'website' }, confidence: 'medium', state: 'available', actions: ['start'] };
+    const { screen } = await mount({ answer, reply: rpc => {
+      if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_STOP) {
+        return { status: 'ended', outcomes: [{ ref: 'website', outcome: 'ended' }] };
+      }
+      if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_START_AGAIN) {
+        return { status: 'refused', reasonCode: 'access_denied', serviceStart: {
+          request: { machineId: 'machine', targetId },
+          response: { protocolVersion: 1, machineId: 'machine', targetId, status: 'denied', reasonCode: 'access_denied',
+            snapshot: { v: 1, machineId: 'machine', updatedAt: 1000, targets: [target] } },
+        } };
+      }
+      return undefined;
+    } });
+    await act(async () => { chooseMenuItem(screen, 'o:service:website', 'stop'); });
+    await vi.waitFor(() => expect(screen.findByTestId('machine-processes-start-again')).not.toBeNull());
+    await act(async () => { screen.pressByTestId('machine-processes-start-again'); });
+    await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({
+      key: 'machine-processes:start-again:website', severity: 'error',
+    }));
+  });
+
   it('never shows another app’s command line, only its name, in All processes', async () => {
     const answer = createProcessesAnswer({
       notHappier: [

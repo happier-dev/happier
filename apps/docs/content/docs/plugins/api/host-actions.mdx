@@ -11347,7 +11347,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Set desktop login start** — Set the common login-start mode of every desktop-managed service, not a stored preference.
 
-- Safety: `safe`; side effect: `write`.
+- Safety: `danger`; side effect: `write`.
 - Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
@@ -12358,7 +12358,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 **Start machine work again** — Starts a stopped service or browser again. Stopped sessions wake on their next message.
 
 - Safety: `safe`; side effect: `write`.
-- Approval: `none` result; `deferred` flow.
+- Approval: `required` result; `blocking` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
 - Also surfaced on: `ui`, `cli`, `agent`, `mcp`, `rpc`, `api`.

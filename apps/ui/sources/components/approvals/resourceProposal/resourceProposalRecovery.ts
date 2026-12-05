@@ -92,8 +92,7 @@ export async function startResourceProposalProcessAgain(machineId: string, ref: 
         { runtimeActionExecute: createFrontDoorRuntimeActionExecutor() });
       if (!outcome.processAction.ok) return false;
       const parsed = MachineProcessesStartAgainResultV1Schema.safeParse(outcome.processAction.result);
-      return outcome.serviceStartResponse !== undefined
-        || (parsed.success && (parsed.data.status === 'started' || parsed.data.status === 'already_wakes_on_next_message'));
+      return parsed.success && (parsed.data.status === 'started' || parsed.data.status === 'already_wakes_on_next_message');
     } finally {
       account.dispose();
     }

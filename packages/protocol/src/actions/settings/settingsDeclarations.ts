@@ -124,6 +124,8 @@ export function readBuiltInSettingsPermissionChangingV1(input: unknown, kind: 'w
   return declaration ? canChange(declaration) : false;
 }
 
+export const BUILT_IN_SETTINGS_WRITE_APPROVAL_POLICY_V1 = { uiConfirmation: 'direct' } as const;
+
 /** Action inputs select an existing declaration; they cannot supply their own safety. */
 export function readBuiltInSettingsWriteSafetyV1(input: unknown): 'safe' | 'danger' {
   const anchor = input !== null && typeof input === 'object' && 'anchor' in input ? input.anchor : undefined;

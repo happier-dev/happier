@@ -7963,7 +7963,9 @@ desktop row and Settings Action use the same `daemon.service.autostart.set.v1`
 task and shared status readback; no Account or device preference shadows the
 service fact. Unknown or mixed service modes return `setting_value_unavailable`
 for reads and writes. A write retains its invocation lifetime and reports the
-service fact after the native task settles.
+service fact after the native task settles. Agent requests ask by default
+through both `settings.set` and `machines.local.service.autostart.set`. A person
+can still change the setting directly in the app.
 
 In 0.3 development source, discovery derives `targetKinds` and `targetRequired`
 from each declaration binding. `settings.get/set` accept an optional exact
