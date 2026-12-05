@@ -1096,9 +1096,33 @@ importers:
       '@happier-dev/plugins-kiro':
         specifier: 0.0.0
         version: link:../../packages/plugins/kiro
+      '@happier-dev/plugins-machine-agent37':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/machine-agent37
+      '@happier-dev/plugins-machine-daytona':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/machine-daytona
       '@happier-dev/plugins-machine-e2b':
         specifier: 0.0.0
         version: link:../../packages/plugins/machine-e2b
+      '@happier-dev/plugins-machine-fly':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/machine-fly
+      '@happier-dev/plugins-machine-freestyle':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/machine-freestyle
+      '@happier-dev/plugins-machine-maritime':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/machine-maritime
+      '@happier-dev/plugins-machine-railway':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/machine-railway
+      '@happier-dev/plugins-machine-superserve':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/machine-superserve
+      '@happier-dev/plugins-machine-upstash-box':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/machine-upstash-box
       '@happier-dev/plugins-machine-vercel':
         specifier: 0.0.0
         version: link:../../packages/plugins/machine-vercel

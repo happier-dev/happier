@@ -2,6 +2,7 @@
   "name": "@happier-dev/plugins-machine-vercel",
   "version": "0.0.0",
   "private": true,
+  "happier": {"hostedMachineProvisioners":{"vercel":{"aliases":["sandbox"],"networkAccess":"native-api","purpose":"cloud-api","credential":{"kind":"json","tokenField":"token","environment":{"VERCEL_TEAM_ID":"teamId","VERCEL_PROJECT_ID":"projectId"},"headers":[{"origin":"https://api.vercel.com","name":"authorization","scheme":"bearer"}]}}}},
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

@@ -27,7 +27,7 @@ describe('managed provider effect host', () => {
     it('materializes a credential and extracts only the sandbox public key', async () => {
         const key = new Uint8Array(32).fill(7);
         const plugin = { manifest: { id: policy.pluginId, contributes: { machineProvisioners: [
-            { id: policy.localId, bootstrapTransport: { kind: 'native', exec: 'exec' } },
+            { id: policy.localId, actions: { acquire: 'acquire' }, bootstrapTransport: { kind: 'native', exec: 'exec' } },
         ] } }, activateAccount(api: { actions: { register(id: string, handler: (input: unknown, context: unknown) => unknown): void } }) {
             api.actions.register('acquire', async (_input, context) => {
                 const host = context as ReturnType<typeof createManagedMachineProviderEffectContext>;
@@ -43,6 +43,22 @@ describe('managed provider effect host', () => {
             fetch: vi.fn(async () => new Response('ok')), choices: {}, managedId: 'managed-1' });
         expect(result).toEqual({ nativeResource: { sandboxId: 'sandbox-1' }, installationPublicKey: key });
         expect(policy.materialize).toHaveBeenCalledOnce();
+    });
+
+    it('uses the provisioner declared acquire and exec actions', async () => {
+        const key = new Uint8Array(32).fill(9);
+        const plugin = { manifest: { id: policy.pluginId, contributes: { machineProvisioners: [
+            { id: policy.localId, actions: { acquire: 'sandbox-acquire' },
+                bootstrapTransport: { kind: 'native', exec: 'sandbox-exec' } },
+        ] } }, activateAccount(api: { actions: { register(id: string, handler: (input: unknown, context: unknown) => unknown): void } }) {
+            api.actions.register('sandbox-acquire', async () => ({ kind: 'bound', resource: { value: { sandboxId: 'sandbox-2' } } }));
+            api.actions.register('sandbox-exec', async () => ({ stdoutBase64: encodeBase64(new TextEncoder().encode(
+                encodeBase64(key, 'base64url')), 'base64'), termination: { observed: { exitCode: 0 } } }));
+        } };
+        await expect(runManagedMachineProviderSandboxProvision({ ...policy,
+            plugin: plugin as Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'],
+            fetch: vi.fn(async () => new Response('ok')), choices: {}, managedId: 'managed-2' }))
+            .resolves.toMatchObject({ nativeResource: { sandboxId: 'sandbox-2' }, installationPublicKey: key });
     });
 
     it('fails closed on a rejected acquisition or malformed public key', async () => {

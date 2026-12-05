@@ -2,6 +2,7 @@
   "name": "@happier-dev/plugins-machine-upstash-box",
   "version": "0.0.0",
   "private": true,
+  "happier": {"hostedMachineProvisioners":{"upstash-box":{"networkAccess":"native-api","purpose":"cloud-api","credential":{"kind":"token","headers":[{"origin":"https://us-east-1.box.upstash.com","name":"x-box-api-key","scheme":"raw"}]}}}},
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

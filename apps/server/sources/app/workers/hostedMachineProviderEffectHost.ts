@@ -41,7 +41,9 @@ export function createManagedMachineProviderEffectContext(input: Policy & Readon
 }
 
 type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonly<{
-    machineProvisioners?: readonly Readonly<{ id: string; bootstrapTransport?: Readonly<{ kind: string; exec: string }> }>[] }> }>;
+    machineProvisioners?: readonly Readonly<{ id: string; actions?: Readonly<{ acquire: string }>;
+        reconciliation?: Readonly<{ action: string }>;
+        bootstrapTransport?: Readonly<{ kind: string; exec: string }> }>[] }> }>;
     activateAccount: (api: PluginAccountApi, target?: Readonly<{ artifactId: string; exportName: string }>) => void }>;
 
 export async function runManagedMachineProviderSandboxProvision(input: Policy & Readonly<{
@@ -62,10 +64,13 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
         if (!handler) throw new PluginError({ code: 'provider_unavailable' });
         return await handler(value as never, context) as Record<string, unknown>;
     };
-    let result = await invoke('acquire', { managedId: input.managedId, launch: input.choices });
+    if (!provisioner.actions?.acquire) throw new PluginError({ code: 'provider_unavailable' });
+    let result = await invoke(provisioner.actions.acquire, { managedId: input.managedId, launch: input.choices });
     for (let attempt = 0; result.kind === 'pending' && attempt < 20; attempt++) {
         await context.services.machineProvisioners.waitForNativeObservation();
-        result = await invoke('reconcile', { nativeOperation: (result.nativeOperationRef as { value: unknown }).value });
+        if (!provisioner.reconciliation?.action) throw new PluginError({ code: 'provider_unavailable' });
+        result = await invoke(provisioner.reconciliation.action,
+            { nativeOperation: (result.nativeOperationRef as { value: unknown }).value });
     }
     if (result.kind !== 'bound') throw new PluginError({ code: 'provider_unavailable' });
     const resource = result.resource;

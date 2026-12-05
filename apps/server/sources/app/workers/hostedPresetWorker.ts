@@ -4,7 +4,8 @@ import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol
 import { ManagedMachineError, readStoredOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { mintManagedMachineSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
 import { readRuntimeWorkerWakeSecretInTx } from './hostedWorkerExecution';
-import { hostedMachineProvisionerTargets, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
+import { createHostedMachineMaterializer, hostedMachineProvisionerTargets,
+    readHostedMachineNetworkPolicy, readHostedMachineProvisionerTargetKey } from './hostedMachineProvisionerTargets';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -25,20 +26,6 @@ export type HostedPresetSandboxProvisioner = (input: Readonly<{
     managed: Awaited<ReturnType<typeof admitHostedPresetSandbox>>['machine'];
     signal: AbortSignal;
 }>) => Promise<Omit<Parameters<typeof enrollHostedPresetSandboxInTx>[1], 'job' | 'managedId'>>;
-
-function admittedProviderCredential(targetKey: keyof typeof hostedMachineProvisionerTargets, value: string) {
-    if (targetKey !== 'happier.machine.vercel/sandbox') return { token: value, environment: {} as Record<string, string> };
-    let binding: unknown;
-    try { binding = JSON.parse(value); } catch { throw new ManagedMachineError('provider_unavailable'); }
-    if (!binding || typeof binding !== 'object' || Array.isArray(binding)) throw new ManagedMachineError('provider_unavailable');
-    const record = binding as Record<string, unknown>;
-    if (typeof record.token !== 'string' || !record.token.trim() || /[\r\n]/u.test(record.token))
-        throw new ManagedMachineError('provider_unavailable');
-    const environment: Record<string, string> = {};
-    if (typeof record.teamId === 'string') environment.VERCEL_TEAM_ID = record.teamId;
-    if (typeof record.projectId === 'string') environment.VERCEL_PROJECT_ID = record.projectId;
-    return { token: record.token, environment };
-}
 
 export function createHostedPresetSandboxProvisioner(options: Readonly<{
     env?: NodeJS.ProcessEnv;
@@ -76,33 +63,13 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
             });
             if (!admitted) throw new ManagedMachineError('provider_unavailable');
             const target = hostedMachineProvisionerTargets[admitted.targetKey];
-            const credential = admittedProviderCredential(admitted.targetKey, admitted.credential);
             const plugin = await target.load();
+            const policy = readHostedMachineNetworkPolicy(target, plugin);
             return await runManagedMachineProviderSandboxProvision({
                 plugin, pluginId: plugin.manifest.id, localId: target.localId, managedId: managed.id,
                 choices: admitted.choices, signal, fetch: request,
-                allowedOrigins: [target.origin], allowedHttpsHostSuffixes: target.httpsHostSuffixes,
-                allowedMethods: target.methods,
-                materialize: async (purpose, materialization) => {
-                    if (purpose !== target.purpose) {
-                        throw new ManagedMachineError('provider_unavailable');
-                    }
-                    if (materialization.kind === 'environment') {
-                        if (materialization.keys.some(key => !target.environmentKeys.includes(key as never)
-                            || typeof credential.environment[key] !== 'string'
-                            || !credential.environment[key].trim() || /[\r\n]/u.test(credential.environment[key]))) {
-                            throw new ManagedMachineError('provider_unavailable');
-                        }
-                        return { kind: 'environment', env: Object.fromEntries(materialization.keys.map(key =>
-                            [key, credential.environment[key]])) };
-                    }
-                    if (materialization.kind !== 'httpHeaders' || materialization.origin !== target.origin
-                        || materialization.headerNames.length !== 1
-                        || materialization.headerNames[0]?.toLowerCase() !== target.headerName) {
-                        throw new ManagedMachineError('provider_unavailable');
-                    }
-                    return { kind: 'httpHeaders', headers: { [target.headerName]: target.headerPrefix + credential.token } };
-                },
+                ...policy,
+                materialize: createHostedMachineMaterializer(target, admitted.credential),
             });
         }
         const token = env.HAPPIER_HOSTED_PRESET_PROVISIONER_TOKEN?.trim();

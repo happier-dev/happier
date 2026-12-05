@@ -2,6 +2,7 @@
   "name": "@happier-dev/plugins-machine-e2b",
   "version": "0.0.0",
   "private": true,
+  "happier": {"hostedMachineProvisioners":{"e2b":{"aliases":["sandbox"],"networkAccess":"native-api","purpose":"cloud-api","credential":{"kind":"token","headers":[{"origin":"https://api.e2b.app","name":"x-api-key","scheme":"raw"}]}}}},
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
