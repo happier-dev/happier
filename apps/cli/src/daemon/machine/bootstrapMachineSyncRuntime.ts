@@ -1088,7 +1088,7 @@ export async function bootstrapMachineSyncRuntime(
         startMemoryWorkerForMachine: params.startMemoryWorkerForMachine,
         startVoiceInferenceWorkerForMachine: params.startVoiceInferenceWorkerForMachine,
         memorySessionEvents: {
-          onSessionChanged: (listener) => connectedApiMachine.onSessionChanged(listener),
+          onSessionChangePage: (listener) => connectedApiMachine.onSessionChangePage(listener),
           onSessionTranscriptRevised: (listener) => connectedApiMachine.onSessionTranscriptRevised(listener),
           onSessionDeletedChange: (listener) => connectedApiMachine.onSessionDeletedChange(listener),
           onSessionAccessRevoked: (listener) => connectedApiMachine.onSessionAccessRevoked(listener),

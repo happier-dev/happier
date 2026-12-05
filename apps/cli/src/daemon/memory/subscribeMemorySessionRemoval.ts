@@ -1,3 +1,5 @@
+import type { ApiMachineClient } from '@/api/apiMachine';
+
 import type { MemoryWorkerHandle } from './memoryWorker';
 
 type Unsubscribe = () => void;
@@ -17,10 +19,9 @@ type Subscribe<T> = (listener: (change: T) => void | Promise<void>) => Unsubscri
 export function subscribeMemorySessionRemoval(params: Readonly<{
   memoryWorker: Pick<
     MemoryWorkerHandle,
-    'removeSessions' | 'reconcileRetainedSessionAccess' | 'applySessionArchivedState' | 'noteSessionTranscriptRevised' | 'noteSessionChanged'
+    'removeSessions' | 'reconcileRetainedSessionAccess' | 'applySessionArchivedState' | 'noteSessionTranscriptRevised' | 'noteSessionChanges'
   >;
-  onSessionChanged?: Subscribe<Readonly<{ sessionId: string; removed?: true; memoryInputsChanged?: false;
-    pushed?: Readonly<{ transcriptSeq?: number; localityUnchanged?: true }> }>>;
+  onSessionChangePage?: ApiMachineClient['onSessionChangePage'];
   onSessionTranscriptRevised?: Subscribe<Readonly<{ sessionId: string; seq: number; messageId?: string }>>;
   onSessionDeletedChange: Subscribe<Readonly<{ sessionId: string }>>;
   onSessionAccessRevoked: Subscribe<Readonly<{ sessionId: string }>>;
@@ -41,11 +42,11 @@ export function subscribeMemorySessionRemoval(params: Readonly<{
       async (change) => await params.memoryWorker.applySessionArchivedState(change),
     ),
   ];
-  if (params.onSessionChanged && params.memoryWorker.noteSessionChanged) {
-    const noteChange = params.memoryWorker.noteSessionChanged;
-    unsubscribes.push(params.onSessionChanged(async change => {
-      if (!change.removed) await noteChange(change);
-    }));
+  if (params.onSessionChangePage && params.memoryWorker.noteSessionChanges) {
+    const noteChanges = params.memoryWorker.noteSessionChanges;
+    unsubscribes.push(params.onSessionChangePage(
+      async (page, signal) => await noteChanges(page.filter(change => !change.removed), signal),
+    ));
   }
   if (params.onSessionTranscriptRevised && params.memoryWorker.noteSessionTranscriptRevised) {
     const noteRevision = params.memoryWorker.noteSessionTranscriptRevised;

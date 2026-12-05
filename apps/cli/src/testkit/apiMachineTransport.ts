@@ -67,6 +67,7 @@ export function createApiMachineTransportFixture() {
         onPendingSessionActivationHint: vi.fn<ApiMachineClient['onPendingSessionActivationHint']>(() => () => {}),
         onSessionDeletedChange: vi.fn<ApiMachineClient['onSessionDeletedChange']>(() => () => {}),
         onSessionChanged: vi.fn<ApiMachineClient['onSessionChanged']>(() => () => {}),
+        onSessionChangePage: vi.fn<ApiMachineClient['onSessionChangePage']>(() => () => {}),
         onSessionAccessRevoked: vi.fn<ApiMachineClient['onSessionAccessRevoked']>(() => () => {}),
         onSessionAccessReset: vi.fn<ApiMachineClient['onSessionAccessReset']>(() => () => {}),
         onSessionTranscriptRevised: vi.fn<ApiMachineClient['onSessionTranscriptRevised']>(() => () => {}),

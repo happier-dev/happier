@@ -776,6 +776,9 @@ export class ApiMachineClient {
     private sessionTranscriptRevisionListeners = new Set<(
         change: SessionTranscriptRevisionNotification,
     ) => void | Promise<void>>();
+    private sessionChangePageListeners = new Set<(
+        changes: readonly SessionChangeNotification[], signal: AbortSignal,
+    ) => void | Promise<void>>();
     private sessionChangeListeners = new Set<(
         change: SessionChangeNotification,
     ) => void | Promise<void>>();
@@ -4211,6 +4214,14 @@ export class ApiMachineClient {
     ): () => void {
         this.sessionTranscriptRevisionListeners.add(listener);
         return () => { this.sessionTranscriptRevisionListeners.delete(listener); };
+    }
+
+    /** Consume Session facts together within one applied Account cursor page. */
+    onSessionChangePage(
+        listener: (changes: readonly SessionChangeNotification[], signal: AbortSignal) => void | Promise<void>,
+    ): () => void {
+        this.sessionChangePageListeners.add(listener);
+        return () => { this.sessionChangePageListeners.delete(listener); };
     }
 
     onSessionChanged(
@@ -7909,22 +7920,40 @@ export class ApiMachineClient {
                     ...(result.response.sessionAccessWitness?.entries ?? [])
                         .filter(entry => entry.status === 'unavailable').map(entry => entry.sessionId),
                 ]);
+                const sessionChanges = new Map<(typeof changes)[number], SessionChangeNotification>();
+                if (this.sessionChangePageListeners.size || this.sessionChangeListeners.size) {
+                    for (const change of changes) {
+                        if (change.kind !== 'session') continue;
+                        const sessionId = change.entityId.trim();
+                        if (!sessionId) continue;
+                        const availabilityChanged = readSessionFollowReceiverAvailabilityChangedV1(change, after);
+                        sessionChanges.set(change, { sessionId, cursor: change.cursor,
+                            ...(availabilityChanged === undefined ? {} : { followReceiverAvailabilityChanged: availabilityChanged }),
+                            ...(removedSessionIds.has(sessionId) ? { removed: true as const }
+                                : {
+                                    ...(readSessionFollowSourceChangedV1(change, after) ? {} : { followSourceChanged: false as const }),
+                                    ...(readSessionMemoryInputsChangedV1(change, after) ? { pushed: readSessionMemoryPushedFactsV1(change, after) }
+                                        : { memoryInputsChanged: false as const }),
+                                }) });
+                    }
+                }
+                if (this.sessionChangePageListeners.size && sessionChanges.size) {
+                    const page = [...sessionChanges.values()];
+                    // Page consumers finish before revisions, removals and checkpointing.
+                    // Failure leaves the existing Account cursor eligible for replay.
+                    for (const listener of this.sessionChangePageListeners) {
+                        signal.throwIfAborted();
+                        await listener(page, signal);
+                        signal.throwIfAborted();
+                    }
+                }
                 for (const change of changes) {
                     const sessionId = change.entityId.trim();
-                    if (change.kind === 'session' && sessionId) {
-                        signal.throwIfAborted();
-                        const availabilityChanged = readSessionFollowReceiverAvailabilityChangedV1(change, after);
-                        // Consume this exact durable invalidation before advancing the
-                        // Account cursor. Failure replays it through the existing feed.
+                    const sessionChange = sessionChanges.get(change);
+                    if (sessionChange) {
                         for (const listener of this.sessionChangeListeners) {
-                            await listener({ sessionId, cursor: change.cursor,
-                                ...(availabilityChanged === undefined ? {} : { followReceiverAvailabilityChanged: availabilityChanged }),
-                                ...(removedSessionIds.has(sessionId) ? { removed: true as const }
-                                    : {
-                                        ...(readSessionFollowSourceChangedV1(change, after) ? {} : { followSourceChanged: false as const }),
-                                        ...(readSessionMemoryInputsChangedV1(change, after) ? { pushed: readSessionMemoryPushedFactsV1(change, after) }
-                                            : { memoryInputsChanged: false as const }),
-                                    }) });
+                            signal.throwIfAborted();
+                            await listener(sessionChange);
                             signal.throwIfAborted();
                         }
                     }

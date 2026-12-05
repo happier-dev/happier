@@ -26,7 +26,7 @@ import { SessionListQueryResponseV1Schema, SessionCurrentProjectionRecordV1Schem
   type SessionRuntimeManagedSubtreeListResponseV1 } from '@happier-dev/protocol/sessions/listing/response';
 import { SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema,
   type SessionReadBatchResponseV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
-import type { OperationUpdateRequiredV1 } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
+import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { buildSessionListServerQueryV1, SessionListUnavailableQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
 import { SessionAttentionSetResultV1Schema, buildSessionAttentionStandingHttpPath } from '@happier-dev/protocol/sessions/organization/attentionAction';
@@ -1397,6 +1397,8 @@ type SessionSnapshotBatchParams = Readonly<{
   token: string;
   serverUrl?: string;
   sessionIds: readonly string[];
+  reason?: SessionSnapshotRefreshReason;
+  projection?: typeof SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION;
   underSessionId?: string;
   accessProjectionVersion?: 1;
   includeTurns?: boolean;
@@ -1407,6 +1409,15 @@ type SessionSnapshotBatchParams = Readonly<{
 }>;
 
 type SessionReadBatchPart = SessionReadBatchResponseV1['results'][number];
+
+const SESSION_READ_BATCH_UNSUPPORTED = 'session_read_batch_unsupported';
+
+export function isSessionReadBatchUnsupported(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('details' in error)) return false;
+  const details = OperationUpdateRequiredV1Schema.safeParse(error.details);
+  return details.success && details.data.operation === 'session.detail'
+    && details.data.component === 'server' && details.data.reason === SESSION_READ_BATCH_UNSUPPORTED;
+}
 
 function invalidSessionReadBatchResponse(): Error & { code: string } {
   return Object.assign(new Error('Invalid Session batch response'), { code: 'session_read_batch_invalid_response' });
@@ -1434,7 +1445,7 @@ export async function fetchSessionSnapshotsBatch(params: SessionSnapshotBatchPar
   }
   if (chunk.length) chunks.push(chunk);
   const parts = new Map<string, SessionReadBatchPart>();
-  const path = '/v2/sessions/read-batch';
+  const path = params.projection ? `/v2/sessions/read-batch?projection=${params.projection}` : '/v2/sessions/read-batch';
   for (const sessionIds of chunks) {
     params.signal?.throwIfAborted();
     const body = SessionReadBatchRequestV1Schema.parse({ ...emptyBody, sessionIds });
@@ -1444,6 +1455,7 @@ export async function fetchSessionSnapshotsBatch(params: SessionSnapshotBatchPar
     const batchStartedAtMs = performance.now();
     const response = await axios.post<unknown>(`${serverUrl}${path}`, body, {
       headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorizationHeaders,
+        ...(params.reason ? { 'X-Happier-Request-Purpose': `session-detail:${params.reason}` } : {}),
         'Content-Type': 'application/json' },
       ...(params.signal ? { signal: params.signal } : {}),
       timeout: configuration.sessionControlHttpTimeoutMs,
@@ -1461,7 +1473,7 @@ export async function fetchSessionSnapshotsBatch(params: SessionSnapshotBatchPar
     if (isAuthenticationStatus(response.status)) throwAuthenticationStatusError(response.status, response.data);
     if (response.status === 404) {
       const details: OperationUpdateRequiredV1 = { kind: 'update_required', operation: 'session.detail',
-        component: 'server', reason: 'session_read_batch_unsupported' };
+        component: 'server', reason: SESSION_READ_BATCH_UNSUPPORTED };
       throw Object.assign(createHttpStatusError(response.status, 'Session batch read requires a newer server', 'update_required'),
         { retryable: false, details });
     }

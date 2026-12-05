@@ -667,8 +667,11 @@ describe('Memory process placement composition', () => {
     expect(boundary.children[0]?.closed).toBe(true);
   });
 
-  it.each([['deletion', false], ['deletion', true], ['revocation', false], ['revocation', true]] as const)(
-    'exits after a retained Session purge and skips a repeated removal (%s, enabled=%s)', async (kind, enabled) => {
+  it.each([
+    ['deletion', false, true], ['deletion', true, true], ['revocation', false, true],
+    ['revocation', true, true], ['revocation', true, false],
+  ] as const)(
+    'exits after a retained Session purge and skips a repeated removal (%s, enabled=%s, batch=%s)', async (kind, enabled, supportsBatch) => {
     const { ApiMachineClient } = await import('@/api/apiMachine');
     const { startMemoryWorker } = await import('./memoryWorker');
     const { subscribeMemorySessionRemoval } = await import('./subscribeMemorySessionRemoval');
@@ -693,13 +696,26 @@ describe('Memory process placement composition', () => {
     let cursor = 0;
     let changesReads = 0;
     let eligibilityReads = 0;
-    const axios = (await import('axios')).default;
-    vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
-      const path = new URL(String(url)).pathname;
+    const batchedIds: string[][] = [];
+    const missedIds = enabled ? ['older-a', 'older-b'] : [];
+    const { SessionReadBatchRequestV1Schema } = await import('@happier-dev/protocol/sessions/read/sessionReadBatchV1');
+    const { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } = await import('@happier-dev/protocol/sessions/control/contract');
+    httpFixture.handlers.set(`Bearer ${token}`, async (url, options) => {
+      const { pathname: path, searchParams } = new URL(url);
+      if (path === '/v2/sessions/read-batch') {
+        expect(searchParams.get('projection')).toBe(SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION);
+        const request = typeof options?.data === 'string' ? JSON.parse(options.data) : options?.data;
+        const { sessionIds } = SessionReadBatchRequestV1Schema.parse(request);
+        batchedIds.push(sessionIds);
+        if (!supportsBatch) return { status: 404, data: {} };
+        return { status: 200, data: { results: sessionIds.map(sessionId => ({
+          sessionId, detail: { status: 404, body: { error: 'Session not found' } },
+        })) } };
+      }
       if (path === '/v1/account/profile') return { status: 200, data: { id: 'memory-removal-account' } };
       if (path === '/v1/auth/ping') return { status: 200, data: {} };
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
-      if (path === '/v2/sessions/removed') {
+      if (path === '/v2/sessions/removed' || missedIds.some(id => path === '/v2/sessions/' + id)) {
         eligibilityReads++;
         return { status: 404, data: { error: 'Session not found' } };
       }
@@ -709,11 +725,14 @@ describe('Memory process placement composition', () => {
         data: SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [] }) };
       if (path === '/v2/changes') {
         changesReads++;
-        const after = Number(options?.params?.after ?? 0);
+        const after = Number(searchParams.get('after') ?? 0);
         const changed = cursor > after;
         return { status: 200, data: {
-          changes: changed ? [{ cursor, kind: 'session', entityId: 'removed', changedAt: cursor,
-            hint: kind === 'deletion' ? { v: 1, lifecycle: 'deleted' } : null }] : [],
+          changes: changed ? [
+            ...(after === 0 ? missedIds.map((entityId, index) => ({ cursor: index + 1, kind: 'session', entityId, changedAt: index + 1 })) : []),
+            { cursor, kind: 'session', entityId: 'removed', changedAt: cursor,
+              hint: kind === 'deletion' ? { v: 1, lifecycle: 'deleted' } : null },
+          ] : [],
           nextCursor: cursor,
           sessionAccessWitness: { v: 1, throughCursor: cursor, entries: changed
             ? [{ sessionId: 'removed', cursor, status: 'unavailable' }, { sessionId: 'kept', cursor, status: 'available' }] : [] },
@@ -729,10 +748,11 @@ describe('Memory process placement composition', () => {
     const client = new ApiMachineClient(token, { id: 'machine-removal', encryptionMode: 'plain', metadata: null,
       metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
     const socket = createApiSessionSocketStub({ emitWithAck: async () => ({ result: 'success', version: 1 }) });
-    bindApiSessionSocketMock(mockIo, socket);
+    const accountSocket = createApiSessionSocketStub({ id: 'memory-removal-account-socket' });
+    mockIo.mockReset().mockImplementation((_url, options) => options?.auth?.clientType === 'user-scoped' ? accountSocket : socket);
     client.onConnectedServicesProjection(async () => {});
     const dispose = subscribeMemorySessionRemoval({ memoryWorker: worker,
-      onSessionChanged: listener => client.onSessionChanged(listener),
+      onSessionChangePage: listener => client.onSessionChangePage(listener),
       onSessionTranscriptRevised: listener => client.onSessionTranscriptRevised(listener),
       onSessionDeletedChange: listener => client.onSessionDeletedChange(listener),
       onSessionAccessRevoked: listener => client.onSessionAccessRevoked(listener),
@@ -766,7 +786,8 @@ describe('Memory process placement composition', () => {
         await expireChildGrace();
         expect(await readAccountChangesCursor('memory-removal-account')).toBe(cursor);
         expect(purges.mock.calls).toEqual(Array.from({ length: cursor - 11 }, () => [['removed']]));
-        expect(eligibilityReads).toBe(0);
+        expect(eligibilityReads).toBe(supportsBatch ? 0 : missedIds.length);
+        expect(batchedIds).toEqual(enabled ? [missedIds] : []);
         expect(boundary.children).toHaveLength(initialBirths + 1);
         expect(boundary.children.every(child => child.closed)).toBe(true);
         if (cursor === 12) firstPurgeRuns = boundary.runs;
@@ -779,6 +800,7 @@ describe('Memory process placement composition', () => {
       dispose();
       await client.shutdown();
       await worker.stop();
+      httpFixture.handlers.delete(`Bearer ${token}`);
       clearActiveAccountSettingsSnapshot();
     }
   });

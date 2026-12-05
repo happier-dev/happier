@@ -7,6 +7,7 @@ import {
     type SessionReadBatchRequestV1,
     type SessionReadBatchResponseV1,
 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
+import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 
 import type { Fastify } from '../../types';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
@@ -28,7 +29,8 @@ type SessionTurnsResult = Awaited<ReturnType<typeof readSessionTurnsBatch>> exte
 
 /** Each demanded kind reads one admitted set; projection preserves per-id outcomes. */
 export function registerSessionReadBatchRoute(app: Fastify) {
-    app.post<{ Body: SessionReadBatchRequestV1; Reply: SessionReadBatchResponseV1; Querystring: { initialTranscript?: unknown } }>('/v2/sessions/read-batch', {
+    app.post<{ Body: SessionReadBatchRequestV1; Reply: SessionReadBatchResponseV1;
+        Querystring: { initialTranscript?: unknown; projection?: unknown } }>('/v2/sessions/read-batch', {
         preHandler: app.authenticate,
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'session.detail'),
             restrictedCredentialBinding: { scope: 'session_managed_subtree', session: 'body.underSessionId' },
@@ -64,6 +66,7 @@ export function registerSessionReadBatchRoute(app: Fastify) {
                 accessProjectionVersion: request.body.accessProjectionVersion, storedContentCompatibility,
                 underSessionId: request.body.underSessionId,
                 includePrivateRuleProjection: false,
+                runtimeSnapshot: request.query.projection === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION,
                 ...(sharedTurnResults ? { turnResults: sharedTurnResults } : {}),
                 ...(initialTranscriptResults ? { initialTranscriptResults } : {}),
             }, { tx, transcriptAccess })) : undefined;

@@ -22,7 +22,7 @@ describe('bootstrapMachineSyncRuntime memory startup ordering', () => {
   it('does not connect the Account changes carrier until deletion and revocation purges are subscribed', async () => {
     const memoryStartup = createDeferred<MemoryWorkerHandle>();
     const removeSessions = vi.fn(async () => {});
-    const noteSessionChanged = vi.fn(async () => {});
+    const noteSessionChanges = vi.fn(async () => {});
     const memoryWorker: MemoryWorkerHandle = {
       stop: vi.fn(),
       waitForReady: async () => {},
@@ -30,7 +30,7 @@ describe('bootstrapMachineSyncRuntime memory startup ordering', () => {
       clearIndex: vi.fn(async () => {}),
       ensureUpToDate: vi.fn(async () => {}),
       removeSessions,
-      noteSessionChanged,
+      noteSessionChanges,
       reconcileRetainedSessionAccess: vi.fn(async () => {}),
       listIndexedSessionIds: vi.fn(() => []),
       applySessionArchivedState: vi.fn(async () => {}),
@@ -52,7 +52,8 @@ describe('bootstrapMachineSyncRuntime memory startup ordering', () => {
     let deletedListener: ((change: { sessionId: string }) => void | Promise<void>) | null = null;
     let revokedListener: ((change: { sessionId: string }) => void | Promise<void>) | null = null;
     let resetListener: ((change: { cursor: number }) => void | Promise<void>) | null = null;
-    const changedListeners = new Set<(change: { sessionId: string; cursor: number }) => void | Promise<void>>();
+    type PageListener = Parameters<ConnectedApiMachine['onSessionChangePage']>[0];
+    const changedListeners = new Set<PageListener>();
     const connect = vi.fn(() => {
       if (!deletedListener || !revokedListener || !resetListener || changedListeners.size === 0) {
         throw new Error('changes carrier connected before memory purge subscriptions');
@@ -74,7 +75,7 @@ describe('bootstrapMachineSyncRuntime memory startup ordering', () => {
         resetListener = listener;
         return () => { resetListener = null; };
       }),
-      onSessionChanged: vi.fn((listener: (change: { sessionId: string; cursor: number }) => void | Promise<void>) => {
+      onSessionChangePage: vi.fn((listener: PageListener) => {
         changedListeners.add(listener);
         return () => { changedListeners.delete(listener); };
       }),
@@ -139,11 +140,12 @@ describe('bootstrapMachineSyncRuntime memory startup ordering', () => {
 
     await vi.waitFor(() => expect(startMemoryWorkerForMachine).toHaveBeenCalledOnce());
     expect(connect).not.toHaveBeenCalled();
-    // Directory cleanup is subscribed while memory startup is still pending;
-    // the memory consumer itself remains unavailable until startup resolves.
+    // Managed directory cleanup subscribes to exact deletion before Memory starts.
+    // The Memory reset, revocation and eligibility subscriptions wait for its owner.
     expect(deletedListener).not.toBeNull();
     expect(revokedListener).toBeNull();
-    expect(resetListener).not.toBeNull();
+    expect(resetListener).toBeNull();
+    expect(changedListeners.size).toBe(0);
     expect(removeSessions).not.toHaveBeenCalled();
 
     memoryStartup.resolve(memoryWorker);
@@ -164,7 +166,8 @@ describe('bootstrapMachineSyncRuntime memory startup ordering', () => {
       [['revoked-before-worker-start']],
     ]);
     expect(memoryWorker.reconcileRetainedSessionAccess).toHaveBeenCalledOnce();
-    for (const listener of changedListeners) await listener({ sessionId: 'new-local-session', cursor: 12 });
-    expect(noteSessionChanged).toHaveBeenCalledWith({ sessionId: 'new-local-session', cursor: 12 });
+    const signal = new AbortController().signal;
+    for (const listener of changedListeners) await listener([{ sessionId: 'new-local-session', cursor: 12 }], signal);
+    expect(noteSessionChanges).toHaveBeenCalledWith([{ sessionId: 'new-local-session', cursor: 12 }], signal);
   });
 });

@@ -6,6 +6,7 @@ import type { MemoryExternalTranscriptSourceV1, MemorySearchQueryV1 } from '@hap
 import type { MemoryIndexSourceStatusV1, MemoryWorkerStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 import { INSTALLABLE_KEYS } from '@happier-dev/protocol/installables/keys';
 
+import type { SessionChangeNotification } from '@/api/apiMachine';
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
 import type { DecryptedTranscriptRow } from '@/session/replay/decryptTranscriptRows';
@@ -13,7 +14,7 @@ import { DEFAULT_MEMORY_SETTINGS, readMemorySettingsFromDisk, type MemorySetting
 import { subscribeOptionalRuntimeInstallSuccess } from '@/packagedRuntime/installables/optionalRuntimes';
 import { startSingleFlightIntervalLoop, type SingleFlightIntervalLoopHandle } from '@/daemon/lifecycle/singleFlightIntervalLoop';
 import { resolveSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
-import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionById, fetchSessionRecordsBatch, isSessionReadBatchUnsupported, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { AccountEncryptionMaterialUnavailableError } from '@/api/client/encryptionKey';
@@ -39,6 +40,8 @@ import type { ConnectMemoryIndexer, MemoryIndexerConnection, MemoryIndexerHost, 
 import { applyMemoryIndexerPublication } from './memoryIndexerBoundary';
 import { isMemorySessionOnMachine, resolveMemoryInventorySessionEligibility } from './inventory/refreshMemoryInventory';
 
+type MemorySessionChange = Pick<SessionChangeNotification, 'sessionId' | 'memoryInputsChanged' | 'pushed'>;
+
 export type MemoryWorkerHandle = Readonly<{
   /** Joins the incumbent settings admission, including initial process policy. */
   waitForReady: (signal?: AbortSignal) => Promise<void>;
@@ -48,10 +51,8 @@ export type MemoryWorkerHandle = Readonly<{
   clearIndex: (signal?: AbortSignal) => Promise<void>;
   ensureUpToDate: (sessionId?: string, signal?: AbortSignal) => Promise<void>;
   /** Exact authorized changes arrive through the incumbent Account carrier. */
-  /** `memoryInputsChanged: false` is the change feed's proof that no eligibility input moved. */
-  noteSessionChanged?: (change: Readonly<{ sessionId: string; memoryInputsChanged?: false;
-    /** Facts the consumed Account change row carries (see `SessionChangeNotification.pushed`). */
-    pushed?: Readonly<{ transcriptSeq?: number; localityUnchanged?: true }> }>) => Promise<void>;
+  noteSessionChanges?: (changes: readonly MemorySessionChange[], signal?: AbortSignal) => Promise<void>;
+  noteSessionChanged?: (change: MemorySessionChange) => Promise<void>;
   /** Transcript revisions arrive through the incumbent durable Account change stream. */
   noteSessionTranscriptRevised?: (change: Readonly<{ sessionId: string; seq: number; messageId?: string }>) => Promise<void>;
   attachExternalObservation?: (observation: MemoryExternalObservation) => () => void;
@@ -546,6 +547,124 @@ export async function prepareMemoryWorker(params: Readonly<{
     markFailure(error);
     logger.warn('[memoryWorker] Initial policy admission failed; awaiting explicit settings recovery');
   });
+  const readChangedSessions = async (sessionIds: readonly string[], signal: AbortSignal) => {
+    const token = params.credentials.token;
+    if (sessionIds.length > 1) {
+      try {
+        return await fetchSessionRecordsBatch({ token, sessionIds, signal, reason: 'memory-change',
+          projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION });
+      } catch (error) {
+        if (!isSessionReadBatchUnsupported(error)) throw error;
+        logger.infoFile('[memoryWorker] Home lacks Session batch reads; using exact eligibility reads');
+      }
+    }
+    const sessions = new Map<string, RawSessionRecord | null>();
+    for (const sessionId of sessionIds) {
+      signal.throwIfAborted();
+      sessions.set(sessionId, await fetchSessionById({ reason: 'memory-change', projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, token, sessionId, signal }));
+    }
+    return sessions;
+  };
+
+  const noteSessionChanges = async (changes: readonly MemorySessionChange[], pageSignal?: AbortSignal) => {
+    // Activity and presence writes leave Memory eligibility and observedSeq unchanged.
+    const relevant = changes.filter(change => change.memoryInputsChanged !== false);
+    if (!relevant.length) return;
+    await waitForReady(pageSignal);
+    if (stopped || !desired.enabled) return;
+    const basis = desired;
+    const signal = pageSignal ? AbortSignal.any([connectionLifetime.signal, pageSignal]) : connectionLifetime.signal;
+    signal.throwIfAborted();
+    const requests = [];
+    for (const change of relevant) {
+      const held = pushedAdmissions.get(change.sessionId);
+      const pushedSeq = change.pushed?.transcriptSeq;
+      if (held && held.basis === desired && pushedSeq !== undefined && change.pushed?.localityUnchanged === true) {
+        if (hasAdmittedSessionWork(change.sessionId)) {
+          const pending = pendingRevisions.get(change.sessionId);
+          const observed = pending?.eligibility?.observedSeq ?? snapshot.observedSeqBySessionId.find(([id]) => id === change.sessionId)?.[1];
+          if (observed !== undefined && pushedSeq <= observed) continue;
+          const eligibility = { ...held.eligibility, observedSeq: pushedSeq };
+          pushedAdmissions.set(change.sessionId, { ...held, eligibility });
+          pendingRevisions.set(change.sessionId, { ...pending, sessionId: change.sessionId,
+            seq: Math.max(pending?.seq ?? 0, pushedSeq), eligibility });
+          workLoop?.trigger();
+          continue;
+        }
+        // Eligibility was already proved for this never-admitted Session at or above
+        // this transcript seq and locality did not change; no indexable rows exist yet.
+        if (pushedSeq <= held.eligibility.observedSeq) continue;
+      }
+      // Removal can withdraw this Session while the page read is in flight.
+      const request = { sessionId: change.sessionId, removed: false };
+      activeSessionRequests.add(request);
+      requests.push({ change, request });
+    }
+    if (!requests.length) return;
+    try {
+      const sessionIds = requests.map(({ request }) => request.sessionId);
+      const [sessions, currentness] = await Promise.all([
+        readChangedSessions(sessionIds, signal),
+        readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal }),
+      ]);
+      for (const { change, request } of requests) {
+        signal.throwIfAborted();
+        if (stopped || desired !== basis) return;
+        if (request.removed) continue;
+        const session = sessions.get(change.sessionId);
+        const eligibility = session && isMemorySessionOnMachine({ ...params, session, accountEncryptionMode: currentness.mode })
+          ? resolveMemoryInventorySessionEligibility({ session, backfillPolicy: basis.backfillPolicy,
+            includeArchivedSessions: basis.includeArchivedSessions, enabledAtMs: basis.enabledAtMs ?? 0, nowMs: Date.now() }) : null;
+        if (!session || !eligibility) {
+          // This ineligible read cannot write; only other admitted work needs removal.
+          pushedAdmissions.delete(change.sessionId);
+          activeSessionRequests.delete(request);
+          if (!hasSessionWork(change.sessionId)) continue;
+          forgetPendingSessionObservations([change.sessionId]);
+          const loop = workLoop; loop?.pause();
+          // Removal stays in the Account cursor's custody window.
+          try {
+            await call((indexer, signal) => indexer.inventory(signal, [{ sessionId: change.sessionId, eligibility: null }]), signal);
+            startupRetainedSessionIds.delete(change.sessionId);
+          }
+          finally { if (!stopped && desired.enabled && workLoop === loop) loop?.resume(); }
+          continue;
+        }
+        const pending = pendingRevisions.get(change.sessionId);
+        const observed = pending?.eligibility?.observedSeq ?? snapshot.observedSeqBySessionId.find(([id]) => id === change.sessionId)?.[1];
+        const admit = () => { pushedAdmissions.set(change.sessionId, { basis, eligibility }); };
+        if (observed === eligibility.observedSeq) { admit(); continue; }
+        // A never-admitted Session wakes the indexer child only once it holds a row the child
+        // indexes: user/agent rows (`memoryIndexer` reads roles user/agent plus legacy unclassified
+        // rows, which only released clients wrote and the inventory pass admits). A new Session's
+        // creation, metadata and event rows have nothing to index; its first user row wakes it.
+        const known = observedSessionIds.has(change.sessionId) || snapshot.candidateSessionIds.includes(change.sessionId)
+          || startupRetainedSessionIds.has(change.sessionId) || withReaders((tier1, deep) =>
+            tier1?.hasSessionIndexData(change.sessionId) === true || deep?.hasSessionIndexData(change.sessionId) === true);
+        if (observed === undefined && !known) {
+          if (eligibility.observedSeq === 0) { admit(); continue; }
+          const indexable = await fetchEncryptedTranscriptMessagesPage({ token: params.credentials.token, sessionId: change.sessionId,
+            afterSeq: 0, limit: 1, roles: ['user', 'agent'], scope: 'main', signal });
+          signal.throwIfAborted();
+          if (stopped || desired !== basis) return;
+          if (request.removed) continue;
+          if (indexable.messages.length === 0) { admit(); continue; }
+        }
+        pendingRevisions.set(change.sessionId, { ...pending, sessionId: change.sessionId,
+          seq: Math.max(pending?.seq ?? 0, eligibility.observedSeq), eligibility,
+          cryptoInputs: { encryptionMode: session.encryptionMode, dataEncryptionKey: session.dataEncryptionKey,
+            effectiveAccess: session.effectiveAccess, share: session.share,
+            metadataLayoutVersion: session.metadataLayoutVersion, metadata: session.metadata },
+        });
+        admit();
+        // Do not hold the change carrier behind transcript/index IO.
+        workLoop?.trigger();
+      }
+    } finally {
+      for (const { request } of requests) activeSessionRequests.delete(request);
+    }
+  };
+
   return {
     waitForReady,
     reloadSettings,
@@ -607,91 +726,8 @@ export async function prepareMemoryWorker(params: Readonly<{
         throw error;
       } finally { if (request) activeSessionRequests.delete(request); }
     },
-    noteSessionChanged: async change => {
-      // Activity, presence, ready, pending-queue, Turn-status and Agent-state writes cannot move
-      // eligibility or observedSeq; transcript, archive and removal facts arrive through their own
-      // carriers. Unknown or missing proofs read.
-      if (change.memoryInputsChanged === false) return;
-      await waitForReady();
-      if (stopped || !desired.enabled) return;
-      const held = pushedAdmissions.get(change.sessionId);
-      const pushedSeq = change.pushed?.transcriptSeq;
-      if (held && held.basis === desired && pushedSeq !== undefined && change.pushed?.localityUnchanged === true) {
-        if (hasAdmittedSessionWork(change.sessionId)) {
-          const pending = pendingRevisions.get(change.sessionId);
-          const observed = pending?.eligibility?.observedSeq ?? snapshot.observedSeqBySessionId.find(([id]) => id === change.sessionId)?.[1];
-          if (observed !== undefined && pushedSeq <= observed) return;
-          const eligibility = { ...held.eligibility, observedSeq: pushedSeq };
-          pushedAdmissions.set(change.sessionId, { ...held, eligibility });
-          pendingRevisions.set(change.sessionId, { ...pending, sessionId: change.sessionId,
-            seq: Math.max(pending?.seq ?? 0, pushedSeq), eligibility });
-          workLoop?.trigger();
-          return;
-        }
-        // Eligibility was already proved for this never-admitted Session at or above
-        // this transcript seq and locality did not change; no indexable rows exist yet.
-        if (pushedSeq <= held.eligibility.observedSeq) return;
-      }
-      const request = { sessionId: change.sessionId, removed: false };
-      activeSessionRequests.add(request);
-      try {
-        const basis = desired;
-        const signal = connectionLifetime.signal;
-        // Only this request owns the admission; removal can withdraw it during IO.
-        const [session, currentness] = await Promise.all([
-          fetchSessionById({ reason: 'memory-change', projection: SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, token: params.credentials.token, sessionId: change.sessionId, signal }),
-          readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal }),
-        ]);
-        signal.throwIfAborted();
-        if (stopped || desired !== basis || request.removed) return;
-        const eligibility = session && isMemorySessionOnMachine({ ...params, session, accountEncryptionMode: currentness.mode })
-          ? resolveMemoryInventorySessionEligibility({ session, backfillPolicy: basis.backfillPolicy,
-            includeArchivedSessions: basis.includeArchivedSessions, enabledAtMs: basis.enabledAtMs ?? 0, nowMs: Date.now() }) : null;
-        if (!session || !eligibility) {
-          // This ineligible read cannot write; only other admitted work needs removal.
-          pushedAdmissions.delete(change.sessionId);
-          activeSessionRequests.delete(request);
-          if (!hasSessionWork(change.sessionId)) return;
-          forgetPendingSessionObservations([change.sessionId]);
-          const loop = workLoop; loop?.pause();
-          // Removal stays in the Account cursor's custody window.
-          try {
-            await call((indexer, signal) => indexer.inventory(signal, [{ sessionId: change.sessionId, eligibility: null }]));
-            startupRetainedSessionIds.delete(change.sessionId);
-          }
-          finally { if (!stopped && desired.enabled && workLoop === loop) loop?.resume(); }
-          return;
-        }
-        const pending = pendingRevisions.get(change.sessionId);
-        const observed = pending?.eligibility?.observedSeq ?? snapshot.observedSeqBySessionId.find(([id]) => id === change.sessionId)?.[1];
-        const admit = () => { pushedAdmissions.set(change.sessionId, { basis, eligibility }); };
-        if (observed === eligibility.observedSeq) { admit(); return; }
-        // A never-admitted Session wakes the indexer child only once it holds a row the child
-        // indexes: user/agent rows (`memoryIndexer` reads roles user/agent plus legacy unclassified
-        // rows, which only released clients wrote and the inventory pass admits). A new Session's
-        // creation, metadata and event rows have nothing to index; its first user row wakes it.
-        const known = observedSessionIds.has(change.sessionId) || snapshot.candidateSessionIds.includes(change.sessionId)
-          || startupRetainedSessionIds.has(change.sessionId) || withReaders((tier1, deep) =>
-            tier1?.hasSessionIndexData(change.sessionId) === true || deep?.hasSessionIndexData(change.sessionId) === true);
-        if (observed === undefined && !known) {
-          if (eligibility.observedSeq === 0) { admit(); return; }
-          const indexable = await fetchEncryptedTranscriptMessagesPage({ token: params.credentials.token, sessionId: change.sessionId,
-            afterSeq: 0, limit: 1, roles: ['user', 'agent'], scope: 'main', signal });
-          signal.throwIfAborted();
-          if (stopped || desired !== basis || request.removed) return;
-          if (indexable.messages.length === 0) { admit(); return; }
-        }
-        pendingRevisions.set(change.sessionId, { ...pending, sessionId: change.sessionId,
-          seq: Math.max(pending?.seq ?? 0, eligibility.observedSeq), eligibility,
-          cryptoInputs: { encryptionMode: session.encryptionMode, dataEncryptionKey: session.dataEncryptionKey,
-            effectiveAccess: session.effectiveAccess, share: session.share,
-            metadataLayoutVersion: session.metadataLayoutVersion, metadata: session.metadata },
-        });
-        admit();
-        // Do not hold the change carrier behind transcript/index IO.
-        workLoop?.trigger();
-      } finally { activeSessionRequests.delete(request); }
-    },
+    noteSessionChanges,
+    noteSessionChanged: change => noteSessionChanges([change]),
     noteSessionTranscriptRevised: async change => {
       await waitForReady();
       if (stopped) return;

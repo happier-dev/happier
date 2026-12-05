@@ -15,7 +15,7 @@ import { computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionResol
     signExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
-import { V2SessionListResponseSchema, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION, V2SessionListResponseSchema, V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
@@ -101,6 +101,40 @@ describe('Session id-batched reads (SQLite integration)', () => {
     afterAll(async () => { await harness?.close(); vi.unstubAllEnvs(); });
 
     sessionReadBatchCostContract('sqlite');
+
+    it('serves the runtime snapshot projection for authorized batch details', async () => {
+        const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
+        const id = crypto.randomUUID();
+        const missing = crypto.randomUUID();
+        await db.session.create({ data: { id, tag: id, accountId: owner.id, encryptionMode: 'plain',
+            metadataLayoutVersion: 1, metadata: '{"v":1}', ownerMetadata: JSON.stringify({ t: 'plain', v: { v: 1 } }) } });
+        const projection = `projection=${SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION}`;
+        const headers = { 'x-test-user-id': owner.id, ...currentAccountStoredContentCompatibilityHeaders };
+        try {
+            await withAuthenticatedTestApp(registerSessionReadRoutes, async app => {
+                const exact = await app.inject({ method: 'GET', url: `/v2/sessions/${id}?${projection}`, headers });
+                expect(exact.statusCode).toBe(200);
+                const snapshot = V2SessionByIdResponseSchema.parse(exact.json()).session;
+                expect(snapshot.ownerMetadata).toBeDefined();
+                const readBatch = async (query: string) => {
+                    const response = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch' + query, headers,
+                        payload: { sessionIds: [id, missing], includeSnapshot: true, includeTurns: false, includeMessages: false } });
+                    expect(response.statusCode).toBe(200);
+                    return SessionReadBatchResponseV1Schema.parse(response.json()).results;
+                };
+                expect((await readBatch(''))[0]?.detail).toMatchObject({ status: 200, body: { session: { viewer: expect.any(Object) } } });
+                const [authorized, unavailable] = await readBatch(`?${projection}`);
+                expect(authorized?.detail).toMatchObject({ status: 200, body: { session: { id, ownerMetadata: snapshot.ownerMetadata } } });
+                if (authorized?.detail?.status !== 200) throw new Error('Authorized runtime snapshot missing');
+                expect(authorized.detail.body.session.viewer).toBeUndefined();
+                expect(authorized.detail.body.session.acceptedTeamCredentialBinding).toBeUndefined();
+                expect(unavailable).toMatchObject({ sessionId: missing, detail: { status: 404 } });
+            });
+        } finally {
+            await db.session.delete({ where: { id } });
+            await db.account.delete({ where: { id: owner.id } });
+        }
+    });
 
     it('discloses the Session Computer binding to a participant with a Machine grant that may start Sessions (C79)', async () => {
         const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
