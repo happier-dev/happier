@@ -66,6 +66,69 @@ describe('Action command loading', () => {
     expect(JSON.parse(census!)).toEqual({ loaded: [] });
   }, 120_000);
 
+  it('loads current policy and the roster without opening unrelated execution families', async () => {
+    const repo = resolve(import.meta.dirname, '../../../../..');
+    const entry = resolve(repo, 'apps/cli/src/session/actions/createCliActionExecutorFromCredentials.ts');
+    const script = `
+      import { once } from 'node:events';
+      import { createServer } from 'node:http';
+      import { registerHooks } from 'node:module';
+      import { pathToFileURL } from 'node:url';
+      const paths = [];
+      const server = createServer((request, response) => {
+        const path = new URL(request.url, 'http://127.0.0.1').pathname;
+        paths.push(path);
+        response.setHeader('content-type', 'application/json');
+        if (path === '/v2/account/settings') {
+          response.end(JSON.stringify({ version: 1, content: { t: 'plain', v: {} } }));
+        } else if (path === '/v1/machines') {
+          response.end('[]');
+        } else {
+          response.writeHead(404).end('{}');
+        }
+      });
+      await once(server.listen(0, '127.0.0.1'), 'listening');
+      const loaded = [];
+      const hooks = registerHooks({ load(url, context, next) {
+        loaded.push(new URL(url).pathname);
+        return next(url, context);
+      }});
+      try {
+        const { createCliActionExecutorFromCredentials } = await import(pathToFileURL(${JSON.stringify(entry)}).href);
+        const { FeaturesResponseSchema } = await import(pathToFileURL(${JSON.stringify(resolve(repo, 'packages/protocol/src/index.ts'))}).href);
+        const token = 'header.' + Buffer.from(JSON.stringify({ sub: 'census', tokenEpoch: 4,
+          provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url') + '.signature';
+        const serverId = 'srv_home';
+        const execute = createCliActionExecutorFromCredentials({
+          credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+          serverId, serverIdentityId: serverId, serverApiUrl: 'http://127.0.0.1:' + server.address().port,
+          resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated',
+            features: FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: serverId } } }) }),
+        });
+        const result = await execute.execute('machines.list', {}, {
+          surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, serverIdentityId: serverId,
+        });
+        const unrelated = loaded.filter(path => [
+          '/session/creation/cliActionDeps.ts', '/agent/reviews/comments/executor.ts',
+          '/session/actions/projectSourceTeamMove.ts', '/session/actions/cliActionDeps/connections.ts',
+        ].some(suffix => path.endsWith(suffix)));
+        console.log(JSON.stringify({ result, paths, unrelated }));
+      } finally {
+        hooks.deregister();
+        server.closeAllConnections();
+        await new Promise(resolve => server.close(resolve));
+      }
+    `;
+    const { stdout } = await promisify(execFile)(process.execPath, [
+      '--conditions=happier-source', '--import', resolve(repo, 'packages/cli-common/registerSourceRuntime.mjs'),
+      '--input-type=module', '-e', script,
+    ], { cwd: repo, env: { ...process.env, TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json') } });
+    const observed = JSON.parse(stdout.trim().split('\n').at(-1)!);
+    expect(observed.result, JSON.stringify({ code: observed.result.errorCode, paths: observed.paths })).toMatchObject({ ok: true, result: { items: [] } });
+    expect(observed.paths).toEqual(['/v2/account/settings', '/v1/machines']);
+    expect(observed.unrelated).toEqual([]);
+  }, 120_000);
+
   it.each([
     { name: 'Session list', argv: ['session', 'list', '--json'] },
     { name: 'Machine list', argv: ['machines', 'list', '--json'] },

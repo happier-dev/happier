@@ -60,8 +60,8 @@ import { admitAgentIsolationLaunchForHost, createMemberProjectAccess, assertHost
 import { createUnixAgentIdentityLaunch } from '@/daemon/agentIsolation/unixAgentIdentityAdapter';
 import { selectRequiredAgentLaunchFiles } from '@/daemon/agentIsolation/requiredLaunchFiles';
 import type { SessionMcpLocalContext } from '@/mcp/runtime/sessionMcpLocalTransport';
-import { consumeDeploymentExecEnvForHost, type HostDeploymentRuntimeProjectionV1,
-    type HostRuntimeDockerTuple, type HostRuntimeProjectedDockerInput } from '@/deployments/secrets/deploymentExecEnvPort';
+import type { consumeDeploymentExecEnvForHost, HostDeploymentRuntimeProjectionV1,
+    HostRuntimeDockerTuple, HostRuntimeProjectedDockerInput } from '@/deployments/secrets/deploymentExecEnvPort';
 import { carryNativeDockerContextSelectionForHost } from '@/deployments/secrets/environmentRegistryConfig';
 import { createProviderRedactionLease, type ProviderRedactionLease } from '@/providers/spawn/redaction';
 import { registerSessionTranscriptSecret } from '@/api/session/client/transport/transcriptSecretRedaction';
@@ -1750,6 +1750,7 @@ export function createStablePluginExecService(params: Readonly<{
         let launch: HostAuthorizedPluginExecLaunch | undefined;
         try {
             if (request.deploymentEnv) {
+                const { consumeDeploymentExecEnvForHost } = await import('@/deployments/secrets/deploymentExecEnvPort');
                 material = await consumeDeploymentExecEnvForHost(request.deploymentEnv, options?.signal,
                     deploymentRuntimeProjection ? 'runtimeProjection' : undefined);
             }

@@ -10,14 +10,12 @@ import { createActionExecuteFailureError, createActionRefusalDetailsV1, isAction
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
 import { PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { sessionProjectFilesOpenChildrenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
-import { prepareCliProjectSourceTeamMove } from './projectSourceTeamMove';
 import { readControllerDeploymentWorkflowCaller } from './controllerDeploymentDispatch';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { requireExternalActionHeaders, createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { projectDeploymentException, projectDeploymentFailure } from '@/deployments/deploymentFailure';
 import { openDeploymentReceiptForHost } from '@/deployments/readReceiptForHost';
-import { prepareCliDeploymentAlertDefaults } from './cliActionDeps/deploymentDefaults';
 import { createCliWorkspaceSyncActionDeps } from './cliActionDeps/workspaceSync';
 import { createDeploymentArtifactHeaderReader } from '@/deployments/readArtifactHeadersForHost';
 import { prepareDeploymentTargetEnablementRetention } from '@/deployments/targetEnablementRetention';
@@ -69,7 +67,6 @@ import { RoleActionRefusalV1, type RawRoleSettingsMutationV1 } from '@happier-de
 import { createCliAdmittedProjectRowsReader } from './cliActionDeps/projectAdmission';
 import { createCliWidgetActionDeps } from './cliActionDeps/widgets';
 import { createCliExecutionRunActionDeps } from './cliActionDeps/executionRuns';
-import { createCliConnectionsActionDeps } from './cliActionDeps/connections';
 import { createCliMachineResourceActionDeps } from './cliActionDeps/machineResources';
 import { createCliProjectActionDeps } from './cliActionDeps/projects';
 import { createCliProjectSessionDefaultsActionDeps } from './cliActionDeps/projectSessionDefaults';
@@ -87,7 +84,6 @@ import { createCliWorkflowRunStorage } from './workflowRunStorage';
 import { createCliWorkflowFamily, type CliWorkflowFamilyHost } from './workflowFamily';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { hasStoredSessionCredentialProvenance } from '@/persistence';
-import { createCliSpawnActionDeps } from '@/session/creation/cliActionDeps';
 import { createCliAwarenessActionDeps } from './cliActionDeps/awareness';
 import { createCliFilesystemActionDeps } from './cliActionDeps/filesystem';
 import { createCliTranscriptActionDeps } from './cliActionDeps/transcript';
@@ -135,12 +131,9 @@ import type { readCliMemoryInheritedContext, readCliMemoryScopeContext } from '.
 import axios from '@/api/client/credentialAxios';
 import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetCheckResultV1Schema, DeploymentTargetLinksListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { checkDeploymentTargetV1, readDeploymentTargetV1 } from '@happier-dev/deployments';
 import { createCliProjectSourceActionDeps } from './projectSourceActionDeps';
 import { createCliDeploymentActionDeps } from '@/deployments/createCliDeploymentActionDeps';
-import { createPrepareEnvironmentContentForHost } from '@/deployments/prepareEnvironmentContentForHost';
 import { readDeploymentHealthCurrentPlacementFailure } from '@/deployments/healthChecks/currentHealthPlacement';
-import { createPrepareDeploymentBindingsForHost } from '@/deployments/secrets/prepareDeploymentBindingsForHost';
 import { canRecordDeploymentStopWithoutControllerV1, DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, isDeploymentEnvironmentPlacementActionV1, resolveDeploymentEnvironmentExecutionMachineIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_HEALTH_CURRENT_ACTION_ID_V1, DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1, isDeploymentObservationReadActionIdV1, isDeploymentTargetLinkActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentBackupActionResultSchemasV1, type DeploymentBackupActionResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -226,7 +219,6 @@ import { createAutomationEventActionExecutor, type CommittedAutomationEventObser
 
 
 
-import { createCliReviewCommentActionExecutorFromCredentials } from '@/agent/reviews/comments/executor';
 import type { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 
 
@@ -249,8 +241,10 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { ActionOperationListV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { decodeDeploymentReceiptHistoryPageV1, DeploymentEnvironmentListResultV1Schema, hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { readDeploymentReceiptActionFactsV1 } from '@happier-dev/deployments/contracts/v1';
-import { prepareProjectSourceDeploymentRecipientsV1, withDeploymentEnvironmentRecipientDeliveryV1, type DeploymentContentRecipientPortsV1 } from '@happier-dev/deployments';
+import type { DeploymentContentRecipientPortsV1, withDeploymentEnvironmentRecipientDeliveryV1 } from '@happier-dev/deployments';
+import type { createCliReviewCommentActionExecutorFromCredentials } from '@/agent/reviews/comments/executor';
+import type { createCliConnectionsActionDeps } from './cliActionDeps/connections';
+import type { createCliSpawnActionDeps } from '@/session/creation/cliActionDeps';
 import { readProjectDeploymentDefaultsForHost } from '@/deployments/readProjectDeploymentDefaultsForHost';
 
 /** Private Session adapter receives IDs already resolved by Workflow/SCM admission. */
@@ -328,6 +322,12 @@ function readDeploymentBackupRelayControl(actionId: keyof typeof DeploymentBacku
   const operation = getActionSpec(actionId).operation ? ActionOperationAcceptedResultSchema.safeParse(result) : null;
   return operation?.success ? operation.data : null;
 }
+
+const withLazyDeploymentRecipientDelivery: typeof withDeploymentEnvironmentRecipientDeliveryV1 = (route, portsFor) => {
+  let action: Promise<ReturnType<typeof withDeploymentEnvironmentRecipientDeliveryV1>> | undefined;
+  return async (...args) => (await (action ??= import('@happier-dev/deployments')
+    .then(({ withDeploymentEnvironmentRecipientDeliveryV1 }) => withDeploymentEnvironmentRecipientDeliveryV1(route, portsFor))))(...args);
+};
 
 export function createCliActionDeps(params: CliActionDepsParams,
   readEffectiveDeps?: () => ActionExecutorDeps,
@@ -748,9 +748,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
         : {}),
     })
     : null;
-  const reviewCommentAction = params.credentials
-    ? createCliReviewCommentActionExecutorFromCredentials({ credentials: params.credentials })
-    : null;
+  const reviewCredentials = params.credentials;
+  let reviewCommentAction: Promise<ReturnType<typeof createCliReviewCommentActionExecutorFromCredentials>> | undefined;
+  const loadReviewCommentAction = reviewCredentials ? () => reviewCommentAction ??= import('@/agent/reviews/comments/executor')
+    .then(({ createCliReviewCommentActionExecutorFromCredentials }) => createCliReviewCommentActionExecutorFromCredentials({ credentials: reviewCredentials })) : null;
   const { callMachineAction, dispatchOriginalAccountMachineAction, isMachineActionServerScopeCurrent } = createCliMachineActionTransport(params);
   const inventoryDeps = createCliActionInventoryDeps({ ...params, callMachineAction,
     localMachineId,
@@ -847,6 +848,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     resolveRequestHeaders: resolveAccountStorageHeaders,
     prepareEnvironment: async request => {
       if (!params.credentials) return executionRunActionFailure('client_required');
+      const { createPrepareEnvironmentContentForHost } = await import('@/deployments/prepareEnvironmentContentForHost');
       return createPrepareEnvironmentContentForHost({ credentials: params.credentials,
         serverHttpBaseUrl: todoHomeBaseUrl, resolveRequestHeaders: resolveAccountStorageHeaders })(request);
     },
@@ -854,6 +856,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
       if (!params.credentials) return executionRunActionFailure('client_required');
       const machineId = request.context.externalActionExecutionAuthorization?.binding.machineId
         ?? params.machineActionDirectTargetTransport?.machineId ?? await readActiveMachineId();
+      const { createPrepareDeploymentBindingsForHost } = await import('@/deployments/secrets/prepareDeploymentBindingsForHost');
       return createPrepareDeploymentBindingsForHost({ credentials: params.credentials,
         serverId: request.input.serverId, serverHttpBaseUrl: todoHomeBaseUrl, machineId, resolveRequestHeaders: resolveAccountStorageHeaders,
         ...(params.savedSecretOperationContext ? { savedSecretOperationContext: params.savedSecretOperationContext } : {}),
@@ -1018,9 +1021,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
     return family.workflowTriggers.list(input, context);
   });
   const machineInventoryDeps = createCliMachineInventoryActionDeps(params, { callMachineAction, inventoryDeps });
-  const spawnActionDeps = createCliSpawnActionDeps(params, { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, spawnConnectedServicesList: inventoryDeps.spawnConnectedServicesList, workflowTriggers,
-    readMachineAgentProjection: (target, context) => machineInventoryDeps.machinePluginProjectionRead({ ...target, selection: 'agents' }, context),
-  });
+  let spawnActionDeps: Promise<ReturnType<typeof createCliSpawnActionDeps>> | undefined;
+  const loadSpawnActionDeps = () => spawnActionDeps ??= import('@/session/creation/cliActionDeps')
+    .then(({ createCliSpawnActionDeps }) => createCliSpawnActionDeps(params, { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, spawnConnectedServicesList: inventoryDeps.spawnConnectedServicesList, workflowTriggers,
+      readMachineAgentProjection: (target, context) => machineInventoryDeps.machinePluginProjectionRead({ ...target, selection: 'agents' }, context),
+    }));
   const artifactsDeps = createCliArtifactsActionDeps(params, { artifactCallerContext, callMachineAction, homeAccountId, readRawRoleSettings, mutateRawAccountSettings, requireLocalPromptActionMachine, resolveServerRequestHeaders, resolveWorkspacePublishCaller, roleAccountLifetimeToken, roleAccountScopeKey, roleArtifactStore,
     readWidgetTitles: (...args) => widgetDeps.readWidgetTitles(...args), widgetAccountScope: () => widgetDeps.widgetAccountScope?.() ?? null,
     isWidgetScopeCurrent: () => widgetDeps.isWidgetScopeCurrent() });
@@ -1162,9 +1167,13 @@ export function createCliActionDeps(params: CliActionDepsParams,
     },
     readEnvironmentAccess: deploymentStorageDeps.readEnvironmentAccess,
     observeEnvironmentAccessChanges: deploymentStorageDeps.observeEnvironmentAccessChanges, executionRunActionFailure });
-  const connectionsDeps = createCliConnectionsActionDeps(params, { callMachineAction, connectedServiceAction, projectHomeId,
-    resolveAuthorizationHeaders: (actionId, context, request) => resolveServerRequestHeaders(context, actionId, request),
-    registryActionExecute: request => { if (!actionDeps.registryActionExecute) throw new Error('registry_unavailable'); return actionDeps.registryActionExecute(request); } });
+  let connectionsDeps: Promise<ReturnType<typeof createCliConnectionsActionDeps>> | undefined;
+  const loadConnectionsDeps = () => connectionsDeps ??= import('./cliActionDeps/connections')
+    .then(({ createCliConnectionsActionDeps }) => createCliConnectionsActionDeps({ ...params, serverHttpBaseUrl: todoHomeBaseUrl }, {
+      callMachineAction, connectedServiceAction, projectHomeId,
+      resolveAuthorizationHeaders: (actionId, context, request) => resolveServerRequestHeaders(context, actionId, request),
+      registryActionExecute: request => { if (!actionDeps.registryActionExecute) throw new Error('registry_unavailable'); return actionDeps.registryActionExecute(request); },
+    }));
 
   const widgetDeps = createCliWidgetActionDeps(params, { callMachineAction, exactHome, homeAccountId, isSameActionHomeId, normalizeStringValue, readTransportSessionOwnerMetadata, requireLocalPromptActionMachine, resolveCurrentSessionValue, resolveProjectHomeIdentity, readAdmittedProjectRows, resolveServerRequestHeaders, resolveTransportForSession, resolveWorkspacePublishCaller, roleArtifactStore, sessionContentCredentials, todoHomeBaseUrl, todoHomeServerId, widgetHomeId },
     () => readEffectiveDeps?.() ?? actionDeps, () => actionDeps);
@@ -1384,15 +1393,18 @@ export function createCliActionDeps(params: CliActionDepsParams,
         credentials: params.credentials, serverUrl: todoHomeBaseUrl,
       });
       if (presetAuthoring) return presetAuthoring;
-      const sourceMove = request.actionId === PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1 ? await prepareCliProjectSourceTeamMove(request, {
-        accountId: homeAccountId,
-        credentialAuthorityKind: readAuthTokenProvenance(decodeJwtPayload(params.token), { allowLegacyHome: true })?.provenance.kind ?? 'none',
-        homeId: actionHomeId, serverHttpBaseUrl: todoHomeBaseUrl,
-        readDeps: () => readEffectiveDeps?.() ?? actionDeps,
-        isSameHomeId: isSameActionHomeId, assertCurrent: assertDeploymentReadCurrent,
-        openArtifact: openDeploymentArtifact, headers: resolveAccountStorageHeaders,
-      }) : null;
-      if (sourceMove) return sourceMove;
+      if (request.actionId === PROJECT_SOURCE_MOVE_TO_TEAM_ACTION_ID_V1) {
+        const { prepareCliProjectSourceTeamMove } = await import('./projectSourceTeamMove');
+        const sourceMove = await prepareCliProjectSourceTeamMove(request, {
+          accountId: homeAccountId,
+          credentialAuthorityKind: readAuthTokenProvenance(decodeJwtPayload(params.token), { allowLegacyHome: true })?.provenance.kind ?? 'none',
+          homeId: actionHomeId, serverHttpBaseUrl: todoHomeBaseUrl,
+          readDeps: () => readEffectiveDeps?.() ?? actionDeps,
+          isSameHomeId: isSameActionHomeId, assertCurrent: assertDeploymentReadCurrent,
+          openArtifact: openDeploymentArtifact, headers: resolveAccountStorageHeaders,
+        });
+        if (sourceMove) return sourceMove;
+      }
       const { prepareCliManagedProvisionerAdmission } = await import('@/machines/managed/provisionerAdmission');
       const refusal = await prepareCliManagedProvisionerAdmission(request, {
         credentials: params.credentials, serverUrl: todoHomeBaseUrl,
@@ -1497,6 +1509,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         const parsed = DeploymentTargetCheckResultV1Schema.safeParse(response.data);
         return parsed.success ? parsed.data : executionRunActionFailure('deployment_target_role_unavailable');
       }
+      const { checkDeploymentTargetV1, readDeploymentTargetV1 } = await import('@happier-dev/deployments');
       return checkDeploymentTargetV1(input, {
         accountId, inspect, assertCurrent: () => assertDeploymentCredentialCurrent(context),
         readSource: () => actionDeps.projectSourcesRead!({ serverId: input.serverId, sourceId: input.projectSourceId }, context),
@@ -1542,7 +1555,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     deploymentReadArtifactHeaders: createDeploymentArtifactHeaderReader({ serverHttpBaseUrl: todoHomeBaseUrl, assertCurrent: assertDeploymentReadCurrent,
       ...(roleArtifactStore ? { artifacts: roleArtifactStore } : {}) }),
     // A committed Permissions Save delivers the Environment's content to its Source audience.
-    deploymentAction: withDeploymentEnvironmentRecipientDeliveryV1(async (actionId, input, context, hostChild) => {
+    deploymentAction: withLazyDeploymentRecipientDelivery(async (actionId, input, context, hostChild) => {
       if (actionId === 'deployments.environments.get' && 'backupPolicy' in input && input.backupPolicy) {
         try {
           const opened = await readOpenedDeploymentEnvironment(input.environmentId, context, input.backupPolicy,
@@ -1614,6 +1627,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
               }, context),
             });
           }
+          const { readDeploymentReceiptActionFactsV1 } = await import('@happier-dev/deployments/contracts/v1');
           return await readDeploymentReceiptActionFactsV1(receipt, { ...address, projection }, deployment =>
             openDeploymentReceiptForHost(deployment, context, { open: openDeploymentArtifact, assertCurrent: assertDeploymentReadCurrent }));
         } catch (error) {
@@ -1819,7 +1833,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
       resolveRequestHeaders: resolveAccountStorageHeaders,
       prepareDeploymentRecipients: async (input, context) => {
         const ports = deploymentContentRecipientPorts(context);
-        return ports ? prepareProjectSourceDeploymentRecipientsV1(ports, input, context) : null;
+        if (!ports) return null;
+        const { prepareProjectSourceDeploymentRecipientsV1 } = await import('@happier-dev/deployments');
+        return prepareProjectSourceDeploymentRecipientsV1(ports, input, context);
       },
       readArtifact: async (ref, options, context) => {
         if (context.externalActionExecutionAuthorization) return readProjectRequesterArtifact(ref, options, context);
@@ -1861,10 +1877,12 @@ export function createCliActionDeps(params: CliActionDepsParams,
       registryPort: approvalsStore?.promptLibraryStore.organization,
       roleArtifactStore, resolveServerRequestHeaders, resolveTransportForSession, readTransportSessionOwnerMetadata }),
     connectedServiceAction,
-    profileActionExecute: connectionsDeps.profileActionExecute,
-    mcpServerAction: connectionsDeps.mcpServerAction,
-    providerActionExecute: connectionsDeps.providerActionExecute,
-    remoteHostActionExecute: connectionsDeps.remoteHostActionExecute,
+    ...(params.credentials ? {
+      profileActionExecute: async (...args) => (await loadConnectionsDeps()).profileActionExecute!(...args),
+      mcpServerAction: async (...args) => (await loadConnectionsDeps()).mcpServerAction!(...args),
+      providerActionExecute: async (...args) => (await loadConnectionsDeps()).providerActionExecute!(...args),
+      remoteHostActionExecute: async (...args) => (await loadConnectionsDeps()).remoteHostActionExecute!(...args),
+    } : {}),
     launchProfilePublish: launchProfilesDeps.launchProfilePublish,
     resolveSessionSpawnAgentInventorySelection,
 
@@ -1892,15 +1910,16 @@ export function createCliActionDeps(params: CliActionDepsParams,
         update: input => invoke(() => roleArtifactStore.update({ ...input, authorizationHeaders })),
       }));
     } } : {}),
-    ...(reviewCommentAction
-      ? {
-        reviewCommentAction: Object.assign(async ({ actionId, input, reviewCommentPrincipal, signal }: Parameters<NonNullable<ActionExecutorDeps['reviewCommentAction']>>[0]) =>
-          await reviewCommentAction(actionId, input, {
-            ...(reviewCommentPrincipal ? { principal: reviewCommentPrincipal } : {}),
-            ...(signal ? { signal } : {}),
-          }), { createBatch: reviewCommentAction.createBatch }),
-      }
-      : {}),
+    ...(loadReviewCommentAction ? {
+      reviewCommentAction: Object.assign(async ({ actionId, input, reviewCommentPrincipal, signal }: Parameters<NonNullable<ActionExecutorDeps['reviewCommentAction']>>[0]) =>
+        (await loadReviewCommentAction())(actionId, input, {
+          ...(reviewCommentPrincipal ? { principal: reviewCommentPrincipal } : {}),
+          ...(signal ? { signal } : {}),
+        }), {
+        createBatch: async (...args: Parameters<NonNullable<Awaited<ReturnType<typeof loadReviewCommentAction>>['createBatch']>>) =>
+          (await loadReviewCommentAction()).createBatch!(...args),
+      }),
+    } : {}),
 
     ...createCliMemoryActionDeps(params, { callMachineAction, isMachineActionServerScopeCurrent, notSupported }),
     ...(homeHubArtifactPort ? { homeHubArtifacts: {
@@ -1970,7 +1989,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
     sessionHandoffStatusGet,
     sessionHandoffPrepareTargetResume,
     resolveAgentStartContext,
-    ...spawnActionDeps,
+    prepareSessionSpawnNewInput: async (...args) => (await loadSpawnActionDeps()).prepareSessionSpawnNewInput!(...args),
+    sessionSpawnNewDirectoryApprovalPreflight: async (...args) => (await loadSpawnActionDeps()).sessionSpawnNewDirectoryApprovalPreflight!(...args),
+    sessionSpawnNew: async (...args) => (await loadSpawnActionDeps()).sessionSpawnNew(...args),
     ...(artifactApprovalStore ?? {}),
     ...(approvalActionDeps.executionRunHostActionApprovalReplay ? { executionRunHostActionApprovalReplay: approvalActionDeps.executionRunHostActionApprovalReplay } : {}),
     ...(approvalActionDeps.recordApprovalRetirementWarning ? { recordApprovalRetirementWarning: approvalActionDeps.recordApprovalRetirementWarning } : {}),
