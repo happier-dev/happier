@@ -7,6 +7,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { serverFetch, StaleServerGenerationError, type ServerReadRequestInit } from '@/sync/http/client';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveSocketIoTransports } from '@/sync/runtime/socketIoTransports';
+import { createOpaqueTokenCacheKey } from '@/sync/runtime/opaqueTokenCacheKey';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { storage } from '@/sync/domains/state/storage';
 import { canonicalizeServerUrl, createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
@@ -111,11 +112,7 @@ function getOrCreateTokenCacheKey(token: string): string {
         return key;
     }
 
-    const cryptoAny = (globalThis as any).crypto as { randomUUID?: () => string } | undefined;
-    key =
-        typeof cryptoAny?.randomUUID === 'function'
-            ? cryptoAny.randomUUID()
-            : `tk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
+    key = createOpaqueTokenCacheKey();
     tokenCacheKeyByToken.set(token, key);
 
     while (tokenCacheKeyByToken.size > GLOBAL_TOKEN_CACHE_KEY_MAX_ENTRIES) {

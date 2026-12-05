@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, ScrollView, Pressable } from 'react-native';
+import { View, ScrollView } from 'react-native';
 import * as Localization from 'expo-localization';
 import { Text } from '@/components/ui/text/Text';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -14,36 +14,17 @@ import { HappyError } from '@/utils/errors/errors';
 import { t } from '@/text';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
+import { SegmentedTabBar, type SegmentedTab } from '@/components/ui/navigation/SegmentedTabBar';
 
 type TimePeriod = 'today' | '7days' | '30days';
+type ChartMetric = 'tokens' | 'cost';
 
 const styles = StyleSheet.create((theme) => ({
     container: {
         flex: 1,
     },
     periodSelector: {
-        flexDirection: 'row',
         padding: 16,
-        gap: 8,
-    },
-    periodButton: {
-        flex: 1,
-        paddingVertical: 8,
-        paddingHorizontal: 12,
-        borderRadius: 8,
-        backgroundColor: theme.colors.surface.base,
-        alignItems: 'center',
-    },
-    periodButtonActive: {
-        backgroundColor: theme.colors.accent.blue,
-    },
-    periodText: {
-        fontSize: 14,
-        color: theme.colors.text.primary,
-        fontWeight: '500',
-    },
-    periodTextActive: {
-        color: theme.colors.button.primary.tint,
     },
     statsContainer: {
         padding: 16,
@@ -92,28 +73,10 @@ const styles = StyleSheet.create((theme) => ({
         textAlign: 'center',
     },
     metricToggle: {
-        flexDirection: 'row',
-        justifyContent: 'center',
-        gap: 16,
+        alignSelf: 'center',
+        minWidth: 200,
         padding: 16,
     },
-    metricButton: {
-        paddingVertical: 6,
-        paddingHorizontal: 16,
-        borderRadius: 16,
-        backgroundColor: theme.colors.border.default,
-    },
-    metricButtonActive: {
-        backgroundColor: theme.colors.accent.blue,
-    },
-    metricText: {
-        fontSize: 14,
-        color: theme.colors.text.secondary,
-        fontWeight: '500',
-    },
-    metricTextActive: {
-        color: theme.colors.button.primary.tint,
-    }
 }));
 
 export const UsagePanel: React.FC<{ sessionId?: string }> = ({ sessionId }) => {
@@ -121,7 +84,7 @@ export const UsagePanel: React.FC<{ sessionId?: string }> = ({ sessionId }) => {
     const auth = useAuth();
     const preferredLanguage = useSetting('preferredLanguage');
     const [period, setPeriod] = useState<TimePeriod>('7days');
-    const [chartMetric, setChartMetric] = useState<'tokens' | 'cost'>('tokens');
+    const [chartMetric, setChartMetric] = useState<ChartMetric>('tokens');
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [usageData, setUsageData] = useState<UsageDataPoint[]>([]);
@@ -177,11 +140,15 @@ export const UsagePanel: React.FC<{ sessionId?: string }> = ({ sessionId }) => {
         return `$${cost.toFixed(4)}`;
     };
     
-    const periodLabels: Record<TimePeriod, string> = {
-        'today': t('usage.today'),
-        '7days': t('usage.last7Days'),
-        '30days': t('usage.last30Days')
-    };
+    const periodTabs: ReadonlyArray<SegmentedTab<TimePeriod>> = [
+        { id: 'today', label: t('usage.today') },
+        { id: '7days', label: t('usage.last7Days') },
+        { id: '30days', label: t('usage.last30Days') },
+    ];
+    const metricTabs: ReadonlyArray<SegmentedTab<ChartMetric>> = [
+        { id: 'tokens', label: t('usage.tokens') },
+        { id: 'cost', label: t('usage.cost') },
+    ];
     
     if (loading) {
         return (
@@ -211,17 +178,12 @@ export const UsagePanel: React.FC<{ sessionId?: string }> = ({ sessionId }) => {
         <ScrollView style={styles.container}>
             {/* Period Selector */}
             <View style={styles.periodSelector}>
-                {(['today', '7days', '30days'] as TimePeriod[]).map((p) => (
-                    <Pressable
-                        key={p}
-                        style={[styles.periodButton, period === p && styles.periodButtonActive]}
-                        onPress={() => setPeriod(p)}
-                    >
-                        <Text style={[styles.periodText, period === p && styles.periodTextActive]}>
-                            {periodLabels[p]}
-                        </Text>
-                    </Pressable>
-                ))}
+                <SegmentedTabBar
+                    tabs={periodTabs}
+                    activeTabId={period}
+                    onSelectTab={setPeriod}
+                    testIDPrefix="settings-usage-period"
+                />
             </View>
             
             {/* Summary Stats */}
@@ -243,22 +205,12 @@ export const UsagePanel: React.FC<{ sessionId?: string }> = ({ sessionId }) => {
                     
                     {/* Metric Toggle */}
                     <View style={styles.metricToggle}>
-                        <Pressable
-                            style={[styles.metricButton, chartMetric === 'tokens' && styles.metricButtonActive]}
-                            onPress={() => setChartMetric('tokens')}
-                        >
-                            <Text style={[styles.metricText, chartMetric === 'tokens' && styles.metricTextActive]}>
-                                {t('usage.tokens')}
-                            </Text>
-                        </Pressable>
-                        <Pressable
-                            style={[styles.metricButton, chartMetric === 'cost' && styles.metricButtonActive]}
-                            onPress={() => setChartMetric('cost')}
-                        >
-                            <Text style={[styles.metricText, chartMetric === 'cost' && styles.metricTextActive]}>
-                                {t('usage.cost')}
-                            </Text>
-                        </Pressable>
+                        <SegmentedTabBar
+                            tabs={metricTabs}
+                            activeTabId={chartMetric}
+                            onSelectTab={setChartMetric}
+                            testIDPrefix="settings-usage-metric"
+                        />
                     </View>
                     
                     <UsageChart 

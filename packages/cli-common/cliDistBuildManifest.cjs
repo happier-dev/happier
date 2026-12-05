@@ -681,11 +681,23 @@ function readCliRuntimeAssetIntegrity(params = {}) {
   }
 }
 
+function readRecordedBuildManifest(distDir, readFile = readFileSync) {
+  return JSON.parse(readFile(join(resolve(String(distDir ?? '')), CLI_DIST_BUILD_MANIFEST), 'utf8'));
+}
+
 function readRecordedCliDistBuildManifestFingerprint(distDir) {
   try {
-    const manifest = JSON.parse(readFileSync(join(resolve(String(distDir ?? '')), CLI_DIST_BUILD_MANIFEST), 'utf8'));
+    const manifest = readRecordedBuildManifest(distDir);
     const fingerprint = String(manifest?.fingerprint ?? '').trim().toLowerCase();
     return /^[a-f0-9]{16}$/.test(fingerprint) ? fingerprint : null;
+  } catch {
+    return null;
+  }
+}
+
+function readRecordedCliDistBuildVersion(distDir, readFile) {
+  try {
+    return normalizeCliBuildVersion(readRecordedBuildManifest(distDir, readFile)?.buildVersion) || null;
   } catch {
     return null;
   }
@@ -702,6 +714,7 @@ module.exports = {
   readCliDistClosureFingerprint,
   readCliRuntimeAssetIntegrity,
   readRecordedCliDistBuildManifestFingerprint,
+  readRecordedCliDistBuildVersion,
   refreshCliRuntimeAssetBuildManifest,
   writeCliRuntimeAssetBuildManifest,
   writeCliDistBuildManifest,

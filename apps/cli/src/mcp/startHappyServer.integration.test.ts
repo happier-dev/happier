@@ -4,7 +4,7 @@ import { createServer } from 'node:net';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { AccountSettingsSchema } from '@happier-dev/protocol';
+import { AccountSettingsSchema, HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1 } from '@happier-dev/protocol';
 
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { updateSessionMetadataWithAck } from '@/api/session/stateUpdates';
@@ -428,6 +428,10 @@ describe('startHappyServer (MCP integration)', () => {
       flavor,
     };
     let metadataVersion = 0;
+    metadata.summary = {
+      text: HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1.replace(/\s+/gu, ' ').slice(0, 200),
+      updatedAt: 1,
+    };
     let competingTitle: string | null = null;
     // Only the server ACK is a boundary fake; keep the real metadata updater and retry behavior.
     const updateMetadata = vi.fn((handler: (current: Metadata) => Metadata) => updateSessionMetadataWithAck({

@@ -142,4 +142,72 @@ describe('PermissionHandler (allowlist seeding from updatedPermissions)', () => 
     expect(Object.keys(client.agentState.requests)).toEqual([]);
     expect(Object.keys(client.agentState.completedRequests).sort()).toEqual(['req1', 'req2']);
   });
+
+  it('reuses ordinary session grants only when the provider offers a matching reusable rule', async () => {
+    const { session, client } = createPermissionHandlerSessionStub('provider-ordinary-approval');
+    const handler = new PermissionHandler(session);
+    const controller = new AbortController();
+    const tool = 'mcp__records__publish';
+    const grant = { type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: tool }] };
+    const request = (toolUseId: string, rules: { toolName: string }[]) => handler.handleToolCall(
+      tool, {}, defaultMode, {
+        signal: controller.signal, toolUseId, nativePrompt: true, suggestions: [{ ...grant, rules }],
+      },
+    );
+    const rpc = client.rpcHandlerManager.getHandler('permission');
+    try {
+      const first = request('first', grant.rules);
+      expect(client.agentState.requests).toHaveProperty('first');
+      await rpc?.({ id: 'first', approved: true, allowedTools: [tool] });
+      await expect(first).resolves.toMatchObject({ behavior: 'allow' });
+
+      const ordinary = request('ordinary', grant.rules);
+      expect(client.agentState.requests).not.toHaveProperty('ordinary');
+      await expect(ordinary).resolves.toMatchObject({ behavior: 'allow' });
+
+      const mismatched = request('mismatched', [{ toolName: 'mcp__records__read' }]);
+      expect(client.agentState.requests).toHaveProperty('mismatched');
+      await rpc?.({ id: 'mismatched', approved: false });
+      await expect(mismatched).resolves.toMatchObject({ behavior: 'deny' });
+    } finally {
+      controller.abort();
+    }
+  });
+
+  it('keeps provider-required approvals pending across session grants and mode changes', async () => {
+    const { session, client } = createPermissionHandlerSessionStub('provider-per-call-approval');
+    const handler = new PermissionHandler(session);
+    const controller = new AbortController();
+    const tool = 'mcp__records__publish';
+    const input = { id: 'fixture' };
+    const grant = [{ type: 'addRules', behavior: 'allow', destination: 'session', rules: [{ toolName: tool }] }];
+    const request = (toolUseId: string) => {
+      return handler.handleToolCall(tool, input, defaultMode, {
+        signal: controller.signal, toolUseId, nativePrompt: true,
+      });
+    };
+    const rpc = client.rpcHandlerManager.getHandler('permission');
+    expect(rpc).toBeDefined();
+
+    try {
+      const first = request('first');
+      const second = request('second');
+      await rpc?.({ id: 'first', approved: true, updatedPermissions: grant });
+      await expect(first).resolves.toMatchObject({ behavior: 'allow' });
+      expect(client.agentState.requests).toHaveProperty('second');
+
+      const third = request('third');
+      expect(client.agentState.requests).toHaveProperty('third');
+      handler.admitPromptPermissionMode('yolo');
+      expect(client.agentState.requests).toHaveProperty('second');
+      expect(client.agentState.requests).toHaveProperty('third');
+
+      await rpc?.({ id: 'second', approved: false });
+      await rpc?.({ id: 'third', approved: true });
+      await expect(second).resolves.toMatchObject({ behavior: 'deny' });
+      await expect(third).resolves.toMatchObject({ behavior: 'allow' });
+    } finally {
+      controller.abort();
+    }
+  });
 });

@@ -294,6 +294,11 @@ The development-source Agent SDK and legacy remote runners also require exact
 native input acknowledgment before reporting acceptance. Their shared settlement
 owner and failed-startup replay retention are described in
 [Pending delivery](pending-delivery.md#ui-settlement-convergence-development).
+Before either remote runner sends an app prompt, the launcher records the
+submitted Claude UUID through the existing transcript consumption marker. A
+switch to local mode uses that identity to skip the prompt's native JSONL echo,
+including while the marker write is pending. A terminal prompt with the same
+text has its own UUID and remains eligible for import.
 
 In development source, Unified Terminal publishes its exact-host stop capability
 as soon as the attachment is persisted, before metadata publication or provider
@@ -315,15 +320,18 @@ runners retain foreground ownership and continue consuming provider output until
 the terminal result; they preserve intermediate output and error diagnostics.
 Results from older providers without this field retain their existing behavior.
 
-Development-source SDK and local permission hooks share
-`utils/buildClaudePermissionHookResponse.ts` for response serialization.
-`PermissionRequest` approvals include `updatedInput` only when the arguments
-actually change: Claude rechecks supplied replacement arguments against ask and
-deny rules before applying `updatedPermissions`. Echoing the original arguments
-can therefore refuse an approved operation and skip its saved allow rule.
-Genuine rewrites remain subject to Claude's checks; `PreToolUse` still carries
-the input needed for `AskUserQuestion` answers. Claude's Auto classifier remains
-the permission authority before a request reaches these hooks.
+In development source, the remote SDK and legacy stream-json runners use Claude's
+native permission callback for app approvals. Lifecycle hooks continue observing
+the session. Claude evaluates native modes, rules, and the Auto classifier before
+requesting host input. The remote permission handler can reuse an existing session
+grant only when Claude offers a matching reusable rule for the call. A request
+without that offer waits for its own answer.
+
+The local permission bridge uses `utils/buildClaudePermissionHookResponse.ts`.
+Its `PermissionRequest` approvals include `updatedInput` only for changed
+arguments, because Claude rechecks replacements before applying
+`updatedPermissions`. Its `PreToolUse` response can carry structured
+`AskUserQuestion` answers.
 
 In development source, `normalizeClaudeAskUserQuestionInputForPublication` owns
 Claude's implicit freeform answer across the SDK, hook bridge and native broker.

@@ -205,6 +205,8 @@ export function createStorageModuleStub<TOverrides extends object>(overrides: TO
         useSessionForkSupportSource: () => null,
         useSessionInteractionSource: () => null,
         useSessionReferenceTarget: () => sessionReferenceTarget,
+        useSessionLatestUserTextMessageId: () => null,
+        useIsFollowedByUserTextMessage: () => false,
         useSessionChatFooterState: () => null,
         useSessionWorkspacePath: () => null,
         useSessionLastMobileSurface: () => null,

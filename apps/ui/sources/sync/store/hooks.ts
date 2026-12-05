@@ -28,6 +28,7 @@ import {
 import { isAutomationLinkedToSession } from '../domains/automations/automationSessionLink';
 import type { LocalSettings } from '../domains/settings/localSettings';
 import type { AgentTextMessage, Message } from '../domains/messages/messageTypes';
+import { findLatestUserTextMessage, isFollowedByUserTextMessage } from '../domains/messages/latestUserTextMessage';
 import type { Settings } from '../domains/settings/settings';
 import { settingsDefaults } from '../domains/settings/settings';
 import type { SessionListViewItem } from '../domains/session/listing/sessionListViewData';
@@ -819,6 +820,28 @@ export function useSessionMessagesReducerSnapshot(sessionId: string) {
  */
 export function useSessionMessagesReducerState(sessionId: string) {
   return useSessionMessagesReducerSnapshot(sessionId).reducerState;
+}
+
+function selectSessionLatestUserTextMessage(state: StorageState, sessionId: string): Message | null {
+  const session = state.sessionMessages[sessionId];
+  return session ? findLatestUserTextMessage(session.messageIdsOldestFirst, session.messagesById) : null;
+}
+
+/** Id of the session's newest committed user message; `null` when disabled or none exists. */
+export function useSessionLatestUserTextMessageId(sessionId: string, enabled: boolean): string | null {
+  return getStorage()((state) => (
+    enabled ? selectSessionLatestUserTextMessage(state, sessionId)?.id ?? null : null
+  ));
+}
+
+/**
+ * Whether the user has sent a message after `message`. Selects a boolean so only the row whose answer
+ * flips re-renders when a new user message commits.
+ */
+export function useIsFollowedByUserTextMessage(sessionId: string, message: Message, enabled: boolean): boolean {
+  return getStorage()((state) => (
+    enabled && isFollowedByUserTextMessage(message, selectSessionLatestUserTextMessage(state, sessionId))
+  ));
 }
 
 export function useSessionLatestThinkingMessageId(sessionId: string): string | null {
