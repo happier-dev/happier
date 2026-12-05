@@ -13,6 +13,8 @@ import { ParticipantExecutionRunRecipientRoutingIdentityV1Schema } from '../../m
 import { SessionMessageRefV1Schema } from './sessionMessageRefV1.js';
 import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import { ActionRequestAttributionV1Schema } from '../../actions/actionRequestAttributionV1.js';
+import { SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { ActionApprovalRequestCreatedResultSchema } from '../../actions/actionExecutionResult.js';
 import { DiscussionAddressingV1Schema, DiscussionAddressV1Schema } from '../../discussions/references.js';
 import { SessionMessageReplyPublicationV1Schema } from './sessionMessageReplyPublicationV1.js';
 export { SessionMessageReplyPublicationV1Schema, SessionMessageReplyPublicationFailureV1Schema,
@@ -41,6 +43,21 @@ const SessionMessageReplyResultV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: asProtocolZod(SessionIdSchema), messageId: z.string().check(z.minLength(1)),
 }));
 
+/** Correlated Pending Send tool observations do not settle the original reply custody. */
+export const SessionPendingSendToolOutcomeV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('action_refused'), actionId: z.literal(SESSION_PENDING_SEND_NOW_ACTION_ID_V1),
+    code: z.literal('permission_exceeds_ceiling'),
+  }),
+  z.strictObject({
+    kind: z.literal('waiting_for_approval'),
+    approval: ActionApprovalRequestCreatedResultSchema.check(z.refine(
+      receipt => receipt.actionId === SESSION_PENDING_SEND_NOW_ACTION_ID_V1,
+    )),
+  }),
+]));
+export type SessionPendingSendToolOutcomeV1 = z.infer<typeof SessionPendingSendToolOutcomeV1Schema>;
+
 /** Authorized inline projection; text never enters original-input progress. */
 export const SessionMessageReplyResolvedOutcomeV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('answer'), text: z.string(), messageRef: SessionMessageRefV1Schema }),
@@ -49,6 +66,7 @@ export const SessionMessageReplyResolvedOutcomeV1Schema = lazyZodSchema(() => z.
   // The accepted turn's typed cause; persisted reply custody stays code-only.
   z.strictObject({ kind: z.literal('failed'), runtimeIssueV1: SessionRuntimeIssueV1Schema }),
   SessionMessageReplyTerminalOutcomeV1Schema,
+  SessionPendingSendToolOutcomeV1Schema,
 ]));
 export type SessionMessageReplyResolvedOutcomeV1 = z.infer<typeof SessionMessageReplyResolvedOutcomeV1Schema>;
 

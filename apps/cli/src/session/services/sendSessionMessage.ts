@@ -33,7 +33,13 @@ import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionMessageRefV1Schema, type SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
 import { EXECUTION_RUN_REPLY_REFUSALS_META_KEY, readExecutionRunReplyRefusal } from '@/agent/runtime/bridges/executionRun/messages/sessionMessageReply';
-import type { SessionMessageReplyMutationResultV1, SessionMessageReplyOutcomeV1, SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { SessionPendingSendToolOutcomeV1Schema, type SessionPendingSendToolOutcomeV1, type SessionMessageReplyMutationResultV1, type SessionMessageReplyOutcomeV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readHappierActionToolResultCandidates } from '@happier-dev/protocol/actions/happierActionToolResult';
+import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
+import { resolveToolEnvelopeMeta } from '@happier-dev/protocol/tools/v2/meta';
+import { resolveHappierActionForMcpToolName } from '@/agent/tools/happierTools/resolveHappierActionForMcpToolName';
+import { fetchEncryptedTranscriptMessagesPage } from '@/session/replay/fetchEncryptedTranscriptMessages';
 import { resolveSessionReceiverDeliveryV1, type SessionReceiverDeliveryDecisionV1 } from '@happier-dev/protocol/sessions/follow/sessionReceiverDeliveryV1';
 import {
   readSessionExplicitStopV1FromMetadata,
@@ -177,6 +183,7 @@ export type WaitForSessionInputReplyResult = Exclude<WaitForSessionInputResult, 
   blockedSend?: Extract<SendSessionMessageResult, { ok: false }>;
   replyOutcome?: SessionMessageReplyOutcomeV1;
   replyObservation?: 'no_obligation';
+  pendingSendToolOutcome?: SessionPendingSendToolOutcomeV1;
 }>;
 
 export type SessionInputResultObservationV1 =
@@ -201,6 +208,7 @@ export type WaitForSessionInputResultParams = Readonly<{
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   /** Canonical ask waits on this original input's immutable fulfillment, not just text. */
   observeReply?: boolean;
+  observePendingSendToolOutcome?: boolean;
   /** Account Pending admits the submitting Account, including shared Session recipients. */
   scope?: 'user';
   recipient?: Extract<ParticipantRecipientV1, { kind: 'execution_run' }>;
@@ -792,7 +800,69 @@ type RunReplyRefusal = NonNullable<ReturnType<typeof readExecutionRunReplyRefusa
 type ReplyObservation = Readonly<{
   credentials: StoredCredentials;
   onRead: (original: Awaited<ReturnType<typeof readOriginalReply>>) => void;
+  observePendingSendToolOutcome?: boolean;
 }>;
+type PendingSendToolObservation = Readonly<{ kind: 'pending_send_tool'; outcome: SessionPendingSendToolOutcomeV1 }>;
+
+function createPendingSendToolObserver(params: AssistantCompletionObservationParams) {
+  let afterSeq = params.materializedSeq;
+  let observedTurnId: string | undefined;
+  const calls = new Map<string, unknown>();
+  return async (turnId: string): Promise<PendingSendToolObservation | null> => {
+    if (observedTurnId !== turnId) {
+      observedTurnId = turnId;
+      afterSeq = params.materializedSeq;
+      calls.clear();
+    }
+    while (!params.signal?.aborted) {
+      const page = await fetchEncryptedTranscriptMessagesPage({
+        token: params.token, sessionId: params.sessionId, resolveAuthorizationHeaders: params.resolveAuthorizationHeaders,
+        signal: params.signal, deadlineAtMs: params.deadlineMs ?? undefined, scope: 'main', role: 'event',
+        afterSeq, limit: ASSISTANT_TURN_SCAN_PAGE_LIMIT,
+      });
+      const previousSeq = afterSeq;
+      for (const row of page.messages) {
+        if (row.seq <= afterSeq) continue;
+        const content = asRecord(decryptTranscriptRowContent({ content: row.content, ctx: params.ctx }));
+        // A later wake can retry a row whose content has not materialized.
+        if (!content) return null;
+        afterSeq = row.seq;
+        const meta = asRecord(content.meta);
+        const body = asRecord(content.content);
+        const data = body?.type === 'acp' ? asRecord(body.data) : null;
+        if (row.sidechainId || content.role !== 'agent' || meta?.source !== 'runtime' || meta.runtimeTurnId !== turnId
+          || !data || meta.runtimeEventKind !== data.type || typeof data.callId !== 'string') continue;
+        if (data.type === 'tool-call') {
+          const toolName = resolveToolEnvelopeMeta(data.input)?.rawToolName ?? data.name;
+          if (typeof toolName === 'string' && toolName.startsWith(formatMcpToolWireNameV1('happier', ''))
+            && resolveHappierActionForMcpToolName({ toolName, input: data.input }) === SESSION_PENDING_SEND_NOW_ACTION_ID_V1) {
+            calls.set(data.callId, data.input);
+          }
+          continue;
+        }
+        if (data.type !== 'tool-result' || !calls.has(data.callId)) continue;
+        const input = calls.get(data.callId);
+        for (const candidate of readHappierActionToolResultCandidates(data.output, input)) {
+          const value = asRecord(candidate);
+          if (data.isError === true && value?.errorCode === 'permission_exceeds_ceiling' && value.ok !== true) {
+            return { kind: 'pending_send_tool', outcome: {
+              kind: 'action_refused', actionId: SESSION_PENDING_SEND_NOW_ACTION_ID_V1, code: 'permission_exceeds_ceiling',
+            } };
+          }
+          if (data.isError !== true) {
+            const receipt = value?.ok === true ? value.result : candidate;
+            const parsed = SessionPendingSendToolOutcomeV1Schema.safeParse({ kind: 'waiting_for_approval', approval: receipt });
+            if (parsed.success) return { kind: 'pending_send_tool', outcome: parsed.data };
+          }
+        }
+        calls.delete(data.callId);
+      }
+      if (!page.hasMore || afterSeq === previousSeq) break;
+    }
+    return null;
+  };
+}
+
 function buildAssistantCompletionWatch(sessionId: string, localId: string, hasAttention: boolean): SessionEventSourceWatch {
   return {
     pendingChanges: false,
@@ -807,12 +877,14 @@ function buildAssistantCompletionWatch(sessionId: string, localId: string, hasAt
       && event.sessionId === sessionId && event.requestLocalId === localId,
   };
 }
-function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantCompletionObservationParams & { reply: ReplyObservation }): Promise<AssistantTurnOutcome | FulfilledReplyObservation | RunReplyRefusal>;
+function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantCompletionObservationParams & { reply: ReplyObservation }): Promise<AssistantTurnOutcome | FulfilledReplyObservation | RunReplyRefusal | PendingSendToolObservation>;
 function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantCompletionObservationParams): Promise<AssistantTurnOutcome>;
-async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantCompletionObservationParams & { reply?: ReplyObservation }): Promise<AssistantTurnOutcome | FulfilledReplyObservation | RunReplyRefusal> {
+async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantCompletionObservationParams & { reply?: ReplyObservation }): Promise<AssistantTurnOutcome | FulfilledReplyObservation | RunReplyRefusal | PendingSendToolObservation> {
   const attention = params.onAttentionRequired
     ? createSessionInputAttentionObserver({ ...params, onAttentionRequired: params.onAttentionRequired }) : undefined;
   const watch = buildAssistantCompletionWatch(params.sessionId, params.localId, attention !== undefined);
+  const readPendingSendToolOutcome = params.reply?.observePendingSendToolOutcome && !params.sidechainId
+    ? createPendingSendToolObserver(params) : undefined;
   const ownsEvents = !params.events;
   const events = params.events ?? openSessionEventSource({ ...params, watch, ...(attention ? {
     onSessionUpdate: attention.onSessionUpdate, onConnected: attention.onConnected,
@@ -842,6 +914,15 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
           publishedDiscussionAnswer = original.status === 'available' && isPublishedWorkflowDiscussionAnswer(original.progress);
           acceptedTurnId = original.status === 'available' && (!replyOutcome || replyOutcome.kind === 'failed' || publishedDiscussionAnswer)
             ? original.progress.acceptedTurnId : undefined;
+          if (readPendingSendToolOutcome && original.status === 'available' && original.progress.mode === 'wait'
+            && !original.progress.discussion && !original.progress.workflow && original.progress.acceptedTurnId
+            && (!replyOutcome || replyOutcome.kind === 'answer' || replyOutcome.kind === 'terminal_no_result')) {
+            const pendingSendOutcome = await readPendingSendToolOutcome(original.progress.acceptedTurnId).catch(error => {
+              if (replyOutcome) return null;
+              throw error;
+            });
+            if (pendingSendOutcome) return pendingSendOutcome;
+          }
           if (params.sidechainId && acceptedTurnId && !replyOutcome) {
             const marker = await findTranscriptEncryptedMessageByLocalId({ ...params, localId: `${acceptedTurnId}:task_complete` });
             if (marker?.sidechainId === params.sidechainId && marker.seq > params.materializedSeq
@@ -1264,7 +1345,8 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
     let originalReply: Awaited<ReturnType<typeof readOriginalReply>> | undefined;
     const outcome = params.observeReply
       ? await waitForAssistantCompletionAfterCurrentUserTurn({ ...completionParams,
-          reply: { credentials: params.credentials, onRead: value => { originalReply = value; } } })
+          reply: { credentials: params.credentials, observePendingSendToolOutcome: params.observePendingSendToolOutcome,
+            onRead: value => { originalReply = value; } } })
       : await waitForAssistantCompletionAfterCurrentUserTurn(completionParams);
     if ('ok' in outcome) return { ok: false, code: outcome.error };
     const replyOutcome = originalReply?.status === 'available' ? originalReply.progress.outcome : undefined;
@@ -1284,8 +1366,10 @@ export async function waitForSessionInputResult(params: WaitForSessionInputResul
         session: { serverId, sessionId: sessionTarget.sessionId }, messageId: promptDelivery.message.id }),
       ...(originalReply?.status === 'none' ? { replyObservation: 'no_obligation' as const } : {}),
       ...(replyOutcome ? { replyOutcome } : {}),
+      ...(outcome.kind === 'pending_send_tool' ? { pendingSendToolOutcome: outcome.outcome } : {}),
       result: outcome.kind === 'fulfilled' ? outcome
-        : resultFromAssistantTurnOutcome(outcome, { serverId, sessionId: sessionTarget.sessionId }),
+        : resultFromAssistantTurnOutcome(outcome.kind === 'pending_send_tool' ? { kind: 'missing' } : outcome,
+          { serverId, sessionId: sessionTarget.sessionId }),
     };
   } catch {
     if (params.signal?.aborted) return { ok: false, code: 'cancelled' };

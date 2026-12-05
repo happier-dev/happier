@@ -651,6 +651,7 @@ export function createCliMessageActionDeps(
           const { waitForSessionInputResult } = await import("@/session/services/sendSessionMessage");
           const observed = await waitForSessionInputResult({ credentials: replyCredentials,
             idOrPrefix: sent.sessionId, localId: admission.localId, observeReply: true,
+            observePendingSendToolOutcome: recipient?.kind !== 'execution_run',
             ...(resolvedSendSessionTarget && replyCredentials === params.credentials
               ? { resolvedSessionTarget: resolvedSendSessionTarget } : {}),
             ...(recipient?.kind === 'execution_run' ? { recipient } : {}),
@@ -668,6 +669,11 @@ export function createCliMessageActionDeps(
           if (blocked) {
             await release();
             return blocked;
+          }
+          if (observed.pendingSendToolOutcome) {
+            await release();
+            return { status: 'replied', localId: admission.localId, outcome: observed.pendingSendToolOutcome,
+              ...(observed.inputMessageRef ? { inputMessageRef: observed.inputMessageRef } : {}) };
           }
           const result = observed.result;
           const saved = observed.replyOutcome;

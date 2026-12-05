@@ -21,6 +21,8 @@ import {
 import type { ToolNormalizationSourceV3 } from '@happier-dev/protocol/tools/v2/meta';
 import type { SessionPermissionDecisionRequest } from '@happier-dev/plugin-sdk/sessions';
 import { resolveProviderPermissionForHappierAction } from '@/agent/tools/happierTools/resolveHappierActionForMcpToolName';
+import { SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { formatMcpToolWireNameV1 } from '@happier-dev/protocol/mcp/servers/tools/mcpToolIdentityV1';
 import type { AccountSettings, CodingPromptBehaviorV1 } from '@happier-dev/protocol';
 import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE } from '@happier-dev/protocol/sessions/permissions/v1';
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
@@ -292,6 +294,17 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
       } : {}),
     });
     if (happierActionPermission.decision) {
+      if (happierActionPermission.decision === 'denied'
+        && happierActionPermission.actionId === SESSION_PENDING_SEND_NOW_ACTION_ID_V1
+        && effective.authority === 'admittedSessionInputV1'
+        && context?.causalPermissionAuthority?.admittedPermissionCeiling === 'read-only'
+        && toolName.startsWith(formatMcpToolWireNameV1('happier', ''))
+        && this.readMcpToolPolicyContext(context)?.hasManagedHappierMcp
+        && !context?.mcpToolPolicy?.selectedTool) {
+        // The mounted bridge reports the ceiling as a correlated MCP result.
+        // Action execution and any approval remain subject to its ingress guard.
+        return resolveNativePermissionImmediateDecision({ decision: 'approved' }, context?.nativeChoices, 'managed_mcp_transport');
+      }
       // Happier Actions enforce their own enablement, authorization, and
       // configurable confirmation. The provider layer only applies the
       // effective permission-mode ceiling before delegating to that owner.

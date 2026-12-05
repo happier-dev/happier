@@ -16,6 +16,8 @@ import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture }
 import { createDaemonSessionAccountActionExecutor } from '@/daemon/agentRuntime/createDaemonSessionAccountActionExecutor';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { prepareAcpTranscriptDispatch } from '@/api/session/outbound/transcriptDispatch';
+import { resolveAcpSessionMessageRole } from '@/api/session/messageRole/resolveAcpSessionMessageRole';
 import { createCliActionDeps } from './createCliActionDeps';
 import { SessionMessageSendResultV1Schema, SessionInputRequestV2Schema, deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { WorkflowAcceptedAuthorizationV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -554,6 +556,80 @@ describe('CLI host Message admission', () => {
           ? { kind: 'cancelled', partialText: 'Stopped partial', messageRef: { messageId: 'partial-row' } } : { kind: 'pass' } });
     expect(observations).toEqual([{ kind: 'inline' }]);
     expect(content).toMatchObject({ t: 'plain', v: { meta: { happierInputRequestV1: { replyIntent: { mode: 'wait' } } } } });
+  });
+
+  it.each(['refusal', 'approval', 'other-turn'] as const)('settles a Pending Send tool %s from the accepted turn without consuming an answer', async scenario => {
+    const sessionId = 'cmv3hostadmissionaaaaaaaaa';
+    const localId = 'original-pending-wait';
+    const createdAt = Date.now();
+    const progress = { v: 1, mode: 'wait', acceptedTurnId: 'approved-input-turn', disposition: 'observing' } as const;
+    const socket = createApiSessionSocketStub({ connected: true });
+    sockets.connect.mockImplementation(() => ({ socket, transport: createSocketTransportAdapter(socket as never) }));
+    let content: unknown;
+    const observations: unknown[] = [];
+    const approval = { kind: 'approval_request_created', actionId: 'session.pending.sendNow', artifactId: 'guest-approval' } as const;
+    const result = scenario === 'approval' ? approval : { errorCode: 'permission_exceeds_ceiling', error: 'Unavailable in read-only mode' };
+    const toolCaches = {
+      toolCallCanonicalNameByProviderAndId: new Map<string, { rawToolName: string; canonicalToolName: string }>(),
+      permissionToolCallRawInputByProviderAndId: new Map<string, unknown>(),
+      toolCallInputByProviderAndId: new Map<string, unknown>(),
+    };
+    const toolRow = (seq: number, turnId: string, body: Parameters<typeof prepareAcpTranscriptDispatch>[0]['body']) => {
+      const prepared = prepareAcpTranscriptDispatch({
+        ...toolCaches, provider: 'claude', source: { protocol: 'native', agent: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        body, localId: `local-${seq}`, meta: { source: 'runtime', runtimeTurnId: turnId, runtimeEventKind: body.type },
+      });
+      return {
+        id: `row-${seq}`, seq, localId: prepared.localId, createdAt, updatedAt: createdAt,
+        messageRole: resolveAcpSessionMessageRole(prepared.normalizedBody), sidechainId: prepared.sidechainId,
+        content: { t: 'plain', v: prepared.content },
+      };
+    };
+    const toolTurn = scenario === 'other-turn' ? 'different-turn' : progress.acceptedTurnId;
+    const rows = [
+      toolRow(6, toolTurn, { type: 'tool-call', id: 'tool-call-row', callId: 'pending-call', name: 'mcp__happier__session_pending_send_now',
+        input: { sessionId: 'distinct-session', localId: 'held-input', deliveryIntent: 'deliver_and_resume' } }),
+      toolRow(7, toolTurn, { type: 'tool-result', id: 'tool-result-row', callId: 'pending-call', isError: scenario !== 'approval',
+        output: { content: JSON.stringify(result) } }),
+    ];
+    http.get.mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (url.endsWith('/messages/reply-capability')) return { status: 200, data: { v: 1, protocolVersions: [1] } };
+      if (url.endsWith(`/messages/by-local-id/${localId}/reply`)) return { status: 200, data: { v: 1, status: 'available', progress } };
+      if (url.endsWith(`/messages/by-local-id/${localId}`)) return { status: 200, data: { message: {
+        id: 'committed-input', seq: 5, localId, sidechainId: null, content, createdAt, updatedAt: createdAt,
+      } } };
+      if (url.includes('/messages?')) {
+        const query = new URL(url).searchParams;
+        expect(query.get('role')).toBe('event');
+        expect(query.get('scope')).toBe('main');
+        const afterSeq = Number(query.get('afterSeq'));
+        return { status: 200, data: { hasMore: false, messages: rows.filter(row => row.seq > afterSeq) } };
+      }
+      if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, active: true, encryptionMode: 'plain', metadata: '{}',
+      }) } };
+      throw new Error(`Unexpected HTTP read: ${url}`);
+    });
+    http.post.mockImplementation(async (url: string, body: { content?: unknown }) => {
+      if (url.endsWith('/pending')) { content = body.content; return { status: 200, data: { didWrite: true, terminal: false } }; }
+      observations.push(body);
+      return { status: 200, data: { v: 1, ok: true, progress: { ...progress, disposition: 'released' } } };
+    });
+    const deps = createCliActionDeps({ token: 'test-account-token', sessionId, mode: 'plain', ctx: null,
+      credentials: { token: 'test-account-token', encryption: null } });
+    const sent = await deps.sessionSendMessage({ sessionId, localId, message: 'Dispatch Pending Send.', reply: 'wait', timeoutSeconds: 1,
+      callerSurface: 'cli', actionCaller: { kind: 'host' }, context: { surface: 'cli', authority: 'present_user' },
+      requestedAction: { v: 1, kind: 'enqueue' } });
+    if (scenario === 'other-turn') {
+      expect(sent).toMatchObject({ ok: false, errorCode: 'session_reply_timeout' });
+    } else {
+      expect(sent).toMatchObject({ status: 'replied', localId, inputMessageRef: { messageId: 'committed-input' },
+        outcome: scenario === 'approval' ? { kind: 'waiting_for_approval', approval }
+          : { kind: 'action_refused', actionId: 'session.pending.sendNow', code: 'permission_exceeds_ceiling' } });
+      expect(SessionMessageSendResultV1Schema.parse(sent)).toEqual(sent);
+    }
+    expect(observations).toEqual([{ kind: 'release' }]);
   });
 
   it('returns the accepted failed turn typed runtime cause with an ordinary CLI reply wait', async () => {

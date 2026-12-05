@@ -299,6 +299,15 @@ it from the same original. Earlier daemons omitting it settle as before. Matchin
 0.3 readers are required for typed failed reply custody; earlier strict readers
 cannot read the extended failure outcome. No database migration is needed.
 
+## Pending Send tool outcomes (unreleased 0.3)
+
+A waiting Session Send can return `action_refused` or `waiting_for_approval`
+when its accepted turn records the corresponding Pending Send tool result.
+The second outcome carries the existing approval receipt. Original-input
+reply custody and the transcript format keep their existing shapes. Use a
+matching 0.3 result reader for these two outcomes, as earlier strict readers
+may reject the added variants.
+
 ## Stopped Session Send after Machine access withdrawal (unreleased 0.3)
 
 Home can include the existing `access_removed` Action cause and its request

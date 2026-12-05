@@ -21,6 +21,9 @@ import {
 } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { createHappierActionIngressExecutor } from '@/agent/permissions/happierActionPermission';
+import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
+import { createNativeAgentSessionServices } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionInteractions';
+import { createNativeAgentSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionHostServiceOwners';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { AgentRuntimeDaemonServiceRequestV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
@@ -30,7 +33,13 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { registerHappierMcpBuiltInTools, type ToolRegistrar } from '@/mcp/server/registerHappierMcpBuiltInTools';
+import type { AgentRuntimeContext, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createClaudeNativePermissionEngine } from '../../../../../packages/plugins/claude/src/agent/permissions/nativePermissionEngine';
+import { createEventsFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture } from '../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
+import { createClaudeNativeSessionRuntimeFromOperations } from '../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
+import { createClaudeAgentSdkTurnOperations } from '../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
 
 import { createDaemonSessionAccountActionExecutor } from './createDaemonSessionAccountActionExecutor';
 
@@ -66,6 +75,107 @@ const heldInput = {
   localId: 'held-input',
   deliveryIntent: 'deliver_and_resume',
 };
+const pendingToolName = 'session_pending_send_now';
+
+async function dispatchClaudePendingTool(
+  mode: 'default' | 'read-only',
+  settings: ActionsSettingsV1,
+  bridge: ReturnType<typeof createActionToolExecutorBridge>,
+) {
+  const tools = new Map<string, Parameters<ToolRegistrar['registerTool']>[2]>();
+  const mounted = registerHappierMcpBuiltInTools({
+    registerTool: (name, _meta, handler) => { tools.set(name, handler); },
+  }, {
+    sessionId, surface: 'agent', actionsSettings: settings,
+    deps: { ...bridge, changeTitle: async () => { throw new Error('Unexpected title change'); } },
+  });
+  const launch = { command: 'fixture-happier-mcp' };
+  const readContext = () => ({ catalog: null, mcpServerIdentities: {}, hasManagedHappierMcp: true as const });
+  const session = createMutableApiSessionClientFixture({ sessionId });
+  const permissionHandler = new ProviderEnforcedPermissionHandler(session, {
+    logPrefix: '[Claude Pending Send]', getMcpToolContext: readContext, getWorkspaceWrites: () => 'allow',
+  });
+  permissionHandler.setPermissionMode(mode);
+  const lifetime = new AbortController();
+  const services = createNativeAgentSessionServices({
+    sessionId, permissionHandler, pluginId: 'happier.agent.claude', contributionId: 'claude',
+    runtimeId: 'team-claude', occurrenceId: 'team-claude-occurrence', isCurrent: () => true, signal: lifetime.signal,
+    readActiveTurnAdmissionWitness: () => ({
+      turnId: 'turn-1', inputId: 'input-1', userMessageSeq: 5, userMessageSeqs: [5], callerPermissionMode: mode,
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: mode },
+    }),
+  });
+  const exec = createSdkExecFixture();
+  const hostOwners = createNativeAgentSessionHostServiceOwners({
+    runtimeRegistry: null,
+    identity: { pluginId: 'happier.agent.claude', agentId: 'claude', occurrenceId: 'team-claude-occurrence' },
+    backend: {
+      id: 'claude', agentId: 'claude', provenance: 'first_party', source: { kind: 'bundled' },
+      definition: { kindVersion: 1, id: 'claude', agentId: 'claude' },
+      runtimeKind: 'custom', pluginId: 'happier.agent.claude',
+    },
+    agent: {
+      id: 'claude', provenance: 'first_party', source: { kind: 'bundled' },
+      definition: { kindVersion: 1, id: 'claude', ownedBackendIds: ['claude'] },
+      pluginId: 'happier.agent.claude',
+    },
+    hostSession: { session, machineId: 'consent-machine', permissionHandler },
+    sessionId, directory: '/tmp', happyHomeDir: '/tmp', signal: lifetime.signal,
+  });
+  const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service,
+    { exec: exec.service, toolExecution: hostOwners.toolExecution });
+  const operations = createClaudeAgentSdkTurnOperations({
+    ctx, directory: '/tmp', launchEnv: {}, happierSessionId: sessionId, permissionMode: mode,
+    mcpServers: { happier: launch }, publishTranscriptMessages: true,
+    permissionEngine: createClaudeNativePermissionEngine({ services } as AgentRuntimeContext),
+  });
+  const context = { session: { services: {
+    activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+  } } } as unknown as AgentSessionRuntimeContext;
+  const runtime = createClaudeNativeSessionRuntimeFromOperations(operations, { kind: 'create', sessionId, cwd: '/tmp' }, context);
+  const events: AgentSessionRuntimeEvent[] = [];
+  const subscription = runtime.watch(event => events.push(event));
+  const toolCallId = 'seq-6-pending-tool';
+  const toolName = `mcp__happier__${pendingToolName}`;
+  try {
+    expect(mounted.toolNames).toContain(pendingToolName);
+    await runtime.send({ inputIds: ['input-1'], delivery: { kind: 'newTurn', turnId: 'turn-1' },
+      input: { text: 'Call the Pending Send tool once' } });
+    await exec.emit({ type: 'assistant', uuid: 'seq-6', message: { role: 'assistant', stop_reason: 'tool_use',
+      content: [{ type: 'tool_use', id: toolCallId, name: toolName, input: heldInput }],
+    } });
+    await exec.emit({ type: 'control_request', request_id: 'permission-6', request: {
+      subtype: 'can_use_tool', tool_name: toolName, tool_use_id: toolCallId, input: heldInput,
+    } });
+    const readControl = () => exec.written.find((record): record is { response: { response?: { behavior: string } } } =>
+      typeof record === 'object' && record !== null && Reflect.get(record, 'type') === 'control_response'
+      && Reflect.get(record, 'response')?.request_id === 'permission-6');
+    await vi.waitFor(() => expect(readControl()).toBeDefined());
+    // Vendor process boundary. Model the observed missing structured result when
+    // the native process does not dispatch the MCP call.
+    if (readControl()?.response.response?.behavior === 'allow') {
+      const call = tools.get(pendingToolName);
+      if (!call) throw new Error('Expected mounted Pending Send tool');
+      const result = await call(heldInput);
+      await exec.emit({ type: 'user', uuid: 'seq-6-result', message: { role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: toolCallId, is_error: result.isError, content: result.content }],
+      } });
+    }
+    await vi.waitFor(() => expect(events, JSON.stringify(readControl())).toContainEqual(expect.objectContaining({
+      kind: 'tool-result', turnId: 'turn-1', toolCallId,
+    })));
+    const result = events.find(event => event.kind === 'tool-result' && event.toolCallId === toolCallId);
+    if (result?.kind !== 'tool-result') throw new Error('Missing correlated Pending Send result');
+    return result;
+  } finally {
+    lifetime.abort();
+    subscription.dispose();
+    await runtime.dispose();
+    await hostOwners.dispose();
+    await permissionHandler.abortPendingRequestsAndFlush('test cleanup');
+    await session.close();
+  }
+}
 const accountAskFirst = normalizeActionsSettingsV1({
   v: 1,
   actions: { 'machines.list': { approvalRequiredSurfaces: ['agent'] } },
@@ -209,6 +319,7 @@ async function forwardSessionAction(
   tokenSalt: string,
   action: 'machines.list' | 'action.invoke' | typeof pendingSend = 'machines.list',
   permissionMode: 'default' | 'read-only' = 'default',
+  nativeDispatch = false,
 ) {
   const credentials = credentialsFor(action === pendingSend ? teamGuestId : 'owner', tokenSalt);
   const approvals: unknown[] = [];
@@ -286,7 +397,8 @@ async function forwardSessionAction(
     },
   };
   const authority = { sessionId, isCurrent: async () => true };
-  const outcome = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => {
+  let nativeResult: Awaited<ReturnType<typeof dispatchClaudePendingTool>> | undefined;
+  const outcome = await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
     if (action !== pendingSend) return execute(operation, authority);
     const ingress = createHappierActionIngressExecutor({
       callerSession: { sessionId, serverId: 'consent-home' },
@@ -298,9 +410,13 @@ async function forwardSessionAction(
       surface: 'agent',
       actionsSettings: settings,
     });
-    return bridge.executeActionByToolName('session_pending_send_now', heldInput, sessionId);
+    if (nativeDispatch) {
+      nativeResult = await dispatchClaudePendingTool(permissionMode, settings, bridge);
+      return null;
+    }
+    return bridge.executeActionByToolName(pendingToolName, heldInput, sessionId);
   });
-  return { outcome, approvals, listed, deliveries };
+  return { outcome, approvals, listed, deliveries, nativeResult };
 }
 
 describe('Session approval rows on Actions the Session forwards to the daemon', () => {
@@ -376,6 +492,24 @@ describe('Team guest forwarding held Pending delivery to the shared approval own
   const pendingToolSettings = normalizeActionsSettingsV1({
     v: 1,
     actions: { [pendingSend]: { toolExposureModes: { agent: 'direct' } } },
+  });
+
+  it.each(['read-only', 'default'] as const)('returns a correlated Pending call result to a %s Team guest through Claude dispatch', async mode => {
+    serveSession({ boundSessionId: sessionId, actionId: pendingSend, mode: 'ask_first' });
+    const { nativeResult, deliveries } = await forwardSessionAction(
+      pendingToolSettings, `native-pending-${mode}`, pendingSend, mode, true,
+    );
+    const { items } = await listPendingApprovals(teamGuestId);
+    if (mode === 'read-only') {
+      expect(nativeResult).toMatchObject({ isError: true });
+      expect(JSON.stringify(nativeResult?.output)).toContain('permission_exceeds_ceiling');
+      expect(items).toEqual([]);
+    } else {
+      expect(items).toMatchObject([{ actionId: pendingSend, status: 'open' }]);
+      expect(JSON.stringify(nativeResult?.output)).toContain('approval_request_created');
+      expect(JSON.stringify(nativeResult?.output)).toContain(items[0]!.artifactId);
+    }
+    expect(deliveries).toEqual([]);
   });
 
   it('holds a Pending delivery for the proposing Team guest when the source Session asks first', async () => {

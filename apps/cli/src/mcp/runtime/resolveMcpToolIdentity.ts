@@ -8,6 +8,8 @@ import type { McpServerIdentity } from './assignMcpWireNames';
 export type McpToolPolicyContext = Readonly<{
   catalog: McpServerCatalogSnapshotV1 | null;
   mcpServerIdentities: Readonly<Record<string, McpServerIdentity>>;
+  /** The Session launch mounted its own reserved Happier MCP bridge. */
+  hasManagedHappierMcp?: true;
   /** The captured catalog owner's existing demand/in-flight admission. */
   prepareCatalog?: () => Promise<unknown>;
 }>;
