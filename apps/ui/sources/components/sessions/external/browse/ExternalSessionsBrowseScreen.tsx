@@ -73,6 +73,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
 import { NavigationBackChromeProvider } from '@/components/ui/layout/NavigationBackChrome';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
+import { FloatingChromeClearedFrame } from '@/components/ui/layout/FloatingChromeClearedFrame';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { useConversationSearch } from '@/sync/domains/search/useConversationSearch';
@@ -999,79 +1000,83 @@ export const ExternalSessionsBrowseScreen = React.memo((props: Readonly<{
                         <PageHeader testID="external-sessions-browse:title" title={t('externalSessions.browseHeaderTitle')} alwaysShowBack />
                     </NavigationBackChromeProvider>
                 ) : null}
-                <ExternalSessionBrowseCandidatesList
-                    candidates={candidates}
-                    loading={loading}
-                    error={error}
-                    offline={selectedMachineIsOffline}
-                    nextCursor={nextCursor}
-                    paginationRequestKey={paginationRequestKey}
-                    loadingMore={loadingMore}
-                    searchAugmenting={searchAugmenting}
-                    searchIncomplete={searchIncomplete}
-                    annotationsIncomplete={annotationsIncomplete}
-                    cancelled={cancelled}
-                    linkingSessionId={linkingSessionId}
-                    deletingCandidateKey={deletingCandidateKey}
-                    candidateDeleteSupported={candidateDeleteSupported}
-                    candidateActionsDisabled={!candidateActionsAllowed}
-                    interaction={interaction}
-                    agentIdentity={selectedAgentIdentity}
-                    agentLabel={selectedAgentProjection?.title ?? null}
-                    machineLabel={selectedMachineLabel}
-                    machineHomeDir={selectedMachineHomeDir}
-                    sourceLabel={selectedSourceLabel}
-                    projectionPhase={daemonMergedProjection.phase === 'idle'
-                        ? 'ready'
-                        : daemonMergedProjection.phase}
-                    projectionFailureReason={daemonMergedProjection.failureReason}
-                    browseCapabilityAvailable={browseProviderIds.length > 0}
-                    scope={browseScope}
-                    filters={filters}
-                    bandTrailing={bandTrailing}
-                    searchTargetRow={phone ? searchTargetControl : undefined}
-                    searchPlaceholder={searchPlaceholder}
-                    alternativeAgent={alternativeAgent}
-                    searchQuery={searchQuery}
-                    searchTarget={searchTarget}
-                    contentSearchSupported={contentSearchSupported || contentIndexReady || contentCandidates.length > 0}
-                    contentSearchExplicitlyUnsupported={contentSearchCapability === false && !contentIndexReady}
-                    contentSearchSubmitted={contentSearchSubmitted}
-                    contentScanAvailable={contentScanAvailable}
-                    {...(contentOnDemandOff ? { onOpenContentSearchSettings: () => {
-                        if (props.closeButton) onRequestClose();
-                        router.push(SETTINGS_ROUTES.search as never);
-                    } } : {})}
-                    contentCoverageLabel={contentCoverageLabel}
-                    contentCoverage={contentCoverage}
-                    onSearchSubmit={handleContentSearchSubmit}
-                    onSearchQueryChange={handleSearchQueryChange}
-                    selectionAuthorityGeneration={candidateActionAuthorityGeneration}
-                    onSelectCandidate={(candidate, selectionAuthorityGeneration) => {
-                        void handleOpenCandidate(candidate, selectionAuthorityGeneration);
-                    }}
-                    {...(candidateDeleteSupported
-                        ? {
-                            onDeleteCandidate: (
-                                candidate: ExternalSessionBrowseCandidate,
-                                selectionAuthorityGeneration: number,
-                            ) => {
-                                void handleDeleteCandidate(candidate, selectionAuthorityGeneration);
-                            },
-                        }
-                        : {})}
-                    onLoadMore={() => { void loadMore(); }}
-                    onStopContentSearch={stopContentSearch}
-                    onRetry={searchTarget === 'content' && contentFailure?.retryable === false ? undefined : () => {
-                        if (daemonMergedProjection.phase !== 'ready' && effectiveSelectedMachineId) {
-                            setDaemonProjectionRefreshKey((current) => current + 1);
-                            return;
-                        }
-                        void (searchTarget === 'content' && contentFailure ? contentResults.loadMore(contentFailure)
-                            : nextCursor ? loadMore() : reload());
-                    }}
-                    onRequestClose={onRequestClose}
-                />
+                {/* The list owns its scrolling, so on a phone its rows and key hints stop above the floating tab bar
+                    (in a dialog this clears nothing). */}
+                <FloatingChromeClearedFrame style={styles.root}>
+                    <ExternalSessionBrowseCandidatesList
+                        candidates={candidates}
+                        loading={loading}
+                        error={error}
+                        offline={selectedMachineIsOffline}
+                        nextCursor={nextCursor}
+                        paginationRequestKey={paginationRequestKey}
+                        loadingMore={loadingMore}
+                        searchAugmenting={searchAugmenting}
+                        searchIncomplete={searchIncomplete}
+                        annotationsIncomplete={annotationsIncomplete}
+                        cancelled={cancelled}
+                        linkingSessionId={linkingSessionId}
+                        deletingCandidateKey={deletingCandidateKey}
+                        candidateDeleteSupported={candidateDeleteSupported}
+                        candidateActionsDisabled={!candidateActionsAllowed}
+                        interaction={interaction}
+                        agentIdentity={selectedAgentIdentity}
+                        agentLabel={selectedAgentProjection?.title ?? null}
+                        machineLabel={selectedMachineLabel}
+                        machineHomeDir={selectedMachineHomeDir}
+                        sourceLabel={selectedSourceLabel}
+                        projectionPhase={daemonMergedProjection.phase === 'idle'
+                            ? 'ready'
+                            : daemonMergedProjection.phase}
+                        projectionFailureReason={daemonMergedProjection.failureReason}
+                        browseCapabilityAvailable={browseProviderIds.length > 0}
+                        scope={browseScope}
+                        filters={filters}
+                        bandTrailing={bandTrailing}
+                        searchTargetRow={phone ? searchTargetControl : undefined}
+                        searchPlaceholder={searchPlaceholder}
+                        alternativeAgent={alternativeAgent}
+                        searchQuery={searchQuery}
+                        searchTarget={searchTarget}
+                        contentSearchSupported={contentSearchSupported || contentIndexReady || contentCandidates.length > 0}
+                        contentSearchExplicitlyUnsupported={contentSearchCapability === false && !contentIndexReady}
+                        contentSearchSubmitted={contentSearchSubmitted}
+                        contentScanAvailable={contentScanAvailable}
+                        {...(contentOnDemandOff ? { onOpenContentSearchSettings: () => {
+                            if (props.closeButton) onRequestClose();
+                            router.push(SETTINGS_ROUTES.search as never);
+                        } } : {})}
+                        contentCoverageLabel={contentCoverageLabel}
+                        contentCoverage={contentCoverage}
+                        onSearchSubmit={handleContentSearchSubmit}
+                        onSearchQueryChange={handleSearchQueryChange}
+                        selectionAuthorityGeneration={candidateActionAuthorityGeneration}
+                        onSelectCandidate={(candidate, selectionAuthorityGeneration) => {
+                            void handleOpenCandidate(candidate, selectionAuthorityGeneration);
+                        }}
+                        {...(candidateDeleteSupported
+                            ? {
+                                onDeleteCandidate: (
+                                    candidate: ExternalSessionBrowseCandidate,
+                                    selectionAuthorityGeneration: number,
+                                ) => {
+                                    void handleDeleteCandidate(candidate, selectionAuthorityGeneration);
+                                },
+                            }
+                            : {})}
+                        onLoadMore={() => { void loadMore(); }}
+                        onStopContentSearch={stopContentSearch}
+                        onRetry={searchTarget === 'content' && contentFailure?.retryable === false ? undefined : () => {
+                            if (daemonMergedProjection.phase !== 'ready' && effectiveSelectedMachineId) {
+                                setDaemonProjectionRefreshKey((current) => current + 1);
+                                return;
+                            }
+                            void (searchTarget === 'content' && contentFailure ? contentResults.loadMore(contentFailure)
+                                : nextCursor ? loadMore() : reload());
+                        }}
+                        onRequestClose={onRequestClose}
+                    />
+                </FloatingChromeClearedFrame>
             </View>
         </PopoverScope>
     );

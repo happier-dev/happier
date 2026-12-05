@@ -32,6 +32,8 @@ const { DestinationInstanceHost } = await import('@/components/appShell/workspac
 const { ExternalSessionsBrowseSurface } = await import('./ExternalSessionsBrowseModal');
 const { ExternalSessionsBrowseScreen } = await import('./ExternalSessionsBrowseScreen');
 const { CustomModal } = await import('@/modal/components/CustomModal');
+const { SessionCockpitBottomChromeHeightContext } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+const { StyleSheet } = await import('react-native');
 const { storage } = await import('@/sync/domains/state/storageStore');
 beforeEach(() => {
     navigatorBoundary.rejectAmbient = false;
@@ -82,6 +84,28 @@ describe('Browse surface workspace host', () => {
         deviceState.type = 'tablet';
         expect(screen.findHostByTestId('workspace-destination-header')).not.toBeNull();
         expect(screen.findAllByTestId('external-sessions-browse:back').filter(node => typeof node.type === 'string')).toHaveLength(1);
+    });
+
+    // The phone tab bar floats over the page: the list owns its scrolling, so its rows and key hints stop above the
+    // bar instead of sliding under it (abrowse P1; design-lab-recapture-1202 P3).
+    it('stops the phone list above the floating tab bar', async () => {
+        deviceState.type = 'phone';
+        const screen = await renderScreen(<SessionCockpitBottomChromeHeightContext.Provider value={84}>
+            <DestinationInstanceHost tabId="browse" phone
+                ref={{ kind: 'browseExistingSessions', params: {} }} pathname="/external/browse" focused visible
+                navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
+                <ExternalSessionsBrowseSurface lockScope={null} onRequestClose={() => {}} />
+            </DestinationInstanceHost>
+        </SessionCockpitBottomChromeHeightContext.Provider>);
+        deviceState.type = 'tablet';
+        const list = screen.findHostByTestId('direct-session-candidates-root');
+        expect(list).not.toBeNull();
+        let cleared = 0;
+        for (let node = list!.parent; node; node = node.parent) {
+            if (typeof node.type !== 'string') continue;
+            cleared += Number(StyleSheet.flatten(node.props.style)?.paddingBottom ?? 0);
+        }
+        expect(cleared).toBe(84);
     });
 
     // A navigator screen (the native modal route, the new-session picker) has a header whose close or Back is the way out.
