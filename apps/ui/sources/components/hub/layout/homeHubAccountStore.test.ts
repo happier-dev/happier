@@ -11,6 +11,60 @@ function fixture() {
 }
 
 describe('mounted Home Account Artifact projection', () => {
+    it('shows the last verified layout before a held Artifact read and retains its identity when confirmed', async () => {
+        const { transport, owner } = fixture();
+        await owner.apply({ kind: 'setup_visibility', stepId: 'addPhone', hidden: true });
+        const layout = await owner.read();
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const store = createHomeHubAccountStore({
+            accountId: 'one',
+            transport: { ...transport, read: async (...args) => { await held; return transport.read(...args); } },
+            isCurrent: () => true,
+            execute: async intent => (await owner.apply(intent)).layout,
+            readWarmProjection: async () => ({ headerVersion: 1, bodyVersion: 1, layout }),
+        });
+        const refresh = store.refresh();
+        try {
+            await Promise.resolve();
+            expect(store.getSnapshot()).toMatchObject({ status: 'ready', hasSnapshot: true, layout, preview: true });
+            await expect(store.dispatch({ kind: 'reset' }, { rethrow: true })).rejects.toMatchObject({ code: 'home_hub_unavailable' });
+            expect(await owner.read()).toEqual(layout);
+        } finally {
+            release();
+            await refresh;
+        }
+        expect(store.getSnapshot().layout).toBe(layout);
+        expect(store.getSnapshot().preview).toBeUndefined();
+    });
+
+    it('keeps Retry available when IndexedDB returns the last layout after the live read fails', async () => {
+        const { boundary, transport, owner } = fixture();
+        await owner.apply({ kind: 'setup_visibility', stepId: 'addPhone', hidden: true });
+        const layout = await owner.read();
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        const store = createHomeHubAccountStore({
+            accountId: 'one', transport, isCurrent: () => true,
+            execute: async intent => (await owner.apply(intent)).layout,
+            async readWarmProjection() {
+                await held;
+                return { headerVersion: 1, bodyVersion: 1, layout };
+            },
+        });
+        boundary.offline(true);
+        await store.refresh();
+        expect(store.getSnapshot().status).toBe('error');
+        release();
+        await held;
+        await Promise.resolve();
+        expect(store.getSnapshot()).toMatchObject({ status: 'error', preview: true, layout });
+        boundary.offline(false);
+        await store.retry();
+        expect(store.getSnapshot()).toMatchObject({ status: 'ready', layout });
+        expect(store.getSnapshot().preview).toBeUndefined();
+    });
+
     it('publishes a group title to a newly loaded client only after its Artifact acknowledgement', async () => {
         const { transport, owner } = fixture();
         await owner.apply({ kind: 'widget_add', instance: { v: 1, id: 'checks',

@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { replayHomeCredentialMutation } from '@/auth/storage/tokenStorage';
+import { profileDefaults } from '@/sync/domains/profiles/profile';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { publishHomeAdmission, readHomeAdmissionExplicitRefusal } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
 import { createFileFindSeedHandoff } from '@/components/appShell/panes/fileFindSeedHandoff';
 import { getActiveServerSnapshot, setActiveServer } from '@/sync/domains/server/serverRuntime';
 import { removeServerProfile, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -9,7 +13,10 @@ import {
     publishAppliedActiveServerSnapshot,
 } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import {
+    activateLocalAccountPresentation,
     captureActiveServerAccountScopeLifetime,
+    readLocalAccountPresentation,
+    retireLocalAccountPresentation,
     getActiveServerAccountScope,
     retireActiveServerAccountScopeLifetime,
     selectActiveServerAccountScopeForServer,
@@ -156,4 +163,62 @@ describe('getActiveServerAccountScope', () => {
             await removeServerProfile(next.id);
         }
     });
+});
+
+describe('local Account presentation', () => {
+    const credentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWEifQ.sig', secret: 'fixture' };
+    const nextCredentials = { token: 'e30.eyJzdWIiOiJhY2NvdW50LWIifQ.sig', secret: 'fixture' };
+
+    afterEach(() => {
+        retireLocalAccountPresentation();
+        storage.setState(storage.getInitialState(), true);
+    });
+
+    it.each(['sign-out', 'revocation', '401', 'Account switch', 'Home switch'] as const)(
+        'withdraws display state on %s and keeps the live Account scope unavailable',
+        async reason => {
+            publishAppliedActiveServerRuntimeAvailability(false);
+            const first = await upsertServerProfile({ serverUrl: 'https://local-presentation.example.test' });
+            const other = await upsertServerProfile({ serverUrl: 'https://next-presentation.example.test' });
+            try {
+                await setActiveServer({ serverId: first.id });
+                const target = getActiveServerSnapshot();
+                const scope = { serverId: target.serverId, accountId: 'account-a' };
+                const presentation = {
+                    target, settingsScope: scope, profileScope: scope, settings: settingsDefaults,
+                    profile: { ...profileDefaults, id: scope.accountId },
+                };
+                activateLocalAccountPresentation({
+                    ...presentation, profileScope: { ...scope, accountId: 'account-b' },
+                }, credentials);
+                expect(readLocalAccountPresentation()).toBeNull();
+                activateLocalAccountPresentation(presentation, credentials);
+                expect(readLocalAccountPresentation()).toBe(presentation);
+                expect(getActiveServerAccountScope()).toBeNull();
+                expect(captureActiveServerAccountScopeLifetime()).toBeNull();
+
+                replayHomeCredentialMutation({ kind: 'credentials_removed', serverId: other.id, serverUrl: other.serverUrl });
+                expect(readLocalAccountPresentation()).toBe(presentation);
+
+                if (reason === 'Home switch') {
+                    await setActiveServer({ serverId: other.id });
+                } else if (reason === 'Account switch') {
+                    replayHomeCredentialMutation({ ...target, kind: 'credentials_set', credentials: nextCredentials });
+                } else if (reason === 'sign-out') {
+                    replayHomeCredentialMutation({ ...target, kind: 'credentials_removed' });
+                } else if (reason === 'revocation') {
+                    publishHomeAdmission(target, { kind: 'auth_failed', code: 'credential_scope_retired', retryable: false }, scope.accountId);
+                } else {
+                    const refusal = await readHomeAdmissionExplicitRefusal(Response.json({}, { status: 401 }));
+                    if (!refusal) throw new Error('Expected HTTP 401 to refuse admission.');
+                    publishHomeAdmission(target, refusal, scope.accountId);
+                }
+                expect(readLocalAccountPresentation()).toBeNull();
+                expect(captureActiveServerAccountScopeLifetime()).toBeNull();
+            } finally {
+                await removeServerProfile(other.id);
+                await removeServerProfile(first.id);
+            }
+        },
+    );
 });

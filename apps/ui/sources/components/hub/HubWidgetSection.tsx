@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { resolveHomeHubCardPresentation } from '@/components/hub/HomeHubSectionList';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { WorkspaceLocalChromeContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
 import { useLayoutPresentationActive, usePresentedValue } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import { useAppShellPluginUiProjection, useAppShellPluginUiProjectionCurrentness } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -73,10 +74,13 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
     sectionHost?: boolean;
     /** The move handle shows (Home is being customized); in view mode a hover pointer drags the card itself. */
     showGrip?: boolean;
+    preview?: boolean;
     groupBindings?: WidgetInputBindingsV1;
     /** It follows its group's value: the source line says so instead of naming the plugin. */
     followSource?: Readonly<{ value: string; wide: boolean; /** The group's own header names the value: this widget does not repeat it. */ groupNamesValue: boolean }>;
 }>) {
+    const localChrome = React.useContext(WorkspaceLocalChromeContext);
+    const prepainting = props.preview === true || localChrome !== null;
     const focused = useIsFocused();
     const presented = useLayoutPresentationActive();
     const phone = !useIsTablet();
@@ -149,7 +153,7 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
         : null), [activate, page, pluginName]);
     const body = React.useMemo(() => ({
         kind: 'content' as const,
-        children: active ? (
+        children: active && !prepainting ? (
             // Fills the frame's body room so a state replacing the body sits balanced in the card.
             <View testID={`${props.testID}.body`} onLayout={onBodyLayout} style={{ flexGrow: 1 }}>
                 <WidgetFrameBodyCaptionContext.Provider value={setBodyCaption}>
@@ -164,7 +168,7 @@ export const HubWidgetSection = React.memo(function HubWidgetSection(props: Read
             // The body's last height, so leaving and returning never moves the page.
             <View testID={`${props.testID}.deferred`} style={{ minHeight: lastBodyHeight.read() }} />
         ),
-    }), [active, lastBodyHeight, onBodyLayout, onDefinitionRead, props.testID, descriptor, props.instance, props.onRepairInputs, size]);
+    }), [active, prepainting, lastBodyHeight, onBodyLayout, onDefinitionRead, props.testID, descriptor, props.instance, props.onRepairInputs, size]);
 
     const settledMatch = React.useMemo<EntityDropSettledMatch>(() => ({
         item: item => item.kind === 'home-section' && item.sectionId === props.instance.id,

@@ -1,3 +1,5 @@
+import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
+import { loadAccountProfile } from '@/sync/domains/state/accountProfilePersistence';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { dispatchKvFeedChanges, hasPushedSelfContainedKvCursor } from '@/sync/engine/socket/kvUpdateDispatcher';
 import { buildSessionOrganizationLabelKey } from '@/sync/domains/session/organization/keys';
@@ -282,11 +284,13 @@ import {
 } from './domains/state/sessionViewportPersistence';
 import { machineProcessesStore } from './domains/machines/processes/machineProcessesStore';
 import { machineResourceStore } from './domains/machines/resources/machineResourceStore';
+import { formatAccountDisplayName } from './domains/account/formatAccountDisplayName';
 import {
     captureActiveServerAccountScopeCurrentness,
     captureActiveServerAccountScopeLifetime,
     getActiveServerAccountScope,
     retireActiveServerAccountScopeLifetime,
+    activateLocalAccountPresentation,
     selectActiveServerAccountScopeForServer,
 } from './domains/scope/activeServerAccountScope';
 import {
@@ -3238,6 +3242,21 @@ class Sync {
         }
         setWarmCacheAccountScope(accountId);
         this.hydrateWarmCachesForActiveServer({ serverId, accountId, preserveFetchedState: true });
+        if (settingsScope) {
+            const profile = loadAccountProfile(settingsScope);
+            const persisted = loadAccountSettings(settingsScope);
+            if (profile.id === accountId && persisted.version !== null) {
+                const settings = settingsParse(persisted.settings);
+                activateLocalAccountPresentation({
+                    target: target ?? getActiveServerSnapshot(),
+                    settingsScope,
+                    profileScope: settingsScope,
+                    settings: { tabBarSize: settings.tabBarSize, tabBarShowLabels: settings.tabBarShowLabels },
+                    profile: { id: profile.id, avatarThumbhash: profile.avatar?.thumbhash,
+                        displayName: formatAccountDisplayName(profile) },
+                }, credentials);
+            }
+        }
     }
 
     private hydrateWarmCachesForActiveServer(options?: Readonly<{

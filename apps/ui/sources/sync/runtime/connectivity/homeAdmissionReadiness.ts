@@ -11,6 +11,8 @@ import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from 
 import type { AccountEncryptionCurrentnessErrorResponse } from '@happier-dev/protocol/account/encryptionMode';
 
 import { HappyError } from '@/utils/errors/errors';
+import { retireLocalAccountPresentation } from '@/sync/domains/scope/activeServerAccountScope';
+import { retireHomeHubLayoutWarmCache } from '@/sync/domains/state/warmCachePersistence';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import type { AppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import type { HomeAdmissionSnapshot } from '@/sync/store/domains/realtime';
@@ -111,6 +113,12 @@ export function clearHomeAdmission(): void {
 export function publishHomeAdmission(
     { serverId, serverUrl, generation }: AppliedActiveServerSnapshot,
     verdict: HomeAdmissionVerdict,
+    accountId?: string,
 ): void {
-    readRegisteredStorageState()?.setHomeAdmission({ target: { serverId, serverUrl, generation }, verdict });
+    const target = { serverId, serverUrl, generation };
+    if (verdict.kind === 'auth_failed') {
+        retireLocalAccountPresentation(target);
+        if (accountId) retireHomeHubLayoutWarmCache(serverId, accountId);
+    }
+    readRegisteredStorageState()?.setHomeAdmission({ target, verdict });
 }

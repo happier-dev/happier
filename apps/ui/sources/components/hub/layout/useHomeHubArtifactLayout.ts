@@ -6,8 +6,12 @@ import { useOptionalAuth } from '@/auth/context/AuthContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { storage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
-import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import {
+    readLocalAccountPresentation, subscribeLocalAccountPresentation,
+    type ActiveServerAccountScopeLifetime, type LocalAccountPresentation,
+} from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { loadHomeHubLayoutWarmCache, peekHomeHubLayoutWarmCache, saveHomeHubLayoutWarmCache } from '@/sync/domains/state/warmCachePersistence';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { InvalidateSync } from '@/utils/sessions/sync';
@@ -26,7 +30,10 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 
 type Store = ReturnType<typeof createHomeHubAccountStore> & { retain(): () => void; isCurrent(): boolean };
 const stores = new WeakMap<ActiveServerAccountScopeLifetime, WeakMap<AuthCredentials, Store>>();
+const prepaintStores = new WeakMap<LocalAccountPresentation, Store>();
 const demoStores = new WeakMap<ActiveServerAccountScopeLifetime, Store>();
+const noPresentation = () => null;
+const ignorePresentation = () => () => {};
 const refuse = async (): Promise<never> => { throw new Error('Home Account unavailable'); };
 const unavailable = createHomeHubAccountStore({ accountId: 'unavailable', transport: { read: refuse, create: refuse, update: refuse }, isCurrent: () => false, execute: refuse });
 
@@ -59,9 +66,33 @@ function getDemoHomeHubStore(lifetime: ActiveServerAccountScopeLifetime): Store 
     return mounted;
 }
 
-function useHomeHubAccountStore(enabled = true) {
+function getPrepaintHomeHubStore(presentation: LocalAccountPresentation): Store {
+    const existing = prepaintStores.get(presentation);
+    if (existing) return existing;
+    const { serverId, accountId } = presentation.profileScope;
+    const isCurrent = () => readLocalAccountPresentation() === presentation;
+    const domain = createHomeHubAccountStore({
+        accountId, isCurrent, transport: { read: refuse, create: refuse, update: refuse }, execute: refuse,
+        initialProjection: peekHomeHubLayoutWarmCache(serverId, accountId),
+        readWarmProjection: () => loadHomeHubLayoutWarmCache(serverId, accountId, isCurrent),
+    });
+    const mounted: Store = {
+        ...domain, isCurrent,
+        retain() { void domain.prepaint(); return () => {}; },
+        dispatch: refuse, retry: refuse,
+    };
+    prepaintStores.set(presentation, mounted);
+    return mounted;
+}
+
+function useHomeHubAccountStore(enabled = true, prepaint = false) {
     const credentials = useOptionalAuth()?.credentials ?? null;
     const lifetime = useActiveServerAccountScopeLifetime();
+    const presentation = React.useSyncExternalStore(
+        prepaint ? subscribeLocalAccountPresentation : ignorePresentation,
+        prepaint ? readLocalAccountPresentation : noPresentation,
+        noPresentation,
+    );
     const scope = lifetime?.scope ?? null;
     const server = useActiveServerSnapshot(enabled && credentials !== null);
     let store: Store | typeof unavailable = unavailable;
@@ -112,12 +143,18 @@ function useHomeHubAccountStore(enabled = true) {
                             run: () => { if (isCurrent()) router.push(buildApprovalHref(id, scope.serverId)); } } });
                 }
             });
-            const domain = createHomeHubAccountStore({ accountId: scope.accountId, transport, isCurrent, execute: async intent => {
-                if (!isCurrent()) throw new Error('Home Account scope retired');
-                const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-                return executeHomeHubLayoutIntent({ intent, scope, transport, execute: createDefaultActionExecutor().execute,
-                    signal: controller.signal, onApprovalPending: approval.requestApproval });
-            } });
+            const domain = createHomeHubAccountStore({
+                accountId: scope.accountId, transport, isCurrent,
+                initialProjection: peekHomeHubLayoutWarmCache(scope.serverId, scope.accountId),
+                readWarmProjection: () => loadHomeHubLayoutWarmCache(scope.serverId, scope.accountId, isCurrent),
+                persistProjection: projection => { void saveHomeHubLayoutWarmCache(scope.serverId, scope.accountId, projection, isCurrent); },
+                execute: async intent => {
+                    if (!isCurrent()) throw new Error('Home Account scope retired');
+                    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+                    return executeHomeHubLayoutIntent({ intent, scope, transport, execute: createDefaultActionExecutor().execute,
+                        signal: controller.signal, onApprovalPending: approval.requestApproval });
+                },
+            });
             let references = 0;
             let detach: (() => void) | null = null;
             const artifactId = buildHomeHubArtifactIdV1(scope.accountId);
@@ -163,16 +200,20 @@ function useHomeHubAccountStore(enabled = true) {
             byCredentials.set(credentials, mounted);
         }
         store = mounted;
+    } else if (enabled && prepaint && presentation && presentation.profileScope.accountId === accountId
+        && presentation.target.serverId === server.serverId && presentation.target.generation === server.generation
+        && presentation.target.serverUrl === server.serverUrl) {
+        store = getPrepaintHomeHubStore(presentation);
     }
     React.useEffect(() => 'retain' in store ? store.retain() : undefined, [store]);
     return store;
 }
 
 /** Home content and setup dismissals ignore write-only presentation changes. */
-export function useHomeHubArtifactLayout(enabled = true) {
-    const store = useHomeHubAccountStore(enabled);
+export function useHomeHubArtifactLayout(enabled = true, prepaint = false) {
+    const store = useHomeHubAccountStore(enabled, prepaint);
     const select = useShallow((state: ReturnType<typeof store.getSnapshot>) => ({
-        layout: state.layout, status: state.status, hasSnapshot: state.hasSnapshot,
+        layout: state.layout, status: state.status, hasSnapshot: state.hasSnapshot, preview: state.preview === true,
         errorCode: state.errorCode, failedIntent: state.failedIntent,
     }));
     const getSnapshot = React.useCallback(() => select(store.getSnapshot()), [select, store]);
@@ -190,8 +231,8 @@ export function useHomeHubBuiltinWidgetShown(id: string): boolean {
     const getSnapshot = React.useCallback(() => {
         // Until the Account's own layout has been read, whether a widget shows is not known: say no, so a
         // section never drops a step on the strength of the default layout alone.
-        const { layout, hasSnapshot } = store.getSnapshot();
-        if (!hasSnapshot) return false;
+        const { layout, hasSnapshot, preview } = store.getSnapshot();
+        if (!hasSnapshot || preview) return false;
         const hidden = new Set(layout.hidden);
         return flattenWidgetLayoutWidgetsV1(layout.items).some(({ instance }) =>
             instance.definition.kind === 'builtin' && instance.definition.id === id && !hidden.has(instance.id));

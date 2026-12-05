@@ -6,7 +6,7 @@ import { afterAll, expect, it, vi } from 'vitest';
 import { createDeferred, renderScreen } from '@/dev/testkit';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
@@ -371,3 +371,99 @@ it('shows the startup state, then the Home Retry, while the first Account waits 
         await (await restoration).dispose();
     }
 });
+
+it.each(['/', '/settings', '/session/held-session'])(
+    'keeps the addressed workspace mounted and pending at %s until the Home verifies the Account',
+    async pathname => {
+        const { loadAccountSettings, saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+        const { loadAccountProfile, saveAccountProfile } = await import('@/sync/domains/state/accountProfilePersistence');
+        const { settingsDefaults } = await import('@/sync/domains/settings/settings');
+        const { captureActiveServerAccountScopeLifetime, readLocalAccountPresentation } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { WorkspaceLocalChromeContext } = await import('./WorkspaceRouteHostingContext');
+        const { useDestinationRouter } = await import('./DestinationInstanceHost');
+        const { router: expoRouter } = await import('expo-router');
+        const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+        const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+        const accountId = 'held-verification';
+        const credentials = {
+            token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+            secret: Buffer.alloc(32, 43).toString('base64url'),
+        };
+        const serverIdentityId = 'srv_held_verification';
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        const previousHref = window.location.href;
+        navigation.pathname = pathname;
+        window.history.replaceState(null, '', pathname);
+        const account = await restoreServerAccountForTest({
+            serverUrl: 'https://held-verification.example.test',
+            accountId, credentials, serverIdentityId, retainFailedColdRestore: true,
+            async prepareHome(home) {
+                const scope = { serverId: getServerProfileById(home.id)?.serverIdentityId ?? home.id, accountId };
+                saveAccountProfile(scope, { ...profileDefaults, id: accountId, name: 'Cached name' });
+                saveAccountSettings(scope, { ...settingsDefaults, tabBarSize: 'large' }, 1);
+            },
+            async request(input, init) {
+                const path = new URL(String(input)).pathname;
+                if (path === '/v1/account/encryption/currentness') {
+                    entered.resolve();
+                    await release.promise;
+                    return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
+                }
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
+                if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+                if (path === '/v2/account/settings') return Response.json({ content: null, version: 1 });
+                if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
+                return createEmptyAccountBootstrapHttpResponse(path, init);
+            },
+        });
+        let mounts = 0;
+        function Probe() {
+            const chrome = React.useContext(WorkspaceLocalChromeContext);
+            const state = useOptionalWorkspaceNavigation();
+            const router = useDestinationRouter();
+            React.useEffect(() => { mounts++; }, []);
+            return React.createElement('PrepaintProbe', {
+                chrome, inputPending: state?.inputPending, requestNavigation: () => router.replace('/search'),
+            });
+        }
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            await entered.promise;
+            const persistedScope = { serverId: getActiveServerSnapshot().serverId, accountId };
+            expect(loadAccountProfile(persistedScope).id).toBe(accountId);
+            expect(loadAccountSettings(persistedScope).version).toBe(1);
+            expect(readLocalAccountPresentation()).toMatchObject({
+                profileScope: { serverId: account.serverId, accountId },
+                settings: { tabBarSize: 'large' },
+            });
+            screen = await renderScreen(<InjectedAuthProvider credentials={account.credentials}>
+                <AppShellPluginUiProjectionProvider><WorkspaceAppShellProvider><Probe /></WorkspaceAppShellProvider></AppShellPluginUiProjectionProvider>
+            </InjectedAuthProvider>);
+            const probe = screen.root.findByType('PrepaintProbe');
+            expect(probe.props.chrome).toMatchObject({ profileId: accountId, displayName: 'Cached name', settings: { tabBarSize: 'large' } });
+            expect(probe.props.inputPending).toBe(true);
+            expect(captureActiveServerAccountScopeLifetime()).toBeNull();
+            expect(screen.root.findAll(node => node.props.inert === true).length).toBeGreaterThan(0);
+            vi.mocked(expoRouter.replace).mockClear();
+            await act(async () => { probe.props.requestNavigation(); });
+            expect(expoRouter.replace).not.toHaveBeenCalled();
+
+            await act(async () => { release.resolve(); });
+            await vi.waitFor(() => {
+                expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe(accountId);
+                expect(screen?.root.findByType('PrepaintProbe').props.inputPending).toBe(false);
+            });
+            expect(readLocalAccountPresentation()).toBeNull();
+            expect(screen.root.findAll(node => node.props.inert === true)).toHaveLength(0);
+            expect(mounts).toBe(1);
+            expect(window.location.pathname).toBe(pathname);
+        } finally {
+            release.resolve();
+            await screen?.unmount();
+            await account.dispose();
+            navigation.pathname = '/';
+            window.history.replaceState(null, '', previousHref);
+        }
+    },
+);

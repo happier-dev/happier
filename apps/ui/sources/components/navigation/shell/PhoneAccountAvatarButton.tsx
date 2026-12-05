@@ -15,6 +15,7 @@ import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback
 import { getAvatarUrl } from '@/sync/domains/profiles/profile';
 import { useProfile } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { WorkspaceLocalChromeContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
 
 /** The person's face, a breath smaller than the glyph squares beside it so the row keeps one height. */
 const AVATAR_SIZE_PX = HAPPIER_ICON_BUTTON_SIZE - 6;
@@ -39,6 +40,7 @@ const AvatarTrigger = React.memo(function AvatarTrigger(
   const imageUrl = useProfile((profile) => getAvatarUrl(profile));
   const thumbhash = useProfile((profile) => profile.avatar?.thumbhash);
   const { state } = props;
+  const localChrome = React.useContext(WorkspaceLocalChromeContext);
   return (
     <HappierPressable
       testID="main-header-account-avatar"
@@ -48,6 +50,7 @@ const AvatarTrigger = React.memo(function AvatarTrigger(
       hasPopup="dialog"
       hitTarget={HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE}
       hitReach={HIT_REACH}
+      disabled={localChrome !== null}
       onPress={state.activate}
       style={(pressState) => [
         styles.frame,
@@ -58,10 +61,10 @@ const AvatarTrigger = React.memo(function AvatarTrigger(
       ]}
     >
       <Avatar
-        id={profileId}
+        id={localChrome?.profileId ?? profileId}
         size={AVATAR_SIZE_PX}
-        imageUrl={imageUrl}
-        thumbhash={thumbhash}
+        imageUrl={localChrome ? null : imageUrl}
+        thumbhash={localChrome ? localChrome.avatarThumbhash : thumbhash}
       />
     </HappierPressable>
   );

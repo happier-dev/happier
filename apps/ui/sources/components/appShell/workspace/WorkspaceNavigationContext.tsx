@@ -37,6 +37,8 @@ export type WorkspacePhoneControls = Readonly<{
 
 export type WorkspaceNavigationContextValue = Readonly<{
     active: boolean;
+    /** Private controls are waiting for verified Account admission. */
+    inputPending?: boolean;
     /** Runtime-local app section; only explicit section activation changes it. */
     sectionPathname?: string | null;
     /** An Expo modal covers the retained destination without replacing its lifetime. */
@@ -130,7 +132,7 @@ export function WorkspaceNavigationProvider(props: React.PropsWithChildren<{
         subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     }));
     React.useLayoutEffect(() => { for (const listener of listeners) listener(); }, [listeners, props.value]);
-    const canOpen = props.value.active || props.value.ownsRoute === true || Boolean(props.value.phone);
+    const canOpen = !props.value.inputPending && (props.value.active || props.value.ownsRoute === true || Boolean(props.value.phone));
     const phone = Boolean(props.value.phone);
     const capabilities = React.useMemo(() => ({ canOpen, phone }), [canOpen, phone]);
     const { state } = props.value;

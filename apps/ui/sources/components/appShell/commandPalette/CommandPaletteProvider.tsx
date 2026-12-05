@@ -2,6 +2,7 @@ import {
     readHardwareKeyboardShortcutDelivery,
     subscribeToHardwareKeyboardPresence,
 } from '@/components/sessions/agentInput/subscribeToIosHardwareShiftEnter';
+import { useOptionalWorkspaceNavigation } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { WorkspaceKeyboardShortcuts } from '@/components/appShell/workspace/useWorkspaceKeyboardShortcuts';
 import { WorkspaceRecentPlacesBridge } from '@/components/appShell/workspace/WorkspaceRecentPlaces';
 import { CommandPalettePluginActionProjectionDemand, useCommandPalettePluginActionPresentation } from './useCommandPalettePluginActionPresentation';
@@ -136,6 +137,7 @@ const selectPaletteRouteParams = (params: Readonly<Record<string, string | strin
 });
 
 function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
+    const inputPending = useOptionalWorkspaceNavigation(state => state?.inputPending === true);
     const keyboardDeliveryAvailable = React.useSyncExternalStore(
         subscribeToHardwareKeyboardPresence,
         readHardwareKeyboardShortcutDelivery,
@@ -554,6 +556,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
     // Opening reads the latest route and Account facts when invoked; its identity must not follow them,
     // because the Search runtime and the shortcut handlers are retained by always-mounted consumers.
     const showCommandPalette = useEventCallback((initialQuery?: string, requestedScope?: UniversalSearchScopeSeed, options?: UniversalSearchOpenOptions) => {
+        if (inputPending) return;
         const activeAccountScope = captureActiveServerAccountScopeLifetime()?.scope;
         // The presented pane owns file Search, even when focus is in shell chrome.
         // Explicit callers and terminal Jump keep their addressed scope.
@@ -747,6 +750,7 @@ function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
             <KeyboardShortcutProvider
                 handlers={keyboardHandlers}
                 nativeDeliveryAvailable={keyboardDeliveryAvailable}
+                enabled={!inputPending}
             >
                 {keyboardDeliveryAvailable ? <><WorkspaceKeyboardShortcuts /><WorkspaceRecentPlacesBridge /></> : null}
                 <KeyboardCommandPaletteBridge target={keyboardCommandsRef} />

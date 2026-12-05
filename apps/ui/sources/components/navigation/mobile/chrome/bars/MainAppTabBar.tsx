@@ -10,6 +10,7 @@ import type { TabType } from '@/components/ui/navigation/tabTypes';
 import { CockpitTabBar, type CockpitTabBarTabDefinition } from './CockpitTabBar';
 import { useMainAppTabDefinitions } from './useMainAppTabDefinitions';
 import { appDestinationKeyboardCommandId } from '@/keyboard/appDestinationCommands';
+import { WorkspaceLocalChromeContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
 
 export type { TabType };
 
@@ -57,7 +58,10 @@ export const MainAppTabBar = React.memo((props: MainAppTabBarProps) => {
     const visitorKey = props.destinations?.mainVisitorKey ?? null;
     const visitor = visitorKey ? allDefinitions.find((tab) => tab.key === visitorKey) ?? null : null;
     const windowWidth = useWindowDimensions().width;
-    const baseMetrics = resolveTabBarMetrics(useSetting('tabBarSize'), useSetting('tabBarShowLabels'));
+    const localChrome = React.useContext(WorkspaceLocalChromeContext);
+    const size = useSetting('tabBarSize');
+    const showLabels = useSetting('tabBarShowLabels');
+    const baseMetrics = resolveTabBarMetrics(localChrome?.settings.tabBarSize ?? size, localChrome?.settings.tabBarShowLabels ?? showLabels);
     const destinations = props.destinations?.tabs ?? NO_DESTINATIONS;
     const accessorySize = baseMetrics.iconSize + baseMetrics.tabPaddingVertical * 2;
     const slots = definitions.length + destinations.length + (visitor ? 1 : 0) + (props.more ? 1 : 0);

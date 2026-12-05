@@ -1,5 +1,6 @@
 import { UsageSummaryCacheV1Schema, type UsageSummaryCacheV1 } from './usageSummaryCache';
 export { UsageSummaryCacheV1Schema, type UsageSummaryCacheV1 } from './usageSummaryCache';
+import { HomeHubLayoutV1Schema } from '@happier-dev/protocol/home';
 import { MMKV } from 'react-native-mmkv';
 import { ArtifactCoarseKindV1Schema } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { utf8ByteLength } from '@happier-dev/protocol/bugs/reports/utf8';
@@ -79,6 +80,7 @@ let warmCacheStorageFailureReported = false;
 function attemptWarmCacheStorage<T>(
     operation: WarmCacheStorageFailure['operation'],
     action: () => T,
+    recordKey?: string,
 ): Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; failure: WarmCacheStorageFailure }> {
     try {
         return { ok: true, value: action() };
@@ -90,6 +92,7 @@ function attemptWarmCacheStorage<T>(
                 ? 'quota_exceeded'
                 : 'storage_error',
         };
+        if (recordKey?.startsWith(HOME_HUB_LAYOUT_WARM_CACHE_PREFIX)) reportHomeLayoutCacheDrop(operation, failure.reason);
         if (!warmCacheStorageFailureReported) {
             warmCacheStorageFailureReported = true;
             // One diagnostic per process, without Account ids, cache contents or storage error prose.
@@ -271,6 +274,7 @@ const MACHINE_DISPLAY_WARM_CACHE_PREFIX = 'machine-display-warm-cache-v1';
  * unencrypted instance, so there is nothing there to retire.
  */
 const PLUGIN_UI_PROJECTION_WARM_CACHE_PREFIX = 'plugin-ui-projection-warm-cache-v1';
+const HOME_HUB_LAYOUT_WARM_CACHE_PREFIX = 'home-hub-layout-warm-cache-v1';
 const ARTIFACT_INVENTORY_WARM_CACHE_PREFIX = 'artifact-inventory-warm-cache-v1';
 
 // Header-only projection: never persist content keys, key envelopes, bodies or
@@ -316,6 +320,7 @@ subscribeHomeCredentialMutations(event => {
         const previous = homeAccountCredentialScope(event.serverId, event.previousCredentials?.token);
         const next = homeAccountCredentialScope(event.serverId, event.credentials?.token);
         if (previous && next && previous.accountId !== next.accountId) {
+            retireHomeHubLayoutWarmCache(previous.serverId, previous.accountId);
             const key = buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, previous.serverId, previous.accountId);
             if (key) {
                 forgetScopedRecord(key);
@@ -329,6 +334,7 @@ subscribeHomeCredentialMutations(event => {
         }
         return;
     }
+    retireHomeHubLayoutWarmCache(event.serverId);
     const prefixes = [ARTIFACT_INVENTORY_WARM_CACHE_PREFIX, SESSION_LIST_QUERY_WARM_CACHE_PREFIX]
         .map(prefix => `${prefix}:${event.serverId}:`);
     if (isWebRuntime() && !usesVolatileBrowserStorage()) {
@@ -620,6 +626,111 @@ export function saveUsageSummaryWarmCache(
     saveScopedRecord(buildScopedKey(USAGE_SUMMARY_WARM_CACHE_PREFIX, serverId, accountId), value);
 }
 
+const HomeHubLayoutWarmCacheSchema = z.object({
+    headerVersion: z.number().check(z.int(), z.nonnegative()),
+    bodyVersion: z.number().check(z.int(), z.nonnegative()),
+    layout: HomeHubLayoutV1Schema,
+});
+export type HomeHubLayoutWarmCache = z.infer<typeof HomeHubLayoutWarmCacheSchema>;
+
+function homeLayoutCachePrefix(serverId: string): string {
+    return `${HOME_HUB_LAYOUT_WARM_CACHE_PREFIX}:${encodeURIComponent(serverId.trim())}:`;
+}
+
+function homeLayoutCacheKey(serverId: string, accountId: string): string | null {
+    return serverId.trim() && accountId.trim() ? homeLayoutCachePrefix(serverId) + encodeURIComponent(accountId.trim()) : null;
+}
+
+function reportHomeLayoutCacheDrop(operation: WarmCacheStorageFailure['operation'], reason: string, raw?: string): void {
+    console.warn('[warm-cache] Derived Home layout record dropped.', {
+        recordKey: HOME_HUB_LAYOUT_WARM_CACHE_PREFIX, operation, reason,
+        ...(raw === undefined ? {} : { bytes: utf8ByteLength(raw) }),
+    });
+}
+
+export function peekHomeHubLayoutWarmCache(serverId: string, accountId: string): HomeHubLayoutWarmCache | null {
+    return peekScopedRecord<HomeHubLayoutWarmCache>(homeLayoutCacheKey(serverId, accountId));
+}
+
+export async function loadHomeHubLayoutWarmCache(
+    serverId: string, accountId: string, isCurrent: () => boolean,
+): Promise<HomeHubLayoutWarmCache | null> {
+    const key = homeLayoutCacheKey(serverId, accountId);
+    if (!key || usesVolatileBrowserStorage()) return null;
+    if (!isWebRuntime()) {
+        if (!getWarmCacheStorage()) reportHomeLayoutCacheDrop('read', 'storage_unavailable');
+        return loadScopedRecord(key, HomeHubLayoutWarmCacheSchema);
+    }
+    try {
+        const raw = await readBrowserRecord(key);
+        if (!isCurrent() || raw === undefined) return null;
+        const held = warmCacheSavedValueByKey.get(key);
+        if (held?.raw === null) return null;
+        if (held?.raw === raw) return held.value as HomeHubLayoutWarmCache;
+        const parsed = createStoredReadSchema(HomeHubLayoutWarmCacheSchema).parse(JSON.parse(raw));
+        warmCacheSavedValueByKey.set(key, { raw, value: parsed });
+        return parsed;
+    } catch {
+        reportHomeLayoutCacheDrop('read', 'unavailable_or_invalid');
+        return null;
+    }
+}
+
+export async function saveHomeHubLayoutWarmCache(
+    serverId: string, accountId: string, projection: HomeHubLayoutWarmCache | null, isCurrent: () => boolean,
+): Promise<void> {
+    const key = homeLayoutCacheKey(serverId, accountId);
+    if (!key || !isCurrent() || usesVolatileBrowserStorage()) return;
+    if (!isWebRuntime()) {
+        if (!getWarmCacheStorage() && projection) reportHomeLayoutCacheDrop('write', 'storage_unavailable');
+        saveScopedRecord(key, projection ?? {});
+        return;
+    }
+    let raw: string | undefined;
+    try {
+        raw = projection ? JSON.stringify(projection) : undefined;
+        await updateBrowserRecords([key], current => ({
+            values: isCurrent() && current.get(key) !== raw ? new Map([[key, raw]]) : new Map(),
+            result: undefined,
+        }));
+        if (isCurrent()) {
+            if (projection && raw) warmCacheSavedValueByKey.set(key, { raw, value: projection });
+            else warmCacheSavedValueByKey.delete(key);
+        }
+    } catch {
+        reportHomeLayoutCacheDrop(projection ? 'write' : 'delete', 'storage_error', raw);
+    }
+}
+
+export function retireHomeHubLayoutWarmCache(serverId: string, accountId?: string): void {
+    if (!serverId || usesVolatileBrowserStorage()) return;
+    const prefix = homeLayoutCachePrefix(serverId);
+    const key = accountId ? homeLayoutCacheKey(serverId, accountId) : null;
+    if (isWebRuntime()) {
+        const keys = key ? [key] : Array.from(warmCacheSavedValueByKey.keys()).filter(candidate => candidate.startsWith(prefix));
+        const retired = { raw: null, value: EMPTY_WARM_CACHE_ENTRIES };
+        for (const candidate of keys) warmCacheSavedValueByKey.set(candidate, retired);
+        const deleted = key ? deleteBrowserRecord(key) : deleteBrowserRecordsByPrefix(prefix);
+        void deleted.then(() => {
+            for (const candidate of keys) {
+                if (warmCacheSavedValueByKey.get(candidate) === retired) warmCacheSavedValueByKey.delete(candidate);
+            }
+        }, () => reportHomeLayoutCacheDrop('delete', 'storage_error'));
+        return;
+    }
+    if (key) {
+        forgetScopedRecord(key);
+        return;
+    }
+    const storage = getWarmCacheStorage();
+    if (!storage) reportHomeLayoutCacheDrop('delete', 'storage_unavailable');
+    const storedKeys = attemptWarmCacheStorage('enumerate', () => storage?.getAllKeys() ?? [], HOME_HUB_LAYOUT_WARM_CACHE_PREFIX);
+    const keys = new Set([...warmCacheSavedValueByKey.keys(), ...(storedKeys.ok ? storedKeys.value : [])]);
+    for (const candidate of keys) {
+        if (candidate.startsWith(prefix)) forgetScopedRecord(candidate);
+    }
+}
+
 const HOME_GOVERNANCE_VIEWER_WARM_CACHE_PREFIX = 'home-governance-viewer-warm-cache-v1';
 
 /**
@@ -866,7 +977,7 @@ function loadScopedRecord<T>(
     if (cachedValue?.raw === null) return hasAnyOwnEntries(cachedValue.value) ? cachedValue.value as T : null;
     const storage = getWarmCacheStorage();
     if (!storage) return (cachedValue?.value as T | undefined) ?? null;
-    const read = attemptWarmCacheStorage('read', () => storage.getString(key));
+    const read = attemptWarmCacheStorage('read', () => storage.getString(key), key);
     if (!read.ok) return (cachedValue?.value as T | undefined) ?? null;
     const raw = read.value;
     if (!raw) {
@@ -903,10 +1014,13 @@ function forgetScopedRecord(key: string): void {
     // Keep a memory-only empty value until deletion succeeds, so failed removals cannot resurrect bytes.
     warmCacheSavedValueByKey.set(key, { raw: null, value: EMPTY_WARM_CACHE_ENTRIES });
     const storage = getWarmCacheStorage();
-    if (!storage) return;
+    if (!storage) {
+        if (key.startsWith(HOME_HUB_LAYOUT_WARM_CACHE_PREFIX)) reportHomeLayoutCacheDrop('delete', 'storage_unavailable');
+        return;
+    }
     const removed = attemptWarmCacheStorage('delete', () => {
         if (storage.getString(key) !== undefined) storage.delete(key);
-    });
+    }, key);
     if (removed.ok) warmCacheSavedValueByKey.delete(key);
 }
 
@@ -932,12 +1046,12 @@ function persistScopedRecord<T extends Record<string, unknown>>(key: string | nu
         return;
     }
     warmCacheSavedValueByKey.set(key, { raw: null, value });
-    const encoded = attemptWarmCacheStorage('serialize', () => serialize ? serialize(value) : JSON.stringify(value));
+    const encoded = attemptWarmCacheStorage('serialize', () => serialize ? serialize(value) : JSON.stringify(value), key);
     if (!encoded.ok) return;
     if (!storage) return;
     const written = attemptWarmCacheStorage('write', () => {
         if (storage.getString(key) !== encoded.value) storage.set(key, encoded.value);
-    });
+    }, key);
     if (written.ok) {
         warmCacheSavedValueByKey.set(key, { raw: encoded.value, value });
     } else if (written.failure.reason === 'quota_exceeded') {

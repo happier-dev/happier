@@ -149,3 +149,58 @@ it.each(['{invalid', '{"query":{"serverId":0}}'])('reports and discards an inval
         { recordKey: 'session-list-query-warm-cache-v1', reason: 'invalid_record' },
     ]]);
 });
+
+it('round-trips an exact Home and Account layout larger than Web Storage quota', async () => {
+    const projection = {
+        headerVersion: 1,
+        bodyVersion: 1,
+        layout: { v: 1 as const, order: ['a'.repeat(5 * 1024 * 1024)], hidden: [], items: [] },
+    };
+    const cache = await import('./warmCachePersistence');
+    await cache.saveHomeHubLayoutWarmCache('home:one', account, projection, current);
+    vi.resetModules();
+    const reloaded = await import('./warmCachePersistence');
+    expect(await reloaded.loadHomeHubLayoutWarmCache('home:one', account, current)).toEqual(projection);
+    expect(await reloaded.loadHomeHubLayoutWarmCache('home', `one:${account}`, current)).toBeNull();
+    expect(webStorage.size).toBe(0);
+});
+
+it('reports a dropped Home layout when IndexedDB is unavailable', async () => {
+    vi.stubGlobal('indexedDB', undefined);
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const cache = await import('./warmCachePersistence');
+    await cache.saveHomeHubLayoutWarmCache('home', account, {
+        headerVersion: 1, bodyVersion: 1, layout: { v: 1, order: [], hidden: [], items: [] },
+    }, current);
+    expect(await cache.loadHomeHubLayoutWarmCache('home', account, current)).toBeNull();
+    expect(webStorage.size).toBe(0);
+    for (const operation of ['read', 'write']) {
+        expect(warning).toHaveBeenCalledWith('[warm-cache] Derived Home layout record dropped.', expect.objectContaining({
+            recordKey: 'home-hub-layout-warm-cache-v1', operation,
+        }));
+    }
+});
+
+it.each(['sign-out', 'revocation', '401', 'account switch'] as const)('retires the persisted Home layout on %s', async reason => {
+    const home = 'layout-home';
+    const target = { serverId: home, serverUrl: 'https://layout-home.test', generation: 1 };
+    const previousCredentials = { token: 'e30.eyJzdWIiOiJxdW90YS1hY2NvdW50In0.sig', secret: 'fixture' };
+    const nextCredentials = { token: 'e30.eyJzdWIiOiJuZXh0LWFjY291bnQifQ.sig', secret: 'fixture' };
+    const key = `home-hub-layout-warm-cache-v1:${home}:${account}`;
+    const { readBrowserRecord, updateBrowserRecord } = await import('./browserRecordStorage');
+    const { replayHomeCredentialMutation } = await import('@/auth/storage/tokenStorage');
+    const { publishHomeAdmission, readHomeAdmissionExplicitRefusal } = await import('@/sync/runtime/connectivity/homeAdmissionReadiness');
+    await import('./warmCachePersistence');
+    await updateBrowserRecord(key, () => ({ value: '{"version":1}', result: undefined }));
+    if (reason === '401') {
+        const refusal = await readHomeAdmissionExplicitRefusal(Response.json({}, { status: 401 }));
+        if (refusal) publishHomeAdmission(target, refusal, account);
+    } else if (reason === 'revocation') {
+        publishHomeAdmission(target, { kind: 'auth_failed', code: 'credential_scope_retired', retryable: false }, account);
+    } else if (reason === 'account switch') {
+        replayHomeCredentialMutation({ ...target, kind: 'credentials_set', previousCredentials, credentials: nextCredentials });
+    } else {
+        replayHomeCredentialMutation({ ...target, kind: 'credentials_removed', previousCredentials });
+    }
+    await vi.waitFor(async () => expect(await readBrowserRecord(key)).toBeUndefined());
+});

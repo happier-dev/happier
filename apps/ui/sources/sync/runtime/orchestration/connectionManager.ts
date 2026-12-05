@@ -1,4 +1,5 @@
-import { TokenStorage, subscribeHomeCredentialMutations, type AuthCredentials, type HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
+import { retireLocalAccountPresentation } from '@/sync/domains/scope/activeServerAccountScope';
+import { TokenStorage, homeAccountCredentialScope, subscribeHomeCredentialMutations, type AuthCredentials, type HomeCredentialMutationEvent } from '@/auth/storage/tokenStorage';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -529,6 +530,7 @@ export async function disconnectActiveServerConnection(): Promise<void> {
     const snapshot = getActiveServerSnapshot();
     const publicationTarget = capturePublicationTargetForSnapshot(snapshot);
     if (!publicationTarget) return;
+    retireLocalAccountPresentation(snapshot);
     requestedGeneration = Math.max(requestedGeneration, snapshot.generation);
     publishAppliedActiveServerRuntimeAvailability(false);
     abortServerFetches();
@@ -572,6 +574,7 @@ function observeRestoreAdmission(
 ) {
     let retired = false;
     const scopeKey = readCredentialScopeKey(credentials);
+    const accountId = homeAccountCredentialScope(target.serverId, credentials.token)?.accountId;
     const isCurrent = () => capturePublicationTargetForSnapshot(target) !== null;
     const attemptIsCurrent = () => !retired && isCurrent();
     const publish = (verdict: HomeAdmissionVerdict) => {
@@ -582,7 +585,7 @@ function observeRestoreAdmission(
         if ((verdict.kind === 'connecting' || verdict.kind === 'selected')
             && isRetryOfKnownFailure({ phase: 'connecting', attempt: 1 },
                 previous !== undefined && 'retryable' in previous && previous.retryable)) return;
-        publishHomeAdmission(target, verdict);
+        publishHomeAdmission(target, verdict, accountId);
     };
     publish({ kind: 'connecting' });
     const dispose = subscribeHomeCredentialMutations(event => {
@@ -590,7 +593,7 @@ function observeRestoreAdmission(
             || event.credentials && readCredentialScopeKey(event.credentials) === scopeKey) return;
         retired = true;
         if (isCurrent() && readHomeAdmission(target)?.verdict.kind !== 'auth_failed') {
-            publishHomeAdmission(target, { kind: 'auth_failed', code: 'credential_scope_retired', retryable: false });
+            publishHomeAdmission(target, { kind: 'auth_failed', code: 'credential_scope_retired', retryable: false }, accountId);
         }
     });
     return { dispose, retired: () => retired, read: { isCurrent: attemptIsCurrent, publish },
@@ -651,6 +654,7 @@ async function restoreTransportToActiveServer(
     lastAppliedGeneration = Math.max(lastAppliedGeneration, snapshot.generation);
     appliedCredentialScopeKey = readCredentialScopeKey(credentials);
     publishAppliedActiveServerSnapshot(syncTarget);
+    retireLocalAccountPresentation(snapshot);
     clearHomeAdmission();
     stopFailedApplyRecovery?.();
 }

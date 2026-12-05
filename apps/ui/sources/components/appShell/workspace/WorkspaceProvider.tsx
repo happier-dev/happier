@@ -35,7 +35,7 @@ import type { SplitCanvasHostControls } from '../splitCanvas/components/SplitCan
 import { createWorkspaceActionAdapter, selectWorkspaceTabsToClose, workspaceActionFailure, type WorkspaceActionOutcome } from './workspaceActions';
 import { executeWorkspaceUiAction, registerMountedWorkspaceAction } from './workspaceActionRuntime';
 import { admitWorkspaceSingletonState, workspaceSingletonDestinationIds } from './workspaceDestinationPolicy';
-import { selectWorkspaceClosableTabIds, selectWorkspaceTabsForGoneDestinations, selectWorkspaceVisibleGroup, type WorkspaceAction, type WorkspaceState } from './workspaceState';
+import { createWorkspaceState, selectWorkspaceClosableTabIds, selectWorkspaceTabsForGoneDestinations, selectWorkspaceVisibleGroup, type WorkspaceAction, type WorkspaceState } from './workspaceState';
 import { readRegisteredStorageState, subscribeRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { resolvePhoneWorkspaceTabHref } from './workspacePhoneProjection';
 import { WorkspaceRouteHostingContext } from './WorkspaceRouteHostingContext';
@@ -110,6 +110,8 @@ export function WorkspaceProvider(props: Readonly<{
     deferred?: boolean;
     /** Exact-scope local admission belongs to WorkspaceAppShellProvider. */
     restoreRetainedHome?: boolean;
+    displayScope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null;
+    inputPending?: boolean;
     /** Once Account restore hands off, wait for a workspace-hosted launch destination to mount. */
     waitForLaunchBody?: boolean;
     appWindow?: Readonly<{ record: AppWindowRecord; initialTarget: DestinationRef; chrome?: 'full' | 'destination'; browser?: boolean }>;
@@ -154,7 +156,7 @@ export function WorkspaceProvider(props: Readonly<{
     const phone = props.phone === true && !props.enabled;
     const entry = props.entry === true && Platform.OS === 'web';
     // Width changes presentation, never the owner or lifetime of an admitted web destination.
-    const routeDestination = resolveDestinationRefFromHref(props.catalog, routeHref);
+    const routeDestination = React.useMemo(() => resolveDestinationRefFromHref(props.catalog, routeHref), [props.catalog, routeHref]);
     const routeMatch = routeDestination ? matchWorkspaceDestinationRoute(routeHref.split(/[?#]/)[0]!) : null;
     const routeSessionId = routeDestination?.kind === 'session' || routeDestination?.kind === 'sessionDetails'
         ? routeDestination.params.id
@@ -202,18 +204,28 @@ export function WorkspaceProvider(props: Readonly<{
     admissionCatalog.current = props.catalog;
     const singletonPolicyKey = React.useMemo(() => JSON.stringify([...workspaceSingletonDestinationIds(props.catalog)].sort()), [props.catalog]);
     const admitState = React.useCallback((state: WorkspaceState, retainedState?: WorkspaceState) => admitWorkspaceSingletonState(state, admissionCatalog.current, randomUUID, retainedState), [singletonPolicyKey]);
-    const localOwner = useWorkspaceState({ initialTab, admitState, restoreRetainedHome: props.restoreRetainedHome, windowId: props.appWindow?.record.layoutId,
+    const localOwner = useWorkspaceState({ initialTab, admitState, restoreRetainedHome: props.restoreRetainedHome, displayScope: props.displayScope, windowId: props.appWindow?.record.layoutId,
         persistInitial: Boolean(props.appWindow) && !props.appWindow?.browser, persistLayout: !props.appWindow?.browser });
     const owner = useWorkspaceTabSync({ local: localOwner, catalog: props.catalog,
         initialTab: Platform.OS === 'web' && !props.appWindow ? initialTab : undefined,
         enabled: (!props.appWindow || props.appWindow.chrome === 'full') && (props.enabled || phone) });
+    const inputPending = props.inputPending === true;
+    const displayedState = React.useMemo(() => {
+        if (!inputPending || !routeDestination) return owner.state;
+        const group = owner.state.groups[owner.state.focusedGroupId];
+        const focusedTab = owner.state.tabs[group.activeTabId];
+        // The addressed route keeps custody of the first frame. A retained tab
+        // at a different address cannot choose what loads while Sync verifies the Account.
+        if (focusedTab && sameDestinationRef(focusedTab.target, routeDestination)) return owner.state;
+        return createWorkspaceState({ ...initialTab, target: routeDestination });
+    }, [initialTab, inputPending, owner.state, routeDestination]);
     const [historyVersion, changed] = React.useReducer((value: number) => value + 1, 0);
     const [publishedTitles, setPublishedTitles] = React.useState<Readonly<{
         scopeKey: string | null; titles: Readonly<Record<string, WorkspaceDestinationTitle>>;
     }>>({ scopeKey, titles: {} });
     const destinationTitles = publishedTitles.scopeKey === scopeKey ? publishedTitles.titles : NO_DESTINATION_TITLES;
-    const latest = React.useRef({ owner, router, catalog: props.catalog, enabled: props.enabled, entry, phone, phoneTransport, hostsRoute, scope, scopeKey, phoneTabHref, findSeedContext, destinationTitles, readPaneDriver, paneSubscription, pathname, segments, expoHref: '' });
-    latest.current = { owner, router, catalog: props.catalog, enabled: props.enabled, entry, phone, phoneTransport, hostsRoute, scope, scopeKey, phoneTabHref, findSeedContext, destinationTitles, readPaneDriver, paneSubscription, pathname, segments, expoHref };
+    const latest = React.useRef({ owner, router, catalog: props.catalog, inputPending, enabled: props.enabled, entry, phone, phoneTransport, hostsRoute, scope, scopeKey, phoneTabHref, findSeedContext, destinationTitles, readPaneDriver, paneSubscription, pathname, segments, expoHref: '' });
+    latest.current = { owner, router, catalog: props.catalog, inputPending, enabled: props.enabled, entry, phone, phoneTransport, hostsRoute, scope, scopeKey, phoneTabHref, findSeedContext, destinationTitles, readPaneDriver, paneSubscription, pathname, segments, expoHref };
     const publishDestinationTitle = React.useCallback((tabId: string, ref: DestinationRef, title: string | null, source: WorkspaceDestinationTitle['source'] = 'fallback') => {
         // The body may finish an effect after navigation. Its old identity must
         // never name the new destination retained under the same tab key.
@@ -249,7 +261,7 @@ export function WorkspaceProvider(props: Readonly<{
     const isCurrentUiOwner = React.useCallback(() => latest.current.scopeKey === scopeKey
         && latest.current.phoneTransport === phoneTransport
         && (latest.current.phone || latest.current.enabled || (entry && latest.current.entry))
-        && latest.current.owner.isReady, [entry, phoneTransport, scopeKey]);
+        && latest.current.owner.isReady && !latest.current.inputPending, [entry, phoneTransport, scopeKey]);
     const runUiNavigation = React.useCallback((operation: () => void, intent?: 'history') => {
         if (!isCurrentUiOwner()) return;
         runNavigation(() => { if (isCurrentUiOwner()) operation(); }, intent);
@@ -633,6 +645,7 @@ export function WorkspaceProvider(props: Readonly<{
         return subscribeRegisteredStorageState(drop, { projectAccountRows: true, profileScope: true });
     }, [isCurrentUiOwner, runtime]);
     const openHref = React.useCallback((href: string, options?: WorkspaceOpenOptions) => {
+        if (latest.current.inputPending) return false;
         // This callback can arrive before React publishes the authenticated presentation.
         if (options?.admittedEntry && runtime.browser && resolveDestinationRefFromHref(latest.current.catalog, href)) {
             runtime.browser.enterHref(href, true, true);
@@ -858,7 +871,8 @@ export function WorkspaceProvider(props: Readonly<{
         ownsRoute,
         sectionPathname: runtime.adapter.sectionPathname,
         phone: phoneControls,
-        state: owner.state,
+        inputPending,
+        state: displayedState,
         catalog: props.catalog,
         readDestinationTitles, publishDestinationTitle,
         tabSyncStatus: owner.tabSyncStatus,
@@ -867,7 +881,7 @@ export function WorkspaceProvider(props: Readonly<{
         openHref, navigationForTab,
         findOpenHref, registerBackStep, activateTab,
         closeTab, closeTabs: closeTabsTogether, dispatch, back, forward,
-    }), [activateTab, back, closeTab, closeTabsTogether, dispatch, findOpenHref, forward, registerBackStep, readDestinationTitles, publishDestinationTitle, eligible, historyVersion, hostsRoute, navigationForTab, openHref, overlayRoute, newSessionOverlay, ownsRoute, phoneControls, owner.isRestored, owner.state, owner.tabSyncStatus, localOwner.windowId, props.appWindow?.record.layoutId, props.appWindow?.record.windowId, props.catalog, runtime, scope]);
+    }), [activateTab, back, closeTab, closeTabsTogether, dispatch, findOpenHref, forward, registerBackStep, readDestinationTitles, publishDestinationTitle, eligible, historyVersion, hostsRoute, navigationForTab, openHref, overlayRoute, newSessionOverlay, ownsRoute, phoneControls, owner.isRestored, displayedState, inputPending, owner.tabSyncStatus, localOwner.windowId, props.appWindow?.record.layoutId, props.appWindow?.record.windowId, props.catalog, runtime, scope]);
     hostsActiveRoute.current = navigation.active;
     return <WorkspaceRouteHostingContext.Provider value={ownsHref}>
         <CurrentRouteLocationProvider value={currentRouteLocation}>

@@ -76,7 +76,8 @@ function splitTab(workspace: WorkspaceNavigationContextValue, input: Readonly<{
 export function WorkspaceShell(props: Readonly<{ catalog: readonly CompactAppDestination[]; presentation?: 'destination' }>): React.ReactNode {
     const workspace = useOptionalWorkspaceNavigation();
     if (!workspace?.active) return null;
-    return <PluginSurfaceFocusEligibilityProvider active={!workspace.overlayActive} presentationActive currentUiContextActive={!workspace.overlayActive}>
+    const active = !workspace.overlayActive && !workspace.inputPending;
+    return <PluginSurfaceFocusEligibilityProvider active={active} presentationActive currentUiContextActive={active}>
         <WorkspaceCanvas workspace={workspace} catalog={props.catalog} presentation={props.presentation} />
     </PluginSurfaceFocusEligibilityProvider>;
 }
@@ -108,6 +109,7 @@ function WorkspaceCanvas(props: Readonly<{
     const workspaceRefs = useWorkspaceRefs();
     const runtime = useEntityDragDropRuntime();
     const dispatchCanvas = React.useCallback((action: SplitCanvasAction<GroupPayload>) => {
+        if (workspace.inputPending) return;
         switch (action.type) {
             case 'focusLeaf':
                 if (action.leafId) workspace.dispatch({ type: 'focusGroup', groupId: action.leafId });
@@ -217,7 +219,7 @@ function WorkspaceCanvas(props: Readonly<{
         return unmounted.size === 0 ? members : members.filter(member => !unmounted.has(member.id));
     }, [presentation, presentedActiveTabs, props.catalog, props.presentation, workspace]);
     return <SplitCanvasHost
-        entityDrop={scope ? {
+        entityDrop={scope && !workspace.inputPending ? {
             runtime, id: 'workspace', scope, acceptedKinds: WORKSPACE_ENTITY_KINDS,
             isCurrent: () => workspace.active && !workspace.phone,
             label: target => {
@@ -241,7 +243,7 @@ function WorkspaceCanvas(props: Readonly<{
             const group = visibleGroups[input.leafId];
             if (group?.activeTabId) splitTab(workspace, { ...input, groupId: group.id, tabId: group.activeTabId });
         }}
-        keyboardEnabled={workspace.active && !workspace.overlayActive}
+        keyboardEnabled={workspace.active && !workspace.inputPending && !workspace.overlayActive}
         chrome="flat"
         gutterSizePx={8}
     />;

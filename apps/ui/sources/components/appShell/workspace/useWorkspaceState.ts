@@ -25,6 +25,7 @@ function createInitialState(tab: WorkspaceTab): WorkspaceState {
 export function useWorkspaceState(input: Readonly<{
     initialTab: WorkspaceTab;
     restoreRetainedHome?: boolean;
+    displayScope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null;
     windowId?: string;
     /** Native records need a discoverable local layout even before the first explicit intent. */
     persistInitial?: boolean;
@@ -41,7 +42,8 @@ export function useWorkspaceState(input: Readonly<{
     windowId: string | null;
     applySharedRecord: (record: SharedWorkspaceTabs) => void;
 }> {
-    const scope = useActiveServerAccountScope();
+    const liveScope = useActiveServerAccountScope();
+    const scope = input.displayScope ?? liveScope;
     const isDataReady = useIsDataReady();
     const windowId = input.windowId ?? 'main';
     const scopeKey = scope && windowId
@@ -49,7 +51,7 @@ export function useWorkspaceState(input: Readonly<{
         : null;
     const persistedLayout = usePersistentUiStateValue(workspaceLayoutsState, input.persistLayout === false ? null : scopeKey);
     const readLayout = () => parseWorkspaceLayout(persistedLayout);
-    const canRestore = (isDataReady || input.restoreRetainedHome === true) && scopeKey !== null;
+    const canRestore = (isDataReady || input.restoreRetainedHome === true || input.displayScope != null) && scopeKey !== null;
     const currentScopeRef = React.useRef(scopeKey);
     currentScopeRef.current = scopeKey;
     const fallbackState = React.useMemo(() => createInitialState(input.initialTab), [input.initialTab]);
@@ -70,7 +72,7 @@ export function useWorkspaceState(input: Readonly<{
     // the initial preview and unmount editors whose handoff handles were consumed.
     // A different or unavailable Account/window still withdraws the old layout.
     const isRestored = scopeKey !== null && restoredScopeRef.current === scopeKey;
-    const isReady = canRestore && isRestored;
+    const isReady = canRestore && isRestored && !input.displayScope;
 
     React.useEffect(() => {
         if (!canRestore || !scopeKey || restoredScopeRef.current === scopeKey) return;

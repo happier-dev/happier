@@ -1,10 +1,10 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Platform, View } from 'react-native';
 import {
     readWorkspacePluginAppPageAddress, resolveDestinationRefFromHref, useCompactAppDestinationCatalog,
 } from '../destinations/compactAppDestinationCatalog';
 import { WorkspaceProvider } from './WorkspaceProvider';
-import { WorkspacePhoneHomeArrivalContext, WorkspaceShellWillHostRoutesContext } from './WorkspaceRouteHostingContext';
+import { WorkspaceLocalChromeContext, WorkspacePhoneHomeArrivalContext, WorkspaceShellWillHostRoutesContext } from './WorkspaceRouteHostingContext';
 import { useWorkspacePresentation } from './useWorkspaceShellEnabled';
 import { storage, useActiveServerAccountScope, useIsDataReady } from '@/sync/domains/state/storage';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
@@ -16,9 +16,12 @@ import type { AppWindowRecord } from '@/desktop/window/appWindowBoot';
 import { readCurrentRouteAddress, useCurrentRoutePathname, useCurrentRouteSegments } from './currentRouteLocation';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
+import { readLocalAccountPresentation, subscribeLocalAccountPresentation } from '@/sync/domains/scope/activeServerAccountScope';
 import { isPublicRouteForUnauthenticated, isWelcomeRoute } from '@/auth/routing/authRouting';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { selectHomeAdmission } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
+
+const workspacePresentationStyle = { flex: 1 } as const;
 
 /** Above the palette and rail so every workspace launcher reaches the same owner. */
 export function WorkspaceAppShellProvider(props: Readonly<{ children: React.ReactNode; browserWindow?: AppWindowRecord | null }>) {
@@ -34,16 +37,47 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const dataReady = useIsDataReady();
     const admittedLifetime = React.useRef<typeof accountLifetime | undefined>(undefined);
     const warmHomeLifetime = React.useRef<typeof accountLifetime>(null);
+    const prepaintedAccount = React.useRef<Pick<NonNullable<ReturnType<typeof readLocalAccountPresentation>>, 'target' | 'profileScope'> | null>(null);
     const pathname = useCurrentRoutePathname();
     const routeSegments = useCurrentRouteSegments();
     const requestedHome = useActiveServerSnapshot();
+    const localPresentation = React.useSyncExternalStore(
+        subscribeLocalAccountPresentation, readLocalAccountPresentation, () => null,
+    );
+    const displayScope = presentation !== null && presentation !== 'entry' && props.browserWindow == null
+        && resolveDesktopWindowContext().role === 'primary'
+        && localPresentation?.target.serverId === requestedHome.serverId
+        && localPresentation.target.generation === requestedHome.generation
+        && localPresentation.target.serverUrl === requestedHome.serverUrl
+        ? localPresentation.profileScope : null;
+    const localChrome = React.useMemo(() => displayScope && localPresentation ? {
+        profileId: localPresentation.profile.id,
+        avatarThumbhash: localPresentation.profile.avatarThumbhash,
+        displayName: localPresentation.profile.displayName,
+        settings: {
+            tabBarSize: localPresentation.settings.tabBarSize,
+            tabBarShowLabels: localPresentation.settings.tabBarShowLabels,
+        },
+    } : null, [displayScope, localPresentation]);
+    const painted = prepaintedAccount.current;
+    const reconcilingPrepaint = (!dataReady || !ready) && !displayScope && accountLifetime?.isCurrent() === true
+        && painted?.target.serverId === requestedHome.serverId
+        && painted.target.generation === requestedHome.generation
+        && painted.target.serverUrl === requestedHome.serverUrl
+        && areServerAccountScopesEqual(painted.profileScope, accountLifetime.scope);
+    React.useLayoutEffect(() => {
+        if (displayScope && localPresentation) prepaintedAccount.current = {
+            target: localPresentation.target, profileScope: localPresentation.profileScope,
+        };
+        else if (!reconcilingPrepaint) prepaintedAccount.current = null;
+    }, [displayScope, localPresentation, reconcilingPrepaint]);
+
     const retainColdRefusal = Platform.OS === 'web' && requestedPresentation === null
         && admittedLifetime.current === undefined && resolveDesktopWindowContext().role === 'primary'
         && (isWelcomeRoute(routeSegments) || !isPublicRouteForUnauthenticated([...routeSegments]));
-    const coldAuthRefusal = storage(state => retainColdRefusal
+    const coldAuthRefusal = storage(state => (retainColdRefusal || (presentation !== null && presentation !== 'entry' && !accountLifetime))
         && selectHomeAdmission(state.homeAdmission, requestedHome)?.verdict.kind === 'auth_failed');
-    // Only the ordinary main-window Home may start from a display projection.
-    // An addressed arrival still needs the exact destination's normal admission.
+    // The existing post-admission Home path can paint retained rows before core acquisition.
     const mayRestoreWarmHome = Platform.OS === 'web' && !dataReady && presentation !== null
         && presentation !== 'entry' && props.browserWindow == null && resolveDesktopWindowContext().role === 'primary'
         && pathname === '/' && typeof window !== 'undefined'
@@ -79,10 +113,10 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
         }
     }
     const pendingFirstAccount = coldAuthRefusal || (firstWorkspace
-        && (!accountScope || (!dataReady && !restoreRetainedHome) || pendingPhonePluginHref !== null));
+        && ((!displayScope && !reconcilingPrepaint && (!accountScope || (!dataReady && !restoreRetainedHome))) || pendingPhonePluginHref !== null));
     React.useLayoutEffect(() => {
-        if (!pendingFirstAccount && ready && (!accountLifetime || accountLifetime.isCurrent())) admittedLifetime.current = accountLifetime;
-    }, [accountLifetime, pendingFirstAccount, ready]);
+        if (!displayScope && !pendingFirstAccount && ready && (!accountLifetime || accountLifetime.isCurrent())) admittedLifetime.current = accountLifetime;
+    }, [accountLifetime, displayScope, pendingFirstAccount, ready]);
     // The first URL and restored tabs must see this exact source before their state initializes.
     // Once admitted, a current Account keeps its workspace and editors through source refreshes.
     // A mounted unscoped catalog has no previous Account content to withdraw. Keep its navigator
@@ -98,7 +132,8 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     // A descriptive catalog can be ready before Sync publishes the new Account. An Expo-only leaf
     // can replace its route once the Account is ready and its navigator will stay mounted.
     const restoring = Platform.OS === 'web' && (pendingFirstAccount || (pendingPhoneHome !== null && (!ready || !dataReady)));
-    const canNavigate = presentation !== null && !restoring && ready && dataReady;
+    const inputPending = Boolean(displayScope) || reconcilingPrepaint;
+    const canNavigate = presentation !== null && !inputPending && !restoring && ready && dataReady;
     React.useLayoutEffect(() => {
         if (!hasWorkspace) setPendingPhoneHome(null);
     }, [hasWorkspace]);
@@ -114,7 +149,7 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
             return pendingPhoneHome;
         },
     }), [canNavigate, pendingPhoneHome, requestedPresentation]);
-    if (!restoring && (presentation !== 'entry' && ((accountLifetime && !accountLifetime.isCurrent())
+    if (!restoring && !inputPending && (presentation !== 'entry' && ((accountLifetime && !accountLifetime.isCurrent())
         || (!ready && admittedLifetime.current !== null && admittedLifetime.current !== accountLifetime)))) return null;
     if (!restoring && resolveDesktopWindowContext().role === 'secondary') {
         return <AppWindowWorkspace catalog={catalog} browserRecord={props.browserWindow}>{props.children}</AppWindowWorkspace>;
@@ -123,7 +158,8 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     // An Expo leaf can otherwise act on an empty pane before the retained host opens it.
     const deferred = pendingFirstAccount || (hasWorkspace && presentation === null);
     return <WorkspaceProvider enabled={presentation === 'shell' && !pendingFirstAccount} phone={presentation === 'phone'}
-        entry={presentation === 'entry'} deferred={deferred} restoreRetainedHome={restoreRetainedHome}
+        entry={presentation === 'entry'} deferred={deferred} restoreRetainedHome={restoreRetainedHome} displayScope={displayScope}
+        inputPending={inputPending}
         waitForLaunchBody={Platform.OS === 'web' && !restoring && presentation !== 'entry'} catalog={catalog}>
         {restoring
             ? <HomeReachabilityGate variant="pane" accountRestoring={{ returnTo: pendingPhonePluginHref ?? pathname }} onUnavailable={revealHomeRetryAfterPaint}>
@@ -131,7 +167,14 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
             </HomeReachabilityGate>
             : <WorkspaceShellWillHostRoutesContext.Provider value={Platform.OS === 'web' && requestedPresentation === 'shell'}>
                 <WorkspacePhoneHomeArrivalContext.Provider value={Platform.OS === 'web' ? phoneHomeArrival : null}>
-                    {props.children}
+                    {inputPending ? <HomeReachabilityGate variant="line" accountRestoring={{ returnTo: pathname }}
+                        onUnavailable={revealHomeRetryAfterPaint}>{null}</HomeReachabilityGate> : null}
+                    <View style={workspacePresentationStyle} pointerEvents={inputPending ? 'none' : 'auto'}
+                        accessibilityElementsHidden={inputPending}
+                        importantForAccessibility={inputPending ? 'no-hide-descendants' : 'auto'}
+                        {...(Platform.OS === 'web' && inputPending ? { inert: true } : {})}>
+                        <WorkspaceLocalChromeContext.Provider value={localChrome}>{props.children}</WorkspaceLocalChromeContext.Provider>
+                    </View>
                 </WorkspacePhoneHomeArrivalContext.Provider>
             </WorkspaceShellWillHostRoutesContext.Provider>}
     </WorkspaceProvider>;

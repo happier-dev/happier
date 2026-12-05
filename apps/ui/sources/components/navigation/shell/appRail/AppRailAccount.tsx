@@ -16,6 +16,7 @@ import { formatAccountDisplayName, resolveViewerAccountDisplayName } from '@/syn
 import { getAvatarUrl } from '@/sync/domains/profiles/profile';
 import { useProfile } from '@/sync/domains/state/storage';
 import { t } from '@/text';
+import { WorkspaceLocalChromeContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
 
 import { APP_RAIL_AVATAR_SIZE_PX, APP_RAIL_ITEM_EDGES_PX, APP_RAIL_ITEM_SIZE_PX } from './appRailMetrics';
 
@@ -73,7 +74,12 @@ const AppRailAccountTrigger = React.memo(function AppRailAccountTrigger(props: R
     const { theme } = useUnistyles();
     const materialColor = useHappierMaterialColorResolver();
     const { state } = props;
-    const identity = useProfile(profile => resolveAccountIdentity(profile, state.accountService));
+    const liveIdentity = useProfile(profile => resolveAccountIdentity(profile, state.accountService));
+    const localChrome = React.useContext(WorkspaceLocalChromeContext);
+    const identity: AccountIdentity = localChrome ? {
+        kind: 'signedIn', name: t('settings.account'), profileId: localChrome.profileId,
+        imageUrl: null, thumbhash: localChrome.avatarThumbhash,
+    } : liveIdentity;
     const anchorRef = React.useRef<View>(null);
     const [hovered, setHovered] = React.useState(false);
     const [focused, setFocused] = React.useState(false);
@@ -92,6 +98,7 @@ const AppRailAccountTrigger = React.memo(function AppRailAccountTrigger(props: R
                 hasPopup="dialog"
                 // The avatar fills its rail slot's width; above and below it the hit area takes half the slot's free space.
                 hitReach={{ top: APP_RAIL_ITEM_EDGES_PX.top, bottom: APP_RAIL_ITEM_EDGES_PX.bottom }}
+                disabled={localChrome !== null}
                 onPress={state.activate}
                 onFocusChange={setFocused}
                 style={(pressState) => [

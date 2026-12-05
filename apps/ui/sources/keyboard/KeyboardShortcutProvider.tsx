@@ -358,7 +358,9 @@ function getWebKeyboardDispatchOptions(
 export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly<{
     handlers: KeyboardShortcutHandlers;
     nativeDeliveryAvailable?: boolean;
+    enabled?: boolean;
 }>>) {
+    const enabled = props.enabled !== false;
     const gestures = React.useRef(new Set<KeyboardGesture>());
     const registerGesture = React.useCallback((gesture: KeyboardGesture) => {
         gestures.current.add(gesture);
@@ -578,6 +580,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
     const composerTypeToFocusEnabledRef = React.useRef(true);
     composerTypeToFocusEnabledRef.current = useLocalSetting('composerTypeToFocusEnabled');
     const executeCommand = React.useCallback((commandId: KeyboardCommandId, invocation?: KeyboardActionInvocation): boolean => {
+        if (!enabled) return false;
         if (isActionKeyboardCommand(commandId)) {
             const handler = dispatcherOptionsRef.current.handlers[commandId];
             return handler ? handler(invocation) !== 'pass' : false;
@@ -585,12 +588,12 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         const handler = dispatcherOptionsRef.current.handlers[commandId];
         if (!handler) return false;
         return handler() !== 'pass';
-    }, []);
+    }, [enabled]);
     const isCommandAvailable = React.useCallback((commandId: KeyboardCommandId): boolean => {
         const options = dispatcherOptionsRef.current;
-        return options.handlers[commandId] !== undefined
+        return enabled && options.handlers[commandId] !== undefined
             && (getKeyboardCommand(commandId)?.when?.(options.getContext()) ?? true);
-    }, []);
+    }, [enabled]);
     const submitFindInput = React.useCallback((): boolean => {
         const currentOptions = dispatcherOptionsRef.current;
         const { 'find.next': next, 'find.previous': previous } = currentOptions.handlers;
@@ -613,6 +616,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
             const signatures = [...resolveNativeHardwareKeyboardConsumableEventSignatures(options)];
             if (surface !== 'browser' && findAvailability.open) signatures.push('Escape|shift=false|ctrl=false|meta=false|alt=false');
             return { signatures, dispatch: (nativeEvent: NativeHardwareKeyboardEventLike) => {
+                if (!enabled) return false;
                 const event = normalizeNativeHardwareKeyboardEvent(nativeEvent);
                 if (surface !== 'browser' && find.closeFromKeyboard(event) === 'handled') return true;
                 const current = dispatcherOptionsRef.current;
@@ -624,12 +628,12 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
             } };
         };
         return { find: channel('find'), editor: channel('editor'), browser: channel('browser') };
-    }, [dispatcherOptions, find, findAvailability.open, findAvailability.inputFocused]);
+    }, [dispatcherOptions, enabled, find, findAvailability.open, findAvailability.inputFocused]);
     const registrationContextValue = React.useMemo<KeyboardShortcutRegistrationContextValue>(
         () => ({ registerGesture, labels, hintsShown, registerHandlers, executeCommand, isCommandAvailable, submitFindInput, inspectNextKey, beginKeyRecording, find, refreshFindAvailability }),
         [registerGesture, labels, hintsShown, registerHandlers, executeCommand, isCommandAvailable, submitFindInput, inspectNextKey, beginKeyRecording, find, refreshFindAvailability],
     );
-    const nativeDeliveryAvailable = Platform.OS !== 'web' && props.nativeDeliveryAvailable !== false;
+    const nativeDeliveryAvailable = enabled && Platform.OS !== 'web' && props.nativeDeliveryAvailable !== false;
     const nativeHardwareKeyboardRegistration = React.useMemo(() => {
         if (!nativeDeliveryAvailable) return null;
         const hasAvailableHandler = hasAnyAvailableKeyboardHandler(dispatcherOptions) || nativeInputs.length > 0;
@@ -666,7 +670,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
     });
 
     React.useEffect(() => {
-        if (Platform.OS !== 'web') return;
+        if (Platform.OS !== 'web' || !enabled) return;
         const dispatchEvent = (event: KeyboardEvent, captureEmbedded: boolean) => {
             if (recordingCountRef.current > 0) return;
             if (captureEmbedded && inspectDeliveredKey(event)) return;
@@ -743,7 +747,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
             window.removeEventListener('focusin', recordInteraction);
             window.removeEventListener('focusout', refreshFindAvailability);
         };
-    }, [executeCommand, find, inspectDeliveredKey]);
+    }, [enabled, executeCommand, find, inspectDeliveredKey]);
 
     // Hardware-keyboard web and desktop only: a phone has no modifier to hold.
     React.useEffect(() => {

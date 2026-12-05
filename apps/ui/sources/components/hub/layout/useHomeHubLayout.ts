@@ -23,6 +23,7 @@ export type HomeHubLayout = Readonly<{
     hiddenSetupStepCount: number;
     status: 'loading' | 'ready' | 'error';
     hasSnapshot: boolean;
+    preview: boolean;
     errorCode?: string;
     retry: () => Promise<void>;
     canCancelFailedIntent: boolean;
@@ -51,11 +52,11 @@ export type HomeHubLayout = Readonly<{
     moveItem: (instanceId: string, toIndex: number, groupId?: string | null) => Promise<void>;
 }>;
 /** One read-only projection for Home and references to its saved items. */
-function useHomeHubLayoutProjection(enabled = true) {
-    const state = useHomeHubArtifactLayout(enabled);
+function useHomeHubLayoutProjection(enabled = true, prepaint = false) {
+    const state = useHomeHubArtifactLayout(enabled, prepaint);
     const widgets = useHomeWidgetCandidates(undefined, undefined, enabled);
     const layout = state.layout;
-    const scope = useActiveServerAccountScope();
+    const scope = useActiveServerAccountScope(undefined, enabled && !prepaint && !state.preview);
     const instances = React.useMemo(() => flattenWidgetLayoutWidgetsV1(layout.items).map(item => item.instance), [layout.items]);
     const descriptors = useWidgetInstanceDescriptors(scope, instances, widgets);
     const layoutWidgets = React.useMemo(() => {
@@ -74,13 +75,14 @@ const NO_ITEMS: readonly WidgetLayoutItemV1[] = Object.freeze([]);
 /** Uses Home's existing Account store; a disabled consumer acquires no layout read. */
 export function useHomeHubLayoutReading(enabled = true) {
     const { state, layout, resolved } = useHomeHubLayoutProjection(enabled);
-    return { sections: state.hasSnapshot ? resolved.sections : NO_SECTIONS,
-        items: state.hasSnapshot ? layout.items : NO_ITEMS, status: state.status };
+    const hasLiveLayout = state.hasSnapshot && !state.preview;
+    return { sections: hasLiveLayout ? resolved.sections : NO_SECTIONS,
+        items: hasLiveLayout ? layout.items : NO_ITEMS, status: state.preview ? 'loading' as const : state.status };
 }
 
 /** Projection only: acknowledged Account Artifact layout plus stable, unpersisted defaults. */
-export function useHomeHubLayout(): HomeHubLayout {
-    const { state, layout, scope, layoutWidgets, resolved } = useHomeHubLayoutProjection();
+export function useHomeHubLayout(prepaint = false): HomeHubLayout {
+    const { state, layout, scope, layoutWidgets, resolved } = useHomeHubLayoutProjection(true, prepaint);
     const write = state.dispatch;
     const noticeKey = scope ? `home-layout-write:${serverAccountScopeKeySuffix(scope)}` : null;
     React.useEffect(() => {
@@ -108,7 +110,7 @@ export function useHomeHubLayout(): HomeHubLayout {
         order: state.hasSnapshot ? resolved.order : [], sections: state.hasSnapshot ? resolved.sections : [], available: resolved.available,
         isDefault: layout.order.length === 0 && layout.hidden.length === 0 && layout.items.length === 0 && !layout.sections,
         hiddenSetupStepCount: listHiddenHomeSetupSteps(layout).length,
-        status: state.status, hasSnapshot: state.hasSnapshot, ...(state.errorCode ? { errorCode: state.errorCode } : {}), retry: state.retry,
+        status: state.status, hasSnapshot: state.hasSnapshot, preview: state.preview, ...(state.errorCode ? { errorCode: state.errorCode } : {}), retry: state.retry,
         canCancelFailedIntent: Boolean(state.failedIntent), cancelFailedIntent: state.cancelFailedIntent,
         move: (sectionId, step) => dispatch({ kind: 'move', sectionId, step }),
         moveTo: (sectionId, position) => dispatch({ kind: 'move_to', sectionId, position }),
@@ -131,5 +133,5 @@ export function useHomeHubLayout(): HomeHubLayout {
         setGroup: (instanceId, options) => dispatch({ kind: 'group_set', instanceId, ...options }),
         setGroupInputs: (instanceId, bindings) => dispatch({ kind: 'group_inputs', instanceId, bindings }),
         moveItem: (instanceId, toIndex, groupId) => dispatch({ kind: 'move', instanceId, toIndex, ...(groupId === undefined ? {} : { groupId }) }),
-    }), [dispatch, layout, layoutWidgets, resolved, state.cancelFailedIntent, state.errorCode, state.failedIntent, state.hasSnapshot, state.retry, state.status]);
+    }), [dispatch, layout, layoutWidgets, resolved, state.cancelFailedIntent, state.errorCode, state.failedIntent, state.hasSnapshot, state.preview, state.retry, state.status]);
 }

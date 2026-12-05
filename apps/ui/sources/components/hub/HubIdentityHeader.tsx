@@ -17,6 +17,7 @@ import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHead
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import type { PageHeaderMetaFact } from '@/components/ui/layout/PageHeader';
+import { WorkspaceLocalChromeContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
 import { useHomeViewerRole } from '@/hooks/home/useHomeViewerRole';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
@@ -79,7 +80,8 @@ export const HubIdentityHeader = React.memo(function HubIdentityHeader() {
     const router = useRouter();
     const railVisible = useSettingsRailVisible();
     const profile = useProfile();
-    const displayName = resolveViewerAccountDisplayName(formatAccountDisplayName(profile));
+    const localChrome = React.useContext(WorkspaceLocalChromeContext);
+    const displayName = resolveViewerAccountDisplayName(localChrome ? localChrome.displayName : formatAccountDisplayName(profile));
     const activeServer = useActiveServerSnapshot();
     useServerProfilesGeneration();
     const homeProfile = getServerProfileById(activeServer.serverId);
@@ -103,10 +105,10 @@ export const HubIdentityHeader = React.memo(function HubIdentityHeader() {
             meta={meta.length > 0 ? meta : undefined}
             leading={(
                 <Avatar
-                    id={profile.id}
+                    id={localChrome?.profileId ?? profile.id}
                     size={48}
-                    imageUrl={getAvatarUrl(profile)}
-                    thumbhash={profile.avatar?.thumbhash}
+                    imageUrl={localChrome ? null : getAvatarUrl(profile)}
+                    thumbhash={localChrome ? localChrome.avatarThumbhash : profile.avatar?.thumbhash}
                 />
             )}
             // Without the rail the Settings pages lead right below, Account first, so the header doesn't repeat it.
@@ -115,6 +117,7 @@ export const HubIdentityHeader = React.memo(function HubIdentityHeader() {
                     testID="settings-overview-account"
                     display="secondary"
                     title={t('settings.account')}
+                    disabled={localChrome !== null}
                     onPress={() => router.push(SETTINGS_ROUTES.account as never)}
                 />
             ) : undefined}

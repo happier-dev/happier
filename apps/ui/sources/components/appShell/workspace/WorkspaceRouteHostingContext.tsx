@@ -1,4 +1,13 @@
 import * as React from 'react';
+import type { Settings } from '@/sync/domains/settings/settings';
+
+/** Static chrome can preserve its dimensions while the Account is being verified. */
+export const WorkspaceLocalChromeContext = React.createContext<Readonly<{
+    profileId: string;
+    avatarThumbhash?: string;
+    displayName?: string | null;
+    settings: Pick<Settings, 'tabBarSize' | 'tabBarShowLabels'>;
+}> | null>(null);
 
 /** The workspace owner's admission projection, independent of tab state and readiness. */
 export const WorkspaceRouteHostingContext = React.createContext<((href: string) => boolean) | null>(null);

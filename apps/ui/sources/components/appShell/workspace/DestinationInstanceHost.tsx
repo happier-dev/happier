@@ -472,19 +472,21 @@ function useWorkspaceOrExpoRouter() {
         if (!workspace) return { ...router, redirect: router.replace, replaceAdmitted: router.replace, pushRetainingCurrent: router.push, retainCurrent: () => {} };
         const { active, openHref, navigationForTab, back, read } = workspace;
         const navigate: typeof router.push = (href, options) => {
-            if (!openHref(resolveHref(href))) router.push(href, options);
+            if (!read().inputPending && !openHref(resolveHref(href))) router.push(href, options);
         };
         const replace: typeof router.replace = (href, options) => {
-            if (!openHref(resolveHref(href), { replace: true })) router.replace(href, options);
+            if (!read().inputPending && !openHref(resolveHref(href), { replace: true })) router.replace(href, options);
         };
         const replaceAdmitted: typeof router.replace = (href, options) => {
             const current = read();
+            if (current.inputPending) return;
             const resolved = resolveHref(href);
             if (!current.active && resolved !== '/' && current.openHref(resolved, { replace: true, admittedEntry: true })) return;
             if (!current.openHref(resolved, { replace: true })) router.replace(href, options);
         };
         const pushRetainingCurrent: typeof router.push = (href, options) => {
             const workspace = read();
+            if (workspace.inputPending) return;
             if (!workspace.active) { router.push(href, options); return; }
             const group = workspace.state.groups[workspace.state.focusedGroupId];
             const navigation = navigationForTab(group.activeTabId);
@@ -500,8 +502,8 @@ function useWorkspaceOrExpoRouter() {
             navigation.retainCurrent();
         };
         return { ...router, push: navigate, navigate, replace, redirect: replace, replaceAdmitted, pushRetainingCurrent, retainCurrent,
-            back: active ? back : router.back,
-            canGoBack: active ? () => read().canGoBack === true : router.canGoBack };
+            back: () => { if (!read().inputPending) (active ? back : router.back)(); },
+            canGoBack: () => !read().inputPending && (active ? read().canGoBack === true : router.canGoBack()) };
     }, [router, workspace]);
 }
 
