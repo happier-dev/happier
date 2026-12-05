@@ -30,6 +30,10 @@ import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
+import {
+  DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2,
+  selectConnectedServiceAuthGroupCandidate,
+} from '../../../../../../cli/src/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getAppliedActiveServerSnapshot, publishAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
@@ -1064,7 +1068,7 @@ it('names the window of a cell figure whenever its caption names another window 
 
 function pooledLimitsSlice(
   meters: Readonly<Record<string, Readonly<{ used: number; limit: number | null }>>>,
-  selectorOrder?: readonly string[],
+  selectionResult?: ReturnType<typeof selectConnectedServiceAuthGroupCandidate>,
 ) {
   const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
   const query = normalizeUsageQuery({});
@@ -1085,16 +1089,11 @@ function pooledLimitsSlice(
     });
   });
   const group = { service, groupId: 'duo' };
-  const candidates = selectorOrder?.map((profileId, priority) => ({ profileId, priority, createdAtMs: 1, enabled: true, leastLimitedScore: null }));
-  const selection = candidates ? {
+  const selection = selectionResult ? {
     status: 'available' as const, machineId: 'machine', asOfMs: now,
     value: ConnectedServicePoolSelectionGetResponseV1Schema.parse({
       group, observedAtMs: now, activeAccountRef: { service, accountId: 'max' },
-      selection: { selected: candidates.find(candidate => candidate.profileId === 'max'), reason: 'selected', excluded: [],
-        decisionTrace: { activeProfileId: 'max', reason: 'selected', strategy: 'priority', selectionBasis: 'active_stickiness',
-          sticky: true, orderedEligibleCandidates: candidates, candidates: candidates.map(({ profileId }) => ({
-            profileId, decision: profileId === 'max' ? 'selected' : 'eligible', quotaEvidence: { status: 'stale_or_missing' },
-          })) } },
+      selection: selectionResult,
     }),
   } : { status: 'pending' as const };
   const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: quota },
@@ -1149,9 +1148,19 @@ it('draws the pooled bar without labels where a segment cannot hold one, each se
 });
 
 it('orders the pooled bar by daemon preference even when the daemon keeps another account active', async () => {
+  const decision = selectConnectedServiceAuthGroupCandidate({
+    nowMs: Date.now(), activeProfileId: 'max', allowCurrentProfileRetry: true,
+    policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, strategy: 'priority' },
+    members: [
+      { profileId: 'max', priority: 2, createdAtMs: 1, enabled: true },
+      { profileId: 'pro', priority: 1, createdAtMs: 1, enabled: true },
+    ],
+    memberStatesByProfileId: new Map(),
+  });
+  expect(decision.selected?.profileId).toBe('max');
   const { screen } = await renderPooledLimits(pooledLimitsSlice({
     max: { used: 26, limit: 100 }, pro: { used: 150, limit: 200 },
-  }, ['pro', 'max']), 200);
+  }, decision), 200);
 
   const segments = screen.findAllByType(ChartDatum).map(datum => datum.props.datum.value);
   expect(segments.filter(value => value === '25%' || value === '74%')).toEqual(['25%', '74%']);
