@@ -76,27 +76,8 @@ export function DeployWherePlatformFooter(
   );
 }
 
-/**
- * The same account fact as a Details value (lab dt12 cf-details "Billing"): its mark and "name · plan" in the value's
- * one treatment, or the way to connect one.
- */
+/** Billing details for the Connected Account selected in Setup. */
 export function DeployPlatformAccountValue(
-  props: Readonly<{
-    lifetime: ServerAccountScopeLifetime | null;
-    target: DeploymentPlatformTarget;
-    testID: string;
-  }>,
-) {
-  const account = useServiceAccount(props.lifetime, props.target.service);
-  if (account === undefined) return null;
-  return account ? (
-    <DeployPlatformAccountFieldValue account={account} target={props.target} testID={props.testID} />
-  ) : (
-    <DeployWhereConnect lifetime={props.lifetime} target={props.target} testID={props.testID} />
-  );
-}
-
-function DeployPlatformAccountFieldValue(
   props: Readonly<{ account: QualifiedConnectedAccountProfileV4; target: DeploymentPlatformTarget; testID: string }>,
 ) {
   const { theme } = useUnistyles();

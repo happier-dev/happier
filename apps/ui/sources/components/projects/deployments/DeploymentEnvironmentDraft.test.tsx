@@ -1924,6 +1924,7 @@ describe('Environment draft Machine Home', () => {
         },
       });
       const realActions = createDeploymentActions(account.accountLifetime, 'source-app');
+      const selectedAccountRef = { service: { pluginId: 'com.example.cloud', localId: 'cloud-account' }, accountId: 'cloud-account' };
       // Use <Environment>: that Environment's Deploy carries a review whose facts even match the Setup Machine.
       const deployedExisting: unknown[] = [];
       const actions = reviewNotice ? { ...realActions,
@@ -1941,7 +1942,7 @@ describe('Environment draft Machine Home', () => {
               platform: {
                 targetLinkRevision: 1,
                 credentialPrincipal: { kind: 'account', accountId: 'alice', purpose: { consumer: { pluginId, localId: 'beta' }, purpose: 'manage' },
-                  target: { kind: 'account', account: { service: { pluginId, localId: 'beta' }, accountId: 'credential' } } },
+                  target: { kind: 'account', account: selectedAccountRef } },
                 providerIdentity: { providerAccountId: 'organization', providerResourceId: 'created-beta', providerEnvironment: 'production' },
                 providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
                 preparedNative: { projectName: 'taken-project', reviewNotice },
@@ -1987,12 +1988,17 @@ describe('Environment draft Machine Home', () => {
       await settle(() => expect(frame().step).toBe('configure'));
       const { AccountProfileSchema } = await import('@happier-dev/protocol/account/profile');
       const { t } = await import('@/text');
-      const profile = (connected: boolean) => AccountProfileSchema.parse({ id: 'alice', connectedAccountsV4: connected ? [{
-        ref: { service: { pluginId: 'com.example.cloud', localId: 'cloud-account' }, accountId: 'cloud-account' },
+      const selectedAccount = {
+        ref: selectedAccountRef,
         status: 'connected', authenticationModeId: 'token', revisionSemantics: 'revisioned',
         credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', configurationReady: true, configurationRevision: null,
         displayName: 'Beta connection', scopes: [],
-      }] : [] });
+      };
+      const profile = (connected: boolean) => AccountProfileSchema.parse({ id: 'alice', connectedAccountsV4: connected ? [
+        ...(continuation === 'providerNotice' ? [{ ...selectedAccount,
+          ref: { ...selectedAccount.ref, accountId: 'another-cloud-account' }, displayName: 'Other Beta connection' }] : []),
+        selectedAccount,
+      ] : [] });
       await act(async () => storage.setState({ profile: profile(false), profileScope: account.accountLifetime.scope }));
       await settle(() => expect(screen.findByTestId('project-deployments.platform.connect')).not.toBeNull());
       const connect = t('projects.deployments.platformLink.connectAction', { platform: 'Beta runtime' });
@@ -2011,7 +2017,7 @@ describe('Environment draft Machine Home', () => {
       const { ConnectedAccountPurposeTargetChooser } = await import('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser');
       const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
       await act(async () => screen.findAllByType(ConnectedAccountPurposeTargetChooser)[0]!.props.onChange({ kind: 'account',
-        account: { service: { pluginId: 'com.example.cloud', localId: 'cloud-account' }, accountId: 'cloud-account' } }, null));
+        account: selectedAccountRef }, null));
       const patch = async (value: Record<string, unknown>) => act(async () => screen.findAllByType(ActionInputFields)[0]!.props.onPatch(value));
       await patch({ providerAccountId: 'organization' });
       await patch(continuation === 'useExisting' ? { beta: 'beta-west' } : { resourceName: 'taken-project' });
@@ -2025,6 +2031,9 @@ describe('Environment draft Machine Home', () => {
         if (continuation === 'providerNotice') {
           await screen.pressByTestIdAsync('project-deployments.draft.result.details');
           await settle(() => expect(screen.getTextContent()).toContain(reviewNotice));
+          const billing = screen.findAllByType((await import('@/components/ui/lists/FieldRow')).FieldValue)
+            .find(node => node.props.value === selectedAccount.displayName);
+          expect(billing?.props.value).toBe(selectedAccount.displayName);
           // Details shows the pin by its digest's first characters; the whole pin is one Copy away (R8 D4).
           const shown = screen.getTextContent().replaceAll('\u200b', '');
           expect(shown).toContain(imagePin.replace(/sha256:([0-9a-f]{12})[0-9a-f]+/u, 'sha256:$1…'));

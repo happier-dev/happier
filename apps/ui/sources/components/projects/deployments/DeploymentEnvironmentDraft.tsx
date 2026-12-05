@@ -2106,8 +2106,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       // The result line already names a Machine target's Machine; only an upload's build Machine is a fact here (R3 D9).
       ...(chosen && uploadBuiltOnMachine ? [{ key: 'builtOn', label: t('newApp.deploy.detailsBuiltOn'),
         value: <FieldValue mark={machineMark} value={machineName(chosen.id)} /> }] : []),
-      ...(onPlatform && platformTarget ? [{ key: 'billing', label: t('newApp.deploy.detailsBilling'),
-        value: <DeployPlatformAccountValue lifetime={props.lifetime} target={platformTarget} testID="project-deployments.draft.result.billing" /> }] : []),
+      ...(onPlatform && platformTarget && platformAccountProfile ? [{ key: 'billing', label: t('newApp.deploy.detailsBilling'),
+        value: <DeployPlatformAccountValue account={platformAccountProfile} target={platformTarget} testID="project-deployments.draft.result.billing" /> }] : []),
       // The runtime line already says where the code comes from; this row is the Machine that reaches the platform (R5 E11).
       ...(onPlatform && (chosen || homeDeploys) && platformTarget ? [{ key: 'deploysFrom', label: t('newApp.deploy.detailsReachesFrom', {
         platform: resolveQualifiedConnectedServiceRegistryDisplayName(serviceRegistry, platformTarget.service, t, localizePluginText) }),
