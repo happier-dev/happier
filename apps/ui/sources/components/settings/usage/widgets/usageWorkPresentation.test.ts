@@ -7,7 +7,7 @@ import {
   type UsageWorkEvidence,
 } from '@happier-dev/protocol/usage/usageOutcomeAllocation';
 import { t } from '@/text';
-import { projectUsageSessionValuePlots, readUsagePageWorkCauses, summarizeUsageWork, summarizeUsageWorkSession, usageWorkContributionAmount,
+import { projectUsageSessionValuePlots, readUsagePageWorkCauses, readUsageWorkPlacementAllocationReasons, summarizeUsageWork, summarizeUsageWorkSession, usageWorkContributionAmount,
   usageWorkCauseLabel, usageWorkLinksNotice } from './usageWorkPresentation';
 
 function allocate(input: Parameters<typeof allocateUsageOutcomes>[0]) {
@@ -129,12 +129,14 @@ describe('Work coverage details', () => {
 
     reasonReads = 0;
     const published = { ...sibling, sources: [{ source: 'accounting', status: 'available' as const }], pending: false };
-    const originalCauses = readUsagePageWorkCauses([{ ...slice }, sibling]);
-    expect(originalCauses).toHaveLength(1);
-    expect(readUsagePageWorkCauses([{ ...slice }, published])).toEqual(originalCauses);
+    expect(readUsagePageWorkCauses([{ ...slice }, sibling])).toEqual([]);
+    const originalReasons = readUsageWorkPlacementAllocationReasons({ ...slice });
+    expect(originalReasons).toEqual(['missing_turn']);
+    expect(readUsageWorkPlacementAllocationReasons({ ...slice })).toEqual(originalReasons);
+    expect(readUsageWorkPlacementAllocationReasons(published)).toEqual([]);
     expect(reasonReads, 'sibling-only publications reuse the allocation reasons already projected for the card').toBe(0);
 
-    expect(readUsagePageWorkCauses([{ ...slice, work: graph(false) }, published])).toHaveLength(0);
+    expect(readUsageWorkPlacementAllocationReasons({ ...slice, work: graph(false) })).toEqual([]);
     expect(reasonReads).toBe(contributions.length);
   });
 });

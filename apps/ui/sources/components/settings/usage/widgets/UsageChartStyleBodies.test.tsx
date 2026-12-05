@@ -41,11 +41,12 @@ it.each(['en', 'fr'] as const)('keeps an unreported Crew share quiet in the real
       <View testID={testID} accessibilityLabel={`${datum.label}: ${datum.value}`} accessibilityHint={datum.subtitle}>{visual}</View>}>
       <UsageCrew theme={projectPluginUiTheme(lightTheme)} paint={{ accent: lightTheme.colors.text.primary, paper: lightTheme.colors.surface.base, dark: false }}
         label={label} width={390} testID="crew" agents={[{ id: 'codex', name: 'Codex', color: lightTheme.colors.text.primary }, { id: 'claude', name: 'Claude Code', color: lightTheme.colors.text.primary }]}
-        model={[{ agentId: 'codex', share: null, activeDays: null }, { agentId: 'claude', share: 0, activeDays: 0 }]}
+        model={[{ agentId: 'codex', share: null, activeDays: 3 }, { agentId: 'claude', share: 0, activeDays: 0 }]}
         labels={usageCrewLabels(null)} />
     </ChartInteractionProvider>);
-    expect(screen.findByTestId('crew.agent.codex')?.props.accessibilityLabel).toBe(`${label} · Codex: —`);
-    expect(screen.findByTestId('crew.agent.codex')?.props.accessibilityLabel).toContain('—');
+    expect(screen.findByTestId('crew.agent.codex')).toBeNull();
+    expect(screen.getTextContent()).toContain('Codex');
+    expect(screen.getTextContent()).toContain(usageCrewLabels(null).days(3));
     expect(screen.findByTestId('crew.agent.claude')?.props.accessibilityLabel).toBe(`${label} · Claude Code: 0%`);
     await screen.unmount();
   } finally { setPreferredLanguageFromSettings(previousLanguage); }
