@@ -431,6 +431,9 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       installationId: (rpcInstallation.getStore() ?? installation).installationId });
     const admitted = homeRequest('GET', path, undefined, options?.headers);
     if (admitted) return await admitted;
+    if (path === '/v2/sessions' || path === '/v2/sessions/active' || path === '/v2/sessions/archived') {
+      return { status: 200, data: { sessions: [], nextCursor: null } };
+    }
     const returnSession = returnFixture?.sessions.get(path.slice('/v2/sessions/'.length));
     if (path.startsWith('/v2/sessions/') && returnSession) return { status: 200, data: { session: returnSession } };
     if (actionId === 'machines.terminal.open' && path === '/v2/sessions/owner-session') return { status: 200, data: { session: {
@@ -511,6 +514,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     networkPaths.push('POST ' + path);
     const admitted = homeRequest('POST', path, body, options?.headers);
     if (admitted) return await admitted;
+    if (path === '/v2/sessions/lookup-by-tags') return { status: 200, data: { sessions: [] } };
     const additionalActionId = cliPolicy?.additionalActionIds?.find(id => path === `/v1/actions/${id}`
       || path === `/v1/actions/${id}/execution-authorization`);
     if (path === '/v1/actions/projects.worker.copy.inspect/execution-authorization'
