@@ -98,6 +98,7 @@ export const runCollectorAppJourney: ProductionTelemetryCollectorAppJourney = as
     await chmod(mountedCaPath, 0o644);
     const guestCaPath = '/home/happier/home-fixture-ca.pem';
     service.environment.NODE_EXTRA_CA_CERTS = guestCaPath;
+    service.environment.CURL_CA_BUNDLE = guestCaPath;
     service.volumes = [...service.volumes ?? [], { type: 'bind', source: mountedCaPath, target: guestCaPath, read_only: true }];
     await initiator.accepted('deployments.environments.update', { serverId: home.serverId, environmentId,
         expectedRevision: detail.environment.revision, contentArtifactId: detail.environment.contentArtifactId,
