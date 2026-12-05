@@ -46,15 +46,17 @@ test('the commit fast path names a dirty producer when the packet uses its new f
   git('init', '--quiet');
   git('config', 'user.name', 'Closure Test');
   git('config', 'user.email', 'closure@example.invalid');
-  await write('producer.ts', 'export interface Environment { name: string }\nexport const existing = 1;\n');
+  await write('producer.ts', 'export interface Environment { name: string; entries: string[]; transport: object }\nexport const existing = 1;\n');
   await write('barrel.ts', 'export type { Environment } from "./producer";\n');
   git('add', '-A');
   git('commit', '-qm', 'base');
   const base = git('rev-parse', 'HEAD');
-  await write('producer.ts', 'export interface Environment { name: string; eventsPublicKey?: string }\nexport const existing = 1;\nexport function registerManagedRelay() {}\n');
+  await write('producer.ts', 'export interface Environment { name: string; entries: string[]; transport: { privateKey?: string }; eventsPublicKey?: string }\nexport const existing = 1;\nexport function registerManagedRelay() {}\n');
   await write('consumer.ts', [
     'import { existing } from "./producer";',
     'import type { Environment as Config } from "./barrel";',
+    "export type Entry = Config['entries'][number];",
+    "export type SigningKey = Config['transport']['privateKey'];",
     'export function relay(next: Config, unrelated: { eventsPublicKey: string }) {',
     '  registerManagedRelay();',
     '  return [existing, next.eventsPublicKey, unrelated.eventsPublicKey];',
@@ -64,9 +66,16 @@ test('the commit fast path names a dirty producer when the packet uses its new f
   git('commit', '-qm', 'consumer only');
   const tree = git('rev-parse', 'HEAD');
   const { findings } = commitLocalImportClosure({ repo, base, tree, readView: createRevisionViewReader(repo, { trackedOnly: true }) });
-  assert.equal(findings.length, 2, JSON.stringify(findings));
-  assert.match(findings[0], /consumer\.ts.*registerManagedRelay.*producer\.ts/u);
-  assert.match(findings[1], /consumer\.ts.*eventsPublicKey.*producer\.ts/u);
+  assert.equal(findings.length, 3, JSON.stringify(findings));
+  for (const name of ['registerManagedRelay', 'eventsPublicKey', 'privateKey']) {
+    assert.ok(findings.some(finding => finding.includes('consumer.ts') && finding.includes(name) && finding.includes('producer.ts')), JSON.stringify(findings));
+  }
+  await write('producer.ts', 'export interface Environment { entries:');
+  const warn = t.mock.method(console, 'warn', () => {});
+  assert.deepEqual(commitLocalImportClosure({ repo, base, tree, readView: createRevisionViewReader(repo, { trackedOnly: true }) }).findings, []);
+  assert.match(warn.mock.calls[0]?.arguments[0], /skipped uncommitted producer checks for consumer\.ts: producer\.ts/u);
+  warn.mock.restore();
+  await write('producer.ts', 'export interface Environment { name: string }\nexport function registerManagedRelay() {}\n');
   await write('consumer.ts', 'import { registerManagedRelay } from "./producer";\nexport const relay = registerManagedRelay;');
   git('add', 'producer.ts', 'consumer.ts');
   assert.deepEqual(commitLocalImportClosure({ repo, base, tree: git('write-tree'), readView: createRevisionViewReader(repo, { trackedOnly: true }) }).findings, []);

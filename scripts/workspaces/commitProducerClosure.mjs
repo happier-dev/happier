@@ -370,9 +370,13 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
       } catch (error) {
         if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
       }
-      checkoutText.set(file, text === read(file) ? undefined : text);
+      if (text === read(file)) text = undefined;
+      const diagnostic = text === undefined || !EXPORT_PARSED.test(file) ? undefined : sourceFile(file, text).parseDiagnostics[0];
+      checkoutText.set(file, { text, diagnostic });
     }
-    return checkoutText.get(file);
+    const { text, diagnostic } = checkoutText.get(file);
+    if (diagnostic) throw new Error(`${file}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, ' ')}`);
+    return text;
   };
 
   // Compile a closed, changed-consumer probe only when one of its imported producers differs
@@ -409,10 +413,11 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
       : ts.isIndexedAccessTypeNode(node) && ts.isLiteralTypeNode(node.indexType) ? node.indexType.literal
       : (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) ? node.name : undefined;
     const probes = new Map();
+    const probeKey = node => `${node.pos}:${node.end}:${node.kind}`;
     const collect = node => {
       const name = propertyName(node);
       if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name))
-          && [...dirty.values()].some(text => text.includes(name.text))) probes.set(node.pos, { node, name });
+          && [...dirty.values()].some(text => text.includes(name.text))) probes.set(probeKey(node), name.text);
       ts.forEachChild(node, collect);
     };
     collect(source);
@@ -437,29 +442,30 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
       const program = ts.createProgram([...roots.keys()], options, host);
       const checker = program.getTypeChecker();
       const walk = node => {
-        if (probes.get(node.pos)?.node.kind === node.kind) {
-          const name = propertyName(node);
+        const key = probeKey(node);
+        const name = probes.get(key);
+        if (name !== undefined) {
           const type = ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) ? checker.getTypeAtLocation(node.expression)
             : ts.isIndexedAccessTypeNode(node) ? checker.getTypeFromTypeNode(node.objectType)
             : ts.isBindingElement(node) ? checker.getTypeAtLocation(node.parent)
             : checker.getContextualType(node.parent);
-          const member = type && checker.getPropertyOfType(checker.getNonNullableType(type), name.text);
-          visit(node.pos, type, member);
+          const member = type && checker.getPropertyOfType(checker.getNonNullableType(type), name);
+          visit(key, type, member);
         }
         ts.forEachChild(node, walk);
       };
       walk(program.getSourceFile(resolve(repo, source.fileName)));
     };
     const missing = new Set();
-    check(new Map(), (position, type, member) => {
-      if (type && !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) && !member) missing.add(position);
+    check(new Map(), (key, type, member) => {
+      if (type && !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) && !member) missing.add(key);
     });
     if (!missing.size) return;
-    check(dirty, (position, _type, member) => {
-      if (!missing.has(position)) return;
+    check(dirty, (key, _type, member) => {
+      if (!missing.has(key)) return;
       const producer = member?.declarations?.map(declaration => roots.get(declaration.getSourceFile().fileName)).find(file => dirty.has(file));
       if (!producer) return;
-      const name = probes.get(position).name.text;
+      const name = probes.get(key);
       found.set(`${source.fileName}\0member\0${name}\0${producer}`,
         `uncommitted producer member: ${label(`${source.fileName} uses ${name} from ${producer}`)}`);
     });
@@ -513,16 +519,29 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
     const planned = roots.filter(file => blobs.has(file)).map(file => {
       const { source, imports } = importsOf(file);
       const resolved = [];
+      const additionalProbes = [];
       for (const { specifier, names, typeNames } of imports) {
         const local = specifier.startsWith('.') || specifier.startsWith('@/');
         if (localOnly && !local && (!typeNames || !hasWorkspaceTypeSource(specifier))) {
-          if (checkUncommitted) resolved.push({ specifier, names: [], target: resolveImport(file, specifier), scanOnly: true, probeNames: names });
+          if (checkUncommitted) additionalProbes.push({ specifier, names });
           continue;
         }
         resolved.push({ specifier, names: localOnly && !local ? typeNames : names, target: resolveImport(file, specifier) });
       }
-      if (localOnly) findMissingBindings(source, resolved, changed, found, checkUncommitted);
-      if (checkUncommitted) findStrandedMembers(source, resolved.map(edge => edge.probeNames ? { ...edge, names: edge.probeNames } : edge), found);
+      if (checkUncommitted) {
+        try {
+          const diagnostic = source.parseDiagnostics[0];
+          if (diagnostic) throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, ' '));
+          const probes = [...resolved, ...additionalProbes.map(edge => ({ ...edge, target: resolveImport(file, edge.specifier) }))];
+          const checked = new Map();
+          findMissingBindings(source, probes, changed, checked, true);
+          findStrandedMembers(source, probes, checked);
+          for (const [key, finding] of checked) found.set(key, finding);
+        } catch (error) {
+          console.warn(`[commit-producer-closure] skipped uncommitted producer checks for ${file}: ${error.message}`);
+          if (localOnly) findMissingBindings(source, resolved, changed, found, false);
+        }
+      } else if (localOnly) findMissingBindings(source, resolved, changed, found, false);
       // The broad scope may visit most of the tree. Retain the import edges,
       // but release each parent-linked AST as soon as its edges are extracted.
       return [file, resolved];
@@ -530,8 +549,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
     prefetchExportClosure([...new Set(planned.flatMap(([, imports]) => imports
       .filter(({ target, names }) => target.kind === 'file' && names.length).map(({ target }) => target.path)))]);
     for (const [file, imports] of planned) {
-      for (const { specifier, names, target, scanOnly } of imports) {
-        if (scanOnly) continue;
+      for (const { specifier, names, target } of imports) {
         if (target.kind === 'missing') {
           found.set(`${file}\0${specifier}\0`, `missing module: ${label(`${file} -> ${specifier}`)}`);
           continue;
