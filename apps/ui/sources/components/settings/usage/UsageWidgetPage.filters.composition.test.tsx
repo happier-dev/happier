@@ -2761,8 +2761,8 @@ describe('mounted Usage page scope commands', () => {
             return input.requests.map(demand => ({ ...demand, workFactKinds: input.workFactKinds,
                 key: getUsageSessionEvidenceDemandKey({ ...demand.query, includeCoach: input.workFactKinds?.includes('coach') }, input.nowMs, demand.sessionIds) }));
         });
-        // Membership is shared; an empty work cohort has no private Coach payload to acquire.
-        expect(demands.map(demand => demand.workFactKinds)).toEqual([['work']]);
+        // The mounted siblings share one compact discovery, even when it finds no Sessions.
+        expect(demands.map(demand => demand.workFactKinds)).toEqual([['work', 'coach']]);
         expect(new Set(demands.map(demand => demand.key)).size, 'one shared empty membership serves both fact scopes').toBe(1);
         expect(evidenceReads(), 'duplicate cards, Coach and quota arrival do not rediscover the empty cohort').toHaveLength(1);
         await vi.waitFor(() => expect(screen.findByType(UsageCoachWidget).props.slice.coach?.sessionCoverage).toMatchObject({ selected: 0 }));
@@ -2869,9 +2869,9 @@ describe('mounted Usage page scope commands', () => {
                 .map(request => UsageSessionEvidenceRequestSchema.parse(request.body));
             const demands = reads.flatMap(input => input.requests);
             expect(reads.filter(input => input.readWorkFacts).map(input => input.workFactKinds))
-                .toEqual(phase === 'summary' ? [['work'], ['work', 'coach']] : [['work', 'coach']]);
+                .toEqual([['work', 'coach']]);
             expect(demands.filter(demand => !demand.query.includeTranscriptEvidence),
-                'each mounted fact scope is acquired once').toHaveLength(phase === 'summary' ? 2 : 1);
+                'the compact evidence is acquired once').toHaveLength(1);
             expect(demands.filter(demand => demand.query.includeTranscriptEvidence)).toHaveLength(phase === 'summary' ? 0 : 1);
         } finally { releaseTail.resolve(); syncPerformanceTelemetry.configure({ enabled: false }); }
     });
