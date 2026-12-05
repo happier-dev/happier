@@ -10,8 +10,9 @@ import {
   buildCodexAgentRuntimeDescriptor,
   readCanonicalCodexAgentRuntimeDescriptorV1,
 } from '../../../../protocol/runtimeDescriptorV1.js';
-import { collectCodexRootSessionRolloutFiles, collectCodexSessionRolloutFiles, type CodexRolloutFile } from '../../../rollout/discovery/sessionsForHome.js';
-import { isMatchingCodexRolloutIdentity, parseCodexRolloutFilename, readCodexSessionMetaFromRollout } from '../../../rollout/discovery/indexData.js';
+import { collectCodexRootSessionRolloutFiles, resolveCodexHistoryBaseRollout, type CodexRolloutFile } from '../../../rollout/discovery/sessionsForHome.js';
+import { isCodexCompressedRolloutPath } from '../../../rollout/discovery/compressed.js';
+import { readCodexSessionMetaFromRollout } from '../../../rollout/discovery/indexData.js';
 import { readCodexPaginatedHistoryBase } from '../../../rollout/discovery/historyBase.js';
 import { homes } from '../../../rollout/discovery/sessionsForHomes.js';
 import {
@@ -155,11 +156,12 @@ async function collectHandoffFiles(
     visiting.add(rollout.filePath);
     const base = readCodexPaginatedHistoryBase(metadata);
     if (base) {
-      const candidates = (await collectCodexSessionRolloutFiles({ codexHome, remoteSessionId: base.rolloutId, signal })).filter((file) =>
-        isMatchingCodexRolloutIdentity(parseCodexRolloutFilename(file.filePath)?.sessionId, base.rolloutId));
+      const ancestor = await resolveCodexHistoryBaseRollout({ codexHome, rolloutId: base.rolloutId, signal });
       throwIfAborted(signal);
-      if (candidates.length !== 1) throw new Error(`Missing or ambiguous Codex history base rollout: ${base.rolloutId}`);
-      await visit(candidates[0], base.endByteOffset);
+      if (!ancestor) throw new Error(`Missing or ambiguous Codex history base rollout: ${base.rolloutId}`);
+      // A HistoryPosition offset addresses decoded JSONL bytes. Handoff sends a raw file slice.
+      if (isCodexCompressedRolloutPath(ancestor.filePath)) throw new Error(`Codex history base rollout is compressed: ${base.rolloutId}`);
+      await visit(ancestor, base.endByteOffset);
     }
     files.set(rollout.filePath, {
       relativePath: normalizeCodexHandoffBundleRelativePath(rollout.fileRelPath),

@@ -59,23 +59,23 @@ async function findVerifiedMovedRollout(codexHome: string, indexedPath: string, 
 
 /** Observes native resume authority without creating or repairing its index. */
 export async function resolveExistingCodexIndexedRolloutPath(params: Readonly<{
-  store: CodexRuntimeStore;
+  store: Pick<CodexRuntimeStore, 'sqliteHome' | 'environment'>;
   vendorResumeId: string;
-  signal: AbortSignal;
+  signal?: AbortSignal;
   allowMovedRollout?: boolean;
 }>): Promise<string | null> {
-  params.signal.throwIfAborted();
+  params.signal?.throwIfAborted();
   const vendorResumeId = readExactCodexProviderSessionId(params.vendorResumeId);
   if (!vendorResumeId) return null;
   if (!params.store.sqliteHome) return null;
   const databasePath = join(params.store.sqliteHome, CODEX_STATE_DATABASE_FILE_NAME);
   const databaseExists = await isExistingFile(databasePath);
-  params.signal.throwIfAborted();
+  params.signal?.throwIfAborted();
   if (!databaseExists) return null;
 
   const database = openSqliteDatabaseSync(databasePath, { readOnly: true });
   try {
-    params.signal.throwIfAborted();
+    params.signal?.throwIfAborted();
     const table = database
       .prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'threads'")
       .get();
@@ -85,7 +85,7 @@ export async function resolveExistingCodexIndexedRolloutPath(params: Readonly<{
     const rolloutPath = await resolveExistingCodexRolloutPath(indexedPath) ?? (params.allowMovedRollout
       ? await findVerifiedMovedRollout(params.store.environment.CODEX_HOME, indexedPath, vendorResumeId)
       : null);
-    params.signal.throwIfAborted();
+    params.signal?.throwIfAborted();
     return rolloutPath;
   } finally {
     database.close();

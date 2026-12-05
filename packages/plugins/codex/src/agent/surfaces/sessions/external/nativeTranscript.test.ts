@@ -1,6 +1,7 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { describe, expect, it } from 'vitest';
@@ -89,6 +90,59 @@ describe('pageCodexNativeTranscript', () => {
       expect(page.items[1]).not.toHaveProperty('createdAtMs');
     } finally {
       rmSync(sqliteHome, { recursive: true, force: true });
+    }
+  });
+
+  it('dates the active continuation and its compressed history base within the recorded prefix', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'happier-codex-native-lineage-'));
+    const logicalId = '019df7d4-a069-7480-9e09-9ef182d9fd10';
+    const headId = '019df7d6-a069-7480-9e09-9ef182d9fd10';
+    const ancestorId = '019df7d2-a069-7480-9e09-9ef182d9fd10';
+    const ancestorThread = '019df7d0-a069-7480-9e09-9ef182d9fd10';
+    const rollout = (payload: unknown) => JSON.stringify({ type: 'session_meta', payload }) + '\n';
+    try {
+      const sessions = join(home, 'sessions');
+      const archive = join(home, 'archived_sessions');
+      mkdirSync(sessions);
+      mkdirSync(archive);
+      const ancestor = rollout({ id: ancestorThread, history_mode: 'paginated', history_base: null });
+      const head = join(sessions, `rollout-2026-03-08T10-00-00-${logicalId}_${headId}.jsonl`);
+      writeFileSync(join(archive, `rollout-2026-03-08T10-00-00-${ancestorThread}_${ancestorId}.jsonl.zst`),
+        zstdCompressSync(Buffer.from(ancestor)));
+      writeFileSync(head, rollout({ id: logicalId, history_mode: 'paginated', forked_from_id: 'another-fork',
+        history_base: { thread_id: ancestorId, end_ordinal_exclusive: 11, end_byte_offset: Buffer.byteLength(ancestor) },
+      }));
+      const state = openSqliteDatabaseSync(join(home, 'state_5.sqlite'));
+      try {
+        state.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL)');
+        state.prepare('INSERT INTO threads VALUES (?, ?)').run(logicalId, head);
+      } finally {
+        state.close();
+      }
+      const history = openSqliteDatabaseSync(join(home, 'thread_history_1.sqlite'));
+      try {
+        history.exec(`
+          CREATE TABLE thread_items (
+            thread_id TEXT, turn_id TEXT, item_id TEXT, rollout_ordinal INTEGER, created_at_ms INTEGER,
+            PRIMARY KEY (thread_id, turn_id, item_id)
+          );
+        `);
+        const add = history.prepare("INSERT INTO thread_items VALUES (?, 'turn', ?, ?, ?)");
+        add.run(ancestorId, 'inherited', 10, 1234);
+        add.run(ancestorId, 'outside', 11, 2345);
+        add.run(headId, 'head', 12, 3456);
+        add.run(logicalId, 'head', 12, 4567);
+      } finally {
+        history.close();
+      }
+      const page = await pageCodexNativeTranscript({
+        client: nativeClient(['inherited', 'head', 'outside'].map(id => ({ id, type: 'agentMessage', text: id })), () => null),
+        home, sqliteHome: home, remoteSessionId: logicalId, direction: 'older', maxItems: 50, maxBytes: 512 * 1024,
+      });
+      expect(page.items).toHaveLength(3);
+      expect(page.items.map(item => item.createdAtMs)).toEqual([1234, 3456, undefined]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 

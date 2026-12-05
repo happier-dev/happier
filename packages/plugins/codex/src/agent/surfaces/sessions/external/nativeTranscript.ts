@@ -6,6 +6,7 @@ import type { CodexAppServerClient } from '../../../runtime/appServer/client.js'
 import { projectCodexNativeHistoryItem } from '../../../runtime/appServer/projection/historyItems.js';
 import { mapCodexProjectedEventsToExternalMessages } from '../../../rollout/projection/transcript.js';
 import { readCodexNativeHistoryTimestamps } from './readCodexNativeHistoryTimestamps.js';
+import type { CodexExternalSessionInvocationBounds } from './invocationBounds.js';
 
 const TailSchema = z.lazy(() => z.object({ position: z.nullable(z.string()), anchor: z.nullable(z.string()), fingerprint: z.nullable(z.string()) }));
 const CursorSchema = z.lazy(() => z.object({
@@ -49,7 +50,7 @@ export async function pageCodexNativeTranscript(params: Readonly<{
   maxBytes: number;
   tailOnly?: boolean;
   hasPaginatedRollout?: boolean;
-}>) {
+}> & CodexExternalSessionInvocationBounds) {
   try {
     const decoded = decodeCodexNativeTranscriptCursor(params.cursor);
     if (params.cursor && (!decoded || decoded.home !== params.home || decoded.threadId !== params.remoteSessionId
@@ -92,8 +93,8 @@ export async function pageCodexNativeTranscript(params: Readonly<{
     }
     const undated = page.data.slice(state.skip).filter(entry => entry.startedAtMs === null && entry.completedAtMs === null);
     const indexedDates = params.sqliteHome && undated.length
-      ? readCodexNativeHistoryTimestamps({ sqliteHome: params.sqliteHome, threadId: params.remoteSessionId,
-        items: undated.map(entry => ({ turnId: entry.turnId, itemId: entry.item.id as string })) })
+      ? await readCodexNativeHistoryTimestamps({ ...params, codexHome: params.home, sqliteHome: params.sqliteHome,
+        threadId: params.remoteSessionId, items: undated.map(entry => ({ turnId: entry.turnId, itemId: entry.item.id as string })) })
       : undefined;
     const items: AgentExternalSessionTranscriptItem[] = [];
     let bytes = 0;

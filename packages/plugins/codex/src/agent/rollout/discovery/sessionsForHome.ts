@@ -4,6 +4,7 @@ import { basename, join, relative, sep } from 'node:path';
 import {
   parseCodexRolloutFilename,
   isMatchingCodexRolloutIdentity,
+  readCodexPhysicalRolloutId,
   readCodexSessionMetaFromRollout,
   selectCodexRolloutDirectoryFiles,
   type CodexSessionMetaCache,
@@ -25,7 +26,7 @@ export type CodexRolloutFile = Readonly<{
   rootSessionId?: string;
 }>;
 
-type CodexRolloutMembership = 'exact_thread' | 'root_session_family';
+type CodexRolloutMembership = 'exact_thread' | 'root_session_family' | 'physical_rollout';
 
 export type CodexSessionRolloutResourceIdentity = Readonly<{
   sourceGeneration: readonly string[];
@@ -64,9 +65,12 @@ function readNonEmptySessionId(value: unknown): string | undefined {
 
 function matchingRolloutSessionIds(filePath: string, sessionMeta: Readonly<{ id?: string; session_id?: string }> | null,
   requestedIds: ReadonlySet<string>, membership: CodexRolloutMembership,
-  filename = parseCodexRolloutFilename(filePath)): string[] {
-  const candidates = [filename?.threadId ?? filename?.sessionId, sessionMeta?.id,
-    ...(membership === 'root_session_family' ? [sessionMeta?.session_id] : [])];
+  filename?: ReturnType<typeof parseCodexRolloutFilename>): string[] {
+  const parsed = filename === undefined && membership !== 'physical_rollout' ? parseCodexRolloutFilename(filePath) : filename;
+  const candidates = membership === 'physical_rollout'
+    ? [readCodexPhysicalRolloutId(filePath)]
+    : [parsed?.threadId ?? parsed?.sessionId, sessionMeta?.id,
+      ...(membership === 'root_session_family' ? [sessionMeta?.session_id] : [])];
   return [...requestedIds].filter(requestedId => candidates.some(candidate => {
     const recordedId = readExactCodexProviderSessionId(candidate);
     return recordedId !== null && isMatchingCodexRolloutIdentity(recordedId, requestedId);
@@ -195,7 +199,7 @@ async function collectRolloutMatchesFromFlatDir(params: Readonly<{
     if (!rolloutNames.has(name)) continue;
 
     const filePath = join(params.dir, name);
-    const sessionMeta = await readCodexSessionMetaFromRollout(filePath, params);
+    const sessionMeta = params.membership === 'physical_rollout' ? null : await readCodexSessionMetaFromRollout(filePath, params);
     throwIfCodexExternalSessionInvocationStopped(params);
     const sessionId = readNonEmptySessionId(sessionMeta?.id);
     const rootSessionId = readNonEmptySessionId(sessionMeta?.session_id);
@@ -296,6 +300,11 @@ async function resolveMatchingRolloutFile(params: Readonly<{
   membership: CodexRolloutMembership;
 }> & CodexExternalSessionInvocationBounds): Promise<CodexRolloutFile | null> {
   throwIfCodexExternalSessionInvocationStopped(params);
+  if (params.membership === 'physical_rollout') {
+    return isMatchingCodexRolloutIdentity(readCodexPhysicalRolloutId(params.filePath), params.remoteSessionId)
+      ? await describeRolloutFile(params)
+      : null;
+  }
   const filename = parseCodexRolloutFilename(params.filePath);
   const matchesByName = isMatchingCodexRolloutIdentity(filename?.threadId ?? filename?.sessionId, params.remoteSessionId);
   if (!matchesByName) {
@@ -794,6 +803,18 @@ export async function collectCodexSessionRolloutFiles(
     ...params,
     membership: 'exact_thread',
   });
+}
+
+/** Resolve an immutable history base in the same store as its referencing rollout. */
+export async function resolveCodexHistoryBaseRollout(
+  params: Readonly<{ codexHome: string; rolloutId: string }> & CodexExternalSessionInvocationBounds,
+): Promise<CodexRolloutFile | null> {
+  const matches = await collectCodexRolloutFilesByMembership({
+    ...params,
+    remoteSessionId: params.rolloutId,
+    membership: 'physical_rollout',
+  });
+  return matches.length === 1 ? matches[0]! : null;
 }
 
 export async function collectCodexRootSessionRolloutFiles(

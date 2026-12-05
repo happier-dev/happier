@@ -110,6 +110,12 @@ export function parseCodexRolloutFilename(filePath: string): CodexRolloutFilenam
     };
 }
 
+/** HistoryPosition and the native history index identify the physical segment. */
+export function readCodexPhysicalRolloutId(filePath: string): string | undefined {
+    const filename = parseCodexRolloutFilename(filePath);
+    return filename?.turnId ?? filename?.sessionId;
+}
+
 export function parseCodexRolloutSessionIdFromFilename(filePath: string): string | null {
     // A filename is not a byte-exact identity source: Windows strips trailing
     // spaces and dots from names, so this stays a trimmed best-effort fast path.

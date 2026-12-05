@@ -10,7 +10,7 @@ import {
   buildCodexAgentRuntimeDescriptor,
   readExactCodexProviderSessionId,
 } from '../../../../protocol/runtimeDescriptorV1.js';
-import { isMatchingCodexRolloutIdentity, parseCodexRolloutFilename, parseCodexSessionMetaLine } from '../../../rollout/discovery/indexData.js';
+import { isMatchingCodexRolloutIdentity, parseCodexSessionMetaLine, readCodexPhysicalRolloutId } from '../../../rollout/discovery/indexData.js';
 import { readCodexPaginatedHistoryBase } from '../../../rollout/discovery/historyBase.js';
 import {
   CodexExternalSessionHandoffSourceSchema,
@@ -242,7 +242,7 @@ export async function validateCodexSessionHandoffFiles(
     }
     if (base) {
       const candidates = entries.filter((candidate) => isMatchingCodexRolloutIdentity(
-        parseCodexRolloutFilename(candidate.validatedFile.relativePath)?.sessionId, base.rolloutId,
+        readCodexPhysicalRolloutId(candidate.validatedFile.relativePath), base.rolloutId,
       ));
       if (candidates.length !== 1) invalidCodexHandoffBundle(`Missing or ambiguous Codex history base rollout: ${base.rolloutId}`);
       const ancestor = candidates[0];
