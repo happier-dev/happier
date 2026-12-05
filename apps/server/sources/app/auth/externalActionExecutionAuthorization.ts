@@ -99,7 +99,8 @@ import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/pro
 import { isProjectAccountRowActionIdV1, isSessionListActionId, isSessionSurfaceReadRootActionIdV1, isWorkspaceSyncRelationshipWriteActionId, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, readWorkspaceSyncSeedProofKindV1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveManagedSessionDefaultsTeamId } from '@happier-dev/protocol/teams/managedDefaults';
 import { deriveWorkspaceSyncRelationshipId, readWorkspaceSyncSourceAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { isDeploymentActionIdV1, DeploymentDeployAdmissionInputV1Schema, DeploymentRollbackAdmissionInputV1Schema,
+import { DeploymentDeployStorageInputV1Schema, DeploymentRollbackStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { isDeploymentActionIdV1,
     DeploymentDeployInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentPromoteInputV1Schema,
     DeploymentPromoteAdmissionInputV1Schema, DeploymentTeardownActionAdmissionInputV1Schema,
     DeploymentTransitionInputV1Schema,
@@ -1823,8 +1824,8 @@ function isMemoryExposureReadEffect(rootActionId: string, effectActionId: string
 
 /** Native storage phases use their existing closed admission contract. */
 function deploymentNativeAdmissionInputSchema(actionId: string) {
-    if (actionId === 'deployments.deploy') return DeploymentDeployAdmissionInputV1Schema;
-    if (actionId === 'deployments.rollback') return DeploymentRollbackAdmissionInputV1Schema;
+    if (actionId === 'deployments.deploy') return DeploymentDeployStorageInputV1Schema;
+    if (actionId === 'deployments.rollback') return DeploymentRollbackStorageInputV1Schema;
     if (actionId === 'deployments.promote') return DeploymentPromoteAdmissionInputV1Schema;
     if (actionId === 'deployments.teardown') return DeploymentTeardownActionAdmissionInputV1Schema;
     return null;

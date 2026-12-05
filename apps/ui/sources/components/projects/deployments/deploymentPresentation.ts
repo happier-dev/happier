@@ -514,6 +514,25 @@ export function deploymentPreviewAvailability(
   return detail.content.previewTemplate?.enabled === true ? 'on' : 'off';
 }
 
+export function readHostedDeploymentTarget(
+  detail: Pick<DeploymentEnvironmentReadDetailV1, 'environment' | 'runtimeTargetLink' | 'targetLinks'> | null | undefined,
+  targetLinkId = detail?.runtimeTargetLink?.id,
+) {
+  if (detail?.environment.controllerMachineId !== null || !targetLinkId) return null;
+  const principal = detail.targetLinks.find(link => link.targetLink.id === targetLinkId)?.content?.credentialPrincipal;
+  return principal?.kind === 'account' && principal.target.kind === 'hosted'
+    ? { targetLinkId, hostedCredential: principal.target.hostedCredential } : null;
+}
+
+/** Carry a receipt's known Git ref when repeating a provider build. */
+export function readHostedDeploymentSource(source: DeploymentReceiptDetailV1['content']['sourceIntent']) {
+  if (source?.kind === 'repository') return { commitSha: source.sha };
+  if (source?.kind === 'repositoryRef') return {
+    ...(source.branch ? { branch: source.branch } : {}), ...(source.commitSha ? { commitSha: source.commitSha } : {}),
+  };
+  return null;
+}
+
 /**
  * Whether this Environment can be deployed from here, from its own facts: who may, and whether it has a runtime
  * target. What that target supports its producer decides at the press, and its typed refusal is shown as it says.

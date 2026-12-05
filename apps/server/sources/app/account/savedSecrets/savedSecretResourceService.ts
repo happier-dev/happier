@@ -1322,10 +1322,28 @@ export async function readTelegramStatusNoticeSetupSecretInTx(tx: Tx, input: Rea
 export async function admitHostedDeploymentCredentialPinInTx(tx: Tx, requesterAccountId: string,
     pin: Readonly<{ resourceId: string; resourceRevision: number }>,
 ): Promise<boolean> {
-    return Boolean(await tx.savedSecretResource.findUnique({
+    const row = await tx.savedSecretResource.findUnique({
         where: { id: pin.resourceId, ownerAccountId: requesterAccountId, revision: pin.resourceRevision },
-        select: { id: true },
-    }));
+        select: { id: true, encryptionMode: true, storedContent: true },
+    });
+    return row !== null && readHostedWorkerConsentedValue(row, {
+        service: 'always_on', purpose: 'api_deploy',
+    }).ok;
+}
+
+function readHostedWorkerConsentedValue(
+    row: Readonly<{ id: string; encryptionMode: string; storedContent: string }>,
+    use: Pick<AdmittedSecretUse, 'service' | 'purpose'>,
+) {
+    const stored = row.encryptionMode === 'plain' ? readStoredContent(row.id, row.storedContent) : null;
+    if (!stored || stored.t !== 'plain') {
+        return { ok: false as const, error: 'secret_requires_home_managed_storage' as const };
+    }
+    if (stored.v.v !== 1) return { ok: false as const, error: 'external_secret_unsupported' as const };
+    if (!stored.v.hostedWorkerConsents?.some(grant => grant.service === use.service && grant.purpose === use.purpose)) {
+        return { ok: false as const, error: 'hosted_worker_use_not_allowed' as const };
+    }
+    return { ok: true as const, value: stored.v.value };
 }
 
 /** The Deployment Receipt owner supplies the exact active operation and credential pin. */
@@ -1391,26 +1409,10 @@ async function readConsentedHostedWorkerSavedSecretInTx(
         emitHostedWorkerSecretAudit(use, { outcome: 'resource_changed', ownerAccountId: row.ownerAccountId, revision: row.revision });
         return { ok: false, error: 'resource_changed' };
     }
-    if (row.encryptionMode !== 'plain') {
-        emitHostedWorkerSecretAudit(use, { outcome: 'secret_requires_home_managed_storage', ownerAccountId: row.ownerAccountId, revision: row.revision });
-        return { ok: false, error: 'secret_requires_home_managed_storage' };
-    }
-    const stored = readStoredContent(row.id, row.storedContent);
-    if (!stored || stored.t !== 'plain') {
-        emitHostedWorkerSecretAudit(use, { outcome: 'secret_requires_home_managed_storage', ownerAccountId: row.ownerAccountId, revision: row.revision });
-        return { ok: false, error: 'secret_requires_home_managed_storage' };
-    }
-    if (stored.v.v !== 1) {
-        emitHostedWorkerSecretAudit(use, { outcome: 'external_secret_unsupported', ownerAccountId: row.ownerAccountId, revision: row.revision });
-        return { ok: false, error: 'external_secret_unsupported' };
-    }
-    const hasScopedConsent = Array.isArray(stored.v.hostedWorkerConsents)
-        && stored.v.hostedWorkerConsents.some(
-            (grant) => grant.service === use.service && grant.purpose === use.purpose,
-        );
-    if (!hasScopedConsent) {
-        emitHostedWorkerSecretAudit(use, { outcome: 'hosted_worker_use_not_allowed', ownerAccountId: row.ownerAccountId, revision: row.revision });
-        return { ok: false, error: 'hosted_worker_use_not_allowed' };
+    const admitted = readHostedWorkerConsentedValue(row, use);
+    if (!admitted.ok) {
+        emitHostedWorkerSecretAudit(use, { outcome: admitted.error, ownerAccountId: row.ownerAccountId, revision: row.revision });
+        return admitted;
     }
     emitHostedWorkerSecretAudit(use, { outcome: 'granted', ownerAccountId: row.ownerAccountId, revision: row.revision });
     return {
@@ -1420,7 +1422,7 @@ async function readConsentedHostedWorkerSavedSecretInTx(
             ownerAccountId: row.ownerAccountId,
             revision: row.revision,
             kind: row.kind,
-            secretValue: stored.v.value,
+            secretValue: admitted.value,
         },
     };
 }

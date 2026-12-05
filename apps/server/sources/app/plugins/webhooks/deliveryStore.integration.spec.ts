@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
 import { managedGithubEndpointKey, revokePluginWebhookEndpointV1 } from './endpointStore';
 import { removeUnusedManagedRepositoryWebhook } from './removeUnusedManagedRepositoryWebhook';
 import { updateAutomationTrigger } from '@/app/automations/automationCrudService';
@@ -39,8 +41,7 @@ import {
     StoredPluginWebhookDeliveryContentV1Schema,
     type PluginWebhookDeliveryContentV1,
 } from "@happier-dev/protocol";
-import { db } from "@/storage/db";
-import { Prisma } from "@prisma/client";
+import { db, getActivePrismaRuntime } from "@/storage/db";
 import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
 import { encodeSensitiveContentForAtRestStorage } from "@/app/encryption/sensitiveContentAtRestStorage";
 import { SavedSecretResourceStoredContentV1Schema } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
@@ -506,7 +507,7 @@ describe("plugin webhook durable delivery admission", () => {
             await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpointId } }))
                 .resolves.toMatchObject({ routingPolicy });
             // Observe an existing binding created before sender policies were mandatory at ingress.
-            await db.pluginWebhookEndpoint.update({ where: { id: endpointId }, data: { routingPolicy: Prisma.DbNull } });
+            await db.pluginWebhookEndpoint.update({ where: { id: endpointId }, data: { routingPolicy: getActivePrismaRuntime().DbNull } });
             const { response: directAuthorization } = await authorize({ kind: "directMessage" }, directAccount.id);
             expect(directAuthorization.statusCode).toBe(302);
             const directQuery = new URL(directAuthorization.headers.location!).searchParams;
@@ -905,16 +906,16 @@ describe("plugin webhook durable delivery admission", () => {
         const automationId = "managed-automation";
         const eventRef = { pluginId: "acme.github", localId: "push" };
         const triggerRows = ["managed-trigger-first", "managed-trigger-last"].map(id => {
-            const sourceSelectorId = randomUUID();
+            const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
             const definitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
-                mode: "plain", binding: { v: 1, automationId, triggerId: id, triggerRevision: 0,
+                mode: "plain", binding: { v: 1, automationId, triggerId: AutomationTriggerIdSchema.parse(id), triggerRevision: 0,
                     triggerKind: "pluginEvent", eventRef, sourceSelectorId },
                 definition: { v: 1, sourceInstanceId: "github:repository:42", sourceConfig: {}, displayLabel: "example/app",
                     filter: null, maximumObservationAgeMs: null },
             });
             return { id, kind: "pluginEvent" as const, eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId,
                 sourceSelectorId, sourceContractVersion: 1, definitionEnvelope: JSON.stringify(definitionEnvelope),
-                webhookEndpointId: endpoint.id, observationTransport: "checkpointedPull",
+                webhookEndpointId: endpoint.id, observationTransport: "checkpointedPull" as const,
                 watcherMachineId: "machine-1", watcherMachineInstallationId: "installation-1",
                 watcherPluginId: "acme.github", watcherMaterializationId: "materialization-1" };
         });

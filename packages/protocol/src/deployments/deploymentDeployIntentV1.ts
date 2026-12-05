@@ -76,14 +76,22 @@ export const DeploymentRollbackIntentInputV1Schema = lazyZodSchema(() => z.stric
   requestKey: z.optional(DeploymentRuntimeContentCasV1Schema.shape.requestKey),
   restoreBackupId: DeploymentRollbackInputV1Schema.shape.restoreBackupId,
 }));
+export const DeploymentHostedRollbackIntentInputV1Schema = lazyZodSchema(() => z.extend(
+  z.pick(DeploymentHostedDeployIntentInputV1Schema, {
+    serverId: true, environmentId: true, targetLinkId: true, hostedCredential: true, requestKey: true,
+  }),
+  { deploymentId: DeploymentRollbackInputV1Schema.shape.deploymentId },
+));
+export type DeploymentHostedRollbackIntentInputV1 = z.infer<typeof DeploymentHostedRollbackIntentInputV1Schema>;
+
 export const DeploymentRollbackActionInputV1Schema = lazyZodSchema(() => z.union([
-  DeploymentRollbackInputV1Schema, DeploymentRollbackIntentInputV1Schema,
+  DeploymentRollbackInputV1Schema, DeploymentRollbackIntentInputV1Schema, DeploymentHostedRollbackIntentInputV1Schema,
 ]));
 /** The hosted credential pin selects Home placement. Home admits the target and credential. */
 export function isPreparedHostedDeploymentActionV1(actionId: string, input: unknown): boolean {
   if (!input || typeof input !== 'object' || !('hostedCredential' in input)) return false;
   const schema = actionId === DEPLOYMENT_DEPLOY_ACTION_ID_V1 ? DeploymentDeployActionInputV1Schema
-    : actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 ? DeploymentRollbackInputV1Schema : undefined;
+    : actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1 ? DeploymentRollbackActionInputV1Schema : undefined;
   return input.hostedCredential !== undefined && schema?.safeParse(input).success === true;
 }
 

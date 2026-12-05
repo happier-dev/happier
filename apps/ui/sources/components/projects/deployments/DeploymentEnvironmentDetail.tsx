@@ -101,6 +101,8 @@ import {
   deploymentStateNotice,
   deploymentWorkStatus,
   deploymentDeployAvailability,
+  readHostedDeploymentTarget,
+  readHostedDeploymentSource,
   deploymentEnvironmentHealthPresentation,
   deploymentHealthFact,
   deploymentEnvironmentAttention,
@@ -802,19 +804,29 @@ export const DeploymentEnvironmentDetail = React.memo(
     const deployAction = props.deploy;
     const deploy: typeof props.deploy = deployAction ? async (...args) => {
       const [input] = args;
-      if (props.lifetime && !('sourceIntent' in input && input.sourceIntent?.kind === 'stored')) await prepareDeploymentSourceCheckout(props.lifetime, detail,
+      if (props.lifetime && !('hostedCredential' in input) && !('sourceIntent' in input && input.sourceIntent?.kind === 'stored')) await prepareDeploymentSourceCheckout(props.lifetime, detail,
         projectSource.resolveSource, 'sourceMethod' in input ? input.sourceMethod : sourceMethod);
       return deployAction(...args);
     } : null;
     const pressDeploy = async (targetLinkId = availability.kind === 'ready' ? availability.targetLinkId : null) => {
       if (!deploy || !targetLinkId) return;
-      await press(() => deploy({ environmentId, targetLinkId, ...(onFailure ? { onFailure } : {}), ...(sourceMethod ? { sourceMethod } : {}) }));
+      const hosted = readHostedDeploymentTarget(detail, targetLinkId);
+      await press(() => deploy(hosted ? { environmentId, ...hosted }
+        : { environmentId, targetLinkId, ...(onFailure ? { onFailure } : {}), ...(sourceMethod ? { sourceMethod } : {}) }));
     };
     const liveSource = active.snapshot.value?.facts?.source ?? null;
     const liveSha = liveSource?.kind === 'repository' ? liveSource.sha : null;
+    const hostedRuntime = readHostedDeploymentTarget(detail);
+    const hostedSource = readHostedDeploymentSource(active.snapshot.value?.content?.sourceIntent);
+    const canRedeploy = hostedRuntime ? hostedSource !== null : liveSha !== null;
     const pressRedeploy = async () => {
-      if (!deploy || availability.kind !== 'ready' || !liveSha) return;
-      await press(() => deploy({ environmentId, targetLinkId: availability.targetLinkId, ...(onFailure ? { onFailure } : {}), sha: liveSha, ...(sourceMethod ? { sourceMethod } : {}) }));
+      if (!deploy || availability.kind !== 'ready') return;
+      if (hostedRuntime && hostedSource) {
+        await press(() => deploy({ environmentId, ...hostedRuntime, ...hostedSource }));
+      } else if (liveSha) {
+        await press(() => deploy({ environmentId, targetLinkId: availability.targetLinkId,
+          ...(onFailure ? { onFailure } : {}), sha: liveSha, ...(sourceMethod ? { sourceMethod } : {}) }));
+      }
     };
     const deployBlocked =
       deploying ||
@@ -829,7 +841,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         display={deployDisplay}
         size="normal"
         // Beside its chevron the two read as one split control (lab d1 header).
-        joinedEdge={liveSha ? 'end' : undefined}
+        joinedEdge={canRedeploy ? 'end' : undefined}
         // A phone's pinned primary spans the bar (lab d1p).
         style={props.phone ? styles.phoneDeploy : undefined}
         title={t('projects.deployments.deploy')}
@@ -854,7 +866,7 @@ export const DeploymentEnvironmentDetail = React.memo(
     ) : undefined;
     // Deploy's chevron holds the other ways to deploy that can succeed now (lab d1 header).
     const deployButton =
-      primaryDeploy && liveSha ? (
+      primaryDeploy && canRedeploy ? (
         <View style={[styles.split, props.phone && styles.phoneSplit]}>
           {primaryDeploy}
           <DeployMoreMenu

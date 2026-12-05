@@ -1,11 +1,11 @@
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/mini';
-import type { DeploymentDeployAdmissionInputV1, DeploymentRollbackAdmissionInputV1 } from '@happier-dev/protocol';
+import { hasDeploymentReceiptContentV1, type DeploymentDeployAdmissionInputV1, type DeploymentRollbackAdmissionInputV1 } from '@happier-dev/protocol';
 import {
     DeploymentTargetDeployInputV1Schema, DeploymentTargetRollbackInputV1Schema, DeploymentTargetRoleResultV1Schema,
     type DeploymentTargetLinkProviderContentV1,
 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
-import { DeploymentHostedCredentialPinV1Schema, type DeploymentHostedDeployAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentHostedCredentialPinV1Schema, type DeploymentHostedDeployAdmissionInputV1, type DeploymentHostedRollbackAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { normalizeScmHostingRepositoryIdentity, sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
@@ -79,8 +79,11 @@ export async function readHostedDeploymentGitTargetInTx(tx: Tx, requesterAccount
 }
 
 type HostedRequest = DeploymentDeployAdmissionInputV1 | DeploymentRollbackAdmissionInputV1
-    | (DeploymentHostedDeployAdmissionInputV1 & { actionOperationId: string });
+    | ((DeploymentHostedDeployAdmissionInputV1 | DeploymentHostedRollbackAdmissionInputV1) & { actionOperationId: string });
 type HostedRollbackSource = Readonly<{
+    contentArtifactId: string | null;
+    contentHeaderVersion: number | null;
+    contentBodyVersion: number | null;
     id: string;
     environmentId: string;
     revision: number;
@@ -95,14 +98,16 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
     const credential = input.hostedCredential;
     if (!credential || link.sourceKind !== 'plugin' || link.detachedAt) return deploymentFailure('unsupported_action');
     const rollback = 'deploymentId' in input;
-    if (rollback && input.restoreBackupId || !rollback && 'contentArtifactId' in input
+    if (rollback && 'restoreBackupId' in input && input.restoreBackupId || !rollback && 'contentArtifactId' in input
         && (input.pendingDeploy || input.whenBusy === 'supersede' || input.onFailure || input.services || input.approvalProfileId)) {
         return deploymentFailure('unsupported_action');
     }
 
     const [gitTarget, candidate, credentialAdmitted] = await Promise.all([
         readHostedDeploymentGitTargetInTx(tx, requesterAccountId, loaded, link),
-        'contentArtifactId' in input ? readPlainDeploymentReceiptContentInTx(tx, requesterAccountId, loaded.admission.owner, input) : null,
+        'contentArtifactId' in input ? readPlainDeploymentReceiptContentInTx(tx, requesterAccountId, loaded.admission.owner, input)
+            : prior && hasDeploymentReceiptContentV1(prior)
+                ? readPlainDeploymentReceiptContentInTx(tx, requesterAccountId, loaded.admission.owner, prior) : null,
         admitHostedDeploymentCredentialPinInTx(tx, requesterAccountId, credential),
     ]);
     if (!gitTarget.ok) return gitTarget;
@@ -115,11 +120,12 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
     const source = loaded.admission.source;
     const authoredContent = 'contentArtifactId' in input ? null : {
         sourceMethod: 'gitIntegration' as const,
-        sourceIntent: { kind: 'repositoryRef' as const, projectSourceId: source.id, sourceRevision: source.revision,
-            branch: input.branch ?? (target === 'happier.deploy.cloudflare/cloudflare-workers' && !input.commitSha
-                ? claim.preparedNative?.gitBranch ?? source.repository?.repository.defaultBranch : undefined),
-            commitSha: input.commitSha },
-        ...(input.reason === undefined ? {} : { reason: input.reason }),
+        sourceIntent: rollback ? candidate?.content?.sourceIntent
+            : { kind: 'repositoryRef' as const, projectSourceId: source.id, sourceRevision: source.revision,
+                branch: input.branch ?? (target === 'happier.deploy.cloudflare/cloudflare-workers' && !input.commitSha
+                    ? claim.preparedNative?.gitBranch ?? source.repository?.repository.defaultBranch : undefined),
+                commitSha: input.commitSha },
+        ...(!rollback && input.reason !== undefined ? { reason: input.reason } : {}),
         machines: [], images: [], machineResults: [], steps: [],
         platform: { ...claim, targetLinkRevision: link.revision,
             observation: { v: 1 as const, state: 'queued' as const, observedAtMs: (await readTransactionDatabaseTime(tx)).getTime() } },
@@ -129,7 +135,8 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
         || (reviewed.sourceIntent?.kind !== 'repository' && reviewed.sourceIntent?.kind !== 'repositoryRef')) {
         return deploymentFailure('unsupported_action');
     }
-    if (reviewed.sourceIntent.projectSourceId !== source.id || reviewed.sourceIntent.sourceRevision !== source.revision
+    if (reviewed.sourceIntent.projectSourceId !== source.id
+        || (!(rollback && authoredContent) && reviewed.sourceIntent.sourceRevision !== source.revision)
         || reviewed.platform.targetLinkRevision !== link.revision
         || !isDeepStrictEqual(reviewed.platform.providerIdentity, claim.providerIdentity)
         || !isDeepStrictEqual(reviewed.platform.providerEnvironment, claim.providerEnvironment)

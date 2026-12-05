@@ -643,6 +643,13 @@ export type DeploymentsActionInputById = {
         deploymentId: string;
         requestKey?: string | undefined;
         restoreBackupId?: string | undefined;
+    } | {
+        serverId: string;
+        environmentId: string;
+        targetLinkId: string;
+        hostedCredential: ActionDtoShape_1ac1823ca036193d;
+        deploymentId: string;
+        requestKey?: string | undefined;
     };
     readonly "deployments.restart": {
         serverId: string;

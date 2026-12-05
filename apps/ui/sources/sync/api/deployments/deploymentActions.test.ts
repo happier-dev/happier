@@ -91,12 +91,13 @@ it.each(['plain', 'e2ee'] as const)('creates a zero-Machine Environment through 
     expect(homes.requestsFor('/v1/artifacts')).toHaveLength(0);
 });
 
-it('deploys an admitted zero-Machine target through the signed-in Home', async () => {
+it.each(['deploy', 'rollback'] as const)('runs zero-Machine %s through the signed-in Home', async operation => {
     const writer = requireAccount();
     const input = { serverId, environmentId: 'hosted-env', targetLinkId: 'hosted-link',
-        hostedCredential: { resourceId: 'hosted-provider-token', resourceRevision: 1 } };
+        hostedCredential: { resourceId: 'hosted-provider-token', resourceRevision: 1 },
+        ...(operation === 'rollback' ? { deploymentId: 'earlier-receipt' } : {}) };
     const environmentPath = '/v1/deployments/environments/hosted-env';
-    const path = `${environmentPath}/deploy`;
+    const path = `${environmentPath}/${operation}`;
     const detail = createDeploymentEnvironmentDetailV1();
     homes.answer(serverId, `GET ${environmentPath}`, { body: { ok: true,
         environment: { ...detail.environment, id: input.environmentId, controllerMachineId: null },
@@ -109,7 +110,7 @@ it('deploys an admitted zero-Machine target through the signed-in Home', async (
         return { body: receipt };
     } });
     const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-    const deployed = await createDefaultActionExecutor().executeConfirmed('deployments.deploy', input, {
+    const deployed = await createDefaultActionExecutor().executeConfirmed(`deployments.${operation}`, input, {
         ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: 'hosted-request',
     });
     expect(deployed, JSON.stringify(deployed)).toMatchObject({ ok: true, result: receipt });

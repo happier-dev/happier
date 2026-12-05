@@ -295,6 +295,7 @@ export async function mayManageDeploymentTargetLinkGrantsInTx(tx: Tx, input: Rea
         select: { environmentId: true } });
     if (links.length === 0) return true;
     const serverId = await readCurrentServerIdentityId(process.env, tx);
+    if (!serverId) return false;
     for (const environmentId of new Set(links.map(link => link.environmentId))) {
         const loaded = await loadDeploymentEnvironmentInTx(tx, input.actorAccountId, serverId, environmentId);
         if (!loaded.ok || !loaded.admission.canManage) return false;

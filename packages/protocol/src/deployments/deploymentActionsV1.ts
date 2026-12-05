@@ -21,7 +21,7 @@ export * from './deploymentDomainDnsV1.js';
 export { isDeploymentDomainDnsActionIdV1, isDeploymentDomainDnsVerifyActionIdV1, DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1, DEPLOYMENT_DOMAIN_DNS_VERIFY_ACTION_ID_V1 } from './deploymentActionIdsV1.js';
 import { DeploymentBindingsSetInputV1Schema } from './deploymentBindingPatchV1.js';
 export { DeploymentBindingsPreparedInputV1Schema, DeploymentBindingsSetInputV1Schema, type DeploymentBindingsPreparedInputV1, type DeploymentBindingsSetInputV1 } from './deploymentBindingPatchV1.js';
-import { DeploymentDeployInputV1Schema, DeploymentDeployActionInputV1Schema, DeploymentHostedDeployIntentInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentRollbackActionInputV1Schema, isPreparedHostedDeploymentActionV1 } from './deploymentDeployIntentV1.js';
+import { DeploymentDeployInputV1Schema, DeploymentDeployActionInputV1Schema, DeploymentHostedDeployIntentInputV1Schema, DeploymentHostedRollbackIntentInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentRollbackActionInputV1Schema, isPreparedHostedDeploymentActionV1 } from './deploymentDeployIntentV1.js';
 export { DeploymentHostedCredentialPinV1Schema, DeploymentDeployInputV1Schema, DeploymentDeployActionInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentRollbackIntentInputV1Schema, DeploymentRollbackActionInputV1Schema, type DeploymentDeployInputV1, type DeploymentDeployActionInputV1, type DeploymentRollbackInputV1, type DeploymentRollbackIntentInputV1, type DeploymentRollbackActionInputV1 } from './deploymentDeployIntentV1.js';
 import { DeploymentPromoteInputV1Schema, DeploymentPromoteActionInputV1Schema } from './deploymentPromoteIntentV1.js';
 export { DeploymentPromoteInputV1Schema, DeploymentPromoteActionInputV1Schema, type DeploymentPromoteActionInputV1, type DeploymentPromoteInputV1 } from './deploymentPromoteIntentV1.js';
@@ -420,6 +420,14 @@ export const DeploymentRollbackAdmissionInputV1Schema = lazyZodSchema(() => z.pi
   }).check(z.refine(hasDeploymentReceiptOperation)),
   z.transform(input => bindDeploymentReceiptOperation(input)),
 ));
+export const DeploymentHostedRollbackAdmissionInputV1Schema = lazyZodSchema(() => z.extend(DeploymentHostedRollbackIntentInputV1Schema, {
+  actionOperationId: z.optional(DeploymentIdentifierV1Schema),
+}));
+export type DeploymentHostedRollbackAdmissionInputV1 = z.infer<typeof DeploymentHostedRollbackAdmissionInputV1Schema>;
+export const DeploymentRollbackStorageInputV1Schema = lazyZodSchema(() => z.union([
+  DeploymentRollbackAdmissionInputV1Schema, DeploymentHostedRollbackAdmissionInputV1Schema,
+]));
+
 export const DeploymentPromoteAdmissionInputV1Schema = lazyZodSchema(() => z.extend(DeploymentPromoteInputV1Schema, {
   actionOperationId: DeploymentIdentifierV1Schema,
 }));

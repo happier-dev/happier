@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readHostedDeploymentTarget } from './deploymentPresentation';
 import type { DeploymentUiRollbackInput } from './deploymentActions';
 import type { DeploymentEnvironmentCollectionV1, DeploymentPreMigrationBackupV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
@@ -389,7 +390,8 @@ export function useEnvironmentRollbackMenu(controller: DeploymentReadControllerV
     else {
         const facts = read.snapshot.value?.facts;
         const target = facts?.retainedRollbackTarget;
-        result = target ? { status: 'ready', target, input: { environmentId, deploymentId: target.deploymentId } }
+        const hosted = readHostedDeploymentTarget(read.environmentSnapshot.value);
+        result = target ? { status: 'ready', target, input: { environmentId, deploymentId: target.deploymentId, ...hosted } }
             : facts?.retainedPreviousCount === null ? { status: 'unavailable', reason: 'deployment_content_unavailable', retryable: true }
                 : { status: 'empty' };
     }

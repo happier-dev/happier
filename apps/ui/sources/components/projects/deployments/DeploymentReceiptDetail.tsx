@@ -68,6 +68,8 @@ import { DeploymentVolumeRemovalFact } from './DeploymentVolumeRemovalFact';
 import {
   readDeploymentPromotionTarget,
   deploymentDeployAvailability,
+  readHostedDeploymentTarget,
+  readHostedDeploymentSource,
   deploymentFailureTitle,
   deploymentHealthFact,
   deploymentEnvironmentHealthKind,
@@ -409,6 +411,7 @@ export const DeploymentReceiptDetail = React.memo(
     const requestingRollback = rollbackPress.running;
     const reviewPending = rollbackPress.reviewPending;
     // Every press is reviewed or refused by the Action owner (the approval page is its confirmation); none here.
+    const hosted = readHostedDeploymentTarget(environmentValue);
     const rollBack = (deploymentId: string, restoreBackupId?: string) => {
       if (!rollback) return;
       setLatestPress('rollback');
@@ -418,10 +421,11 @@ export const DeploymentReceiptDetail = React.memo(
       }
       const operation: UiActionOperation = { actionRequestId: randomUUID(), rollbackResponseRecovery: {} };
       void rollbackPress.press(() => rollback({ environmentId, deploymentId,
-        ...(restoreBackupId === undefined ? {} : { restoreBackupId }) }, operation));
+        ...(hosted ?? (restoreBackupId === undefined ? {} : { restoreBackupId })) }, operation));
     };
     // Deploy again builds this receipt's own commit through the Environment's runtime link, as "Redeploy" does.
     const availability = environmentValue ? deploymentDeployAvailability(environmentValue) : null;
+    const hostedSource = hosted ? readHostedDeploymentSource(content.sourceIntent) : null;
     const againSha = content.sourceIntent?.kind === 'repository' ? content.sourceIntent.sha : null;
     // A kept-for-rollback release restarts as it was (Roll back); one that was cleaned up can only be built again
     // (lab rollback/pruned). Its history must be complete before "not kept" is a fact rather than a gap.
@@ -430,7 +434,7 @@ export const DeploymentReceiptDetail = React.memo(
     const retryTeardown = deployment.operation === 'teardown'
       && (deployment.state === 'failed' || deployment.state === 'outcome_unknown')
       && teardown != null && content.teardown !== undefined;
-    const againTarget = deployment.operation !== 'teardown' && (deployment.state === 'failed' || releasePruned) && deploy !== null && againSha !== null
+    const againTarget = deployment.operation !== 'teardown' && (deployment.state === 'failed' || releasePruned) && deploy !== null && (hosted ? hostedSource !== null : againSha !== null)
       && availability?.kind === 'ready' ? availability.targetLinkId : null;
     const pressAgain = () => {
       if (retryTeardown && teardown && content.teardown) {
@@ -440,16 +444,21 @@ export const DeploymentReceiptDetail = React.memo(
           requestKey: deployment.requestKey, reason }, { confirmed: true }));
         return;
       }
-      if (!deploy || !againTarget || !againSha) return;
+      if (!deploy || !againTarget) return;
       setLatestPress('deploy');
-      void againPress.press(() => deploy({ environmentId, targetLinkId: againTarget, sha: againSha,
-        ...(content.sourceMethod ? { sourceMethod: content.sourceMethod } : {}) }));
+      if (hosted && hostedSource) {
+        void againPress.press(() => deploy({ environmentId, ...hosted, ...hostedSource }));
+      } else if (againSha) {
+        void againPress.press(() => deploy({ environmentId, targetLinkId: againTarget, sha: againSha,
+          ...(content.sourceMethod ? { sourceMethod: content.sourceMethod } : {}) }));
+      }
     };
     const machineName = (machineId: string) =>
       machineNames[machineId] ?? t('projects.deployments.aMachine');
     const images = 'images' in content ? content.images : NO_IMAGES;
     const currentHealth = serving ? environmentValue?.healthAggregate : undefined;
-    const unchecked = serving && deploymentEnvironmentHealthKind(currentHealth) === 'unchecked';
+    const unchecked = serving && !(hosted && content.platform?.observation.state === 'succeeded')
+      && deploymentEnvironmentHealthKind(currentHealth) === 'unchecked';
     const noticeState = unchecked ? 'running_unverified' : deploymentSettledReceiptState(deployment.state);
     const notice = deploymentStateNotice(noticeState, facts.failure);
     // Domains are read only while this receipt serves natively, so a historical one never borrows them.

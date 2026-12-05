@@ -8,7 +8,7 @@ import { z } from 'zod/mini';
 import type { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentDomainAttachedVerifyResultV1Schema, DeploymentActionOutputSchemasV1, DeploymentEnvironmentCreateResultV1Schema, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1, type DeploymentHostedEnvironmentCreateInputV1Schema, type DeploymentTargetLinkInputV1, type DeploymentTargetLinkIntentInputV1, type DeploymentTargetLinkProviderIntentInputV1, type DeploymentTargetLinkCreateIntentInputV1, type DeploymentHostedTargetLinkInputV1, type DeploymentEnvironmentHeaderV1, type DeploymentEnvironmentUpdateInputV1, type DeploymentDeployInputV1, type DeploymentRollbackInputV1, type DeploymentTargetUnlinkInputV1, type DeploymentEnvironmentDeleteInputV1, type DeploymentCancelInputV1, type DeploymentRestartInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentBindingsPatchInputV1, DeploymentTeardownActionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { type DeploymentDeployIntentInputV1, type DeploymentHostedDeployIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import { type DeploymentDeployIntentInputV1, type DeploymentHostedDeployIntentInputV1, type DeploymentHostedRollbackIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import type { DeploymentPromoteIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentPromoteIntentV1';
 import { DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentDomainDnsInputV1 } from '@happier-dev/protocol/deployments/deploymentDomainDnsV1';
@@ -57,7 +57,8 @@ type PreparedRollback = Omit<DeploymentRollbackInputV1, 'serverId'>;
 /** Only the controller authors teardown candidates, including native resource inventory. */
 export type DeploymentUiTeardownInput = DeploymentTeardownActionInputV1 extends infer T
     ? T extends unknown ? Omit<T, 'serverId'> : never : never;
-export type DeploymentUiRollbackInput = Pick<PreparedRollback, 'environmentId' | 'deploymentId' | 'restoreBackupId'> & Readonly<{ requestKey?: string }>;
+export type DeploymentUiRollbackInput = (Pick<PreparedRollback, 'environmentId' | 'deploymentId' | 'restoreBackupId'> & Readonly<{ requestKey?: string }>)
+    | Omit<DeploymentHostedRollbackIntentInputV1, 'serverId'>;
 /** A restore step's operands; the Action owner checks them against the retained capture receipt. */
 export type DeploymentUiRestoreInput = DeploymentBackupRestoreInputV1 extends infer T ? T extends unknown ? Omit<T, 'serverId'> : never : never;
 export type DeploymentUiBindingsInput = Omit<DeploymentBindingsPatchInputV1, 'serverId'>;

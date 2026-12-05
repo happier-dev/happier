@@ -28,9 +28,17 @@ including Railway service coordinates and Cloudflare Worker selections.
 
 The compact deploy Action takes `serverId`, `environmentId`, `targetLinkId`,
 and `hostedCredential`. The branch, commit SHA, reason, and request key are
-optional. Home pins the current Source and target link, admits one Receipt, and
-wakes the deployment worker. Metered Homes debit one hosted ingress event per
-admitted request. Retries with the original request key return the same Receipt.
+optional. Home checks the credential revision and consent before admitting one
+Receipt and waking the deployment worker. Metered Homes debit one hosted ingress
+event per admitted request. Retries with the original request key return the
+same Receipt. Approved Session Actions carry the requester's signed Account
+context into this admission.
+
+Redeploy and Deploy Again use the runtime link's credential pin and the source
+ref from the prior Receipt. Hosted rollback passes the same four required
+fields as deploy, plus the prior `deploymentId`. Home uses that Receipt's native
+deployment ID. The worker writes the provider deployment ID, observed URLs and
+failure facts to the Receipt consumed by deployment history and detail.
 
 Vercel defaults to the linked project's branch and Cloudflare Pages defaults to
 the selected environment's configured branch. Pages accepts a branch deployment.

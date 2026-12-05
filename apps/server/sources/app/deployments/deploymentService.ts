@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { DeploymentReceiptHeaderV1Schema, DeploymentReceiptResultV1Schema, DeploymentTeardownDispositionV1Schema, computeDeploymentTransitionRequestDigestV1,
-    hasDeploymentReceiptContentV1,
+    hasDeploymentReceiptContentV1, deploymentOperationForRootActionV1,
     selectDeploymentTeardownDomainScopeV1,
     type DeploymentDeployAdmissionInputV1, type DeploymentRollbackAdmissionInputV1, type DeploymentPromoteAdmissionInputV1, type DeploymentTeardownAdmissionInputV1, type DeploymentTransitionInputV1,
     type DeploymentCancelInputV1, type DeploymentCancelTransitionInputV1 } from '@happier-dev/protocol';
@@ -10,6 +10,7 @@ import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/d
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { canTransitionDeploymentV1, isDeploymentSettledV1, isDeploymentRollbackSourceEligibleV1, DeploymentStateV1Schema, getDeploymentTargetLinkLineageV1 } from '@happier-dev/deployments/contracts/v1';
 import { DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -23,8 +24,8 @@ import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { admitDeploymentMachinesInTx, deploymentFailure, canAdmitHostedDeployment, canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, type DeploymentAuthentication } from './deploymentAdmission';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx, lockDeploymentEnvironmentsInTx, updateDeploymentEnvironmentInTx,
     type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
-import type { DeploymentHostedDeployAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { admitDeploymentStoredContentsInTx, createHostedDeploymentStoredContentInTx, deploymentContentReference, updateDeploymentStoredContentInTx } from './deploymentStoredContent';
+import type { DeploymentHostedDeployAdmissionInputV1, DeploymentHostedRollbackAdmissionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { admitDeploymentStoredContentsInTx, createHostedDeploymentStoredContentInTx, deploymentContentReference, readPlainDeploymentReceiptContentInTx, updateDeploymentStoredContentInTx } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, publishDeploymentTelemetryOriginChangeInTx, readDeploymentTelemetryPublicationAccountIdsInTx, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
 import { readDeploymentTargetsInTx } from './deploymentTargetLinkService';
 import { readDeploymentDomainInventoryInTx, prepareDeploymentTeardownDomainsInTx } from './deploymentDomainService';
@@ -209,7 +210,7 @@ export function readDeploymentReceiptByRequestKeyInTx(tx: Tx, environmentId: str
 
 /** Admission reserves one Environment receipt slot; it never dispatches or observes an effect. */
 export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
-    input: DeploymentDeployAdmissionInputV1 | DeploymentHostedDeployAdmissionInputV1 | DeploymentRollbackAdmissionInputV1 | DeploymentPromoteAdmissionInputV1 | DeploymentTeardownAdmissionInputV1, operation: 'deploy' | 'rollback' | 'promote' | 'teardown',
+    input: DeploymentDeployAdmissionInputV1 | DeploymentHostedDeployAdmissionInputV1 | DeploymentHostedRollbackAdmissionInputV1 | DeploymentRollbackAdmissionInputV1 | DeploymentPromoteAdmissionInputV1 | DeploymentTeardownAdmissionInputV1, operation: 'deploy' | 'rollback' | 'promote' | 'teardown',
     authentication: DeploymentAuthentication = {},
     executionBinding?: ExternalActionExecutionAuthorizationBindingV1,
     admitted?: AdmittedDeploymentEnvironment,
@@ -222,7 +223,15 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
     const hosted = loaded.row.controllerMachineId === null;
     const hostedCredential = 'hostedCredential' in input ? input.hostedCredential : undefined;
     if (hosted) {
-        if (!canAdmitHostedDeployment(loaded.admission.owner, actorAccountId, authentication) || executionBinding) {
+        const owner = loaded.admission.owner;
+        // Only a signed Session execution can replace the present owner at this effect.
+        const admittedSession = executionBinding && 'authentication' in executionBinding
+            && executionBinding.authentication.kind === 'account' && executionBinding.sessionActionOrigin
+            && executionBinding.accountId === actorAccountId && executionBinding.serverIdentityId === input.serverId
+            && executionBinding.environmentId === input.environmentId
+            && deploymentOperationForRootActionV1(executionBinding.actionId, executionBinding.deploymentPreparationAdmission) === operation;
+        if (owner.kind !== 'account' || owner.accountId !== actorAccountId
+            || !(executionBinding ? admittedSession : canAdmitHostedDeployment(owner, actorAccountId, authentication))) {
             return deploymentFailure('deployment_access_denied');
         }
         if (!hostedCredential) return deploymentFailure('unsupported_action');
@@ -230,7 +239,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         return deploymentFailure('unsupported_action');
     }
     const prepared = 'contentArtifactId' in input ? input : null;
-    if (!prepared && (!hosted || operation !== 'deploy')) return deploymentFailure('unsupported_action');
+    if (!prepared && (!hosted || (operation !== 'deploy' && operation !== 'rollback'))) return deploymentFailure('unsupported_action');
     const authoredIntentDigest = prepared ? undefined : deploymentIntentDigest(input);
     const requestKey = input.requestKey ?? randomUUID();
     const actionOperationId = input.actionOperationId ?? requestKey;
@@ -272,7 +281,7 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
         || link.deletedAt && !isRetainedTeardownTarget(operation, loaded.row, link)) return deploymentFailure('deployment_conflict');
     const requiresBuilder = operation !== 'teardown' && isOwnServerDeploymentTarget(link);
     const buildMachineId = requiresBuilder ? loaded.row.buildMachineId : null;
-    const accepted = executionBinding ? await admitDeploymentAcceptedControllerInTx(tx, {
+    const accepted = executionBinding && !hosted ? await admitDeploymentAcceptedControllerInTx(tx, {
         binding: executionBinding, actorAccountId, serverId: input.serverId, operation,
         environment: loaded.row,
     }) : null;
@@ -677,14 +686,31 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         && input.telemetryMachineId && input.telemetryMachineId === loaded.row.telemetryMachineId
         && input.telemetryTokenHash && input.telemetryTokenHash !== loaded.row.telemetryTokenHash
         ? { machineId: input.telemetryMachineId, tokenHash: input.telemetryTokenHash } : null);
-    if (input.contentUpdate) {
-        const updated = await updateDeploymentStoredContentInTx(tx, actorAccountId, loaded, nextContent, input.contentUpdate,
+    const now = await readTransactionDatabaseTime(tx);
+    let contentUpdate = input.contentUpdate;
+    if (hosted?.outcome) {
+        const opened = await readPlainDeploymentReceiptContentInTx(tx, actorAccountId, loaded.owner, nextContent);
+        const content = opened.ok ? opened.content : null;
+        if (content?.platform) {
+            const result = 'result' in hosted.outcome ? hosted.outcome.result : null;
+            const observation = { ...result, v: 1 as const, state: input.state, observedAtMs: result?.observedAtMs ?? now.getTime() };
+            const failureCause = result?.failureCause;
+            const failure = 'error' in hosted.outcome ? { phase: 'observe', code: hosted.outcome.error }
+                : failureCause || input.state === 'failed' ? { phase: 'observe', code: failureCause?.errorCode ?? 'deployment_failed', failureCause }
+                : undefined;
+            contentUpdate = { expectedBodyVersion: nextContent.contentBodyVersion,
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify({ ...content, failure,
+                    steps: result?.steps ?? content.steps, platform: { ...content.platform, observation } }) }) };
+        }
+    }
+    if (contentUpdate) {
+        const updated = await updateDeploymentStoredContentInTx(tx, actorAccountId, loaded, nextContent, contentUpdate,
             DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, deliveredTelemetry
-                ? await readDeploymentTelemetryPublicationAccountIdsInTx(tx, [deliveredTelemetry.machineId]) : [], accountIds);
+                ? await readDeploymentTelemetryPublicationAccountIdsInTx(tx, [deliveredTelemetry.machineId]) : [], accountIds,
+            hosted?.outcome ? true : undefined);
         if (!updated.ok) return updated;
         nextContent = updated.reference;
     }
-    const now = await readTransactionDatabaseTime(tx);
     const settledAt = isDeploymentSettledV1(input.state) ? now : null;
     const changed = await tx.deployment.updateMany({ where: { id: row.id, revision: input.expectedRevision }, data: {
         state: input.state, revision: { increment: 1 }, ...nextContent,

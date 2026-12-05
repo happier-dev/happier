@@ -264,6 +264,7 @@ export async function updateDeploymentStoredContentInTx(tx: Tx, actorAccountId: 
     reference: DeploymentContentReference, input: ArtifactJsonUpdateHttpInputV1, expectedStoredKind: string,
     otherPublicationAccountIds: readonly string[] = [],
     knownSourceAccountIds?: readonly string[],
+    hostedDeploymentContent?: true,
 ) {
     const failure = await admitDeploymentStoredContentInTx(tx, actorAccountId, custody.owner, reference, expectedStoredKind);
     if (failure) return failure;
@@ -276,6 +277,7 @@ export async function updateDeploymentStoredContentInTx(tx: Tx, actorAccountId: 
         return deploymentFailure('deployment_conflict');
     }
     const result = await updateArtifactTx(tx, {
+        hostedDeploymentContent,
         actorUserId: actorAccountId, artifactId: reference.contentArtifactId,
         // The Artifact owner admits both its readers and the surrounding mutation's recipients.
         additionalPublicationAccountIds: [

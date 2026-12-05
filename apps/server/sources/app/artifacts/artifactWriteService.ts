@@ -1350,6 +1350,7 @@ export async function updateArtifact(params: {
 export async function updateArtifactTx(
     tx: Tx,
     params: {
+        hostedDeploymentContent?: true;
         updateOperationKey?: string;
         transcriptVisualPublication?: ApprovalTranscriptVisualPublicationV1;
         actorUserId: string;
@@ -1409,6 +1410,7 @@ export async function updateArtifactTx(
     if (currentness?.status !== "ready") {
         return { ok: false, error: "invalid-params" };
     }
+    const mode = params.hostedDeploymentContent ? "plain" : currentness.currentness.encryptionMode;
     const current = await tx.artifact.findFirst({
         where: {
             id: params.artifactId,
@@ -1436,6 +1438,11 @@ export async function updateArtifactTx(
     if (!current) {
         return { ok: false, error: "not-found" };
     }
+    if (params.hostedDeploymentContent && (access.level !== 'owner'
+        || !isHostedDeploymentArtifactStoredKind(current.kind)
+        || !isPlainArtifactDataKeyBytes(current.dataEncryptionKey))) {
+        return { ok: false, error: 'invalid-params' };
+    }
     if (params.memoryDecisionSource !== undefined && !params.body) return { ok: false, error: 'invalid-params' };
     const decisionFailure = await admitArtifactMemoryDecisionInTx(tx, { ...params, actorAccountId: params.actorUserId,
         destinationAdapter: artifactContextStorageAdapter });
@@ -1452,7 +1459,7 @@ export async function updateArtifactTx(
     const openedCurrent = openArtifactWriteRevision({
         accountId: ownerAccountId,
         artifactId: current.id,
-        mode: currentness.currentness.encryptionMode,
+        mode,
         dataEncryptionKey: current.dataEncryptionKey,
         header: current.header,
         ...(kindOnly ? {} : { body: current.body }),
@@ -1550,7 +1557,7 @@ export async function updateArtifactTx(
     if (params.provenanceDataEncryptionKey && !params.provenance) return { ok: false, error: 'invalid-params' };
     if (params.provenanceDataEncryptionKey && current.provenanceDataEncryptionKey
         && !artifactBytesEqual(params.provenanceDataEncryptionKey, current.provenanceDataEncryptionKey)) return { ok: false, error: "invalid-params" };
-    if (!artifactProvenanceMatchesAccountMode({ mode: currentness.currentness.encryptionMode,
+    if (!artifactProvenanceMatchesAccountMode({ mode,
         artifactId: current.id, bodyVersion: params.body ? params.body.expectedVersion + 1 : current.bodyVersion,
         provenance: params.body ? params.provenance : null, provenanceDataEncryptionKey })) return { ok: false, error: "invalid-params" };
 
@@ -1595,18 +1602,18 @@ export async function updateArtifactTx(
         headerUpdate = { bytes: params.header.bytes, version: params.header.expectedVersion + 1 };
     }
     if (params.body) {
-        const storedProvenance = params.provenance == null ? null : currentness.currentness.encryptionMode === "plain"
+        const storedProvenance = params.provenance == null ? null : mode === "plain"
             ? storePlainArtifactDbBytes({ accountId: ownerAccountId, artifactId: current.id, field: "provenance", content: params.provenance })
             : params.provenance;
         if (params.provenance && !storedProvenance) return { ok: false, error: "invalid-params" };
         updateData.provenance = storedProvenance ? Buffer.from(storedProvenance) : null;
         if (params.provenanceDataEncryptionKey) updateData.provenanceDataEncryptionKey = Buffer.from(params.provenanceDataEncryptionKey);
         if (params.restoredBlobId === undefined && !await admitArtifactBlobWriteInTx(tx, {
-            artifactId: current.id, mode: currentness.currentness.encryptionMode, body: params.body.bytes,
+            artifactId: current.id, mode, body: params.body.bytes,
             blob: params.blob ?? undefined, prepared: params.preparedBlob, currentBlobId: current.currentBlobId,
         })) return { ok: false, error: 'invalid-params' };
         if (params.restoredBlobId && !await tx.artifactBlob.findFirst({ where: { id: params.restoredBlobId,
-            artifactId: current.id, encryptionMode: currentness.currentness.encryptionMode } })) return { ok: false, error: 'invalid-params' };
+            artifactId: current.id, encryptionMode: mode } })) return { ok: false, error: 'invalid-params' };
         const storedBody = isPlainArtifactDataKeyBytes(current.dataEncryptionKey)
             ? storePlainArtifactDbBytes({
                 accountId: ownerAccountId,
@@ -1681,7 +1688,7 @@ export async function updateArtifactTx(
         const openedFresh = openArtifactWriteRevision({
             accountId: ownerAccountId,
             artifactId: fresh.id,
-            mode: currentness.currentness.encryptionMode,
+            mode,
             dataEncryptionKey: fresh.dataEncryptionKey,
             header: fresh.header,
             ...(kindOnly ? {} : { body: fresh.body }),
