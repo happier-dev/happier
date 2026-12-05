@@ -2842,6 +2842,11 @@ broker's refusal code and includes recovery guidance. If the broker omits
 the selected resource, the issue carries the reason in `failureCause.code`.
 The transcript uses that reason with the existing credential recovery action.
 
+In 0.3 development source, Codex turns that receive an HTTP 403 without a
+more specific cause report `permission_denied`. The failure retains the HTTP
+status and omits the response text. The status alone does not trigger credential
+reconnection.
+
 Automatic LLM-task runner discovery on a Machine uses the Session launch
 purpose default and native sign-in evidence. When neither supplies a usable
 route, it can carry a compatible personal connection or a brokered Team model

@@ -205,7 +205,9 @@ class CodexAppServerTurnFailure extends Error {
             ? 'authentication_required'
             : (CODEX_APP_SERVER_RUNTIME_AUTH_KIND_VALUES.find(
                 (kind) => kind === classification?.kind,
-              ) ?? 'unclassified_provider_error');
+              ) ?? (this.failurePhase === 'turn' && options.httpStatus === 403
+                ? 'permission_denied'
+                : 'unclassified_provider_error'));
     if (options.providerErrorCode !== undefined)
       this.providerErrorCode = options.providerErrorCode;
     if (this.providerError)
@@ -255,14 +257,15 @@ function projectCodexAppServerFailureCause(
   startupDetails: AgentStartupFailureDetails | null,
   completedTurnMessage?: string | null,
 ): CodexFailureCause {
-  if (!isCodexAppServerStartupPhase(cause.phase) && !applicationRejection && !startupDetails) {
+  const forbiddenTurnResponse = cause.phase === 'turn' && cause.httpStatus === 403;
+  if (!isCodexAppServerStartupPhase(cause.phase) && !applicationRejection && !startupDetails && !forbiddenTurnResponse) {
     const preview = completedTurnMessage
       ? redactBugReportSensitiveText(completedTurnMessage).trim().slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH)
       : undefined;
     return preview ? { ...cause, providerErrorMessage: preview } : cause;
   }
-  // Startup and correlated refusals can carry private operands even in a
-  // retained cause. Render previews from typed evidence alone.
+  // Startup, correlated RPC refusals and HTTP 403 responses can carry private
+  // details even in a retained cause. Render previews from typed evidence alone.
   const { providerErrorMessage: _message, requestId: _requestId, providerErrorCode, ...facts } = cause;
   const reportedCode = applicationRejection?.providerErrorCode ?? providerErrorCode;
   const safeCode =

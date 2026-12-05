@@ -1294,7 +1294,7 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     }
   });
 
-  it('retains structured HTTP failure diagnostics through retry notifications and terminal settlement without provider text', async () => {
+  it('settles a native HTTP 403 as permission denied without publishing the provider response', async () => {
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = createRuntime({ ctx: { logger } });
     const events: CodexAppServerEvent[] = [];
@@ -1302,28 +1302,30 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     try {
       await runtime.send({ v: 1, text: 'prompt' }, { turnId: 'host-turn-http-refusal' });
       emitNotification('error', { threadId: 'thread-1', turnId: 'turn-1', willRetry: true, error: {
-        message: 'PRIVATE_PROVIDER_BODY_AND_CREDENTIAL', additionalDetails: 'PRIVATE_PROMPT',
+        message: 'Forbidden: private deployment restriction in the upstream response', additionalDetails: 'PRIVATE_PROMPT',
         codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } },
       } });
       expect(logger.debug).toHaveBeenCalledWith(
         'Codex app-server awaiting terminal notification after provider error', expect.objectContaining({
-          providerErrorCode: 'HttpConnectionFailed', httpStatus: 403, willRetry: true,
+          failureReason: 'permission_denied', providerErrorCode: 'HttpConnectionFailed', httpStatus: 403, willRetry: true,
         }),
       );
       emitNotification('turn/completed', { threadId: 'thread-1', turn: {
         id: 'turn-1', status: 'failed', error: {
-          message: 'PRIVATE_PROVIDER_BODY_AND_CREDENTIAL', additionalDetails: 'PRIVATE_PROMPT',
+          message: 'Forbidden: private deployment restriction in the upstream response', additionalDetails: 'PRIVATE_PROMPT',
           codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } },
         },
       } });
       await expect(waitForCodexAppServerRuntimeTurnCompletion(runtime)).rejects.toThrow('Codex app-server turn failed.');
       expect(logger.warn).toHaveBeenCalledWith('Codex app-server turn failed', expect.objectContaining({
-        providerErrorCode: 'HttpConnectionFailed', httpStatus: 403,
+        failureReason: 'permission_denied', providerErrorCode: 'HttpConnectionFailed', httpStatus: 403,
       }));
       expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-failed', issue: expect.objectContaining({
-        code: 'codex_app_server_turn_failed', sanitizedPreview: 'Codex app-server turn failed.',
+        code: 'codex_app_server_turn_failed', source: 'agent_session_error',
+        failureCause: { phase: 'turn', failureReason: 'permission_denied',
+          providerErrorCode: 'HttpConnectionFailed', httpStatus: 403, retryable: false },
       }) }));
-      expect(JSON.stringify({ events, diagnostics: [...logger.debug.mock.calls, ...logger.warn.mock.calls] })).not.toContain('PRIVATE_');
+      expect(JSON.stringify({ events, diagnostics: [...logger.debug.mock.calls, ...logger.warn.mock.calls] })).not.toContain('private deployment restriction');
     } finally { await runtime.dispose(); }
   });
 
