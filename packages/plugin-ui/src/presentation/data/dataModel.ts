@@ -320,32 +320,33 @@ export function resolveHappierSeriesGeometry(series: readonly HappierSeries[], o
   const { min, max } = left;
   const yAt = (value: number, axis: HappierSeriesAxis = 'left') => (axis === 'right' && right ? right : left).yAt(value);
   const numericX = buckets.flatMap((bucket) => typeof bucket.x === 'number' && Number.isFinite(bucket.x) ? [bucket.x] : []);
-  const allNumeric = numericX.length === buckets.length;
+  const allNumeric = options.variant !== 'bar' && numericX.length === buckets.length;
   const minX = allNumeric ? Math.min(...numericX) : 0;
   const maxX = allNumeric ? Math.max(...numericX) : 0;
   const xAt = (index: number) => buckets.length === 1 ? options.width / 2
     : allNumeric && minX !== maxX ? options.width * (resolveHappierDataDomainFraction(numericX[index]!, minX, maxX) ?? 0.5)
     : index * options.width / Math.max(1, buckets.length - 1);
-  const orderedX = buckets.map((_, index) => ({ index, x: xAt(index) })).sort((a, b) => a.x - b.x);
-  const hitRanges = new Map(orderedX.map((point, index) => {
-    const left = index === 0 ? 0 : (orderedX[index - 1]!.x + point.x) / 2;
-    const right = index === orderedX.length - 1 ? options.width : (point.x + orderedX[index + 1]!.x) / 2;
+  const plotOrder = buckets.map((_, index) => ({ index, x: xAt(index) }));
+  if (allNumeric) plotOrder.sort((a, b) => numericX[a.index]! - numericX[b.index]!);
+  const hitRanges = new Map(plotOrder.map((point, index) => {
+    const left = index === 0 ? 0 : (plotOrder[index - 1]!.x + point.x) / 2;
+    const right = index === plotOrder.length - 1 ? options.width : (point.x + plotOrder[index + 1]!.x) / 2;
     return [point.index, { left, width: Math.max(0, right - left) }];
   }));
   const hitRangeAt = (index: number) => hitRanges.get(index) ?? { left: 0, width: 0 };
   const indexAt = (x: number) => {
-    if (!orderedX.length || !Number.isFinite(x)) return null;
+    if (!plotOrder.length || !Number.isFinite(x)) return null;
     let left = 0;
-    let right = orderedX.length - 1;
+    let right = plotOrder.length - 1;
     while (left < right) {
       const middle = Math.floor((left + right) / 2);
-      const boundary = (orderedX[middle]!.x + orderedX[middle + 1]!.x) / 2;
+      const boundary = (plotOrder[middle]!.x + plotOrder[middle + 1]!.x) / 2;
       if (x <= boundary) right = middle;
       else left = middle + 1;
     }
-    return orderedX[left]!.index;
+    return plotOrder[left]!.index;
   };
-  return { buckets, min, max, rightScale: right && { min: right.min, max: right.max }, yAt, xAt, hitRangeAt, indexAt };
+  return { buckets, plotOrder, min, max, rightScale: right && { min: right.min, max: right.max }, yAt, xAt, hitRangeAt, indexAt };
 }
 
 /**

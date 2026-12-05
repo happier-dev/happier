@@ -29,6 +29,21 @@ function animates(element: Element): boolean {
 }
 
 describe('neutral series dataset', () => {
+  it('reads independently sampled numeric histories in plot order', () => {
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Greenhouse readings" width={360}
+      variant="line" size="full" testID="greenhouse" series={[
+        { id: 'inside', label: 'Inside', points: [{ id: 'morning', x: 8, y: 17 }, { id: 'evening', x: 18, y: 23 }] },
+        { id: 'outside', label: 'Outside', points: [{ id: 'noon', x: 12, y: 16 }] },
+      ]} />);
+    try {
+      act(() => find(mount.container, 'greenhouse-bucket-morning').focus());
+      act(() => document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })));
+      expect(document.activeElement).toBe(find(mount.container, 'greenhouse-bucket-noon'));
+      act(() => find(mount.container, 'greenhouse-values-toggle').click());
+      expect(find(mount.container, 'greenhouse-values-row-1').getAttribute('aria-label')).toContain('Outside: 16');
+    } finally { mount.unmount(); }
+  });
+
   it.each(['line', 'bar'] as const)('keeps short %s chart controls outside image semantics', variant => {
     const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Observed" width={320}
       series={series} variant={variant} size="tile" threshold={{ value: 3, label: 'Warning' }} testID="short" />);
