@@ -9,13 +9,14 @@ import { extractUsageObservationFromTokenCountMessage } from '../usage/usageObse
 import { createExactTurnUsageAccumulator } from '../usage/exactTurnUsage.js';
 import {
     detectSessionTurnLifecycleEvent, isBareSessionReadyEvent, isSessionTurnCompletionProof, isSessionContextOnlyHostInput,
-    isSessionAgentThreadTextUserMessage, isMemoryArtifactDecryptedRow, isSessionAgentMessage,
+    isSessionAgentThreadTextUserMessage, isMemoryArtifactDecryptedRow, isSessionAgentMessage, isSessionSidechainTranscriptRow,
 } from './sessionTurnLifecycle.js';
 
 export type AssistantTurnTranscriptReader = Readonly<{
     openContent: (content: SessionStoredMessageContent) => unknown | Promise<unknown>;
     readPage: (input: { afterSeq: number; limit: number }) => Promise<readonly Readonly<{
-        seq: number; localId?: string | null | undefined; id?: string | undefined; content: SessionStoredMessageContent;
+        seq: number; localId?: string | null | undefined; id?: string | undefined;
+        sidechainId?: string | null | undefined; content: SessionStoredMessageContent;
     }>[]>;
 }>;
 
@@ -177,6 +178,7 @@ export async function scanAssistantTurnAfterCurrentUserTurn(params: Readonly<{
       const endSeq = readCommittedTurnText ? undefined : params.turn?.transcriptAnchors?.endSeqInclusive;
       if (typeof endSeq === 'number' && row.seq > endSeq) break;
       const decrypted = await params.transcript.openContent(row.content);
+      if (!params.sidechainId && !params.resultMessageId && isSessionSidechainTranscriptRow(decrypted, row.sidechainId)) continue;
       const meta = asRecord(asRecord(decrypted)?.meta);
       // Retained terminal projections can predate their complete anchors.
       // Only the host's exact native turn tag can fill that correspondence;

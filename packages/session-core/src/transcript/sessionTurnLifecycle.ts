@@ -1,5 +1,6 @@
 import { isAgentThreadTextConversationTurnMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 import { SESSION_FOLLOW_WAKE_EVENT_MESSAGE } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 
 export const WORKFLOW_STEP_INPUT_EVENT_MESSAGE = 'Workflow step input';
 
@@ -26,6 +27,14 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     return value && typeof value === 'object' && !Array.isArray(value)
         ? (value as Record<string, unknown>)
         : null;
+}
+
+/** Legacy transcript imports can preserve a sidechain's identity only in the opened row. */
+export function isSessionSidechainTranscriptRow(value: unknown, storedSidechainId?: string | null): boolean {
+    const row = asRecord(value);
+    return Boolean(readNonBlankOpaqueIdentifier(storedSidechainId)
+        || readNonBlankOpaqueIdentifier(row?.sidechainId)
+        || readNonBlankOpaqueIdentifier(asRecord(row?.meta)?.sidechainId));
 }
 
 function readString(value: unknown): string | null {

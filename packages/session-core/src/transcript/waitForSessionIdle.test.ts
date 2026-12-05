@@ -21,6 +21,39 @@ it('cancels the Session lookup when the caller leaves on a host without AbortSig
   await expect(waiting).resolves.toEqual({ ok: false, code: 'cancelled' });
 });
 
+it('keeps waiting when a metadata-only sidechain completion arrives over the socket', async () => {
+  vi.useFakeTimers();
+  const sessionId = 'session';
+  const subscribed = Promise.withResolvers<Parameters<IdleSocketObserver>[0]>();
+  const waiting = waitForIdleObservation({
+    sessionId,
+    timeoutMs: 1_000,
+    initialTurnActivity: { pendingUserTurns: 0, activeTaskInFlight: true, turnInFlight: true },
+    initialAgentState: { requests: {} },
+    observe: (handlers) => {
+      subscribed.resolve(handlers);
+      return { dispose: async () => {} };
+    },
+    readSnapshot: async () => null,
+    openAgentState: JSON.parse,
+    openMessage: (content) => content && typeof content === 'object' && 'v' in content ? content.v : null,
+  });
+  const result = waiting.catch((error: unknown) => error instanceof Error ? error.message : error);
+  const socket = await subscribed.promise;
+  await socket.onUpdate({
+    id: 'legacy-child-complete', seq: 2, createdAt: 2,
+    body: { t: 'new-message', sid: sessionId, delivery: 'full', message: {
+      id: 'child-complete', seq: 2, localId: null, sidechainId: null, createdAt: 2, updatedAt: 2,
+      content: { t: 'plain', v: {
+        role: 'agent', content: { type: 'event', data: { type: 'task_complete' } }, meta: { sidechainId: 'legacy-child' },
+      } },
+    } },
+  });
+  await vi.advanceTimersByTimeAsync(1_000);
+
+  expect(await result).toBe('timeout');
+});
+
 it('keeps reconnect catch-up when an unrelated Session metadata update follows turn completion', async () => {
   vi.useFakeTimers();
   const sessionId = 'session';

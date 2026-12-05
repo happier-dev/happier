@@ -5,7 +5,8 @@ import {
   readSessionProjectedPendingRequestCount, readSessionProjectedTurnStatus, type SessionTurnActivity,
 } from './sessionTurnActivity.js';
 import { isSessionAgentThreadTextUserMessage, isSessionAgentMessage,
-  applySessionTurnLifecycleEvent, detectSessionTurnLifecycleEvent, isBareSessionReadyEvent } from './sessionTurnLifecycle.js';
+  applySessionTurnLifecycleEvent, detectSessionTurnLifecycleEvent, isBareSessionReadyEvent,
+  isSessionSidechainTranscriptRow } from './sessionTurnLifecycle.js';
 
 export type AgentStateSummary = Readonly<{
   controlledByUser?: boolean;
@@ -429,7 +430,7 @@ export async function waitForIdleObservation(params: Readonly<{
       const opened = params.openMessage(messageBody.message?.content);
       const decrypted = opened instanceof Promise ? await opened : opened;
       if (settled) return;
-      if (!decrypted) return;
+      if (!decrypted || isSessionSidechainTranscriptRow(decrypted, messageBody.message.sidechainId)) return;
 
       if (isSessionAgentThreadTextUserMessage(decrypted)) {
         pendingInputTurnsAwaitingMaterialization = Math.max(0, pendingInputTurnsAwaitingMaterialization - 1);

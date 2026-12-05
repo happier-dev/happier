@@ -1,7 +1,8 @@
-import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import type { SessionMessagePageActivityV1, SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
-import { isMemoryArtifactDecryptedRow, isSessionAgentThreadTextUserMessage, isSessionAgentMessage } from './sessionTurnLifecycle.js';
-import { applySessionTurnLifecycleEvent, detectSessionTurnLifecycleEvent, isBareSessionReadyEvent } from './sessionTurnLifecycle.js';
+import {
+    applySessionTurnLifecycleEvent, detectSessionTurnLifecycleEvent, isBareSessionReadyEvent, isMemoryArtifactDecryptedRow,
+    isSessionAgentThreadTextUserMessage, isSessionAgentMessage, isSessionSidechainTranscriptRow,
+} from './sessionTurnLifecycle.js';
 
 export type SessionTurnActivity = Readonly<{
     pendingUserTurns: number;
@@ -167,11 +168,15 @@ export async function readSessionTranscriptTurnActivity(params: Readonly<{
         }));
         return true;
     };
+    const applyRow = async (row: SessionMessageV1): Promise<boolean> => {
+        params.assertReadActive();
+        if (row.pendingOwnsTranscript === true) return false;
+        const decrypted = await params.openRow(row);
+        return !isSessionSidechainTranscriptRow(decrypted, row.sidechainId) && applyDecryptedRow(decrypted);
+    };
     let hasMaterialActivity = false;
     for (const row of orderedRows) {
-        params.assertReadActive();
-        if (row.pendingOwnsTranscript === true) continue;
-        hasMaterialActivity = applyDecryptedRow(await params.openRow(row)) || hasMaterialActivity;
+        hasMaterialActivity = await applyRow(row) || hasMaterialActivity;
     }
 
     // Preserve the existing window reduction when it contains activity. A
@@ -186,14 +191,7 @@ export async function readSessionTranscriptTurnActivity(params: Readonly<{
                 limit: params.maxPageSize,
             });
             for (const row of [...page.messages].sort((a, b) => b.seq - a.seq)) {
-                if (row.pendingOwnsTranscript === true) continue;
-                params.assertReadActive();
-                const decrypted = await params.openRow(row);
-                // The server's main scope excludes materialized sidechains;
-                // imported legacy rows can retain this identity only in meta.
-                const meta = asRecord(asRecord(decrypted)?.meta);
-                if (readNonBlankOpaqueIdentifier(row.sidechainId) || readNonBlankOpaqueIdentifier(meta?.sidechainId)) continue;
-                if (applyDecryptedRow(decrypted)) {
+                if (await applyRow(row)) {
                     hasMaterialActivity = true;
                     break;
                 }

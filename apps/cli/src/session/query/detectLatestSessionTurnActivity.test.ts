@@ -102,4 +102,24 @@ describe('detectLatestSessionTurnActivity', () => {
     expect(path.searchParams.get('scope')).toBe('main');
     expect(path.searchParams.get('projection')).toBe('activity');
   });
+
+  it('keeps a main turn in flight after a metadata-only sidechain completes in the latest page', async () => {
+    const axios = (await import('axios')).default;
+    vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
+      hasMore: false,
+      activity: { pendingCount: 0, pendingBlockedCount: 0, pendingBlockedNoEffectCount: 0,
+        pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0, latestTurnStatus: null },
+      messages: ['task_started', 'task_complete'].map((type, index) => ({
+        id: `m${index}`, seq: index + 1, localId: null, sidechainId: null, createdAt: 1, updatedAt: 1,
+        content: { t: 'plain', v: { role: 'agent', content: { type: 'event', data: { type } },
+          ...(index === 1 ? { meta: { sidechainId: 'legacy-child' } } : {}) } },
+      })),
+    } });
+    const { detectLatestSessionTurnActivity } = await import('./detectLatestSessionTurnActivity');
+
+    await expect(detectLatestSessionTurnActivity({
+      token: 'token', sessionId: 'sess-1', encryptionMode: 'plain',
+      encryptionKey: new Uint8Array(32).fill(1), encryptionVariant: 'dataKey',
+    })).resolves.toMatchObject({ activeTaskInFlight: true, turnInFlight: true });
+  });
 });
