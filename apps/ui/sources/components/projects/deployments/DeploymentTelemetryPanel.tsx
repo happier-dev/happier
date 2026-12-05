@@ -551,9 +551,12 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
   // On a capability's own view the bar says that capability's delivery; the capture lists say the collector's.
   const capabilitySample = tab === 'llmCalls' ? status?.capabilityLastSampleAt?.appLlmCost
     : tab === 'metrics' ? status?.capabilityLastSampleAt?.metrics : undefined;
-  const collectorLabelText = telemetryApplied === false || readiness === 'redeploy_required'
+  const waitsForDeploy = telemetryApplied === false || readiness === 'redeploy_required';
+  // A full collector drops what arrives: it needs the person, so it speaks in the attention ink (Clear is in "…").
+  const storageFull = !waitsForDeploy && status?.storageFull === true;
+  const collectorLabelText = waitsForDeploy
     ? `${keptOn} ${t('deploymentTelemetry.recording.nextDeploy')}`
-    : status?.storageFull === true ? t('deploymentTelemetry.recording.storageFull')
+    : storageFull ? t('deploymentTelemetry.recording.storageFull')
     : hosted && readiness === 'waiting_for_first_data'
       ? `${t('deploymentTelemetry.recording.waiting')} ${t('deploymentTelemetry.recording.nextDeploy')}`
     : capabilitySample !== undefined ? formatTelemetryCapabilityStatus(capabilitySample)
@@ -669,7 +672,7 @@ const DeploymentTelemetryTabs = React.memo(function DeploymentTelemetryTabs(prop
           />
         )}
         status={(
-          <Text variant="meta" style={styles.facts} numberOfLines={1} testID="project-deployments.telemetry.collector">
+          <Text variant="meta" style={storageFull ? styles.factsAttention : styles.facts} numberOfLines={1} testID="project-deployments.telemetry.collector">
             {collectorLabelText}
           </Text>
         )}
@@ -976,6 +979,7 @@ const styles = StyleSheet.create((theme) => ({
   // Its bar keeps the section gap under the page's own tabs (lab p7Flows-mark).
   lines: { gap: theme.space.s16, paddingTop: theme.space.s16, paddingHorizontal: PAGE_LIST_METRICS.sheetInsetPx },
   facts: { color: theme.colors.text.secondary },
+  factsAttention: { color: theme.colors.state.attention.textForeground },
   failedStatus: { color: theme.colors.state.danger.foreground },
   barControls: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
   detail: { gap: theme.space.s16 },
