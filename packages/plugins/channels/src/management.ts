@@ -23,6 +23,7 @@ import { arePluginMachineExecutionRoutingsEqual, isPluginActionApprovalRequestCr
 import type {
   AdmittedTargetedOperationExecutionHandle,
   PluginActionResultById,
+  PluginJsonSchemaV2,
   PluginMachineExecutionOriginV1,
   PluginMachineExecutionRoutingV1,
 } from '@happier-dev/plugin-sdk/actions';
@@ -892,7 +893,7 @@ export const CONVERSATION_BINDING_BATCH_READ_INPUT_JSON_SCHEMA = {
   },
   required: ['bindingIds'],
   additionalProperties: false,
-} as const;
+} satisfies PluginJsonSchemaV2;
 
 export const CONVERSATION_BINDING_BATCH_READ_OUTPUT_JSON_SCHEMA = {
   type: 'object',
