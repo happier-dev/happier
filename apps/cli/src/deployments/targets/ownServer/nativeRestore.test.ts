@@ -517,6 +517,7 @@ describe('native restore adapter', () => {
                             if (!recoveryReceipt) throw new Error('Expected the completed pre-migration receipt');
                             const action = DeploymentRollbackActionInputV1Schema.parse({ serverId: 'home',
                                 environmentId: source.environmentId, deploymentId: 'retained-code', restoreBackupId: 'd'.repeat(64) });
+                            if (!('restoreBackupId' in action) || !action.restoreBackupId) throw new Error('Expected rollback restoreBackupId');
                             for (const scenario of ['unknown', 'otherEnvironment', 'foreignSnapshot', 'noBackup'] as const) {
                                 const receipt = structuredClone(recoveryReceipt);
                                 if (scenario === 'otherEnvironment') receipt.deployment.environmentId = 'other-environment';
