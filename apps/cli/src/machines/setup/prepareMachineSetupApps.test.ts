@@ -125,7 +125,8 @@ it.each(['none', 'missing', 'bound', 'selected', 'plaintext', 'required', 'paral
     // Home resolves the saved recipient carrier; opening and preparation stay real.
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
         expect(new URL(String(url)).pathname).toBe('/v1/machines/setup/resolve');
-        expect(body).toEqual({ homeId: 'home', machineId: 'target', sources: request.sources });
+        expect(body).toEqual({ homeId: 'home', machineId: 'target',
+            candidatePreset: { presetId: preset.presetId, presetRevision: preset.presetRevision } });
         return { status: 200, data: { sources: [{ ...preset, presetContent: { content: { t: 'plain', v: { v: 1, name: 'App preset',
             setup: { items: [first] } } }, recipientEnvelope: null } }, direct] } };
     });
@@ -239,7 +240,7 @@ it('rejects a data-cleanup receipt as stored-Compose setup intent without derefe
             consumer: { pluginId: 'happier.deployment-supabase', localId: 'projects-link' }, purpose: 'deploy-manage' },
             target: { kind: 'account', account: { service: { pluginId: 'happier.deployment-supabase', localId: 'supabase' }, accountId: 'connected' } } },
         providerIdentity: { providerAccountId: 'organization', providerResourceId: 'parent', providerEnvironment: 'child' },
-        providerEnvironment: { kind: 'custom', id: 'child' }, targetLinkRevision: 2,
+        providerEnvironment: { kind: 'native', selection: { id: 'child' } }, targetLinkRevision: 2,
         observation: { v: 1, state: 'queued', observedAtMs: 1000 }, dataCreation: { retainedProviderResource: true,
             reference: { runId: 'run', invocationId: 'invocation' },
             deleteAction: { pluginId: 'happier.deployment-supabase', localId: 'branches-delete' }, operands: {} },
