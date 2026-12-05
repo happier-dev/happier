@@ -24,6 +24,7 @@ import {
   type DatabaseDescriptorV1,
   DatabaseCaptureResourceSnapshotV1Schema,
   DatabaseCaptureQueriesListInputV1Schema,
+  DatabaseFindingBriefBuildInputV1Schema,
   DatabaseOperationInputV1Schema,
   type DatabaseStatsObservationV1,
 } from '@happier-dev/plugin-sdk/database';
@@ -52,6 +53,7 @@ import { databaseTargetKey, workbenchDetailsInstanceKey } from '../mount.js';
 import { WORKBENCH_PAGE_VIEW_ID } from '../views.js';
 import { formatMoment } from './format.js';
 import { statementByKey } from './statements.js';
+import { buildDatabaseFindingBriefV1 } from '../../../insights/brief.js';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -713,6 +715,7 @@ describe('Database Insights surfaces', () => {
     const listId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1);
     const readId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1);
     const dismissId = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1);
+    const buildId = databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1);
     const dismissalKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
     const list = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) => projectNativeJsonValueForTransport({ ok: true, observation, findings: [
       { recordKey: 'q-slow', summary: { records: 1, calls: '18420', totalTimeMs: 758904 } },
@@ -720,10 +723,20 @@ describe('Database Insights surfaces', () => {
     ] }));
     const dismiss = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) => ({ ok: true }));
     const openAutomationEvent = vi.fn(async (_request: unknown) => {});
+    const finding = { ...observation, v: 1 as const, kind: 'statements' as const, coverage: { status: 'complete' as const },
+      target: descriptor.target, normalizedShape: LINES, summary: { records: 1, calls: '2100000', totalTimeMs: 441000 },
+      verification: { read: statementByKey('q-lines'), basis } };
     const detail = vi.fn(async (_call: PluginUiTestkitExecuteActionInput) =>
-      projectNativeJsonValueForTransport({ ok: true, finding: { ...observation, target: descriptor.target,
-        normalizedShape: LINES, summary: { records: 1, calls: '2100000', totalTimeMs: 441000 },
-        verification: { read: statementByKey('q-lines'), basis } } }));
+      projectNativeJsonValueForTransport({ ok: true, finding }));
+    const handoff = vi.fn<Parameters<typeof createPluginUiActionControlTestHost>[0]>(async () => ({
+      ok: true, result: { kind: 'composed', destination: { kind: 'newSessionDraft' } },
+    }));
+    const actionControl = createPluginUiActionControlTestHost(handoff);
+    const build = async (call: PluginUiTestkitExecuteActionInput) => {
+      const input = DatabaseFindingBriefBuildInputV1Schema.parse(call.input);
+      const current = { ...finding, evidenceIdentity: 'observation-b', summary: { ...finding.summary, calls: '2100001' } };
+      return projectNativeJsonValueForTransport({ ok: true, brief: buildDatabaseFindingBriefV1(current, input.baseline) });
+    };
     let active = true;
     const page = await createPluginUiTestkit({
       identity: { instanceId: 'native-findings', mountNonce: 'native-findings' },
@@ -731,8 +744,9 @@ describe('Database Insights surfaces', () => {
       surfaceContext: pageContext(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
       handlers: { ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath, openAutomationEvent,
+        actionControl: actionControl.handler,
         executeAction: call => call.action === dismissId ? dismiss(call) : call.action === listId ? list(call)
-          : call.action === readId ? detail(call) : nativeRead(call) },
+          : call.action === readId ? detail(call) : call.action === buildId ? build(call) : nativeRead(call) },
     });
     try {
       await settle();
@@ -761,6 +775,13 @@ describe('Database Insights surfaces', () => {
       expect(openAutomationEvent.mock.lastCall?.[0]).toMatchObject({
         request: { setupInput: { sourceScope: observation.sourceScope },
           initialFilter: { v: 1, all: [{ op: 'eq', field: '/observation/kind', value: 'statements' }] } },
+      });
+      await act(async () => { await actionControl.press('Ask for investigation'); });
+      const handoffInput = SessionInputHandoffInputV1Schema.parse(handoff.mock.lastCall?.[0].input);
+      const evidence = JSON.parse(handoffInput.input.forgeEvidence!.items[0]!.text);
+      expect(evidence).toMatchObject({
+        baseline: { evidenceIdentity: 'observation-a', summary: { calls: '2100000' }, basis },
+        currentDetail: { evidenceIdentity: 'observation-b', summary: { calls: '2100001' } },
       });
       await page.press(await page.getByRole('button', { name: 'Dismiss finding' }));
       await settle();

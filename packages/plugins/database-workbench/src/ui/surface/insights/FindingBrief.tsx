@@ -9,6 +9,7 @@ import {
 import {
   DatabaseFindingBriefBuildResultV1Schema,
   DatabaseFindingReadResultV1Schema,
+  type DatabaseFindingBaselineV1,
   type DatabaseFindingV1,
   type DatabaseStatsReadV1,
   type DatabaseTargetV1,
@@ -18,6 +19,7 @@ import { SessionInputHandoffResultV1Schema, type SessionInputHandoffInputV1 } fr
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
 import { Action, Button, ErrorState, Row, Stack, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, useExecutePluginAction, usePluginHostApi, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
+import { databaseFindingBaseline } from '../../../insights/brief.js';
 import { buildDatabaseFindingWorkflowSeed } from '../../../insights/findingEventSource.js';
 import { createDatabaseBriefHandoffControl, parseDatabaseWorktreeDraftPlacement } from '../../../insights/migration.js';
 import { useWorkbenchInstance } from '../../hooks.js';
@@ -42,17 +44,17 @@ export function FindingBrief({ target, recordKey, sourceSelection, request, find
   const read = useExecutePluginAction(readAction);
   const [error, setError] = React.useState<{ title: string; details?: string } | PluginActionExecution | null>(null);
   const missing = t('plugins.database.insights.briefUnavailable', 'The finding brief could not be prepared.');
-  const prepareInput = async () => {
+  const prepareInput = async (baseline?: DatabaseFindingBaselineV1) => {
     if (sourceSelection) return projectNativeJsonValueForTransport({ target, recordKey, sourceSelection });
     const subscriptionId = await client.readDemandSubscriptionId?.(target);
     return projectNativeJsonValueForTransport({ target, recordKey, request: request ?? statementByKey(recordKey),
-      ...(subscriptionId === undefined ? {} : { subscriptionId }) });
+      ...(subscriptionId === undefined ? {} : { subscriptionId }), ...(baseline === undefined ? {} : { baseline }) });
   };
   const prepare = async (signal: AbortSignal) => {
     setError(null);
     let result: Awaited<ReturnType<typeof build.execute>>;
     try {
-      const input = await prepareInput();
+      const input = await prepareInput(finding && databaseFindingBaseline(finding));
       if (signal.aborted) return null;
       result = await build.execute(input, { signal });
     } catch (cause) {
