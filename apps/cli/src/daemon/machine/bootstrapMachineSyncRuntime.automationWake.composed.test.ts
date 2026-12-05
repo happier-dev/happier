@@ -56,7 +56,7 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
               ...registration,
               machineId: machine.id,
             }));
-            await readOrCreateInstallationIdentity();
+            const installation = await readOrCreateInstallationIdentity();
             const origin = new URL(resolveServerHttpBaseUrl()).origin;
             const requests: string[] = [];
             let feedCursor = 0;
@@ -64,6 +64,8 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
             let claims = 0;
             let workflowChanges = false;
             let automationChanges = false;
+            let exactDeadline: number | null = null;
+            const assignmentReads: Array<string | null> = [];
             let sourceStatusChange = false;
             let settingsVersion = 7;
             let sourceRevision = '1';
@@ -95,8 +97,14 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                             filter: null, maximumObservationAgeMs: null } }),
                 }], nextCursor: null });
             });
-            app.get('/v3/automations/worker/assignments', async () => ({ assignments: [],
-                settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } }));
+            app.get('/v3/automations/worker/assignments', async request => {
+                const automationId = new URL(request.url, origin).searchParams.get('automationId');
+                assignmentReads.push(automationId);
+                if (automationId === 'automation-definition') return {
+                    assignments: [{ automationId, machineId: machine.id, nextClaimAt: exactDeadline, executionRecipeVersion: 2 }],
+                };
+                return { assignments: [], settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE } };
+            });
             app.get('/v3/automations/worker/run-lifecycle', async () => ({ sources: [] }));
             app.get('/v1/machines/:machineId', async () => ({ machine }));
             app.get('/v2/sessions', async () => createSessionListResponseFixture([]));
@@ -122,7 +130,11 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                 })), nextCursor: count > 0 ? after + count : after };
             });
             app.post('/v1/account/project-rows/:operation', async request => projectAccountRowsReadHttpResponse([], request.url, request.body).data);
-            app.post('/v3/automations/runs/claim', async () => { claims += 1; return { run: null, automation: null, accountCurrentness: null }; });
+            app.post('/v3/automations/runs/claim', async () => {
+                claims += 1;
+                exactDeadline = null;
+                return { run: null, automation: null, accountCurrentness: null };
+            });
             const restoreHttp = installAxiosFastifyAdapter({ app, origin });
             const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
                 const path = new URL(input instanceof Request ? input.url : String(input)).pathname;
@@ -177,7 +189,12 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                     filesystemAccessPolicy: { kind: 'osUser' }, takeoverRequested: false, isShuttingDown: () => false,
                     createConnectedApiMachine: () => client, attachTransferRuntimeStatePublisher: async () => {},
                     startAutomationWorkerForMachine: machineId => {
-                        const worker = startAutomationWorker({ token, machineId, env: { NODE_ENV: 'test' } });
+                        const worker = startAutomationWorker({
+                            token, credentials: { token, encryption: null }, machineId, env: { NODE_ENV: 'test' },
+                            ...(mode === 'startup' ? { requesterWorkAttributionV1: {
+                                serverId: configuration.activeServerId, accountId, machineId, installationId: installation.installationId,
+                            } } : {}),
+                        });
                         workerRef.current = worker;
                         return worker;
                     },
@@ -218,6 +235,7 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                     await vi.waitFor(() => expect(claims).toBe(1));
                     await activeWorker.liveWorkProducer.read();
                     expect(claims).toBe(1);
+                    expect(assignmentReads).toEqual([null]);
                     return;
                 }
                 await vi.waitFor(() => expect(client.hasCurrentAccountChangesObserver(), JSON.stringify({ phases, requests })).toBe(true));
@@ -327,6 +345,7 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                 }
                 if (mode !== 'startup') {
                     claims = 0;
+                    const assignmentReadStart = assignmentReads.length;
                     if (mode === 'reconnect') {
                         sourceHints.length = 0;
                         activeSocket = reconnectSocket;
@@ -340,6 +359,7 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                     } else {
                         workflowChanges = mode === 'workflow-run changes' || mode === 'interrupted workflow-run changes';
                         automationChanges = mode === 'automation changes';
+                        if (automationChanges) exactDeadline = Date.now();
                         cursorGone = mode === 'cursor-gone';
                         feedCursor = workflowChanges ? 401 : 1;
                         socket.trigger('update', { id: 'automation-work-catchup', seq: feedCursor, createdAt: 1,
@@ -354,6 +374,12 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                     if (mode !== 'reconnect') {
                         const checkpoint = mode === 'interrupted workflow-run changes' ? 200 : feedCursor;
                         await vi.waitFor(async () => expect(await readAccountChangesCursor(accountId)).toBe(checkpoint));
+                    }
+                    if (mode === 'automation changes') {
+                        await vi.waitFor(() => expect(assignmentReads.slice(assignmentReadStart))
+                            .toEqual(['automation-definition', 'automation-definition']));
+                    } else if (mode === 'cursor-gone') {
+                        expect(assignmentReads.slice(assignmentReadStart)).toEqual([null]);
                     }
                 }
                 await activeWorker.liveWorkProducer.read();

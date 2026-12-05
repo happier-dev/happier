@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -75,14 +76,25 @@ const AUTOMATION_CLAIM = (runId: string, automationId: string) => ({
 });
 
 describe('F14: automationWorker perf cost contracts', () => {
-  it('F14a: skips refreshAssignments(run-settled) for direct runs (automationId === null) but still refreshes for scheduled automation runs', async () => {
+  it('reads no assignments after direct or manual settlement and reconciles the scheduled Run by ID', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'f14a-worker-'));
     const assignmentReads: string[] = [];
     const claimQueue: unknown[] = [DIRECT_CLAIM('direct-run-1')];
+    const scopedReads: string[] = [];
+    let nextClaimAt: number | null = null;
+    let scheduledWakeClaims = 0;
 
     const server = createServer((req, res) => {
       res.setHeader('Content-Type', 'application/json');
       if (req.url?.startsWith('/v3/automations/worker/assignments')) {
+        const automationId = new URL(req.url, 'http://127.0.0.1').searchParams.get('automationId');
+        if (automationId !== null) {
+          scopedReads.push(automationId);
+          res.end(JSON.stringify({ assignments: [{
+            machineId: 'machine-f14a', automationId, nextClaimAt, executionRecipeVersion: 2,
+          }] }));
+          return;
+        }
         assignmentReads.push(req.url);
         res.end(JSON.stringify({
           assignments: [],
@@ -95,8 +107,12 @@ describe('F14: automationWorker perf cost contracts', () => {
         return;
       }
       if (req.url === '/v3/automations/runs/claim') {
-        const next = claimQueue.shift() ?? { run: null, automation: null, accountCurrentness: null };
-        res.end(JSON.stringify(next));
+        const next = claimQueue.shift();
+        if (!next && nextClaimAt !== null) {
+          scheduledWakeClaims += 1;
+          nextClaimAt = null;
+        }
+        res.end(JSON.stringify(next ?? { run: null, automation: null, accountCurrentness: null }));
         return;
       }
       if (req.url?.includes('/runs/') && (req.url.endsWith('/succeed') || req.url.endsWith('/heartbeat') || req.url.endsWith('/fail'))) {
@@ -125,7 +141,8 @@ describe('F14: automationWorker perf cost contracts', () => {
       coordinateWorkflowRun: async (claim) => {
         readsAtRunStart.set(claim.runId, assignmentReads.length);
         settledRuns.push(claim.runId);
-        return { outcome: 'completed' } as never;
+        if (claim.runId === 'scheduled-run') nextClaimAt = Date.now() + 200;
+        return { state: 'succeeded' };
       },
     });
 
@@ -139,13 +156,25 @@ describe('F14: automationWorker perf cost contracts', () => {
       // Direct run (automationId === null) must cause 0 run-settled assignment refreshes after starting.
       expect(assignmentReads.length).toBe(readsAtRunStart.get('direct-run-1'));
 
-      // Real-change control: an automation-owned run (automationId !== null) MUST refresh assignments on settle.
       claimQueue.push(AUTOMATION_CLAIM('auto-run-1', 'auto-1'));
       await worker.catchUp(['auto-run-1']);
-      await waitFor(() => settledRuns.includes('auto-run-1'), 'automation run settled');
-      const readsAtAutoStart = readsAtRunStart.get('auto-run-1')!;
-      await waitFor(() => assignmentReads.length > readsAtAutoStart, 'run-settled assignments refresh for automation run');
-      expect(assignmentReads.length).toBe(readsAtAutoStart + 1);
+      await waitFor(() => settledRuns.includes('auto-run-1'), 'manual Automation Run settled');
+      await pause(50);
+      expect(assignmentReads.length - readsAtRunStart.get('auto-run-1')!).toBe(0);
+      expect(scopedReads).toEqual([]);
+
+      const scheduled = AUTOMATION_CLAIM('scheduled-run', 'scheduled-auto');
+      const now = Date.now();
+      claimQueue.push({ ...scheduled, run: { ...scheduled.run, triggerId: 'schedule-trigger',
+        cause: { kind: 'trigger', triggerId: 'schedule-trigger', triggerKind: 'schedule', triggerRevision: 1,
+          occurrenceKey: createHash('sha256').update('scheduled-run').digest('base64url'), occurredAt: now, evidence: { scheduledFor: now } },
+      } });
+      await worker.catchUp(['scheduled-run']);
+      await waitFor(() => scopedReads.length > 0, 'exact schedule reconciliation');
+      expect(scopedReads[0]).toBe('scheduled-auto');
+      await waitFor(() => scheduledWakeClaims === 1, 'claim at the reconciled schedule deadline');
+      expect(assignmentReads.length - readsAtRunStart.get('scheduled-run')!).toBe(0);
+
     } finally {
       await worker.stop();
       server.closeAllConnections();

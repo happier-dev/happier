@@ -265,6 +265,7 @@ export function emitAutomationAssignmentUpdated(params: {
     machineId: string;
     automationId: string;
     enabled: boolean;
+    reconcile?: 'machine';
     cursor: number;
     updatedAt: Date;
 }): void {
@@ -278,6 +279,7 @@ export function emitAutomationAssignmentUpdated(params: {
                 machineId: params.machineId,
                 automationId: params.automationId,
                 enabled: params.enabled,
+                ...(params.reconcile === "machine" ? {} : { reconcile: "automation" }),
                 updatedAt: params.updatedAt.getTime(),
             },
             createdAt: Date.now(),

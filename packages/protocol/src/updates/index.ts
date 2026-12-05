@@ -189,6 +189,8 @@ export const UpdateBodySchema = lazyZodSchema(() => z.discriminatedUnion('t', [
     t: z.literal('automation-assignment-updated'),
     machineId: z.string(),
     automationId: z.string(),
+    /** The named Automation can be reconciled independently of Machine settings. */
+    reconcile: z.optional(z.literal('automation')),
     enabled: z.boolean(),
     updatedAt: TimestampMsSchema,
   }),

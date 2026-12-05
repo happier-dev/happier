@@ -690,6 +690,11 @@ export const AutomationV3WorkerAssignmentSchema = lazyZodSchema(() => z.strictOb
 }));
 export type AutomationV3WorkerAssignment = z.infer<typeof AutomationV3WorkerAssignmentSchema>;
 
+/** Exact reconciliation returns an empty list when the Automation has no Machine wake. */
+export const AutomationV3WorkerExactAssignmentsResponseSchema = lazyZodSchema(() => z.object({
+  assignments: z.array(AutomationV3WorkerAssignmentSchema),
+}));
+
 export const AutomationV3WorkerAssignmentsResponseSchema = lazyZodSchema(() => z.strictObject({
   assignments: z.array(AutomationV3WorkerAssignmentSchema),
   /** Server-owned direct lease wake facts; older V3 omission means unknown, never a polling request. */

@@ -9,7 +9,7 @@ import { previewAutomationSchedule } from '@/app/automations/automationScheduleP
 import type { FastifyReply } from "fastify";
 import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
-import { AUTOMATION_V3_RUN_LIST_MAX_ITEMS, AutomationAssignmentUpdateRequestSchema, AutomationV3SettingsSchema, AutomationV3SettingsUpdateRequestSchema, AutomationV3WorkerClaimRequestSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExecutionDispatchSettlementRequestSchema, AutomationV3WorkerFailRequestSchema, AutomationV3WorkerHeartbeatRequestSchema, AutomationV3WorkerHeartbeatResponseSchema, AutomationV3WorkerStartRequestSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerSucceedRequestSchema, AutomationV3ClearRunHistoryResponseSchema, AutomationDeleteResponseSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationTriggerCreateRequestSchema, AutomationTriggerDeleteRequestSchema, AutomationTriggerPatchRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_RUN_LIST_MAX_ITEMS, AutomationAssignmentUpdateRequestSchema, AutomationV3SettingsSchema, AutomationV3SettingsUpdateRequestSchema, AutomationV3WorkerClaimRequestSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerExecutionDispatchSettlementRequestSchema, AutomationV3WorkerFailRequestSchema, AutomationV3WorkerHeartbeatRequestSchema, AutomationV3WorkerHeartbeatResponseSchema, AutomationV3WorkerStartRequestSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerSucceedRequestSchema, AutomationV3ClearRunHistoryResponseSchema, AutomationDeleteResponseSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationTriggerCreateRequestSchema, AutomationTriggerDeleteRequestSchema, AutomationTriggerPatchRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationExecutionRunLifecycleReportRequestSchema, AutomationExecutionRunLifecycleSourcesResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
 import { AutomationManualIdempotencyKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -764,6 +764,7 @@ export function registerAutomationV3Routes(
         schema: {
             querystring: z.object({
                 machineId: z.string().check(z.trim(), z.minLength(1)),
+                automationId: z.optional(z.string().check(z.trim(), z.minLength(1))),
                 includeLegacyBackfillPending: z.optional(z.enum(["true", "false"])),
             }),
         },
@@ -776,12 +777,23 @@ export function registerAutomationV3Routes(
             machineId: request.query.machineId,
         })) return reply.code(401).send(null);
         const recipeFeaturePolicy = await resolveAutomationRecipeFeaturePolicy({ request });
+        const { machineId, automationId } = request.query;
+        const readAssignments = () => listDaemonAssignments({
+            accountId: request.userId,
+            machineId,
+            automationId,
+            recipeFeaturePolicy,
+        }).then(assignments => assignments.map(assignment => ({
+            machineId: assignment.machineId,
+            automationId: assignment.automation.id,
+            nextClaimAt: assignment.nextClaimAt?.getTime() ?? null,
+            executionRecipeVersion: assignment.executionRecipeVersion,
+        })));
+        if (automationId !== undefined) {
+            return { assignments: await readAssignments() } satisfies z.infer<typeof AutomationV3WorkerExactAssignmentsResponseSchema>;
+        }
         const [assignments, directRunClaimDeadlines, settings, legacyBackfillPending] = await Promise.all([
-            listDaemonAssignments({
-                accountId: request.userId,
-                machineId: request.query.machineId,
-                recipeFeaturePolicy,
-            }),
+            readAssignments(),
             listDirectRunClaimDeadlines({
                 accountId: request.userId,
                 machineId: request.query.machineId,
@@ -795,12 +807,7 @@ export function registerAutomationV3Routes(
         ]);
         if (!settings) return reply.code(404).send(null);
         return {
-            assignments: assignments.map((assignment) => ({
-                machineId: assignment.machineId,
-                automationId: assignment.automation.id,
-                nextClaimAt: assignment.nextClaimAt?.getTime() ?? null,
-                executionRecipeVersion: assignment.executionRecipeVersion,
-            })),
+            assignments,
             directRunClaimDeadlines,
             settings: {
                 maxActiveRunsPerMachine: settings.maxActiveRunsPerMachine,

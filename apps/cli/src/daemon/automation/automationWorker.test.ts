@@ -793,14 +793,15 @@ describe('automationWorker', () => {
     let holdAssignmentRefresh = false;
     let refreshHeld = false;
     const releaseRefreshes: Array<() => void> = [];
-    mockGet.mockImplementation(async (url: string) => {
+    mockGet.mockImplementation(async (url: string, config?: { params?: { automationId?: string } }) => {
       if (url.endsWith('/v1/account/encryption/currentness')) return {
         status: 200, data: createAccountCurrentnessResponse(V3_CLAIM_CURRENTNESS, now) };
-      if (holdAssignmentRefresh && url.endsWith('/worker/assignments')) {
+      if (holdAssignmentRefresh && config?.params?.automationId === 'automation-park') {
         refreshHeld = true;
         await new Promise<void>(resolve => releaseRefreshes.push(resolve));
       }
-      return { data: { assignments: [], settings: { maxActiveRunsPerMachine: 1 } } };
+      return { data: { assignments: [{ machineId, automationId: 'automation-park',
+        nextClaimAt: now + 60_000, executionRecipeVersion: 2 }], settings: { maxActiveRunsPerMachine: 1 } } };
     });
     let availableClaimId: string | undefined = runId;
     mockPost.mockImplementation(async (url: string) => {
@@ -1301,10 +1302,13 @@ describe('automationWorker', () => {
         .filter(([message]) => message === '[DAEMON AUTOMATION] Assignments refreshed').map(([, data]) => data);
       const initialSnapshots = pastDeadline === 'none' ? 1 : 2;
       await vi.advanceTimersByTimeAsync(250);
-      await waitForCondition(() => assignmentReadRecords().length >= initialSnapshots
+      await waitForCondition(() => assignmentReads().length >= initialSnapshots
         && migrationBoundary.get.mock.calls.length >= retainedCount);
       expect(mockPost).toHaveBeenCalledTimes(pastDeadline === 'none' ? 0 : 1);
       expect(assignmentReads()).toHaveLength(initialSnapshots);
+      if (pastDeadline === 'assignment') {
+        expect(assignmentReads()[1]?.[1]).toMatchObject({ params: { automationId: 'retained-0' } });
+      }
       const readsBeforeIdle = mockGet.mock.calls.length;
       const lifecycleReadsBeforeIdle = mockLifecycleGet.mock.calls.length;
       mockPost.mockClear();
@@ -1670,7 +1674,7 @@ describe('automationWorker', () => {
       } as any);
 
       await vi.advanceTimersByTimeAsync(0);
-      expect(mockGet).toHaveBeenCalledTimes(2);
+      expect(mockGet).toHaveBeenCalledTimes(1);
       expect(mockPost).toHaveBeenCalledWith(
         expect.stringContaining('/automations/runs/claim'),
         expect.objectContaining({ machineId: 'machine-1' }),
@@ -1710,12 +1714,12 @@ describe('automationWorker', () => {
           settings: typeof DEFAULT_WORKER_SETTINGS;
         };
       }) => void;
-      const assignmentReads = vi.fn()
+      const assignmentReads = vi.fn<(_url: string, config?: { params?: { automationId?: string } }) => Promise<unknown>>()
         .mockImplementationOnce(() => new Promise((resolve) => { resolveOlderAssignments = resolve; }))
         .mockImplementationOnce(() => new Promise((resolve) => { resolveNewerAssignments = resolve; }));
-      mockGet.mockImplementation((url: string) => url.endsWith('/v2/account/settings')
+      mockGet.mockImplementation((url: string, config?: { params?: { automationId?: string } }) => url.endsWith('/v2/account/settings')
         ? Promise.resolve({ status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } })
-        : assignmentReads(url));
+        : assignmentReads(url, config));
       mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
 
       const { reloadConfiguration } = await import('@/configuration');
@@ -1760,9 +1764,15 @@ describe('automationWorker', () => {
       await settleRequestDispatch();
       expect(assignmentReads).toHaveBeenCalledTimes(1);
 
+      worker.handleServerUpdate({
+        id: 'exact-assignment', seq: 2, createdAt: now,
+        body: { t: 'automation-assignment-updated', machineId: 'machine-1', automationId: 'automation-1',
+          enabled: true, updatedAt: now, reconcile: 'automation' },
+      });
       resolveOlderAssignments({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
       await settleRequestDispatch();
       expect(assignmentReads).toHaveBeenCalledTimes(2);
+      expect(assignmentReads.mock.calls[1]?.[1]?.params?.automationId).toBe('automation-1');
 
       resolveNewerAssignments({
         data: {
@@ -1918,10 +1928,15 @@ describe('automationWorker', () => {
       );
 
       let rows: Array<{ machineId: string; automationId: string; nextClaimAt: number; executionRecipeVersion: 2 }> = [];
-      const assignmentReads = vi.fn(async () => ({ data: { assignments: rows, settings: DEFAULT_WORKER_SETTINGS } }));
-      mockGet.mockImplementation((url: string) => url.endsWith('/v2/account/settings')
+      const assignmentReads = vi.fn(async (automationId?: string) => ({
+        data: { assignments: automationId ? rows.filter(row => row.automationId === automationId) : rows,
+          settings: DEFAULT_WORKER_SETTINGS },
+      }));
+      const fullReads = () => assignmentReads.mock.calls.filter(([automationId]) => automationId === undefined).length;
+      mockGet.mockImplementation((url: string, config?: { params?: { automationId?: string } }) => url.endsWith('/v2/account/settings')
         ? Promise.resolve({ status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } })
-        : assignmentReads());
+        : url.endsWith('/worker/run-lifecycle') ? Promise.resolve({ data: { sources: [] } })
+          : assignmentReads(config?.params?.automationId));
       mockPost.mockClear().mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
 
       const { reloadConfiguration } = await import('@/configuration');
@@ -1940,7 +1955,8 @@ describe('automationWorker', () => {
 
       // Allow any initial background refresh to complete.
       await vi.advanceTimersByTimeAsync(0);
-      const callsBefore = assignmentReads.mock.calls.length;
+      const callsBefore = fullReads();
+      expect(callsBefore).toBe(1);
 
       const pushAssignment = () => worker.handleServerUpdate({
         id: 'u-1',
@@ -1950,6 +1966,7 @@ describe('automationWorker', () => {
           t: 'automation-assignment-updated',
           machineId: 'machine-1',
           automationId: 'automation-1',
+          reconcile: 'automation',
           enabled: true,
           updatedAt: Date.now(),
         },
@@ -1958,7 +1975,8 @@ describe('automationWorker', () => {
       rows = [{ machineId: 'machine-1', automationId: 'automation-1', nextClaimAt: Date.now() + 120_000, executionRecipeVersion: 2 }];
       pushAssignment();
       await vi.advanceTimersByTimeAsync(300);
-      expect(assignmentReads).toHaveBeenCalledTimes(callsBefore + 1);
+      expect(fullReads() - callsBefore).toBe(0);
+      expect(assignmentReads).toHaveBeenLastCalledWith('automation-1');
       expect(mockPost).not.toHaveBeenCalled();
 
       rows = [{ ...rows[0]!, nextClaimAt: Date.now() }];
@@ -1986,6 +2004,7 @@ describe('automationWorker', () => {
       await vi.advanceTimersByTimeAsync(180_000);
       expect(assignmentReads).toHaveBeenCalledTimes(readsAfterRemoval);
       expect(mockPost).toHaveBeenCalledTimes(1);
+      expect(fullReads()).toBe(callsBefore);
 
       worker.stop();
     } finally {
@@ -2126,6 +2145,10 @@ describe('automationWorker', () => {
     try {
       await worker.refreshAssignments();
       holdReads = true;
+      worker.handleServerUpdate({ id: 'preparation-assignment', seq: 1, createdAt: now,
+        body: { t: 'automation-assignment-updated', machineId: 'machine-1', automationId: 'automation-1',
+          enabled: true, updatedAt: now, reconcile: 'automation' },
+      });
       wake();
       await waitForCondition(() => releaseAssignmentReads.length === 1);
       wake();

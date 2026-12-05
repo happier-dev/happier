@@ -21,6 +21,9 @@ import { AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN, AUTOMATION_TEMPLATE_V02_EXISTIN
 import { eventRouter, type ClientConnection, type UpdatePayload } from "@/app/events/eventRouter";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
+import { AutomationV3WorkerExactAssignmentsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { AutomationValidationError } from "./automationValidation";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -347,6 +350,52 @@ describe("automationClaimService (integration)", () => {
             ]);
             await expect(claim(waitingMachine)).resolves.toMatchObject({ run: { id: queued } });
         } finally { eventRouter.removeConnection(accountId, observer); }
+    });
+
+    it('returns only the requested Automation wake and keeps frozen Run assignments', async () => {
+        const machineId = randomUUID();
+        const { accountId } = await createAccountWithMachine(machineId);
+        await publishInstalledTestMachine(machineId);
+        const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
+        if (!installationId) throw new Error('Expected installed Machine');
+        const automation = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: 'Exact claim wake' });
+        await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: 'Unrelated assignment' });
+        const dueAt = new Date();
+        const run = await db.automationRun.create({
+            data: {
+                accountId, automationId: automation.id, state: 'queued', dueAt, scheduledAt: dueAt,
+                executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
+                assignments: frozenRunAssignments([machineId]),
+                ...scheduleRunCause(automation.triggerId),
+            },
+        });
+        await db.automation.update({ where: { id: automation.id }, data: { enabled: false } });
+
+        await withAuthenticatedTestApp(
+            app => registerAutomationV3Routes(app, {
+                verifyPublisher: async () => ({
+                    machineId, installationId, requestNonce: randomUUID(), proofExpiresAt: new Date(Date.now() + 60_000),
+                }),
+            }),
+            async app => {
+                const readExactWake = async () => {
+                    const response = await app.inject({
+                        method: 'GET', url: '/v3/automations/worker/assignments',
+                        query: { machineId, automationId: automation.id }, headers: { 'x-test-user-id': accountId },
+                    });
+                    expect(response.statusCode).toBe(200);
+                    return response.json();
+                };
+                const payload = await readExactWake();
+                expect(payload).toEqual({ assignments: [
+                    { automationId: automation.id, machineId, nextClaimAt: dueAt.getTime(), executionRecipeVersion: null },
+                ] });
+                AutomationV3WorkerExactAssignmentsResponseSchema.parse(payload);
+
+                await cancelAutomationRun({ accountId, runId: run.id });
+                expect(await readExactWake()).toEqual({ assignments: [] });
+            },
+        );
     });
 
     it('advertises only an admitted claim deadline and parks scoped queued work until its active Run releases', async () => {

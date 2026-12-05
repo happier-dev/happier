@@ -101,7 +101,15 @@ export const ChangeKindSchema = lazyZodSchema(() => z.enum([
 export type ChangeKind = z.infer<typeof ChangeKindSchema>;
 
 export const AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID = 'automation-source-status';
+export const AUTOMATION_SETTINGS_CHANGE_ENTITY_ID = 'automation-settings';
 const AUTOMATION_RUN_SUMMARY_CHANGE_PREFIX_V1 = 'automation-run-summary:';
+
+/** Both the legacy per-Automation key and the current per-Run key identify a wake projection. */
+export function readAutomationRunSummaryAutomationIdV1(entityId: string): string | null {
+  if (!entityId.startsWith(AUTOMATION_RUN_SUMMARY_CHANGE_PREFIX_V1)) return null;
+  const [automationId, runId, extra] = entityId.slice(AUTOMATION_RUN_SUMMARY_CHANGE_PREFIX_V1.length).split(':');
+  return automationId && runId !== '' && extra === undefined ? automationId : null;
+}
 
 export function buildAutomationRunSummaryChangeEntityIdV1(automationId: string, runId?: string): string {
   const legacyKey = AUTOMATION_RUN_SUMMARY_CHANGE_PREFIX_V1 + automationId;

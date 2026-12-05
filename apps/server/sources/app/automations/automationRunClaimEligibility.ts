@@ -79,6 +79,7 @@ export function automationRunClaimExclusionsCte(accountId: string, automationId?
 
 export type AutomationRunClaimEligibilityParams = Readonly<{
     accountId: string;
+    automationId?: string;
     machineId: string;
     scope?: 'session_scoped' | 'workflow' | 'execution';
     recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
@@ -133,7 +134,7 @@ export async function readAutomationRunClaimEligibilityWhereInTx(
 ): Promise<Prisma.AutomationRunWhereInput | null> {
     if (params.scope === 'workflow' && !params.recipeFeaturePolicy.workflowsEnabled) return null;
     const exclusions = await tx.$queryRaw<ClaimExclusion[]>(prismaRuntime.sql`
-        WITH ${automationRunClaimExclusionsCte(params.accountId)} SELECT kind, id FROM claim_exclusions`);
+        WITH ${automationRunClaimExclusionsCte(params.accountId, params.automationId)} SELECT kind, id FROM claim_exclusions`);
     const activeTriggerIds = exclusions.filter(row => row.kind === 'trigger').map(row => row.id);
     const cappedRuleIds = exclusions.filter(row => row.kind === 'rule').map(row => row.id);
     return buildAutomationRunClaimEligibilityBaseWhere(params, { activeTriggerIds, cappedRuleIds });

@@ -82,6 +82,11 @@ export type AutomationClaimRunResponse =
  * The worker's narrow wake cache. V3 exposes the durable claim deadline
  * directly.
  */
+export type AutomationAssignmentChanges = Readonly<{
+  automationIds: readonly string[];
+  definitionIds: readonly string[];
+}>;
+
 export type AutomationWorkerAssignmentsResponse = Readonly<{
   runLifecycleSources?: ReadonlyArray<Extract<AutomationRunLifecycleSource, { kind: 'execution_run' }>>;
   /** Omission is unknown deadline evidence from an older V3 server. */

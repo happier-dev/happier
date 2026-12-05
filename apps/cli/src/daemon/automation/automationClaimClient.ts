@@ -7,7 +7,7 @@ import type {
   AutomationRunLifecycleOccurrenceEvidenceV1,
   AutomationV3WorkerExecutionDispatchOutcome,
 } from '@happier-dev/protocol';
-import { AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { AutomationExecutionRunLifecycleSourcesResponseSchema, AutomationExecutionRunLifecycleReportResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
 
@@ -162,7 +162,42 @@ export function createAutomationClaimClient(params: {
     };
   }
 
+  const assignmentsPath = '/v3/automations/worker/assignments';
+  async function readAssignments(query: Readonly<{
+    machineId: string;
+    automationId?: string;
+    includeLegacyBackfillPending?: boolean;
+  }>, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    const headers = await workerHeaders({ method: 'GET', path: assignmentsPath, body: null });
+    signal?.throwIfAborted();
+    return axios.get<unknown>(`${readBaseUrl()}${assignmentsPath}`, {
+      headers, params: query, signal, timeout: 15_000,
+    });
+  }
+
+  async function fetchRunLifecycleSources(machineId: string, signal?: AbortSignal) {
+    const path = '/v3/automations/worker/run-lifecycle';
+    const headers = await workerHeaders({ method: 'GET', path, body: null });
+    signal?.throwIfAborted();
+    try {
+      const result = await axios.get(`${readBaseUrl()}${path}`, { headers, params: { machineId }, signal, timeout: 15_000 });
+      return AutomationExecutionRunLifecycleSourcesResponseSchema.parse(result.data).sources;
+    } catch (error) {
+      // Supported older servers lack this additive source endpoint.
+      if (axios.isAxiosError(error) && error.response?.status === 404) return [];
+      throw error;
+    }
+  }
+
   return {
+    fetchRunLifecycleSources,
+    async fetchAssignment(machineId: string, automationId: string, signal: AbortSignal) {
+      const response = await readAssignments({ machineId, automationId }, signal);
+      return AutomationV3WorkerExactAssignmentsResponseSchema.parse(response.data).assignments.find(
+        row => row.automationId === automationId && row.machineId === machineId,
+      );
+    },
     async reportRequesterCustodyUnavailable(input: Readonly<{ machineId: string; runId: string }>): Promise<void> {
       const path = `/v3/automations/runs/${encodeURIComponent(input.runId)}/requester-custody-unavailable`;
       const body = { machineId: input.machineId };
@@ -173,32 +208,10 @@ export function createAutomationClaimClient(params: {
       options?: Readonly<{ signal?: AbortSignal; includeLegacyBackfillPending?: boolean }>,
     ): Promise<AutomationWorkerAssignmentsResponse> {
       const { signal, includeLegacyBackfillPending } = options ?? {};
-      const baseUrl = readBaseUrl();
-      signal?.throwIfAborted();
-      const [headers, lifecycleHeaders] = await Promise.all([
-        workerHeaders({ method: 'GET', path: '/v3/automations/worker/assignments', body: null }),
-        workerHeaders({ method: 'GET', path: '/v3/automations/worker/run-lifecycle', body: null }),
-      ]);
       signal?.throwIfAborted();
       const [response, sources] = await Promise.all([
-        axios.get<AutomationV3WorkerAssignmentsResponse>(
-          `${baseUrl}/v3/automations/worker/assignments`,
-          {
-            headers,
-            params: { machineId, ...(includeLegacyBackfillPending === undefined ? {} : { includeLegacyBackfillPending }) },
-            signal,
-            timeout: 15_000,
-          },
-        ),
-        axios.get(`${baseUrl}/v3/automations/worker/run-lifecycle`, {
-          headers: lifecycleHeaders,
-          params: { machineId }, signal, timeout: 15_000,
-        }).then(result => AutomationExecutionRunLifecycleSourcesResponseSchema.parse(result.data).sources)
-          .catch((error: unknown) => {
-            // Supported older servers lack this additive source endpoint. Keep ordinary claims usable.
-            if (axios.isAxiosError(error) && error.response?.status === 404) return [];
-            throw error;
-          }),
+        readAssignments({ machineId, ...(includeLegacyBackfillPending === undefined ? {} : { includeLegacyBackfillPending }) }, signal),
+        fetchRunLifecycleSources(machineId, signal),
       ]);
       signal?.throwIfAborted();
       return { ...toWorkerAssignmentResponseFromV3(AutomationV3WorkerAssignmentsResponseSchema.parse(response.data)), runLifecycleSources: sources };

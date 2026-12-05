@@ -26,7 +26,8 @@ import type { ExecutionRunMachineActivityV1 } from '@happier-dev/protocol/execut
 import { SCM_DIFF_SUMMARY_RESULT_UPDATED_EVENT, type ScmDiffSummaryResultPublisherHint } from '@happier-dev/protocol/scm/diffSummaryResult';
 import type { ExecutionRunResumeMaterializationAuthority } from '@/agent/runtime/bridges/executionRun/resumeBackendController';
 import type { ProviderBrokerRetainedCurrentnessInvalidation } from '@/providers/broker/brokerRetainedCurrentnessInvalidation';
-import { ACCOUNT_CHANGES_PAGE_LIMIT_V1, AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID, changeRowsAlreadyHeld, isAutomationDefinitionChangeV1, isChangesPageFull, readConnectedServicesAccountChangeV1, readPushedAccountChangesPageV1, readProviderAccountUsageRefreshRecordIdV1, readSessionWorkflowOriginChangedV1, readWorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
+import type { AutomationAssignmentChanges } from '@/daemon/automation/automationTypes';
+import { ACCOUNT_CHANGES_PAGE_LIMIT_V1, AUTOMATION_SETTINGS_CHANGE_ENTITY_ID, AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID, changeRowsAlreadyHeld, isAutomationDefinitionChangeV1, isChangesPageFull, readAutomationRunSummaryAutomationIdV1, readConnectedServicesAccountChangeV1, readPushedAccountChangesPageV1, readProviderAccountUsageRefreshRecordIdV1, readSessionWorkflowOriginChangedV1, readWorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import type { QualifiedConnectedAccountServiceRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { PluginDomainChangeEntrySchema } from '@happier-dev/protocol/changes/pluginDomain';
 import { ManagedMachinePolicyChangeHintV1Schema } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -746,6 +747,10 @@ const UPDATE_MACHINE_CONTENT_FIELDS_APPLIED_LIVE: ReadonlySet<string> = new Set(
     't', 'machineId', 'metadata', 'daemonState', 'devcontainerChild', 'keyBasis', 'dataEncryptionKey',
 ]);
 
+type AutomationWorkInvalidation =
+    | Readonly<{ kind: 'catch-up' }>
+    | (AutomationAssignmentChanges & Readonly<{ kind: 'exact'; runIds: readonly string[] }>);
+
 export class ApiMachineClient {
     private socket: Socket<ServerToDaemonEvents, DaemonToServerEvents> | null = null;
     private keepAliveInterval: NodeJS.Timeout | null = null;
@@ -765,7 +770,7 @@ export class ApiMachineClient {
     private accountProjectRowsChangeListeners = new Set<(change: AccountProjectRowsChangeNotification) => void | Promise<void>>();
     private automationEventSourcesInvalidationListeners = new Set<(payload: AutomationEventSourcesInvalidatedHostEventV1) => void | Promise<void>>();
     private readonly healthCheckHeartbeatReceiptListeners = new Set<(receipt: PluginWebhookHeartbeatReceiptHintV1) => void>();
-    private automationWorkInvalidationListeners = new Set<(changedRunIds?: readonly string[]) => void | Promise<void>>();
+    private automationWorkInvalidationListeners = new Set<(change: AutomationWorkInvalidation) => void | Promise<void>>();
     private pluginWebhookInvalidationListeners = new Set<() => void | Promise<void>>();
     private managedMachinePolicyInvalidationListeners = new Set<(change?: ManagedMachinePolicyInvalidation) => void | Promise<void>>();
     private pendingSessionActivationHintListeners = new Set<(
@@ -4128,15 +4133,15 @@ export class ApiMachineClient {
     }
 
     /** Queued-work recovery, distinct from broad source/catalog invalidation. */
-    onAutomationWorkInvalidated(listener: (changedRunIds?: readonly string[]) => void | Promise<void>): () => void {
+    onAutomationWorkInvalidated(listener: (change: AutomationWorkInvalidation) => void | Promise<void>): () => void {
         this.automationWorkInvalidationListeners.add(listener);
         return () => { this.automationWorkInvalidationListeners.delete(listener); };
     }
 
-    private async notifyAutomationWorkInvalidated(signal: AbortSignal, changedRunIds?: readonly string[]): Promise<void> {
+    private async notifyAutomationWorkInvalidated(signal: AbortSignal, change: AutomationWorkInvalidation): Promise<void> {
         for (const listener of this.automationWorkInvalidationListeners) {
             signal.throwIfAborted();
-            await listener(changedRunIds);
+            await listener(change);
         }
     }
 
@@ -7488,8 +7493,10 @@ export class ApiMachineClient {
             && this.accountChangesObserverTransportGeneration === transportGeneration) return;
         const persistedCursor = after;
         let consumedPage = false;
-        // Null requests full durable recovery. A Run-only live page carries its exact wake candidates.
-        let automationWorkRunIds: Set<string> | null = new Set();
+        let automationWorkNeedsCatchUp = false;
+        const automationWorkRunIds = new Set<string>();
+        const automationWorkIds = new Set<string>();
+        const automationDefinitionIds = new Set<string>();
         let reason = opts.reason;
         try {
             while (!this.projectionSchedulingClosed && this.isActiveTransportGeneration(transportGeneration)) {
@@ -7544,7 +7551,7 @@ export class ApiMachineClient {
                     signal.throwIfAborted();
                     after = result.currentCursor;
                     consumedPage = true;
-                    automationWorkRunIds = null;
+                    automationWorkNeedsCatchUp = true;
                     return;
                 }
                 if (result.status !== 'ok') {
@@ -7706,8 +7713,6 @@ export class ApiMachineClient {
                     const recordId = readProviderAccountUsageRefreshRecordIdV1(change);
                     return recordId === null ? [] : [recordId];
                 }))];
-                const hasAutomationWorkChange = changes.some(change => change.kind === 'automation'
-                    && change.entityId !== AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID);
                 const hasAutomationSourceChange = changes.some(isAutomationDefinitionChangeV1);
                 const webhookAdmissionPluginIds = [...new Set(changes.flatMap(change => {
                     const parsed = PluginDomainChangeEntrySchema.safeParse(change);
@@ -8073,11 +8078,26 @@ export class ApiMachineClient {
                 this.accountEncryptionCurrentness?.consumeOwnedFeedPage({ after, changes, nextCursor });
                 after = nextCursor;
                 consumedPage = true;
-                if (hasAutomationWorkChange || (opts.reason !== 'live' && workflowRunIds.length > 0)) {
-                    automationWorkRunIds = null;
-                } else if (automationWorkRunIds !== null) {
-                    for (const runId of workflowRunIds) automationWorkRunIds.add(runId);
+                for (const change of changes) {
+                    if (change.kind !== 'automation' || change.entityId === AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID) continue;
+                    if (opts.reason !== 'live' || change.entityId === AUTOMATION_SETTINGS_CHANGE_ENTITY_ID) {
+                        automationWorkNeedsCatchUp = true;
+                        break;
+                    }
+                    if (isAutomationDefinitionChangeV1(change)) {
+                        automationDefinitionIds.add(change.entityId);
+                        automationWorkIds.add(change.entityId);
+                    } else {
+                        const id = readAutomationRunSummaryAutomationIdV1(change.entityId);
+                        if (!id) {
+                            automationWorkNeedsCatchUp = true;
+                            break;
+                        }
+                        automationWorkIds.add(id);
+                    }
                 }
+                if (opts.reason !== 'live' && workflowRunIds.length > 0) automationWorkNeedsCatchUp = true;
+                for (const runId of workflowRunIds) automationWorkRunIds.add(runId);
                 if (connectedServicesPageDiagnostic) {
                     logger.debug('[API MACHINE] Connected service Account page', {
                         phase: 'settled', ...connectedServicesPageDiagnostic,
@@ -8091,9 +8111,14 @@ export class ApiMachineClient {
         } finally {
             // Retain work demand before acknowledging a consumed prefix, even
             // when a later page fails. The incumbent feed retry owns refusal.
-            if ((automationWorkRunIds === null || automationWorkRunIds.size > 0) && !signal.aborted && !this.projectionSchedulingClosed
-                && this.isActiveTransportGeneration(transportGeneration)) {
-                await this.notifyAutomationWorkInvalidated(signal, automationWorkRunIds === null ? undefined : [...automationWorkRunIds]);
+            if ((automationWorkNeedsCatchUp || automationWorkRunIds.size > 0 || automationWorkIds.size > 0)
+                && !signal.aborted && !this.projectionSchedulingClosed && this.isActiveTransportGeneration(transportGeneration)) {
+                await this.notifyAutomationWorkInvalidated(signal, automationWorkNeedsCatchUp ? { kind: 'catch-up' } : {
+                    kind: 'exact',
+                    runIds: [...automationWorkRunIds],
+                    automationIds: [...automationWorkIds],
+                    definitionIds: [...automationDefinitionIds],
+                });
             }
             // Publish once at the operation boundary, including on failure or
             // cancellation, and never acknowledge a partially materialized page.

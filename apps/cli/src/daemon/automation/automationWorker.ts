@@ -19,6 +19,7 @@ import { resolveAutomationPollingConfig } from './automationScheduler';
 import { logAutomationInfo, logAutomationWarn } from './automationTelemetry';
 import { logger } from '@/ui/logger';
 import type {
+  AutomationAssignmentChanges,
   AutomationClaimedRunPayload,
   AutomationClaimRunResponse,
 } from './automationTypes';
@@ -58,7 +59,7 @@ export type AutomationWorkerHandle = Readonly<{
   stop: () => void | Promise<void>;
   refreshAssignments: () => Promise<void>;
   /** Rejoin queued work after connection, or for Runs named by the durable feed. */
-  catchUp: (changedRunIds?: readonly string[]) => Promise<void>;
+  catchUp: (changedRunIds?: readonly string[], changes?: AutomationAssignmentChanges) => Promise<void>;
   handleServerUpdate: (update: Update) => void;
   pause: () => void;
   resume: () => void;
@@ -150,6 +151,8 @@ export function startAutomationWorker(params: {
   let assignmentReadInFlight: Promise<void> | null = null;
   let assignmentReadCancellation: AbortController | null = null;
   let assignmentRefreshPending = false;
+  const pendingAssignmentIds = new Set<string>();
+  const pendingDefinitionIds = new Set<string>();
 
   let claimTimer: (() => void) | null = null;
   let claimTimerAt = 0;
@@ -229,7 +232,6 @@ export function startAutomationWorker(params: {
   const freshnessHome = { serverId: configuration.activeServerId, serverHttpBaseUrl: resolveServerHttpBaseUrl() };
   const backupFreshnessAutomationIds = new Set<string>();
   const knownFreshnessRecipeVersions = new Map<string, 2 | null | undefined>();
-  const dirtyFreshnessAutomationIds = new Set<string>();
   const publishBackupFreshness = (automationIds: readonly string[]) => {
     const signal = workerCancellation.signal;
     if (!automationIds.length || signal.aborted) return;
@@ -542,9 +544,14 @@ export function startAutomationWorker(params: {
     assignmentReadCancellation = null;
     assignmentReadInFlight = null;
     assignmentRefreshPending = false;
+    pendingAssignmentIds.clear();
+    pendingDefinitionIds.clear();
   }
 
-  const refreshAssignments = async (wakeReason: string, demand: 'join' | 'changed' | 'supersede' = 'join') => {
+  const refreshAssignments = async (
+    wakeReason: string,
+    demand: 'join' | 'changed' | 'supersede' | 'exact' = 'join',
+  ) => {
     if (stopped || paused) return;
     if (assignmentRetryAfter > Date.now()) {
       rescheduleClaim('assignment-read-retry-after');
@@ -552,15 +559,44 @@ export function startAutomationWorker(params: {
     }
     if (demand === 'supersede') cancelAssignmentRead();
     if (assignmentReadInFlight) {
-      if (demand === 'changed') assignmentRefreshPending = true;
+      if (demand === 'changed' || (demand === 'join' && assignmentReadFailed)) assignmentRefreshPending = true;
     } else {
       const cancellation = new AbortController();
       assignmentReadCancellation = cancellation;
       assignmentReadInFlight = (async () => {
         const previousMaxActiveRunsPerMachine = maxActiveRunsPerMachine;
         try {
+          let fullRead = demand !== 'exact' || assignmentReadFailed;
           do {
             assignmentRefreshPending = false;
+            const automationIds = [...pendingAssignmentIds];
+            const definitionIds = new Set(pendingDefinitionIds);
+            pendingAssignmentIds.clear();
+            pendingDefinitionIds.clear();
+            if (!fullRead) {
+              const [rows, sources] = await Promise.all([
+                Promise.all(automationIds.map(id => claimClient.fetchAssignment(params.machineId, id, cancellation.signal))),
+                definitionIds.size > 0 ? claimClient.fetchRunLifecycleSources(params.machineId, cancellation.signal) : undefined,
+              ]);
+              if (cancellation.signal.aborted || stopped || paused) return;
+              const freshnessIds: string[] = [];
+              for (const [index, id] of automationIds.entries()) {
+                const row = rows[index];
+                assignments.reconcile(id, row);
+                if (!row) {
+                  knownFreshnessRecipeVersions.delete(id);
+                  backupFreshnessAutomationIds.delete(id);
+                } else {
+                  if (definitionIds.has(id) || !knownFreshnessRecipeVersions.has(id)
+                    || knownFreshnessRecipeVersions.get(id) !== row.executionRecipeVersion) freshnessIds.push(id);
+                  knownFreshnessRecipeVersions.set(id, row.executionRecipeVersion);
+                }
+              }
+              if (sources) sourceObservers.replace(sources);
+              publishBackupFreshness(freshnessIds);
+              fullRead = assignmentRefreshPending;
+              continue;
+            }
             const response = await claimClient.fetchAssignments(params.machineId, {
               signal: cancellation.signal,
               includeLegacyBackfillPending: !managedTargetBackfillDecided,
@@ -585,11 +621,10 @@ export function startAutomationWorker(params: {
               const changed = forceAllFreshness
                 || isNewAssignment
                 || previousRecipeVersion !== assignment.executionRecipeVersion
-                || dirtyFreshnessAutomationIds.has(assignment.automationId);
+                || definitionIds.has(assignment.automationId);
               if (changed && !nextKnownRecipeVersions.has(assignment.automationId)) {
                 freshnessAutomationIds.push(assignment.automationId);
               }
-              dirtyFreshnessAutomationIds.delete(assignment.automationId);
               nextKnownRecipeVersions.set(assignment.automationId, assignment.executionRecipeVersion);
             }
             knownFreshnessRecipeVersions.clear();
@@ -610,12 +645,13 @@ export function startAutomationWorker(params: {
             logAutomationInfo('Assignments refreshed', {
               machineId: params.machineId, count: response.assignments.length, wakeReason,
             });
-          } while (assignmentRefreshPending);
+            fullRead = assignmentRefreshPending;
+          } while (fullRead || pendingAssignmentIds.size > 0);
           // The active claim loop consumes this snapshot and owns its next wake.
           if (claimInFlight) return;
           if (pendingQueuedWake) {
             scheduleClaimSoon('queued-wake-after-assignments-refresh');
-          } else if (maxActiveRunsPerMachine > previousMaxActiveRunsPerMachine && assignments.getAll().length > 0) {
+          } else if (maxActiveRunsPerMachine > previousMaxActiveRunsPerMachine && assignments.size > 0) {
             scheduleCapacityRefill('assignment-settings-capacity-increased');
           } else {
             rescheduleClaim('assignments-refreshed', true);
@@ -637,7 +673,14 @@ export function startAutomationWorker(params: {
     while (assignmentReadInFlight) await assignmentReadInFlight;
   };
 
-  const runTick = async (reason: string, forceCapacityRefill = false, assignmentRefreshPrepared = false) => {
+  const reconcileAssignments = async (automationIds: readonly string[], definitionIds: readonly string[] = []) => {
+    if (stopped || paused) return;
+    for (const id of automationIds) pendingAssignmentIds.add(id);
+    for (const id of definitionIds) pendingDefinitionIds.add(id);
+    if (pendingAssignmentIds.size > 0) await refreshAssignments('exact-assignment-change', 'exact');
+  };
+
+  const runTick = async (reason: string, forceCapacityRefill = false) => {
     if (stopped) return;
     if (paused) return;
     if (claimInFlight) return;
@@ -661,10 +704,9 @@ export function startAutomationWorker(params: {
         rescheduleClaim('assignment-retry-after');
         return;
       }
-      if (!requesterWake && (assignmentReadFailed
-        || (!assignmentRefreshPrepared && assignments.getAll().length === 0 && pendingQueuedWake))) {
-        // Reconnect/resync refreshes once; an early queued hint can also precede
-        // its assignment snapshot. The server remains the durable work authority.
+      if (!requesterWake && (assignmentReadFailed || (pendingQueuedWake && assignmentReadInFlight))) {
+        // Join startup/reconciliation already in flight. A queued push is
+        // itself a claim wake even when this Machine has no current definitions.
         await refreshAssignments(reason);
         if (stopped || paused || assignmentReadFailed) return;
       }
@@ -718,8 +760,16 @@ export function startAutomationWorker(params: {
         hasUnknownQueueDepth = false;
         // The request consumed its due wake. Refresh the server's next fact
         // once; only a future deadline or a new push may reopen an empty claim.
-        const nextRunAt = getNextClaimAtMs();
-        if (nextRunAt !== null && nextRunAt <= Date.now()) await refreshAssignments('no-work-due-refresh');
+        const now = Date.now();
+        if ([...directRunClaimDeadlines].some(([runId, at]) => at <= now && !activeExecutions.has(runId))) {
+          await refreshAssignments('no-work-due-refresh');
+        } else {
+          const dueAssignmentIds: string[] = [];
+          for (const row of assignments.getAll()) {
+            if (row.nextClaimAt !== null && row.nextClaimAt <= now) dueAssignmentIds.push(row.automationId);
+          }
+          await reconcileAssignments(dueAssignmentIds);
+        }
         return;
       }
       pendingKnownQueuedRunIds.delete(claimed.run.id);
@@ -816,8 +866,8 @@ export function startAutomationWorker(params: {
           });
           custodySettled = executionResult.custodySettled;
 
-          // A released/parked Run owns no material work during the trailing
-          // assignment refresh. The map remains the claim/capacity authority.
+          // A released/parked Run owns no material work during reconciliation.
+          // The map remains the claim/capacity authority.
           const active = activeExecutions.get(claimed.run.id);
           if (active?.controller === executionController) {
             wasAtCapacity = wasAtCapacity || countActiveStartRuns() >= maxActiveRunsPerMachine;
@@ -827,20 +877,16 @@ export function startAutomationWorker(params: {
             publishActivity();
           }
 
-          // Direct/manual runs (automationId === null) do not belong to a scheduled automation assignment
-          // and cannot change scheduled nextRunAt; skip the trailing assignments refresh for them.
           if (claimed.run.automationId !== null) {
-            if (backupFreshnessAutomationIds.has(claimed.run.automationId)) {
-              dirtyFreshnessAutomationIds.add(claimed.run.automationId);
+            const { automationId, cause } = claimed.run;
+            if (backupFreshnessAutomationIds.has(automationId)) publishBackupFreshness([automationId]);
+            const assignment = assignments.get(automationId);
+            // Schedule settlement can release its next occurrence. An unresolved
+            // lease or a cached deadline also needs the server's next wake fact.
+            if ((cause.kind === 'trigger' && cause.triggerKind === 'schedule')
+              || !custodySettled || typeof assignment?.nextClaimAt === 'number') {
+              await reconcileAssignments([automationId]);
             }
-            // Pull a fresh assignments snapshot so we have an updated nextRunAt after the run transitions/enqueue.
-            await refreshAssignments('run-settled').catch((error) => {
-              logAutomationWarn('Failed to refresh automation assignments after run', error, {
-                machineId: params.machineId,
-                runId: claimed.run.id,
-                automationId: claimed.run.automationId,
-              });
-            });
           }
 
         } catch (error) {
@@ -907,7 +953,7 @@ export function startAutomationWorker(params: {
         machineId: params.machineId,
         errorClass,
         retryAfterMs,
-        assignmentCount: assignments.getAll().length,
+        assignmentCount: assignments.size,
       });
     } finally {
       if (!executionOwnsRequester) await requester?.release();
@@ -953,8 +999,9 @@ export function startAutomationWorker(params: {
     else rescheduleClaim('admission-reopened', true);
   });
 
-  const catchUp = async (changedRunIds?: readonly string[]): Promise<void> => {
+  const catchUp = async (changedRunIds?: readonly string[], changes?: AutomationAssignmentChanges): Promise<void> => {
     if (stopped) return;
+    if (changes) await reconcileAssignments(changes.automationIds, changes.definitionIds);
     // Progress from work this worker still owns does not create a new claim.
     // Unknown or released Runs still need the ordinary recovery path.
     if (changedRunIds?.every(runId => {
@@ -985,7 +1032,7 @@ export function startAutomationWorker(params: {
     // deadlines and claim fencing remain authoritative.
     await refreshAssignments('work-catch-up', 'supersede');
     if (assignmentReadFailed || assignmentRetryAfter > Date.now()) return;
-    await runTick('work-catch-up', false, true);
+    await runTick('work-catch-up');
   };
 
   // A failed authoritative read arms recovery through the incumbent claim timer;
@@ -1031,14 +1078,6 @@ export function startAutomationWorker(params: {
       if (stopped) return;
       const body = update?.body;
       if (!body || typeof body !== 'object') return;
-      if (body.t === 'automation-upsert' && typeof body.automationId === 'string') {
-        dirtyFreshnessAutomationIds.add(body.automationId);
-      }
-      if (body.t === 'automation-delete' && typeof body.automationId === 'string') {
-        backupFreshnessAutomationIds.delete(body.automationId);
-        knownFreshnessRecipeVersions.delete(body.automationId);
-        dirtyFreshnessAutomationIds.delete(body.automationId);
-      }
       if (body.t === 'automation-run-updated'
         && body.automationId !== null
         && body.state === 'succeeded'
@@ -1046,11 +1085,13 @@ export function startAutomationWorker(params: {
         publishBackupFreshness([body.automationId]);
       }
       if (body.t === 'automation-upsert' || body.t === 'automation-delete') {
-        scheduleAssignmentsRefreshSoon('socket-run-source-changed');
+        void reconcileAssignments([body.automationId], [body.automationId]);
+        return;
       }
 
       if (body.t === 'automation-assignment-updated' && body.machineId === params.machineId) {
-        scheduleAssignmentsRefreshSoon('socket-assignment-updated');
+        if (body.reconcile === 'automation') void reconcileAssignments([body.automationId], [body.automationId]);
+        else scheduleAssignmentsRefreshSoon('socket-assignment-updated');
         return;
       }
 
@@ -1105,7 +1146,6 @@ export function startAutomationWorker(params: {
           const key = requesterScope.kind === 'exact' ? requesterScope.id : body.runId;
           requesterWakes.set(key, { key, scope: requesterScope, runId: body.runId, nextClaimAt: Date.now() });
         }
-        if (assignmentReadInFlight) assignmentRefreshPending = true;
         if (typeof body.runId === 'string' && body.runId.length > 0) {
           pendingKnownQueuedRunIds.add(body.runId);
         } else {

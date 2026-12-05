@@ -1,16 +1,30 @@
 import type { AutomationWorkerAssignmentsResponse } from './automationTypes';
 
+type Assignment = AutomationWorkerAssignmentsResponse['assignments'][number];
+
 export function createAutomationAssignmentCache() {
-  let assignments: AutomationWorkerAssignmentsResponse['assignments'] = [];
+  let assignments = new Map<string, Assignment>();
 
   return {
-    replace(nextAssignments: AutomationWorkerAssignmentsResponse['assignments']): void {
-      assignments = Array.isArray(nextAssignments) ? nextAssignments : [];
+    replace(nextAssignments: readonly Assignment[]): void {
+      assignments = new Map(nextAssignments.map(row => [row.automationId, row]));
     },
 
-    getAll(): AutomationWorkerAssignmentsResponse['assignments'] {
-      return assignments;
+    reconcile(automationId: string, assignment: Assignment | undefined): void {
+      if (assignment) assignments.set(automationId, assignment);
+      else assignments.delete(automationId);
     },
 
+    get(automationId: string): Assignment | undefined {
+      return assignments.get(automationId);
+    },
+
+    get size(): number {
+      return assignments.size;
+    },
+
+    getAll(): Iterable<Assignment> {
+      return assignments.values();
+    },
   };
 }

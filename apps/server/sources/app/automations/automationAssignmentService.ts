@@ -376,6 +376,7 @@ export async function replaceAutomationAssignmentsTx(params: {
 export async function listDaemonAssignments(params: {
     accountId: string;
     machineId: string;
+    automationId?: string;
     expectedTriggerKind?: AutomationTriggerKind;
     scope?: 'session_scoped' | 'workflow' | 'execution';
     recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
@@ -387,6 +388,7 @@ export async function listDaemonAssignments(params: {
         db.automationAssignment.findMany({
             where: {
                 machineId: params.machineId,
+                ...(params.automationId === undefined ? {} : { automationId: params.automationId }),
                 enabled: true,
                 automation: {
                     accountId: params.accountId,
@@ -412,7 +414,7 @@ export async function listDaemonAssignments(params: {
                 run: {
                     ...(claimEligibility ?? { id: { in: [] } }),
                     originKind: "automation",
-                    automationId: { not: null },
+                    automationId: params.automationId ?? { not: null },
                     causeKind: { not: null },
                     accountId: params.accountId,
                 },

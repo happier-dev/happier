@@ -1,3 +1,4 @@
+import { AUTOMATION_SETTINGS_CHANGE_ENTITY_ID } from '@happier-dev/protocol/changes';
 import {
     AutomationV3SettingsSchema,
     type AutomationV3RunRetention,
@@ -80,7 +81,7 @@ export async function updateAutomationSettings(params: Readonly<{
         const cursor = await markAccountChanged(tx, {
             accountId: params.accountId,
             kind: "automation",
-            entityId: "automation-settings",
+            entityId: AUTOMATION_SETTINGS_CHANGE_ENTITY_ID,
         });
         const assignments = await tx.automationAssignment.findMany({
             where: {
@@ -107,6 +108,7 @@ export async function updateAutomationSettings(params: Readonly<{
                     machineId: assignment.machineId,
                     automationId: assignment.automationId,
                     enabled: assignment.enabled,
+                    reconcile: "machine",
                     cursor: cursor.resolveCursor(),
                     updatedAt: assignment.updatedAt,
                 });

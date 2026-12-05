@@ -2222,8 +2222,10 @@ export async function bootstrapMachineSyncRuntime(
         pendingSessionActivationRecovery.recoverAfterConnect;
     }
 
-    connectedApiMachine.onAutomationWorkInvalidated(async changedRunIds => {
-      if (!params.isShuttingDown()) await activeAutomationWorker?.catchUp(changedRunIds);
+    connectedApiMachine.onAutomationWorkInvalidated(async change => {
+      if (params.isShuttingDown()) return;
+      if (change.kind === 'exact') await activeAutomationWorker?.catchUp(change.runIds, change);
+      else await activeAutomationWorker?.catchUp();
     });
     const cleanupHeartbeatReceipts = connectedApiMachine.onHealthCheckHeartbeatReceived(payload => {
       publishDaemonHostEvent({

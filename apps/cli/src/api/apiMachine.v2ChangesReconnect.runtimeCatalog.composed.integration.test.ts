@@ -1151,10 +1151,17 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
         }
         expect(notified, 'three Run summary changes require zero catalog refreshes').not.toHaveBeenCalled();
         expect(workInvalidated).toHaveBeenCalledTimes(runSummaries.length);
+        expect(workInvalidated).toHaveBeenLastCalledWith({
+            kind: 'exact', runIds: [], automationIds: ['automation-c'], definitionIds: [],
+        });
         changes = [...runSummaries, { cursor: 1, kind: 'automation', entityId: 'automation-a', changedAt: 1, hint: null }];
         await sync('live');
         expect(notified).toHaveBeenCalledTimes(1);
         expect(notified).toHaveBeenLastCalledWith({});
+        expect(workInvalidated).toHaveBeenLastCalledWith({
+            kind: 'exact', runIds: [], automationIds: ['automation-a', 'automation-b', 'automation-c'],
+            definitionIds: ['automation-a'],
+        });
         // A plugin's availability/webhook change can change only that plugin's
         // admitted definitions (first-boot claims emit one per bundled plugin).
         changes = [

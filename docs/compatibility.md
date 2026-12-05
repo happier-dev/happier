@@ -9482,6 +9482,16 @@ probe retained definitions and `false` to skip the probe and omit the response
 flag. Requests without the option still receive the flag. The daemon requests
 the probe until its startup backfill decision is made.
 
+For an exact Automation change, the daemon adds `automationId` to the signed
+Machine assignment request. Home returns only that Automation's current
+assignment and claim deadline, including admitted Runs with frozen assignments.
+An empty list clears the cached assignment for that Automation. The durable
+Account feed identifies these changes by Automation or Run-summary key. A
+Machine assignment socket hint may request the same exact reconciliation with
+`reconcile: "automation"`. Startup, reconnect, feed reset, and Machine-wide
+settings hints use the full assignment projection. Home advances schedule
+cursors and wakes workers when it queues a successor.
+
 Event stored-definition reads use one committed snapshot for the Account mode,
 catalog revision and definitions. An absent catalog row is revision zero for
 both reads and watcher catalog status reports. The first visible source change
