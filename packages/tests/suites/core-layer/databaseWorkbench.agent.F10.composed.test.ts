@@ -12,7 +12,7 @@ import { ActionApprovalRequestCreatedResultSchema, ActionOperationAcceptedResult
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { ActionOperationGetV1ResponseSchema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { DATABASE_ACCESS_READ_ACTION_ID_V1, DATABASE_ACCESS_SET_ACTION_ID_V1, DATABASE_CELL_READ_ACTION_ID_V1,
-  DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_RELATIONS_LIST_ACTION_ID_V1,
+  DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, DATABASE_RELATIONS_LIST_ACTION_ID_V1,
   DATABASE_ROWS_READ_ACTION_ID_V1, DATABASE_SCHEMAS_LIST_ACTION_ID_V1, DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1,
   DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_STRUCTURE_READ_ACTION_ID_V1, DATABASE_TARGETS_CONNECT_ACTION_ID_V1 } from '../../../database-protocol/src/actionIdsDatabaseV1';
 import {
@@ -22,7 +22,8 @@ import {
     DatabaseWriteStatementInputV1Schema,
 } from '@happier-dev/plugin-sdk/database';
 import { DatabaseDescriptorV1Schema as DatabaseTargetsConnectResultV1Schema } from '@happier-dev/plugin-sdk/database';
-import { startDatabaseWorkbenchAgent, startDatabaseWorkbenchInsightsFixture } from '../../src/testkit/databaseWorkbench';
+import { installDatabaseWorkbenchPluginFixture, startDatabaseWorkbenchAgent, startDatabaseWorkbenchInsightsFixture } from '../../src/testkit/databaseWorkbench';
+import { startSessionMcpAgent } from '../../src/testkit/sessionMcpAgent';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startDatabaseWorkbenchDecryptCensus } from '../../src/testkit/process/databaseWorkbenchDecryptCensus.mjs';
 import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
@@ -170,6 +171,27 @@ describe.sequential('F10 real agent database access', () => {
     }));
     expect(await fixture.postgres.sql('dbw_selected', 'SELECT target FROM sentinel WHERE id = 1')).toBe('dbw_selected');
     expect(denied).toMatchObject({ ok: false, errorCode: 'database_agent_access_read_only' });
+  }, 0);
+
+  it('refuses another Account’s Agent Session access to the owner’s saved target', async () => {
+    const { fixture, input, agent } = prepared;
+    const control = await settleDatabaseAction(fixture, await agent.execute(DATABASE_ROWS_READ_ACTION_ID_V1, input));
+    expect(control).toMatchObject({ ok: true, result: { ok: true, operation: 'rows.read' } });
+
+    const account = await fixture.createAccount('f10-unrelated-agent');
+    const machine = await fixture.enrollDaemon(account);
+    const testDir = run.testDir('dbw-f10-unrelated-agent');
+    await installDatabaseWorkbenchPluginFixture({ testDir, daemonPort: machine.daemon.state.httpPort,
+      controlToken: machine.daemon.state.controlToken });
+    const stranger = await startSessionMcpAgent({ testDir,
+      directory: machine.workspaceDir, daemonState: machine.daemon.state, executeAsPerson: account.executeAsPerson });
+    try {
+      expect(await stranger.execute(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, {
+        task: { kind: 'setup', sourceScope: machine.target, target: input.target },
+      })).toMatchObject({ ok: true, result: { ok: true } });
+      expect(await stranger.execute(DATABASE_ROWS_READ_ACTION_ID_V1, input))
+        .toMatchObject({ ok: false, errorCode: 'database_target_unavailable' });
+    } finally { await stranger.stop(); }
   }, 0);
 
   it('None refuses the agent while the person remains usable', async () => {
