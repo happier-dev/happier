@@ -46,7 +46,9 @@ function buildFallback() {
     });
 }
 
-if (!port || Number.isNaN(port)) {
+// Legacy remote sessions share the terminal hook plugin for activity. They answer permission
+// requests through Claude's native stdio callback.
+if (process.env.HAPPIER_CLAUDE_NATIVE_PERMISSION_PROMPT === '1' || !port || Number.isNaN(port)) {
     process.stdout.write(buildFallback());
     process.exit(0);
 }

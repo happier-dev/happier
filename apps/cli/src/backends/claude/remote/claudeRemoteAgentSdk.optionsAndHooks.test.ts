@@ -1929,12 +1929,8 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
             expect(capturedOptions.env.CLAUDE_CODE_OAUTH_SCOPES).toBeUndefined();
             expect(capturedOptions.env.HAPPIER_CLAUDE_EXPLICIT_ENV_ALLOWED_TEST).toBe('allowed-explicit-value');
 
-            // Bash commands must reach Claude Code's permission layer unmodified: the only
-            // PreToolUse hook is the provider-owned AskUserQuestion bridge. Auth isolation
-            // happens via the subprocess env instead of rewriting Bash input.
-            expect(capturedOptions.hooks.PreToolUse).toEqual([
-                expect.objectContaining({ matcher: 'AskUserQuestion' }),
-            ]);
+            // Auth isolation happens via the subprocess env.
+            expect(capturedOptions.hooks.PreToolUse).toBeUndefined();
         } finally {
             if (originals.refreshToken === undefined) delete process.env.CLAUDE_CODE_OAUTH_REFRESH_TOKEN;
             else process.env.CLAUDE_CODE_OAUTH_REFRESH_TOKEN = originals.refreshToken;
@@ -3567,7 +3563,7 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
         }
     });
 
-    it('forwards unresolved Agent SDK permission requests through hooks without installing a prompt tool', async () => {
+    it('uses one native SDK prompt and preserves its provider occurrence and session updates', async () => {
         let capturedOptions: any = null;
         const updatedInput = { file_path: '/tmp/file.txt' };
         const updatedPermissions = [{ type: 'setMode', mode: 'acceptEdits', destination: 'session' }];
@@ -3611,19 +3607,17 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
             createQuery,
         } as any);
 
-        expect(capturedOptions?.canUseTool).toBeUndefined();
-        expect(capturedOptions?.hooks?.PermissionRequest).toHaveLength(1);
-
-        const permissionHook = capturedOptions.hooks.PermissionRequest[0].hooks[0];
-        const output = await permissionHook({
-            hook_event_name: 'PermissionRequest',
-            tool_name: 'Read',
-            tool_input: { file_path: '/tmp/file.txt' },
-            permission_suggestions: suggestions,
-            blocked_path: '/tmp/blocked.txt',
-            decision_reason: 'requires approval',
-            agent_id: 'agent_456',
-        }, 'toolu_123', { signal: new AbortController().signal });
+        expect(capturedOptions?.hooks?.PermissionRequest).toBeUndefined();
+        expect(capturedOptions?.hooks?.PreToolUse).toBeUndefined();
+        const signal = new AbortController().signal;
+        const output = await capturedOptions.canUseTool('Read', { file_path: '/tmp/file.txt' }, {
+            suggestions,
+            blockedPath: '/tmp/blocked.txt',
+            decisionReason: 'requires approval',
+            agentID: 'agent_456',
+            toolUseID: 'toolu_123',
+            signal,
+        });
 
         expect(canCallTool).toHaveBeenCalledWith(
             'Read',
@@ -3635,16 +3629,10 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
                 suggestions,
                 blockedPath: '/tmp/blocked.txt',
                 decisionReason: 'requires approval',
+                nativePrompt: true,
             }),
         );
-        expect(output).toEqual({
-            continue: true,
-            suppressOutput: true,
-            hookSpecificOutput: {
-                hookEventName: 'PermissionRequest',
-                decision: { behavior: 'allow', updatedPermissions },
-            },
-        });
+        expect(output).toEqual({ behavior: 'allow', updatedInput, updatedPermissions });
     });
 
     it('does not register a PreToolUse hook that rewrites Bash commands', async () => {
@@ -3686,12 +3674,7 @@ describe('claudeRemoteAgentSdk options and hooks', () => {
             createQuery,
         } as any);
 
-        // Bash `tool_input.command` must stay byte-identical to what the model produced. The
-        // provider-owned AskUserQuestion bridge is the only PreToolUse hook, so it cannot rewrite
-        // Bash input or disturb Claude's prefix allow rules and Auto classifier.
-        expect(capturedHooks?.PreToolUse).toEqual([
-            expect.objectContaining({ matcher: 'AskUserQuestion' }),
-        ]);
+        expect(capturedHooks?.PreToolUse).toBeUndefined();
     });
 
 });
