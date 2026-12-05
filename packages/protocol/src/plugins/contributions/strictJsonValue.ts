@@ -95,7 +95,7 @@ type StrictJsonWalkTask = {
 
 type StrictJsonObjectDescriptors = Readonly<{
   descriptors: Readonly<Record<string, PropertyDescriptor>>;
-  keys: readonly string[];
+  keys: string[];
 }>;
 
 export type StrictPluginJsonTraversalLimits = Readonly<{
@@ -195,6 +195,7 @@ function walkStrictPluginJsonValue(
   copiesValue: boolean,
   limits?: StrictPluginJsonTraversalLimits,
   omitUndefinedObjectMembers = false,
+  canonicalOrder = false,
 ): unknown {
   if (limits && (
     !Number.isSafeInteger(limits.maxDepth)
@@ -213,7 +214,7 @@ function walkStrictPluginJsonValue(
       return copiesValue ? value : undefined;
     }
     if (typeof value !== 'object') throw new Error(`${path} must contain strict JSON data`);
-    if (normalizedStrictJsonObjects.has(value)) return copiesValue ? value : undefined;
+    if (!canonicalOrder && normalizedStrictJsonObjects.has(value)) return copiesValue ? value : undefined;
   }
   let root: unknown;
   let scheduledValues = 1;
@@ -236,8 +237,10 @@ function walkStrictPluginJsonValue(
     if (task.kind === 'finish') {
       ancestors.delete(task.input as object);
       if (task.output !== undefined) {
-        Object.freeze(task.output);
-        normalizedStrictJsonObjects.add(task.output);
+        if (!canonicalOrder) {
+          Object.freeze(task.output);
+          normalizedStrictJsonObjects.add(task.output);
+        }
         publish(task, task.output);
       }
       continue;
@@ -259,7 +262,8 @@ function walkStrictPluginJsonValue(
     }
     if (typeof input !== 'object') throw new Error(`${path} must contain strict JSON data`);
     // Bounded walks must still count every value and depth at their own boundary.
-    if (!limits && normalizedStrictJsonObjects.has(input)) {
+    const admitted = !limits && normalizedStrictJsonObjects.has(input);
+    if (admitted && !canonicalOrder) {
       publish(task, input);
       continue;
     }
@@ -267,7 +271,7 @@ function walkStrictPluginJsonValue(
     ancestors.add(input);
 
     if (Array.isArray(input)) {
-      const { descriptors, length } = strictJsonArrayDescriptors(input, path);
+      const { descriptors, length } = admitted ? { descriptors: undefined, length: input.length } : strictJsonArrayDescriptors(input, path);
       if (limits && scheduledValues + length > limits.maxValues) {
         throw new StrictPluginJsonTraversalLimitError('values');
       }
@@ -275,19 +279,19 @@ function walkStrictPluginJsonValue(
       const output = copiesValue ? new Array<unknown>(length) : undefined;
       tasks.push({ kind: 'finish', input, path, depth: task.depth, target: task.target, key: task.key, output });
       for (let index = length - 1; index >= 0; index -= 1) {
-        const descriptor = descriptors[String(index)];
-        if (!descriptor || !('value' in descriptor)) {
-          throw new Error(`${path} must contain dense JSON array values`);
-        }
         tasks.push({
-          kind: 'visit', input: descriptor.value, path: `${path}[${index}]`, depth: task.depth + 1,
+          kind: 'visit', input: descriptors ? descriptors[String(index)]!.value : input[index],
+          path: `${path}[${index}]`, depth: task.depth + 1,
           target: output, key: index, output: undefined,
         });
       }
       continue;
     }
 
-    const { descriptors, keys } = strictJsonObjectDescriptors(input, path);
+    const { descriptors, keys } = admitted
+      ? { descriptors: undefined, keys: Object.keys(input) }
+      : strictJsonObjectDescriptors(input, path);
+    if (canonicalOrder) keys.sort();
     if (limits && scheduledValues + keys.length > limits.maxValues) {
       throw new StrictPluginJsonTraversalLimitError('values');
     }
@@ -298,13 +302,10 @@ function walkStrictPluginJsonValue(
     tasks.push({ kind: 'finish', input, path, depth: task.depth, target: task.target, key: task.key, output });
     for (let index = keys.length - 1; index >= 0; index -= 1) {
       const key = keys[index]!;
-      const descriptor = descriptors[key];
-      if (!descriptor || !('value' in descriptor)) {
-        throw new Error(`${path}.${key} must be an enumerable data property`);
-      }
-      if (omitUndefinedObjectMembers && descriptor.value === undefined) continue;
+      const member = descriptors ? descriptors[key]!.value : (input as Record<string, unknown>)[key];
+      if (omitUndefinedObjectMembers && member === undefined) continue;
       tasks.push({
-        kind: 'visit', input: descriptor.value, path: `${path}.${key}`, depth: task.depth + 1,
+        kind: 'visit', input: member, path: `${path}.${key}`, depth: task.depth + 1,
         target: output, key, output: undefined,
       });
     }
@@ -342,6 +343,11 @@ export function cloneStrictPluginJsonValue(
   path: string,
 ): unknown {
   return walkStrictPluginJsonValue(value, path, true);
+}
+
+/** @internal Validate and order a temporary snapshot for the signing serializer. */
+export function cloneCanonicalStrictPluginJsonValue(value: unknown, path: string): unknown {
+  return walkStrictPluginJsonValue(value, path, true, undefined, false, true);
 }
 
 /** @internal Native optional members omit undefined exactly at the JSON transport boundary. */

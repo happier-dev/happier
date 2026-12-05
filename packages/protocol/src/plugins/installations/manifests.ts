@@ -47,6 +47,35 @@ export function stringifyPluginInstallationManifestCanonicalJsonV1(value: unknow
   return JSON.stringify(normalizeCanonicalJsonValue(value) ?? null);
 }
 
+/** Emits the same canonical bytes, yielding between items of a single-array batch envelope. */
+export async function writePluginInstallationManifestCanonicalJsonV1(
+  value: unknown,
+  write: (chunk: string) => void,
+  betweenItems: () => Promise<void>,
+): Promise<void> {
+  await betweenItems();
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    const keys = Object.keys(value);
+    if (keys.length === 1 && keys[0] !== '__proto__') {
+      const key = keys[0]!;
+      const items = (value as Record<string, unknown>)[key];
+      if (Array.isArray(items)) {
+        write(`{${JSON.stringify(key)}:[`);
+        for (const [index, item] of items.entries()) {
+          if (index !== 0) {
+            write(',');
+            await betweenItems();
+          }
+          write(stringifyPluginInstallationManifestCanonicalJsonV1(item));
+        }
+        write(']}');
+        return;
+      }
+    }
+  }
+  write(stringifyPluginInstallationManifestCanonicalJsonV1(value));
+}
+
 export function createPluginInstallationManifestPublisherSigningInputV1(params: Readonly<{
   proof: Omit<PluginInstallationManifestPublisherProofV1, 'signatureBase64Url'>;
 }>): Uint8Array {

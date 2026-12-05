@@ -178,18 +178,16 @@ const PluginJsonSchemaV2Definition: z.ZodMiniType<PluginJsonSchemaV2> = lazyZodS
   not: z.optional(PluginJsonSchemaV2Schema),
 }));
 
-// Reuse only admitted immutable identities. Foreign declarations retain the
-// same recursive structural parser and independent output snapshots.
-export const PluginJsonSchemaV2Schema: z.ZodMiniType<PluginJsonSchemaV2> = z.pipe(z.unknown(), z.transform((value, context): PluginJsonSchemaV2 => {
-  if (isNormalizedPluginJsonSchema(value)) return value;
-  const parsed = PluginJsonSchemaV2Definition.safeParse(value);
-  if (parsed.success) return parsed.data;
-  for (const issue of parsed.error.issues) {
-    context.issues.push({ ...issue, input: value } as z.core.$ZodRawIssue);
-  }
-  return z.NEVER;
-}));
-// Preserve the recursive public vocabulary independently of admission.
+// Reuse only admitted immutable identities. Native lazy delegation gives the
+// recursive grammar one parse context rather than re-entering safeParse at
+// every node of a declared Action schema.
+export const PluginJsonSchemaV2Schema: z.ZodMiniType<PluginJsonSchemaV2> = z.pipe(
+  z.unknown(), z.lazy(() => PluginJsonSchemaV2Definition),
+);
+PluginJsonSchemaV2Schema._zod.run = PluginJsonSchemaV2Schema._zod.parse = (payload, context) =>
+  isNormalizedPluginJsonSchema(payload.value) ? payload : PluginJsonSchemaV2Definition._zod.run(payload, context);
+// Keep the published definition identity and references independent of the
+// runtime delegation used above.
 PluginJsonSchemaV2Schema._zod.processJSONSchema = (context, _json, params) => {
   z.core.process(PluginJsonSchemaV2Definition, context, params);
   context.seen.get(PluginJsonSchemaV2Schema)!.ref = PluginJsonSchemaV2Definition;
