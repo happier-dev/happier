@@ -152,7 +152,9 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   const lead = total ? <HappierDataMetric testID={`${props.testID}.total`} theme={chartTheme} size="stat" showLabel
     label={t('usage.cost')} value={total.amountUsd} qualifier={qualifier} caption={leadCaption}
     valueFormatter={formatLead} basis={basisChip} /> : null;
-  if (facts.length === 0 && lead)
+  // One figure at rest (82E "Cost facts"): with a lead and its basis chip, the other facts are read in the chip's
+  // disclosure, which already lists each with its value and basis (ddace6b7fd0). Without a chip they stay in view.
+  if (lead && (basisChip || facts.length === 0))
     return (
       <View style={styles.body} testID={`${props.testID}.costFacts`}>
         <View style={styles.grid}><View style={styles.cell}>{lead}</View></View>

@@ -88,6 +88,17 @@ function lentCaption() {
   return { lend: (next: string | null) => { if (next !== null) caption = next; }, read: () => caption };
 }
 
+
+/** Cost facts says one figure at rest; with a lead, the other facts are read in its basis chip's disclosure (82E). */
+function readCostFacts(screen: { findAllByType: (type: unknown) => { props: Record<string, any> }[] }, id: string) {
+  const metrics = screen.findAllByType(HappierDataMetric);
+  return {
+    lead: metrics.find(metric => metric.props.testID === `${id}.total`)?.props.value as number | string | undefined,
+    atRest: metrics.filter(metric => String(metric.props.testID).startsWith(`${id}.fact.`)),
+    chip: String(screen.findAllByType(ChartDatum).find(row => row.props.testID === `${id}.total.basis.detail`)?.props.datum.subtitle ?? ''),
+  };
+}
+
 describe('one selected money basis across Usage bodies', () => {
   it('renders measured parts across breakdowns, cost facts and unpriced usage', async () => {
     const base = mountedCosts('all');
@@ -139,8 +150,10 @@ describe('one selected money basis across Usage bodies', () => {
     expect.soft(captions.map(metric => [
       metric.props.testID, String(metric.props.caption ?? '').includes(localQualifier),
     ])).toEqual([
-      ['parts-facts.total', false], ['parts-facts.fact.estimated', false],
+      ['parts-facts.total', false],
     ]);
+    // The estimated fact is read in the lead's basis chip, one press away (82E).
+    expect.soft(readCostFacts(screen, 'parts-facts').chip).toContain(t('usage.board.page.factEstimated'));
     const rows = screen.findByType(RankedRows).props.rows as readonly { id: string; value: number; annotation?: string }[];
     expect.soft(Object.fromEntries(rows.map(row => [row.id, [row.value, row.annotation?.includes(localQualifier) ?? false]])))
       .toEqual({ 'parts-model': [10, false], 'second-model': [10, false] });
@@ -265,7 +278,10 @@ describe('one selected money basis across Usage bodies', () => {
     expect(screen.findHostByTestId('unknown-summary.hero')?.props.accessibilityLabel).toContain(`${t('usage.tokens')}: —`);
     expect(screen.findAllByType(HappierDataMetric).find(node => node.props.testID === 'unknown-summary.hero')?.props.caption).toBe(t('common.unavailable'));
     expect(screen.findAllByType(HappierDataMetric).find(node => node.props.testID === 'unknown-unpriced.tokens')?.props.value).toBe('—');
-    expect(screen.findAllByType(HappierDataMetric).find(node => node.props.testID === 'unknown-facts.fact.unpriced')?.props.value).toBe('—');
+    // Unknown is never 0: the unpriced fact, read in the lead's basis chip, says its tokens are unknown.
+    const unknownFacts = readCostFacts(screen, 'unknown-facts');
+    expect(unknownFacts.atRest).toHaveLength(0);
+    expect(unknownFacts.chip).toContain(`${t('usage.board.page.factUnpriced')} · —`);
     const measured = mountedCosts(false, 0);
     await screen.update(<UsagePeriodSummaryWidget {...measured} query={query}
       id="usage_period_summary" testID="unknown-summary" />);
@@ -329,9 +345,11 @@ describe('one selected money basis across Usage bodies', () => {
     expect(total.props.value).toBe(summary.props.value);
     // The lead says the page cost's basis, then the token basis of the fact it is (Usage ruling 11-26 on D2).
     expect(String(total.props.caption).startsWith(String(summary.props.caption))).toBe(true);
-    // That fact is not said again beneath it; the other facts stay as supporting detail, each with its token basis.
-    expect(metrics.find(metric => metric.props.testID === 'facts.fact.reported')).toBeUndefined();
-    expect(metrics.find(metric => metric.props.testID === 'facts.fact.invoice')?.props.value).toBe(0.2);
+    // That fact is not said again; the other facts are supporting detail in the lead's basis chip, each with its value
+    // and token basis, never figures in a row at rest (82E).
+    const facts = readCostFacts(screen, 'facts');
+    expect(facts.atRest).toHaveLength(0);
+    expect(facts.chip).toContain(`${t('usage.board.page.factInvoice')} · USD 0.2`);
   });
 
   it.each([
@@ -385,7 +403,10 @@ describe('one selected money basis across Usage bodies', () => {
       id="usage_cost_facts" testID="facts" />);
     const metrics = screen.findAllByType(HappierDataMetric);
     expect(metrics.find(metric => metric.props.testID === 'facts.total')?.props.value).toBe(3);
-    expect(metrics.some(metric => metric.props.testID === 'facts.fact.reported')).toBe(!absorbed);
+    // A distinct amount stays its own fact, read in the chip; the absorbed one is said only by the lead.
+    const read = readCostFacts(screen, 'facts');
+    expect(read.atRest).toHaveLength(0);
+    expect(read.chip.split(' · ').filter(part => part.startsWith('USD 3')).length).toBe(absorbed ? 0 : 1);
   });
 
   it('holds the lead on the first read, lands a sole absorbed fact as the lead alone, and keeps it through a refresh', async () => {
@@ -993,10 +1014,12 @@ describe('one selected money basis across Usage bodies', () => {
     expect(metrics.find(metric => metric.props.testID === 'whole-efficiency.perMtok')?.props.value)
       .toBe(costBasis === 'estimated' ? 300_000 : undefined);
     // Each kind of money is said once in Cost facts: by the lead when it is that money (D2), else by its fact.
-    const said = metrics.filter(metric => /^whole-facts\.(total|fact\.)/.test(String(metric.props.testID)))
-      .map(metric => metric.props.value);
-    expect(said.filter(value => value === 7)).toHaveLength(1);
-    expect(said.filter(value => value === 6)).toHaveLength(1);
+    // With a lead, the other kinds are read in its basis chip (82E); without one they stand as facts.
+    const whole = readCostFacts(screen, 'whole-facts');
+    const said = [whole.lead, ...whole.atRest.map(metric => metric.props.value)];
+    for (const amount of [7, 6]) {
+      expect(said.filter(value => value === amount).length + (whole.chip.includes(`USD ${amount}`) ? 1 : 0), String(amount)).toBe(1);
+    }
     expect(screen.findByType(RankedRows).props.rows[0].value).toBe(selected);
     const chart = screen.findByType(StackedSeriesChart);
     const points: { y: number | null }[] = chart.props.series.flatMap((entry: { points: { y: number | null }[] }) => entry.points);
@@ -1450,7 +1473,7 @@ describe('one selected money basis across Usage bodies', () => {
     </>);
     const metrics = screen.findAllByType(HappierDataMetric);
     expect(metrics.find(metric => metric.props.testID === 'summary.hero')?.props.value).toBe(3);
-    expect(metrics.find(metric => metric.props.testID === 'facts.fact.invoice')?.props.value).toBe(0.2);
+    expect(readCostFacts(screen, 'facts').chip).toContain(`${t('usage.board.page.factInvoice')} · USD 0.2`);
     // The reported money is the lead's, said once there (D2).
     expect(metrics.find(metric => metric.props.testID === 'facts.total')?.props.value).toBe(3);
     expect(metrics.find(metric => metric.props.testID === 'facts.fact.reported')).toBeUndefined();
@@ -1462,7 +1485,7 @@ describe('one selected money basis across Usage bodies', () => {
   it('keeps the facts\' caveats in the lead\'s basis chip, never as lines under the row (81 R10)', async () => {
     const props = mountedCosts(true);
     const screen = await renderScreen(<UsageCostFactsWidget {...props} id="usage_cost_facts" testID="facts" />);
-    expect(screen.findAllByType(HappierDataMetric).some(metric => metric.props.testID === 'facts.fact.unpriced')).toBe(true);
+    expect(readCostFacts(screen, 'facts').atRest).toHaveLength(0);
     const text = screen.getTextContent();
     expect(text).not.toContain(t('usage.board.page.factsOverlap'));
     expect(text).not.toContain(t('usage.board.page.factUnpricedOverlap'));
@@ -1475,16 +1498,15 @@ describe('one selected money basis across Usage bodies', () => {
     expect(detail).toContain(t('usage.board.page.factUnpriced'));
   });
 
-  it('says "partial history" once for the facts band when every fact shares it, never under each fact (R9)', async () => {
+  it('keeps each fact\'s "incomplete" out of the row at rest, read with that fact in the basis chip (R9, 82E)', async () => {
     const props = mountedCosts();
     const facts = (props.slice.costFactTotals ?? []).map(fact => ({ ...fact, complete: false }));
     expect(facts.length).toBeGreaterThan(1);
     const screen = await renderScreen(<UsageCostFactsWidget {...props} slice={{ ...props.slice, costFactTotals: facts }} id="usage_cost_facts" testID="facts" />);
-    const captions = screen.findAllByType(HappierDataMetric).filter(metric => String(metric.props.testID).startsWith('facts.fact.'))
-      .map(metric => String(metric.props.caption));
-    expect(captions.length).toBeGreaterThan(1);
-    expect(captions.some(caption => caption.includes(t('usage.board.page.factIncomplete')))).toBe(false);
-    expect(String(screen.findByTestId('facts.partial')!.props.children)).toContain(usagePartialHistoryLabel());
+    // At rest the lead stands alone; no fact says "incomplete" under itself. Each fact's own state is read in the chip.
+    expect(readCostFacts(screen, 'facts').atRest).toHaveLength(0);
+    expect(screen.getTextContent()).not.toContain(t('usage.board.page.factIncomplete'));
+    expect(readCostFacts(screen, 'facts').chip).toContain(t('usage.board.page.factIncomplete'));
   });
 
   it('keeps missing selected money unavailable instead of drawing a zero total or row', async () => {

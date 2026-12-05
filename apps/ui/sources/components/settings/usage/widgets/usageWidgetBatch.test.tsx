@@ -40,7 +40,7 @@ import { storage } from '@/sync/domains/state/storage';
 import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
-import { HappierDataMetric, HappierDataRows, RankedRows, StackedSeriesChart, UsageBreakdownsBody } from '@happier-dev/plugin-ui/presentation';
+import { ChartDatum, HappierDataMetric, HappierDataRows, RankedRows, StackedSeriesChart, UsageBreakdownsBody } from '@happier-dev/plugin-ui/presentation';
 import { readUsagePageFreshness, useUsageAnalyticsView } from './usageBodyKit';
 import { createUsageWidgetPresets } from '@happier-dev/protocol/widgets/usageWidgetPresetsV1';
 import { flattenWidgetLayoutWidgetsV1, WidgetLayoutItemsV1Schema } from '@happier-dev/protocol/widgets';
@@ -1452,7 +1452,9 @@ describe('Usage page batch', () => {
         <UsageWidgetBody key={id} id={id} input={{ ...scope, metric: 'cost', breakdown: ['agent'], period: { startMs: 0, endMs: 172_800_000 } }} serverId={serverId} testID={id} />)}
       </UsageWidgetBatchProvider></CoreCollectionScope></InjectedAuthProvider>);
     try {
-      await expect.poll(() => screen.findAllByType(HappierDataMetric).find(metric => metric.props.testID === 'usage_cost_facts.fact.estimated')?.props.value).toBe(2.4);
+      // The estimated money is a supporting fact, read in the Cost facts lead's basis chip (82E).
+      await expect.poll(() => String(screen.findAllByType(ChartDatum).find(row => row.props.testID === 'usage_cost_facts.total.basis.detail')?.props.datum.subtitle ?? ''))
+        .toContain(`${t('usage.board.page.factEstimated')} · USD 2.4`);
       expect(deliveries.length).toBeGreaterThan(0);
       for (const result of deliveries.flatMap(delivery => delivery.results)) {
         if ('error' in result) throw new Error(`Expected a successful accounting delivery: ${result.error}`);
