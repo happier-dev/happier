@@ -2414,10 +2414,29 @@ export function createNativeAgentSessionOperations(
     let runtimeEndedIssue: SessionRuntimeIssueV1 | null = null;
     let configuration = initialConfiguration;
     let providerBinding = directFacets.providerBinding;
-    const projectModelSnapshot = (snapshot: AgentSessionModelsSnapshot): AgentSessionModelsSnapshot =>
-        directFacets.projectModelId
+    const projectModelSnapshot = (snapshot: AgentSessionModelsSnapshot): AgentSessionModelsSnapshot => {
+        const projected = directFacets.projectModelId
             ? { ...snapshot, currentModelId: directFacets.projectModelId(snapshot.currentModelId) }
             : snapshot;
+        const model = providerBinding?.model;
+        const currentModelId = projected.currentModelId;
+        const contextWindowTokens = model?.contextWindowTokens;
+        if (providerBinding?.source?.kind !== 'team_resource' || !model
+            || snapshot.currentModelId !== model.id || !currentModelId || contextWindowTokens === undefined) {
+            return projected;
+        }
+
+        // Team bindings open inside this runtime, outside the host's Provider handoff.
+        // Carry the admitted window as a current-model fact even when native discovery is withheld.
+        const models = projected.models?.slice() ?? [];
+        const index = models.findIndex(candidate => candidate.id === currentModelId);
+        if (index === -1) {
+            models.push({ id: currentModelId, name: model.name, contextWindowTokens });
+        } else {
+            models[index] = { ...models[index]!, contextWindowTokens };
+        }
+        return { ...projected, models, ...(projected.models === null ? { observedAt: 0 } : {}) };
+    };
     const rollbackTurns: Array<Readonly<{
         turnId: string;
         requestAttribution?: UsageRequestAttribution;

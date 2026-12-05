@@ -4237,6 +4237,11 @@ fallback maximum for unknown models. Supplying the override alone therefore
 does not establish an effective larger native window or reduced compaction.
 See the [pinned native override implementation](https://github.com/openai/codex/blob/rust-v0.162.1/codex-rs/models-manager/src/model_info.rs).
 
+For an active Team Provider model, the Session Context Window uses the
+admitted descriptor's window when the native runtime confirms the model
+and usage telemetry has yet to report an effective window. An effective
+window reported by the runtime takes precedence.
+
 In 0.3 development, accounting distinguishes a witnessed native model source
 from a Provider connection with `providerSource`. Request-bound attribution is
 captured from the accepted host runtime binding or the Agent's actual native

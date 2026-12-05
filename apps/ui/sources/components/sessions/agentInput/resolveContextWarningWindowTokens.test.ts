@@ -8,6 +8,41 @@ import { createProviderBindingSecurityFingerprintV1 } from '@happier-dev/protoco
 import { resolveContextWarningWindowTokens, resolveContextWindowTokens } from './resolveContextWarningWindowTokens';
 
 describe('resolveContextWarningWindowTokens', () => {
+    it('uses the admitted Team model window ahead of the Agent seed until live usage reports a window', () => {
+        const agentTargetKey = 'agent:happier.agent.codex/codex';
+        const modelId = 'muse-spark-1.3-contributor';
+        const runner = { pid: 42, processStartTimeMs: 1 };
+        const teamRef = {
+            teamId: 'team',
+            resourceId: 'muse',
+            expectedResourceRevision: 0,
+            deliveryMode: 'brokered',
+            agentTargetKey,
+            modelId,
+        };
+        const metadata = MetadataSchema.parse({
+            modelSelectionIntentV2: { v: 2, updatedAt: 1, ref: { source: 'team_resource', ...teamRef } },
+            sessionModelsV1: {
+                v: 1,
+                agentId: 'codex',
+                updatedAt: 0,
+                currentModelId: modelId,
+                availableModels: [{ id: modelId, name: 'Muse Spark', contextWindowTokens: 1_007_997 }],
+                activeSelectionV1: {
+                    v: 2,
+                    selection: { agentTargetKey, modelId, providerConnectionId: null },
+                    source: 'runtime_readback',
+                    runner,
+                    teamCredentialModel: { kind: 'team_credential_provider_model', ...teamRef },
+                },
+            },
+        });
+        const params = { agentId: 'codex', agentTargetKey, metadata, sessionActive: true, currentRunnerProcessIdentity: runner };
+
+        expect(resolveContextWindowTokens(params)).toBe(1_007_997);
+        expect(resolveContextWindowTokens({ ...params, usageData: { contextWindowTokens: 272_000 } })).toBe(272_000);
+    });
+
     it('keeps an unresolved Agent context window unknown while retaining observed usage', () => {
         const params = { agentId: 'custom-acp', metadata: null, sessionActive: false };
         expect(resolveContextWarningWindowTokens(params)).toBeNull();

@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentSessionConfigurationSnapshot, AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol';
+import { MetadataSchema } from '@happier-dev/session-core/state';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
 import { AgentSessionConfigurationSnapshotV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { applyModelIntentSessionMetadata, createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { serializeProviderBindingLaunchHandoffForEnv, HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY } from '@/plugins/runtime/providerBindings/handoff';
 import { applyNativeAgentConfigurationUpdate } from './nativeAgentSession';
+import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
 import {
     createNativeAgentRuntimeSessionPlanFixture, createNativeSessionClientTestPort,
     createExternalContributionFixtures, createLease, createSessionHostServiceOwners,
@@ -41,11 +43,16 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
             if (request.providerBinding && request.configuration?.model.value !== request.providerBinding.model.id) {
                 throw new Error('Bound model configuration is not selectable');
             }
-            if (request.providerBinding) context.session.services.models.bind({
-                read: () => ({ models: [], catalogConfidence: 'account_unverified', currentModelId: observedModelId }),
-                subscribe(listener) { const publish = () => listener({ models: [], catalogConfidence: 'account_unverified', currentModelId: observedModelId });
-                    modelListeners.add(publish); publish(); return { dispose: () => { modelListeners.delete(publish); } }; },
-            });
+            if (request.providerBinding) {
+                const read = () => request.providerBinding?.source?.kind === 'team_resource'
+                    ? { models: null, currentModelId: observedModelId }
+                    : { models: [], catalogConfidence: 'account_unverified' as const, currentModelId: observedModelId };
+                context.session.services.models.bind({
+                    read,
+                    subscribe(listener) { const publish = () => listener(read());
+                        modelListeners.add(publish); publish(); return { dispose: () => { modelListeners.delete(publish); } }; },
+                });
+            }
             opens.push(request); return nativeSession;
         } } },
         lease: createLease(agentId), backend: contributions.backend,
@@ -140,6 +147,46 @@ async function readOpenedConfiguration(metadata: Readonly<Record<string, unknown
                     expectedResourceRevision: providerBinding.source.resourceRevision,
                 });
             }
+            if (providerBinding.source.kind === 'team_resource' && providerBinding.model.contextWindowTokens !== undefined) {
+                const source = created.operations.models;
+                if (!source) throw new Error('Expected native Session model source');
+                const publisher = createSessionRuntimeModelsPublisher({
+                    agentId,
+                    agentTargetKey: selection.agentTargetKey,
+                    runnerProcessIdentity: { pid: 42, processStartTimeMs: 1 },
+                    initialActiveTarget: {
+                        selection,
+                        policy: 'live',
+                        providerBinding: null,
+                        sessionBindingMetadata: null,
+                        runtimeBindingBasis: null,
+                        revalidateBeforeEffect: async () => true,
+                    },
+                    readAppliedTeamCredentialModel: created.operations.readAppliedTeamCredentialModel,
+                    session: {
+                        getMetadataSnapshot: () => MetadataSchema.parse(sessionClient.getMetadataSnapshot()),
+                        updateMetadataAsCurrentPublisher: updater => sessionClient.updateMetadataAsCurrentPublisher(
+                            metadata => updater(MetadataSchema.parse(metadata)),
+                        ),
+                        on: sessionClient.on,
+                        off: sessionClient.off,
+                    },
+                    source,
+                });
+                try {
+                    await publisher.flush();
+                    expect(sessionClient.getMetadataSnapshot().sessionModelsV1).toMatchObject({
+                        currentModelId: selection.modelId,
+                        activeSelectionV1: { teamCredentialModel: { modelId: selection.modelId } },
+                        availableModels: [{
+                            id: selection.modelId,
+                            contextWindowTokens: providerBinding.model.contextWindowTokens,
+                        }],
+                    });
+                } finally {
+                    publisher.dispose();
+                }
+            }
             expect(created.operations.models?.read().currentModelId).toBe(selection.modelId);
             let subscribedModelId: string | null | undefined;
             const subscription = created.operations.models?.subscribe(snapshot => { subscribedModelId = snapshot.currentModelId; });
@@ -181,7 +228,7 @@ describe('native model selection provenance', () => {
         const binding: AgentSessionProviderBinding = {
             source: { kind: 'team_resource', resourceId: 'shared-resource', resourceRevision: 3 },
             upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:8741/v1', credential: 'apiKey' },
-            model: { id: 'unlisted', name: 'Selected model' }, materialization: { v: 1, kind: 'spawnEnv' },
+            model: { id: 'unlisted', name: 'Selected model', contextWindowTokens: 1_007_997 }, materialization: { v: 1, kind: 'spawnEnv' },
         };
         expect((await readOpenedConfiguration({}, true, binding, delivery)).model).toEqual({
             value: binding.model.id, updatedAtMs: 7, selectionSource: 'explicit',
