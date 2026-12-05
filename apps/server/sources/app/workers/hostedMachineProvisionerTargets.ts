@@ -38,10 +38,12 @@ function readBundledTargets(): Record<string, HostedMachineProvisionerTarget> {
                 ...parsed.data, localId,
                 async load() {
                     try {
-                        const module: ProviderModule = await load();
-                        if (module.PLUGIN.manifest.id === pluginId
-                            && module.PLUGIN.manifest.contributes.machineProvisioners?.some(item => item.id === localId)) {
-                            return module;
+                        const { PLUGIN, ACCOUNT_ID, connectedAccountRuntime }: Pick<ProviderModule, 'PLUGIN'> & Partial<ProviderModule> = await load();
+                        if (PLUGIN.manifest.id === pluginId
+                            && PLUGIN.manifest.contributes.machineProvisioners?.some(item => item.id === localId)
+                            && typeof ACCOUNT_ID === 'string'
+                            && typeof connectedAccountRuntime?.materialize === 'function') {
+                            return { PLUGIN, ACCOUNT_ID, connectedAccountRuntime };
                         }
                     } catch { unavailable(); }
                     return unavailable();

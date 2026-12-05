@@ -38,14 +38,16 @@ describe('managed provider effect host', () => {
         expect(materialize).toHaveBeenCalledOnce();
     });
 
-    it('lets the provider finish after more than twenty observations', async () => {
+    it.each(['bound', 'cancelled'] as const)('lets the native operation settle as %s at the former cutoff', async outcome => {
         vi.useFakeTimers();
         try {
+            const controller = new AbortController();
             const key = new Uint8Array(32).fill(19);
             const pending = { kind: 'pending', nativeOperationRef: { value: 'operation' } };
             const bound = { kind: 'bound', resource: { value: { sandboxId: 'late' } } };
             let observations = 0;
-            const provision = runManagedMachineProviderSandboxProvision({ ...policy, bindMaterializer: () => policy.materialize, choices: {}, managedId: 'managed-late',
+            const provision = runManagedMachineProviderSandboxProvision({ ...policy, signal: controller.signal,
+                bindMaterializer: () => policy.materialize, choices: {}, managedId: 'managed-late',
                 fetch: vi.fn<typeof globalThis.fetch>(), plugin: {
                     manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{
                         id: policy.localId, actions: { acquire: 'acquire' }, reconciliation: { action: 'reconcile' },
@@ -53,7 +55,11 @@ describe('managed provider effect host', () => {
                     }] } },
                     activateAccount(api) {
                         api.actions.register('acquire', async () => pending);
-                        api.actions.register('reconcile', async () => ++observations === 21 ? bound : pending);
+                        api.actions.register('reconcile', async () => {
+                            observations++;
+                            if (observations === 20 && outcome === 'cancelled') controller.abort();
+                            return observations === 21 ? bound : pending;
+                        });
                         api.actions.register('exec', async () => ({ stdoutBase64: encodeBase64(new TextEncoder().encode(
                             encodeBase64(key, 'base64url')), 'base64'), termination: { observed: { exitCode: 0 } } }));
                     },
@@ -61,7 +67,12 @@ describe('managed provider effect host', () => {
             });
             const settled = Promise.allSettled([provision]);
             await vi.runAllTimersAsync();
-            expect(await settled).toMatchObject([{ status: 'fulfilled', value: { nativeResource: { sandboxId: 'late' } } }]);
+            if (outcome === 'cancelled') {
+                expect(await settled).toMatchObject([{ status: 'rejected', reason: { code: 'cancelled' } }]);
+                expect(observations).toBe(20);
+            } else {
+                expect(await settled).toMatchObject([{ status: 'fulfilled', value: { nativeResource: { sandboxId: 'late' } } }]);
+            }
         } finally { vi.useRealTimers(); }
     });
     it('refuses undeclared origins, methods, and redirects before exposing a response', async () => {

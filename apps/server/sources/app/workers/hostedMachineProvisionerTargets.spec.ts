@@ -22,7 +22,9 @@ describe('hosted machine provisioner discovery', () => {
                 }));
                 build.onLoad({ filter: /.*/, namespace: 'vendor-modules' }, args => ({
                     contents: args.path.endsWith('machine-e2b') ? 'throw new Error("Broken provider")'
-                        : 'export const PLUGIN = { manifest: { id: "happier.machine.fly", contributes: { machineProvisioners: [{ id: "fly" }] } } };',
+                        : args.path.endsWith('machine-railway')
+                            ? 'export const PLUGIN = { manifest: { id: "happier.machine.railway", contributes: { machineProvisioners: [{ id: "railway" }] } } };'
+                            : 'export const PLUGIN = { manifest: { id: "happier.machine.fly", contributes: { machineProvisioners: [{ id: "fly" }] } } }; export const ACCOUNT_ID = "fly"; export const connectedAccountRuntime = { materialize() {} };',
                 }));
             },
         }] });
@@ -33,6 +35,7 @@ describe('hosted machine provisioner discovery', () => {
             const { hostedMachineProvisionerTargets: targets } = await import(pathToFileURL(bundle).href);
             expect(Object.keys(targets).sort()).toEqual(Object.keys(hostedMachineProvisionerTargets).sort());
             await expect(targets['happier.machine.e2b/e2b'].load()).rejects.toMatchObject({ code: 'provider_unavailable' });
+            await expect(targets['happier.machine.railway/railway'].load()).rejects.toMatchObject({ code: 'provider_unavailable' });
             await expect(targets['happier.machine.fly/fly'].load()).resolves.toMatchObject({ PLUGIN: { manifest: { id: 'happier.machine.fly' } } });
         } finally { await rm(directory, { recursive: true, force: true }); }
     });
