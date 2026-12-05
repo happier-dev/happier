@@ -111,6 +111,7 @@ describe('Action command loading', () => {
         const unrelated = loaded.filter(path => [
           '/session/creation/cliActionDeps.ts', '/agent/reviews/comments/executor.ts',
           '/session/actions/projectSourceTeamMove.ts', '/session/actions/cliActionDeps/connections.ts',
+          '/session/actions/cliActionDeps/deploymentDefaults.ts',
         ].some(suffix => path.endsWith(suffix)));
         console.log(JSON.stringify({ result, paths, unrelated }));
       } finally {

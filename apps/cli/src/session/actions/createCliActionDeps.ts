@@ -1638,6 +1638,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         && 'defaultsFor' in input && input.defaultsFor === 'alerts' && getActionSpec(actionId).safetyForInput?.(input) === 'safe') {
         if (!params.credentials) return executionRunActionFailure('client_required');
         try {
+          const { prepareCliDeploymentAlertDefaults } = await import('./cliActionDeps/deploymentDefaults');
           return await prepareCliDeploymentAlertDefaults(input, context, {
             credentials: params.credentials, serverId: input.serverId, serverHttpBaseUrl: todoHomeBaseUrl,
             ...(params.savedSecretOperationContext ? { savedSecretOperationContext: params.savedSecretOperationContext } : {}),
