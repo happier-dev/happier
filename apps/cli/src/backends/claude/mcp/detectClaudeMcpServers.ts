@@ -129,16 +129,13 @@ export async function detectClaudeMcpServers(params: Readonly<{
 
   if (typeof params.directory === 'string' && params.directory.trim().length > 0) {
     const root = params.directory.trim();
-    candidates.push({ kind: 'project', path: join(root, '.mcp.json'), read: readClaudeMcpServersFromSettingsJson });
-    candidates.push({ kind: 'project', path: join(root, '.claude', 'settings.json'), read: readClaudeMcpServersFromSettingsJson });
-    candidates.push({ kind: 'project', path: join(root, '.claude', 'settings.local.json'), read: readClaudeMcpServersFromSettingsJson });
-    // Local scope lives in the shared ~/.claude.json, so the project can't be derived from the path.
-    candidates.push({
-      kind: 'project',
-      path: rootConfigPath,
-      read: (value) => readLocalScopeMcpServers(value, root),
-      workspaceRoot: root,
-    });
+    // Report the project explicitly: it can't be derived from the shared ~/.claude.json path, and
+    // path-based inference misreads dot-prefixed project directories (e.g. /work/.proj/.mcp.json).
+    const project = (path: string, read: Candidate['read']): Candidate => ({ kind: 'project', path, read, workspaceRoot: root });
+    candidates.push(project(join(root, '.mcp.json'), readClaudeMcpServersFromSettingsJson));
+    candidates.push(project(join(root, '.claude', 'settings.json'), readClaudeMcpServersFromSettingsJson));
+    candidates.push(project(join(root, '.claude', 'settings.local.json'), readClaudeMcpServersFromSettingsJson));
+    candidates.push(project(rootConfigPath, (value) => readLocalScopeMcpServers(value, root)));
   }
 
   const servers: DetectedMcpServerV1[] = [];

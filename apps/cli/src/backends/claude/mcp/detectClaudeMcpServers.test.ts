@@ -129,7 +129,7 @@ describe('detectClaudeMcpServers', () => {
         remote: { url: 'https://example.test/mcp', headers: [] },
         envKeys: [],
         enabled: null,
-        source: { kind: 'project', path: mcpJsonPath },
+        source: { kind: 'project', path: mcpJsonPath, workspaceRoot: project },
       },
     ]);
   });
