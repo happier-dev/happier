@@ -1319,7 +1319,8 @@ describe('WorkflowRunScreen', () => {
     });
 
     it('shows the opened per-item wait hold Review in the Run hold card', async () => {
-        const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' } });
+        const run = createWorkflowRunSummaryFixture({ state: 'running', origin: { kind: 'direct' }, heldCount: 1,
+            invocationAttentionRequired: true });
         const definition = createWorkflowDefinitionFixture({ defaults: {},
             inputs: [{ name: 'items', valueType: 'json', required: true }],
             blocks: [{ kind: 'loop', id: 'items', repetition: { kind: 'items', items: { kind: 'input', name: 'items' },
@@ -1335,13 +1336,15 @@ describe('WorkflowRunScreen', () => {
         }) };
         detailActions.getInvocation.mockResolvedValue({ invocation });
         routerSpy.push.mockClear();
-        const screen = await renderRunScreen({ run, definition, invocations: [held], invocationDetails: [invocation],
+        const screen = await renderRunScreen({ run, definition, historyNextCursor: 'history-next',
+            attentionInvocations: [held], invocationDetails: [invocation],
             acceptedContext: { ...ACCEPTED_CONTEXT, inputs: { items: ['a', 'b'] } } });
         await vi.waitFor(() => expect(screen.findHostByTestId('workflow-review-use')).not.toBeNull());
         // 4dd99c4935: a text Wait leads with its held result as the editable value it will continue with.
         expect(screen.root.findAll(node => node.props.value === 'Item b result')).not.toHaveLength(0);
         expect(routerSpy.push.mock.calls.some(([href]) => typeof href === 'string' && href.startsWith('/session/'))).toBe(false);
         expect(readContentProps()?.selectedInvocationId).toBe(held.id);
+        expect(detailActions.listInvocations.mock.calls.filter(([input]) => input.includeContent && input.lifecycles)).toHaveLength(1);
     });
 
     it('opens a collection hold at its exact invocation through the Run owner without acknowledging failure', async () => {
@@ -1486,6 +1489,29 @@ describe('WorkflowRunScreen', () => {
         await vi.waitFor(() => expect(readContentProps()?.selectedInvocationId).toBe(index.id));
         await act(async () => {});
         expect(detailActions.getRun).toHaveBeenCalledTimes(1);
+        expect(detailActions.listInvocations.mock.calls.filter(([input]) => input.includeContent === true)
+            .map(([input]) => input.lifecycles ?? null)).toEqual([null]);
+    });
+
+    it.each(['succeeded', 'running'] as const)('opens a stale held summary as an exact %s Run without a content-bearing attention request', async state => {
+        const run = createWorkflowRunSummaryFixture({ state, revision: 2, heldCount: 0,
+            invocationAttentionRequired: false, ...(state === 'succeeded' ? { workflowCustodyState: 'settled' } : {}) });
+        const stale = createWorkflowRunSummaryFixture({ ...run, state: 'running', revision: 1, heldCount: 1,
+            attentionRequired: true, invocationAttentionRequired: true, workflowCustodyState: 'pending' });
+        const exactRead = createDeferred<WorkflowRunGetResultV1>();
+        await renderRunScreen({ run, invocationPageParentRevision: run.revision, wrap: element => {
+            storeState.state.upsertWorkflowRuns([workflowRunRowFromSummary(stale)]);
+            detailActions.getRun.mockReturnValue(exactRead.promise);
+            return element;
+        } });
+        expect(readContentProps()?.run).toMatchObject({ revision: stale.revision, heldCount: 1 });
+
+        await act(async () => {
+            exactRead.resolve({ run, definition: DEFINITION, authoredDefinition: DEFINITION,
+                acceptedContext: ACCEPTED_CONTEXT, checkpoint: null, callerAccess: { canEdit: true } });
+        });
+        await vi.waitFor(() => expect(readContentProps()?.invocationsLoaded).toBe(true));
+        expect(readContentProps()?.run).toMatchObject({ state, revision: run.revision, heldCount: 0 });
         expect(detailActions.listInvocations.mock.calls.filter(([input]) => input.includeContent === true)
             .map(([input]) => input.lifecycles ?? null)).toEqual([null]);
     });
@@ -2520,7 +2546,8 @@ describe('WorkflowRunScreen', () => {
     });
 
     it('renders an accepted Run with zero additional read completions, keeping its map loading until history arrives', async () => {
-        const run = createWorkflowRunSummaryFixture({ state: 'running', revision: 1 });
+        const run = createWorkflowRunSummaryFixture({ state: 'running', revision: 1, heldCount: 1,
+            invocationAttentionRequired: true });
         const exactRead = createDeferred<WorkflowRunGetResultV1>();
         const historyRead = createDeferred<unknown>();
         let completedReads = 0;
@@ -2542,7 +2569,6 @@ describe('WorkflowRunScreen', () => {
         expect(completedReads).toBe(0);
         expect(detailActions.listInvocations.mock.calls.map(([input]) => input)).toEqual([
             { runId: run.id, includeContent: true },
-            { runId: run.id, includeContent: true, lifecycles: expect.arrayContaining(['waiting_for_approval']) },
         ]);
         expect(detailActions.getInvocation).not.toHaveBeenCalled();
         expect(readContentProps()?.definition).toBeNull();
@@ -2553,6 +2579,10 @@ describe('WorkflowRunScreen', () => {
             acceptedContext: { ...ACCEPTED_CONTEXT, metadata: { title: 'Review changes' } },
             checkpoint: null, callerAccess: { canEdit: true } });
         await act(async () => {});
+        expect(detailActions.listInvocations.mock.calls.map(([input]) => input)).toEqual([
+            { runId: run.id, includeContent: true },
+            { runId: run.id, includeContent: true, lifecycles: expect.arrayContaining(['waiting_for_approval']) },
+        ]);
         expect(screen.findByTestId('workflow-run-invocations-loading')).not.toBeNull();
         expect(screen.findByTestId('workflow-run-flow')).toBeNull();
         const held = createWorkflowInvocationIndexFixture({ lifecycle: 'waiting_for_approval' });
@@ -2562,38 +2592,38 @@ describe('WorkflowRunScreen', () => {
         expect(screen.findByTestId('workflow-run-invocations-loading')).toBeNull();
     });
 
-    it('rereads only the cold page older than the exact Run before exposing its continuation', async () => {
+    it('rereads stale cold history before exposing the current History and Attention continuations', async () => {
         const run = createWorkflowRunSummaryFixture({ state: 'running', revision: 2 });
-        const olderRow = createWorkflowInvocationIndexFixture({ lifecycle: 'waiting_for_approval' });
         const exactRead = createDeferred<WorkflowRunGetResultV1>();
-        const freshAttention = createDeferred<unknown>();
-        let firstAttentionRead = true;
+        const freshHistory = createDeferred<unknown>();
+        let firstHistoryRead = true;
         await renderRunScreen({ run, wrap: element => {
             storeState.state.upsertWorkflowRuns([workflowRunRowFromSummary(run)]);
             detailActions.getRun.mockReturnValue(exactRead.promise);
             detailActions.listInvocations.mockImplementation(async (input: Readonly<{ cursor?: string; lifecycles?: readonly string[] }>) => {
                 if (input.cursor !== undefined) return { invocations: [], parentRevision: run.revision };
-                if (input.lifecycles === undefined) return { invocations: [], parentRevision: run.revision, nextCursor: 'history-next' };
-                if (!firstAttentionRead) return freshAttention.promise;
-                firstAttentionRead = false;
-                return { ...invocationPage([olderRow]), nextCursor: 'stale-attention-next' };
+                if (input.lifecycles !== undefined) return { invocations: [], parentRevision: run.revision, nextCursor: 'attention-next' };
+                if (!firstHistoryRead) return freshHistory.promise;
+                firstHistoryRead = false;
+                return { ...invocationPage([]), nextCursor: 'stale-history-next' };
             });
             return element;
         } });
 
         const firstPages = () => detailActions.listInvocations.mock.calls
             .filter(([input]) => input.cursor === undefined).map(([input]) => input.lifecycles === undefined ? 'history' : 'attention');
-        expect(firstPages()).toEqual(['history', 'attention']);
+        expect(firstPages()).toEqual(['history']);
         await act(async () => {
             exactRead.resolve({ run, definition: DEFINITION, authoredDefinition: DEFINITION,
                 acceptedContext: ACCEPTED_CONTEXT, checkpoint: null, callerAccess: { canEdit: true } });
         });
-        await vi.waitFor(() => expect(firstPages()).toEqual(['history', 'attention', 'attention']));
+        await vi.waitFor(() => expect(firstPages()).toHaveLength(3));
+        expect(firstPages().sort()).toEqual(['attention', 'history', 'history']);
         expect(readContentProps()?.invocationsLoaded).toBe(false);
-        expect(readContentProps()?.onLoadMoreAttention).toBeUndefined();
+        expect(readContentProps()?.onLoadMoreInvocations).toBeUndefined();
 
         await act(async () => {
-            freshAttention.resolve({ invocations: [], parentRevision: run.revision, nextCursor: 'attention-next' });
+            freshHistory.resolve({ invocations: [], parentRevision: run.revision, nextCursor: 'history-next' });
         });
         await vi.waitFor(() => expect(readContentProps()?.invocationsLoaded).toBe(true));
         detailActions.listInvocations.mockClear();

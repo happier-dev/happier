@@ -772,9 +772,6 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 const readHistory = () => workflowRunDetailActions.listInvocations({
                     runId, includeContent: true, ...knownProgress,
                 }, controller.signal);
-                const readAttention = () => workflowRunDetailActions.listInvocations({
-                    runId, lifecycles: WORKFLOW_ATTENTION_LIFECYCLES, includeContent: true, ...knownProgress,
-                }, controller.signal);
                 const readAttentionSpan = () => refreshLoadedAttentionSpan({
                     listPage: ({ cursor }) => workflowRunDetailActions.listInvocations({
                         runId,
@@ -813,14 +810,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 const exactRead = needsExactDetail
                     ? workflowRunDetailActions.getRun(runId, controller.signal, undefined, { workflowRunUsageMode: 'summary_only' })
                     : null;
-                const needsAttentionQuery = (run: typeof refreshedSummary | null | undefined): boolean =>
-                    Boolean(run && !isTerminalWorkflowRunState(run.state)
-                        && (run.heldCount === undefined || run.heldCount > 0 || run.invocationAttentionRequired));
                 const coldHistory = isBackgroundRefresh ? undefined : readHistory();
-                const coldAttention = !isBackgroundRefresh && needsAttentionQuery(refreshedSummary) ? readAttention() : undefined;
-                // Observe early rejections while the exact read still owns error presentation.
+                // Observe an early history rejection while the exact read still owns error presentation.
                 void coldHistory?.catch(() => undefined);
-                void coldAttention?.catch(() => undefined);
                 const detail = exactRead === null ? null : await exactRead;
                 if (detail !== null) {
                     if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
@@ -844,24 +836,23 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                     ? { revision: refreshedSummary?.revision ?? observedRevision, terminal: summaryTerminal }
                     : { revision: detail.run.revision, terminal: isTerminalWorkflowRunState(detail.run.state) };
 
-                const resolvePage = async (pending: ReturnType<typeof readHistory> | undefined, read: typeof readHistory) => {
-                    if (pending === undefined) return read();
+                const resolveHistoryPage = async (pending: ReturnType<typeof readHistory> | undefined) => {
+                    if (pending === undefined) return readHistory();
                     const page = await pending;
                     // A first page that raced a newer Run revision needs a fresh cursor and rows.
                     const expectedRevision = detail?.run.revision ?? refreshedSummary?.revision;
                     if (expectedRevision !== undefined && page.parentRevision < expectedRevision
-                        && !cancelled && lifetime.isCurrent() && isContentIdentityCurrent(requestScopeKey)) return read();
+                        && !cancelled && lifetime.isCurrent() && isContentIdentityCurrent(requestScopeKey)) return readHistory();
                     return page;
                 };
-                const historyPromise = resolvePage(coldHistory ?? backgroundHistory, readHistory);
+                const historyPromise = resolveHistoryPage(coldHistory ?? backgroundHistory);
                 const publishUsageFromLoadedPages = () => {
                     if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
                     publishWorkflowRunUsageFromLoadedPages(runId, lifetime.scope);
                 };
                 const attentionFromHistory = async () => {
                     const history = await historyPromise;
-                    const resolvedRun = detail?.run ?? refreshedSummary;
-                    if (!observedState.terminal && !needsAttentionQuery(resolvedRun)) {
+                    if (!observedState.terminal) {
                         return { invocations: [], parentRevision: observedState.revision ?? history.parentRevision,
                             invocationDetails: [], nextCursor: undefined };
                     }
@@ -998,13 +989,18 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                     return;
                 }
 
+                // A cold summary can outlive its holds. Use the exact Run to admit the
+                // attention read, while history is already in flight.
+                const resolvedRun = detail?.run;
+                const needsAttentionQuery = !observedState.terminal && resolvedRun !== undefined
+                    && (resolvedRun.heldCount === undefined || resolvedRun.heldCount > 0 || resolvedRun.invocationAttentionRequired);
                 // The Run's own pages land as soon as they answer, so the page can arrive whole (DESIGN-15
                 // R12) without also waiting on the separate first-failure lookup, which settles after.
                 const [page, attentionPage] = await Promise.all([
                     historyPromise,
-                    observedState.terminal || !needsAttentionQuery(detail?.run ?? refreshedSummary)
-                        ? attentionFromHistory()
-                        : resolvePage(coldAttention, readAttention),
+                    needsAttentionQuery ? workflowRunDetailActions.listInvocations({
+                        runId, lifecycles: WORKFLOW_ATTENTION_LIFECYCLES, includeContent: true,
+                    }, controller.signal) : attentionFromHistory(),
                 ]);
                 if (cancelled || !lifetime.isCurrent() || !isContentIdentityCurrent(requestScopeKey)) return;
                 const store = getStorage().getState();
