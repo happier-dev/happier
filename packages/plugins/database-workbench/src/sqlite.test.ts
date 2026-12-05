@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
-import type { DatabaseOperationInputV1, DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
+import type { DatabaseCellReadInputV1, DatabaseOperationInputV1, DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { DatabaseOperationResultV1Schema, DatabaseTargetV1Schema } from '@happier-dev/plugin-sdk/database';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { openSqliteConnection, type SqliteConnection } from './sqlite.js';
@@ -44,7 +44,7 @@ describe('SQLite selected-file operations', () => {
         try { db.exec('UPDATE records SET label=char(233,128512,0,65279,90) WHERE id=1'); }
         finally { db.close(); }
         const input = { operation: 'cell.read', target, relation, column: 'label',
-            key: [{ column: 'id', value: { type: 'integer', value: '1' } }] } as const;
+            key: [{ column: 'id', value: { type: 'integer', value: '1' } }] } satisfies Omit<DatabaseCellReadInputV1, 'range'>;
         let range = { unit: 'utf8_bytes' as const, offset: 0, length: 4 };
         for (const [segment, nextOffset] of [['é', 2], ['😀', 6], ['\0\uFEFF', 10]] as const) {
             const result = await execute({ ...input, range });
