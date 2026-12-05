@@ -18,6 +18,7 @@ import { PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kimi/src/
 import { createKimiAgentRuntime } from '../../../../../../../packages/plugins/kimi/src/agent/runtime/factory';
 import { createPublicAcpSession, createPublicAcpExecutionRun, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 import {
+  answerKimiFixtureApproval,
   createKimiLoopbackModel,
   createKimiLoopbackEnvironment,
   KIMI_FIXTURE_BACKGROUND,
@@ -76,8 +77,7 @@ async function withOfficialSession(options: Options, run: (fixture: Fixture) => 
           approvals.push({ request, permissionContext: input?.permissionContext });
           if (request.kind !== 'approval') throw new Error(`Unexpected ${request.kind} interaction`);
           if (options.answerApproval) return options.answerApproval(request);
-          return options.approved === false ? { requestId: 'fixture-approval', kind: 'approval', status: 'declined' }
-            : { requestId: 'fixture-approval', kind: 'approval', status: 'approved', ...(options.persistApproval ? { persistence: 'session' as const } : {}) };
+          return answerKimiFixtureApproval(request, options.approved !== false, options.persistApproval);
         }),
         media: { async registerSourceRoot() { throw new Error('Unexpected generated media'); } },
         models: { bind: () => ({ dispose() {} }) },
@@ -239,7 +239,7 @@ describe.skipIf(!executable || process.platform === 'win32')('official Kimi publ
         permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
       },
       answerApproval: request => {
-        if (request.subject.name !== 'ExitPlanMode') return { requestId: 'fixture-approval', kind: 'approval', status: 'approved' };
+        if (request.subject.name !== 'ExitPlanMode') return answerKimiFixtureApproval(request, true);
         return { requestId: 'fixture-approval', kind: 'approval', status,
           nativeChoice: { requirementId: request.nativeChoices!.requirementId, choiceId } };
       },
@@ -274,16 +274,16 @@ describe.skipIf(!executable || process.platform === 'win32')('official Kimi publ
         mode: { value: null, updatedAtMs: 0 }, model: { value: model, updatedAtMs },
         permissionIntent: { value: null, updatedAtMs: 0 }, options,
       });
-      expect(configOptions()?.find(option => option.id === 'model')).toMatchObject({ currentValue: 'fixture' });
+      await expect.poll(() => configOptions()?.find(option => option.id === 'model')).toMatchObject({ currentValue: 'fixture' });
       expect(configOptions()?.find(option => option.id === 'thinking')).toBeUndefined();
       await expect(update('reasoning', {}, 1)).resolves.toMatchObject({ status: 'applied' });
-      expect(configOptions()?.find(option => option.id === 'thinking')).toMatchObject({
+      await expect.poll(() => configOptions()?.find(option => option.id === 'thinking')).toMatchObject({
         options: expect.arrayContaining([expect.objectContaining({ value: 'high' })]),
       });
       await expect(update('reasoning', { thinking: { value: 'high', updatedAtMs: 2 } }, 1)).resolves.toMatchObject({ status: 'applied' });
-      expect(configOptions()?.find(option => option.id === 'thinking')).toMatchObject({ currentValue: 'high' });
+      await expect.poll(() => configOptions()?.find(option => option.id === 'thinking')).toMatchObject({ currentValue: 'high' });
       await expect(update('fixture', {}, 3)).resolves.toMatchObject({ status: 'applied' });
-      expect(configOptions()?.find(option => option.id === 'thinking')).toBeUndefined();
+      await expect.poll(() => configOptions()?.find(option => option.id === 'thinking')).toBeUndefined();
     });
   }, 60_000);
 

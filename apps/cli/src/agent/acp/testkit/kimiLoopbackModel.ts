@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { access, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import type { HostSessionApprovalRequest, HostSessionApprovalResult } from '@/agent/runtime/state/currentSessionUiTypes';
 import { createDeferred } from '@/testkit/async/deferred';
 
 export const KIMI_FIXTURE_FOREGROUND = 'KIMI_FIXTURE_FOREGROUND_COMPLETE';
@@ -18,6 +19,26 @@ export const KIMI_FIXTURE_QUESTIONS = [
         { label: 'Types', description: 'Check the source types' },
     ] },
 ];
+
+/** Answer the exact native choice advertised by the public ACP interaction. */
+export function answerKimiFixtureApproval(
+    request: HostSessionApprovalRequest,
+    approved: boolean,
+    persist = false,
+): HostSessionApprovalResult {
+    const requirement = request.nativeChoices;
+    const scope = approved && persist ? 'localPersistent' : 'once';
+    const choice = requirement?.choices.find(candidate =>
+        candidate.response.approved === approved && candidate.scope === scope);
+    if (requirement && !choice) throw new Error(`Missing ${scope} native choice for ${request.subject.name}`);
+    return {
+        requestId: 'fixture-approval',
+        kind: 'approval',
+        status: approved ? 'approved' : 'declined',
+        ...(requirement && choice ? { nativeChoice: { requirementId: requirement.requirementId, choiceId: choice.id } } : {}),
+        ...(approved && persist ? { persistence: 'session' as const } : {}),
+    };
+}
 
 /** Keep every official fixture process on its loopback config, regardless of the invoking shell. */
 export function createKimiLoopbackEnvironment(home: string): {

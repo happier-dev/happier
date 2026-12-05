@@ -7,7 +7,7 @@ import { createAcpSessionRuntimeContextFixture, createAcpExecutionRunRuntimeCont
 import { PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kimi/src/manifest';
 import { createKimiAgentRuntime } from '../../../../../../../packages/plugins/kimi/src/agent/runtime/factory';
 import { createPublicAcpSession, createPublicAcpExecutionRun, type PublicAcpComposerDependencies } from './createPublicAcpSession';
-import { createKimiLoopbackEnvironment, createKimiLoopbackModel, KIMI_FIXTURE_BACKGROUND, KIMI_FIXTURE_FOREGROUND,
+import { answerKimiFixtureApproval, createKimiLoopbackEnvironment, createKimiLoopbackModel, KIMI_FIXTURE_BACKGROUND, KIMI_FIXTURE_FOREGROUND,
   type KimiLoopbackModelOptions } from '../../testkit/kimiLoopbackModel';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createDeferred } from '@/testkit/async/deferred';
@@ -41,7 +41,7 @@ async function fixture(options: KimiLoopbackModelOptions & { holdPlanPublication
       interactions: new TestInteractions(async (request, input) => {
         permissions.push(input?.permissionContext);
         if (request.kind !== 'approval') throw new Error(`Unexpected ${request.kind} interaction`);
-        return { requestId: 'fixture-approval', kind: 'approval', status: approval ? 'approved' : 'declined' };
+        return answerKimiFixtureApproval(request, approval);
       }),
       media: { async registerSourceRoot() { throw new Error('Unexpected generated media'); } },
       models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
@@ -81,6 +81,8 @@ async function fixture(options: KimiLoopbackModelOptions & { holdPlanPublication
             } });
           await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'parent'), { timeout: 15_000 }).toBe(true);
           expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: KIMI_FIXTURE_FOREGROUND }));
+          expect((await model.readNativeEvents()).some(event => event.type === 'task.started'),
+            'Kimi did not start the approved background task before the foreground completed').toBe(true);
         },
         async continuation() {
           await model.releaseBackground();
@@ -199,7 +201,7 @@ it.skipIf(!executable || process.platform === 'win32')('opens the official Kimi 
       systemTools: { resolve: async () => ({ toolId: 'kimi-cli', launch: { kind: 'binary', executablePath: executable! } }) },
       interactions: new TestInteractions(async request => {
         if (request.kind !== 'approval') throw new Error(`Unexpected ${request.kind} interaction`);
-        return { requestId: 'fixture-approval', kind: 'approval', status: 'approved' };
+        return answerKimiFixtureApproval(request, true);
       }),
       media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
       models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
