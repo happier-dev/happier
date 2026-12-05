@@ -25,7 +25,9 @@ import { observeLazyPrismaQuery } from '@/app/changes/accountPublicationContenti
 import { removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
 import { admitManagedControl, reportManagedAcquire, reportManagedIntent, submitManagedAcquire, submitManagedIntent } from './managedMutations';
 
-async function characterizeUsageContentAdmission(request: Parameters<typeof admitManagedAcquire>[0]) {
+type DaemonAcquireRequest = Exclude<Parameters<typeof admitManagedAcquire>[0], { hostedPreset: true }>;
+
+async function characterizeUsageContentAdmission(request: DaemonAcquireRequest) {
     const supplied = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
     if (!supplied) throw new Error('Use the disposable PostgreSQL DB-contract harness');
     const holderClient = await createDbMaintenanceClient('postgres', supplied);
@@ -183,7 +185,7 @@ async function characterizeManagedHotRecipient(request: Parameters<typeof admitM
     }
 }
 
-async function characterizeAdmittedReplay(request: Parameters<typeof admitManagedAcquire>[0]) {
+async function characterizeAdmittedReplay(request: DaemonAcquireRequest) {
     const admitted = await admitManagedAcquire(request);
     const supplied = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
     if (!supplied) throw new Error('Use the disposable PostgreSQL DB-contract harness');

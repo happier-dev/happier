@@ -44,7 +44,8 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
             if (!launch || !isJsonObject(launch.choices) || ref?.resourceRevision === undefined) {
                 throw new ManagedMachineError('provider_unavailable');
             }
-            const { resourceId, resourceRevision } = ref;
+            const { resourceId } = ref;
+            const resourceRevision = ref.resourceRevision;
             const targetKey = readHostedMachineProvisionerTargetKey(launch.provider.pluginId, launch.provider.localId);
             if (!targetKey) throw new ManagedMachineError('provider_unavailable');
             const credential = await inReadSnapshot(async tx => {

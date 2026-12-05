@@ -592,7 +592,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
         let shouldSendStatusNotice = false;
         if (executionTarget.kind === "managedPreset" && presetController) {
             await publishManagedPresetAcquisitionWakeInTx(tx, {
-                presetId: executionTarget.presetId, controller: presetController,
+                homeId: executionTarget.homeId, presetId: executionTarget.presetId, controller: presetController,
             });
             shouldSendStatusNotice = presetController.disconnectedDiagnostic === undefined
                 && canManagedControllerAcquirePresetForRequesterV1(accountId, presetController.custodianAccountId);

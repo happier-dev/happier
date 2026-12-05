@@ -349,7 +349,7 @@ it.each(['consented', 'edited-after-admission', 'unconsented', 'missing-ref', 'p
                 const row = await db.managedMachinePreset.findFirstOrThrow({ where: { id: presetId } });
                 const snapshot = readStoredOpaquePresetLaunch(row.launch);
                 const content = ManagedMachinePresetStoredContentV1Schema.parse(snapshot.content);
-                if (content.t !== 'plain') throw new Error('Expected the saved E2B launch');
+                if (content.t !== 'plain' || !content.v.launch) throw new Error('Expected the saved E2B launch');
                 await db.managedMachinePreset.updateMany({ where: { id: presetId }, data: {
                     revision: { increment: 1 },
                     launch: { ...snapshot, content: { t: 'plain', v: {

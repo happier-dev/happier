@@ -218,7 +218,9 @@ export async function discardPluginWebhookDeliveryV1(params: Readonly<{
                 const controller = await resolveManagedPresetWakeControllerInTx(tx, {
                     accountId: params.accountId, target: target.data,
                 });
-                if (controller) await publishManagedPresetAcquisitionWakeInTx(tx, { presetId: target.data.presetId, controller });
+                if (controller) await publishManagedPresetAcquisitionWakeInTx(tx, {
+                    homeId: target.data.homeId, presetId: target.data.presetId, controller,
+                });
             }
         }
         return { kind: "discarded", revision: params.expectedRevision + 1 };
