@@ -411,6 +411,7 @@ function createPluginServices(
         ...(fixture.machineConnectorSecrets ? { machineConnectorSecrets: fixture.machineConnectorSecrets } : {}),
         ...(fixture.deploymentDatabases ? { deploymentDatabases: fixture.deploymentDatabases } : {}),
         ...(fixture.worktreeEnvironment ? { worktreeEnvironment: fixture.worktreeEnvironment } : {}),
+        ...(fixture.growthPlacement ? { growthPlacement: fixture.growthPlacement } : {}),
         availability(serviceId: PluginServiceId) {
             return (serviceId === 'actions' && actionService !== undefined)
                 || fixtureHasService(fixture, serviceId)

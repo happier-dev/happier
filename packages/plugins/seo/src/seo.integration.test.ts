@@ -240,6 +240,7 @@ function storageAndHttpFixture(baseUrl: string, request?: HttpService['request']
             searchMaterializations.push(args);
             return { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture-token', 'x-api-key': 'fixture-key' } };
         } },
+        growthPlacement: { async read() { return null; } },
         http: { async request(request: Parameters<HttpService['request']>[0], options?: Parameters<HttpService['request']>[1]) {
             if (vendorRequest) return vendorRequest(request, options);
             if (request.url.startsWith('https://www.googleapis.com/')) {
@@ -814,6 +815,22 @@ describe('SEO backend with SQLite and HTTP', () => {
         await expect(diffCrawl(site.id, second.crawlId, sqlite.db, signal)).resolves.toMatchObject({
             banners: ['detail_pruned'], counts: { critical: 0 }, changes: [],
         });
+    });
+
+    it('skips Machine Search Console sync for a Home Cloud placement before opening local history', async () => {
+        const web = await siteFixture();
+        const { services, searchRequests, sqlite } = storageAndHttpFixture(web.baseUrl);
+        const signal = new AbortController().signal;
+        const cloud = { ...placement, services: { ...services,
+            growthPlacement: { async read() { return { revision: 1, placement: { kind: 'cloud' } }; } },
+        }, signal } as unknown as PluginInvocationContext;
+        const { site } = await saveSite({ displayName: 'Docs', baseUrl: web.baseUrl, serverId: 'server',
+            homeMachineId: 'history', gscProperty: web.baseUrl, gscConnectedAccountId: 'search' }, cloud);
+        const accountRef = { service: { pluginId: 'happier.seo', localId: 'gsc' }, accountId: 'search' };
+        const result = await syncSearch(gscSyncInput.parse({ siteId: site.id, connectedAccount: accountRef }), cloud, () => {});
+        expect(result).toEqual({ skipped: 'cloud_placement' });
+        expect(searchRequests).toHaveLength(0);
+        expect(sqlite.statements).toHaveLength(0);
     });
 
     it('shows sitemap interception and a capped fallback without reporting missing pages', async () => {

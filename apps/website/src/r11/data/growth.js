@@ -765,7 +765,7 @@ export default {
       id: 'search-console',
       eyebrow: 'SEARCH CONSOLE',
       title: 'Search Console history aligned with your releases',
-      lede: 'Connect Google Search Console with your own service account. For a Machine-placed site, Happier syncs final daily totals and top queries and pages into local SQLite history on that machine. Click any deploy marker on the chart to compare page impressions before and after that release. Growth also highlights striking-distance queries close to page one, pages with high impressions and low clicks, and live indexable pages with zero search impressions.',
+      lede: 'Connect Google Search Console with Google sign-in, or use a service account JSON key for a team or CI setup. For a Machine-placed site, Happier syncs final daily totals and top queries and pages into local SQLite history on that machine. Cloud sync requires an explicit placement choice and Hosted Worker consent for its Saved Secret. Click any deploy marker on the chart to compare page impressions before and after that release. Growth also highlights striking-distance queries close to page one, pages with high impressions and low clicks, and live indexable pages with zero search impressions.',
       html: SEARCH_HTML,
       mount: mountSearch,
     },

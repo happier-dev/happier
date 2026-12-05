@@ -4,6 +4,7 @@ import type { Fastify } from '@/app/api/types';
 import {
     createHostedGrowthStore,
     growthPlacementDestinationSchema,
+    growthPlacementRecordSchema,
     growthPlacementResultSchema,
     growthPlacementTransferSchema,
     growthRowSchema,
@@ -20,6 +21,13 @@ const placementDestination = z.discriminatedUnion('kind', [
 export function growthPlacementRoutes(app: Fastify): void {
     const syncFailure = z.object({ ok: z.literal(false), error: z.string(),
         usageSettlementError: z.literal('usage_settlement_failed').optional() });
+    app.get('/v1/growth/sites/:siteId/placement', {
+        preHandler: app.authenticate,
+        schema: {
+            params: z.strictObject({ siteId: z.string().min(1) }),
+            response: { 200: z.object({ placement: z.nullable(growthPlacementRecordSchema) }) },
+        },
+    }, async request => ({ placement: await createHostedGrowthStore(request.userId).readPlacement(request.params.siteId) }));
     app.post('/v1/growth/sites/:siteId/gsc-sync', {
         preHandler: app.authenticate,
         schema: {

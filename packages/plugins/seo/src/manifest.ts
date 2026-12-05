@@ -203,13 +203,13 @@ export const plugin = definePlugin({
         id: 'session-project', capability: 'sessions', reason: 'Read the Project of the current coding Session.',
         scope: { access: ['read'] },
     }, {
-        id: gscNetwork, capability: 'network', reason: 'Read Search Console and exchange its service account assertion.',
+        id: gscNetwork, capability: 'network', reason: 'Read Search Console and exchange its service account assertion when that connection mode is used.',
         scope: { targets: [GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_TOKEN_ORIGIN].map(origin => ({ kind: 'fixedOrigin' as const, origin })), methods: ['POST'] },
     }, ...([['crux-api', CRUX_ORIGIN, 'POST'], ['psi-api', PSI_ORIGIN, 'GET'], ['bing-api', BING_ORIGIN, 'GET'], ['indexnow-api', INDEXNOW_ORIGIN, 'POST']] as const)
         .map(([id, origin, method]) => ({ id, capability: 'network' as const, reason: 'Read performance data or publish opted-in URL changes.',
             scope: { targets: [{ kind: 'fixedOrigin' as const, origin }], methods: [method] } })),
     ], optional: [{
-        id: GSC_PURPOSE, capability: 'connectedAccounts', reason: 'Use the selected Search Console service account.',
+        id: GSC_PURPOSE, capability: 'connectedAccounts', reason: 'Use the selected Search Console account.',
         scope: { serviceRefs: [GSC_SERVICE], operations: ['use'], materializationKinds: ['httpHeaders'] },
     }, {
         id: BING_PURPOSE, capability: 'connectedAccounts', reason: 'Read the selected Bing Webmaster property.',

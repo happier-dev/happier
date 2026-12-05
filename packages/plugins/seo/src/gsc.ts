@@ -1,4 +1,4 @@
-import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { defineProtocolLiteral, defineProtocolObject } from '@happier-dev/plugin-sdk/protocol';
 import type { DaemonDatabase } from '@happier-dev/plugin-sdk/storage';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, gscAccountRef } from './gscAccount.js';
@@ -139,8 +139,12 @@ export function fetchHostedGscSync(input: {
         latestFinalDate ?? null, Date.now());
 }
 
-export async function syncSearch(input: ReturnType<typeof gscSyncInput.parse>, context: PluginInvocationContext, publish: (siteId: string) => void) {
+export async function syncSearch(input: ReturnType<typeof gscSyncInput.parse>, context: PluginInvocationContext, publish: (siteId: string) => void): Promise<JsonValue> {
     const { value: site } = await readSite(input.siteId, context, true);
+    if (!context.services.growthPlacement) throw new PluginError({ code: 'gsc_placement_unavailable' });
+    const placement = await context.services.growthPlacement.read(site.id, { signal: context.signal });
+    if (placement?.placement.kind === 'cloud') return { skipped: 'cloud_placement' as const };
+    if (placement?.placement.kind === 'moving') return { skipped: 'placement_moving' as const };
     const db = await openSeoDatabase(context);
     const { signal } = context;
     const property = site.gscProperty ?? '';

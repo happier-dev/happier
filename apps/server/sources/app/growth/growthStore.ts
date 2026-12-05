@@ -37,6 +37,7 @@ export const growthRowSchema = z.discriminatedUnion('kind', [
 const rowSchema = growthRowSchema;
 const storedRowSchema = z.object({ v: z.literal(1), row: rowSchema });
 const placementRevisionSchema = z.number().int().positive();
+export const growthPlacementRecordSchema = z.object({ revision: placementRevisionSchema, placement: placementSchema });
 const placementRefusalSchema = z.object({
     ok: z.literal(false),
     error: z.enum(['placement_conflict', 'import_required', 'destination_unavailable']),

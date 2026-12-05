@@ -575,6 +575,9 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
         input: PublicOAuthClientRequest,
         options?: Readonly<{ signal?: AbortSignal }>,
     ): ReturnType<NonNullable<PluginConnectedAccountRuntimeConfiguration['getPublicOAuthClient']>>;
+    exchangeConfidentialOAuth?(input: Parameters<NonNullable<PluginConnectedAccountRuntimeConfiguration['exchangeConfidentialOAuth']>>[0]
+        & Readonly<{ target: ConnectedAccountConfigurationTarget }>,
+        options?: Readonly<{ signal?: AbortSignal }>): ReturnType<NonNullable<PluginConnectedAccountRuntimeConfiguration['exchangeConfidentialOAuth']>>;
     replace(input: Readonly<{
         target: ConnectedAccountConfigurationTarget;
         expectedRevision: string | null;
@@ -790,6 +793,15 @@ export function createConnectedAccountConfigurationOwner(params: Readonly<{
                     clientId: selected.clientId, scopes: Object.freeze([...selected.scopes]),
                 });
             },
+            ...(params.exchangeConfidentialOAuth ? { async exchangeConfidentialOAuth(
+                request: Parameters<NonNullable<PluginConnectedAccountRuntimeConfiguration['exchangeConfidentialOAuth']>>[0],
+                options?: Readonly<{ signal?: AbortSignal }>,
+            ) {
+                options?.signal?.throwIfAborted();
+                if (!await owner.isCurrent(snapshot)) throw new ConnectedAccountConfigurationError(
+                    'connected_account_configuration_stale', 'Connected-account configuration is no longer current');
+                return params.exchangeConfidentialOAuth!({ ...request, target: input.target }, options);
+            } } : {}),
             async getSecret(fieldId, options) {
                 if (!secretFields.has(fieldId)) {
                     throw new ConnectedAccountConfigurationError(

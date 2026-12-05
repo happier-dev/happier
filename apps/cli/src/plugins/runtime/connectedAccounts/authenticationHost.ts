@@ -100,6 +100,24 @@ export function createCredentialedConnectedAccountAuthenticationHost(input: Read
     const readHomeFeatures = input.readHomeFeatures;
     const createRuntime = (selected: ConnectedAccountPortableRuntimeLease): CredentialedConnectedAccountAuthenticationRuntime => {
         const configuration = createConnectedAccountConfigurationOwner({ ...persistence.configuration,
+            async exchangeConfidentialOAuth(request, options) {
+                const response = await axios.post(`${input.serverHttpBaseUrl}/v1/connect/qualified/oauth/token`, {
+                    service: selected.ref, modeId: request.target.modeId,
+                    clientId: request.clientId, grant: request.grant,
+                }, { headers: { authorization: `Bearer ${input.credentials.token}` }, signal: options?.signal,
+                    maxRedirects: 0, validateStatus: () => true });
+                const data: unknown = response.data;
+                if (response.status !== 200 || !data || typeof data !== 'object'
+                    || !('accessToken' in data) || typeof data.accessToken !== 'string'
+                    || !('refreshToken' in data) || typeof data.refreshToken !== 'string'
+                    || !('expiresAtMs' in data) || typeof data.expiresAtMs !== 'number') {
+                    const code = data && typeof data === 'object' && 'error' in data && typeof data.error === 'string'
+                        ? data.error : 'connected_account_configuration_unavailable';
+                    throw Object.assign(new Error(code), { code });
+                }
+                return { accessToken: data.accessToken, refreshToken: data.refreshToken,
+                    expiresAtMs: data.expiresAtMs };
+            },
             ...(readHomeFeatures ? { async readPublicOAuthClient(request: Parameters<typeof readHomePublicOAuthClient>[1], options?: { signal?: AbortSignal }) {
                 const features = await readHomeFeatures();
                 options?.signal?.throwIfAborted();

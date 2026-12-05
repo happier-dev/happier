@@ -7,6 +7,7 @@ import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudA
     readNextCloudAutomationRunDeadline, settleCloudAutomationRun, startCloudAutomationRun,
     type CloudAutomationClaim } from '@/app/automations/automationCloudClaimService';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
+import { exchangeGscOAuthGrant, readGscOAuthWebClient } from '@/app/growth/gscOAuth';
 import { mintGrowthWorkerSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
 import type { GrowthWorkerSecretPurpose } from '@/app/account/savedSecrets/admittedSecretUse';
 import { readHostedWorkerSavedSecretInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
@@ -293,11 +294,20 @@ async function executeGscSync(job: GscSyncJob, env: NodeJS.ProcessEnv, signal: A
         const latestFinalDate = previousValue && typeof previousValue === 'object' && !Array.isArray(previousValue)
             && 'latestFinalDate' in previousValue && typeof previousValue.latestFinalDate === 'string'
             ? previousValue.latestFinalDate : undefined;
-        const { exchangeGscServiceAccountToken, parseHostedGscServiceAccount } = await import('@happier-dev/plugins-seo/hosted');
+        const { exchangeGscServiceAccountToken, parseHostedGscCredential } = await import('@happier-dev/plugins-seo/hosted');
         const { createFetchPluginHttpRuntime } = await import('@happier-dev/cli-common/plugins/http');
-        const serviceAccount = parseHostedGscServiceAccount(grant.value.secretValue);
-        const accessToken = await exchangeGscServiceAccountToken({ ...serviceAccount,
-            http: createFetchPluginHttpRuntime(globalThis.fetch), signal });
+        const credential = parseHostedGscCredential(grant.value.secretValue);
+        let accessToken: string;
+        if (credential.kind === 'oauth') {
+            const client = readGscOAuthWebClient(process.env);
+            if (!client || client.clientId !== credential.clientId) throw new PluginError({ code: 'reconnect_required' });
+            const token = await exchangeGscOAuthGrant({ client, grant: { kind: 'refreshToken',
+                refreshToken: credential.refreshToken }, fetcher: globalThis.fetch, signal });
+            accessToken = token.accessToken;
+        } else {
+            accessToken = await exchangeGscServiceAccountToken({ ...credential,
+                http: createFetchPluginHttpRuntime(globalThis.fetch), signal });
+        }
         const value = await entry.execute(parsed.data, accessToken, signal, latestFinalDate);
         signal.throwIfAborted();
         const rows = [

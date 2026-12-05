@@ -145,6 +145,81 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
     }
 });
 
+it('exchanges Google OAuth on Home and refreshes a consented Cloud Search Console secret', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
+    const stranger = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
+    const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+    const strangerToken = await createAccountTokenForTests(stranger.id, { kind: 'account', authority: 'present_user' });
+    const client = { clientId: 'home-gsc-web', clientSecret: 'home-only-gsc-secret' };
+    harness.resetEnv({ HAPPIER_GSC_OAUTH_WEB_CLIENT: JSON.stringify(client) });
+    const store = createHostedGrowthStore(owner.id);
+    const siteId = randomUUID();
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    async function saveSecret(consented: boolean) {
+        const resourceId = randomUUID();
+        await db.savedSecretResource.create({ data: {
+            id: resourceId, ownerAccountId: owner.id, displayName: 'Google Search Console', kind: 'token', revision: 1,
+            encryptionMode: 'plain', storedContent: encodeSensitiveContentForAtRestStorage({
+                contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+                content: { t: 'plain', v: { v: 1, name: 'Google Search Console', kind: 'token',
+                    value: JSON.stringify({ type: 'oauth', clientId: client.clientId, refreshToken: 'refresh-gsc' }),
+                    hostedWorkerConsents: consented ? [{ service: 'always_on', purpose: 'growth_gsc_sync' }] : [],
+                } }, contentSchema: SavedSecretResourceStoredContentV1Schema,
+            }),
+        } });
+        return { resourceId, revision: 1 };
+    }
+    const secret = await saveSecret(true);
+    const unconsented = await saveSecret(false);
+    const today = new Date().toISOString().slice(0, 10);
+    const provider = vi.fn<typeof fetch>(async (url, init) => {
+        if (String(url) === 'https://oauth2.googleapis.com/token') {
+            const form = Object.fromEntries(new URLSearchParams(init?.body as string));
+            expect(form.client_secret).toBe(client.clientSecret);
+            if (form.grant_type === 'authorization_code') return Response.json({ access_token: 'code-access',
+                refresh_token: 'refresh-gsc', token_type: 'Bearer', expires_in: 3600,
+                scope: 'https://www.googleapis.com/auth/webmasters.readonly' });
+            expect(form).toMatchObject({ grant_type: 'refresh_token', refresh_token: 'refresh-gsc' });
+            return Response.json({ access_token: 'hosted-access', token_type: 'Bearer', expires_in: 3600 });
+        }
+        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer hosted-access');
+        const { dimensions } = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
+        return Response.json({ rows: [{ keys: [dimensions[0] === 'date' ? today : 'growth'],
+            clicks: 1, impressions: 2, ctr: 0.5, position: 1 }] });
+    });
+    vi.stubGlobal('fetch', provider);
+    const worker = startGrowthWorker({ env: { HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 30,
+        supporter: null, plans: [{ id: 'pro', name: 'Pro', limits: { sessionRetentionDays: null,
+            subagentRetentionDays: null, toolOutputRetentionDays: null, pinnedSessions: null,
+            artifactStorageBytes: null, growthGscSyncsPerMonth: 31 },
+            prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
+        teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [] },
+    }) } });
+    const bearer = (value: string) => ({ authorization: `Bearer ${value}` });
+    const exchange = (value: string, clientId = client.clientId) => app.inject({ method: 'POST',
+        url: '/v1/connect/qualified/oauth/token', headers: bearer(value), payload: { service: {
+            pluginId: 'happier.seo', localId: 'gsc' }, modeId: 'oauth', clientId,
+            grant: { kind: 'authorizationCode', code: 'code', verifier: 'verifier',
+                redirectUri: 'https://worker.example/oauth/connected-account/callback' } } });
+    const sync = (value: string, selected = secret) => app.inject({ method: 'POST',
+        url: `/v1/growth/sites/${siteId}/gsc-sync`, headers: bearer(value),
+        payload: { gscProperty: 'sc-domain:example.com', secret: selected } });
+    try {
+        expect((await exchange('')).statusCode).toBe(401);
+        expect((await exchange(token, 'other-client')).statusCode).toBe(403);
+        expect((await exchange(token)).json()).toMatchObject({ accessToken: 'code-access', refreshToken: 'refresh-gsc' });
+        expect((await sync(strangerToken)).statusCode).toBe(409);
+        expect((await sync(token, unconsented)).json()).toEqual({ ok: false, error: 'hosted_worker_use_not_allowed' });
+        const synced = await sync(token);
+        expect(synced.statusCode, synced.body).toBe(200);
+        expect(synced.json()).toMatchObject({ ok: true, dailyRows: 1 });
+    } finally {
+        await worker.stop();
+        vi.unstubAllGlobals();
+        harness.resetEnv();
+    }
+});
+
 it('authenticates and completes revision-bound moves in both directions for the site owner', async () => {
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
     const stranger = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
@@ -158,6 +233,13 @@ it('authenticates and completes revision-bound moves in both directions for the 
     const foreign = await db.machine.create({ data: { id: randomUUID(), accountId: stranger.id, metadata: 'test' } });
     const cloud = { kind: 'cloud' } as const;
     await store.createPlacement(siteId, machine);
+    const read = (token?: string) => app.inject({
+        method: 'GET', url: `/v1/growth/sites/${siteId}/placement`,
+        headers: token ? { authorization: `Bearer ${token}` } : undefined,
+    });
+    expect((await read()).statusCode).toBe(401);
+    expect((await read(strangerToken)).json()).toEqual({ placement: null });
+    expect((await read(ownerToken)).json()).toEqual({ placement: { revision: 1, placement: machine } });
     const post = (payload: object, token?: string) => app.inject({
         method: 'POST', url: `/v1/growth/sites/${siteId}/placement`, payload,
         headers: token ? { authorization: `Bearer ${token}` } : undefined,
@@ -173,6 +255,7 @@ it('authenticates and completes revision-bound moves in both directions for the 
     const cloudImport = { ...toCloud, transfer: { kind: 'cloud', revision: 2, rows } };
     expect((await post(cloudImport, strangerToken)).statusCode).toBe(409);
     expect((await post(cloudImport, ownerToken)).json()).toEqual({ ok: true, revision: 3, placement: cloud });
+    expect((await read(ownerToken)).json()).toEqual({ placement: { revision: 3, placement: cloud } });
     expect(await store.listSiteRows(siteId, 'finding', { take: 10 })).toEqual(rows);
 
     const toMachine = { revision: 3, destination: machine };

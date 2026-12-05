@@ -39,6 +39,13 @@ export type ConnectedAccountRuntimeConfiguration = Readonly<{
     getPublicOAuthClient?(
         options?: Readonly<{ signal?: AbortSignal }>,
     ): Promise<Readonly<{ clientId: string; scopes: readonly string[] }> | null>;
+    exchangeConfidentialOAuth?(input: Readonly<{
+        clientId: string;
+        grant: Readonly<{ kind: 'authorizationCode'; code: string; verifier: string; redirectUri: string }>
+            | Readonly<{ kind: 'refreshToken'; refreshToken: string }>;
+    }>, options?: Readonly<{ signal?: AbortSignal }>): Promise<Readonly<{
+        accessToken: string; refreshToken: string; expiresAtMs: number;
+    }>>;
     getSecret(
         fieldId: string,
         options?: Readonly<{ signal?: AbortSignal }>,

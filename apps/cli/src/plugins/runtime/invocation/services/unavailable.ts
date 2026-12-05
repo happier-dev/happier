@@ -42,6 +42,7 @@ import type { ScopedSettingsService, SettingsService } from '@happier-dev/plugin
 import type { ExecSystemToolServiceV1 } from '@/plugins/runtime/exec/privateContract';
 import type { PluginStorePaths } from '@/plugins/store/paths';
 import type { HostRuntimeLimitMeasurementRecorder } from '@/agent/runtime/state/runtimeLimitMeasurement';
+import { bindGrowthPlacement } from './growthPlacement';
 import {
     createStablePluginStorageService,
     type StablePluginAccountStorageHost,
@@ -1191,5 +1192,6 @@ export function createPluginInvocationServicesFromDescriptors(
                 });
         },
         ...services,
+        ...(seed.requesterAccount ? { growthPlacement: bindGrowthPlacement(seed) } : {}),
     });
 }

@@ -1,5 +1,6 @@
 export const SEO_PLUGIN_ID = 'happier.seo';
 export const GSC_SERVICE = 'gsc';
+export const GSC_OAUTH_SCOPE = 'https://www.googleapis.com/auth/webmasters.readonly';
 export const gscServiceRef = { pluginId: SEO_PLUGIN_ID, localId: GSC_SERVICE } as const;
 export const PRODUCT_CONTEXT_PATH = '.agents/product-marketing.md';
 export const SEO_ACTION_IDS = {

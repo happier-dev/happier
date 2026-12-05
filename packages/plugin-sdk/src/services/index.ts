@@ -433,6 +433,9 @@ export interface PluginServices {
     /** Present for daemon background work that can observe external delivery. */
     readonly reportAutomationReplyDelivered?: ReportAutomationReplyDeliveredService;
     readonly connectedAccounts: ConnectedAccountsService;
+    /** Home-owned placement for the invocation's admitted requester Account. */
+    readonly growthPlacement?: Readonly<{ read(siteId: string, options?: Readonly<{ signal?: AbortSignal }>): Promise<
+        Readonly<{ revision: number; placement: Readonly<{ kind: 'cloud' | 'machine' | 'moving' }> }> | null> }>;
     readonly actions: ActionsService;
     readonly targetedContributions: TargetedContributionsService;
     readonly interactions: InteractionsService;

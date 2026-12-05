@@ -13,6 +13,12 @@ export const INTEGRATIONS_SERVER_CONFIG = defineServerConfigRegistry({
         description: 'Public OAuth client IDs keyed by qualified Connected Account service and authentication mode. Use null for a mode’s declared scopes, or provide the exact registered scope IDs.',
         docs: 'self-hosting/env#public-oauth-clients',
     },
+    HAPPIER_GSC_OAUTH_WEB_CLIENT: {
+        type: 'json', sensitivity: 'secret', apply: 'live', editable: 'home',
+        section: 'server', group: 'connectedServices',
+        description: 'Google Search Console confidential web OAuth client with clientId and clientSecret. The secret stays on Home.',
+        docs: 'self-hosting/env#google-search-console-web-oauth-client',
+    },
     // Live Activity remote updates.
     HAPPIER_LIVE_ACTIVITY_REMOTE_UPDATES_ENABLED: {
         type: 'boolean',
