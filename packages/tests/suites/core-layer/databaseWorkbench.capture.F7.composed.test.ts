@@ -29,8 +29,14 @@ import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/m
 import { OpenProjectResultV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
 import { SCM_WORKTREE_REMOVE_AUTHORIZATION_TOKEN, ScmWorktreeRemoveResponseSchema } from '@happier-dev/protocol/scm/worktrees';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { SESSION_INPUT_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SessionTranscriptGetResultSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
+import { SessionInputHandoffResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputHandoffV1';
+import { MachineResourcesPolicyGetResultV1Schema, MachineResourcesPolicyMutationResultV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { buildDatabaseFindingBriefV1 } from '../../../plugins/database-workbench/src/insights/brief';
 import { installDatabaseCapturePluginFixture, startDatabaseWorkbenchAgent, startDatabaseWorkbenchInsightsFixture } from '../../src/testkit/databaseWorkbench';
+import { FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS } from '../../src/testkit/fakeClaude';
 import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -89,6 +95,18 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
     const serviceName = 'capture';
     const target = fixture.targets.selected;
     const pluginId = DATABASE_CAPTURE_RESOURCE_REF_V1.pluginId;
+    // This disposable Machine retains a small trace fixture. Preserve the Machine
+    // quota path, with the same test reserve used by the F16 collector journey.
+    const policy = await fixture.owner.execute('machines.resources.policy.get', fixture.machine.target);
+    if (!policy.ok) throw new Error(`F7 Machine resource policy read refused (${policy.errorCode})`);
+    const resources = MachineResourcesPolicyGetResultV1Schema.parse(policy.result);
+    if (resources.status !== 'ready') throw new Error(`F7 Machine resource policy unavailable (${resources.status})`);
+    const reserve = await fixture.owner.executeReviewed('machines.resources.policy.set', {
+      ...fixture.machine.target, expectedRevision: resources.revision,
+      patch: { alerts: { disk: { threshold: { freeFraction: 0.01 } } } },
+    }, { presentUserConfirmation: { actionId: 'machines.resources.policy.set' } });
+    if (!reserve.ok) throw new Error(`F7 Machine disk reserve refused (${reserve.errorCode})`);
+    expect(MachineResourcesPolicyMutationResultV1Schema.parse(reserve.result)).toMatchObject({ status: 'applied' });
     await installDatabaseCapturePluginFixture({ testDir, daemonPort: fixture.machine.daemon.state.httpPort,
       controlToken: fixture.machine.daemon.state.controlToken });
     const project = { serverId: fixture.serverId, machineId: fixture.machine.target.machineId, projectId: target.projectKey };
@@ -276,7 +294,8 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       expect(waterfall.repeatedQueries[0]?.observationIds).toEqual(expect.arrayContaining(queries.items.map(row => row.id)));
       expect(waterfall.repeatedQueries[0]?.observationIds).toHaveLength(3);
       const queryId = queries.items[0]!.id;
-      agent = await startDatabaseWorkbenchAgent(fixture, testDir);
+      const captureSession = await startDatabaseWorkbenchAgent(fixture, testDir);
+      agent = captureSession;
       {
         const page = { limit: 20 };
         const selected = { source, databaseTarget };
@@ -336,6 +355,27 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       expect(appWaterfall).toMatchObject({ ok: true, traceId,
         logCorrelations: expect.arrayContaining([expect.objectContaining({ logId: ordersLog?.id, traceId })]),
       });
+      const finding = appWaterfall.ok && appWaterfall.findings?.find(row => row.kind === 'suspected_n_plus_one');
+      if (!finding) throw new Error('F7 recorded request omitted its N+1 finding at the person boundary');
+      const brief = buildDatabaseFindingBriefV1(finding);
+      const handoff = await fixture.owner.execute(SESSION_INPUT_HANDOFF_ACTION_ID_V1, {
+        v: 1, sessionChoice: { kind: 'existing', session: captureSession.sessionId }, delivery: 'send',
+        input: { text: brief.text, forgeEvidence: brief.evidence }, idempotencyKey: randomUUID(),
+      });
+      if (!handoff.ok) throw new Error(`F7 finding handoff refused (${handoff.errorCode})`);
+      expect(SessionInputHandoffResultV1Schema.parse(handoff.result)).toMatchObject({
+        kind: 'sendResult', session: { sessionId: captureSession.sessionId }, result: { status: 'accepted' },
+      });
+      await waitFor(async () => {
+        const transcript = await fixture.owner.execute('session.transcript.get', {
+          sessionId: captureSession.sessionId, roles: ['user'], includeStructuredPayload: true,
+        });
+        if (!transcript.ok) throw new Error(`F7 transcript refused (${transcript.errorCode})`);
+        const result = SessionTranscriptGetResultSchema.parse(transcript.result);
+        return result.ok && !('projection' in result) && result.items.some(item =>
+          item.text?.includes(finding.title) && JSON.stringify(item).includes(finding.evidenceIdentity));
+      }, { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS,
+        context: 'F7 selected Capture finding and its evidence reach the Agent Session' });
       expect(JSON.stringify({ queries, waterfall })).not.toContain('must-be-masked');
       extendedObserving = { requests: 1, executions: 3, retainedWireQueries: queries.items.filter(row => row.source === 'wire').length };
     }
