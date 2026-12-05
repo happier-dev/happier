@@ -9477,6 +9477,16 @@ Current Automation transports use V3 directly; there is no V2 route, API-epoch p
 representability adapter or older-component update-required fallback. This does not
 remove the canonical Automation feature gate or Account authorization.
 
+V3 worker assignment requests accept `includeLegacyBackfillPending=true` to
+probe retained definitions and `false` to skip the probe and omit the response
+flag. Requests without the option still receive the flag. The daemon requests
+the probe until its startup backfill decision is made.
+
+Event stored-definition reads use one committed snapshot for the Account mode,
+catalog revision and definitions. An absent catalog row is revision zero for
+both reads and watcher catalog status reports. The first visible source change
+creates revision one through the existing mutation path.
+
 The strict V3 definition query accepts an explicit `details: true` private-page
 request. Its request, selection and response envelopes are closed; existing
 definition and stored-content readers retain their current policies. The page

@@ -15,7 +15,9 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { logger } from "@/utils/logging/log";
-import { withWebLatencyTrace } from "@/utils/webLatencyTrace";
+import { AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1 } from "@happier-dev/protocol/automations/event";
+import { registerAutomationEventRoutes } from "@/app/api/routes/automations/registerAutomationEventRoutes";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { ensureAutomationEventCatalogStateTx } from "./automationCrudService";
 import { transitionDeploymentInTx } from '@/app/deployments/deploymentService';
 import { computeDeploymentTransitionRequestDigestV1, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
@@ -540,44 +542,64 @@ describe("Automation Event stored-definition projection", () => {
         } as const;
     }
 
-    it("initializes an uncreated catalog once so an empty observer can park and later see its first source", async () => {
+    it("reads an empty catalog without writes and observes the first source at revision one", async () => {
         await seed(0, null);
-        const read = (knownRevision?: string) => readAutomationEventStoredDefinitionsV1({
-            accountId: ACCOUNT_ID,
-            caller,
-            input: { transport: { kind: "checkpointedPull" }, ...(knownRevision === undefined ? {} : { knownRevision }) },
-        });
-        const previousLogLevel = logger.level;
-        logger.level = "trace";
-        const catalogOperations: string[] = [];
-        const trace = vi.spyOn(logger, "trace").mockImplementation((record: unknown) => {
-            if (typeof record === "object" && record !== null && "phase" in record
-                && typeof record.phase === "string" && record.phase.startsWith("db.AutomationEventCatalogState.")) {
-                catalogOperations.push(record.phase);
+        await withAuthenticatedTestApp(app => registerAutomationEventRoutes(app, {
+            verifyPublisher: async () => ({ machineId: MACHINE_ID, installationId: MACHINE_INSTALLATION_ID }),
+        }), async app => {
+            const read = async (knownRevision?: string) => {
+                const response = await app.inject({
+                    method: "POST",
+                    url: AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1,
+                    headers: { "x-test-user-id": ACCOUNT_ID },
+                    payload: {
+                        v: 1,
+                        caller: {
+                            pluginId: PLUGIN_ID,
+                            occurrenceId: "test-catalog-read",
+                            sourceCustody: caller.sourceCustody,
+                            materialization: { machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID, pluginId: PLUGIN_ID },
+                        },
+                        input: { transport: { kind: "checkpointedPull" }, knownRevision },
+                    },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                return response.json();
+            };
+            const previousLogLevel = logger.level;
+            logger.level = "trace";
+            const databasePhases: string[] = [];
+            const trace = vi.spyOn(logger, "trace").mockImplementation((record: unknown) => {
+                if (typeof record === "object" && record !== null && "phase" in record
+                    && typeof record.phase === "string" && record.phase.startsWith("db.")) {
+                    databasePhases.push(record.phase);
+                }
+            });
+            try {
+                await expect(read())
+                    .resolves.toMatchObject({ kind: "page", revision: "0", definitions: [], nextCursor: null });
+                expect(databasePhases).toContain("db.AutomationEventCatalogState.findUnique");
+                expect(databasePhases.filter(phase =>
+                    /^db\.[^.]+\.(?:create|update|upsert|delete|\$executeRaw)/.test(phase))).toEqual([]);
+            } finally {
+                trace.mockRestore();
+                logger.level = previousLogLevel;
             }
+            await expect(read("0")).resolves.toMatchObject({ kind: "unchanged", revision: "0" });
+            await expect(db.automationEventCatalogState.findUnique({ where: { accountId: ACCOUNT_ID } })).resolves.toBeNull();
+            await inTx(async tx => {
+                await tx.automation.create({ data: automationDefinition(1) });
+                await tx.automationTrigger.create({ data: automationTrigger(1) });
+                await ensureAutomationEventCatalogStateTx({ tx, accountId: ACCOUNT_ID, projectionChanged: true });
+                // A concurrent read while the first revision and source are still uncommitted.
+                await expect(read()).resolves.toMatchObject({ kind: "page", revision: "0", definitions: [], nextCursor: null });
+            });
+            await expect(db.automationEventCatalogState.findUnique({ where: { accountId: ACCOUNT_ID } }))
+                .resolves.toMatchObject({ eventSourceDefinitionsRevision: 1n });
+            await expect(read("0")).resolves.toMatchObject({ kind: "page", revision: "1", nextCursor: null,
+                definitions: [{ triggerId: triggerId(1) }] });
+            await expect(read("1")).resolves.toMatchObject({ kind: "unchanged", revision: "1" });
         });
-        try {
-            await expect(withWebLatencyTrace("req-initialeventcatalog", () => read()))
-                .resolves.toMatchObject({ kind: "page", revision: "0", definitions: [], nextCursor: null });
-            expect(catalogOperations).toEqual([
-                "db.AutomationEventCatalogState.findUnique",
-                "db.AutomationEventCatalogState.upsert",
-            ]);
-        } finally {
-            trace.mockRestore();
-            logger.level = previousLogLevel;
-        }
-        await expect(read("0")).resolves.toMatchObject({ kind: "unchanged", revision: "0" });
-        expect(await db.automationEventCatalogState.findUnique({ where: { accountId: ACCOUNT_ID } }))
-            .toMatchObject({ eventSourceDefinitionsRevision: 0n });
-        await inTx(async tx => {
-            await tx.automation.create({ data: automationDefinition(1) });
-            await tx.automationTrigger.create({ data: automationTrigger(1) });
-            await ensureAutomationEventCatalogStateTx({ tx, accountId: ACCOUNT_ID, projectionChanged: true });
-        });
-        await expect(read("0")).resolves.toMatchObject({ kind: "page", revision: "1", nextCursor: null,
-            definitions: [{ triggerId: triggerId(1) }] });
-        await expect(read("1")).resolves.toMatchObject({ kind: "unchanged", revision: "1" });
     });
 
     it("does not initialize an uncreated catalog for a refused watcher", async () => {

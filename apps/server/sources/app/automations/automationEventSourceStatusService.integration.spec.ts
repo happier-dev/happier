@@ -1507,24 +1507,28 @@ describe("Automation Event source status", () => {
         ]));
     });
 
-    it("does not let the first catalog report create an absent catalog revision", async () => {
+    it("accepts a current revision-zero report without creating a catalog revision", async () => {
         await seed({ catalogState: false });
 
+        const input = {
+            kind: "catalogReconciliation",
+            scope: { kind: "checkpointedPull" },
+            observedRevision: "0",
+            adoptedRevision: "0",
+            state: "current",
+            scanStartedAt: 1_723_247_200_000,
+            nextRetryAt: null,
+        };
         await expect(reportAutomationEventSourceStatusV1({
             accountId: ACCOUNT_ID,
             caller,
-            input: {
-                kind: "catalogReconciliation",
-                scope: { kind: "checkpointedPull" },
-                observedRevision: "0",
-                adoptedRevision: "0",
-                state: "current",
-                scanStartedAt: 1_723_247_200_000,
-                nextRetryAt: null,
-            },
-        })).rejects.toMatchObject({ code: "catalog_state_unavailable" });
+            input: { ...input, observedRevision: "1", adoptedRevision: "1" },
+        })).rejects.toMatchObject({ code: "catalog_revision_ahead" });
+        await expect(reportAutomationEventSourceStatusV1({ accountId: ACCOUNT_ID, caller, input })).resolves.toEqual({});
 
-        await expect(db.automationEventSourceCatalogStatus.count()).resolves.toBe(0);
+        await expect(db.automationEventSourceCatalogStatus.findFirst({ where: { accountId: ACCOUNT_ID } }))
+            .resolves.toMatchObject({ observedRevision: 0n, adoptedRevision: 0n, state: "current" });
+        await expect(db.automationEventCatalogState.findUnique({ where: { accountId: ACCOUNT_ID } })).resolves.toBeNull();
     });
 
     it.each(["active", "disabled", "revoked", "routeRevoked"] as const)("accepts durable-push source status from its current monitoring target while the route is %s", async availability => {

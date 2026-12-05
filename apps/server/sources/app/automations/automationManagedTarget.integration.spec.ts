@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyInstance } from 'fastify';
 import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationDefinitionDetailSchema,
     AutomationDefinitionListResponseSchema, AutomationDefinitionDetailsRequestSchema,
@@ -8,6 +8,7 @@ import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationDefinitionDetailSche
 import { backfillAutomationManagedTargetsV1 } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { db } from '@/storage/db';
+import { logger } from '@/utils/logging/log';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -77,7 +78,7 @@ async function createManagedTargetBackfillBoundary(app: FastifyInstance) {
 
 describe('managed Automation target custody (SQLite)', () => {
     let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'automgt1-' }); });
+    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'automgt1-', env: { HAPPIER_WEB_LATENCY_TRACE: '1' } }); });
     afterAll(async () => { await harness?.close(); });
 
     it('pages all unknown definitions through real cursors once and writes zero on the second startup', async () => {
@@ -277,14 +278,31 @@ describe('managed Automation target custody (SQLite)', () => {
             }),
         }), async app => {
             const headers = { 'x-test-user-id': accountId };
-            const fetchAssignments = async () => {
-                const response = await app.inject({
-                    method: 'GET',
-                    url: `/v3/automations/worker/assignments?machineId=${encodeURIComponent(machineId)}`,
-                    headers,
+            const fetchAssignments = async (includeLegacyBackfillPending?: boolean) => {
+                const query = new URLSearchParams({ machineId });
+                if (includeLegacyBackfillPending !== undefined) {
+                    query.set('includeLegacyBackfillPending', String(includeLegacyBackfillPending));
+                }
+                const previousLogLevel = logger.level;
+                logger.level = 'trace';
+                let legacyExistenceReads = 0;
+                const trace = vi.spyOn(logger, 'trace').mockImplementation((record: unknown) => {
+                    if (typeof record === 'object' && record !== null && 'phase' in record
+                        && record.phase === 'db.Automation.findFirst') legacyExistenceReads++;
                 });
-                expect(response.statusCode, response.body).toBe(200);
-                return response.json() as Record<string, unknown>;
+                try {
+                    const response = await app.inject({
+                        method: 'GET',
+                        url: `/v3/automations/worker/assignments?${query}`,
+                        headers,
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                    expect(legacyExistenceReads).toBe(includeLegacyBackfillPending === false ? 0 : 2);
+                    return response.json() as Record<string, unknown>;
+                } finally {
+                    trace.mockRestore();
+                    logger.level = previousLogLevel;
+                }
             };
 
             // Indexed current definition only -> no boot backfill scan needed.
@@ -298,7 +316,11 @@ describe('managed Automation target custody (SQLite)', () => {
                     templateVersion: 1, templateCiphertext: JSON.stringify(recipe), managedTargetIndexed: false,
                 },
             });
-            expect((await fetchAssignments()).legacyBackfillPending).toBe(true);
+            const startup = await fetchAssignments(true);
+            expect(startup.legacyBackfillPending).toBe(true);
+            expect(await fetchAssignments()).toEqual(startup);
+            const { legacyBackfillPending: _pending, ...projection } = startup;
+            expect(await fetchAssignments(false)).toEqual(projection);
 
             // Resolve unindexed row -> back to false.
             await db.automation.update({ where: { id: unindexedId }, data: { managedTargetIndexed: true } });

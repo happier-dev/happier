@@ -762,7 +762,10 @@ export function registerAutomationV3Routes(
     app.get("/v3/automations/worker/assignments", {
         preHandler: app.authenticate,
         schema: {
-            querystring: z.object({ machineId: z.string().check(z.trim(), z.minLength(1)) }),
+            querystring: z.object({
+                machineId: z.string().check(z.trim(), z.minLength(1)),
+                includeLegacyBackfillPending: z.optional(z.enum(["true", "false"])),
+            }),
         },
     }, async (request, reply) => {
         if (!await resolveExactAutomationWorkerPublisher({
@@ -785,7 +788,10 @@ export function registerAutomationV3Routes(
                 recipeFeaturePolicy,
             }),
             getAutomationSettings({ accountId: request.userId }),
-            hasPendingAutomationBackfill(request.userId),
+            // Clients that omit the option still depend on the legacy flag.
+            request.query.includeLegacyBackfillPending === "false"
+                ? undefined
+                : hasPendingAutomationBackfill(request.userId),
         ]);
         if (!settings) return reply.code(404).send(null);
         return {
@@ -799,7 +805,7 @@ export function registerAutomationV3Routes(
             settings: {
                 maxActiveRunsPerMachine: settings.maxActiveRunsPerMachine,
             },
-            legacyBackfillPending,
+            ...(legacyBackfillPending === undefined ? {} : { legacyBackfillPending }),
         } satisfies z.infer<typeof AutomationV3WorkerAssignmentsResponseSchema>;
     });
 

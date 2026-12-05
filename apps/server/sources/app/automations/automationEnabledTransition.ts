@@ -24,6 +24,15 @@ export async function ensureAutomationEventCatalogStateTx(params: Readonly<{
     });
 }
 
+/** An absent catalog has the same revision as an initialized, empty catalog. */
+export async function readAutomationEventCatalogRevisionTx(tx: Tx, accountId: string): Promise<bigint> {
+    const catalog = await tx.automationEventCatalogState.findUnique({
+        where: { accountId },
+        select: { eventSourceDefinitionsRevision: true },
+    });
+    return catalog?.eventSourceDefinitionsRevision ?? 0n;
+}
+
 /** Apply the source and schedule effects of a locked definition's enablement change. */
 export async function applyAutomationEnabledTransitionTx(params: Readonly<{
     tx: Tx;

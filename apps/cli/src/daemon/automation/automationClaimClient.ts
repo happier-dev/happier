@@ -168,7 +168,11 @@ export function createAutomationClaimClient(params: {
       const body = { machineId: input.machineId };
       await axios.post(`${readBaseUrl()}${path}`, body, { headers: await workerHeaders({ method: 'POST', path, body }), timeout: 15_000 });
     },
-    async fetchAssignments(machineId: string, signal?: AbortSignal): Promise<AutomationWorkerAssignmentsResponse> {
+    async fetchAssignments(
+      machineId: string,
+      options?: Readonly<{ signal?: AbortSignal; includeLegacyBackfillPending?: boolean }>,
+    ): Promise<AutomationWorkerAssignmentsResponse> {
+      const { signal, includeLegacyBackfillPending } = options ?? {};
       const baseUrl = readBaseUrl();
       signal?.throwIfAborted();
       const [headers, lifecycleHeaders] = await Promise.all([
@@ -181,7 +185,7 @@ export function createAutomationClaimClient(params: {
           `${baseUrl}/v3/automations/worker/assignments`,
           {
             headers,
-            params: { machineId },
+            params: { machineId, ...(includeLegacyBackfillPending === undefined ? {} : { includeLegacyBackfillPending }) },
             signal,
             timeout: 15_000,
           },

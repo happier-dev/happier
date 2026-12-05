@@ -494,7 +494,7 @@ export function startAutomationWorker(params: {
     });
   };
 
-  let managedTargetBackfillStarted = false;
+  let managedTargetBackfillDecided = false;
   // This retained-row migration belongs to this admitted startup, never to
   // subsequent assignment refreshes, socket catch-up or the worker's claim/retry loop.
   const assertBackfillAccountCurrent = async () => {
@@ -507,8 +507,8 @@ export function startAutomationWorker(params: {
     }
   };
   const startManagedTargetBackfillOnce = () => {
-    if (managedTargetBackfillStarted || stopped || managedTargetBackfillCancellation.signal.aborted) return;
-    managedTargetBackfillStarted = true;
+    if (managedTargetBackfillDecided || stopped || managedTargetBackfillCancellation.signal.aborted) return;
+    managedTargetBackfillDecided = true;
     void backfillAutomationManagedTargetsV1({
       signal: managedTargetBackfillCancellation.signal,
       isCurrent: () => !stopped,
@@ -561,11 +561,14 @@ export function startAutomationWorker(params: {
         try {
           do {
             assignmentRefreshPending = false;
-            const response = await claimClient.fetchAssignments(params.machineId, cancellation.signal);
+            const response = await claimClient.fetchAssignments(params.machineId, {
+              signal: cancellation.signal,
+              includeLegacyBackfillPending: !managedTargetBackfillDecided,
+            });
             if (cancellation.signal.aborted || stopped || paused) return;
-            if (!managedTargetBackfillStarted) {
+            if (!managedTargetBackfillDecided) {
               if (response.legacyBackfillPending === false) {
-                managedTargetBackfillStarted = true;
+                managedTargetBackfillDecided = true;
               } else {
                 startManagedTargetBackfillOnce();
               }

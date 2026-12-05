@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { normalizePluginReleaseFactsV1 } from "@happier-dev/protocol/plugins/availability/v1";
 import { createPluginEventAutomationSetupResultV1JsonSchema } from "@happier-dev/protocol/automations/event-setup-result";
+import { AutomationSourceSelectorIdV1Schema, AutomationTriggerIdSchema, sealAutomationTriggerDefinitionStoredEnvelopeV1 } from "@happier-dev/protocol";
 import { AutomationEventActionHttpRequestSchemasV1 } from "@happier-dev/protocol/automations/event";
 import { db, getDbProviderFromEnv, initDbPostgres } from "@/storage/db";
 import { inTx, type Tx } from "@/storage/inTx";
@@ -9,6 +10,7 @@ import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { eventRouter } from "@/app/events/eventRouter";
 import { deleteAutomation, ensureAutomationEventCatalogStateTx } from "./automationCrudService";
 import { reportAutomationEventSourceStatusV1 } from "./automationEventSourceStatusService";
+import { readAutomationEventStoredDefinitionsV1 } from "./automationEventStoredDefinitionService";
 import { compactReleaseLessDeclarations, createReleaseLessDeclarationV1 } from "@/app/plugins/availability/currentDeclaration";
 
 const serverIdentityId = "srv_serialAuditAutomationStatusPg1";
@@ -407,6 +409,60 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("A
             update.payload.body.t === "automation-source-status-updated"
         ))).toHaveLength(2);
         expect(interleaved).toBe(true);
+    });
+
+    it("keeps an empty revision-zero page when the first source commits between revision and definition reads", async () => {
+        const input = await fixture();
+        await db.automation.update({ where: { id: input.automation.id }, data: { enabled: false } });
+        await db.automationEventCatalogState.delete({ where: { accountId: input.account.id } });
+        const read = () => readAutomationEventStoredDefinitionsV1({
+            accountId: input.account.id,
+            caller: input.caller,
+            input: { transport: { kind: "checkpointedPull" } },
+        });
+        let committed = false;
+        const initial = await observeTransactions(tx => {
+            const find = tx.automationEventCatalogState.findUnique.bind(tx.automationEventCatalogState);
+            tx.automationEventCatalogState.findUnique = (async (args: Parameters<typeof find>[0]) => {
+                const catalog = await find(args);
+                if (!committed) {
+                    expect(catalog).toBeNull();
+                    // Commit the source and its first revision on another connection after the
+                    // reader captured the revision, before it retrieves the matching definitions.
+                    await inTx(async peer => {
+                        await peer.automation.update({ where: { id: input.automation.id }, data: { enabled: true } });
+                        await peer.automationTrigger.update({
+                            where: { id: input.trigger.id },
+                            data: {
+                                definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+                                    mode: "plain",
+                                    binding: {
+                                        v: 1,
+                                        automationId: input.automation.id,
+                                        triggerId: AutomationTriggerIdSchema.parse(input.trigger.id),
+                                        triggerRevision: input.trigger.revision,
+                                        triggerKind: "pluginEvent",
+                                        eventRef: { pluginId, localId: eventLocalId },
+                                        sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(input.trigger.sourceSelectorId),
+                                    },
+                                    definition: { v: 1, sourceInstanceId: "first-source", sourceConfig: {},
+                                        displayLabel: "First source", filter: null, maximumObservationAgeMs: null },
+                                })),
+                            },
+                        });
+                        await ensureAutomationEventCatalogStateTx({ tx: peer, accountId: input.account.id, projectionChanged: true });
+                    });
+                    committed = true;
+                }
+                return catalog;
+            }) as unknown as typeof tx.automationEventCatalogState.findUnique;
+        }, read, false);
+
+        expect(committed).toBe(true);
+        expect(initial).toMatchObject({ kind: "page", revision: "0", definitions: [] });
+        await expect(read()).resolves.toMatchObject({
+            kind: "page", revision: "1", definitions: [{ triggerId: input.trigger.id }],
+        });
     });
 
     it("finishes an admitted catalog report and refuses its stale revision at the next admission", async () => {

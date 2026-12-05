@@ -21,6 +21,8 @@ import {
     type AutomationEventCallerV1,
 } from "./automationEventCurrentness";
 
+import { readAutomationEventCatalogRevisionTx } from "./automationEnabledTransition";
+
 const MAX_DATABASE_INT = 2_147_483_647;
 
 export type AutomationEventSourceStatusCallerV1 = AutomationEventCallerV1;
@@ -31,7 +33,6 @@ export class AutomationEventSourceStatusReportError extends Error {
         | "event_contribution_not_current"
         | "definition_not_current"
         | "observation_target_changed"
-        | "catalog_state_unavailable"
         | "catalog_revision_ahead"
         | "catalog_revision_not_current"
         | "durable_push_endpoint_context_unavailable"
@@ -400,11 +401,8 @@ async function reportCatalogStatus(params: CatalogStatusParams): Promise<void> {
         reporterMaterializationId: params.caller.materializationId,
         scopeKey,
     };
-    const [catalog, existing] = await Promise.all([
-        params.tx.automationEventCatalogState.findUnique({
-            where: { accountId: params.accountId },
-            select: { eventSourceDefinitionsRevision: true },
-        }),
+    const [currentRevision, existing] = await Promise.all([
+        readAutomationEventCatalogRevisionTx(params.tx, params.accountId),
         params.tx.automationEventSourceCatalogStatus.findUnique({
             where: {
                 accountId_eventPluginId_reporterMachineId_reporterMaterializationId_scopeKey:
@@ -423,8 +421,6 @@ async function reportCatalogStatus(params: CatalogStatusParams): Promise<void> {
             },
         }),
     ]);
-    if (!catalog) fail("catalog_state_unavailable");
-    const currentRevision = catalog.eventSourceDefinitionsRevision;
     const observedRevision = BigInt(params.input.observedRevision);
     const adoptedRevision = params.input.adoptedRevision === null
         ? null

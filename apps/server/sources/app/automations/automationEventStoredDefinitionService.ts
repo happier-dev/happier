@@ -7,12 +7,12 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
-import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { type DeclarationIntentIdentity } from "@/app/plugins/availability/declarationReadRows";
 import { listCurrentPluginWebhookEndpointTargetsTxV1 } from "@/app/plugins/webhooks/endpointStore";
 import { validateCurrentPluginWebhookInvocationReferenceTxV1 } from "@/app/plugins/webhooks/claimStore";
-import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { inTx, type Tx } from "@/storage/inTx";
+import { readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { inReadSnapshot, type Tx } from "@/storage/inTx";
 
 import {
     assertCurrentAutomationEventCallerMaterializationTx,
@@ -27,7 +27,7 @@ import {
     readAutomationTriggerDefinitionBinding,
     validateAutomationTriggerDefinitionEnvelopeOuterForMode,
 } from "./automationStoredContentRead";
-import { ensureAutomationEventCatalogStateTx } from "./automationCrudService";
+import { readAutomationEventCatalogRevisionTx } from "./automationEnabledTransition";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -326,9 +326,10 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
     if (webhookInvocationReference !== undefined && input.transport.kind !== "durablePush") {
         fail("durable_push_endpoint_context_unavailable");
     }
-    const serverIdentityId = await getOrCreateServerIdentityId(process.env);
+    const serverIdentityId = await readCurrentServerIdentityId();
+    if (serverIdentityId === null) fail("caller_materialization_not_current");
 
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         let callerVersion: string;
         let eventDeclarationRelease: AutomationEventDeclarationReleaseV1;
         let callerDeclarationIntent: DeclarationIntentIdentity | undefined;
@@ -390,16 +391,15 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
             durablePushEndpoints.map((endpoint) => [endpoint.webhookEndpointId, endpoint]),
         );
 
-        const accountFence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
-        if (accountFence.status !== "ready") fail("account_content_unavailable");
+        // Read the Account mode, catalog revision and envelopes from the same committed snapshot.
+        const account = await tx.account.findUnique({
+            where: { id: params.accountId },
+            select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
+        });
+        const currentness = account ? deriveAccountEncryptionCurrentnessFromRow(account) : null;
+        if (currentness?.status !== "ready") fail("account_content_unavailable");
 
-        // An admitted Account with no Automation writes still has a valid
-        // initial catalog. Its revision owner returns the initialized row.
-        const catalog = await tx.automationEventCatalogState.findUnique({
-            where: { accountId: params.accountId },
-            select: { eventSourceDefinitionsRevision: true },
-        }) ?? await ensureAutomationEventCatalogStateTx({ tx, accountId: params.accountId, projectionChanged: false });
-        const revision = catalog.eventSourceDefinitionsRevision.toString();
+        const revision = (await readAutomationEventCatalogRevisionTx(tx, params.accountId)).toString();
         const scope = scopeFingerprint({
             accountId: params.accountId,
             caller: params.caller,
@@ -600,7 +600,7 @@ export async function readAutomationEventStoredDefinitionsV1(params: Readonly<{
             if (binding === null) fail("definition_content_unavailable");
             const envelope = validateAutomationTriggerDefinitionEnvelopeOuterForMode({
                 raw: row.definitionEnvelope,
-                mode: accountFence.account.currentness.encryptionMode,
+                mode: currentness.currentness.encryptionMode,
                 binding,
             });
             if (envelope.kind !== "available") fail("definition_content_unavailable");

@@ -474,9 +474,9 @@ describe('F14: automationWorker perf cost contracts', () => {
   });
 
   it('W4-05: skips startup legacy/managedTarget backfill scans when /v3/automations/worker/assignments reports legacyBackfillPending: false, and runs them once when true', async () => {
-    const runBootCase = async (legacyBackfillPending: boolean) => {
+    const runBootCase = async (legacyBackfillPending?: boolean) => {
       const directory = await mkdtemp(join(tmpdir(), `w405-backfill-${legacyBackfillPending}-`));
-      let assignmentReads = 0;
+      const probeDemands: (string | null)[] = [];
       let legacySelectionQueries = 0;
       let managedTargetQueries = 0;
       let fallbackListQueries = 0;
@@ -485,7 +485,7 @@ describe('F14: automationWorker perf cost contracts', () => {
         res.setHeader('Content-Type', 'application/json');
         const url = new URL(req.url ?? '/', 'http://127.0.0.1');
         if (url.pathname === '/v3/automations/worker/assignments') {
-          assignmentReads += 1;
+          probeDemands.push(url.searchParams.get('includeLegacyBackfillPending'));
           res.end(JSON.stringify({
             assignments: [],
             settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE },
@@ -546,8 +546,8 @@ describe('F14: automationWorker perf cost contracts', () => {
       });
 
       try {
-        await waitFor(() => assignmentReads >= 1, 'initial worker-start assignments read');
-        if (legacyBackfillPending) {
+        await waitFor(() => probeDemands.length >= 1, 'initial worker-start assignments read');
+        if (legacyBackfillPending !== false) {
           await waitFor(
             () => legacySelectionQueries >= 1 && managedTargetQueries >= 1,
             'startup backfill scan queries when legacyBackfillPending is true',
@@ -557,7 +557,8 @@ describe('F14: automationWorker perf cost contracts', () => {
         }
         await worker.refreshAssignments();
         await pause(40);
-        return { assignmentReads, legacySelectionQueries, managedTargetQueries, fallbackListQueries };
+        expect(probeDemands).toEqual(['true', 'false']);
+        return { legacySelectionQueries, managedTargetQueries, fallbackListQueries };
       } finally {
         await worker.stop();
         server.closeAllConnections();
@@ -575,5 +576,6 @@ describe('F14: automationWorker perf cost contracts', () => {
     expect(ran.legacySelectionQueries).toBe(1);
     expect(ran.managedTargetQueries).toBe(1);
     expect(ran.fallbackListQueries).toBe(0);
+    expect(await runBootCase()).toEqual(ran);
   });
 });
