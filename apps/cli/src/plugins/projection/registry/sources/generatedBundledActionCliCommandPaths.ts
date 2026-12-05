@@ -516,6 +516,7 @@ export const BUNDLED_ACTION_CLI_COMMAND_PATHS: readonly ActionCliCommandPathDecl
   {"actionId":"teams.directory.sources.remove.preview","path":["teams","directory","sources","remove","preview"],"visibility":"canonical","pattern":["teams","directory","sources","remove","preview"]},
   {"actionId":"teams.directory.sources.remove","path":["teams","directory","sources","remove"],"visibility":"canonical","pattern":["teams","directory","sources","remove"]},
   {"actionId":"secrets.shared.list","path":["secrets","shared","list"],"visibility":"canonical","pattern":["secrets","shared","list"]},
+  {"actionId":"secrets.shared.hostedCredentials.list","path":["secrets","shared","hosted-credentials","list"],"visibility":"canonical","pattern":["secrets","shared","hosted-credentials","list"]},
   {"actionId":"secrets.shared.create","path":["secrets","shared","create"],"visibility":"canonical","pattern":["secrets","shared","create"]},
   {"actionId":"secrets.shared.promote","path":["secrets","shared","promote"],"visibility":"canonical","pattern":["secrets","shared","promote"]},
   {"actionId":"secrets.shared.grants.set","path":["secrets","shared","grants","set"],"visibility":"canonical","pattern":["secrets","shared","grants","set"]},
