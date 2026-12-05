@@ -1,5 +1,7 @@
+import { Platform } from 'react-native';
 import { MMKV } from 'react-native-mmkv';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { isDemoRuntimeInstalled } from './demoRuntimeInstallation';
 
 export { isDemoRuntimeInstalled } from './demoRuntimeInstallation';
@@ -43,6 +45,31 @@ function createMemoryStorage(): PersistenceStorage {
     };
 }
 
+function measureNativeStorage(storage: MMKV): PersistenceStorage {
+    return {
+        set(key, value) {
+            if (!syncPerformanceTelemetry.isEnabled()) return storage.set(key, value);
+            const startedAt = performance.now();
+            storage.set(key, value);
+            syncPerformanceTelemetry.recordDuration('sync.storage.mmkv.write', performance.now() - startedAt, {
+                ...(typeof value === 'string' ? { codeUnits: value.length } : {}),
+            });
+        },
+        getString(key) {
+            if (!syncPerformanceTelemetry.isEnabled()) return storage.getString(key);
+            const startedAt = performance.now();
+            const value = storage.getString(key);
+            syncPerformanceTelemetry.recordDuration('sync.storage.mmkv.read', performance.now() - startedAt, {
+                codeUnits: value?.length ?? 0,
+            });
+            return value;
+        },
+        delete: (key) => storage.delete(key),
+        getAllKeys: () => storage.getAllKeys(),
+        clearAll: () => storage.clearAll(),
+    };
+}
+
 function isWebRuntime(): boolean {
     return typeof window !== 'undefined' && typeof document !== 'undefined';
 }
@@ -80,7 +107,8 @@ export function getPersistenceStorage(): PersistenceStorage {
     }
     // Keep storage-scope bootstrap local here to avoid import-cycle TDZ hazards during Sync initialization.
     const storageScope = isWebRuntime() ? null : readScopedStorageScopeFromEnv();
-    persistedStorage = storageScope ? new MMKV({ id: getPersistenceStorageId() }) : new MMKV();
+    const storage = storageScope ? new MMKV({ id: getPersistenceStorageId() }) : new MMKV();
+    persistedStorage = Platform.OS === 'web' ? storage : measureNativeStorage(storage);
     return persistedStorage;
 }
 
