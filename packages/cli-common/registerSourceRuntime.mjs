@@ -2,14 +2,14 @@ import * as nodeModule from 'node:module';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as workers from 'node:worker_threads';
 
 function registerTsxWorkerTransforms(overrides) {
   // Repository source runtimes select synchronous Node hooks. Keep the
   // existing registration path on Node versions without those hooks.
   if (!nodeModule.registerHooks || !workers.postMessageToThread) return;
-  const tsxEntry = import.meta.resolve('tsx/esm/api');
+  const tsxEntry = pathToFileURL(nodeModule.createRequire(import.meta.url).resolve('tsx/esm/api')).href;
   const tsxRequire = nodeModule.createRequire(tsxEntry);
   const esbuildPath = tsxRequire.resolve('esbuild');
   const service = `happier.source-runtime.transform:${esbuildPath}`;
