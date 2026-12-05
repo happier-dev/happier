@@ -155,7 +155,7 @@ test('continuous observer keeps projected H5 phase and freeze records beside HTT
 
 test('observer captures both owned backends through journey control and writes reduced artifacts once', { skip: process.platform === 'win32' }, async t => {
   const f = await fixture(t);
-  const result = await f.observe({ explicitFinish: true });
+  const result = await f.observe({ explicitFinish: true, beforeStop: () => delay(150) });
   assert.equal(result.code, 0, result.stderr);
   assert.equal(result.backendProfiles?.status, 'CAPTURED', JSON.stringify(Object.fromEntries(
     Object.entries(result.backendProfiles?.roles ?? {}).map(([role, value]) => [role, { status: value.status, error: value.error, cleanup: value.cleanup }]),
@@ -170,6 +170,11 @@ test('observer captures both owned backends through journey control and writes r
     assert.ok(profile.metrics.cpu.user + profile.metrics.cpu.system > 0);
     assert.ok(profile.metrics.endMs >= profile.metrics.startMs);
     assert.ok(profile.metrics.delay.count > 0);
+    const memoryWindow = profile.metrics.memoryWindow;
+    assert.ok(memoryWindow?.samples >= 3, 'memory includes a sample between the endpoints');
+    assert.ok(memoryWindow.maxHeapUsedBytes >= memoryWindow.startHeapUsedBytes);
+    assert.ok(memoryWindow.maxRssBytes >= memoryWindow.startRssBytes);
+    assert.deepEqual(metadata.roles[role].metrics.memoryWindow, memoryWindow);
     assert.equal(profile.cleanup.inspectorReleased, true);
     const savedProfile = JSON.parse(await readFile(f.root + '/' + metadata.roles[role].artifacts.profile, 'utf8'));
     const savedSummary = JSON.parse(await readFile(f.root + '/' + metadata.roles[role].artifacts.cpu, 'utf8'));

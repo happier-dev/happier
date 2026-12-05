@@ -291,14 +291,18 @@ A short loopback CDP connection starts a process-local Node inspector Session
 and a 20 ms `monitorEventLoopDelay` histogram, then releases the TCP inspector;
 both processes can therefore record concurrently without changing debug ports.
 Finalization reconnects to the original process, stops its profiler, removes its
-monitor and disconnects its Session. Control EOF or interruption also finalizes
+monitor and memory sampler, and disconnects its Session. Control EOF or interruption also finalizes
 owned captures. Runtime changes and failed cleanup produce incomplete evidence.
 The implementation uses Node's [inspector API](https://nodejs.org/api/inspector.html)
 and the existing Stack `summarizeProfile` reducer.
 
 Each bundle includes `backendProfileRoles` and `backendProfiles`, with runtime
 identity, exact backend window, process CPU, event-loop utilization, delay
-percentiles, memory endpoints and cleanup status. Raw profiles and full CPU
+percentiles, memory endpoints and cleanup status. The opt-in profiler samples
+main-isolate JS heap and whole-process RSS every 100 ms while the event loop
+can run. The reported maxima are observed samples shared by all clients.
+Short allocations between samples and allocations during a blocked event
+loop can escape the heap reading. Raw profiles and full CPU
 summaries are saved as `server.cpuprofile`, `server-cpu-summary.json` and
 `server-runtime.json`, with corresponding daemon files; `backend-profiles.json`
 references them. Profiles sample the main V8 isolate; process CPU includes
