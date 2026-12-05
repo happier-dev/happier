@@ -1189,7 +1189,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     expect(await executor.execute('usage.recap.compose', request, { surface: 'cli', serverId: 'home' }))
       .toMatchObject({ ok: false, errorCode: 'credential_scope_retired' });
   });
-  it.each(['full', 'summary'] as const)('opens admitted Session intervals and mixed Claude tools through the real HTTP owners and denies keyless E2EE (%s)', async detail => {
+  it.each(['full', 'summary', 'full with an intervening Coach edit'] as const)('opens admitted Session intervals and mixed Claude tools through the real HTTP owners and denies keyless E2EE (%s)', async detail => {
     const app = fastify();
     const sessionId = 'c111111111111111111111111';
     let mode: 'plain' | 'e2ee' = 'plain';
@@ -1363,14 +1363,24 @@ describe('CLI and MCP personal usage Account transport', () => {
       actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: {
         'usage.coach.apply': ['cli'], 'usage.coach.undo': ['cli'], 'mcp.rules.set': ['cli'],
       } }) } as const;
+    const previousBindings = catalog.bindings;
     const applied = await executor.execute('usage.coach.apply', { query, evidenceKey: finding.evidenceKey }, actionContext);
     expect(applied, JSON.stringify(applied)).toMatchObject({ ok: true, result: { kind: 'applied', reversal: { kind: 'mcp_binding',
       owner: { rules: [{ enabled: false }], previous: [{ enabled: true }] } } } });
     expect(catalog.bindings[0]?.enabled).toBe(false);
     const receipt = UsageCoachApplyResultSchema.parse(applied.ok ? applied.result : undefined);
-    expect(await executor.execute('usage.coach.undo', { query, evidenceKey: finding.evidenceKey, reversal: receipt.reversal }, actionContext))
-      .toMatchObject({ ok: true, result: { kind: 'undone' } });
-    expect(catalog.bindings[0]?.enabled).toBe(true);
+    const undo = () => executor.execute('usage.coach.undo', { query, evidenceKey: finding.evidenceKey, reversal: receipt.reversal }, actionContext);
+    if (detail === 'full with an intervening Coach edit') {
+      expect(await executor.execute('mcp.rules.set', { items: [{ serverId: 'docs' }],
+        change: { kind: 'write', write: { place: { t: 'machine', machineId: 'machine' }, state: 'on' } },
+      }, actionContext)).toMatchObject({ ok: true, result: { ok: true } });
+      const editedCatalog = catalog;
+      expect(await undo()).toMatchObject({ ok: false, errorCode: 'conflict' });
+      expect(catalog).toEqual(editedCatalog);
+    } else {
+      expect(await undo()).toMatchObject({ ok: true, result: { kind: 'undone' } });
+      expect(catalog.bindings).toEqual(previousBindings.map(binding => ({ ...binding, updatedAt: expect.any(Number) })));
+    }
     expect(JSON.stringify(opened)).not.toContain('private prose');
     expect(JSON.stringify(opened)).not.toContain('/secret');
     expect(JSON.stringify(opened)).not.toContain('private reviewer');
