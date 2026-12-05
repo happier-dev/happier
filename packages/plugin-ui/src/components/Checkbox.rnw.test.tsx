@@ -169,6 +169,22 @@ describe('Checkbox', () => {
     }
   });
 
+  it('aligns the drawn box to the content edge with eight pixels before its label', () => {
+    const mount = mountInHost(
+      <Checkbox testID="edge" checked={false} label="Viewed" onChange={() => {}} />,
+      { renderCheckboxMark: undefined },
+    );
+    try {
+      const body = byTestId(mount.container, 'edge')!.firstElementChild as HTMLElement;
+      expect(Number.parseFloat(getComputedStyle(body).paddingLeft) || 0).toBe(0);
+      expect(Number.parseFloat(getComputedStyle(body).gap)).toBe(8);
+      const slot = body.firstElementChild as HTMLElement;
+      // The fallback's 13px ink box sits in an 18px em: cancel the 2.5px inset on both sides.
+      expect(Number.parseFloat(getComputedStyle(slot).marginLeft)).toBe(-2.5);
+      expect(Number.parseFloat(getComputedStyle(slot).marginRight)).toBe(-2.5);
+    } finally { mount.unmount(); }
+  });
+
   it('draws its own box without a host mark', () => {
     const mount = mountInHost(
       <Checkbox testID="plain" checked label="Viewed" onChange={() => {}} />,

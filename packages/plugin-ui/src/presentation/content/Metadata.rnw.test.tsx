@@ -130,11 +130,14 @@ describe('metadata presentations', () => {
     // No dotted leaders in a price line.
     expect(view.container.querySelector('[data-testid$=":leader"]')).toBeNull();
   });
-  it('lets a long leader value wrap right-aligned on a phone, the leader keeping its minimum (deploy-flow-final phone `.pf3`)', () => {
+  it.each([390, 1440])('keeps long leader disclosures readable at %i px', (width) => {
     const wide = window.innerWidth;
-    window.innerWidth = 390;
+    Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: width });
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, value: 900 });
+    window.innerWidth = width;
     window.dispatchEvent(new Event('resize'));
     onTestFinished(() => {
+      Object.defineProperty(document.documentElement, 'clientWidth', { configurable: true, value: wide });
       window.innerWidth = wide;
       window.dispatchEvent(new Event('resize'));
     });

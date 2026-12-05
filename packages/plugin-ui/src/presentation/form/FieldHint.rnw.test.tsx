@@ -47,3 +47,13 @@ it('draws a bare text field as the one field box: the field fill inside a hairli
   expect(getComputedStyle(box!).minHeight).toBe('32px');
   expect(getComputedStyle(box!).backgroundColor).not.toBe(getComputedStyle(box!).borderTopColor);
 });
+
+it('reads provider field descriptions in the same meta role as field hints', () => {
+  const view = mountThroughReactNativeWeb(
+    <HappierField label="vCPUs" description="Number of virtual CPUs for this sandbox." theme={context.theme} testID="field" />,
+  );
+  onTestFinished(() => view.unmount());
+  const description = view.container.querySelector<HTMLElement>('[id^="happier-field-description-"]')!;
+  expect(description.style.fontSize).toBe('12px');
+  expect(description.style.lineHeight).toBe('16px');
+});

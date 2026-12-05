@@ -149,15 +149,14 @@ export function HappierMetadataLeaders(
   const { colors } = props.theme;
   // A list without glyphs (a plan print) keeps no empty glyph column: its keys start at the row edge.
   const glyphs = hasGlyphs(props.entries);
-  // On a phone a long value wraps right-aligned under itself; the key keeps its line and the leader its minimum.
-  const wrap = resolveHappierViewportClass(useWindowDimensions()) === 'compact';
+  // Disclosures remain readable at every width; the key and dotted leader keep their room.
   return (
     <View role="group" accessibilityLabel={props.title} testID={props.testID}>
       {props.entries.map((entry, index) => (
         <View
           key={`${entry.label}\u0000${index}`}
           testID={entry.testID}
-          style={wrap ? [styles.leaderRow, styles.wrappedLeaderRow] : styles.leaderRow}
+          style={[styles.leaderRow, styles.wrappedLeaderRow]}
         >
           {glyphs ? <Glyph glyph={entry.glyph} /> : null}
           <HappierText
@@ -169,7 +168,6 @@ export function HappierMetadataLeaders(
           <Leader color={colors.text} testID={entry.testID === undefined ? undefined : `${entry.testID}:leader`} />
           <HappierText
             selectable
-            {...(wrap ? {} : { numberOfLines: 1 })}
             tabularNumbers
             style={{ ...text, color: colors.text, textAlign: 'right', flexShrink: 1, minWidth: 0 }}
           >

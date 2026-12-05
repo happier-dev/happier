@@ -338,7 +338,6 @@ export const HAPPIER_FIELD_DISABLED_OPACITY = 0.5;
 const HAPPIER_STACKED_FIELD_LAYOUT: HappierPageRowFieldLayout = Object.freeze({ maxWidthPx: null, stacked: true });
 
 export function HappierField(props: HappierFieldProps) {
-  const captionStyle = useHappierTypeRoleStyle('micro', props.theme);
   const hintStyle = useHappierTypeRoleStyle('meta', props.theme);
   const marksOptional = useContext(HappierFormOptionalMarksContext);
   const localization = useOptionalHappierUiLocalization();
@@ -391,7 +390,7 @@ export function HappierField(props: HappierFieldProps) {
         </HappierLabel>
         {description ? (
           <HappierText nativeID={issueSemantics.descriptionId} style={{
-            ...captionStyle,
+            ...hintStyle,
             color: props.theme.colors.secondaryText,
           }}>
             {description}

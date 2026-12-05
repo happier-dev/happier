@@ -111,16 +111,19 @@ export function Checkbox(props: CheckboxProps): ReactElement {
   const theme = usePluginTheme();
   const size = props.size ?? 'regular';
   const box = HAPPIER_CHECKBOX_MARK_SIZE_PX[size];
+  const host = useOptionalPluginUiPresentationHost();
+  // The host square has a 1/12-em ink inset; the fallback's drawn box takes 72% of its em.
+  // Cancel that whitespace in layout so ink starts on the content edge and the label gap is real.
+  const inkInset = host?.renderCheckboxMark ? box / 12 : (box - Math.round(box * 0.72)) / 2;
   const body = (focused: boolean, mark: ReactElement | null) => (
     <View style={{
       flexDirection: 'row',
       alignItems: 'center',
-      gap: theme.spacing.small / 2,
-      paddingHorizontal: theme.spacing.small / 4,
+      gap: theme.spacing.small,
       borderRadius: theme.radii.small,
       ...happierFocusRingStyle({ visible: focused, color: theme.colors.focus }),
     }}>
-      <View style={{ width: box, height: box, alignItems: 'center', justifyContent: 'center' }}>{mark}</View>
+      <View style={{ width: box, height: box, marginHorizontal: -inkInset, alignItems: 'center', justifyContent: 'center' }}>{mark}</View>
       {/* The label reads as the choice it names (lab machine-pick-1204 o-2 "Also save as a preset"): body, in primary ink. */}
       {props.label === undefined ? null : <Text variant="body" numberOfLines={1} value={props.label} />}
     </View>

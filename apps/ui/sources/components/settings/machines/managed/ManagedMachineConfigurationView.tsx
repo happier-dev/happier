@@ -1548,6 +1548,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 ? t('managedOneOff.noMachineNeeded', { account: billedAccount, provider: title })
                 : t('managedOneOff.noMachineNeededYours', { provider: title })} /> : null}
             <ManagedFlowMoreSettings testID="managed-config.flow.more" hint={moreHint} open={flowMoreOpen || advancedNeedsYou} onToggle={setFlowMoreOpen}>
+                <View style={flowStyles.fields}>
                 {/* The step's own grammar (lab o-2more): fields in pairs, switches as lines, facts label over value. */}
                 <ManagedFlowFields cells={[<ManagedFlowNameField key="name" value={draft.name} disabled={busy}
                     onChange={name => setDraft(current => current ? { ...current, name } : current)} />,
@@ -1556,6 +1557,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 {receipt.keep ? <ManagedMachineKeepWake {...receipt.keep} presentation="flow" testID="managed-config.flow.keep" /> : null}
                 {canPrewarm ? <ManagedFlowSwitchLine testID="managed-config.prewarm" label={t('managedMachines.prewarm.title')}
                     description={t('managedMachines.prewarm.description', { provider: title })} value={prewarm} onChange={setPrewarm} disabled={!mayCreate} /> : null}
+                </View>
                 {identityFact ? <FactStrip layout="columns" testID="managed-config.flow.facts"
                     facts={[{ key: 'identity', testID: 'managed-config.identity.runs-as', ...identityFact }, ...agentFacts]} />
                     : <>
@@ -1845,7 +1847,7 @@ function ManagedFlowFields(props: Readonly<{ cells: readonly React.ReactNode[] }
     const cells = props.cells.filter(cell => cell !== null && cell !== undefined && cell !== false);
     const rows: React.ReactNode[] = [];
     let pending: React.ReactNode = null;
-    const flush = () => { if (pending !== null) rows.push(<View key={rows.length}>{pending}</View>); pending = null; };
+    const flush = () => { if (pending !== null) rows.push(<HappierFieldRow key={rows.length}>{[pending, null]}</HappierFieldRow>); pending = null; };
     for (const cell of cells) {
         if (React.isValidElement(cell) && cell.type === ManagedFlowWideField) { flush(); rows.push(<View key={rows.length}>{cell}</View>); }
         else if (pending === null) pending = cell;
@@ -2014,7 +2016,7 @@ const flowStyles = StyleSheet.create(theme => ({
     more: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
     moreTitle: { flexShrink: 0 },
     hint: { flexShrink: 1, minWidth: 0 },
-    moreBody: { gap: theme.space.s16, marginTop: theme.space.s12 },
+    moreBody: { gap: theme.space.s20, marginTop: theme.space.s12 },
     checkbox: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
 }));
 
