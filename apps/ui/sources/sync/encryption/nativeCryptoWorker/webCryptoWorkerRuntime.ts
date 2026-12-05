@@ -10,6 +10,7 @@ export type WebCryptoWorkerResponse = Readonly<{
 }> | Readonly<{
     status: 'ok';
     items: readonly (Uint8Array<ArrayBuffer> | null)[];
+    workerDurationMs?: number;
 }> | Readonly<{
     status: 'error';
     error: Readonly<{ name: string; message: string }>;
@@ -24,10 +25,12 @@ export type WebCryptoWorkerPort = {
 export function installWebCryptoWorker(port: WebCryptoWorkerPort): void {
     port.onmessage = ({ data }) => {
         try {
+            const startedAt = performance.now();
             const items = data.map(item => item
                 ? openEncryptedDataKeyEnvelopeV1(item)?.slice() ?? null
                 : null);
-            port.postMessage({ status: 'ok', items }, items.flatMap(item => item ? [item.buffer] : []));
+            port.postMessage({ status: 'ok', items, workerDurationMs: performance.now() - startedAt },
+                items.flatMap(item => item ? [item.buffer] : []));
         } catch (error) {
             port.postMessage({
                 status: 'error',

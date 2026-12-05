@@ -409,6 +409,9 @@ describe('web crypto worker through Encryption', () => {
             expect(events.find(event => event.name === 'sync.crypto.worker.web.serviceMs')).toMatchObject({
                 count: 3, totalMs: 90, fields: { items: 3, interactive: 1 },
             });
+            expect(events.find(event => event.name === 'sync.crypto.worker.web.processMs')).toMatchObject({
+                count: 3, totalMs: 0, fields: { items: 3, interactive: 1 },
+            });
             expect(events.find(event => event.name === 'sync.crypto.worker.web.transportDepth')).toMatchObject({
                 fieldStats: { queued: { max: 1, last: 0 }, inFlight: { max: 1, last: 0 } },
             });

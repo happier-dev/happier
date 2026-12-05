@@ -168,4 +168,29 @@ describe('browser large-record transactions', () => {
             (await records.openBrowserRecordDatabase('pictures')).close();
         } finally { vi.unstubAllGlobals(); }
     });
+
+    it('measures persisted read and write transactions without recording keys or values', async () => {
+        vi.stubGlobal('indexedDB', new IDBFactory());
+        vi.resetModules();
+        const { openBrowserRecordDatabase, readBrowserRecord, writeBrowserRecord } = await import('./browserRecordStorage');
+        const { syncPerformanceTelemetry } = await import('@/sync/runtime/syncPerformanceTelemetry');
+        syncPerformanceTelemetry.configure({ enabled: true });
+        syncPerformanceTelemetry.reset();
+        try {
+            await writeBrowserRecord('private-key', '秘密');
+            expect(await readBrowserRecord('private-key')).toBe('秘密');
+            const events = syncPerformanceTelemetry.snapshot().events;
+            for (const operation of ['read', 'write']) {
+                expect(events.find(event => event.name === `sync.storage.indexedDb.${operation}`)).toMatchObject({
+                    count: 1, totalMs: expect.any(Number), fields: { codeUnits: 2, records: 1 },
+                });
+            }
+            expect(JSON.stringify(events)).not.toMatch(/private-key|秘密/);
+        } finally {
+            syncPerformanceTelemetry.reset();
+            syncPerformanceTelemetry.configure({ enabled: false });
+            (await openBrowserRecordDatabase()).close();
+            vi.unstubAllGlobals();
+        }
+    });
 });

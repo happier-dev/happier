@@ -228,6 +228,10 @@ export function createNativeCryptoWorker(): NativeCryptoWorker {
                                 || data.items.some(item => item !== null && (!(item instanceof Uint8Array) || item.length !== ENCRYPTED_DATA_KEY_V1_BYTES))) {
                                 fail(new Error('Invalid web crypto worker response'));
                             } else {
+                                if (telemetryEnabled && typeof data.workerDurationMs === 'number'
+                                    && Number.isFinite(data.workerDurationMs) && data.workerDurationMs >= 0) {
+                                    syncPerformanceTelemetry.recordDuration('sync.crypto.worker.web.processMs', data.workerDurationMs, fields());
+                                }
                                 const items = data.items.map(item => item ? bytesToCryptoWorkerBase64(item) : null);
                                 if (cleanup(false)) resolve({ status: 'ok', source: 'native', items });
                             }

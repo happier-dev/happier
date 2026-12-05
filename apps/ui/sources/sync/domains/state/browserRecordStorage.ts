@@ -1,8 +1,24 @@
 /** Device-local large records. A successful write means the IndexedDB transaction committed. */
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { usesVolatileBrowserStorage } from '@/sync/domains/state/persistenceStorage';
+import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 
 const STORE = 'records';
+
+// Count string code units without encoding or copying large transaction payloads.
+function measureBrowserRecords(operation: 'read' | 'write') {
+    if (!syncPerformanceTelemetry.isEnabled()) return;
+    const beganAt = performance.now();
+    return (codeUnits: number, records: number) => {
+        syncPerformanceTelemetry.recordDuration(`sync.storage.indexedDb.${operation}`, performance.now() - beganAt, { codeUnits, records });
+    };
+}
+
+function recordCodeUnits(values: Iterable<string | undefined>): number {
+    let codeUnits = 0;
+    for (const value of values) codeUnits += value?.length ?? 0;
+    return codeUnits;
+}
 
 type BrowserRecordStore = 'records' | 'pictures' | 'sounds';
 const connections = new Map<BrowserRecordStore, Promise<IDBDatabase>>();
@@ -72,6 +88,7 @@ export function openBrowserRecordDatabase(store: BrowserRecordStore = 'records')
 export async function readBrowserRecord(key: string): Promise<string | undefined> {
     if (isEmbedWindowContext()) return memoryRecords.get(key);
     const database = await openBrowserRecordDatabase();
+    const observe = measureBrowserRecords('read');
     return new Promise((resolve, reject) => {
         const transaction = database.transaction(STORE, 'readonly');
         const request = transaction.objectStore(STORE).get(key);
@@ -79,6 +96,7 @@ export async function readBrowserRecord(key: string): Promise<string | undefined
             if (request.result !== undefined && typeof request.result !== 'string') {
                 reject(new Error('Invalid browser record; stored data was preserved.'));
             } else {
+                observe?.(request.result?.length ?? 0, Number(request.result !== undefined));
                 resolve(request.result);
             }
         };
@@ -97,6 +115,7 @@ export async function readBrowserRecords(keys: readonly string[]): Promise<Map<s
         }));
     }
     const database = await openBrowserRecordDatabase();
+    const observe = measureBrowserRecords('read');
     return new Promise((resolve, reject) => {
         const transaction = database.transaction(STORE, 'readonly');
         const store = transaction.objectStore(STORE);
@@ -113,7 +132,10 @@ export async function readBrowserRecords(keys: readonly string[]): Promise<Map<s
                 records.set(key, request.result);
             };
         }
-        transaction.oncomplete = () => resolve(records);
+        transaction.oncomplete = () => {
+            observe?.(recordCodeUnits(records.values()), records.size);
+            resolve(records);
+        };
         transaction.onabort = () => reject(transaction.error ?? new Error('Browser record read aborted.'));
         transaction.onerror = () => reject(transaction.error);
     });
@@ -159,16 +181,22 @@ export async function updateBrowserRecords<T>(
         return next.result;
     }
     const database = await openBrowserRecordDatabase();
+    const observe = measureBrowserRecords('write');
     return new Promise<T>((resolve, reject) => {
         const transaction = database.transaction(STORE, 'readwrite', { durability: 'strict' });
         const store = transaction.objectStore(STORE);
         const current = new Map<string, string | undefined>();
         let pending = uniqueKeys.length;
         let result: T;
+        let writtenCodeUnits = 0, writtenRecords = 0;
         const apply = () => {
             try {
                 const next = update(current);
                 result = next.result;
+                if (observe) {
+                    writtenCodeUnits = recordCodeUnits(next.values.values());
+                    writtenRecords = next.values.size;
+                }
                 if (next.deletePrefix !== undefined) store.delete(browserRecordPrefixRange(next.deletePrefix));
                 for (const [key, value] of next.values) {
                     if (value === undefined) store.delete(key);
@@ -192,7 +220,10 @@ export async function updateBrowserRecords<T>(
             };
         }
         if (pending === 0) apply();
-        transaction.oncomplete = () => resolve(result);
+        transaction.oncomplete = () => {
+            observe?.(writtenCodeUnits, writtenRecords);
+            resolve(result);
+        };
         transaction.onabort = () => reject(transaction.error ?? new Error('Browser record write aborted.'));
         transaction.onerror = () => reject(transaction.error);
     });
@@ -252,6 +283,7 @@ export async function deleteBrowserRecordsByPrefix(prefix: string): Promise<void
 export async function listBrowserRecords(prefix: string): Promise<Map<string, string>> {
     if (isEmbedWindowContext()) return new Map(Array.from(memoryRecords).filter(([key]) => key.startsWith(prefix)));
     const database = await openBrowserRecordDatabase();
+    const observe = measureBrowserRecords('read');
     const range = browserRecordPrefixRange(prefix);
     return new Promise((resolve, reject) => {
         const transaction = database.transaction(STORE, 'readonly');
@@ -269,6 +301,7 @@ export async function listBrowserRecords(prefix: string): Promise<Map<string, st
                 }
                 records.set(key, value);
             }
+            observe?.(recordCodeUnits(records.values()), records.size);
             resolve(records);
         };
         transaction.onabort = () => reject(transaction.error ?? new Error('Browser record listing aborted.'));
