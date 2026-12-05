@@ -152,6 +152,11 @@ If the mode exceeds it, the current publisher settles the original Pending input
 queue and remains the delivery outcome for the original in the CLI reply wait and
 app transcript.
 
+In 0.3 source, when a provider definitively rejects a primary Session input
+before acceptance and supplies a typed issue, Home settles the original waiting
+reply with that issue. A retryable provider refusal or uncertain delivery leaves
+the ordinary reply open for the existing recovery path.
+
 In 0.3 source, if Home refuses Turn publication after the Agent receives a
 primary Session input, the exact original reports failed delivery. When the Team
 model grant was withdrawn, a waiting Send retains Home's `access_removed` cause

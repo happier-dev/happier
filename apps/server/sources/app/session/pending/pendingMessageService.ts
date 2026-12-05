@@ -4481,11 +4481,12 @@ export async function blockPendingDelivery(params: {
                     return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), didUpdate: false };
                 }
                 const progress = SessionMessageReplyProgressV1Schema.safeParse(existing.replyProgress);
-                if ((params.runtimeIssueV1 || reason === 'provider_rejected_before_acceptance' || reason === 'team_access_removed')
+                const definitiveRefusal = reason === 'provider_rejected_before_acceptance' || reason === 'team_access_removed';
+                if ((params.runtimeIssueV1 || definitiveRefusal)
                     && progress.success
                     && (progress.data.workflow
                         ? localId === deriveWorkflowSessionInputLocalIdV2(progress.data.workflow)
-                        : reason === 'team_access_removed' && params.runtimeIssueV1 !== undefined)) {
+                        : definitiveRefusal && params.runtimeIssueV1 !== undefined)) {
                     await settleUnacceptedSessionInputReplyInTx(tx, sessionId, localId, 'failed', params.runtimeIssueV1);
                 }
                 if (existing.deliveryState === "blocked" && existing.deliveryBlockedReason === reason) {

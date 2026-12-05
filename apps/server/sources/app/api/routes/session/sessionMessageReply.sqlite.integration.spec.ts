@@ -331,6 +331,48 @@ describe('original Session input reply custody', () => {
     });
 
     it.each([
+        { reason: 'provider_rejected_before_acceptance', settles: true },
+        { reason: 'provider_unavailable_before_acceptance', settles: false },
+        { reason: 'delivery_outcome_uncertain', settles: false },
+    ] as const)('settles an ordinary reply wait only with definitive typed refusal ($reason)', async ({ reason, settles }) => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const machine = await db.machine.create({ data: { id: randomUUID(), installationId: randomUUID(), accountId: account.id,
+            metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+            dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain',
+            metadata: '{}', active: true, lastActiveAt: new Date() } });
+        await db.accessKey.create({ data: { accountId: account.id, machineId: machine.id, sessionId: session.id, data: 'encrypted' } });
+        const localId = 'ordinary-provider-refusal';
+        const input = { actorUserId: account.id, sessionId: session.id, localId, authentication };
+        expect(await enqueuePendingMessage({ ...input, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Start a task' } } },
+            requestedAction: { v: 1, kind: 'enqueue' }, reply: { mode: 'wait' } })).toMatchObject({ ok: true });
+        const publisherAuthority = { accountId: account.id, machineId: machine.id, sessionId: session.id, committedFence: session.lastActiveAt };
+        expect(await materializeNextPendingMessage({ actorUserId: account.id, sessionId: session.id, publisherAuthority,
+            deliveryState: 'provider', deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' }))
+            .toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+        const runtimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+            code: 'provider_request_rejected', occurredAt: Date.now(),
+            failureCause: { phase: 'turn_start', failureReason: 'unclassified_provider_error', providerErrorCode: -32000 } };
+
+        await withAuthenticatedTestApp(app => { registerSessionMessageRoutes(app); sessionPendingRoutes(app); }, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const block = () => app.inject({ method: 'POST', url: `/v2/sessions/${session.id}/pending/${localId}/delivery/block`,
+                headers, payload: { reason, runtimeIssueV1 } });
+            const read = () => app.inject({ method: 'GET', url: `/v2/sessions/${session.id}/messages/by-local-id/${localId}/reply`, headers });
+            expect((await block()).json()).toMatchObject({ ok: true });
+            const first = await read();
+            expect(first.statusCode).toBe(200);
+            expect(first.json()).toMatchObject({ status: 'available', progress: { mode: 'wait' } });
+            const progress = SessionMessageReplyProgressV1Schema.parse(first.json().progress);
+            expect(progress.acceptedTurnId).toBeUndefined();
+            expect(progress.outcome).toEqual(settles ? { kind: 'failed', runtimeIssueV1 } : undefined);
+            expect((await block()).json()).toMatchObject({ ok: true });
+            expect((await read()).json()).toEqual(first.json());
+        });
+        expect(await db.sessionTurn.count({ where: { sessionId: session.id } })).toBe(0);
+    });
+
+    it.each([
         { reason: 'provider_rejected_before_acceptance', previouslyBlocked: false },
         { reason: 'provider_unavailable_before_acceptance', previouslyBlocked: false },
         { reason: 'provider_rejected_before_acceptance', previouslyBlocked: true },
