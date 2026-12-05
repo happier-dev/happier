@@ -2,6 +2,8 @@ import { AcpCatalogSettingsV1Schema, BackendTargetRefSchema, LlmTaskRunnerConfig
 import { z } from 'zod';
 import { isAgentId } from '@/agents/registry/registryCore';
 
+import { RELEASED_MACHINE_TERMINAL_HOSTS } from '../../terminalHostValues';
+
 function buildExecutionRunsGuidanceSummaryProperties(value: unknown): Record<string, number> {
     const entries = Array.isArray(value) ? value : [];
 
@@ -154,7 +156,7 @@ export const ExecutionRunsGuidanceEntrySchema = z.object({
 
 export const ACCOUNT_RUNTIME_SETTING_DEFINITIONS = defineSettingDefinitions({
     sessionTerminalHostByMachineId: {
-        schema: z.record(z.string(), z.enum(['zellij', 'herdr'])).default({}),
+        schema: z.record(z.string(), z.enum(RELEASED_MACHINE_TERMINAL_HOSTS)).default({}),
         default: {},
         description: 'Per-machine non-tmux terminal hosts; legacy tmux selections remain authoritative',
         storageScope: 'account',

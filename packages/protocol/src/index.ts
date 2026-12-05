@@ -2028,6 +2028,7 @@ export {
   type SessionTerminalMetadata,
   type TerminalControlServiceabilityPolicy,
   createSessionTerminalMetadataSchema,
+  normalizeHerdrCoreTerminalIdentity,
   normalizeSessionMetadataForRead,
   projectSessionMetadataForWire,
   resolveTerminalControlServiceabilityPolicy,

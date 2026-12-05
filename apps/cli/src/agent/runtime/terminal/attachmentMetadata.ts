@@ -1,3 +1,5 @@
+import { normalizeHerdrCoreTerminalIdentity } from '@happier-dev/protocol';
+
 import type { Metadata } from '@/api/types';
 import type { TerminalHostHandle } from '@/integrations/terminalHost/_types';
 
@@ -13,6 +15,11 @@ export function resolveInheritedTerminalHostLifecycle(metadata: Readonly<{
 export function buildTerminalAttachmentMetadataFromHostHandle(
   handle: TerminalHostHandle,
 ): NonNullable<Metadata['terminal']> | null {
+  if (handle.kind === 'herdr_core') {
+    const herdrCore = normalizeHerdrCoreTerminalIdentity(handle);
+    return herdrCore ? { mode: 'herdr_core', herdrCore } : null;
+  }
+
   const sessionName = handle.sessionName.trim();
   if (!sessionName) return null;
 
@@ -59,13 +66,6 @@ export function buildTerminalAttachmentMetadataFromHostHandle(
         ...(paneId ? { paneId } : {}),
       },
     };
-  }
-
-  if (handle.kind === 'herdr_core') {
-    const socketPath = handle.socketPath?.trim();
-    const terminalId = handle.terminalId?.trim();
-    if (!socketPath || !terminalId) return null;
-    return { mode: 'herdr_core', herdrCore: { sessionName, socketPath, terminalId } };
   }
 
   if (handle.kind === 'tmux') {
@@ -144,16 +144,12 @@ export function buildTerminalHostHandleFromAttachmentMetadata(
     };
   }
   if (terminal.mode === 'herdr_core') {
-    const sessionName = terminal.herdrCore?.sessionName?.trim();
-    const socketPath = terminal.herdrCore?.socketPath?.trim();
-    const terminalId = terminal.herdrCore?.terminalId?.trim();
-    if (!sessionName || !socketPath || !terminalId) return null;
+    const identity = normalizeHerdrCoreTerminalIdentity(terminal.herdrCore);
+    if (!identity) return null;
     return {
       kind: 'herdr_core',
-      sessionName,
-      socketPath,
-      terminalId,
-      paneId: terminalId,
+      ...identity,
+      paneId: identity.terminalId,
       attachMetadata: {
         attachStrategy: 'terminal_host',
         topology: 'shared',

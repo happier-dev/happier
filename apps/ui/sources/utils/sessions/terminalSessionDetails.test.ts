@@ -21,6 +21,8 @@ describe('terminalSessionDetails', () => {
         expect(getAttachCommandForSession({ sessionId: 's-hc', terminal: { mode: 'herdr_core' } })).toBeNull();
         expect(getAttachCommandForSession({ sessionId: 's-hc', terminal: { mode: 'herdr_core', herdrCore: { ...herdrCore, sessionName: '' } } }))
             .toBeNull();
+        expect(getAttachCommandForSession({ sessionId: 's-hc', terminal: { mode: 'herdr_core', herdrCore: { ...herdrCore, socketPath: '  ' } } }))
+            .toBeNull();
     });
 
     it('offers attach for an agent-manager row only with its complete identity', () => {

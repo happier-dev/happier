@@ -77,12 +77,8 @@ export function resolveTerminalRequestFromSpawnOptions(params: {
     return { requested: 'plain' };
   }
 
-  if (terminal?.mode === 'zellij' || terminal?.mode === 'agent_manager') {
+  if (terminal?.mode === 'zellij' || terminal?.mode === 'agent_manager' || terminal?.mode === 'herdr_core') {
     return { requested: terminal.mode };
-  }
-
-  if (terminal?.mode === 'herdr_core') {
-    return { requested: 'herdr_core' };
   }
 
   if (terminal?.mode === 'herdr') {

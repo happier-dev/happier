@@ -1,3 +1,5 @@
+import { normalizeHerdrCoreTerminalIdentity } from '@happier-dev/protocol';
+
 import type { Metadata } from '@/sync/domains/state/storageTypes';
 
 export function getAttachCommandForSession(params: {
@@ -13,8 +15,7 @@ export function getAttachCommandForSession(params: {
     } else if (terminal.mode === 'herdr') {
         if (!terminal.herdr?.sessionName || !terminal.herdr.socketPath || !terminal.herdr.terminalId) return null;
     } else if (terminal.mode === 'herdr_core') {
-        const identity = terminal.herdrCore;
-        if (!identity?.sessionName || !identity.socketPath || !identity.terminalId) return null;
+        if (!normalizeHerdrCoreTerminalIdentity(terminal.herdrCore)) return null;
     } else if (terminal.mode === 'agent_manager') {
         const identity = terminal.agentManager;
         if (!identity?.sessionName || !identity.socketPath || !identity.terminalId) return null;

@@ -53,6 +53,19 @@ export function createHerdrCoreTerminalMetadataSchema(zod: typeof z) {
   });
 }
 
+type HerdrCoreTerminalIdentity = z.infer<ReturnType<typeof createHerdrCoreTerminalMetadataSchema>>;
+
+/** Resolve the usable attachment identity while leaving the stored metadata shape unchanged. */
+export function normalizeHerdrCoreTerminalIdentity(
+  identity: Partial<HerdrCoreTerminalIdentity> | null | undefined,
+): HerdrCoreTerminalIdentity | null {
+  const sessionName = identity?.sessionName?.trim();
+  const socketPath = identity?.socketPath?.trim();
+  const terminalId = identity?.terminalId?.trim();
+  if (!sessionName || !socketPath || !terminalId) return null;
+  return { sessionName, socketPath, terminalId };
+}
+
 export function createSessionTerminalMetadataSchema(zod: typeof z) {
   const terminalModeSchema = zod.enum(['plain', 'tmux', 'zellij', 'herdr', 'herdr_core', 'agent_manager', 'windows_terminal', 'windows_console']);
   const requestedModeSchema = zod.enum(['plain', 'tmux', 'zellij', 'herdr', 'herdr_core', 'agent_manager', ...WINDOWS_REMOTE_SESSION_LAUNCH_MODES]);
