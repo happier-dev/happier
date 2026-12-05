@@ -2745,6 +2745,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.preview.deploying'
     | 'plugins.github.ui.preview.failed'
     | 'plugins.github.ui.preview.failed.reason'
+    | 'plugins.github.ui.preview.health.healthy'
+    | 'plugins.github.ui.preview.health.unhealthy'
     | 'plugins.github.ui.preview.logs'
     | 'plugins.github.ui.preview.needsApproval'
     | 'plugins.github.ui.preview.needsApproval.reason'
@@ -7661,6 +7663,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.preview.deploying",
   "plugins.github.ui.preview.failed",
   "plugins.github.ui.preview.failed.reason",
+  "plugins.github.ui.preview.health.healthy",
+  "plugins.github.ui.preview.health.unhealthy",
   "plugins.github.ui.preview.logs",
   "plugins.github.ui.preview.needsApproval",
   "plugins.github.ui.preview.needsApproval.reason",

@@ -2747,6 +2747,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.preview.deploying": "{sha} をデプロイ中",
   "plugins.github.ui.preview.failed": "前回の実行は失敗しました",
   "plugins.github.ui.preview.failed.reason": "{sha} はデプロイされませんでした。ログで停止したステップを確認できます。",
+  "plugins.github.ui.preview.health.healthy": "ヘルスチェック正常",
+  "plugins.github.ui.preview.health.unhealthy": "ヘルスチェック失敗",
   "plugins.github.ui.preview.logs": "ログ",
   "plugins.github.ui.preview.needsApproval": "デプロイ担当者の承認待ち",
   "plugins.github.ui.preview.needsApproval.reason": "デプロイ前に、担当者が {sha} を承認します。",

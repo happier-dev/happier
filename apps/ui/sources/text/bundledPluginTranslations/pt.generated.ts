@@ -2747,6 +2747,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.preview.deploying": "Implantando {sha}",
   "plugins.github.ui.preview.failed": "A última execução falhou",
   "plugins.github.ui.preview.failed.reason": "{sha} não foi implantado. O log mostra qual etapa parou.",
+  "plugins.github.ui.preview.health.healthy": "verificação de saúde aprovada",
+  "plugins.github.ui.preview.health.unhealthy": "verificação de saúde falhou",
   "plugins.github.ui.preview.logs": "Logs",
   "plugins.github.ui.preview.needsApproval": "Aguardando um responsável",
   "plugins.github.ui.preview.needsApproval.reason": "Um responsável aprova {sha} antes da implantação.",

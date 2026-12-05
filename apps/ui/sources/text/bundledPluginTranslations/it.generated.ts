@@ -2747,6 +2747,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.preview.deploying": "Distribuzione di {sha}",
   "plugins.github.ui.preview.failed": "Ultima esecuzione non riuscita",
   "plugins.github.ui.preview.failed.reason": "{sha} non è stato distribuito. Il log indica quale passaggio si è fermato.",
+  "plugins.github.ui.preview.health.healthy": "controllo di integrità riuscito",
+  "plugins.github.ui.preview.health.unhealthy": "controllo di integrità non riuscito",
   "plugins.github.ui.preview.logs": "Log",
   "plugins.github.ui.preview.needsApproval": "In attesa di un responsabile",
   "plugins.github.ui.preview.needsApproval.reason": "Un responsabile approva {sha} prima della distribuzione.",

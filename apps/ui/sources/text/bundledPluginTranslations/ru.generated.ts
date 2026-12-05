@@ -2747,6 +2747,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.preview.deploying": "Развёртывается {sha}",
   "plugins.github.ui.preview.failed": "Последний запуск завершился ошибкой",
   "plugins.github.ui.preview.failed.reason": "{sha} не развёрнут. В логе видно, на каком шаге он остановился.",
+  "plugins.github.ui.preview.health.healthy": "проверка состояния пройдена",
+  "plugins.github.ui.preview.health.unhealthy": "проверка состояния не пройдена",
   "plugins.github.ui.preview.logs": "Логи",
   "plugins.github.ui.preview.needsApproval": "Ждёт подтверждения",
   "plugins.github.ui.preview.needsApproval.reason": "Ответственный подтверждает {sha} перед развёртыванием.",

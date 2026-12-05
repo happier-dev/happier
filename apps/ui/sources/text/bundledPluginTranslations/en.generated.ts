@@ -2747,6 +2747,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.preview.deploying": "Deploying {sha}",
   "plugins.github.ui.preview.failed": "Last run failed",
   "plugins.github.ui.preview.failed.reason": "{sha} didn’t deploy. Its log says which step stopped.",
+  "plugins.github.ui.preview.health.healthy": "health check passing",
+  "plugins.github.ui.preview.health.unhealthy": "health check failing",
   "plugins.github.ui.preview.logs": "Logs",
   "plugins.github.ui.preview.needsApproval": "Waiting for a deployer",
   "plugins.github.ui.preview.needsApproval.reason": "A deployer approves {sha} before it deploys.",

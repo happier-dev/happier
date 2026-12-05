@@ -2747,6 +2747,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.preview.deploying": "正在部署 {sha}",
   "plugins.github.ui.preview.failed": "上次运行失败",
   "plugins.github.ui.preview.failed.reason": "{sha} 未能部署。日志会说明停在了哪一步。",
+  "plugins.github.ui.preview.health.healthy": "健康检查通过",
+  "plugins.github.ui.preview.health.unhealthy": "健康检查失败",
   "plugins.github.ui.preview.logs": "日志",
   "plugins.github.ui.preview.needsApproval": "等待部署者批准",
   "plugins.github.ui.preview.needsApproval.reason": "部署前，部署者需批准 {sha}。",

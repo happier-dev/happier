@@ -2747,6 +2747,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.preview.deploying": "Wdrażanie {sha}",
   "plugins.github.ui.preview.failed": "Ostatnie uruchomienie nie powiodło się",
   "plugins.github.ui.preview.failed.reason": "{sha} nie został wdrożony. Log pokazuje, który krok się zatrzymał.",
+  "plugins.github.ui.preview.health.healthy": "kontrola stanu poprawna",
+  "plugins.github.ui.preview.health.unhealthy": "kontrola stanu nieudana",
   "plugins.github.ui.preview.logs": "Logi",
   "plugins.github.ui.preview.needsApproval": "Czeka na osobę wdrażającą",
   "plugins.github.ui.preview.needsApproval.reason": "Osoba wdrażająca zatwierdza {sha} przed wdrożeniem.",

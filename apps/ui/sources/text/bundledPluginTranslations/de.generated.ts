@@ -2747,6 +2747,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.preview.deploying": "{sha} wird bereitgestellt",
   "plugins.github.ui.preview.failed": "Letzter Lauf fehlgeschlagen",
   "plugins.github.ui.preview.failed.reason": "{sha} wurde nicht bereitgestellt. Das Log zeigt, welcher Schritt angehalten hat.",
+  "plugins.github.ui.preview.health.healthy": "Health-Check bestanden",
+  "plugins.github.ui.preview.health.unhealthy": "Health-Check fehlgeschlagen",
   "plugins.github.ui.preview.logs": "Logs",
   "plugins.github.ui.preview.needsApproval": "Wartet auf eine Freigabe",
   "plugins.github.ui.preview.needsApproval.reason": "Eine berechtigte Person gibt {sha} frei, bevor es bereitgestellt wird.",

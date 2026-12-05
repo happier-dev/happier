@@ -2747,6 +2747,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.github.ui.preview.deploying": "Desplegando {sha}",
   "plugins.github.ui.preview.failed": "La última ejecución falló",
   "plugins.github.ui.preview.failed.reason": "{sha} no se desplegó. Su registro indica qué paso se detuvo.",
+  "plugins.github.ui.preview.health.healthy": "comprobación de estado correcta",
+  "plugins.github.ui.preview.health.unhealthy": "comprobación de estado fallida",
   "plugins.github.ui.preview.logs": "Registros",
   "plugins.github.ui.preview.needsApproval": "Esperando a un responsable",
   "plugins.github.ui.preview.needsApproval.reason": "Un responsable aprueba {sha} antes de desplegarlo.",
