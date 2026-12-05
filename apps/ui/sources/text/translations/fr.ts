@@ -7340,6 +7340,7 @@ export const fr: TranslationStructure = {
             cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
         },
         askUserQuestion: {
+            replyOptionsDismissed: 'Suggestion ignorée par l’utilisateur',
             submit: 'Envoyer la réponse',
             dismiss: 'Ignorer la question',
             dismissed: 'Question ignorée',

@@ -8071,6 +8071,7 @@ export const it: TranslationStructure = {
       },
     },
     askUserQuestion: {
+            replyOptionsDismissed: 'Suggerimento ignorato dall’utente',
         submit: "Invia risposta",
         dismiss: 'Ignora la domanda',
         dismissed: 'Domanda ignorata',
