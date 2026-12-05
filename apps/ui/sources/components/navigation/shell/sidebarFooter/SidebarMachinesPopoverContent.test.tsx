@@ -39,6 +39,7 @@ const HOME = 'srv_popover_demand';
 const SCOPE = { serverId: HOME, accountId: 'account-a' };
 const routerPush = vi.hoisted(() => vi.fn());
 const addPathDemand = vi.hoisted(() => vi.fn(() => [{ id: 'thisComputer', runs: 'task' }, { id: 'anotherComputer', runs: 'command' }]));
+const activityBoundary = vi.hoisted(() => ({ real: false }));
 const state = vi.hoisted(() => ({
     groups: [] as ActiveSelectionMachineGroup[],
     managed: {} as Record<string, readonly ManagedMachineV1[]>,
@@ -79,9 +80,11 @@ vi.mock('@/components/machines/add/useMachineAddPaths', () => ({
     useMachineAddPaths: addPathDemand,
     useThisComputerMachineId: () => 'mine',
 }));
-vi.mock('@/activity/source/useActivityAttentionSource', () => ({
-    useActivityAttentionSummarySource: () => state.source,
-}));
+vi.mock('@/activity/source/useActivityAttentionSource', async (importOriginal) => {
+    const real = await importOriginal<typeof import('@/activity/source/useActivityAttentionSource')>();
+    return { ...real, useActivityAttentionSummarySource: () => activityBoundary.real
+        ? real.useActivityAttentionSummarySource() : state.source };
+});
 vi.mock('@/auth/context/AuthContext', () => ({ useAuth: () => ({ refreshFromActiveServer: async () => {} }) }));
 
 function machine(id: string, overrides: Partial<Machine> = {}): Machine {
@@ -320,6 +323,45 @@ describe('SidebarMachinesPopoverContent', () => {
         expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)).toBeNull();
     });
 
+    it('does no Session classification while search shows only an offline Machine', async () => {
+        const activity = await import('@/activity/source/buildActivityOverviewFromSource');
+        const walk = activity.forEachActivitySummaryCandidate;
+        let visits = 0;
+        const projection = vi.spyOn(activity, 'forEachActivitySummaryCandidate').mockImplementation((params, visit) =>
+            walk(params, candidate => { visits++; visit(candidate); }));
+        const machines = Array.from({ length: 400 }, (_, index) => machine(index === 0 ? 'mine' : `worker-${index}`));
+        machines[1] = machine('away', { active: false, activeAt: 1 });
+        state.groups = [{ ...state.groups[0]!, machines }];
+        state.managed = {}; state.pools = [];
+        const sessions = Array.from({ length: 2_000 }, (_, index) => workingOn(`working-${index}`, machines[index % 400]!.id));
+        const publish = (next: readonly Session[]) => storage.getState().applyServerScopedSessionListRows(
+            HOME, next.map(session => buildSessionListRenderableFromSession(session)), { source: 'ordinary', mode: 'append' });
+        activityBoundary.real = true;
+        try {
+            await act(async () => {
+                storage.setState({ isDataReady: true });
+                publish(sessions);
+            });
+            const screen = await renderPopover();
+            expect(visits).toBeGreaterThanOrEqual(2_000);
+            await screen.pressByTestIdAsync('sidebar-machines-search');
+            await checkCollectionFilterValue(screen.root, 'sidebar-machines-filter-open', 'status', 'offline');
+            expect(screen.findByTestId(`sidebar-machines-row.${HOME}.away`)).toBeTruthy();
+            visits = 0;
+            await act(async () => publish([{ ...sessions[0]!, seq: 3, thinking: false }]));
+            const offlineVisits = visits;
+            await removeCollectionFilterCondition(screen.root, 'sidebar-machines-filter-open', 'status');
+            await act(async () => typing(screen, 'sidebar-machines-search-header')('mine'));
+            const onlineId = `sidebar-machines-row.${HOME}.mine`;
+            expect(screen.getTextContent()).toContain('machineDetailPage.work.working:4');
+            expect(screen.findByTestId(onlineId)?.props.accessibilityLabel).toContain('machineDetailPage.work.working:4');
+            expect(offlineVisits).toBe(0);
+        } finally {
+            activityBoundary.real = false;
+            projection.mockRestore();
+        }
+    });
+
     it('keeps the recovery row accessible after the last active creation moves to Archive', async () => {
         state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: [] }];
         state.pools = [];
@@ -466,6 +508,7 @@ describe('SidebarMachinesPopoverContent', () => {
 
     function attentionFleet() {
         return Array.from({ length: 400 }, (_, index) => machine(`worker-${index}`, {
+            ...(index === 2 ? { presenceProtocolVersion: 1 as const } : {}),
             daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
                 host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 },
                 attention: index < 40 ? { level: 'needs_you', reasons: [{ kind: 'memory_pressure', key: 'memory',
@@ -477,6 +520,8 @@ describe('SidebarMachinesPopoverContent', () => {
     it('holds the accessible fleet title across search edits on a 400-Machine roster', async () => {
         const sentences = await import('@/components/machines/summary/machineResourceSentences');
         const fleetTitle = vi.spyOn(sentences, 'describeFleetTitle');
+        const reachability = await import('@/sync/domains/machines/reachability/machineReachability');
+        const reachable = vi.spyOn(reachability, 'isMachineReachable');
         const machines = attentionFleet();
         const stringify = JSON.stringify;
         let encodedTargets = 0;
@@ -495,6 +540,24 @@ describe('SidebarMachinesPopoverContent', () => {
             const readTitle = () => screen.findAll(node => node.props?.testID === 'sidebar-machines-popover-content'
                 && typeof node.props?.accessibilityLabel === 'string')[0]?.props.accessibilityLabel;
             expect(readTitle()).toBe('machineAttention.fleet.count:40');
+            reachable.mockClear();
+            await act(async () => storage.getState().applyMachineActivityUpdates(
+                [{ id: 'worker-399', active: true, activeAt: Date.now() + 1 }],
+                { sourceServerId: HOME, sourceAccountId: SCOPE.accountId }));
+            const visits = reachable.mock.calls.map(([, row]) => row?.id);
+            expect({ visits: visits.length, machineIds: [...new Set(visits)].slice(0, 3) })
+                .toEqual({ visits: 1, machineIds: ['worker-399'] });
+            expect(readTitle()).toBe('machineAttention.fleet.count:40');
+            const publishPresence = (active: boolean, activeAt: number) => storage.getState().applyMachineActivityUpdates(
+                [{ id: 'worker-2', active, activeAt }], { sourceServerId: HOME, sourceAccountId: SCOPE.accountId });
+            await act(async () => publishPresence(false, Date.now() + 2));
+            expect(readTitle()).toBe('machineAttention.fleet.count:39');
+            expect(screen.findByTestId(`sidebar-machines-needs-you.${HOME}.worker-2.header`)).toBeNull();
+            await act(async () => publishPresence(true, Date.now() + 3));
+            expect(readTitle()).toBe('machineAttention.fleet.count:40');
+            const attentionHeader = () => screen.findByTestId(`sidebar-machines-needs-you.${HOME}.worker-2.header`);
+            const uniqueName = attentionHeader()?.props.accessibilityLabel;
+            expect(uniqueName).toContain('worker-2');
             await screen.pressByTestIdAsync('sidebar-machines-search');
             fleetTitle.mockClear();
             expect(encodedIds).toBeGreaterThanOrEqual(400);
@@ -511,7 +574,8 @@ describe('SidebarMachinesPopoverContent', () => {
             expect(readTitle()).toBe('machineAttention.fleet.count:39');
             expect(encodedTargets).toBe(0);
 
-            const joined = machine('worker-399-new', { daemonState: machines[399]!.daemonState });
+            const joined = machine('worker-399-new', { daemonState: machines[399]!.daemonState,
+                metadata: { ...machines[2]!.metadata!, displayName: 'worker-2' } });
             const next = [changed, ...machines.slice(2, 399), joined];
             expect(screen.findByTestId(`sidebar-machines-row.${HOME}.worker-399`)).not.toBeNull();
             await act(async () => {
@@ -523,10 +587,15 @@ describe('SidebarMachinesPopoverContent', () => {
             await screen.update(<SidebarMachinesPopoverContent close={() => {}} maxHeight={520} />);
             expect(readTitle()).toBe('machineAttention.fleet.count:38');
             expect(screen.findByTestId(`sidebar-machines-row.${HOME}.worker-399`)).toBeNull();
+            await act(async () => typing(screen, 'sidebar-machines-search-header')('worker-2'));
             expect(screen.findByTestId(`sidebar-machines-row.${HOME}.worker-399-new`)).not.toBeNull();
+            await screen.pressByTestIdAsync('sidebar-machines-search-close');
+            expect(attentionHeader()?.props.accessibilityLabel).toContain('worker-2');
+            expect(attentionHeader()?.props.accessibilityLabel).not.toBe(uniqueName);
         } finally {
             encode.mockRestore();
             fleetTitle.mockRestore();
+            reachable.mockRestore();
         }
     });
 
@@ -641,25 +710,42 @@ describe('SidebarMachinesPopoverContent', () => {
         state.source = source([]);
         const contentHeight = 400 * 64;
         const viewportHeight = 400;
-        const content = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 360, height: contentHeight }) };
+        let originReads = 0;
+        let shellReads = 0;
+        let offset = 0;
+        let height = contentHeight;
+        const content = { getBoundingClientRect: () => {
+            originReads++;
+            return { left: 0, top: -offset, width: 360, height };
+        } };
         const screen = await renderPopover({ createNodeMock: (element: { props?: { testID?: unknown } }) => {
             const testID = element.props?.testID;
             if (testID === 'sidebar-machines-list') return { getInnerViewRef: () => content, scrollTo() {} };
-            if (typeof testID !== 'string' || !testID.startsWith('sidebar-machines-needs-you-window.')) return null;
+            if (typeof testID !== 'string' || (!testID.startsWith('sidebar-machines-needs-you-window.')
+                && !testID.startsWith('sidebar-machines-row-window.'))) return null;
             const index = Number(/worker-(\d+)$/.exec(testID)?.[1]);
-            const top = index === 0 ? 32 : 32 + 160 + (index - 1) * 64;
-            return { getBoundingClientRect: () => ({ left: 0, top, width: 360, height: index === 0 ? 160 : 64 }) };
+            return { getBoundingClientRect: () => {
+                shellReads++;
+                const top = index === 0 ? 32 : 32 + 160 + (index - 1) * 64 + (index > 1 ? height - contentHeight : 0);
+                return { left: 0, top: top - offset, width: 360, height: index === 0 ? 160 : 64 };
+            } };
         } });
+        const attachReads = { origin: originReads, shells: shellReads };
+        originReads = 0; shellReads = 0;
         const list = screen.findAll(node => node.props?.testID === 'sidebar-machines-list' && typeof node.props?.onLayout === 'function')[0]!;
         await act(async () => {
             list.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 360, height: viewportHeight } } });
             list.props.onContentSizeChange?.(360, contentHeight);
         });
+        const layoutReads = { origin: originReads, shells: shellReads };
         const built = () => [...new Set(screen.findAll(node => typeof node.props?.testID === 'string'
             && node.props.testID.startsWith(`sidebar-machines-needs-you.${HOME}.worker-`) && node.props.testID.endsWith('.header')
             && typeof node.props?.onPress === 'function').map(node => node.props.testID as string))];
-        const scroll = (y: number) => act(async () => { list.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y },
-            contentSize: { width: 360, height: contentHeight }, layoutMeasurement: { width: 360, height: viewportHeight } } }); });
+        const scroll = (y: number) => act(async () => {
+            offset = y;
+            list.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y },
+                contentSize: { width: 360, height }, layoutMeasurement: { width: 360, height: viewportHeight } } });
+        });
         const id = (index: number) => `sidebar-machines-needs-you.${HOME}.worker-${index}`;
         expect(screen.getTextContent()).toContain('40');
         const initial = built();
@@ -669,6 +755,9 @@ describe('SidebarMachinesPopoverContent', () => {
         const second = screen.findAll(node => node.props?.testID === `${id(1)}.header` && typeof node.props?.onPress === 'function')[0]!;
         await act(async () => { second.props.onPress(); });
         expect(screen.findByTestId(`${id(1)}.open`)).not.toBeNull();
+        originReads = 0; shellReads = 0;
+        await act(async () => { height += 80; list.props.onContentSizeChange?.(360, height); });
+        const expansionReads = { origin: originReads, shells: shellReads };
         await scroll(2_000);
         expect(built()).toContain(`${id(39)}.header`);
         expect(built()).not.toContain(`${id(1)}.header`);
@@ -676,6 +765,13 @@ describe('SidebarMachinesPopoverContent', () => {
         await scroll(0);
         expect(screen.findByTestId(`${id(1)}.open`)).not.toBeNull();
         expect(screen.getTextContent()).toContain('40');
+        await screen.pressByTestIdAsync(`${id(1)}.open`);
+        expect(routerPush).toHaveBeenLastCalledWith(`/machines/worker-1?serverId=${HOME}`);
+        expect({ attachReads, layoutReads, expansionReads }).toEqual({
+            attachReads: { origin: 1, shells: 402 },
+            layoutReads: { origin: 1, shells: 402 },
+            expansionReads: { origin: 1, shells: 402 },
+        });
     });
 
     it('builds only the rows near its scrolled list for a census-sized fleet, and builds later rows as it scrolls', async () => {

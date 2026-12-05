@@ -210,7 +210,7 @@ export function getSettledMachineDisplayName(machine: MachineNameInput | null | 
  */
 const lastKnownMachineNames = new Map<string, string>();
 
-function machineBaseDisplayName(machine: MachineNameInput): string {
+function machineBaseDisplayName(machine: MachineNameInput, rememberName = true): string {
     if (machine.absence) return t(ABSENT_MACHINE_NAME_KEYS[machine.absence]);
     if (isMachineLocked(machine)) return lockedMachineName();
     const name = readMachineName(machine);
@@ -219,7 +219,7 @@ function machineBaseDisplayName(machine: MachineNameInput): string {
         // (`isMachineDisplayNamePending`), never this word.
         return name ?? (machine.id ? lastKnownMachineNames.get(machine.id) : undefined) ?? t('common.loading');
     }
-    if (name && machine.id && lastKnownMachineNames.get(machine.id) !== name) lastKnownMachineNames.set(machine.id, name);
+    if (rememberName && name && machine.id && lastKnownMachineNames.get(machine.id) !== name) lastKnownMachineNames.set(machine.id, name);
     return name ?? unnamedMachineName();
 }
 
@@ -302,9 +302,21 @@ export function formatMachineDisplayNameParts(parts: Readonly<{ name: string; hi
  * shortens the name and keeps the suffix whole.
  */
 export function resolveMachineDisplayNameParts(machines: readonly MachineNameSource[]): ReadonlyMap<string, Readonly<{ name: string; hint: string | null }>> {
-    return resolvePublishedMachineNameParts(machines.map(machine => ({
-        // The bare name: this resolver decides the telling suffix itself, from exactly these peers.
-        id: machine.id, name: machineBaseDisplayName(machine),
+    return resolvePublishedMachineNameParts(machines.map(machine => readMachineDisplayNameSource(machine)));
+}
+
+/** Does a published row replacement affect the names of its inventory peers? */
+export function hasSameMachineDisplayNameSource(left: MachineNameSource, right: MachineNameSource): boolean {
+    const before = readMachineDisplayNameSource(left, false);
+    const after = readMachineDisplayNameSource(right, false);
+    return before.id === after.id && before.name === after.name && before.host === after.host
+        && before.ownerName === after.ownerName && before.disambiguate === after.disambiguate;
+}
+
+function readMachineDisplayNameSource(machine: MachineNameSource, rememberName = true) {
+    return {
+        // The bare name: the shared resolver computes the suffix from exactly these peers.
+        id: machine.id, name: machineBaseDisplayName(machine, rememberName),
         ownerName: machine.access?.custodian.displayName,
         // A managed Machine's host is its provider's generated instance id, not something a person named:
         // same-named managed Machines are told apart by the short id instead, for owners and recipients alike.
@@ -312,5 +324,5 @@ export function resolveMachineDisplayNameParts(machines: readonly MachineNameSou
             ? null : machine.metadata?.host,
         // An absent machine's null metadata is final, not hydrating: it is told apart by its short id.
         disambiguate: Boolean(machine.absence) || !isMachineDisplayHydrating(machine),
-    })));
+    };
 }

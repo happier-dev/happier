@@ -1,6 +1,7 @@
 import * as React from 'react';
 
-import { collectMachineAttention, readMachineAttentionInputs } from '@/components/machines/attention/collectMachineAttention';
+import { createMachineAttentionGroupReader } from '@/components/machines/attention/machineAttentionGroupReader';
+import type { MachineAttentionCollection, MachineAttentionEntry } from '@/components/machines/attention/collectMachineAttention';
 import type { ActiveSelectionMachineGroup } from '@/components/settings/machines/hooks/useActiveSelectionMachineGroups';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -8,6 +9,7 @@ import { captureServerProfileScopeResolver } from '@/sync/domains/server/serverP
 import type { MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveServerScopedMachines, selectMachineInventoryRowsById } from '@/sync/domains/machines/resolveServerScopedMachines';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import { getStorage } from '@/sync/domains/state/storage';
 
 type AttentionGroupTarget = Readonly<{
@@ -17,7 +19,7 @@ type AttentionGroupTarget = Readonly<{
 }>;
 
 /** Named attention for an open surface, with the same source facts as the closed summary. */
-export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup[]) {
+export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup[]): MachineAttentionCollection<MachineAttentionEntry> {
     const language = usePreferredLanguage();
     const store = getStorage();
     // Membership and scope configure the subscription; new full-row/container
@@ -27,23 +29,41 @@ export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup
         machineIds: group.machines.map(machine => machine.id),
     }))), [groups]);
     const groupTargets = React.useMemo(() => JSON.parse(targetKey) as AttentionGroupTarget[], [targetKey]);
-    const readGroups = React.useCallback((): readonly ActiveSelectionMachineGroup[] => {
+    const readGroup = React.useCallback((group: AttentionGroupTarget) => {
         const state = store.getState();
-        const activeServerId = getActiveServerSnapshot().serverId;
-        const resolveScopeId = captureServerProfileScopeResolver();
-        return groupTargets.map(group => {
-            const machines = resolveServerScopedMachines({ serverId: group.serverId, activeServerId,
-                get activeMachines() { return Object.values(state.machines); },
-                machineListByServerId: state.machineListByServerId,
-                machineListStatusByServerId: state.machineListStatusByServerId,
-            }, resolveScopeId);
-            return { serverId: group.serverId, accountScope: group.accountScope, serverName: '', status: 'idle',
-                machines: selectMachineInventoryRowsById(machines, group.machineIds).filter(machine => machine !== null) };
+        const machines = resolveServerScopedMachines({ serverId: group.serverId, activeServerId: getActiveServerSnapshot().serverId,
+            get activeMachines() { return Object.values(state.machines); },
+            machineListByServerId: state.machineListByServerId,
+            machineListStatusByServerId: state.machineListStatusByServerId,
+        }, captureServerProfileScopeResolver());
+        return selectMachineInventoryRowsById(machines, group.machineIds).filter(machine => machine !== null);
+    }, [store]);
+    const readMachines = React.useCallback(() => groupTargets.flatMap(readGroup), [groupTargets, readGroup]);
+    const readDemandedInputs = React.useMemo(() => {
+        // Language changes recreate the named projection so translated fallback names are refreshed.
+        void language;
+        const readers = groupTargets.map(group => {
+            const read = createMachineAttentionGroupReader(group, true);
+            const readRoster = () => readGroup(group);
+            return (nowMs: number, changed: ReadonlySet<Machine> | undefined) => read(nowMs, changed, readRoster);
         });
-    }, [groupTargets, store]);
-    const readMachines = React.useCallback(() => readGroups().flatMap(group => group.machines), [readGroups]);
-    const readSnapshot = React.useCallback((nowMs: number) => collectMachineAttention(readGroups(), nowMs), [readGroups, language]);
-    const readDemandedInputs = React.useCallback((nowMs: number) => [language, ...readMachineAttentionInputs(readGroups(), nowMs)], [language, readGroups]);
+        return (nowMs: number, changed: ReadonlySet<Machine> | undefined) => readers.map(read => read(nowMs, changed));
+    }, [groupTargets, language, readGroup]);
+    const readSnapshot = React.useCallback((_nowMs: number, _changed?: ReadonlySet<Machine>,
+        groups?: ReturnType<typeof readDemandedInputs>) => {
+        const entries: MachineAttentionEntry[] = [];
+        const reportingMachineKeys: string[] = [];
+        let onlineCount = 0;
+        for (const { rows, names } of groups ?? []) {
+            for (const [machineId, { inputs: [online], report }] of rows) {
+                if (online) onlineCount++;
+                if (!report) continue;
+                if (report.reporting) reportingMachineKeys.push(report.entry.key);
+                entries.push({ ...report.entry, name: names?.get(machineId) ?? machineId });
+            }
+        }
+        return { entries, reportingCount: entries.length, onlineCount, reportingMachineKeys };
+    }, []);
     const targets = React.useMemo(() => groupTargets.map(group => ({ serverId: group.serverId, machineIds: group.machineIds })), [groupTargets]);
     return useMachinePresenceSnapshot(readMachines, readSnapshot, targets, undefined, readDemandedInputs);
 }

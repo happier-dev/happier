@@ -1,6 +1,6 @@
 import * as React from 'react';
 import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
-import { Dimensions } from 'react-native';
+import { Dimensions, Platform } from 'react-native';
 import type { PluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import { measureInWindow } from '@/components/ui/popover/measure';
 import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
@@ -97,7 +97,21 @@ export function createNearViewportTracker(input: Readonly<{
     let layoutRevision = 0;
     let contentWidth = 0;
     let contentHeight = 0;
+    let webOrigin: Readonly<{ node: unknown; measurement: ReturnType<typeof measureInWindow> }> | undefined;
+    const measureOrigin = (node: unknown) => {
+        if (Platform.OS !== 'web') return measureInWindow(node);
+        if (webOrigin && webOrigin.node === node) return webOrigin.measurement;
+        const batch = { node, measurement: measureInWindow(node) };
+        webOrigin = batch;
+        // Shell attachments and layout listeners read synchronously in one batch.
+        // Release the window-space origin before later independent measurements.
+        queueMicrotask(() => {
+            if (webOrigin === batch) webOrigin = undefined;
+        });
+        return batch.measurement;
+    };
     const invalidateLayout = () => {
+        webOrigin = undefined;
         layoutRevision++;
         for (const listener of [...listeners]) listener();
     };
@@ -117,11 +131,13 @@ export function createNearViewportTracker(input: Readonly<{
     };
     return {
         onScroll: (event) => {
+            webOrigin = undefined;
             const offset = event.nativeEvent.contentOffset[input.axis ?? 'y'];
             updateVisible(offset, viewportHeight);
             update(quantizeScrollOffset(offset, input.quantum), viewportHeight);
         },
         onLayout: (event) => {
+            webOrigin = undefined;
             const height = input.axis === 'x' ? event.nativeEvent.layout.width : event.nativeEvent.layout.height;
             updateVisible(visibleTopOffset, height, true);
             update(windowTopOffset, height);
@@ -146,7 +162,7 @@ export function createNearViewportTracker(input: Readonly<{
         measureSpan: async node => {
             const contentNode = input.readContentNode?.();
             if (!node || !contentNode) return null;
-            const [rect, content] = await Promise.all([measureInWindow(node), measureInWindow(contentNode)]);
+            const [rect, content] = await Promise.all([measureInWindow(node), measureOrigin(contentNode)]);
             if (!rect || !content || input.readContentNode?.() !== contentNode) return null;
             return input.axis === 'x' ? { top: rect.x - content.x, height: rect.width }
                 : { top: rect.y - content.y, height: rect.height };

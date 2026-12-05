@@ -832,7 +832,8 @@ const MachineIndexMark = React.memo(function MachineIndexMark(props: Readonly<{ 
  */
 const MachineWorkCell = React.memo(function MachineWorkCell(props: Readonly<{ item: MachineIndexItem; offlineLabel?: string | null; services?: boolean }>) {
     const { item } = props;
-    const count = useMachineWorkingCount(item.kind === 'machine' ? { serverId: item.serverId, machineId: item.machineId } : { serverId: item.serverId, machineId: '' });
+    const machineId = item.kind === 'machine' ? item.machineId : '';
+    const count = useMachineWorkingCount({ serverId: item.serverId, machineId }, Boolean(machineId));
     const live = props.services === true && item.kind === 'machine' && item.online;
     const summary = useMachineField(item.kind === 'machine' ? item.machineId : '', 'daemonState', 'managedServices', { enabled: live, serverId: item.serverId });
     if (!item.online && count === 0) return props.offlineLabel ? <Text style={stylesheet.quiet}>{props.offlineLabel}</Text> : null;

@@ -4,7 +4,7 @@ import { storage } from '@/sync/domains/state/storageStore';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { resolveServerScopedMachines } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import { collectMachineAttention, readMachineAttentionRowInputs, type MachineAttentionFact } from '@/components/machines/attention/collectMachineAttention';
+import { createMachineAttentionGroupReader } from '@/components/machines/attention/machineAttentionGroupReader';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -23,12 +23,6 @@ export type MachineResourceFleetAttention = Readonly<{
     headline: Readonly<{ machineKey: MachineResourceKey; reason: MachineResourceReasonV1 }> | null;
 }>;
 
-type FleetAttentionInputs = readonly [ReadonlyMap<string, Readonly<{
-    inputs: readonly unknown[];
-    entry: MachineAttentionFact | undefined;
-    reporting: boolean;
-}>>];
-
 export function useMachineResourceFleetAttention(): MachineResourceFleetAttention {
     const { serverId } = useActiveServerSnapshot();
     const activeAccountScope = useActiveServerAccountScope();
@@ -38,47 +32,20 @@ export function useMachineResourceFleetAttention(): MachineResourceFleetAttentio
         return resolveServerScopedMachines({ serverId, activeServerId: serverId, get activeMachines() { return Object.values(state.machines); },
             machineListByServerId: state.machineListByServerId, machineListStatusByServerId: state.machineListStatusByServerId }) ?? [];
     }, [serverId]);
-    const readDemandedInputs = React.useCallback((nowMs: number, changed: ReadonlySet<Machine> | undefined,
-        previous: FleetAttentionInputs | undefined): FleetAttentionInputs => {
-        const held = previous?.[0];
-        const roster = held && changed ? undefined : readMachines();
-        const membershipChanged = !held || (roster !== undefined
-            && (held.size !== roster.length || roster.some(machine => !held.has(machine.id))));
-        const updates = new Map<string, { machine: Machine; inputs: readonly unknown[] }>();
-        for (const machine of roster ?? changed ?? []) {
-            const inputs = readMachineAttentionRowInputs(machine, scope, nowMs);
-            const before = held?.get(machine.id)?.inputs;
-            if (!before || before.length !== inputs.length || inputs.some((value, index) => value !== before[index])) {
-                updates.set(machine.id, { machine, inputs });
-            }
-        }
-        if (previous && !membershipChanged && updates.size === 0) return previous;
-
-        const rows = new Map(held);
-        if (updates.size > 0) {
-            const attention = collectMachineAttention([{ serverId, accountScope: scope, serverName: '', status: 'idle',
-                machines: Array.from(updates.values(), update => update.machine) }], nowMs, 'facts');
-            const entries = new Map(attention.entries.map(entry => [entry.machineId, entry]));
-            const reporting = new Set(attention.reportingMachineKeys);
-            for (const [id, { inputs }] of updates) {
-                const entry = entries.get(id);
-                rows.set(id, { inputs, entry, reporting: entry !== undefined && reporting.has(entry.key) });
-            }
-        }
-        // Replacing an existing map entry keeps its order. Sort once when Machines join or leave.
-        if (roster && membershipChanged) return [new Map(roster.map(machine => machine.id)
-            .sort((left, right) => left.localeCompare(right)).map(id => [id, rows.get(id)!]))];
-        return [rows];
+    const readDemandedInputs = React.useMemo(() => {
+        const read = createMachineAttentionGroupReader({ serverId, accountScope: scope });
+        return (nowMs: number, changed: ReadonlySet<Machine> | undefined) => [read(nowMs, changed, readMachines)] as const;
     }, [readMachines, scope, serverId]);
-    const readSnapshot = React.useCallback((_nowMs: number, _changed?: ReadonlySet<Machine>, inputs?: FleetAttentionInputs) => {
+    const readSnapshot = React.useCallback((_nowMs: number, _changed?: ReadonlySet<Machine>, inputs?: ReturnType<typeof readDemandedInputs>) => {
         const needsYou: MachineResourceKey[] = [];
         const look: { machineKey: string; reasonKey: string }[] = [];
         const failingServices: string[] = [];
         const reportingMachineKeys: string[] = [];
         let lastAutomaticAction: MachineResourceFleetAttention['lastAutomaticAction'] = null;
         let headline: MachineResourceFleetAttention['headline'] = null;
-        for (const { entry, reporting } of inputs?.[0].values() ?? []) {
-            if (!entry) continue;
+        for (const { report } of inputs?.[0].rows.values() ?? []) {
+            if (!report) continue;
+            const { entry, reporting } = report;
             if (reporting) reportingMachineKeys.push(entry.key);
             if ((entry.failingServices ?? 0) > 0) failingServices.push(entry.key);
             const needsAttention = entry.attention.level === 'needs_you';

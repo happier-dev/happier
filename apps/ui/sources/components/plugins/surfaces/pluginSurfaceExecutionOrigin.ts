@@ -322,7 +322,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
             machineIdsByHome.set(origin.serverIdentityId, machineIds);
         }
         const sync = getSyncSingleton();
-        const refreshes = [sync.refreshPluginAccountAvailability()];
+        const refreshes = [sync.refreshPluginAccountAvailability([params.pluginId])];
         for (const [serverId, machineIds] of machineIdsByHome) {
             refreshes.push(sync.refreshMachines({ serverId, machineIds: [...machineIds], reconcileMissing: true }));
         }
@@ -335,7 +335,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
         for (const [serverId, machineIds] of machineIdsByHome) {
             for (const machineId of machineIds) publishMachineContributionRegistryProjectionInvalidation({ serverId, machineId }, 'refresh');
         }
-    }, [accountLifetime, contextualTarget, selection.candidates, selection.storedTarget]);
+    }, [accountLifetime, contextualTarget, params.pluginId, selection.candidates, selection.storedTarget]);
     return { selection, selectedSupply, loading, unverified, retry, isExecutionOriginCurrent,
         machineProjection,
         machineActionsById: projectionDemand.phase === 'ready' ? projectionDemand.inputs?.pluginUiProjection?.actionsById ?? null : null };

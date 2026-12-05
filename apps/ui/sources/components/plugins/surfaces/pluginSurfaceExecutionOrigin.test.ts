@@ -26,7 +26,9 @@ import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness'
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import {
     PluginAvailabilityActionHttpPathsV1,
+    PluginAvailabilityIntentsListActionInputV1Schema,
     PluginAvailabilityIntentsListActionOutputV1Schema,
+    PluginAvailabilityMaterializationsReadActionInputV1Schema,
     PluginAvailabilityMaterializationsReadActionOutputV1Schema,
     PluginMachineMaterializationV1Schema,
 } from '@happier-dev/protocol/plugins/availability';
@@ -140,6 +142,7 @@ describe('plugin surface execution requirement', () => {
         const accountId = `surface-retry-${scenario}`;
         const serverIdentityId = `srv_surface_retry_${scenario}`;
         const pluginId = 'acme.surface-retry';
+        const siblingPluginId = 'acme.settled-surface';
         const machineId = 'retry-candidate';
         const hasCandidate = scenario !== 'undiscovered';
         const candidate = createPlainMachineRowFixture({ id: machineId, accountId });
@@ -147,7 +150,7 @@ describe('plugin surface execution requirement', () => {
             createPlainMachineRowFixture({ id: `unrelated-${index}`, accountId }));
         let rows = hasCandidate ? [candidate, ...otherRows] : otherRows;
         const requests: Array<{ method: string; path: string; machineIds?: readonly string[] }> = [];
-        let availabilityReads = 0;
+        const availabilityReads: { path: string; pluginIds?: readonly string[] }[] = [];
         const materialization = PluginMachineMaterializationV1Schema.parse({
             serverIdentityId, machineId, materializationId: 'retry-installation', pluginId,
             version: '1.0.0', sourceClass: 'localPath', portableRelease: false, enabled: true,
@@ -164,17 +167,22 @@ describe('plugin surface execution requirement', () => {
                 return createMachineReadBatchResponseFixture(body, id => rows.find(row => row.id === id) ?? null);
             }
             if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
-                availabilityReads++;
+                const { pluginIds } = PluginAvailabilityMaterializationsReadActionInputV1Schema.parse(body);
+                availabilityReads.push({ path, pluginIds });
                 return Response.json(PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse({ availabilityCursor: 1,
-                    snapshots: hasCandidate ? [{ serverIdentityId, machineId, materializations: [materialization] }] : [] }));
+                    snapshots: hasCandidate ? [{ serverIdentityId, machineId,
+                        materializations: !pluginIds || pluginIds.includes(pluginId) ? [materialization] : [] }] : [] }));
             }
             if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+                const { pluginIds } = PluginAvailabilityIntentsListActionInputV1Schema.parse(body);
+                availabilityReads.push({ path, pluginIds });
+                const ids = pluginIds ?? [siblingPluginId, pluginId];
                 return Response.json(PluginAvailabilityIntentsListActionOutputV1Schema.parse({
-                    availabilityCursor: 1, pluginIds: [], failedPluginIds: [],
-                    intentReads: [{ pluginId, response: {
+                    availabilityCursor: 1, pluginIds: ids, failedPluginIds: [],
+                    intentReads: ids.map(id => ({ pluginId: id, response: {
                         availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null,
                         release: null, packageAssets: [], uiArtifacts: [],
-                    } }],
+                    } })),
                 }));
             }
             return undefined;
@@ -185,14 +193,20 @@ describe('plugin surface execution requirement', () => {
             await waitForHomeGovernance(() => expect(inventory()?.[rows[0]!.id]).toBeDefined());
             const { sync } = await import('@/sync/sync');
             await sync.refreshPluginAccountAvailability();
-            const hook = await renderHook(() => usePluginSurfaceExecutionOrigin({
-                pluginId, projection: EMPTY_PLUGIN_UI_PROJECTION, enabled: true, includeMachineCandidates: false,
-            }));
+            const hook = await renderHook(() => {
+                const primary = usePluginSurfaceExecutionOrigin({
+                    pluginId, projection: EMPTY_PLUGIN_UI_PROJECTION, enabled: true, includeMachineCandidates: false,
+                });
+                usePluginSurfaceExecutionOrigin({
+                    pluginId: siblingPluginId, projection: EMPTY_PLUGIN_UI_PROJECTION, enabled: true, includeMachineCandidates: false,
+                });
+                return primary;
+            });
             try {
                 await flushHookEffects();
                 expect(hook.getCurrent().selection.candidates).toHaveLength(hasCandidate ? 1 : 0);
                 const retainedOther = inventory()?.['unrelated-0'];
-                const previousAvailabilityReads = availabilityReads;
+                availabilityReads.length = 0;
                 requests.length = 0;
                 rows = scenario === 'missing' ? otherRows : [{ ...candidate, metadataVersion: 2 }, ...otherRows];
                 await act(async () => hook.getCurrent().retry());
@@ -200,7 +214,7 @@ describe('plugin surface execution requirement', () => {
                     ...(hasCandidate ? [{ method: 'POST', path: '/v1/machines/read-batch', machineIds: [machineId] }] : []),
                     ...(scenario !== 'present' ? [{ method: 'GET', path: '/v1/machines' }] : []),
                 ]);
-                expect(availabilityReads).toBeGreaterThan(previousAvailabilityReads);
+
                 expect(inventory()?.['unrelated-0']).toBe(retainedOther);
                 if (scenario === 'missing') {
                     expect(inventory()?.[machineId]).toBeUndefined();
@@ -208,6 +222,11 @@ describe('plugin surface execution requirement', () => {
                 } else {
                     expect(inventory()?.[machineId]?.metadataVersion).toBe(2);
                 }
+                expect(availabilityReads).toEqual(expect.arrayContaining([
+                    { path: PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read'], pluginIds: [pluginId] },
+                    { path: PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], pluginIds: [pluginId] },
+                ]));
+                expect(availabilityReads).toHaveLength(2);
             } finally {
                 await hook.unmount();
             }

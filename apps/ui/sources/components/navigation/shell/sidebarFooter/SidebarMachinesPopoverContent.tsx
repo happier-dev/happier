@@ -476,12 +476,13 @@ const MachinesPopoverRow = React.memo(function MachinesPopoverRow(props: Readonl
     const { onOpen } = props;
     const row = useMachineCollectionRowPresence(props.row);
     const machineId = row.kind === 'machine' ? row.machineId : row.enrolledMachineId ?? '';
-    const working = useMachineWorkingCount({ serverId: row.serverId, machineId });
+    const showsWorking = row.reason == null && row.online;
+    const working = useMachineWorkingCount({ serverId: row.serverId, machineId }, showsWorking && Boolean(machineId));
     const onlineWord = t('settingsOverview.machineOnline');
     const tag = props.thisComputer
         ? t('settingsMachines.thisComputerTitle')
         : row.online && row.presence !== onlineWord ? row.presence : null;
-    const work = row.reason ?? (row.online ? (working > 0 ? t('machineDetailPage.work.working', { count: working }) : t('machineDetailPage.work.none')) : row.presence);
+    const work = row.reason ?? (showsWorking ? (working > 0 ? t('machineDetailPage.work.working', { count: working }) : t('machineDetailPage.work.none')) : row.presence);
     const line = [tag, work].filter(Boolean).join(' · ');
     const id = row.kind === 'managed' ? row.managedId : row.machineId;
     // The mark and the name are where the page header's mark and name travel from (MPG-32): measured on press.

@@ -11,7 +11,7 @@ import {
 } from '@/components/widgets/area/useWidgetAreaLayout';
 import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import type { collectMachineAttention } from '@/components/machines/attention/collectMachineAttention';
+import type { MachineAttentionCollection, MachineAttentionEntry } from '@/components/machines/attention/collectMachineAttention';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
@@ -28,7 +28,7 @@ export function MachinesDashboardArea(props: Readonly<{
   /** The fleet as the page lists it (its first online machine, its first machine): binds the preset's group. */
   fleet: Readonly<{ firstOnline: MachinesWidgetPresetMachine | null; first: MachinesWidgetPresetMachine | null; onlineKeys: readonly string[]; presenceLoaded: boolean }>;
   /** The same visible Homes and attention census that the page presents. */
-  attention: Pick<ReturnType<typeof collectMachineAttention>, 'entries' | 'reportingMachineKeys'>;
+  attention: Pick<MachineAttentionCollection<MachineAttentionEntry>, 'entries' | 'reportingMachineKeys'>;
 }>) {
   const language = usePreferredLanguage();
   const viewer = useActiveServerAccountScope();
