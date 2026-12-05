@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import nacl from 'tweetnacl';
 import { Server } from 'socket.io';
 import { beforeAll, describe, expect, it, onTestFinished, vi, type TestContext } from 'vitest';
-import { ExternalActionExecutionAuthorizationV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
+import { decodeBase64, encodeBase64, ExternalActionExecutionAuthorizationV1Schema, sealEncryptedDataKeyEnvelopeV1,
+  type ActionExecutorContext } from '@happier-dev/protocol';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -18,6 +19,7 @@ import { PROVIDER_BROKER_ACTION_ROUTE_AUDIENCE_V3, PROVIDER_BROKER_OPEN_HTTP_PAT
   createProviderBrokerActionRouteGrantSigningInputV3, type ProviderBrokerActionOpenRequestV3 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { ApiClient } from '@/api/api';
+import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
@@ -27,7 +29,8 @@ import { createDaemonControlApp } from '@/daemon/controlServer';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { executeExternalAction } from '@/daemon/externalActions/executeExternalAction';
 import { SIGNED_ROOT_ACTION_EXECUTE_PATH } from '@/daemon/externalActions/signedRootActionControl';
-import { prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { prepareInstalledRequesterAccountActionContext, prepareRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import type { RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -90,6 +93,23 @@ import { registerTeamRoutes } from '../../../../server/sources/app/teams/registe
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
 import { registerExternalActionRoutes } from '../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
 import { startTeamCredentialActionSocketPresence } from '../../../../server/sources/testkit/teamCredentialActionSocketPresence.testkit';
+import '../../../../ui/sources/dev/vitestSetup';
+import { installApprovalCommonModuleMocks } from '../../../../ui/sources/components/approvals/approvalsTestHelpers';
+import { captureLazyActionAccountContext } from '../../../../ui/sources/sync/ops/actions/actionAccountContext';
+import { executeManagedMachineNativeAction } from '../../../../ui/sources/sync/api/machines/managedMachineOrigination';
+import { upsertServerProfile, setServerProfileIdentityForUrl } from '../../../../ui/sources/sync/domains/server/serverProfiles';
+import { TokenStorage } from '../../../../ui/sources/auth/storage/tokenStorage';
+import { createSignedAccountContentBinding } from '../../../../server/sources/testkit/accountEncryption';
+import { machinesRoutes } from '../../../../server/sources/app/api/routes/machines/machinesRoutes';
+import { accountRoutes } from '../../../../server/sources/app/api/routes/account/accountRoutes';
+import { changesRoutes } from '../../../../server/sources/app/api/routes/changes/changesRoutes';
+import { featuresRoutes } from '../../../../server/sources/app/api/routes/features/featuresRoutes';
+import { createExternalActionDaemonDispatcher } from '../../../../server/sources/app/api/socket/externalActionDispatcher';
+
+installApprovalCommonModuleMocks({
+  text: async () => vi.importActual('../../../../ui/sources/text'),
+  router: async () => (await import('../../../../ui/sources/dev/testkit/mocks/router')).createExpoRouterMock().module,
+});
 
 const provider = vi.hoisted(() => ({ request: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(),
   failures: [] as string[] }));
@@ -206,22 +226,48 @@ describe('two-Account Team provisioner managed entry point', () => {
     signal.throwIfAborted();
   }
 
-  it('lists only the admitted requester’s Hetzner options on a shared controller', async (test) => {
+  it.for([
+    { name: 'shared controller', ownedE2ee: false },
+    { name: 'owned E2EE controller from Hetzner Configure', ownedE2ee: true },
+  ])('lists only the admitted requester’s Hetzner options on the $name', async ({ ownedE2ee }, test) => {
     const { signal, onTestFinished } = test;
     await openHome(test, 'shared-controller-catalog-');
     const service = HETZNER.contributes.connectedAccountDescriptors[0]!;
     const shared = await createTeamDirectActionMaterialFixture({ manifest: HETZNER, deliveryMode: 'brokered',
       serviceId: service.id, authenticationModeId: service.authentication.defaultModeId, homeServerIdentityId: homeId });
     const broker = shared.broker!;
-    const installationId = crypto.randomUUID();
-    const signing = nacl.sign.keyPair();
+    const installedHome = ownedE2ee ? await mkdtemp(join(tmpdir(), 'provisioner-catalog-controller-')) : undefined;
+    if (installedHome) {
+      vi.stubEnv('HAPPIER_HOME_DIR', installedHome);
+      reloadConfiguration();
+      onTestFinished(async () => {
+        vi.unstubAllEnvs();
+        reloadConfiguration();
+        await rm(installedHome, { recursive: true, force: true });
+      });
+    }
+    const identity = installedHome ? await readOrCreateInstallationIdentity() : undefined;
+    const installationId = identity?.installationId ?? crypto.randomUUID();
+    const signing = identity ? { publicKey: decodeBase64(identity.publicKey, 'base64url'),
+      secretKey: decodeBase64(identity.privateKey, 'base64url') } : nacl.sign.keyPair();
     const brokerKeys = nacl.sign.keyPair();
     const brokerInstallationId = crypto.randomUUID();
-    await db.machine.update({ where: { id: shared.machine.id }, data: { accountId: shared.custodian.id,
+    const owner = ownedE2ee ? shared.recipient : shared.custodian;
+    const contentKey = ownedE2ee ? nacl.box.keyPair() : undefined;
+    const machineKey = nacl.randomBytes(32);
+    if (contentKey) await db.account.update({ where: { id: owner.id }, data: {
+      encryptionMode: 'e2ee', ...createSignedAccountContentBinding(contentKey.publicKey),
+    } });
+    await db.machine.update({ where: { id: shared.machine.id }, data: { accountId: owner.id,
       installationId, installationPublicKey: signing.publicKey,
+      ...(contentKey ? { metadata: createMachineContentCodec({ encryptionMode: 'e2ee', encryptionKey: machineKey,
+        encryptionVariant: 'dataKey' }).encodeStored({ host: 'Hetzner controller', platform: 'linux', happyCliVersion: 'test',
+          homeDir: '/fixture', happyHomeDir: '/fixture', installationPublicKey: encodeBase64(signing.publicKey, 'base64url') }),
+        dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: machineKey,
+          recipientPublicKey: contentKey.publicKey, randomBytes }) } : {}),
       operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } } } });
     await db.machine.update({ where: { id: broker.id }, data: { installationId: brokerInstallationId, installationPublicKey: brokerKeys.publicKey } });
-    await db.machineGrant.create({ data: { principalKind: 'account', machineId: shared.machine.id,
+    if (!ownedE2ee) await db.machineGrant.create({ data: { principalKind: 'account', machineId: shared.machine.id,
       accountId: shared.recipient.id, accessLevel: 'admin', createdByAccountId: shared.custodian.id } });
     const session = await db.session.create({ data: { accountId: shared.recipient.id, tag: crypto.randomUUID(),
       encryptionMode: 'plain', metadata: '{}' } });
@@ -233,23 +279,41 @@ describe('two-Account Team provisioner managed entry point', () => {
     const app = createAuthenticatedTestApp({ authentication: 'real' });
     onTestFinished(() => app.close());
     const inventoryReads: Array<{ accountId: string; signed: boolean }> = [];
-    app.addHook('onResponse', async request => {
+    const signedTeamReads: Array<{ accountId: string; path: string; status: number }> = [];
+    app.addHook('onResponse', async (request, reply) => {
+      const path = request.routeOptions.url;
+      if (request.externalActionExecutionAuthorized === true
+        && (path === '/v1/teams/list' || path === '/v1/teams/credential-resources/entitled/list')) {
+        signedTeamReads.push({ accountId: request.userId, path, status: reply.statusCode });
+      }
       if (request.method === 'GET' && request.routeOptions.url === '/v4/connect/qualified/accounts') {
         inventoryReads.push({ accountId: request.userId, signed: request.externalActionExecutionAuthorized === true });
       }
     });
     registerTeamRoutes(app);
     registerQualifiedConnectedAccountCredentialRoutesV4(app);
-    registerExternalActionRoutes(app);
+    let receiveAction: Parameters<typeof createExternalActionDaemonDispatcher>[0]['forwardRpc'];
+    registerExternalActionRoutes(app, ownedE2ee ? { dispatch: createExternalActionDaemonDispatcher({ io: new Server(),
+      forwardRpc: request => receiveAction(request) }) } : undefined);
+    if (ownedE2ee) {
+      machinesRoutes(app);
+      accountRoutes(app);
+      changesRoutes(app);
+      featuresRoutes(app);
+    }
     const presence = startTeamCredentialActionSocketPresence(app);
     app.resolveCurrentSessionMachine = async request => request.accountId === shared.recipient.id && request.sessionId === session.id ? source.id : null;
     onTestFinished(() => presence.close());
     const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
     const accountToken = (accountId: string) => createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' });
-    const credentials = { token: await accountToken(shared.custodian.id), encryption: null } as const;
+    const brokerToken = await accountToken(shared.custodian.id);
+    const credentials = { token: await accountToken(owner.id), encryption: contentKey
+      ? { type: 'dataKey', machineKey: contentKey.secretKey, publicKey: contentKey.publicKey } : null } as const;
     const requesterToken = await accountToken(shared.recipient.id);
-    await presence.connect({ baseUrl: serverUrl, token: credentials.token, accountId: shared.custodian.id,
+    await presence.connect({ baseUrl: serverUrl, token: brokerToken, accountId: shared.custodian.id,
       machineId: broker.id, installationId: brokerInstallationId, keys: brokerKeys });
+    if (ownedE2ee) await presence.connect({ baseUrl: serverUrl, token: credentials.token, accountId: owner.id,
+      machineId: shared.machine.id, installationId, keys: signing });
     const openingRuntime = createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [HETZNER.id],
       scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() } } });
     onTestFinished(async () => {
@@ -287,14 +351,14 @@ describe('two-Account Team provisioner managed entry point', () => {
     const homeTarget = resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: homeId,
       canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] }, authority: 'current_connection' });
     const { createManagedMachineAcquisitionDriver } = await import('@/machines/managed/acquire');
+    const authority = createManagedProviderOperationAuthority({ materializationBaseDir: native.happyHomeDir,
+      purposeBindingOwner: purposes, listActionFormConnectedAccountOptions: purposes.listActionFormConnectedAccountOptions,
+      requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(),
+      resolveRequestAuthHttpPort: () => { throw new Error('Catalog cannot open credential material'); },
+      createRedactionLease: () => createProviderRedactionLease({ values: [] }) });
     const driver = createManagedMachineAcquisitionDriver({ credentials, token: credentials.token, serverUrl,
       homeId, homeTarget, controller, runtimeRegistry: native.registry, externalActionMachineRequestPrivateKey: signing.secretKey,
-      managedProviderOperationAuthority: createManagedProviderOperationAuthority({ materializationBaseDir: native.happyHomeDir,
-        purposeBindingOwner: purposes, listActionFormConnectedAccountOptions: purposes.listActionFormConnectedAccountOptions,
-        requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(),
-        resolveRequestAuthHttpPort: () => { throw new Error('Catalog cannot open credential material'); },
-        createRedactionLease: () => createProviderRedactionLease({ values: [] }) }),
-    });
+      managedProviderOperationAuthority: authority });
     const list = async (context: ActionExecutorContext) => {
       const { ManagedMachineActionOutputSchemasV1 } = await import('@happier-dev/protocol/machines/managed/actionsV1');
       const result = await runWithServerHttpBaseUrl(serverUrl, () => driver.execute(actionId, input, {
@@ -320,6 +384,65 @@ describe('two-Account Team provisioner managed entry point', () => {
     };
     const sharedOption = { value: { teamId: shared.team.id,
       selection: { source: 'team_resource', resourceId: shared.resource.id, deliveryMode: 'brokered' } }, label: 'Shared cloud' };
+    if (contentKey) {
+      vi.stubEnv('HAPPIER_SERVER_URL', serverUrl);
+      reloadConfiguration();
+      await adoptServerProfileHomeConnectionDescriptor({ descriptor: { v: 1, homeServerIdentityId: homeId,
+        canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] },
+        observation: 'exact', createIfMissing: true, use: true });
+      reloadConfiguration();
+      const profile = await upsertServerProfile({ serverUrl });
+      await setServerProfileIdentityForUrl(serverUrl, homeId);
+      const deviceCredential = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({
+        token: requesterToken, encryption: { machineKey: encodeBase64(contentKey.secretKey), publicKey: encodeBase64(contentKey.publicKey) },
+      });
+      onTestFinished(() => deviceCredential.mockRestore());
+      const resolveOrigin = createCurrentMachineExecutionOriginContextResolver({ serverUrl,
+        resolveCurrentMachineId: () => controller.machineId, resolveCurrentServerIdentityId: () => homeId });
+      const makeExecutor = (requester?: RequesterAccountActionContext) => {
+        const actionCredentials = requester?.credentials ?? credentials;
+        return createCliActionExecutorFromCredentials({ credentials: actionCredentials, machineId: controller.machineId, serverId: profile.id,
+          serverApiUrl: serverUrl, serverIdentityId: homeId, pluginActionExecutionOwner: 'current_process',
+          managedMachineAction: createDaemonManagedMachineActionAdapter({ credentials: actionCredentials, controllerCredentials: credentials,
+            machineId: controller.machineId, serverBaseUrl: serverUrl, serverId: profile.id,
+            installationIdentity: { installationId, privateKey: signing.secretKey }, managedProviderOperationAuthority: authority,
+            resolveCurrentMachineExecutionOriginContext: resolveOrigin, acquireRuntimeRegistryLease: () => native.controller.acquireRuntimeRegistry() }),
+          actionsSettingsProvider: createActionSettingsProvider() });
+      };
+      const executor = makeExecutor();
+      const resolveTarget = createDaemonExternalActionTargetResolver({ credentials });
+      receiveAction = async request => {
+        const dispatch = ExternalActionDaemonDispatchRequestSchema.parse(request.callParams);
+        const execution = await executeExternalAction({ actionId: dispatch.actionId, envelope: dispatch.envelope,
+          principal: dispatch.principal, executionAuthorization: dispatch.executionAuthorization,
+          currentMachineId: controller.machineId, currentInstallationId: installationId,
+          currentServerId: profile.id, currentServerHttpBaseUrl: serverUrl, currentAccountId: owner.id,
+          ...(request.machineAdmission ? { machineAdmission: request.machineAdmission } : {}),
+          externalActionMachineRequestPrivateKey: signing.secretKey, executor, resolveTarget, signal,
+          verifyExecutionAuthorization: verification => verifyExternalActionExecutionAuthorizationCurrent({
+            ...verification, installationId, privateKey: signing.secretKey, serverHttpBaseUrl: serverUrl,
+          }),
+          prepareRequesterAccountContext: request => prepareInstalledRequesterAccountActionContext({ authorization: request.authorization,
+            purpose: request.purpose ?? { kind: 'external_action' }, machineId: controller.machineId, serverId: profile.id,
+            serverHttpBaseUrl: serverUrl, ownCredentials: credentials, resolveCurrentMachineExecutionOriginContext: resolveOrigin,
+            signal: request.signal, createExecutor: makeExecutor }),
+        });
+        return { ok: true, result: execution.kind === 'response' ? createExternalActionDaemonDispatchResponse(execution.prepared) : execution };
+      };
+      const account = await captureLazyActionAccountContext(profile.id, signal);
+      onTestFinished(() => account.dispose());
+      const result = await executeManagedMachineNativeAction({ account, actionId, input, signal,
+        context: { surface: 'ui', authority: 'present_user', actionRequestId: crypto.randomUUID() } });
+      expect(result).toMatchObject({ ok: true, result: { provisioners: [{ contribution, credentialPurposes: [
+        { options: [sharedOption] },
+      ] }] } });
+      expect(inventoryReads).toEqual([{ accountId: owner.id, signed: true }]);
+      expect(signedTeamReads).toEqual([
+        { accountId: owner.id, path: '/v1/teams/list', status: 200 },
+        { accountId: owner.id, path: '/v1/teams/credential-resources/entitled/list', status: 200 },
+      ]);
+      return;
+    }
     expect(await list({ surface: 'ui', actionRequestId: crypto.randomUUID() })).toEqual([
       expect.objectContaining({ value: shared.sourceAccount }),
     ]);
