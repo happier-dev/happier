@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod/mini';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { normalizeConnectedAccountConfiguredOrigin } from '@happier-dev/protocol/connect/execute-configuration-action';
+import { readRegistryCredentialOriginV1 } from '@happier-dev/deployments';
 
 const credentialSchema = z.union([
     z.strictObject({ username: z.string().check(z.minLength(1), z.refine(value => !value.includes(':'))), password: z.string() }),
@@ -34,10 +34,10 @@ export function createEnvironmentRegistryConfigForHost(input: Readonly<{ baseDir
     const auths: Record<string, Readonly<{ auth: string } | { identitytoken: string } | { registrytoken: string }>> = Object.create(null);
     const redactionValues: string[] = [];
     for (const registry of registries) {
-        let origin: string;
+        const origin = readRegistryCredentialOriginV1(registry.registryOrigin);
+        if (!origin) return invalid();
         let decoded: unknown;
         try {
-            origin = normalizeConnectedAccountConfiguredOrigin(registry.registryOrigin).origin;
             decoded = JSON.parse(registry.credential);
         } catch { return invalid(); }
         const parsed = credentialSchema.safeParse(decoded);
@@ -62,7 +62,7 @@ export function createEnvironmentRegistryConfigForHost(input: Readonly<{ baseDir
             auth = credential;
             redactionValues.push('identitytoken' in credential ? credential.identitytoken : credential.registrytoken);
         }
-        const host = new URL(origin).host;
+        const { host } = origin;
         // Docker's official index uses this native auth key; other registries use
         // the exact admitted host[:port], as Docker's own login/config owner does.
         const key = host === 'docker.io' || host === 'index.docker.io' ? 'https://index.docker.io/v1/' : host;

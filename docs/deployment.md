@@ -3315,6 +3315,12 @@ Docker configuration, disposes that configuration on every exit, and verifies
 the acquired CONFIG before tagging or activation. A failed or revoked registry
 use is a refusal; activation never substitutes a mutable tag or rebuild.
 
+Registry Saved Secret bindings accept HTTPS origins and HTTP origins on Docker
+loopback hosts (`localhost`, `127.0.0.0/8`, and `::1`). Binding writes and native
+Docker credential preparation use the same origin policy. Existing non-loopback
+HTTP bindings can still be read or removed. Native use and new or changed
+bindings for those origins return `invalid_request`.
+
 When no eligible recorded registry variant is available, the native owner can
 consume an exact receipt-owned single-platform archive. Its holder is recorded
 with size and raw SHA-256, outside immutable source releases. The receiving

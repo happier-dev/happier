@@ -3,7 +3,17 @@ import { EnvironmentSecretBindingV1Schema, environmentSecretBindingIdentityV1, t
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { machineSecretGrantSubjectKey, type MachineSecretGrantSubjectV1, type MachineSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { CanonicalHttpOriginSchema } from '@happier-dev/protocol/http/canonicalHttpOrigin';
+import { isLiteralLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { environmentSecretBindingInstallationsV1, type EnvironmentSecretRequiredUseV1 } from './projectEnvironmentSecretBindingRequiredUsesV1.js';
+
+/** The origin policy for credentials handed to Docker's registry transport. */
+export function readRegistryCredentialOriginV1(value: string): URL | null {
+    const parsed = CanonicalHttpOriginSchema.safeParse(value);
+    if (!parsed.success) return null;
+    const origin = new URL(parsed.data);
+    return origin.protocol === 'https:' || isLiteralLoopbackHostname(origin.hostname) ? origin : null;
+}
 
 /** Compare the exact admitted binding vocabulary, independent of object property order. */
 function sameBinding(left: EnvironmentSecretBindingV1, right: EnvironmentSecretBindingV1): boolean {
@@ -42,7 +52,7 @@ type Destinations = Readonly<{
     domainDestinations?: EnvironmentDomainSecretDestinationsV1;
 }>;
 
-function refuse(code: 'secret_missing' | 'client_required' | 'personal_secret_requires_promotion', phase?: string): never {
+function refuse(code: 'secret_missing' | 'client_required' | 'personal_secret_requires_promotion' | 'invalid_request', phase?: string): never {
     throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code,
         ...(phase ? { failureCause: { phase, errorClass: 'Error', errorCode: code, httpStatus: null } } : {}) });
 }
@@ -97,9 +107,14 @@ export async function prepareEnvironmentSecretBindingsV1(input: Destinations & R
     assertCurrent: () => Promise<void>;
 }>) {
     await input.assertCurrent();
-    const bindings = input.bindings.map(binding => {
-        const parsed = EnvironmentSecretBindingV1Schema.safeParse(binding);
-        return parsed.success ? parsed.data : refuse('secret_missing');
+    const bindings = input.bindings.map(value => {
+        const parsed = EnvironmentSecretBindingV1Schema.safeParse(value);
+        if (!parsed.success) return refuse('secret_missing');
+        const binding = parsed.data;
+        // Retained legacy bindings can survive unrelated edits. Native custody still refuses their use.
+        if (binding.purpose === 'registry' && !readRegistryCredentialOriginV1(binding.registryOrigin)
+            && !input.previousBindings.some(previous => sameBinding(previous, binding))) return refuse('invalid_request');
+        return binding;
     });
     let captures: ReturnType<typeof captureDeploymentBindingSavedSecretRevisionsV1>;
     try { captures = captureDeploymentBindingSavedSecretRevisionsV1(bindings); }

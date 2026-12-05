@@ -3,11 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import nacl from 'tweetnacl';
 import { describe, expect, it, vi } from 'vitest';
-import { EnvironmentSecretBindingV1Schema, environmentSecretBindingIdentityV1, type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
+import { EnvironmentSecretBindingStoredReadV1Schema, EnvironmentSecretBindingV1Schema, environmentSecretBindingIdentityV1, type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealMachineSecretGrant } from './machineSecretGrant';
 import * as grantCustody from './machineSecretGrant';
 import { prepareEnvironmentSecretBindingsForLaunch } from './prepareEnvironmentSecretBindingsForLaunch';
+import { prepareEnvironmentSecretBindings } from './environmentSecretBindingService';
 import { createDeploymentExecEnvPortForHost } from './deploymentExecEnvPort';
 import { authorizePluginExecLaunchForHost, createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
@@ -48,6 +49,60 @@ function buildLaunchInput(baseDir: string) {
 }
 
 describe('current registry grants through operation-private Docker config custody', () => {
+    it.each([
+        ['http://127.44.0.2:5000', '127.44.0.2:5000'],
+        ['http://localhost:5000', 'localhost:5000'],
+        ['http://[::1]:5000', '[::1]:5000'],
+        ['https://registry.example.test', 'registry.example.test'],
+    ])('admits a registry binding at write and supplies Docker with auth for both pull and push at %s', async (registryOrigin, host) => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-registry-origin-'));
+        const input = launchInput(root);
+        const binding = { ...use, registryOrigin, access: 'pushPull' as const };
+        const installation = { machineId: input.machineId, installationId: input.installationId,
+            publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey };
+        try {
+            const prepared = await prepareEnvironmentSecretBindings({ ...input, bindings: [binding], previousBindings: [],
+                buildInstallation: installation, runtimeInstallations: [installation], existingGrants: input.grants });
+            for (const selector of [
+                { use: { ...binding, access: 'pull' as const } },
+                { use: undefined, phase: 'build' as const, registryUses: [binding] },
+            ]) {
+                const material = await prepareEnvironmentSecretBindingsForLaunch({ ...input, ...selector,
+                    bindings: [binding], grants: prepared.grants });
+                try {
+                    const config = JSON.parse(await readFile(join(material.env.DOCKER_CONFIG, 'config.json'), 'utf8'));
+                    expect(Object.keys(config.auths)).toEqual([host]);
+                    expect(config.auths[host]).toHaveProperty('auth');
+                } finally { material.dispose(); }
+            }
+            expect(await readdir(root)).toEqual([]);
+        } finally { await rm(root, { recursive: true, force: true }); }
+    });
+
+    it.each(['http://registry.example.test:5000', 'http://0.0.0.0:5000'])(
+        'refuses a new or changed non-loopback HTTP binding with the same code as native use at %s', async registryOrigin => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-registry-origin-refusal-'));
+        const input = launchInput(root);
+        const binding = { ...use, registryOrigin };
+        const installation = { machineId: input.machineId, installationId: input.installationId,
+            publicKey: nacl.sign.keyPair.fromSeed(seed).publicKey };
+        const write = { ...input, bindings: [binding], runtimeInstallations: [installation], existingGrants: input.grants };
+        try {
+            expect(EnvironmentSecretBindingStoredReadV1Schema.parse(binding)).toEqual(binding);
+            await expect(prepareEnvironmentSecretBindings({ ...write, previousBindings: [] }))
+                .rejects.toMatchObject({ errorCode: 'invalid_request' });
+            await expect(prepareEnvironmentSecretBindings({ ...write, previousBindings: [binding],
+                bindings: [{ ...binding, access: 'pushPull' }] })).rejects.toMatchObject({ errorCode: 'invalid_request' });
+            await expect(prepareEnvironmentSecretBindings({ ...write, previousBindings: [binding] }))
+                .resolves.toMatchObject({ grants: input.grants });
+            await expect(prepareEnvironmentSecretBindings({ ...write, previousBindings: [binding], bindings: [] }))
+                .resolves.toMatchObject({ grants: [] });
+            await expect(prepareEnvironmentSecretBindingsForLaunch({ ...input, bindings: [binding], use: binding }))
+                .rejects.toMatchObject({ data: { code: 'invalid_request' } });
+            expect(await readdir(root)).toEqual([]);
+        } finally { await rm(root, { recursive: true, force: true }); }
+    });
+
     it('creates an explicitly empty private Docker config without opening either variable phase', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-public-registry-'));
         const opens = vi.spyOn(grantCustody, 'openMachineSecretGrant');
