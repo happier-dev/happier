@@ -140,8 +140,11 @@ async function prepareWorkingFixture() {
         thinkingAt: at, activeAt: at, updatedAt: at,
         metadata: { ...metadata, machineId: index % 400 === 0 ? 'navigation-machine' : `worker-${index % 400}` },
     }));
-    const publish = (next: typeof sessions) => storage.getState().applyServerScopedSessionListRows(
-        serverId, next.map(session => buildSessionListRenderableFromSession(session)), { source: 'ordinary', mode: 'append' });
+    const publish = (next: typeof sessions) => {
+        storage.getState().applyServerScopedSessionListRows(
+            serverId, next.map(session => buildSessionListRenderableFromSession(session)), { source: 'ordinary', mode: 'append' },
+        );
+    };
     const walk = activity.forEachActivitySummaryCandidate;
     let candidateVisits = 0;
     const projection = vi.spyOn(activity, 'forEachActivitySummaryCandidate').mockImplementation((params, visit) => walk(params, candidate => {
