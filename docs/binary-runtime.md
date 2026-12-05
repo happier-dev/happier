@@ -2211,7 +2211,10 @@ configured nl3 producer's completed publication for the selected revision and ov
 export through the existing SSH artifact transfer; the source-web reader verifies
 revision identity, payload health and every published asset digest before publishing
 it in the destination's ordinary source-bundle store. Imported exports use the same
-lookup and retention owner as local exports. Only a confirmed publication miss leaves the normal local export path in place.
+lookup and retention owner as local exports. A confirmed nl3 miss requests that host's existing primary producer once and
+then relays its publication, so another serving host never elects itself as a
+second cut builder. The primary host and installations without a configured
+remote producer retain their existing finite producer path.
 An unreachable publisher or a failed transfer refuses preparation with
 `source_web_transfer_failed`; retry the transfer rather than rebuilding on another host.
 Source QA
