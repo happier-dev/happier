@@ -15,6 +15,7 @@ import {
   PluginWebhookHeartbeatReceiptHintV1Schema,
   PluginWebhookEndpointReadResultV1Schema,
   PluginWebhookEndpointRetargetInputV1Schema,
+  PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema,
   PluginWebhookEndpointRevokeInputV1Schema,
   PluginWebhookPublicUrlV1Schema,
 } from './endpointV1.js';
@@ -90,6 +91,24 @@ const targetMaterialization = {
 } as const;
 
 describe('plugin webhook endpoint lifecycle wire contracts', () => {
+  it.each([
+    ['emailSenderAllowListV1', 'sender@example.test'],
+    ['slackSenderAllowListV1', 'U123'],
+    ['discordSenderAllowListV1', '123'],
+    ['linearActorAllowListV1', '00000000-0000-0000-0000-000000000001'],
+  ] as const)('accepts exact %s senders and an empty removal policy', (kind, senderId) => {
+    const identity = { webhookEndpointId: endpointId, expectedRevision: 1 };
+    expect(PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema.parse({
+      ...identity, routingPolicy: { kind, allowedSenderIds: [senderId] },
+    }).routingPolicy).toEqual({ kind, allowedSenderIds: [senderId] });
+    expect(PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema.parse({
+      ...identity, routingPolicy: { kind, allowedSenderIds: [] },
+    }).routingPolicy).toEqual({ kind, allowedSenderIds: [] });
+    expect(PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema.safeParse({
+      ...identity, routingPolicy: { kind, allowedSenderIds: ['*'] },
+    }).success).toBe(false);
+  });
+
   it('preserves the saved health check identity through enrollment, receipt reads and hints', () => {
     const checkId = `心拍:${'x'.repeat(1500)}`;
     const setup = { kind: 'capabilityUrlV1', checkId };

@@ -745,16 +745,19 @@ describe("plugin webhook durable delivery admission", () => {
 
     it.each(["slack_events_hmac_v1", "inbound_email_webhook_v1"] as const)("requires a sender allow-list for %s before waking compute or debiting quota", async (verifierKind) => {
         const { account, route, endpoint } = await seedCurrentTarget(verifierKind);
+        await db.account.create({ data: { id: "another-account", publicKey: null, encryptionMode: "plain" } });
         const { managed } = await seedStoppedWakeTarget(account.id);
-        Object.assign(process.env, { HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: "10" });
+        Object.assign(process.env, {
+            HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: "10",
+            HAPPIER_PUBLIC_SERVER_URL: "https://happier.example",
+        });
         await db.pluginWebhookRoute.update({ where: { id: route.id }, data: { currentCredentialId: null } });
         const secret = Buffer.from("provider-signing-secret");
         const isSlack = verifierKind === "slack_events_hmac_v1";
         await createInitialPluginWebhookCredentialV1({ routeId: route.id, credentialVersionId: "signed-credential",
             secret: isSlack ? secret.toString() : `whsec_${secret.toString("base64")}` });
-        const app = Fastify().withTypeProvider<ZodTypeProvider>();
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        const app = createAuthenticatedTestApp();
+        registerPluginWebhookEndpointRoutes(app, undefined, { HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" });
         registerPluginWebhookIngressRoute(app, {
             env: { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" },
             distributedAdmission: { acquire: async () => ({ ok: true, release: async () => {} }) },
@@ -770,6 +773,12 @@ describe("plugin webhook durable delivery admission", () => {
             return app.inject({ method: "POST", url: `/v1/plugins/webhooks/${route.opaqueRouteId}`,
                 headers: { ...headers, "content-type": "application/json" }, payload });
         };
+        const updatePolicy = (accountId: string, expectedRevision: number, routingPolicy: object) => app.inject({
+            method: "POST",
+            url: PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.routingPolicy.update"],
+            headers: { "x-test-user-id": accountId },
+            payload: { webhookEndpointId: endpoint.id, expectedRevision, routingPolicy },
+        });
         try {
             if (isSlack) {
                 const request = { type: "url_verification", challenge: "provider-challenge" };
@@ -798,9 +807,27 @@ describe("plugin webhook durable delivery admission", () => {
             await expectHostedDeliveryEffects(account.id, managed.id, 0);
             expect(noPolicy.statusCode).toBe(401);
 
-            await db.pluginWebhookEndpoint.update({ where: { id: endpoint.id }, data: { routingPolicy: isSlack
+            const policy = isSlack
                 ? { kind: "slackSenderAllowListV1", allowedSenderIds: ["U123"] }
-                : { kind: "emailSenderAllowListV1", allowedSenderIds: ["Allowed@example.TEST"] } } });
+                : { kind: "emailSenderAllowListV1", allowedSenderIds: ["Allowed@example.TEST"] };
+            expect((await updatePolicy("another-account", endpoint.revision, policy)).statusCode).toBe(404);
+            const added = await updatePolicy(account.id, endpoint.revision, policy);
+            expect(added.statusCode, added.body).toBe(200);
+            expect(added.json()).toMatchObject({ webhookEndpointId: endpoint.id, revision: endpoint.revision + 1 });
+            expect((await updatePolicy(account.id, added.json().revision, { kind: policy.kind, allowedSenderIds: ["*"] })).statusCode).toBe(400);
+            expect((await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.id } })).routingPolicy).toEqual(isSlack
+                ? policy
+                : { kind: "emailSenderAllowListV1", allowedSenderIds: ["allowed@example.test"] });
+            const inspected = await app.inject({
+                method: "POST",
+                url: PluginWebhookActionHttpPathsV1["plugin.webhook.endpoint.read"],
+                headers: { "x-test-user-id": account.id },
+                payload: { webhookEndpointId: endpoint.id },
+            });
+            expect(inspected.statusCode, inspected.body).toBe(200);
+            expect(inspected.json().routingPolicy).toEqual(isSlack
+                ? policy
+                : { kind: "emailSenderAllowListV1", allowedSenderIds: ["allowed@example.test"] });
             expect((await post(refused)).statusCode).toBe(401);
             await expectHostedDeliveryEffects(account.id, managed.id, 0);
 
@@ -813,6 +840,13 @@ describe("plugin webhook durable delivery admission", () => {
             expect((await post(allowed)).statusCode).toBe(202);
             expect((await post(allowed, { id: "msg_duplicate" })).statusCode).toBe(202);
             await expectHostedDeliveryEffects(account.id, managed.id, 1);
+            const removed = await updatePolicy(account.id, added.json().revision, { kind: policy.kind, allowedSenderIds: [] });
+            expect(removed.statusCode).toBe(200);
+            expect((await db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: endpoint.id } })).routingPolicy).toEqual({ kind: policy.kind, allowedSenderIds: [] });
+            const afterRemoval = isSlack
+                ? { ...allowed, event_id: "Ev789" }
+                : { type: "email.received", data: { message_id: "<removed@example.test>", from: "ALLOWED@Example.Test" } };
+            expect((await post(afterRemoval)).statusCode).toBe(401);
         } finally {
             await app.close();
         }

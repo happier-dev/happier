@@ -5,6 +5,7 @@ export const PLUGIN_WEBHOOK_ACTION_IDS_V1 = Object.freeze([
   'plugin.webhook.endpoint.read',
   'plugin.webhook.endpoint.revoke',
   'plugin.webhook.endpoint.retarget',
+  'plugin.webhook.endpoint.routingPolicy.update',
   'plugin.webhook.endpoint.checkCorrespondence',
   'plugin.webhook.endpoint.convergeTarget',
   'plugin.webhook.delivery.movePending',

@@ -120,24 +120,27 @@ const telegramRoutingPolicyV1 = lazyDefinition(() => defineProtocolObject({
 }, { policy: 'closed' }));
 const slackRoutingPolicyV1 = lazyDefinition(() => defineProtocolObject({
   kind: defineProtocolLiteral('slackSenderAllowListV1'),
-  allowedSenderIds: defineProtocolArray(defineProtocolString({ pattern: '^[UW][A-Z0-9]+$(?![\\s\\S])' }), { minItems: 1 }),
+  allowedSenderIds: defineProtocolArray(defineProtocolString({ pattern: '^[UW][A-Z0-9]+$(?![\\s\\S])' })),
 }, { policy: 'closed' }));
 const discordRoutingPolicyV1 = lazyDefinition(() => defineProtocolObject({
   kind: defineProtocolLiteral('discordSenderAllowListV1'),
-  allowedSenderIds: defineProtocolArray(providerNumericIdV1, { minItems: 1 }),
+  allowedSenderIds: defineProtocolArray(providerNumericIdV1),
 }, { policy: 'closed' }));
 const emailRoutingPolicyV1 = lazyDefinition(() => defineProtocolObject({
   kind: defineProtocolLiteral('emailSenderAllowListV1'),
-  allowedSenderIds: defineProtocolArray(defineProtocolString({ pattern: '^[^\\s<>@]+@[^\\s<>@]+$(?![\\s\\S])' }), { minItems: 1 }),
+  allowedSenderIds: defineProtocolArray(defineProtocolString({ pattern: '^[^\\s<>@*]+@[^\\s<>@*]+$(?![\\s\\S])' })),
 }, { policy: 'closed' }));
 const linearRoutingPolicyV1 = lazyDefinition(() => defineProtocolObject({
   kind: defineProtocolLiteral('linearActorAllowListV1'),
-  allowedSenderIds: defineProtocolArray(defineProtocolString({ pattern: '^[0-9a-fA-F-]{36}$(?![\\s\\S])' }), { minItems: 1 }),
+  allowedSenderIds: defineProtocolArray(defineProtocolString({ pattern: '^[0-9a-fA-F-]{36}$(?![\\s\\S])' })),
 }, { policy: 'closed' }));
 export const PluginWebhookRoutingPolicyV1Schema = lazyZodSchema(() => asProtocolZod(defineProtocolUnion([
   telegramRoutingPolicyV1, slackRoutingPolicyV1, discordRoutingPolicyV1, emailRoutingPolicyV1, linearRoutingPolicyV1,
 ])));
 export type PluginWebhookRoutingPolicyV1 = z.infer<typeof PluginWebhookRoutingPolicyV1Schema>;
+export const PluginWebhookEditableRoutingPolicyV1Schema = lazyZodSchema(() => asProtocolZod(defineProtocolUnion([
+  slackRoutingPolicyV1, discordRoutingPolicyV1, emailRoutingPolicyV1, linearRoutingPolicyV1,
+])));
 
 const accountEndpointBindingFieldsV1 = lazyDefinition(() => ({
   ...accountEndpointSetupFieldsV1,
@@ -312,6 +315,7 @@ export const PluginWebhookEndpointReadResultV1Schema = lazyZodSchema(() => z.str
   sourceInstanceId: PluginWebhookSourceInstanceIdV1Schema,
   routing: z.enum(['accountEndpoint', 'providerInstallation']),
   readiness: PluginWebhookEndpointReadinessV1Schema,
+  routingPolicy: z.optional(PluginWebhookRoutingPolicyV1Schema),
   publicUrl: PluginWebhookPublicUrlV1Schema,
   createdAt: PluginWebhookTimestampMsV1Schema,
   revokedAt: z.optional(PluginWebhookTimestampMsV1Schema),
@@ -349,6 +353,17 @@ export const PluginWebhookEndpointRetargetResultV1Schema = lazyZodSchema(() => z
     currentRevision: z.optional(PluginWebhookRevisionV1Schema),
   }),
 ]));
+
+export const PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema = lazyZodSchema(() => z.strictObject({
+  webhookEndpointId: PluginWebhookEndpointIdV1Schema,
+  expectedRevision: PluginWebhookRevisionV1Schema,
+  routingPolicy: PluginWebhookEditableRoutingPolicyV1Schema,
+}));
+export const PluginWebhookEndpointRoutingPolicyUpdateResultV1Schema = lazyZodSchema(() => z.strictObject({
+  webhookEndpointId: PluginWebhookEndpointIdV1Schema,
+  revision: PluginWebhookRevisionV1Schema,
+  routingPolicy: PluginWebhookEditableRoutingPolicyV1Schema,
+}));
 
 export const PluginWebhookEndpointCheckCorrespondenceInputV1Schema = lazyZodSchema(() => z.strictObject({
   webhookEndpointId: PluginWebhookEndpointIdV1Schema,
@@ -558,6 +573,7 @@ export const PluginWebhookActionHttpPathsV1 = Object.freeze({
   'plugin.webhook.endpoint.read': '/v1/plugins/webhooks/endpoints/read',
   'plugin.webhook.endpoint.revoke': '/v1/plugins/webhooks/endpoints/revoke',
   'plugin.webhook.endpoint.retarget': '/v1/plugins/webhooks/endpoints/retarget',
+  'plugin.webhook.endpoint.routingPolicy.update': '/v1/plugins/webhooks/endpoints/routing-policy/update',
   'plugin.webhook.delivery.movePending': '/v1/plugins/webhooks/deliveries/move-pending',
   'plugin.webhook.delivery.replay': PLUGIN_WEBHOOK_DELIVERY_REPLAY_HTTP_PATH_V1,
   'plugin.webhook.delivery.discard': PLUGIN_WEBHOOK_DELIVERY_DISCARD_HTTP_PATH_V1,
@@ -571,6 +587,7 @@ export const PluginWebhookActionInputSchemasV1 = Object.freeze({
   'plugin.webhook.endpoint.read': PluginWebhookEndpointReadInputV1Schema,
   'plugin.webhook.endpoint.revoke': PluginWebhookEndpointRevokeInputV1Schema,
   'plugin.webhook.endpoint.retarget': PluginWebhookEndpointRetargetInputV1Schema,
+  'plugin.webhook.endpoint.routingPolicy.update': PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema,
   'plugin.webhook.endpoint.checkCorrespondence': PluginWebhookEndpointCheckCorrespondenceInputV1Schema,
   'plugin.webhook.endpoint.convergeTarget': PluginWebhookEndpointConvergeTargetInputV1Schema,
   'plugin.webhook.delivery.movePending': PluginWebhookDeliveryMovePendingInputV1Schema,
@@ -586,6 +603,7 @@ export const PluginWebhookActionOutputSchemasV1 = Object.freeze({
   'plugin.webhook.endpoint.read': PluginWebhookEndpointReadResultV1Schema,
   'plugin.webhook.endpoint.revoke': PluginWebhookEndpointRevokeResultV1Schema,
   'plugin.webhook.endpoint.retarget': PluginWebhookEndpointRetargetResultV1Schema,
+  'plugin.webhook.endpoint.routingPolicy.update': PluginWebhookEndpointRoutingPolicyUpdateResultV1Schema,
   'plugin.webhook.endpoint.checkCorrespondence': PluginWebhookEndpointCheckCorrespondenceResultV1Schema,
   'plugin.webhook.endpoint.convergeTarget': PluginWebhookEndpointConvergeTargetResultV1Schema,
   'plugin.webhook.delivery.movePending': PluginWebhookDeliveryMovePendingResultV1Schema,
@@ -607,6 +625,8 @@ export type PluginWebhookEndpointRevokeInputV1 = z.infer<typeof PluginWebhookEnd
 export type PluginWebhookEndpointRevokeResultV1 = z.infer<typeof PluginWebhookEndpointRevokeResultV1Schema>;
 export type PluginWebhookEndpointRetargetInputV1 = z.infer<typeof PluginWebhookEndpointRetargetInputV1Schema>;
 export type PluginWebhookEndpointRetargetResultV1 = z.infer<typeof PluginWebhookEndpointRetargetResultV1Schema>;
+export type PluginWebhookEndpointRoutingPolicyUpdateInputV1 = z.infer<typeof PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema>;
+export type PluginWebhookEndpointRoutingPolicyUpdateResultV1 = z.infer<typeof PluginWebhookEndpointRoutingPolicyUpdateResultV1Schema>;
 export type PluginWebhookEndpointCheckCorrespondenceInputV1 = z.infer<typeof PluginWebhookEndpointCheckCorrespondenceInputV1Schema>;
 export type PluginWebhookEndpointCheckCorrespondenceResultV1 = z.infer<typeof PluginWebhookEndpointCheckCorrespondenceResultV1Schema>;
 export type PluginWebhookEndpointConvergeTargetInputV1 = z.infer<typeof PluginWebhookEndpointConvergeTargetInputV1Schema>;

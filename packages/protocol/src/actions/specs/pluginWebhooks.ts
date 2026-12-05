@@ -14,6 +14,7 @@ export const PLUGIN_WEBHOOK_ACTION_TITLES: Readonly<Record<PluginWebhookActionId
   'plugin.webhook.endpoint.read': 'Read webhook endpoint',
   'plugin.webhook.endpoint.revoke': 'Revoke webhook endpoint',
   'plugin.webhook.endpoint.retarget': 'Retarget webhook endpoint',
+  'plugin.webhook.endpoint.routingPolicy.update': 'Update webhook sender allow-list',
   'plugin.webhook.endpoint.checkCorrespondence': 'Check webhook endpoint correspondence',
   'plugin.webhook.endpoint.convergeTarget': 'Converge webhook endpoint target',
   'plugin.webhook.delivery.movePending': 'Move pending webhook deliveries',
