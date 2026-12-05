@@ -117,22 +117,24 @@ export function applyVoiceDictationEngineChoice(
 export const voiceConversationsModes = ['hosted', 'local', 'external'] as const;
 export type VoiceConversationsMode = typeof voiceConversationsModes[number];
 
-function classifyVoiceConversationMode(providerId: string, modeId: string | null): VoiceConversationsMode {
+function classifyVoiceConversationMode(providerId: string, readModeId: () => string | null): VoiceConversationsMode {
   if (providerId === 'local_conversation' || providerId === 'local_direct') return 'local';
-  return modeId === 'happier' ? 'hosted' : 'external';
+  return readModeId() === 'happier' ? 'hosted' : 'external';
 }
 
 export function resolveVoiceConversationsMode(settings: VoiceSettings, registry: VoiceSettingsRegistry): VoiceConversationsMode | null {
-  if (!settings.providerId) return null;
-  const entry = registry.get(settings.providerId);
-  const projection = entry ? projectVoiceProviderSettings(entry, settings.providers[settings.providerId] ?? null) : null;
-  return classifyVoiceConversationMode(settings.providerId, projection?.modeId ?? null);
+  const { providerId } = settings;
+  if (!providerId) return null;
+  return classifyVoiceConversationMode(providerId, () => {
+    const entry = registry.get(providerId);
+    return entry ? projectVoiceProviderSettings(entry, settings.providers[providerId] ?? null)?.modeId ?? null : null;
+  });
 }
 
 export function applyVoiceConversationsMode(settings: VoiceSettings, registry: VoiceSettingsRegistry, mode: VoiceConversationsMode): VoiceSettings | null {
   if (resolveVoiceConversationsMode(settings, registry) === mode) return settings;
   const choice = projectVoiceProviderSelectionRows(settings, registry).find(row =>
-    classifyVoiceConversationMode(row.providerId, row.modeId) === mode);
+    classifyVoiceConversationMode(row.providerId, () => row.modeId) === mode);
   return choice ? selectVoiceProviderOption(settings, registry, choice.providerId, choice.optionId) : null;
 }
 

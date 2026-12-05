@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createVoiceSettingsOwner } from './voiceSettings.js';
-import { applyVoiceDictationEngineChoice } from './providerSelection.js';
+import { applyVoiceDictationEngineChoice, resolveVoiceConversationsMode, resolveVoiceDictationSttSource } from './providerSelection.js';
+import { readBuiltInVoiceSettingsRegistryEntry } from './builtInRegistry.js';
 import type { VoiceSettingsRegistryEntry } from './providerRegistry.js';
 import { createVoiceSettingBindingsV1 } from './voiceSettingBindings.js';
 
@@ -84,4 +85,27 @@ describe('Dictation neural model selection (owner decision 2026-11-09)', () => {
     expect(applyVoiceDictationEngineChoice(before, registry, 'local_neural', 'daemon')?.dictation.stt.localNeural.assetId).toBe(assetId);
     expect(applyVoiceDictationEngineChoice(before, registry, 'same_as_local', 'daemon')?.dictation).toEqual({ ...before.dictation, sttBinding: 'same_as_local' });
   });
+});
+
+describe('Voice mode reads used by the hub', () => {
+  it.each(['local_conversation', 'local_direct'] as const)(
+    'reads %s and linked Dictation without validating settings that cannot change either mode',
+    providerId => {
+      const entry = readBuiltInVoiceSettingsRegistryEntry(providerId);
+      let projections = 0;
+      const observedEntry: VoiceSettingsRegistryEntry = {
+        ...entry,
+        projectSettings: envelope => {
+          projections += 1;
+          return entry.projectSettings(envelope);
+        },
+      };
+      const voice = { ...owner.voiceSettingsParse({ dictation: { sttBinding: 'same_as_local' } }), providerId };
+      const registry = { get: () => observedEntry, list: () => [observedEntry] };
+
+      expect(resolveVoiceConversationsMode(voice, registry)).toBe('local');
+      expect(resolveVoiceDictationSttSource(voice, registry)).toBe('local');
+      expect(projections).toBe(0);
+    },
+  );
 });
