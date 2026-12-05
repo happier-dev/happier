@@ -71,9 +71,9 @@ from **Telemetry** in the widget picker.
 The collector Machine holds retained traces, logs and raw exception occurrences.
 PRs & Issues keeps an Account issue summary so you can still see the issue when
 the collector is unavailable. Reads and issue summaries follow your Account
-encryption mode. The collector masks known secret patterns and
-normalizes supported SQL. Keep credentials and sensitive application data out
-of exports. [Sampling and retention settings](/extras/deploy-an-app#production-telemetry-in-development)
+encryption mode. The collector redacts recognizable secret patterns in application
+logs on a best-effort basis and normalizes supported SQL. Keep credentials and
+sensitive application data out of logs and exports. [Sampling and retention settings](/extras/deploy-an-app#production-telemetry-in-development)
 affect which traces are still available when you investigate.
 
 ## Related

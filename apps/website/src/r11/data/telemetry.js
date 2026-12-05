@@ -1040,7 +1040,7 @@ export default {
         ],
         [
           'Will agents see my secrets?',
-          'The collector masks known secret patterns. The setup brief names the token variable. Keep credentials and sensitive data out of application logs.',
+          'The collector redacts recognizable secret patterns in application logs on a best-effort basis. The setup brief names the token variable. Keep credentials and sensitive data out of application logs.',
         ],
         [
           'Are my app’s AI costs mixed with my agents’ usage?',
