@@ -2392,6 +2392,85 @@ function measurementFor(
 }
 
 describe('Conversation provider observation ingress', () => {
+  it.each(['direct', 'thread'] as const)('captures immediate %s Session input and settles it in two Collection batches', async endpoint => {
+    const gets: string[] = [];
+    const batches: string[][] = [];
+    const harness = createIngressHarness({
+      ...(endpoint === 'thread' ? { connection: socketChannelConnection() } : {}),
+      beforeCollectionGet: ({ rowId }) => { gets.push(rowId); },
+      beforeBatch: ({ operations }) => {
+        batches.push(operations.flatMap(operation => operation.kind === 'put'
+          ? [String(record(record(operation.value.payload).lifecycle).phase)] : []));
+      },
+    });
+    const input = endpoint === 'thread' ? topicObservation('immediate-thread-cost') : observation({ messageRevision: 'immediate-cost' });
+    await ingestConversationProviderObservationForInvocation(input, harness.context);
+
+    expect(harness.send).toHaveBeenCalledOnce();
+    expect(retainedIngressObligation(harness.rows).value.payload).toMatchObject({ disposition: 'admitted' });
+    expect({ gets: gets.length, batches }).toEqual({ gets: 2, batches: [['attempting'], ['terminal']] });
+  });
+
+  it('holds a Bot paused after routing before it claims immediate Session input', async () => {
+    const pausedAt = Date.now();
+    let botPausedAt: number | null = null;
+    const harness = createIngressHarness({
+      afterCollectionQuery: ({ index }) => {
+        if (index === CHANNEL_STATE_INDEX_ID.byConnectionKindV1) botPausedAt = pausedAt;
+      },
+      sessionSummary: id => ({ id, state: 'idle', runtimeAvailability: { status: 'available' },
+        storagePolicy: 'optional', encryptionMode: 'e2ee', updatedAtMs: pausedAt, botPausedAt }),
+    });
+    await ingestConversationProviderObservationForInvocation(observation({ messageRevision: 'immediate-pause' }), harness.context);
+
+    expect(harness.send).not.toHaveBeenCalled();
+    expect(retainedIngressObligation(harness.rows).value.payload).toMatchObject({
+      lifecycle: { phase: 'heldForBotPause', pausedAt, attemptCount: 0 },
+    });
+  });
+
+  it('uses ready custody when the deployment rejects the guarded initial batch width', async () => {
+    const harness = createIngressHarness({
+      beforeBatch: ({ operations }) => {
+        if (operations.length > 2) throw new PluginError({ code: 'collection_quota_incompatible',
+          message: 'Deployment batch limit', details: { dimension: 'maxBatchRows', effectiveMaximum: 2 } });
+      },
+    });
+    await ingestConversationProviderObservationForInvocation(observation({ messageRevision: 'immediate-small-batch' }), harness.context);
+
+    expect(harness.send).toHaveBeenCalledOnce();
+    expect(retainedIngressObligation(harness.rows).value.payload).toMatchObject({ disposition: 'admitted' });
+  });
+
+  it.each([
+    ['revoked connection', (rows: Map<string, StoredStateRow>) => replaceConnectionPayload(rows, { enabled: false })],
+    ['deleted binding', (rows: Map<string, StoredStateRow>) => tombstoneStateRow(rows, 'binding-1')],
+    ['lower permission ceiling', (rows: Map<string, StoredStateRow>) => replaceBindingPermissionCeiling(rows, 'read-only')],
+  ] as const)('uses live pre-dispatch authority after a %s change', async (scenario, change) => {
+    let changed = false;
+    const harness = createIngressHarness({
+      beforeBatch: ({ rows, operations }) => {
+        if (changed || !operations.some(operation => operation.kind === 'put'
+          && operation.expectedRevision === 'absent' && operation.value['record-kind'] === 'ingress-obligation')) return;
+        changed = true;
+        change(rows);
+      },
+    });
+    if (scenario === 'lower permission ceiling') replaceBindingPermissionCeiling(harness.rows, 'yolo');
+    await ingestConversationProviderObservationForInvocation(observation({ messageRevision: scenario }), harness.context);
+
+    expect(changed).toBe(true);
+    if (scenario === 'lower permission ceiling') {
+      expect(harness.send).toHaveBeenCalledOnce();
+      expect(sentUserTextRequest(harness.send.mock.calls[0]?.[0]).source).toMatchObject({ requestedPermissionCeiling: 'read-only' });
+    } else {
+      expect(harness.send).not.toHaveBeenCalled();
+      expect(retainedIngressObligation(harness.rows).value.payload).toMatchObject({
+        disposition: 'rejected', nonAdmission: { reason: 'targetUnavailable' },
+      });
+    }
+  });
+
   it('resumes only from an accepted input from the same thread', async () => {
     const harness = createIngressHarness({ connection: socketChannelConnection(),
       sessionSendResults: [{ status: 'accepted', localId: 'original-input' }, { status: 'accepted', localId: 'resume-input' }],
@@ -2605,34 +2684,29 @@ describe('Conversation provider observation ingress', () => {
         replyContext: { replyToMessageId: fullTextIngress(input).message.id } }]);
   });
 
-  it('decides admission once at dispatch and applies a policy edit made after capture', async () => {
+  it('decides admission once for a current capture and reuses terminal custody on replay', async () => {
     // Observe the real policy owner without replacing its implementation.
     const decisions = vi.spyOn(commandPolicy, 'decideConversationCommandPolicy');
-    let changed = false;
     let captureAuthorityAssertions = 0;
     const harness = createIngressHarness({
-      beforeBatch: ({ rows, operations }) => {
+      beforeBatch: ({ operations }) => {
         if (operations.some(operation => operation.kind === 'put'
           && operation.value['record-kind'] === 'ingress-obligation'
           && record(operation.value.payload).normalizedIngress !== null)) {
           captureAuthorityAssertions += operations.filter(operation => operation.kind === 'assert'
             && operation.rowId === 'connection-1').length;
         }
-        if (changed || !operations.some(operation => operation.kind === 'put'
-          && operation.value['record-kind'] === 'ingress-obligation')) return;
-        changed = true;
-        replaceBindingPermissionCeiling(rows, 'yolo');
       },
     });
+    replaceBindingPermissionCeiling(harness.rows, 'yolo');
     try {
       const input = observation({ messageRevision: 'dispatch-once:1' });
       await ingestConversationProviderObservationForInvocation(input, harness.context);
-      expect(changed).toBe(true);
       expect(harness.send).toHaveBeenCalledTimes(1);
       expect(sentUserTextRequest(harness.send.mock.calls[0]?.[0]).source)
         .toMatchObject({ requestedPermissionCeiling: 'yolo' });
       expect(decisions).toHaveBeenCalledTimes(1);
-      expect(captureAuthorityAssertions).toBe(0);
+      expect(captureAuthorityAssertions).toBe(1);
       await ingestConversationProviderObservationForInvocation(input, harness.context);
       expect(harness.send).toHaveBeenCalledTimes(1);
       expect(decisions).toHaveBeenCalledTimes(1);
@@ -3905,8 +3979,9 @@ describe('Conversation provider observation ingress', () => {
         && operation.expectedRevision === 'absent' && operation.value['record-kind'] === 'ingress-obligation');
       if (preparing?.kind !== 'put') return;
       winnerInserted = true;
-      const winningValue = { ...preparing.value, payload: { ...record(preparing.value.payload),
-        normalizedIngress: winner.entry.observation } };
+      const payload = record(preparing.value.payload);
+      const winningValue = { ...preparing.value, payload: { ...payload, normalizedIngress: winner.entry.observation,
+        lifecycle: { ...record(payload.lifecycle), phase: 'ready', attemptCount: 0 } } };
       const winningRow = stateRow(winningValue);
       rows.set(winningRow.rowId, winningRow);
     } });
@@ -10033,13 +10108,13 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
         },
       }, existing.revision + 1));
     }],
-  ])('finishes admitted input when %s changes after the policy decision', async (_description, invalidate) => {
-    let attemptingBatch: readonly CollectionMutation[] | undefined;
+  ])('finishes admitted input when %s changes after the attempt commits', async (_description, invalidate) => {
+    let changed = false;
     const harness = createIngressHarness({
-      beforeBatch: ({ rows, operations }) => {
+      afterBatch: ({ operations }) => {
         if (!operations.some((operation) => isIngressObligationPhase(operation, 'attempting'))) return;
-        attemptingBatch = operations;
-        invalidate(rows);
+        changed = true;
+        invalidate(harness.rows);
       },
     });
     const input = observation({
@@ -10049,8 +10124,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     await expect(ingestConversationProviderObservationForInvocation(input, harness.context))
       .resolves.toBeUndefined();
 
-    expect(attemptingBatch).toBeDefined();
-    expect(attemptingBatch).toEqual([expect.objectContaining({ kind: 'put', expectedRevision: 1 })]);
+    expect(changed).toBe(true);
     expect(harness.send).toHaveBeenCalledOnce();
     const obligation = [...harness.rows.values()].find(
       (row) => row.value['record-kind'] === 'ingress-obligation',
@@ -10067,13 +10141,12 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
   });
 
   it('leaves a concurrently claimed attempting obligation unsettled instead of relabeling it stale', async () => {
-    let competingClaim: readonly CollectionMutation[] | undefined;
     const harness = createIngressHarness({
       beforeBatch: ({ rows, operations }) => {
-        if (operations.some((operation) => isIngressObligationPhase(operation, 'attempting'))) {
-          competingClaim = operations;
-          markIngressObligationAttempting(rows);
-        }
+        const competingClaim = operations.find(operation => isIngressObligationPhase(operation, 'attempting'));
+        if (competingClaim?.kind !== 'put' || competingClaim.expectedRevision !== 'absent') return;
+        const winner = stateRow(competingClaim.value);
+        rows.set(winner.rowId, winner);
       },
     });
     const input = observation({
@@ -10083,9 +10156,6 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     await expect(ingestConversationProviderObservationForInvocation(input, harness.context))
       .rejects.toMatchObject({ code: 'channels_ingress_lifecycle_conflict', retryable: true });
 
-    expect(competingClaim).toEqual([
-      expect.objectContaining({ kind: 'put', expectedRevision: 1 }),
-    ]);
     expect(harness.send).not.toHaveBeenCalled();
     const obligation = [...harness.rows.values()].find(
       (row) => row.value['record-kind'] === 'ingress-obligation',
@@ -10117,7 +10187,7 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     await expect(ingestConversationProviderObservationForInvocation(input, harness.context))
       .resolves.toBeUndefined();
 
-    expect(terminalBatches).toEqual([[expect.objectContaining({ kind: 'put', expectedRevision: 2 })]]);
+    expect(terminalBatches).toEqual([[expect.objectContaining({ kind: 'put', expectedRevision: 1 })]]);
     expect(harness.send).toHaveBeenCalledOnce();
     const obligation = [...harness.rows.values()].find(
       (row) => row.value['record-kind'] === 'ingress-obligation',

@@ -1282,13 +1282,13 @@ function sessionExternalProvenance(observation: Pick<ConversationObservationV1, 
 }
 
 async function sessionSourceDisplayNameSnapshot(context: PluginInvocationContext,
-  connectionId: string, bindingId: string, authority: IngressDispatchAuthority | undefined,
+  connectionId: string, bindingId: string, capturedConnection: ChannelConnectionRecord | undefined,
   binding: ChannelBindingRecord | undefined, providerDisplayName?: string | null): Promise<string | undefined> {
   try {
     // An already-attempting replay has no fresh admission object. Read names only;
     // these records never change the frozen destination or its permissions.
     const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
-    const connection = authority?.connection.value
+    const connection = capturedConnection
       ?? asConnection(readStateRow(await collection.get(connectionId, { signal: context.signal })) ?? null)?.value;
     const displayBinding = binding
       ?? asBinding(readStateRow(await collection.get(bindingId, { signal: context.signal })))?.value;
@@ -2380,6 +2380,16 @@ function attemptingIngressObligationValue(input: Readonly<{
   };
 }
 
+function heldForBotPauseIngressObligationValue(
+  obligation: IngressObligationRecord, sessionId: string, pausedAt: number, now: number,
+): JsonRecord {
+  return {
+    ...obligation, [CHANNEL_STATE_FIELD.heldBotId]: sessionId,
+    [CHANNEL_STATE_FIELD.dueAt]: now, [CHANNEL_STATE_FIELD.updatedAt]: now,
+    payload: { ...obligation.payload, lifecycle: { phase: 'heldForBotPause', pausedAt, dueAt: now, attemptCount: 0 } },
+  };
+}
+
 function retryDueIngressObligationValue(input: Readonly<{
   obligation: IngressObligationRecord;
   now: number;
@@ -3022,7 +3032,7 @@ async function admitNewSessionInitialPrompt(input: Readonly<{
   if (binding === undefined || binding.value.payload.target.kind !== 'session') return { ready: false };
   const fullText = input.observation;
   const displayNameSnapshot = await sessionSourceDisplayNameSnapshot(input.context,
-    input.authority.connection.value.id, binding.value.id, input.authority, binding.value, input.providerDisplayName);
+    input.authority.connection.value.id, binding.value.id, input.authority.connection.value, binding.value, input.providerDisplayName);
   const session = await readSessionForIngressDispatch(
     input.context,
     binding.value.payload.target.sessionId,
@@ -3922,6 +3932,50 @@ function isIngressPhaseAwaitingDispatch(phase: IngressObligationRecord['payload'
   return phase === 'ready' || phase === 'debounceDue' || phase === 'retryDue' || phase === 'heldForBotPause';
 }
 
+type ImmediateSessionCapture = Readonly<{
+  connection: IngressDispatchAuthority['connection'];
+  binding: ThreadObservationBinding;
+  ingress: FullTextIngress;
+  notify: () => Promise<void>;
+}>;
+
+/** Prepare ordinary Session input for the same CAS that establishes its custody. */
+async function prepareImmediateSessionCapture(input: Readonly<{
+  context: PluginInvocationContext;
+  capture: ImmediateSessionCapture;
+  obligation: IngressObligationRecord;
+}>): Promise<Readonly<{
+  authority: IngressDispatchAuthority;
+  operations: readonly PluginCollectionMutation<JsonRecord>[];
+  value: JsonRecord;
+  sessionTarget: Awaited<ReturnType<typeof readSessionIngressTarget>>;
+}> | undefined> {
+  const { context, obligation, capture: { connection, binding, ingress } } = input;
+  const target = obligation.payload.target;
+  if (target?.kind !== 'session') return undefined;
+  const parentBindings = await readThreadParentAuthority({ context, binding: binding.value });
+  if (parentBindings === undefined) return undefined;
+  const authority = { connection, bindings: [binding], parentBindings };
+  const guards = [connection, binding, ...parentBindings].map(({ row }) => ({
+    kind: 'assert' as const, rowId: row.rowId, expectedRevision: row.revision,
+  }));
+  const decision = ingressAdmissionDecision({ binding: binding.value, ingress, threadBirthAdmitted: binding.threadBirthAdmitted });
+  if (decision.terminalOutcome !== undefined) {
+    const value = terminalIngressObligationValue({ obligation, ...decision.terminalOutcome, now: Date.now() });
+    return { authority, operations: [...guards, { kind: 'put', value, expectedRevision: 'absent' }], value, sessionTarget: null };
+  }
+  const sessionTarget = await readSessionIngressTarget(context, target.sessionId);
+  const now = Date.now();
+  const pausedAt = sessionTarget?.summary.botPausedAt;
+  const carry = pausedAt == null && ingress.observation.endpoint.kind === 'thread' ? await prepareThreadCarryForward({
+    context, obligation, ingress, now, sessionId: target.sessionId, expectedRevision: 'absent', guards,
+  }) : undefined;
+  const value = pausedAt != null ? heldForBotPauseIngressObligationValue(obligation, target.sessionId, pausedAt, now)
+    : carry?.value ?? attemptingIngressObligationValue({ obligation, now });
+  return { authority, value, sessionTarget,
+    operations: [...guards, { kind: 'put', value, expectedRevision: 'absent' }, ...carry?.members ?? []] };
+}
+
 /** A failed first-dispatch authority fence must not settle a concurrently claimed attempt. */
 async function terminalizeUnadmittedIngress(input: Readonly<{
   context: PluginInvocationContext;
@@ -4015,12 +4069,63 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
   admittedAuthority?: IngressDispatchAuthority;
   admittedConnection?: Readonly<{ row: StateRow; value: ChannelConnectionRecord }>;
   admittedAuthorityCheckedAdmission?: true;
+  immediateSessionCapture?: ImmediateSessionCapture;
+  capturedBinding?: IngressDispatchAuthority['bindings'][number];
+  capturedConnection?: IngressDispatchAuthority['connection'];
   heldSessionTarget?: Awaited<ReturnType<typeof readSessionIngressTarget>>;
   threadBirthAdmitted?: true;
 }>): Promise<IngressCheckpointOutcome> {
   let obligation = input.obligation;
+  let retainedIngress = input.ingress;
   let authority: IngressDispatchAuthority | undefined;
-  let currentBinding: Readonly<{ row: StateRow; value: ChannelBindingRecord }> | undefined;
+  let sessionTarget: Awaited<ReturnType<typeof readSessionIngressTarget>> | undefined;
+  if (input.immediateSessionCapture !== undefined) {
+    const capture = input.immediateSessionCapture;
+    const preparation = await prepareImmediateSessionCapture({ context: input.context, capture, obligation: obligation.value })
+      .catch((error: unknown) => ({ error }));
+    const failed = preparation !== undefined && 'error' in preparation ? preparation : undefined;
+    const prepared = preparation !== undefined && 'operations' in preparation ? preparation : undefined;
+    const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
+    // This batch is the live admission point. A changed authority row sends
+    // the still-unadmitted input through the ordinary ready-row admission.
+    assertNotAborted(input.context.signal);
+    const written = prepared === undefined ? undefined : await collection.batch(prepared.operations, { signal: input.context.signal })
+      .catch((error: unknown) => {
+        // A deployment may fit the row but refuse the larger guarded batch.
+        if (isPluginError(error) && error.code === 'collection_quota_incompatible' && isJsonRecord(error.details)
+          && (error.details.dimension === 'maxBatchRows' || error.details.dimension === 'maxBatchBytes')) return undefined;
+        throw error;
+      });
+    if (written?.status === 'updated' && prepared !== undefined) {
+      const row = written.results.find(row => row.rowId === obligation.row.rowId && !row.deleted);
+      const captured = row === undefined ? undefined : asIngressObligation({ ...row, value: prepared.value });
+      if (captured === undefined) throw pluginError('channels_ingress_attempt_invalid', 'The persisted ingress dispatch attempt is invalid.');
+      obligation = captured;
+      authority = prepared.authority;
+      sessionTarget = prepared.sessionTarget;
+      await capture.notify();
+    } else {
+      const competing = written?.status === 'conflict' && written.conflicts.some(conflict => conflict.rowId === obligation.row.rowId);
+      if (competing) {
+        const current = asIngressObligation(readStateRow(await collection.get(obligation.row.rowId, { signal: input.context.signal })) ?? null);
+        if (current === undefined || current.value.payload.lifecycle.phase === 'attempting') {
+          throw new IngressLifecycleConflict('The ingress obligation changed before its transition could commit.', current);
+        }
+        obligation = current;
+        retainedIngress = current.value.payload.normalizedIngress;
+      } else {
+        const row = await batchPutIngressObligation({ context: input.context, value: obligation.row.value, expectedRevision: 'absent' });
+        const captured = asIngressObligation(row);
+        if (captured === undefined) throw pluginError('channels_ingress_attempt_invalid', 'The persisted ingress dispatch attempt is invalid.');
+        obligation = captured;
+        await capture.notify();
+        // Preserve the ready row and the original boundary failure for recovery.
+        if (failed !== undefined) throw failed.error;
+      }
+    }
+  }
+  const ingress = retainedIngress;
+  let currentBinding = authority?.bindings[0];
   const held = obligation.value.payload.lifecycle.phase === 'heldForBotPause';
   if (obligation.value.payload.lifecycle.phase === 'terminal') {
     return settleTerminalRefusalCustody({ context: input.context, obligation });
@@ -4034,7 +4139,7 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
   if (obligation.value.payload.lifecycle.phase === 'batchCollecting'
     || obligation.value.payload.prBatchLeaderId !== undefined) return 'checkpointSafe';
   if (input.bindingId !== undefined && obligation.value.payload.lifecycle.phase === 'attempting'
-    && input.ingress !== null && ingressShell(input.ingress).endpoint.kind === 'githubPullRequest') {
+    && ingress !== null && ingressShell(ingress).endpoint.kind === 'githubPullRequest') {
     const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
     const binding = asBinding(readStateRow(await collection.get(input.bindingId, { signal: input.context.signal })));
     currentBinding = binding;
@@ -4042,7 +4147,6 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
   // Compaction proves every member already settled terminally, and both
   // terminal states returned above. Reaching here means the unit lost its
   // input while work was still outstanding.
-  const ingress = input.ingress;
   if (ingress === null) {
     throw pluginError(
       'channels_ingress_content_unavailable',
@@ -4081,14 +4185,13 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
         ? 'checkpointSafe'
         : 'unsettled';
   }
-  if (obligation.value.payload.lifecycle.phase === 'attempting') {
+  if (obligation.value.payload.lifecycle.phase === 'attempting' && authority === undefined) {
     obligation = await putIngressObligationLifecycle({
       context: input.context,
       obligation,
       value: attemptingIngressObligationValue({ obligation: obligation.value, now: Date.now() }),
     });
   }
-  let sessionTarget: Awaited<ReturnType<typeof readSessionIngressTarget>> | undefined;
   if (isIngressPhaseAwaitingDispatch(obligation.value.payload.lifecycle.phase)) {
     authority = input.admittedAuthority ?? await revalidateFirstDispatchAuthority({
       context: input.context,
@@ -4139,11 +4242,8 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
         if (!held) {
           // Schedule one observation of the newly held row. A resume can arrive
           // before this write becomes visible to the supervisor's Session watch.
-          obligation = await putIngressObligationLifecycle({ context: input.context, obligation, value: {
-            ...obligation.value, [CHANNEL_STATE_FIELD.heldBotId]: target.sessionId,
-            [CHANNEL_STATE_FIELD.dueAt]: now, [CHANNEL_STATE_FIELD.updatedAt]: now,
-            payload: { ...obligation.value.payload, lifecycle: { phase: 'heldForBotPause', pausedAt, dueAt: now, attemptCount: 0 } },
-          } });
+          obligation = await putIngressObligationLifecycle({ context: input.context, obligation,
+            value: heldForBotPauseIngressObligationValue(obligation.value, target.sessionId, pausedAt, now) });
         }
         const notice = await acknowledgeHeldBotIngress({ ...input, obligation: obligation.value });
         if (held && notice === 'unsettled') {
@@ -4169,7 +4269,8 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
       && ingress.observation.endpoint.kind === 'thread' && target?.kind === 'session'
       && !target.stop && !target.resume && !target.approval && !target.newSession
       && !obligation.value.payload.userActionAnswerRequestId
-      ? await prepareThreadCarryForward({ context: input.context, obligation, ingress, now, sessionId: target.sessionId })
+      ? await prepareThreadCarryForward({ context: input.context, obligation: obligation.value, ingress, now,
+        sessionId: target.sessionId, expectedRevision: obligation.row.revision })
       : undefined;
     const row = await batchPutIngressObligation({
       context: input.context,
@@ -4490,7 +4591,8 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
     }
     const displayNameSnapshot = fullText.endpoint.kind === 'githubPullRequest' ? undefined
       : await sessionSourceDisplayNameSnapshot(input.context,
-        input.connectionId, input.bindingId, authority, currentBinding?.value, input.source.providerDisplayName);
+        input.connectionId, input.bindingId, authority?.connection.value ?? input.capturedConnection?.value,
+        (currentBinding ?? input.capturedBinding)?.value, input.source.providerDisplayName);
     const actorKind = fullText.actor.kind;
     const session = preparedSession ?? await readSessionForIngressDispatch(input.context, target.sessionId, sessionTarget);
     if (session === null) {
@@ -4593,6 +4695,8 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
       }
       return 'checkpointSafe';
     }
+    const retryOutcome = input.source.kind === 'providerObservation' && fullText.transport.kind === 'socket'
+      ? 'socketCustodyDeferred' : 'unsettled';
     if (result?.status === 'rejected' && result.code === 'session_input_cancelled') {
       await putIngressObligationLifecycle({
         context: input.context,
@@ -4600,7 +4704,7 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
         value: retryDueIngressObligationValue({ obligation: obligation.value, now: Date.now() }),
         knownNoEffectCleanup: true,
       });
-      return 'unsettled';
+      return retryOutcome;
     }
     if (result === null || result.status === 'rejected') {
       const canCarry = ingress.kind === 'fullText' && fullText.endpoint.kind === 'thread'
@@ -4626,7 +4730,7 @@ async function dispatchIngressObligationAttempt(input: Readonly<{
       obligation,
       value: retryDueIngressObligationValue({ obligation: obligation.value, now: Date.now() }),
     });
-    return 'unsettled';
+    return retryOutcome;
   }
 
   const target = dispatchTarget;
@@ -4829,6 +4933,17 @@ async function ingestConversationObservationForInvocation(
   const newlyCreatedObligationIds = new Set<string>();
   const admittedIngress = ingress;
   const currentBindings = new Map(capturedBindings.map(binding => [binding.value.id, binding]));
+  const notifyCapture = async () => {
+    try {
+      await notifyInboundConversation({
+        conversationId: await opaqueHmacRowId({ routingIdentityKey: connectionState.value.payload.routingIdentityKey,
+          domain: 'inbound-conversation', parts: [connectionState.value.id, shell.endpoint.kind, shell.endpoint.id] }),
+        displayName: fullText?.endpoint.label,
+      }, context);
+    } catch (error) {
+      context.services.logger.warn('[Channels] Conversation Inbox notice unavailable', { error: projectPluginFailureText(error) });
+    }
+  };
   if (admittedIngress !== null) {
     const missingValues: JsonRecord[] = [];
     for (const member of members) {
@@ -4870,14 +4985,14 @@ async function ingestConversationObservationForInvocation(
         routingRejection = decision.kind === 'rejected' ? decision.reason : 'routeNotMatched';
       }
       // Debounce schedules text; only dispatch decides sender/command authority.
-      const debounceMs = fullText !== undefined && target.kind !== 'threadRouter'
+      const ordinaryText = fullText !== undefined && target.kind !== 'threadRouter'
+        && conversationCommandForProvenance({ command: classifyConversationCommand(fullText.message.text),
+        actor: fullText.actor, contentProvenance: fullText.message.contentProvenance, targetKind: target.kind }).kind === 'ordinaryText';
+      const debounceMs = ordinaryText
         && !(target.kind === 'session' && target.pullRequestLink !== undefined)
         && !(target.kind === 'automation' && target.scopedTrigger !== undefined)
-        && conversationCommandForProvenance({ command: classifyConversationCommand(fullText.message.text),
-          actor: fullText.actor, contentProvenance: fullText.message.contentProvenance,
-          targetKind: target.kind }).kind === 'ordinaryText'
         ? binding.value.payload.inboundDebounceMs : 0;
-      missingValues.push(createIngressObligationValue({
+      const value = createIngressObligationValue({
         debounceMs,
         obligationId,
         connection: connectionState.value,
@@ -4901,7 +5016,21 @@ async function ingestConversationObservationForInvocation(
             || (binding.value.payload.target.kind === 'automation' && binding.value.payload.target.scopedTrigger !== undefined))
           ? { collectPullRequestBatch: true as const } : {}),
         now: Date.now(),
-      }));
+      });
+      // Fan-out captures still share their existing packed preparation batch.
+      if (members.length === 1 && ordinaryText && debounceMs === 0 && admittedIngress.kind === 'fullText'
+        && target.kind === 'session' && target.pullRequestLink === undefined && routingRejection === undefined
+        && shell.endpoint.kind !== 'githubPullRequest') {
+        const obligation = asIngressObligation({ rowId: obligationId, revision: 0, value });
+        if (obligation === undefined) throw pluginError('channels_ingress_attempt_invalid', 'The prepared ingress dispatch attempt is invalid.');
+        return await dispatchIngressObligation({ context, source, entryPoint: 'capture',
+          routingIdentityKey: connectionState.value.payload.routingIdentityKey, connectionId: connectionState.value.id,
+          bindingId: binding.value.id, obligation, ingress: admittedIngress,
+          immediateSessionCapture: { connection: connectionState, binding, ingress: admittedIngress, notify: notifyCapture },
+          ...(binding.threadBirthAdmitted ? { threadBirthAdmitted: true } : {}),
+        });
+      }
+      missingValues.push(value);
     }
     if (missingValues.length > 0) {
       let partitioned: readonly (readonly JsonRecord[])[];
@@ -4945,15 +5074,7 @@ async function ingestConversationObservationForInvocation(
     }
     if ((missingValues.length > 0 || members.length === 0)
       && pairingReservation === undefined && shell.endpoint.kind !== 'githubPullRequest') {
-      try {
-        await notifyInboundConversation({
-          conversationId: await opaqueHmacRowId({ routingIdentityKey: connectionState.value.payload.routingIdentityKey,
-            domain: 'inbound-conversation', parts: [connectionState.value.id, shell.endpoint.kind, shell.endpoint.id] }),
-          displayName: fullTextObservation(ingress)?.endpoint.label,
-        }, context);
-      } catch (error) {
-        context.services.logger.warn('[Channels] Conversation Inbox notice unavailable', { error: projectPluginFailureText(error) });
-      }
+      await notifyCapture();
     }
   }
 
@@ -4973,16 +5094,9 @@ async function ingestConversationObservationForInvocation(
   }
   for (const member of members) {
     assertNotAborted(context.signal);
-    const obligationId = obligationIdByMember.get(member) ?? await deriveIngressObligationRowId({
-      routingIdentityKey: connectionState.value.payload.routingIdentityKey,
-      connectionId: connectionState.value.id,
-      occurrenceId: shell.occurrenceId,
-      member,
-    });
-    const obligation = associations.get(obligationId) ?? asIngressObligation(readStateRow(await collection.get(
-      obligationId,
-      { signal: context.signal },
-    )) ?? null);
+    const obligationId = obligationIdByMember.get(member);
+    if (obligationId === undefined) continue;
+    const obligation = associations.get(obligationId);
     if (obligation === undefined) continue;
     const retainedContent = obligation.value.payload;
     const bindingId = member.kind === 'binding' ? member.binding.bindingId : undefined;
@@ -5011,6 +5125,8 @@ async function ingestConversationObservationForInvocation(
         obligation,
         ingress: retainedContent.normalizedIngress,
         nativeEventCandidate: retainedContent.eventCandidate,
+        capturedConnection: connectionState,
+        capturedBinding,
         ...(admittedAuthority !== undefined
           ? { admittedAuthority }
           : newlyCreated ? { admittedConnection: connectionState } : {}),
@@ -5278,6 +5394,7 @@ export async function runConversationIngressDueWorkForInvocation(input: Readonly
         obligation,
         ingress,
         nativeEventCandidate: content.eventCandidate,
+        capturedConnection: connection,
         heldSessionTarget,
       });
 
@@ -5384,35 +5501,37 @@ async function* readThreadIngressCustody(input: Readonly<{
 /** Move only known-unadmitted inputs into the next atomically frozen attempt. */
 async function prepareThreadCarryForward(input: Readonly<{
   context: PluginInvocationContext;
-  obligation: NonNullable<ReturnType<typeof asIngressObligation>>;
+  obligation: IngressObligationRecord;
   ingress: FullTextIngress;
   now: number;
   sessionId: string;
+  expectedRevision: number | 'absent';
+  guards?: readonly PluginCollectionMutation<JsonRecord>[];
 }>): Promise<Readonly<{ value: JsonRecord; members: readonly PluginCollectionMutation<JsonRecord>[] }> | undefined> {
   const { context, obligation, ingress } = input;
   const stateCollection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
   const available: Array<NonNullable<ReturnType<typeof asIngressObligation>>> = [];
-  for await (const prior of readThreadIngressCustody({ stateCollection, obligation: obligation.value, observation: ingress.observation,
+  for await (const prior of readThreadIngressCustody({ stateCollection, obligation, observation: ingress.observation,
     sessionId: input.sessionId, attention: true, signal: context.signal })) {
     if (prior.value.payload.carryForward !== undefined) available.push(prior);
   }
   if (available.length === 0) return undefined;
   available.sort((left, right) => left.value['created-at'] - right.value['created-at'] || left.value.id.localeCompare(right.value.id));
   const limits = await stateCollection.limits({ signal: context.signal });
-  let count = Math.min(available.length, limits.maxBatchRows - 1);
+  let count = Math.min(available.length, limits.maxBatchRows - 1 - (input.guards?.length ?? 0));
   while (count > 0) {
     const retained = available.slice(0, count);
     const carryForward = retained.flatMap(prior => prior.value.payload.carryForward ?? []).sort((left, right) =>
       left.observation.occurredAt - right.observation.occurredAt || left.observation.message.id.localeCompare(right.observation.message.id));
-    const value = attemptingIngressObligationValue({ now: input.now, obligation: { ...obligation.value,
-      payload: { ...obligation.value.payload, carryForward } } });
+    const value = attemptingIngressObligationValue({ now: input.now, obligation: { ...obligation,
+      payload: { ...obligation.payload, carryForward } } });
     const members = retained.map(prior => {
       const { [CHANNEL_STATE_FIELD.dueAt]: _dueAt, ...settled } = prior.value;
       const { carryForward: _carry, ...payload } = settled.payload;
       return { kind: 'put' as const, expectedRevision: prior.row.revision, value: { ...settled, attention: false, payload } };
     });
     const measured = await stateCollection.measureBatch([
-      { kind: 'put', value, expectedRevision: obligation.row.revision }, ...members,
+      ...input.guards ?? [], { kind: 'put', value, expectedRevision: input.expectedRevision }, ...members,
     ], { signal: context.signal });
     if (measured.operationEncodedBytes.every(bytes => bytes <= limits.maxRowEncodedBytes)
       && measured.overheadEncodedBytes + measured.operationEncodedBytes.reduce((total, bytes) => total + bytes, 0) <= limits.maxBatchBytes) {
