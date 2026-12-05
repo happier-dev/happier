@@ -5,7 +5,7 @@ import type { ActionOperationDomainRefV1 } from '@happier-dev/protocol/actions/o
 import { MachineSudoPasswordPromptV1Schema, type MachineSudoPasswordPromptV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { SystemTaskExecutionError } from '@happier-dev/cli-common/systemTasks';
 import { createMachineSetupNativeBackend, applyMachineSetupEffectPlans, machineSetupPlansRequireAdministratorV1,
-  runMachineSetupNativeCommand, buildUserManagerGroupRefreshStep, machineSetupStepChangesDaemonGroupsV1,
+  runMachineSetupNativeCommand, buildUserManagerGroupRefreshStep,
   type MachineSetupApplyResultV1 } from '@happier-dev/cli-common/machineSetup';
 import { getLiveSystemTasksRunnerAdapter } from '@/capabilities/systemTasks/liveSystemTasksRunner';
 import { mergeMachineSetupsV1, isMachineSetupRecipeItemV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
@@ -374,9 +374,7 @@ async function applyAdmittedMachineSetup(input: AdmittedMachineSetupInput, onUns
       // owns a Home report bound to the admitting invocation. Both use the
       // explicit refresh remedy when their invocation cannot span the restart.
       if (!input.managedId && !input.sources.some(source => source.scripts?.some(script => script.body))
-        && requiredStep.scope === 'userServices' && elevation && input.operation.restartUserServices
-        && input.plans.some(plan => plan.steps.some(step => step.kind === 'group' && step.name === 'docker'
-          && machineSetupStepChangesDaemonGroupsV1(step, requiredStep.username)))) {
+        && requiredStep.scope === 'userServices' && elevation && input.operation.restartUserServices) {
         const step = buildUserManagerGroupRefreshStep(input.groupRefreshNative?.user ?? userInfo());
         const basis = input.plans[0]!.basis;
         // The restart stops this daemon. The operation owner retains the

@@ -720,6 +720,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         let revokeDuringMutation = false;
         let authorityCurrent = true;
         let verifications = 0;
+        const custodyReads: string[] = [];
         const { handlers, routes } = setup({ deps: async () => ({ resourcesPolicy: await createStoragePolicyFixture(),
             catalog: { happyHomeDir: home, activeServerDir: server,
             managedSessionDirectories: directories, tempRoot: join(scratch, 'recipient-trash-no-temp'),
@@ -729,6 +730,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             custodianAccountId: 'owner', homeDir: scratch,
             readVolumes: () => [{ id: 'fixture', label: 'Fixture', mount: scratch, totalBytes: 1_000_000, availableBytes: 500_000 }] }),
             readOwnSessionIds: account => {
+                custodyReads.push(account);
                 const admitted = account === 'recipient' ? recipientSessionIds : new Set(account === 'foreign' ? ['foreign-session'] : []);
                 // Withdraw only Machine access. Session custody is a separate live boundary,
                 // and its explicit withdrawal/foreign-entry controls below remain enforced.
@@ -769,10 +771,12 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             const checked = PileReviewV1Schema.parse(await invoke(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK,
                 { refs: pile.items.map(({ itemId, path }) => ({ itemId, path })) }, account));
             if (emptyAfter) revokeDuringMutation = true;
+            custodyReads.length = 0;
             const answer = await invoke(RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE,
                 { items: checked.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict })), emptyAfter }, account);
             expect(answer, JSON.stringify(answer)).toMatchObject({ mode: 'trash', outcomes: [{ itemId: pile.items[0]!.itemId, status: 'moved' }] });
             const result = PileApplyResultV1Schema.parse(answer);
+            expect(custodyReads).toEqual([account]);
             return result;
         };
         try {

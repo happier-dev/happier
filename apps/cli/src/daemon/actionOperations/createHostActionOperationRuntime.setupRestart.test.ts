@@ -34,14 +34,10 @@ describe('Machine Setup user-service restart', () => {
       expect(admission).toEqual({ ok: true, result: { status: 'accepted', operationId, machineId: scope.machineId } });
       await prepared.promise;
       expect(departing.store.get(scope, operationId)?.state).toBe('running');
-      expect(restart).not.toHaveBeenCalled();
-
-      const oldConnection = new AbortController();
-      const departingObservation = departing.runner.waitForTerminal(scope, operationId, oldConnection.signal).catch(error => error);
+      // No observer reaches the departing daemon.
+      await expect.poll(() => restart.mock.calls.length).toBe(1);
       await dispatched.promise;
       expect(departing.store.get(scope, operationId)).toMatchObject({ state: 'running', cancellation: 'unsupported' });
-      oldConnection.abort();
-      expect(await departingObservation).toMatchObject({ name: 'AbortError' });
 
       const replacement = await runtime();
       const terminal = replacement.handlers.getV2({ waitForTerminal: true, operationId });

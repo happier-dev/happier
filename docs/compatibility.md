@@ -15167,8 +15167,10 @@ existing snapshot `title`. Updates without a label keep the current title,
 including the catalog title on older operations. Existing readers use the same
 snapshot schema and Account scope.
 
-Recipe-only Docker Setup uses the existing `action.operations.get` terminal
-observation and result shape across a user-service restart. Its encrypted
+Standalone recipe-only Setup that changes the daemon user's groups, including
+Docker and journal reader Setup, uses the existing `action.operations.get` terminal
+observation across a supervised user-service restart. An admitted Apply can
+restart before its first observer attaches. Its encrypted
 device-local receipts use a file prefix that older daemons ignore. A downgrade
 keeps other receipt history readable and leaves a pending Setup restart result
 unavailable until an upgraded receiver can observe it. Its native effects are

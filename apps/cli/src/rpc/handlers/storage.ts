@@ -172,54 +172,40 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         const target = options.target();
         const admitted = context?.machineAdmission;
         const canManage = admitted?.role === 'manage';
-        const deny = (predicate: RpcAdmissionPredicate) => { context?.reportAdmissionDenial?.(predicate); return false; };
-        const matches = async (detached = false) => {
-            if (!target || !sameTarget(options.target(), target)) return deny('machine_target');
-            if (!admitted) return deny('machine_admission');
-            if (!detached && context?.signal.aborted) return deny('request_cancelled');
-            if (admitted.actorAccountId.length === 0) return deny('machine_actor');
-            if (admitted.role !== 'use' && admitted.role !== 'manage') return deny('machine_role');
-            if (manageOnly && !canManage) return deny('machine_role');
-            if (!doesMachineRpcTargetMatchAdmission(request, admitted, target, context?.reportAdmissionDenial)) return false;
-            if (!sameTarget(options.target(), target)) return deny('machine_target');
-            if (!detached && context?.signal.aborted) return deny('request_cancelled');
-            return true;
+        const forbidden = () => new RpcError('Machine access denied', RPC_ERROR_CODES.FORBIDDEN);
+        const deny = (predicate: RpcAdmissionPredicate): never => {
+            context?.reportAdmissionDenial?.(predicate);
+            throw forbidden();
         };
+        if (!target) return deny('machine_target');
+        if (!admitted) return deny('machine_admission');
+        if (context?.signal.aborted) return deny('request_cancelled');
+        if (admitted.actorAccountId.length === 0) return deny('machine_actor');
+        if (admitted.role !== 'use' && admitted.role !== 'manage' || manageOnly && !canManage) return deny('machine_role');
+        if (!doesMachineRpcTargetMatchAdmission(request, admitted, target, context?.reportAdmissionDenial)) throw forbidden();
+
+        const assertTarget = () => {
+            if (!sameTarget(options.target(), target)) deny('machine_target');
+        };
+        const assertLocalAuthority = async () => { assertTarget(); };
         const assertCurrent = async () => {
-            if (!await matches() || !await matches()) throw new RpcError('Machine access denied', RPC_ERROR_CODES.FORBIDDEN);
+            assertTarget();
+            if (context?.signal.aborted) deny('request_cancelled');
         };
-        const assertLocalAuthority = async () => {
-            if (!await matches(true) || !await matches(true)) throw new RpcError('Machine access denied', RPC_ERROR_CODES.FORBIDDEN);
-        };
-        return { target, canManage, accountId: admitted?.actorAccountId ?? '', assertCurrent, assertLocalAuthority };
+        return { target, canManage, accountId: admitted.actorAccountId, assertCurrent, assertLocalAuthority };
     };
     async function readActor(access: ReturnType<typeof admission>, context?: RpcHandlerContext, effect = false): Promise<StorageOperationActor> {
+        // Session/Account custody is immutable within this admission. Nested effect
+        // hooks still check target retirement and the Storage owner's live path facts.
         const sessionIds = access.canManage ? undefined : new Set(await options.readOwnSessionIds(access.accountId));
         await access.assertCurrent();
         const assertLocal = effect ? access.assertLocalAuthority : access.assertCurrent;
-        const refreshSessionCustody = async () => {
-            await assertLocal();
-            if (effect && sessionIds) {
-                const current = await options.readOwnSessionIds(access.accountId);
-                await assertLocal();
-                // Keep the owner's readonly view, but refresh Session custody
-                // at the same authority boundary immediately before effects.
-                sessionIds.clear();
-                for (const sessionId of current) sessionIds.add(sessionId);
-            }
-        };
-        const assertCurrentAuthority = async () => {
-            // Finite operations consume dispatch admission. Keep local target and
-            // Session custody checks at their native effect boundaries.
-            await refreshSessionCustody();
-            await assertLocal();
-        };
         return { accountId: access.accountId,
             kind: context?.callerAuthority === 'present_user' && !context.sessionActionOrigin ? 'person' : 'agent',
-            custodianAccountId: access.target!.custodianAccountId,
+            custodianAccountId: access.target.custodianAccountId,
             ...(sessionIds ? { sessionIds } : {}),
-            assertCurrent: refreshSessionCustody,
-            assertCurrentAuthority,
+            assertCurrent: assertLocal,
+            assertCurrentAuthority: assertLocal,
         };
     }
     rpc.registerHandler(RPC_METHODS.DAEMON_STORAGE_PATH_CAPACITY_GET, async (raw: unknown, context) => {
@@ -227,7 +213,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         const access = admission(request, context, true);
         await access.assertCurrent();
         return callStorageOwner(async () => {
-            const service = await options.getService(access.target!);
+            const service = await options.getService(access.target);
             return service.capacityForPath(request.path);
         }, access.assertCurrent);
     });
@@ -237,11 +223,11 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         await timeWebLatencyPhase('storage.rpc.admission', access.assertCurrent);
         const summary = await callStorageOwner(async () => {
             const actor = await timeWebLatencyPhase('storage.rpc.actor', () => readActor(access, context));
-            const service = await timeWebLatencyPhase('storage.rpc.service', () => options.getService(access.target!));
+            const service = await timeWebLatencyPhase('storage.rpc.service', () => options.getService(access.target));
             await timeWebLatencyPhase('storage.rpc.current', access.assertCurrent);
             return timeWebLatencyPhase('storage.service.summary', () => service.summary({ actor, signal: context?.signal,
                 ...(access.canManage ? { context: buildActionExecutorContextForRpc({ ...context,
-                    actionId: 'machines.storage.summary.get', serverId: access.target!.serverId }) } : {}) }));
+                    actionId: 'machines.storage.summary.get', serverId: access.target.serverId }) } : {}) }));
         }, access.assertCurrent);
         return projectSummary(summary, access.canManage);
     });
@@ -251,7 +237,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         await timeWebLatencyPhase('storage.rpc.admission', access.assertCurrent);
         const result = await callStorageOwner(async () => {
             const actor = await timeWebLatencyPhase('storage.rpc.actor', () => readActor(access, context));
-            const service = await timeWebLatencyPhase('storage.rpc.service', () => options.getService(access.target!));
+            const service = await timeWebLatencyPhase('storage.rpc.service', () => options.getService(access.target));
             await timeWebLatencyPhase('storage.rpc.current', access.assertCurrent);
             return timeWebLatencyPhase('storage.service.category-list', () => service.categoryList(request.categoryId, { actor, signal: context?.signal, cursor: request.cursor,
                 assertCurrent: actor.assertCurrent, ...(actor.sessionIds ? { sessionIds: actor.sessionIds } : {}) }));
@@ -264,11 +250,11 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         await access.assertCurrent();
         const summary = await callStorageOwner(async () => {
             const actor = await readActor(access, context);
-            const service = await options.getService(access.target!);
+            const service = await options.getService(access.target);
             await access.assertCurrent();
             return service.refresh({ actor, categoryId: request.categoryId, signal: context?.signal,
                 context: buildActionExecutorContextForRpc({ ...context, actionId: 'machines.storage.size.refresh',
-                    serverId: access.target!.serverId }) });
+                    serverId: access.target.serverId }) });
         }, access.assertCurrent);
         return summary;
     });
@@ -278,7 +264,7 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         await access.assertCurrent();
         return callStorageOwner(async () => {
             const actor = await readActor(access, context);
-            const service = await options.getService(access.target!);
+            const service = await options.getService(access.target);
             await access.assertCurrent();
             const releaseHistory = access.canManage && request.agentSessions ? await service.retainAgentSessionsView(context?.signal) : undefined;
             try {
@@ -308,14 +294,13 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
             await timeWebLatencyPhase('storage.rpc.admission', access.assertCurrent);
             const result = await callStorageOwner(async () => {
                 const actor = await timeWebLatencyPhase('storage.rpc.actor', () => readActor(access, context, effect));
-                const service = await timeWebLatencyPhase('storage.rpc.service', () => options.getService(access.target!));
+                const service = await timeWebLatencyPhase('storage.rpc.service', () => options.getService(access.target));
                 await timeWebLatencyPhase('storage.rpc.current', access.assertCurrent);
                 // This dispatch accepts the daemon operation. Closing a sheet or transport
                 // cannot cancel an accepted cleanup; its owner keeps local safety and custody checks.
-                if (effect) await access.assertLocalAuthority();
                 if (removalActionId && options.observeActionExecution && context) {
                     const actionContext = buildActionExecutorContextForRpc({ ...context, actionId: removalActionId,
-                        serverId: access.target!.serverId });
+                        serverId: access.target.serverId });
                     const outcome = await runHostActionOperation(options.observeActionExecution, {
                         actionId: removalActionId, input: request, context: actionContext,
                         execute: async current => ({ ok: true, result: await invoke(service, request, { actor: { ...actor,
@@ -386,10 +371,10 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
         await access.assertCurrent();
         const result = await callStorageOwner(async () => {
             const actor = await readActor(access, context, true);
-            const service = await options.getService(access.target!);
-            await access.assertLocalAuthority();
+            const service = await options.getService(access.target);
+            await access.assertCurrent();
             const actionContext = buildActionExecutorContextForRpc({ ...context, actionId: 'machines.storage.docker.prune',
-                serverId: access.target!.serverId });
+                serverId: access.target.serverId });
             if (!options.observeActionExecution) return { kind: 'unsupported' as const, reason: 'native_runtime_unavailable' as const,
                 removed: [], kept: [] };
             const outcome = await runHostActionOperation(options.observeActionExecution, {

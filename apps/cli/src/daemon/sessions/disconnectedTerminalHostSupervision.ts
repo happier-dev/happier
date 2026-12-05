@@ -177,7 +177,7 @@ export async function superviseTrackedOptionalTerminalPresentation(input: Readon
     || !input.isCurrent()) return;
   const adapters = await input.loadTerminalHostAdapters();
   if (!input.isCurrent()) return;
-  await superviseDisconnectedTerminalHostCandidate({
+  await probeDisconnectedTerminalHostCandidate({
     candidate: { sessionId, trackingKey: input.tracked.trackingKey, pid: input.tracked.pid, happyHomeDir: input.happyHomeDir,
       attachmentId: attachment.attachmentId, handle: attachment.handle,
       ...(input.tracked.spawnOptions ? { spawnOptions: input.tracked.spawnOptions } : {}),
@@ -191,7 +191,7 @@ export async function superviseTrackedOptionalTerminalPresentation(input: Readon
       if (!input.isCurrent()) throw new Error('Optional terminal presentation owner changed');
       return await input.retireExactTerminalControlServiceability(fact);
     },
-  });
+  }, attachment);
 }
 
 export function resolveDisconnectedTerminalMode(input: Readonly<{
@@ -229,7 +229,7 @@ export type HeldAgentLivenessProbe = (owner: HeldAgentOwner, held: SessionHeldAg
 /** Without the custody's placement-aware owner, a local Session's holder answers for its Agent. */
 const probeLocalHeldAgent: HeldAgentLivenessProbe = async (_owner, held) => await probeAdoptableSessionHolder(held);
 
-export async function superviseDisconnectedTerminalHostCandidate(input: Readonly<{
+type DisconnectedTerminalHostSupervisionInput = Readonly<{
   candidate: DisconnectedTerminalHostCandidate;
   terminalHostAdapters: TerminalHostAdapters;
   readTerminalAttachmentInfo?: (input: Readonly<{ happyHomeDir: string; sessionId: string }>) => Promise<TerminalHostAttachmentInfo | null>;
@@ -244,9 +244,17 @@ export async function superviseDisconnectedTerminalHostCandidate(input: Readonly
     terminalMode: TerminalMode;
   }>) => Promise<ExactTerminalControlServiceabilityRetirement | void>;
   isHeldAgentAlive?: HeldAgentLivenessProbe;
-}>): Promise<DisconnectedTerminalHostSupervisionResult> {
+}>;
+
+export function superviseDisconnectedTerminalHostCandidate(input: DisconnectedTerminalHostSupervisionInput): Promise<DisconnectedTerminalHostSupervisionResult> {
+  return probeDisconnectedTerminalHostCandidate(input);
+}
+
+async function probeDisconnectedTerminalHostCandidate(input: DisconnectedTerminalHostSupervisionInput,
+  observedOptionalAttachment?: Extract<TerminalHostAttachmentInfo, { version: 2 }>,
+): Promise<DisconnectedTerminalHostSupervisionResult> {
   const readAttachment = input.readTerminalAttachmentInfo ?? readDefaultTerminalHostAttachmentInfo;
-  const current = await readAttachment({
+  const current = observedOptionalAttachment ?? await readAttachment({
     happyHomeDir: input.candidate.happyHomeDir,
     sessionId: input.candidate.sessionId,
   });
@@ -267,6 +275,9 @@ export async function superviseDisconnectedTerminalHostCandidate(input: Readonly
   if (input.isCurrent?.() === false) return { state: 'unknown', reason: 'attachment_changed' };
   let destroyOptionalClient = false;
   if (probe.status === 'alive') {
+    // The healthy runner already classified this same-pass observation. Only a
+    // destructive disposition below needs a fresh exact descriptor.
+    if (observedOptionalAttachment) return { state: 'servable' };
     const optionalPresentation = (await resolveTrackedSessionTerminalPresentation({
       trackingKey: input.candidate.trackingKey, pid: input.candidate.pid, startedBy: 'daemon', happySessionId: input.candidate.sessionId,
       spawnOptions: input.candidate.spawnOptions,

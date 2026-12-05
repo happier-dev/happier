@@ -137,8 +137,7 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
                 assertEntryAuthority: async entry => {
                     const moved = movedEntries.find(moved => moved.entryId === entry.entryId);
                     if (!moved) throw new PileFactError('facts_unavailable');
-                    // Keep the moved item's Session binding through the second
-                    // effect; refreshed Machine admission alone does not prove it.
+                    // The second effect still needs the moved item's admitted Session binding.
                     await input.assertCurrentAuthority(moved.item);
                 },
             });

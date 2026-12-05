@@ -2,7 +2,6 @@ import { isMachineSetupCombinedActionIdV1, MACHINE_SETUP_APPLY_ACTION_ID_V1, MAN
 import { MachineSetupApplyResultV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupOperationV1';
 import { randomUUID } from 'node:crypto';
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
-import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { isProjectCheckoutRemovalActionIdV1, SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createPendingSessionBirth } from './pendingSessionBirth';
 import { MACHINE_REACHABILITY_ACTION_IDS_V1, MACHINE_REACHABILITY_CONFIGURE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
@@ -77,7 +76,6 @@ type ActiveInvocation = Readonly<{
   refreshSetupReview: () => Promise<void>;
   decideSetupReview: (decision: ActionOperationSetupDecision) => Promise<void>;
   serviceMoveStart?: { claimed: boolean };
-  attachSetupRestartObserver?: () => void;
 }>;
 
 function createCancellationRequestError(): Error {
@@ -308,8 +306,8 @@ export function createActionOperationRunner(deps: Readonly<{
         return action.actionId === 'projects.service.relocate' && progress?.kind === 'phase' && progress.phase === 'stopping';
       };
       let restartUserServices: Parameters<RegisterSetupUserServiceRestart>[0] | undefined;
-      const restartObserver = action.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 && request.response === 'admission'
-        && deps.store.canRetainSetupRestart ? Promise.withResolvers<void>() : undefined;
+      const canRestartUserServices = action.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1 && request.response === 'admission'
+        && deps.store.canRetainSetupRestart;
       const onCancellationRequested: ActionOperationCancellation['onRequest'] = (listener) => {
         cancellationListeners.add(listener);
         return () => { cancellationListeners.delete(listener); };
@@ -379,7 +377,7 @@ export function createActionOperationRunner(deps: Readonly<{
             publishOwnerUpdate,
             onCancellationRequested,
             operationReview,
-            ...(restartObserver ? { restartUserServices: (restart: Parameters<RegisterSetupUserServiceRestart>[0]) => {
+            ...(canRestartUserServices ? { restartUserServices: (restart: Parameters<RegisterSetupUserServiceRestart>[0]) => {
               restartUserServices = restart;
             } } : {}),
             operationAcceptance: { operationId, actionId: action.actionId,
@@ -427,10 +425,7 @@ export function createActionOperationRunner(deps: Readonly<{
               ...nativeOutcome,
               ...(handlerResult.operationCredentialUses ? { operationCredentialUses: handlerResult.operationCredentialUses } : {}),
             } : handlerResult;
-          if (executionResult.ok && restartUserServices && restartObserver) {
-            // The observer has the exact admitted receipt. Until it attaches,
-            // a Workflow can still be recording that receipt in its Run.
-            await raceWithAbort(restartObserver.promise, controller.signal);
+          if (executionResult.ok && restartUserServices) {
             controller.signal.throwIfAborted();
             deps.store.retainSetupRestart(operationId, executionResult.result);
             cancellation = 'unsupported';
@@ -707,7 +702,6 @@ export function createActionOperationRunner(deps: Readonly<{
       // Retain both observations on one invocation. Each spawn caller opts in
       // independently; the receipt never changes the native/input lifecycle.
       active.set(operationId, { actionId: action.actionId, input: request.input, scope: request.scope, controller, get cancellation() { return cancellation; }, result, acceptance,
-        ...(restartObserver ? { attachSetupRestartObserver: restartObserver.resolve } : {}),
         ...(action.actionId === 'projects.service.relocate' ? { serviceMoveStart: { claimed: false } } : {}),
         resumeSetupReview: retainedReview.resume,
         refreshSetupReview: retainedReview.refresh,
@@ -861,7 +855,6 @@ export function createActionOperationRunner(deps: Readonly<{
           unsubscribe = deps.store.subscribe(inspect);
           inspect();
           if (!requireSettlement && invocation) {
-            invocation.attachSetupRestartObserver?.();
             void invocation.result.catch(() => undefined).then(() => resolve(deps.store.get(scope, operationId)));
           }
         });

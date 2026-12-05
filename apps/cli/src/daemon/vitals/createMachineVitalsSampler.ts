@@ -12,7 +12,6 @@ import { createCounterRateReader } from './readers/counterRates';
 import type { MachineVitalsMinuteCountersV1, MachineVitalsReader, MachineVitalsReaderResult } from './readers/types';
 
 const MINUTE_MS = 60_000;
-const SUMMARY_MS = 15_000;
 export const MACHINE_VITALS_LIVE_INTERVAL_MS = 2_000;
 const HOUR_MS = 60 * MINUTE_MS;
 
@@ -108,12 +107,11 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
     }
     const selectedInterval = () => readPolicy()?.monitoring.intervalMs ?? MACHINE_VITALS_LIVE_INTERVAL_MS;
     const helperFailing = () => currentState.state === 'unavailable' && currentState.reason === 'helper_failing';
-    // Three cadences. Nothing visible: one read per wall-clock minute boundary, exactly what the
-    // minute history needs. A visible summary: every 15 s on wall-clock quarter-minutes, which
-    // include every minute boundary. A Live or Overview viewer: the selected interval.
-    const fastViewer = () => lives + overviews > 0 && selectedInterval() < MINUTE_MS;
+    // Visible views share one cadence. Minute history still needs a read at least once per minute.
+    const hasViewers = () => summaries + lives + overviews > 0;
+    const fastViewer = () => hasViewers() && selectedInterval() < MINUTE_MS;
     const cadence = () => helperFailing() ? Math.max(MINUTE_MS, selectedInterval())
-        : fastViewer() ? selectedInterval() : summaries > 0 ? SUMMARY_MS : MINUTE_MS;
+        : fastViewer() ? selectedInterval() : MINUTE_MS;
 
     const changeState = (state: MachineVitalsSamplerState) => {
         if (state.state === currentState.state && (state.state === 'reporting'
@@ -345,9 +343,10 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             while (after > 0 && ring[after - 1].sample.sampledAt !== cursor) after--;
             const points = after > 0 ? ring.slice(after) : ring.filter(point => point.sample.sampledAt > cursor);
             if (view === 'overview') return points.map(point => point.sample);
+            const interval = selectedInterval();
             let previous = after > 0 ? ring[after - 1].monotonicAt : null;
             return points.filter((point) => {
-                if (previous !== null && point.monotonicAt - previous < SUMMARY_MS) return false;
+                if (previous !== null && point.monotonicAt - previous < interval) return false;
                 previous = point.monotonicAt;
                 return true;
             }).map(point => point.sample);

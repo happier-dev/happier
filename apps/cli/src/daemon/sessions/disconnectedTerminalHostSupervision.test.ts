@@ -4,6 +4,7 @@ import type { TerminalHostAdapter, TerminalHostHandle } from '@happier-dev/agent
 import axios, { AxiosHeaders } from 'axios';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import * as fs from 'node:fs/promises';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
@@ -149,14 +150,20 @@ describe('disconnected terminal-host supervision', () => {
         happySessionId: sessionId, spawnOptions: { directory: homeDir,
           backendTarget: { kind: 'backend' as const, sourceKind: 'built_in' as const, backendId: 'codex' as const },
           runtimeDescriptorV1: { v: 1 as const, agentId: 'codex', agent: { backendMode: 'appServer' } } } };
-      for (let tick = 0; tick < 10; tick += 1) {
-        await superviseTrackedOptionalTerminalPresentation({
-          tracked, happyHomeDir: homeDir, isCurrent: () => true,
-          loadTerminalHostAdapters: async () => ({ tmux: host }),
-          // Supplied anyway: a live host must not reach a Session call even when one is offered.
-          probeSessionServiceability: sessionCalls,
-          retireExactTerminalControlServiceability: async () => { throw new Error('A live host is not retired'); },
-        } as Parameters<typeof superviseTrackedOptionalTerminalPresentation>[0]);
+      const reads = vi.spyOn(fs, 'readFile');
+      try {
+        for (let tick = 0; tick < 10; tick += 1) {
+          await superviseTrackedOptionalTerminalPresentation({
+            tracked, happyHomeDir: homeDir, isCurrent: () => true,
+            loadTerminalHostAdapters: async () => ({ tmux: host }),
+            // Supplied anyway: a live host must not reach a Session call even when one is offered.
+            probeSessionServiceability: sessionCalls,
+            retireExactTerminalControlServiceability: async () => { throw new Error('A live host is not retired'); },
+          } as Parameters<typeof superviseTrackedOptionalTerminalPresentation>[0]);
+        }
+        expect(reads.mock.calls.filter(([file]) => String(file).endsWith('.host.json'))).toHaveLength(10);
+      } finally {
+        reads.mockRestore();
       }
       expect(host.evaluateLiveness).toHaveBeenCalledTimes(10);
       expect(sessionCalls.mock.calls.length).toBe(0);

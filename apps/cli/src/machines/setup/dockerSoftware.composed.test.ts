@@ -375,6 +375,7 @@ it.each([{ configured: false, installed: false, refreshFails: false, engine: 'ab
       generateOperationId: () => operationId, projectOpenReceiptPersistence: { retained: [...receipts.values()],
         save: receipt => { receipts.set(receipt.snapshot.operationId, receipt); }, remove: id => { receipts.delete(id); } } });
     const operations = runtime();
+    expect(await f.run({ executable: 'docker', args: ['info'] })).toMatchObject({ code: 1 });
     const execution = operations.observeExecution({ actionId: 'machines.setup.apply', input: {}, response: 'admission', execute: async operation => {
       const result = await applyMachineSetup({ homeId: 'home', machineId: 'machine', requesterAccountId: 'owner',
       userHomeDirectory: '/home/happier', setup: reviewed.sources.map(source => source.setup), recipePlans: reviewed.recipePlans,
@@ -399,12 +400,11 @@ it.each([{ configured: false, installed: false, refreshFails: false, engine: 'ab
     expect(await execution).toMatchObject({ ok: true, result: { status: 'accepted', operationId } });
     await staged.promise;
     expect(await operations.handlers.getV2({ operationId })).toMatchObject({ kind: 'found', operation: { state: 'running' } });
-    expect(f.effects).not.toContainEqual(['restart', '--', 'user@1000.service']);
-    expect(await f.run({ executable: 'docker', args: ['info'] })).toMatchObject({ code: 1 });
+    // Dispatch the restart before any observer parks on the departing daemon.
+    await refreshed;
     const departingConnection = new AbortController();
     const oldObservation = operations.runner.waitForTerminal({ machineId: 'machine', accountId: 'owner' }, operationId,
       departingConnection.signal).catch(error => error);
-    await refreshed;
     if (refreshFails) {
       expect(await oldObservation).toMatchObject({ operationId, state: 'failed', error: { effectAttempted: true } });
     } else {

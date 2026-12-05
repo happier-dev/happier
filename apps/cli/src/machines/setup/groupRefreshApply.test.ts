@@ -71,21 +71,22 @@ describe('Software Apply group refresh recovery', () => {
         observeSettled: async operation => operation.operationId === f.input.operation.actionRequestId });
     }
   });
-  it.each(['user', 'system', 'user-with-ack'] as const)('returns a typed %s-service remedy after a real elevated group grant, including a no-op retry', async mode => {
+  it.each(['user', 'system', 'user-with-ack', 'journal'] as const)('returns a typed %s-service remedy after a real elevated group grant, including a no-op retry', async mode => {
     const f = await fixture();
     vi.spyOn(process as NodeJS.Process & { getuid: () => number }, 'getuid').mockReturnValue(0);
+    const group = mode === 'journal' ? 'systemd-journal' : 'docker';
     let member = false;
     const mutations: string[] = [];
     const runNative = async (command: MachineSetupNativeCommand) => {
       if (command.executable === 'getent') return { code: 0, stderr: '', stdout: command.args.includes('group')
-        ? `docker:x:109:${member ? 'happier' : ''}\n` : 'happier:x:1000:1000::/home/happier:/bin/bash\n' };
+        ? `${group}:x:109:${member ? 'happier' : ''}\n` : 'happier:x:1000:1000::/home/happier:/bin/bash\n' };
       if (command.executable === 'id') return { code: 0, stderr: '', stdout: member ? '1000 109\n' : '1000\n' };
       if (command.executable === 'usermod') { member = true; mutations.push(command.executable); return { code: 0, stdout: '', stderr: '' }; }
       throw new Error(`Unexpected native effect ${command.executable}`);
     };
     const item = { kind: 'softwareRecipe' as const, selection: { ref: { pluginId: 'com.example.tools', recipeId: 'engine', revision: '1' }, inputs: {} } };
     const plan = await checkMachineSetupEffectPlan({ basis: { kind: 'setup', machineId: 'guest', desiredRevision: 0, selection: item.selection },
-      steps: [{ id: 'engine-access', kind: 'group', name: 'docker', members: ['happier'] }],
+      steps: [{ id: 'engine-access', kind: 'group', name: group, members: ['happier'] }],
       backend: createMachineSetupNativeBackend({ run: runNative }) });
     const spawn: MachineElevationSpawn = launch => {
       const stdin = new PassThrough(), stdout = new PassThrough(), stderr = new PassThrough();
@@ -99,11 +100,17 @@ describe('Software Apply group refresh recovery', () => {
         rootEquivalentGroups: [], passwordlessSudoToRoot: 'allowed', managedDropIn: 'valid', tailscaledOperator: { authorization: 'unknown' } }),
     };
     const acknowledges = vi.fn();
-    const input = { ...f.input, operation: { ...f.input.operation, ...(mode === 'user-with-ack' ? { restartUserServices: acknowledges } : {}) }, setup: { items: [item], scripts: [{ body: 'docker info' }] }, recipePlans: [{ sourceIndex: 0, itemIndex: 0, plan }], elevation,
+    const input = { ...f.input, operation: { ...f.input.operation, ...(mode === 'user-with-ack' || mode === 'journal' ? { restartUserServices: acknowledges } : {}) }, setup: { items: [item], scripts: [{ body: 'docker info' }] }, recipePlans: [{ sourceIndex: 0, itemIndex: 0, plan }], elevation,
       groupRefreshNative: { platform: 'linux' as const, user: { username: 'happier', uid: 1000 }, groups: [1000],
         serviceLabel: 'happier-daemon.default', readCgroup: async () => mode !== 'system'
           ? '0::/user.slice/user-1000.slice/user@1000.service/app.slice/happier-daemon.default.service\n'
           : '0::/system.slice/happier-daemon.default.service\n' } };
+    if (mode === 'journal') {
+      expect(await applyMachineSetup({ ...input, setup: { items: [item] } })).toMatchObject({ ok: true });
+      expect(mutations).toEqual(['usermod']);
+      expect(acknowledges).toHaveBeenCalledExactlyOnceWith(expect.any(Function));
+      return;
+    }
     const required = { ok: false, errorCode: 'requires_session_refresh', details: { requiredStep: {
       kind: 'requiresSessionRefresh', scope: mode !== 'system' ? 'userServices' : 'daemonService', requiresAdministrator: true,
       command: { executable: 'systemctl', args: ['restart', ...(mode !== 'system' ? ['--', 'user@1000.service'] : ['happier-daemon.default.service'])] },

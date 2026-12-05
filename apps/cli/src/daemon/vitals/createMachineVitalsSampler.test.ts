@@ -96,13 +96,14 @@ describe('createMachineVitalsSampler', () => {
     }
 
     it.each([
-        { view: 'summary' as const, intervalMs: 15_000, samples: 4 },
+        { view: 'summary' as const, intervalMs: 5_000, samples: 12 },
+        { view: 'summary' as const, intervalMs: 60_000, samples: 1 },
         { view: 'overview' as const, intervalMs: 2_000, samples: 30 },
     ])('pushes $samples $view samples in one visible minute and stops at release', async ({ view, intervalMs, samples }) => {
         await writeCounters();
         const serviceAccounting = createDeferred();
         const accountingStarted = createDeferred();
-        const sampler = await setup({ async readServiceUsage() {
+        const sampler = await setup({ readPolicy: policyAtInterval(intervalMs), async readServiceUsage() {
             accountingStarted.resolve();
             await serviceAccounting.promise;
             return [{ serviceId: 'web', cpuPercent: 25, memoryBytes: 256 }];
@@ -284,11 +285,9 @@ describe('createMachineVitalsSampler', () => {
         let releaseOverview = () => {};
         try {
             await sampler.start();
-            expect(reads[0]?.intervalMs).toBe(15_000);
-            await vi.advanceTimersByTimeAsync(2_000); await sampler.start();
-            expect(reads).toHaveLength(1);
+            expect(reads[0]?.intervalMs).toBe(2_000);
             releaseOverview = sampler.demandOverview();
-            await vi.advanceTimersByTimeAsync(0); await sampler.start();
+            await vi.advanceTimersByTimeAsync(2_000); await sampler.start();
             expect(reads).toHaveLength(2);
             for (let tick = 0; tick < 9; tick++) {
                 await writeCounters({ mem: 100 + tick });
@@ -450,8 +449,8 @@ describe('createMachineVitalsSampler', () => {
             expect(count('/usr/bin/pmset', 'therm')).toBe(view === 'overview' ? 7 : 0);
             expect(count('/usr/bin/pmset', 'batt')).toBe(view === 'overview' ? 7 : needsPolicyPower ? 1 : 0);
             expect(count('/usr/sbin/ioreg')).toBe(view === 'overview' ? 7 : 0);
-            // Only a Live or Overview viewer keeps the selected interval; everyone else reads at minute boundaries.
-            expect(count('/helper')).toBe(view === 'overview' || view === 'processes' ? 8 : 1);
+            const visible = view === 'overview' || view === 'processes' || view === 'summary' || view === 'guard';
+            expect(count('/helper')).toBe(visible ? 8 : 1);
             await vi.advanceTimersByTimeAsync(4_000);
             await sampler.start();
             expect(count('/usr/bin/vm_stat')).toBe(view === 'overview' ? 9 : 0);
@@ -836,35 +835,25 @@ describe('createMachineVitalsSampler', () => {
             } finally { await sampler.stop(); }
         });
 
-        it('reads every 15 s on quarter-minutes for a visible summary, 2 s with a Live viewer too, and back to the minute when it leaves', async () => {
+        it.each([5_000, MINUTE])('shares the selected %s ms cadence between Summary and Overview', async interval => {
             await writeCounters();
             const reads: MachineVitalsReaderInput[] = [];
-            const sampler = await setup({}, undefined, input => reads.push(input));
+            const sampler = await setup({ readPolicy: policyAtInterval(interval) }, undefined, input => reads.push(input));
             try {
                 await sampler.start();
                 const releaseSummary = sampler.demand('summary');
-                expect(await readCount(sampler, reads, MINUTE)).toBe(4);
-                expect(reads.slice(1).map(read => [read.sampledAt - initialTime, read.intervalMs]))
-                    .toEqual([[15_000, 15_000], [30_000, 15_000], [45_000, 15_000], [60_000, 15_000]]);
-                const releaseLive = sampler.demand('live');
-                await advance(sampler, 0);
-                expect(await readCount(sampler, reads, 10_000)).toBe(5);
-                expect(reads.at(-1)).toMatchObject({ intervalMs: 2_000 });
-                releaseLive();
-                // Live leaves first: one settling read, then summary quarter-minutes again.
-                expect(await readCount(sampler, reads, 2_000)).toBe(1);
-                await advance(sampler, 15_000 - (Date.now() - initialTime) % 15_000);
-                expect(reads.at(-1)).toMatchObject({ intervalMs: 15_000 });
-                expect((reads.at(-1)!.sampledAt - initialTime) % 15_000).toBe(0);
-                expect(await readCount(sampler, reads, 30_000)).toBe(2);
+                const ticks = MINUTE / interval;
+                expect(await readCount(sampler, reads, MINUTE)).toBe(ticks);
+                const releaseOverview = sampler.demandOverview();
+                const cursor = sampler.latest()!.sampledAt;
+                expect(await readCount(sampler, reads, MINUTE)).toBe(ticks);
+                expect(reads.slice(-ticks).every(read => read.intervalMs === interval && read.overviewExtras)).toBe(true);
+                expect(sampler.samplesSince(cursor, 'summary')).toHaveLength(ticks);
+                releaseOverview();
                 releaseSummary();
-                // Nothing visible: a settling read, then minute boundaries only.
-                const atRelease = Date.now();
-                await advance(sampler, MINUTE - (atRelease - initialTime) % MINUTE);
+                await advance(sampler, MINUTE); // Includes a possible settling read.
                 expect(await readCount(sampler, reads, 2 * MINUTE)).toBe(2);
-                expect(reads.slice(-2).map(read => [(read.sampledAt - initialTime) % MINUTE, read.intervalMs])).toEqual([[0, MINUTE], [0, MINUTE]]);
-                const end = Math.floor((Date.now() - initialTime) / MINUTE);
-                expectNoHistoryGaps(sampler, 1, end);
+                expectNoHistoryGaps(sampler, 1, 5);
             } finally { await sampler.stop(); }
         });
 
