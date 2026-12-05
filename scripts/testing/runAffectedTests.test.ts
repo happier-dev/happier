@@ -108,6 +108,33 @@ test('Workbench journeys reach the dynamically loaded UI, daemon and collector',
   }
 });
 
+test('Deployment and device journeys include owners loaded by their child processes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'affected-deployment-device-'));
+  try {
+    const deployments = 'packages/tests/suites/core-e2e/deployments.journey.slow.e2e.test.ts';
+    const devices = 'packages/tests/suites/core-e2e/machine.remove.signsOut.slow.e2e.test.ts';
+    const browser = 'packages/tests/suites/ui-e2e/auth.terminalConnect.daemon.spec.ts';
+    await mkdir(join(root, deployments, '..'), { recursive: true });
+    await mkdir(join(root, browser, '..'), { recursive: true });
+    await Promise.all([deployments, devices, browser].map(file => writeFile(join(root, file), 'export {};')));
+    await cp('packages/tests/fixtures/cli-backends', join(root, 'packages/tests/fixtures/cli-backends'), { recursive: true });
+
+    for (const [owner, expected] of [
+      ['packages/plugins/deploy-vercel/src/index.ts', [deployments]],
+      ['apps/cli/src/deployments/createDaemonDeploymentActionDeps.ts', [deployments]],
+      ['apps/server/sources/app/deployments/deploymentService.ts', [deployments]],
+      ['apps/server/sources/app/auth/accountSignIns.ts', [devices, browser]],
+      ['apps/ui/sources/components/settings/account/AccountSignInSecuritySection.tsx', [browser]],
+      ['packages/plugins/deploy-vercel/src/index.test.ts', []],
+    ] as const) {
+      const { journeyFiles } = await selectAffectedTests(root, [owner], { journeysOnly: true });
+      assert.deepEqual(journeyFiles, expected, owner);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 // Real Vitest graph on a small repository fixture; subprocess edges use the real stub specs.
 test('Cursor plugin change selects its stub scenarios and unrelated docs select no provider journeys', async () => {
   const root = await mkdtemp(join(tmpdir(), 'affected-providers-'));

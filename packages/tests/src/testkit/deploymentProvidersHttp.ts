@@ -38,6 +38,8 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
   let cloudflareDeleted = false;
   let vercelDomainAttached = false;
   let vercelDomainVerified = false;
+  const vercelDeployments = new Map<string, 'BUILDING' | 'READY' | 'CANCELED'>();
+  let holdNextVercelDeployment = false;
   let cloudflareDomainAttached = false;
   let rejectNextVercelDeployment = false;
   let rejectNextCloudflareDeployment = false;
@@ -52,6 +54,7 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
       if (url.hostname === 'api.vercel.com') {
         if (method === 'GET' && path === '/v2/teams') return ok({ teams: [{ id: vercel.teamId, name: 'Journey team' }], pagination: { next: null } });
         if (method === 'GET' && path === `/v2/teams/${vercel.teamId}`) return ok({ id: vercel.teamId, name: 'Journey team' });
+        if (method === 'GET' && path === '/v10/projects') return ok({ projects: [], pagination: { next: null } });
         const project = { id: vercel.projectId, accountId: vercel.teamId, name: vercel.name,
           link: { type: 'github', org: 'journey', repo: 'app', repoId: '123', productionBranch: 'main' } };
         if (method === 'POST' && path === '/v11/projects') { vercelDeleted = false; return ok(project); }
@@ -64,10 +67,26 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
             rejectNextVercelDeployment = false;
             return { statusCode: 403, headers: { 'x-vercel-id': 'journey-provider-refusal' }, body: { error: { code: 'forbidden', message: 'Fixture deployment refused' } } };
           }
-          return ok({ id: vercel.deploymentId, projectId: vercel.projectId, readyState: 'BUILDING' });
+          const id = `${vercel.deploymentId}_${vercelDeployments.size + 1}`;
+          vercelDeployments.set(id, holdNextVercelDeployment ? 'BUILDING' : 'READY');
+          holdNextVercelDeployment = false;
+          return ok({ id, projectId: vercel.projectId, readyState: 'BUILDING' });
         }
-        if (method === 'GET' && path === `/v13/deployments/${vercel.deploymentId}`) return ok({ id: vercel.deploymentId, projectId: vercel.projectId,
-          readyState: 'READY', url: 'journey-vercel.vercel.app' });
+        const observedDeployment = /^\/v13\/deployments\/([^/]+)$/.exec(path)?.[1];
+        if (method === 'GET' && observedDeployment) {
+          const readyState = vercelDeployments.get(observedDeployment);
+          return readyState ? ok({ id: observedDeployment, projectId: vercel.projectId, readyState, url: 'journey-vercel.vercel.app' })
+            : ok({ error: { code: 'not_found' } }, 404);
+        }
+        const cancelledDeployment = /^\/v12\/deployments\/([^/]+)\/cancel$/.exec(path)?.[1];
+        if (method === 'PATCH' && cancelledDeployment && vercelDeployments.has(cancelledDeployment)) {
+          vercelDeployments.set(cancelledDeployment, 'CANCELED');
+          return ok({ id: cancelledDeployment, projectId: vercel.projectId, readyState: 'CANCELED' });
+        }
+        const loggedDeployment = /^\/v3\/deployments\/([^/]+)\/events$/.exec(path)?.[1];
+        if (method === 'GET' && loggedDeployment && vercelDeployments.has(loggedDeployment)) {
+          return ok([{ type: 'stdout', payload: { text: 'Journey build artifact published' } }]);
+        }
         const domainPath = `/v9/projects/${vercel.projectId}/domains/journey.example.test`;
         const domain = () => ({ name: 'journey.example.test', projectId: vercel.projectId, verified: vercelDomainVerified });
         if (method === 'POST' && path === `/v10/projects/${vercel.projectId}/domains`) {
@@ -88,6 +107,7 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
           result: [{ id: cloudflare.accountId, name: 'Journey account' }],
           result_info: { count: 1, page: 1, per_page: 20, total_count: 1 } });
         const base = `/client/v4/accounts/${cloudflare.accountId}`;
+        if (method === 'GET' && path === base) return cf({ id: cloudflare.accountId, name: 'Journey account' });
         if (method === 'GET' && path === `${base}/workers/scripts`) return cf([{ id: cloudflare.name, tag: cloudflare.projectId }]);
         if (method === 'GET' && path === `${base}/workers/workers/${cloudflare.name}/previews`) return cf([]);
         if (method === 'GET' && path === `${base}/builds/workers/${cloudflare.projectId}/triggers`) return cf([{ trigger_uuid: cloudflare.triggerUuid,
@@ -226,6 +246,14 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
       HTTPS_PROXY: proxy.url, https_proxy: proxy.url, HTTP_PROXY: proxy.url,
       NO_PROXY: '127.0.0.1,localhost', no_proxy: '127.0.0.1,localhost', NODE_EXTRA_CA_CERTS: proxy.caCertPath },
     isAbsent(provider: 'vercel' | 'cloudflare') { return provider === 'vercel' ? vercelDeleted : cloudflareDeleted; },
+    isDomainAbsent(provider: 'vercel' | 'cloudflare') { return !(provider === 'vercel' ? vercelDomainAttached : cloudflareDomainAttached); },
+    vercelDeploymentStates() { return [...vercelDeployments.values()]; },
+    holdNextVercelDeployment() { holdNextVercelDeployment = true; },
+    releaseVercelDeployments() {
+      for (const [id, state] of vercelDeployments) {
+        if (state === 'BUILDING') vercelDeployments.set(id, 'READY');
+      }
+    },
     rejectNextVercelDeployment() { rejectNextVercelDeployment = true; },
     rejectNextCloudflareDeployment() { rejectNextCloudflareDeployment = true; },
     rejectNextManagedQuery(provider: 'neon' | 'supabase') { rejectNextManagedQuery = provider; },

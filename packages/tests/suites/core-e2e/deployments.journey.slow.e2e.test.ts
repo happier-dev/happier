@@ -4,6 +4,7 @@ import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databa
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { runAgentAskDeploymentRegression, runTeamDeploymentTemplateRegression } from '../../src/scenarios/deploymentRegressions.scenario';
 import { startDeploymentProvidersHttp } from '../../src/testkit/deploymentProvidersHttp';
+import { runBrokeredVercelDeploymentJourney } from '../../src/scenarios/deploymentProviders.scenario';
 import { prepareFreshDeploymentProviderAccount, runDeploymentProviderJourney, runNeonDeploymentDataJourney,
   type PreparedDeploymentProviderAccount } from '../../src/scenarios/deploymentProviders.scenario';
 import { prepareOwnServerDeploymentJourney, runOwnServerDeploymentJourney, runOwnServerEnvironmentDeleteArchiveJourney,
@@ -29,6 +30,12 @@ describe('deployment journeys through CLI Actions, PostgreSQL Home and native da
     try { await runDeploymentProviderJourney(fixture, provider, boundary); }
     finally { await boundary.stop(); }
   });
+  it('Team Vercel broker serves a different requester from deployment to Delete with Domain', async context => {
+    if (!fixture) throw new Error('Deployment journey fixture did not start');
+    const boundary = await startDeploymentProvidersHttp();
+    try { await runBrokeredVercelDeploymentJourney(fixture, boundary, run.testDir(context.task.name)); }
+    finally { await boundary.stop(); }
+  }, 0);
   describe('Neon', () => {
     let boundary: Awaited<ReturnType<typeof startDeploymentProvidersHttp>> | undefined;
     let freshAccount: PreparedDeploymentProviderAccount;
