@@ -1564,6 +1564,18 @@ diagnostic. The execution-qualified disk marker never authorizes replay of a sta
 command. `dev-targets status` exposes free bytes. Admission does not guarantee capacity
 for future writes or filesystem quotas; real write failures remain authoritative.
 
+In current 0.3 development, E2E captures expire after 48 hours without writes,
+including descendant writes. The heartbeat allocates managed runtime tools through
+the existing test temporary-root owner outside captures; explicit caller tool
+roots retain their existing ownership. Direct run allocation consumes the same
+retention policy instead of deleting older runs by label count.
+`node scripts/testing/evidenceRetention.mjs --kind=e2e --dry-run` previews expired
+captures; `--apply` removes them. Use `--kind=scratch` for generated media,
+profiles and diagnostic logs under `.project/tmp`. Scratch maintenance preserves
+Markdown, lane reports, boards, tracking files, parked evidence, worktree archives,
+source trees, databases, session paths and unknown content. `--repo=<checkout>`
+selects the host's actual checkout; no maintenance timer is installed.
+
 Linux `dev-targets status NAME` consumes the broker's cached available, reserved and queued memory with active/waiting counts. CPU admission budgets held core grants and the host runnable count outside admitted scopes. The offer and check paths subtract runnable threads in active dedicated jobs scopes, including recovered holders. Unattributable threads remain in the host budget. Past a compilation slot’s recorded p99, the broker charges its dedicated scope’s current runnable count with a one-core minimum. The payload keeps its original worker limit. A scope without a usable observation keeps its original charge. Queued commands block on sockets and can be observed through status. Status does not walk admission owner records or take a second process sample. Service-memory diagnostics remain separate and never decide capacity. The
 focused-test launcher uses the CPU-idle and learned-duration stop conditions
 described above.

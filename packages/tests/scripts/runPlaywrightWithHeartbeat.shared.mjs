@@ -3,6 +3,8 @@ import { dirname, join } from 'node:path';
 
 import { runManagedChildCommand } from '../../../scripts/testing/process/managedChildLifecycle.mjs';
 import { createTestTempDirectory } from '../../../scripts/testing/process/temporaryDirectories.mjs';
+import { sweepE2eRunLogs } from '../../../scripts/testing/evidenceRetention.mjs';
+import { resolveTestManagedToolsRoot } from '../../../scripts/testing/testManagedTools.mjs';
 import { sweepStaleProcessOwnershipLeases } from './sweepProcessOwnershipLeases.mjs';
 import {
   appendHeartbeatDiagnostic,
@@ -161,7 +163,18 @@ export async function runHeartbeatWrappedCommand(params) {
     clearInterval(heartbeat);
   }
 
-  let spawnOptions = params.spawnOptions;
+  try {
+    const { removed } = sweepE2eRunLogs(params.runLogBaseDir);
+    if (removed.length) console.log(`[tests] reclaimed ${removed.length} expired run capture(s)`);
+  } catch (error) {
+    console.warn(`[tests] run-log retention failed: ${error.message}`);
+  }
+  let spawnOptions = {
+    ...params.spawnOptions,
+    env: { ...(params.spawnOptions.env ?? process.env),
+      HAPPIER_MANAGED_TOOLS_ROOT: resolveTestManagedToolsRoot(params.spawnOptions.env ?? process.env),
+      HAPPIER_TEST_TEMP_ROOTS: process.env.HAPPIER_TEST_TEMP_ROOTS },
+  };
   const childEnv = spawnOptions.env ?? process.env;
   let ownedRunLogDir;
   if (childEnv.HAPPIER_E2E_LOGS_DIR === undefined) {

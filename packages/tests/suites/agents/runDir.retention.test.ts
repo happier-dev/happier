@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -22,37 +22,37 @@ function listRunDirs(root: string): string[] {
 }
 
 describe('createRunDirs retention', () => {
-  const originalKeepCount = process.env.HAPPIER_E2E_RUN_LOG_KEEP_COUNT;
-
   afterEach(() => {
-    process.env.HAPPIER_E2E_RUN_LOG_KEEP_COUNT = originalKeepCount;
     for (const root of createdRoots.splice(0)) {
       rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it('keeps only newest run dirs for the same label', () => {
+  it('removes expired runs across labels while retaining recent captures', () => {
     const root = makeTempRoot();
 
-    mkdirSync(join(root, '2026-02-01T00-00-00-000Z-providers-aaaa1111'), { recursive: true });
-    mkdirSync(join(root, '2026-02-01T00-00-00-001Z-providers-bbbb2222'), { recursive: true });
-    mkdirSync(join(root, '2026-02-01T00-00-00-002Z-providers-cccc3333'), { recursive: true });
-    process.env.HAPPIER_E2E_RUN_LOG_KEEP_COUNT = '2';
+    const old = new Date(Date.now() - 49 * 60 * 60 * 1000);
+    for (const name of ['old-providers-aaaa1111', 'old-smoke-bbbb2222', 'recent-providers-cccc3333']) {
+      mkdirSync(join(root, name), { recursive: true });
+      if (name.startsWith('old-')) utimesSync(join(root, name), old, old);
+    }
 
     createRunDirs({ runLabel: 'providers', logsDir: root });
 
     const providerDirs = listRunDirs(root).filter((name) => name.includes('-providers-'));
     expect(providerDirs).toHaveLength(2);
-    expect(providerDirs[0]).toBe('2026-02-01T00-00-00-002Z-providers-cccc3333');
+    expect(providerDirs).toContain('recent-providers-cccc3333');
+    expect(listRunDirs(root).some(name => name.startsWith('old-'))).toBe(false);
   });
 
-  it('does not delete other run labels', () => {
+  it('preserves active nested evidence even when its run directory is old', () => {
     const root = makeTempRoot();
 
-    mkdirSync(join(root, '2026-02-01T00-00-00-000Z-providers-aaaa1111'), { recursive: true });
-    mkdirSync(join(root, '2026-02-01T00-00-00-001Z-providers-bbbb2222'), { recursive: true });
-    mkdirSync(join(root, '2026-02-01T00-00-00-002Z-smoke-cccc3333'), { recursive: true });
-    process.env.HAPPIER_E2E_RUN_LOG_KEEP_COUNT = '2';
+    const name = 'old-smoke-cccc3333';
+    mkdirSync(join(root, name), { recursive: true });
+    writeFileSync(join(root, name, 'active.log'), 'current output');
+    const old = new Date(Date.now() - 49 * 60 * 60 * 1000);
+    utimesSync(join(root, name), old, old);
 
     createRunDirs({ runLabel: 'providers', logsDir: root });
 

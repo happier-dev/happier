@@ -153,7 +153,9 @@ export async function startDatabaseWorkbenchInsightsFixture(params: Readonly<{
       import('../../../cli-common/src/agents/managedJavaScriptRuntime'),
       import('../../../cli-common/src/firstPartyRuntime/installLayoutContract'),
     ]);
-    const daemonEnv = { ...params.daemonEnv, [MANAGED_TOOLS_ROOT_ENV_KEY]: join(params.testDir, 'managed-tools') };
+    const { resolveTestManagedToolsRoot } = await import('../../../../scripts/testing/testManagedTools.mjs');
+    const daemonEnv = { ...params.daemonEnv,
+      [MANAGED_TOOLS_ROOT_ENV_KEY]: resolveTestManagedToolsRoot({ ...process.env, ...params.daemonEnv }) };
     // Prepare the real plugin UI toolchain before daemon startup can request
     // it concurrently for source observation and its own background services.
     const managedJavaScriptRuntime = await ensureManagedJavaScriptRuntimeCommand({ ...process.env, ...daemonEnv });
