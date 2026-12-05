@@ -6131,6 +6131,8 @@ const externalSessionOperationTranslations = { ja: {
     operationErrorImport: 'メッセージのインポートが中断されました。',
     operationErrorPublication: 'インポートしたスナップショットを公開できませんでした。',
     operationErrorAdmission: 'Happier はこのセッションを安全に引き継げませんでした。',
+    operationErrorNativeLaunchTimeout: '引き継ぎの準備中にエージェントの応答がタイムアウトしました。',
+    operationErrorNativeLaunchDenied: 'エージェントがこのセッションへのアクセスを拒否しました。',
     operationErrorExternalWriter: '再試行する前に外部 Agent を停止してください。Happier が自動的に統合または停止することはありません。',
     operationErrorInternal: '内部エラーのため処理が停止しました。',
     operationPhaseValidating: '検証',

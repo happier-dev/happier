@@ -641,6 +641,34 @@ describe('presentExternalSessionOperationProgress', () => {
     });
 
     it.each([
+        ['timeout', 'externalSessions.operationErrorNativeLaunchTimeout'],
+        ['not_authorized', 'externalSessions.operationErrorNativeLaunchDenied'],
+    ] as const)('presents a native Takeover launch refusal (%s) with the existing Retry', (nativeErrorCode, detailKey) => {
+        const progress = createProgress({
+            request: { plan: 'takeover', targetStorageMode: 'external-linked', targetRuntimeMode: 'terminal' },
+            status: 'failed',
+            phase: 'admitting',
+            retryTargetPhase: 'admitting',
+            error: {
+                code: 'admission_failed',
+                retryable: true,
+                occurredAtMs: 1_700_000_000_000,
+                failureCause: {
+                    phase: 'external_session.takeover_launch', errorClass: 'Error', errorCode: null,
+                    nativeErrorCode, httpStatus: null,
+                },
+            },
+        });
+
+        expect(presentExternalSessionOperationProgress(progress, {
+            observationContext: 'hydrated', originAvailability: 'online',
+        })).toMatchObject({
+            detailKey,
+            actions: expect.arrayContaining([expect.objectContaining({ kind: 'retry', enabled: true })]),
+        });
+    });
+
+    it.each([
         ['admitting', 'admission_failed', true],
         ['admitting', 'source_changed', true],
         ['admitting', 'required_items_failed', true],

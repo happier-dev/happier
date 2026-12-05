@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { ExternalSessionOperationResumeInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { isRetryablePersistedTakeoverAdmissionFailureV1, projectExternalSessionOperationProgressV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import type { ExternalSessionOperationActionResponseV1, ExternalSessionOperationRecordV1 } from '@happier-dev/protocol';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type { ExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
 import type {
@@ -33,6 +34,7 @@ import {
 import { logExternalSessionsInternalError } from './responseErrors';
 import {
   ExternalSessionPersistedTakeoverPreflightError,
+  ExternalSessionTakeoverLaunchRefusal,
   readTakeoverSourceRefusal,
 } from './persistedTakeoverPreflightError';
 
@@ -64,7 +66,7 @@ type TakeoverAdmissionActionDependencies = Readonly<{
     operationId: string;
     attemptId: string;
     context?: PersistedTakeoverAdmissionContext;
-  }>): Promise<ExternalSessionOperationRecordV1 | null>;
+  }>, failureCause?: ActionFailureCauseV1): Promise<ExternalSessionOperationRecordV1 | null>;
   spawnSession(options: SpawnSessionOptions): Promise<SpawnSessionResult>;
   spawnResolvedTakeoverSession(input: Readonly<{
     resolved: ResolvedExternalTakeoverSpawn;
@@ -202,6 +204,7 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
     record: PersistedTakeoverRecord,
     context: PersistedTakeoverAdmissionContext,
     preflightRefusal?: ExternalSessionPersistedTakeoverPreflightError,
+    launchRefusal?: ExternalSessionTakeoverLaunchRefusal,
   ): Promise<ExternalSessionOperationActionResponseV1> => {
     // The admission owner commits refreshed authority evidence at
     // `revision + 1` before it sends the Server command, so `record.revision`
@@ -222,7 +225,8 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
       operationId: record.operationId,
       attemptId: record.bindings.targetRuntimeAttemptId,
       operationClaimId: record.bindings.operationClaimId,
-      message: 'Persisted takeover admission did not complete.',
+      message: launchRefusal?.message ?? 'Persisted takeover admission did not complete.',
+      ...(launchRefusal ? { failureCause: launchRefusal.failureCause } : {}),
       ...(sourceRefusal === undefined ? {} : { sourceRefusal }),
       ...(admissionRefusal === undefined ? {} : { resumeAfterRefusal: true }),
       nowMs: nowMs(),
@@ -517,7 +521,9 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
       } catch (error) {
         const preflightRefusal = admissionStage === 'prepare_spawn' && error instanceof ExternalSessionPersistedTakeoverPreflightError
           ? error : undefined;
-        if (!preflightRefusal) {
+        const launchRefusal = admissionStage === 'prepare_spawn' && error instanceof ExternalSessionTakeoverLaunchRefusal
+          ? error : undefined;
+        if (!preflightRefusal && !launchRefusal) {
           logExternalSessionsInternalError(`external_session.takeover_admission.${admissionStage}`, error);
         }
         if (attemptCommitted) {
@@ -548,13 +554,13 @@ export function createExternalSessionTakeoverAdmissionActionExecutor(
                 operationId: activeRecord.operationId,
                 attemptId,
                 context,
-              })
+              }, launchRefusal?.failureCause)
             : null;
           if (reconciled) {
             const published = await publishBestEffort(reconciled, context);
             return success(published);
           }
-          return await recoverPrecommitAdmissionFailure(activeRecord, context, preflightRefusal);
+          return await recoverPrecommitAdmissionFailure(activeRecord, context, preflightRefusal, launchRefusal);
         }
         return failure('internal_error', 'Persisted takeover admission failed.');
       } finally {

@@ -6071,6 +6071,8 @@ const externalSessionOperationTranslations = { zhHant: {
     operationErrorImport: '訊息匯入已中斷。',
     operationErrorPublication: '無法發布已匯入的快照。',
     operationErrorAdmission: 'Happier 無法安全接管此工作階段。',
+    operationErrorNativeLaunchTimeout: '代理程式未能及時回應，無法準備接管。',
+    operationErrorNativeLaunchDenied: '代理程式拒絕存取此工作階段。',
     operationErrorExternalWriter: '請先停止外部 Agent 再重試。Happier 不會自動合併或停止它。',
     operationErrorInternal: '操作因內部錯誤而停止。',
     operationPhaseValidating: '正在驗證',

@@ -6175,6 +6175,8 @@ const externalSessionOperationTranslations = { ca: {
     operationErrorImport: 'La importació dels missatges s’ha interromput.',
     operationErrorPublication: 'No s’ha pogut publicar la instantània importada.',
     operationErrorAdmission: 'Happier no ha pogut prendre el control d’aquesta sessió de manera segura.',
+    operationErrorNativeLaunchTimeout: 'L’agent no ha respost a temps per preparar la presa de control.',
+    operationErrorNativeLaunchDenied: 'L’agent ha denegat l’accés a aquesta sessió.',
     operationErrorExternalWriter: 'Atura l’Agent extern abans de tornar-ho a provar. Happier no el combinarà ni l’aturarà automàticament.',
     operationErrorInternal: 'L’operació s’ha aturat a causa d’un error intern.',
     operationPhaseValidating: 'Validació',

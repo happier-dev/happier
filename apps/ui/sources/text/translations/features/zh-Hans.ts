@@ -6071,6 +6071,8 @@ const externalSessionOperationTranslations = { zhHans: {
     operationErrorImport: '消息导入已中断。',
     operationErrorPublication: '无法发布已导入的快照。',
     operationErrorAdmission: 'Happier 无法安全接管此会话。',
+    operationErrorNativeLaunchTimeout: '代理未能及时响应，无法准备接管。',
+    operationErrorNativeLaunchDenied: '代理拒绝了对此会话的访问。',
     operationErrorExternalWriter: '请先停止外部 Agent 再重试。Happier 不会自动合并或停止它。',
     operationErrorInternal: '操作因内部错误而停止。',
     operationPhaseValidating: '正在验证',

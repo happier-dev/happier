@@ -6186,6 +6186,8 @@ const externalSessionOperationTranslations = { de: {
     operationErrorImport: 'Der Import der Nachrichten wurde unterbrochen.',
     operationErrorPublication: 'Der importierte Snapshot ließ sich nicht veröffentlichen.',
     operationErrorAdmission: 'Happier konnte diese Session nicht sicher übernehmen.',
+    operationErrorNativeLaunchTimeout: 'Der Agent hat nicht rechtzeitig geantwortet, um die Übernahme vorzubereiten.',
+    operationErrorNativeLaunchDenied: 'Der Agent hat den Zugriff auf diese Session verweigert.',
     operationErrorExternalWriter: 'Stopp den externen Agent, bevor du es erneut versuchst. Happier führt ihn weder zusammen noch stoppt es ihn automatisch.',
     operationErrorInternal: 'Die Operation wurde wegen eines internen Fehlers gestoppt.',
     operationPhaseValidating: 'Wird geprüft',

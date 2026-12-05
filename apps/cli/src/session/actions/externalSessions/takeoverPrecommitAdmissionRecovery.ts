@@ -15,6 +15,7 @@ export type ExternalSessionTakeoverPrecommitAdmissionRecoveryInput = Readonly<{
   operationClaimId: string | undefined;
   message: string;
   sourceRefusal?: NonNullable<ReturnType<typeof readTakeoverSourceRefusal>>;
+  failureCause?: NonNullable<ExternalSessionOperationRecordV1['error']>['failureCause'];
   resumeAfterRefusal?: true;
   nowMs: number;
 }>;
@@ -106,6 +107,7 @@ export async function recoverExternalSessionTakeoverPrecommitAdmission(
         ...(input.resumeAfterRefusal ? {} : { error: {
           code: input.sourceRefusal?.code ?? 'admission_failed',
           message: input.sourceRefusal?.message ?? input.message,
+          ...(input.failureCause ? { failureCause: input.failureCause } : {}),
           retryable: true,
           occurredAtMs: input.nowMs,
         } }),

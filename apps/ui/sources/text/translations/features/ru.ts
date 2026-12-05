@@ -6199,6 +6199,8 @@ const externalSessionOperationTranslations = { ru: {
     operationErrorImport: 'Импорт сообщений был прерван.',
     operationErrorPublication: 'Не удалось опубликовать импортированный снимок.',
     operationErrorAdmission: 'Happier не смог безопасно взять эту сессию под управление.',
+    operationErrorNativeLaunchTimeout: 'Агент не ответил вовремя, чтобы подготовить передачу управления.',
+    operationErrorNativeLaunchDenied: 'Агент отказал в доступе к этой сессии.',
     operationErrorExternalWriter: 'Остановите внешний Agent перед повторной попыткой. Happier не будет автоматически объединять или останавливать его.',
     operationErrorInternal: 'Операция остановлена из-за внутренней ошибки.',
     operationPhaseValidating: 'Проверка',

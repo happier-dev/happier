@@ -1398,6 +1398,15 @@ The clear metadata projector only includes numeric provider error codes and
 code-shaped identifiers up to 128 ASCII characters. Full provider diagnostics
 remain available in the content channel.
 
+Native launch resolution refusals for persisted and external-linked Takeover
+carry an optional `failureCause` on the operation error and the authorized
+semantic Action result. The SDK's native refusal code is the only native
+detail carried into owner progress. Recipient presentation still exposes
+status and phase. Existing records can omit the cause. The strict external
+operation contracts are unreleased in 0.3 and require matching Protocol and
+client source for records carrying it. Retry eligibility follows the existing
+operation state and error code.
+
 SCM native-operation refusals and workspace-watch unavailable reasons retain
 optional canonical `failureCause`, `requestId` and `effectAttempted` fields.
 The existing legacy operation code and watch status remain unchanged. Cause-less

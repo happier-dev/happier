@@ -1,5 +1,6 @@
 import { ExternalHistoryImportV1Schema, removeLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { SessionMetadataOwnerPatchV1, ExternalSessionOperationRecordV1, ExternalSessionOperationSocketCommandV1, ExternalSessionOperationSocketResponseV1, SessionMetadataPublisherPreconditionV1 } from '@happier-dev/protocol';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import type {
   PersistedTakeoverAdmissionWaiter,
@@ -25,6 +26,7 @@ import {
 import type {
   ExternalSessionPersistedTakeoverImportRecord,
 } from './materializeAction';
+import { ExternalSessionTakeoverLaunchRefusal, TAKEOVER_LAUNCH_REFUSAL_MESSAGE } from './persistedTakeoverPreflightError';
 import {
   ExternalSessionTakeoverAdmissionInvariantError,
   logExternalSessionsInternalError,
@@ -182,6 +184,7 @@ export type ExternalSessionPersistedTakeoverAdmissionOwner = Readonly<{
   runtimeBound(input: AdmissionCorrelation): Promise<void>;
   reconcileRuntimeBindingFailure(
     input: AdmissionCorrelation,
+    failureCause?: ActionFailureCauseV1,
   ): Promise<ExternalSessionOperationRecordV1 | null>;
   reconcileAuthority(
     record: ExternalSessionOperationRecordV1,
@@ -442,6 +445,7 @@ function toPostcommitRecord(
   input: AdmissionCorrelation,
   waiterPending: boolean,
   nowMs: number,
+  failureCause?: ActionFailureCauseV1,
 ): ExternalSessionOperationRecordV1 {
   if (!isExactPostcommitCandidate(record, input)) {
     throw new Error('persisted_takeover_admission_local_convergence_conflict');
@@ -480,7 +484,10 @@ function toPostcommitRecord(
         retryTargetPhase: 'spawning',
         error: {
           code: 'spawn_failed',
-          message: 'Persisted takeover was admitted after its control claim ended.',
+          message: failureCause
+            ? TAKEOVER_LAUNCH_REFUSAL_MESSAGE
+            : 'Persisted takeover was admitted after its control claim ended.',
+          ...(failureCause ? { failureCause } : {}),
           retryable: true,
           occurredAtMs: nowMs,
         },
@@ -746,6 +753,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
   };
   const markHostedOffline = async (
     input: AdmissionCorrelation,
+    failureCause?: ActionFailureCauseV1,
   ): Promise<void> => {
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const latest = await readExternalSessionOperationRecord(
@@ -778,6 +786,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
             input,
             false,
             nowMs(),
+            failureCause,
           );
         },
         input.context?.accountScope,
@@ -790,6 +799,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
   };
   const readAfterRuntimeBindingFailure = async (
     input: AdmissionCorrelation,
+    failureCause?: ActionFailureCauseV1,
   ): Promise<ExternalSessionOperationRecordV1 | null> => {
     const latest = await readExternalSessionOperationRecord(
       dependencies.activeServerDir,
@@ -804,7 +814,7 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
     ) {
       return null;
     }
-    await markHostedOffline(input);
+    await markHostedOffline(input, failureCause);
     return await readExternalSessionOperationRecord(
       dependencies.activeServerDir,
       input.operationId,
@@ -1295,64 +1305,48 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
         attemptId: record.bindings.targetRuntimeAttemptId ?? '',
         context,
       };
+      let linked: LoadedLinkedExternalSession;
       if (isHostedOfflineRetryCandidate(record)) {
-        const linked = await loadCanonicalTarget(
+        linked = await loadCanonicalTarget(
           record as ExternalSessionPersistedTakeoverImportRecord,
           context,
         );
         if (!isCurrentHostedTarget(record, linked)) {
           throw new ExternalSessionTakeoverAdmissionInvariantError('persisted_takeover_retry_hosted_target_mismatch');
         }
-        const options = await resolveSpawnOptions({
-          ...(context?.credentials ? { credentials: context.credentials } : {}),
-          linked,
+      } else {
+        assertAdmissionRecord(record, input);
+        const suspension = {
           sessionId: input.sessionId,
-          targetDirectory: record.request.targetDirectory,
-          ...(record.request.terminal ? { terminal: record.request.terminal } : {}),
-          ...(signal ? { signal } : {}),
-        });
-        if (!options.ok) {
-          throw new Error(
-            `persisted_takeover_admission_spawn_${options.code}`,
-          );
+          reason: 'takeover',
+        } as const;
+        if (!dependencies.isFollowSuspended(suspension)) {
+          await dependencies.suspendFollow(suspension);
         }
-        return {
-          ...options.value,
-          ...(context ? { admissionContext: { ...context, linked } } : {}),
-        };
+        if (!dependencies.isFollowSuspended(suspension)) {
+          throw new ExternalSessionTakeoverAdmissionInvariantError('persisted_takeover_admission_follow_not_suspended');
+        }
+        const current = await loadAdmissionAuthority(
+          record as ExternalSessionPersistedTakeoverImportRecord,
+          context,
+        );
+        assertCurrentAuthority(record, current);
+        linked = current.linked;
       }
-      assertAdmissionRecord(record, input);
-      const suspension = {
-        sessionId: input.sessionId,
-        reason: 'takeover',
-      } as const;
-      if (!dependencies.isFollowSuspended(suspension)) {
-        await dependencies.suspendFollow(suspension);
-      }
-      if (!dependencies.isFollowSuspended(suspension)) {
-        throw new ExternalSessionTakeoverAdmissionInvariantError('persisted_takeover_admission_follow_not_suspended');
-      }
-      const current = await loadAdmissionAuthority(
-        record as ExternalSessionPersistedTakeoverImportRecord,
-        context,
-      );
-      assertCurrentAuthority(record, current);
       const options = await resolveSpawnOptions({
         ...(context?.credentials ? { credentials: context.credentials } : {}),
-        linked: current.linked,
+        linked,
         sessionId: input.sessionId,
         targetDirectory: record.request.targetDirectory,
         ...(record.request.terminal ? { terminal: record.request.terminal } : {}),
         ...(signal ? { signal } : {}),
       });
       if (!options.ok) {
-        throw new Error(
-          `persisted_takeover_admission_spawn_${options.code}`,
-        );
+        throw new ExternalSessionTakeoverLaunchRefusal(options.code);
       }
       return {
         ...options.value,
-        ...(context ? { admissionContext: { ...context, linked: current.linked } } : {}),
+        ...(context ? { admissionContext: { ...context, linked } } : {}),
       };
     },
 
@@ -1744,12 +1738,12 @@ export function createExternalSessionPersistedTakeoverAdmissionOwner(
       }
     },
 
-    async reconcileRuntimeBindingFailure(input) {
+    async reconcileRuntimeBindingFailure(input, failureCause) {
       input = withAttemptContext(input);
       if (input.mode === 'external_linked') {
         return await readAfterExternalLinkedRuntimeBindingFailure(input);
       }
-      return await readAfterRuntimeBindingFailure(input);
+      return await readAfterRuntimeBindingFailure(input, failureCause);
     },
   });
 }

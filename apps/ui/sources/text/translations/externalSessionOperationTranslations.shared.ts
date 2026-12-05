@@ -48,6 +48,8 @@ export const en = {
     operationErrorImport: 'The message import was interrupted.',
     operationErrorPublication: 'The imported snapshot could not be published.',
     operationErrorAdmission: 'Happier could not safely take control of this session.',
+    operationErrorNativeLaunchTimeout: 'The Agent did not respond in time to prepare Takeover.',
+    operationErrorNativeLaunchDenied: 'The Agent denied access to this session.',
     operationErrorExternalWriter: 'Stop the outside Agent before trying again. Happier will not merge or stop it automatically.',
     operationErrorInternal: 'The operation stopped because of an internal error.',
     operationPhaseValidating: 'Validating',

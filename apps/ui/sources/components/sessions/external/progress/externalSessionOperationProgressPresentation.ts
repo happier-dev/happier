@@ -65,6 +65,8 @@ export type ExternalSessionOperationTranslationKey =
     | 'externalSessions.operationErrorImport'
     | 'externalSessions.operationErrorPublication'
     | 'externalSessions.operationErrorAdmission'
+    | 'externalSessions.operationErrorNativeLaunchTimeout'
+    | 'externalSessions.operationErrorNativeLaunchDenied'
     | 'externalSessions.operationErrorExternalWriter'
     | 'externalSessions.operationErrorInternal'
     | 'externalSessions.operationPhaseValidating'
@@ -258,6 +260,15 @@ export function resolveExternalSessionOperationStatusSummaryKey(
 function resolveErrorDetailKey(
     progress: ExternalSessionOperationProgressV1,
 ): ExternalSessionOperationTranslationKey | null {
+    const cause = progress.error?.failureCause;
+    if (cause?.phase === 'external_session.takeover_launch' && 'nativeErrorCode' in cause) {
+        switch (cause.nativeErrorCode) {
+            case 'timeout':
+                return 'externalSessions.operationErrorNativeLaunchTimeout';
+            case 'not_authorized':
+                return 'externalSessions.operationErrorNativeLaunchDenied';
+        }
+    }
     switch (progress.error?.code) {
         case undefined:
         case 'spawn_failed':

@@ -6169,6 +6169,8 @@ const externalSessionOperationTranslations = { pt: {
     operationErrorImport: 'A importação das mensagens foi interrompida.',
     operationErrorPublication: 'Não foi possível publicar o instantâneo importado.',
     operationErrorAdmission: 'O Happier não conseguiu assumir o controlo desta sessão em segurança.',
+    operationErrorNativeLaunchTimeout: 'O agente não respondeu a tempo de preparar a tomada de controlo.',
+    operationErrorNativeLaunchDenied: 'O agente recusou o acesso a esta sessão.',
     operationErrorExternalWriter: 'Pare o Agent externo antes de tentar novamente. O Happier não o irá combinar nem parar automaticamente.',
     operationErrorInternal: 'A operação parou devido a um erro interno.',
     operationPhaseValidating: 'Validação',

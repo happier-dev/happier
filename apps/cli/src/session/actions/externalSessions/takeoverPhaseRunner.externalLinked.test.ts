@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import {
+  projectExternalSessionOperationActionResultV1,
   resolveExternalSessionOperationTimelineV1,
   type ExternalSessionOperationRecordV1,
 } from '@happier-dev/protocol';
@@ -205,6 +206,12 @@ describe('external-linked durable takeover continuation', () => {
   });
   it.each([
     {
+      kind: 'native launch resolution refusal',
+      nativeErrorCode: 'not_authorized' as const,
+      retryable: true,
+      failureCause: { phase: 'external_session.takeover_launch', nativeErrorCode: 'not_authorized' },
+    },
+    {
       kind: 'launch refusal',
       errorDetail: {
         kind: 'launch_error' as const,
@@ -230,7 +237,7 @@ describe('external-linked durable takeover continuation', () => {
         providerErrorCode: 'ECONNREFUSED',
       },
     },
-  ])('retains the typed cause of a $kind in takeover progress', async ({ errorDetail, retryable, failureCause }) => {
+  ])('retains the typed cause of a $kind in takeover progress', async ({ errorDetail, nativeErrorCode, retryable, failureCause }) => {
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-takeover-account-'));
     const credentialsFor = (sub: string) => ({
       token: `e30.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`,
@@ -251,6 +258,7 @@ describe('external-linked durable takeover continuation', () => {
       hostedOwnerSessionId: null,
       externalLinkedTakeoverWriterSafety: 'native_prevention' as const,
     };
+    const spawnSession = vi.fn(async () => ({ type: 'error' as const, errorCode: 'SPAWN_FAILED' as const, errorMessage: 'private', errorDetail }));
     try {
       await writeExternalSessionOperationRecord(activeServerDir, record, { accountScope });
       const runner = createExternalSessionExternalLinkedTakeoverPhaseRunner({
@@ -266,7 +274,7 @@ describe('external-linked durable takeover continuation', () => {
           },
           resumeSession: async () => ({ resumed: true, leaseAcquired: false }),
         },
-        resolveSpawn: async () => ({
+        resolveSpawn: async () => nativeErrorCode ? { ok: false, code: nativeErrorCode } : ({
           ok: true,
           value: {
             options: { directory: '/tmp/session' },
@@ -280,7 +288,7 @@ describe('external-linked durable takeover continuation', () => {
         spawnResolvedTakeoverSession: async (input) => ({
           ok: true, value: await input.spawnSession({ ...input.resolved.options, ...input.options }),
         }),
-        spawnSession: async () => ({ type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'private', errorDetail }),
+        spawnSession,
         admissionWaiter,
         reconcileRuntimeBindingFailure: noCommittedRuntimeBindingFailure,
         publishProgress: async () => undefined,
@@ -290,9 +298,17 @@ describe('external-linked durable takeover continuation', () => {
         sessionId: record.request.sessionId, operationId: record.operationId, revision: record.revision,
       });
       const retained = await readExternalSessionOperationRecord(activeServerDir, record.operationId, accountScope);
-      const error = { code: 'spawn_failed', retryable, runtimeIssueV1: { failureCause } };
+      const error = nativeErrorCode
+        ? { code: 'admission_failed', retryable, failureCause }
+        : { code: 'spawn_failed', retryable, runtimeIssueV1: { failureCause } };
       expect(outcome).toMatchObject({ ok: true, progress: { status: 'failed', error } });
       expect(retained).toMatchObject({ status: 'failed', error });
+      if (nativeErrorCode) {
+        expect(spawnSession).not.toHaveBeenCalled();
+        const settlement = projectExternalSessionOperationActionResultV1(outcome, record.request.sessionId);
+        expect(settlement).toMatchObject({ ok: true, presentation: { status: 'failed' }, failureCause });
+        if (settlement.ok) expect(settlement.presentation).not.toHaveProperty('failureCause');
+      }
       expect(ambientCredentials.reads).toBe(1);
       await expect(readExternalSessionOperationRecord(activeServerDir, record.operationId)).resolves.toBeNull();
       await expect(readExternalSessionOperationRecord(activeServerDir, record.operationId, accountScope))

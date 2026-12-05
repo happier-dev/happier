@@ -1,4 +1,4 @@
-import { readSessionRuntimeFailureCause, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
 import { ExternalSessionOperationCancelInputV1Schema, ExternalSessionOperationResumeInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
@@ -52,6 +52,8 @@ import type {
 } from './materializeAction';
 import {
   ExternalSessionPersistedTakeoverPreflightError,
+  TAKEOVER_LAUNCH_REFUSAL_MESSAGE,
+  projectTakeoverLaunchRefusal,
   readTakeoverSourceRefusal,
 } from './persistedTakeoverPreflightError';
 import {
@@ -370,7 +372,9 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
     message: string,
     phase: 'quiescing' | 'admitting' | 'spawning',
     admission: CapturedTakeoverAdmission,
-    spawnFailure?: Readonly<{ retryable: boolean; runtimeIssueV1?: SessionRuntimeIssueV1 }>,
+    failureDetails?: Readonly<Partial<Pick<NonNullable<ExternalSessionOperationRecordV1['error']>,
+      'retryable' | 'runtimeIssueV1' | 'failureCause'
+    >>>,
   ): Promise<ExternalSessionOperationActionResponseV1> => {
     const failed = await mutate(record, (fresh) => {
       const {
@@ -388,8 +392,8 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         error: {
           code,
           message,
-          retryable: spawnFailure?.retryable ?? true,
-          ...(spawnFailure?.runtimeIssueV1 ? { runtimeIssueV1: spawnFailure.runtimeIssueV1 } : {}),
+          retryable: true,
+          ...failureDetails,
           occurredAtMs: nowMs(),
         },
       };
@@ -409,6 +413,7 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
           attemptId: record.bindings.targetRuntimeAttemptId,
           operationClaimId: record.bindings.operationClaimId,
           message,
+          ...(failureDetails?.failureCause ? { failureCause: failureDetails.failureCause } : {}),
           nowMs: nowMs(),
         });
       if (recovery.status === 'recovered') {
@@ -740,9 +745,10 @@ export function createExternalSessionExternalLinkedTakeoverPhaseRunner(
         return await failPreSpawn(
           active,
           'admission_failed',
-          `External-linked takeover launch resolution failed: ${resolved.code}.`,
+          TAKEOVER_LAUNCH_REFUSAL_MESSAGE,
           phaseForAdmissionFailure(active),
           admission,
+          { failureCause: projectTakeoverLaunchRefusal(resolved.code) },
         );
       }
       if (

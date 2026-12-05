@@ -1,3 +1,4 @@
+import { ActionFailureCauseV1Schema } from '../../actions/actionExecutionResult.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
@@ -239,6 +240,7 @@ export const ExternalSessionOperationActionResultV1Schema =
       ok: z.literal(true),
       operation: ExternalSessionOperationReferenceV1Schema,
       presentation: ExternalSessionOperationSharedPresentationV1Schema,
+      failureCause: z.optional(ActionFailureCauseV1Schema),
     }),
     z.strictObject({
       ok: z.literal(false),
@@ -296,6 +298,7 @@ export function projectExternalSessionOperationActionResultV1(
     presentation: projectExternalSessionOperationSharedPresentationV1(
       response.progress,
     ),
+    ...(response.progress.error?.failureCause ? { failureCause: response.progress.error.failureCause } : {}),
   });
 }
 

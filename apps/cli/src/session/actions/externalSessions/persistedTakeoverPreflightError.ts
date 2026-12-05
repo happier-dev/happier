@@ -1,4 +1,29 @@
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { AgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
+
 type TakeoverSourceRefusalCode = 'source_unavailable' | 'source_changed' | 'read_failed' | 'required_items_failed';
+
+export const TAKEOVER_LAUNCH_REFUSAL_MESSAGE = 'The Agent refused to prepare the takeover launch.';
+
+export function projectTakeoverLaunchRefusal(code: AgentExternalSessionsFailureCode): ActionFailureCauseV1 {
+  return {
+    phase: 'external_session.takeover_launch',
+    errorClass: 'Error',
+    errorCode: null,
+    nativeErrorCode: code,
+    httpStatus: null,
+  };
+}
+
+export class ExternalSessionTakeoverLaunchRefusal extends Error {
+  readonly failureCause: ActionFailureCauseV1;
+
+  constructor(code: AgentExternalSessionsFailureCode) {
+    super(TAKEOVER_LAUNCH_REFUSAL_MESSAGE);
+    this.name = 'ExternalSessionTakeoverLaunchRefusal';
+    this.failureCause = projectTakeoverLaunchRefusal(code);
+  }
+}
 
 export class ExternalSessionPersistedTakeoverPreflightError extends Error {
   constructor(
