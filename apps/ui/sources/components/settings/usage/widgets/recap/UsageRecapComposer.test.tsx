@@ -27,6 +27,8 @@ import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentU
 
 // The platform clipboard and the router are the effect boundaries; Action admission stays real.
 const clipboard = vi.hoisted(() => vi.fn<(text: string) => Promise<void>>());
+const captureImage = vi.hoisted(() => vi.fn<() => Promise<string>>());
+vi.mock('react-native-view-shot/src/RNViewShot.web', () => ({ default: { captureRef: captureImage } }));
 beforeEach(() => { installBrowserClipboardBoundary(clipboard); });
 const routerPush = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
@@ -81,7 +83,7 @@ async function mount(route: Parameters<typeof serveAccountHomes>[0]['route'], qu
   beforeRender?.();
   const screen = await renderMountedCurrentUiContext(options.modal ? <ModalHost /> : <Host />,
     { withModalProvider: options.modal, createNodeMock: element => (
-      (element.props as { testID?: string }).testID === 'usage-recap-composer.card' ? {} : null
+      ['usage-recap-composer.card', 'usage-recap-image.card'].includes((element.props as { testID?: string }).testID ?? '') ? {} : null
     ) });
   if (options.modal) await act(async () => { openModal(); });
   return { screen, updateQuery };
@@ -124,6 +126,44 @@ describe('recap composer through authorized query and composition', () => {
       expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
         input: { commandId: save!.id }, context: { surface: 'agent' } })).toMatchObject({ ok: false, errorCode: 'action_disabled' });
     });
+  });
+
+  it('downloads the admitted PNG after the mounted Save button becomes busy', async () => {
+    const { screen } = await mount(request => request.path === '/v2/usage/query' ? Response.json(accounting) : undefined,
+      undefined, undefined, { modal: true });
+    const button = () => screen.findByTestId('usage-recap-composer.save');
+    await vi.waitFor(() => expect(button()?.props.accessibilityState.disabled).toBe(false));
+    const save = commandReader!.readCurrentUiContext()!.commands.find(command => command.title === 'usage.board.recap.save')!;
+    const png = 'data:image/png;base64,iVBORw==';
+    const capture = createDeferred<string>();
+    captureImage.mockImplementationOnce(() => capture.promise);
+    const download = { click: vi.fn(), style: {} };
+    try {
+      let pending!: ReturnType<typeof executeCurrentUiContextAction>;
+      await act(async () => {
+        pending = executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+          input: { commandId: save.id }, context: { surface: 'ui' } });
+      });
+      const renderStage = () => screen.findByTestId('usage-recap-image.stage');
+      const started = await Promise.race([
+        vi.waitFor(() => expect(renderStage() !== null || captureImage.mock.calls.length > 0).toBe(true)).then(() => null),
+        pending,
+      ]);
+      expect(started).toBeNull();
+      expect(button()?.props.accessibilityState.disabled).toBe(true);
+      const stage = renderStage();
+      if (stage) await act(async () => { stage.props.onLayout(); });
+      await act(async () => {
+        vi.stubGlobal('document', { createElement: () => download });
+        capture.resolve(png);
+        expect(await pending).toMatchObject({ ok: true, result: { value: { status: 'delivered' } } });
+      });
+      expect(download).toMatchObject({ href: png, download: expect.stringMatching(/\.png$/) });
+      expect(download.click).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      captureImage.mockReset();
+    }
   });
 
   it('lets agents and visible controls choose the same mounted image presentation, retiring departed output commands', async () => {

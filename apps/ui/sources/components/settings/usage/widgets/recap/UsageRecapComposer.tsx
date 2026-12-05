@@ -376,8 +376,10 @@ function UsageRecapImageOutput(
       if (!composed || state.kind !== 'ready' || !cardRef.current) {
         return { ok: false as const, code: 'usage_recap_export_unavailable', errorCode: 'usage_recap_export_unavailable' };
       }
+      if (deliveryController.current !== null) {
+        return { ok: false as const, code: 'action_in_progress', errorCode: 'action_in_progress' };
+      }
       const controller = new AbortController();
-      deliveryController.current?.abort();
       deliveryController.current = controller;
       const cancellation = mergeAbortSignals([controller.signal, commandSignal]);
       setDelivery(intent);
@@ -474,7 +476,7 @@ function UsageRecapImageOutput(
     ...(state.kind === 'failed' ? [{ key: 'retry', title: t('common.retry'),
       invoke: async (_input: unknown, context: ActionExecutorContext, invocation: CurrentUiContextCommandInvocation) =>
         projectActionResultForCurrentUiCommand(await compose(invocation, context.signal)) }] : []),
-    ...(composed && delivery === null ? (['copy', 'save', 'share'] as const).map(intent => ({ key: `deliver:${intent}`,
+    ...(composed ? (['copy', 'save', 'share'] as const).map(intent => ({ key: `deliver:${intent}`,
       title: t(`usage.board.recap.${intent}`), invoke: (_input: unknown, context: ActionExecutorContext, invocation: CurrentUiContextCommandInvocation) => deliver(intent, invocation, context.signal) })) : []),
   ], { foregroundOverlay: true });
 
