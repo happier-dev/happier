@@ -228,7 +228,8 @@ PluginJsonSchemaV2Schema._zod.run = PluginJsonSchemaV2Schema._zod.parse = (paylo
   try {
     const parsed = PluginJsonSchemaV2Definition._zod.run(payload, context);
     if (text !== undefined && !(parsed instanceof Promise) && parsed.issues.length === 0) {
-      admission.documents.set(text, parsed.value);
+      // Zod exposes the internal payload as unknown even after this typed grammar succeeds.
+      admission.documents.set(text, parsed.value as PluginJsonSchemaV2);
     }
     return parsed;
   } finally {
