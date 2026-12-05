@@ -6,6 +6,7 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { SegmentedChoiceItem, type SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoiceItem';
 import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -128,8 +129,7 @@ export function GuardChoiceRow<T extends string>(props: Readonly<{
 
 const styles = StyleSheet.create((theme) => ({
     value: {
-        fontSize: 14,
-        lineHeight: 20,
+        ...Typography.variant('label', 'regular'),
         color: theme.colors.text.primary,
         fontVariant: ['tabular-nums'],
     },

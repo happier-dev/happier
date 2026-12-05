@@ -707,7 +707,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s8,
     paddingHorizontal: theme.space.s12,
     paddingVertical: theme.space.s8,
-    borderRadius: 10,
+    borderRadius: theme.borderRadius.lg,
     backgroundColor: theme.colors.surface.inset,
   },
   confirmText: {

@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { Pressable } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { DaemonExecutionRunEntry } from '@happier-dev/protocol/daemon/executionRuns';
 
@@ -10,13 +9,12 @@ import { ExecutionRunRow } from '@/components/sessions/runs/ExecutionRunRow';
 import { readExecutionRunSessionAssociation } from '@/components/sessions/runs/readExecutionRunSessionAssociation';
 import { formatDaemonRunProcessFacts } from '@/components/sessions/runs/runListPresentation';
 import { isAcceptedPendingSessionStop, readSessionStopActionResponse } from '@/components/sessions/sessionStopArchiveFlow';
-import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useOpenExecutionRunDetails } from '@/components/sessions/runs/useOpenExecutionRunDetails';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
@@ -218,21 +216,15 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
                                     subtitle={formatDaemonRunProcessFacts(run)}
                                     onPress={() => openRunDetails({ sessionId, serverId: machineServerId, machineId, runId: run.runId })}
                                     rightAccessory={canStop ? (
-                                        <Pressable
-                                            accessibilityRole="button"
+                                        <IconButton
+                                            iconName="stop-circle"
+                                            variant="plain"
                                             accessibilityLabel={t('runs.stop.stopRunA11y')}
+                                            tooltip={t('runs.stop.stopRunA11y')}
                                             onPress={onStop}
                                             disabled={stoppingRunId === run.runId}
-                                            style={({ pressed }) => ({
-                                                opacity: pressed ? motionTokens.press.opacity : 1,
-                                            })}
-                                        >
-                                            {stoppingRunId === run.runId ? (
-                                                <ActivitySpinner size="small" color={theme.colors.text.secondary} />
-                                            ) : (
-                                                <Icon name="stop-circle" size={20} color={theme.colors.text.secondary} />
-                                            )}
-                                        </Pressable>
+                                            busy={stoppingRunId === run.runId}
+                                        />
                                     ) : null}
                                 />
                             );

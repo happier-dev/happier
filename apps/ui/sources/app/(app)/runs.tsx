@@ -34,6 +34,7 @@ import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/iden
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
@@ -74,19 +75,15 @@ function unavailableMachineDetail(machine: RunListUnavailableMachine | undefined
 function RunStopButton(props: Readonly<{
   serverId: string;
   stopping: boolean;
-  spinnerColor: string;
   stopColor: string;
   onStop: (execution: ReturnType<typeof useMountedActionExecution>) => Promise<void>;
 }>) {
   const execution = useMountedActionExecution(props.serverId);
   const router = useRouter();
   return (<>
-    <Pressable accessibilityRole="button" accessibilityLabel={t('runs.stop.stopRunA11y')}
-      onPress={() => props.onStop(execution)} disabled={props.stopping}
-      style={({ pressed }) => ({ opacity: pressed ? motionTokens.press.opacity : 1 })}>
-      {props.stopping ? <ActivitySpinner size="small" color={props.spinnerColor} />
-        : <Icon name="stop-circle" size={20} color={props.stopColor} />}
-    </Pressable>
+    <IconButton icon={<Icon name="stop-circle" size={20} color={props.stopColor} />} variant="plain"
+      accessibilityLabel={t('runs.stop.stopRunA11y')} tooltip={t('runs.stop.stopRunA11y')}
+      onPress={() => props.onStop(execution)} disabled={props.stopping} busy={props.stopping} />
     {execution.approval.approvalPending && execution.approval.approvalId ? (
       <ActionApprovalPendingNotice message={t('approvals.status.open')}
         onOpenApproval={() => router.push(buildApprovalHref(execution.approval.approvalId!, props.serverId))} />
@@ -517,7 +514,6 @@ export default function RunsScreen() {
                                 serverId={serverId}
                                 onStop={onStop}
                                 stopping={stoppingRunAddressKey === runAddressKey}
-                                spinnerColor={theme.colors.text.secondary}
                                 stopColor={theme.colors.accent.orange}
                               />
                             ) : null}

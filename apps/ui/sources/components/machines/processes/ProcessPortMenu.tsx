@@ -1,6 +1,6 @@
 import * as React from 'react';
-import { Pressable } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -251,19 +251,21 @@ export const ProcessPortChip = React.memo(function ProcessPortChip(
         port: props.port,
       })}
       trigger={({ toggle }) => (
-        <Pressable
+        <HappierPressable
           testID={`machine-processes-port-${props.item.key}-${props.port}`}
           accessibilityRole="button"
           accessibilityLabel={t('machineProcesses.portMenu.label', {
             port: props.port,
           })}
+          expanded={open}
+          hasPopup="menu"
           onPress={() => {
             demand();
             toggle();
           }}
         >
           {chip}
-        </Pressable>
+        </HappierPressable>
       )}
     />
   );

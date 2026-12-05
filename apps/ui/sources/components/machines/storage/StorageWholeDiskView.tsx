@@ -1667,7 +1667,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: 3,
     paddingHorizontal: theme.space.s12,
     paddingVertical: theme.space.s10,
-    borderRadius: 10,
+    borderRadius: theme.borderRadius.lg,
     backgroundColor: theme.colors.edge.cardFill,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: theme.colors.border.surface,

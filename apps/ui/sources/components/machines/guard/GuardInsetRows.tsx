@@ -56,7 +56,7 @@ export function GuardInsetFigure(props: Readonly<{ tone?: GuardInsetFigureTone; 
 
 const styles = StyleSheet.create((theme) => ({
     list: {
-        borderRadius: 8,
+        borderRadius: theme.borderRadius.md,
         overflow: 'hidden',
         backgroundColor: theme.colors.surface.inset,
     },

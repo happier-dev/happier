@@ -92,9 +92,8 @@ const styles = StyleSheet.create((theme) => ({
         marginBottom: theme.space.s10,
     },
     version: {
+        ...Typography.variant('meta'),
         ...Typography.mono(),
-        fontSize: 11.5,
-        lineHeight: 16,
         color: theme.colors.text.tertiary,
     },
     name: {

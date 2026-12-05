@@ -269,7 +269,7 @@ const styles = StyleSheet.create((theme) => ({
     marginTop: theme.space.s16,
     paddingHorizontal: theme.space.s16,
     paddingVertical: theme.space.s12,
-    borderRadius: 14,
+    borderRadius: theme.borderRadius.xl,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: theme.colors.border.surface,
     backgroundColor: theme.colors.edge.cardFill,

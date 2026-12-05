@@ -147,15 +147,11 @@ function buildSetupSteps(agent: MachineAgent, signIn: SetupStepState): SetupStep
     ];
 }
 
-/** The steps in their bordered block. */
+/** The steps, in the checklist's own card. */
 function Steps(props: Readonly<{ agent: MachineAgent; signIn: SetupStepState; testID: string }>) {
     const checklist = React.useMemo(() => projectReportedSteps(buildSetupSteps(props.agent, props.signIn)),
         [props.agent, props.signIn]);
-    return (
-        <View style={styles.plan}>
-            <PlanChecklistCard testID={`${props.testID}.steps`} phase="execute" {...checklist} />
-        </View>
-    );
+    return <PlanChecklistCard testID={`${props.testID}.steps`} phase="execute" {...checklist} />;
 }
 
 function installLead(agent: MachineAgent, machine: string): string {
@@ -501,13 +497,6 @@ const styles = StyleSheet.create((theme) => ({
         ...happierPageTextMetrics('rowDescription'),
         color: theme.colors.text.secondary,
         maxWidth: 560,
-    },
-    plan: {
-        borderRadius: 12,
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        overflow: 'hidden',
-        paddingHorizontal: theme.space.s12,
     },
     log: {
         ...Typography.mono(),

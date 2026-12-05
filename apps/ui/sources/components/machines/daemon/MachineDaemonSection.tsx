@@ -1,11 +1,11 @@
 import * as React from 'react';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { useUnistyles } from 'react-native-unistyles';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { Typography } from '@/constants/Typography';
+import { machineIdentifierStyles } from '@/components/machines/details/machineIdentifierStyles';
 import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
 import { Modal } from '@/modal';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -18,14 +18,6 @@ import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
-
-const styles = StyleSheet.create((theme) => ({
-    identifier: {
-        ...Typography.mono(),
-        fontSize: 12.5,
-        color: theme.colors.text.secondary,
-    },
-}));
 
 /** The machine's daemon (Doctor sub-page): whether it runs, stopping it, and its last-known facts. */
 export const MachineDaemonSection = React.memo(function MachineDaemonSection(props: Readonly<{
@@ -117,7 +109,7 @@ export const MachineDaemonSection = React.memo(function MachineDaemonSection(pro
                         <Item
                             title={t('machine.lastKnownPid')}
                             detail={String(machine.daemonState.pid)}
-                            detailStyle={styles.identifier}
+                            detailStyle={machineIdentifierStyles.identifier}
                             mode="info"
                             showChevron={false}
                         />
@@ -126,7 +118,7 @@ export const MachineDaemonSection = React.memo(function MachineDaemonSection(pro
                         <Item
                             title={t('machine.lastKnownHttpPort')}
                             detail={String(machine.daemonState.httpPort)}
-                            detailStyle={styles.identifier}
+                            detailStyle={machineIdentifierStyles.identifier}
                             mode="info"
                             showChevron={false}
                         />
@@ -143,7 +135,7 @@ export const MachineDaemonSection = React.memo(function MachineDaemonSection(pro
                         <Item
                             title={t('machine.cliVersion')}
                             detail={machine.daemonState.cliVersion}
-                            detailStyle={styles.identifier}
+                            detailStyle={machineIdentifierStyles.identifier}
                             mode="info"
                             showChevron={false}
                         />

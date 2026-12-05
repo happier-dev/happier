@@ -30,6 +30,7 @@ import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionErro
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { joinList } from '@/utils/text/joinList';
 
 import type { MachineUpdatesScope } from '../security/machineUpdatesActions';
 import {
@@ -42,9 +43,19 @@ import { useMachineFleetRollout } from './useMachineFleetRollout';
 
 const s = 'machineFleetUpdates' as const;
 
-function listNames(names: readonly string[]): string {
-  return names.join(', ');
+/**
+ * A few machines are named, in the reader's language; a fleet's many are counted (their rows name them). One rule
+ * for the page's count line and every machine list in the rollout.
+ */
+function nameOrCount(
+  names: readonly string[],
+  named: (names: string) => string,
+  counted: (count: number) => string,
+): string {
+  return names.length > 2 ? counted(names.length) : named(joinList(names));
 }
+
+const countMachines = (count: number) => t('allMachines.machinesCount', { count });
 
 /**
  * Machines → Updates (pfc-redesign fUpd, flow 10): operating-system packages waiting on each Machine of this Home,
@@ -126,12 +137,13 @@ export function MachineFleetUpdatesView() {
           summary.restarts > 0
             ? t(`${s}.restarts`, { count: summary.restarts })
             : null,
-          // A few offline machines are named; a fleet's many sleeping ones are counted (their rows say so).
-          summary.offline.length > 2
-            ? t(`${s}.offlineCount`, { count: summary.offline.length })
-            : summary.offline.length > 0
-              ? t(`${s}.offlineNamed`, { names: listNames(summary.offline) })
-              : null,
+          summary.offline.length > 0
+            ? nameOrCount(
+                summary.offline,
+                (names) => t(`${s}.offlineNamed`, { names }),
+                (count) => t(`${s}.offlineCount`, { count }),
+              )
+            : null,
         ];
 
   const showReview = reviewing || rollout.kind !== 'idle';
@@ -311,9 +323,13 @@ function FleetRolloutReview(
     props.candidates.length === 0
       ? t(`${s}.noneToRollOut`)
       : [
-          listNames(props.candidates.map((row) => row.name)),
+          nameOrCount(props.candidates.map((row) => row.name), (names) => names, countMachines),
           props.offline.length > 0
-            ? t(`${s}.skippedOffline`, { names: listNames(props.offline) })
+            ? nameOrCount(
+                props.offline,
+                (names) => t(`${s}.skippedOffline`, { names }),
+                (count) => t(`${s}.offlineCount`, { count }),
+              )
             : null,
         ]
           .filter(Boolean)
@@ -351,7 +367,7 @@ function FleetRolloutReview(
             key={target.machine.machineId}
             testID={`machines.updates.planned.${target.machine.machineId}`}
             title={target.machine.name}
-            subtitle={listNames(target.packages.map((item) => item.name))}
+            subtitle={joinList(target.packages.map((item) => item.name))}
             detail={t(`${s}.packages`, { count: target.packages.length })}
             showChevron={false}
           />
@@ -359,7 +375,7 @@ function FleetRolloutReview(
         {rollout.kind === 'review' && rollout.nothing.length > 0 ? (
           <Item
             testID="machines.updates.nothing"
-            title={t(`${s}.nothingOn`, { names: listNames(rollout.nothing) })}
+            title={t(`${s}.nothingOn`, { names: nameOrCount(rollout.nothing, (names) => names, countMachines) })}
             showChevron={false}
             mode="info"
           />

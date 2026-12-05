@@ -30,12 +30,9 @@ import { formatOSPlatform } from '@/utils/sessions/sessionUtils';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 
+import { machineIdentifierStyles } from './machineIdentifierStyles';
+
 const styles = StyleSheet.create((theme) => ({
-    identifier: {
-        ...Typography.mono(),
-        fontSize: 12.5,
-        color: theme.colors.text.secondary,
-    },
     leaveActions: {
         flexDirection: 'row',
         flexWrap: 'wrap',
@@ -140,7 +137,7 @@ export const MachineDetailsSection = React.memo(function MachineDetailsSection(p
                 <Item
                     title={t('machine.machineId')}
                     detail={machineId}
-                    detailStyle={styles.identifier}
+                    detailStyle={machineIdentifierStyles.identifier}
                     copy={machineId}
                     mode="info"
                     showChevron={false}
@@ -157,7 +154,7 @@ export const MachineDetailsSection = React.memo(function MachineDetailsSection(p
                     <Item
                         title={t('machine.homeDirectory')}
                         detail={metadata.homeDir}
-                        detailStyle={styles.identifier}
+                        detailStyle={machineIdentifierStyles.identifier}
                         mode="info"
                         showChevron={false}
                     />

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { useWorkflowSourcePeople } from '@/components/workflows/useWorkflowSourcePeople';
@@ -9,12 +9,11 @@ import {
   resolveWorkStatusTone,
   WORK_STATUS_PILL_VARIANT,
 } from '@/components/work/status/resolveWorkStatusTone';
-import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { StatusPill } from '@/components/ui/status/StatusPill';
-import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useMountedShouldContinue } from '@/hooks/ui/useMountedShouldContinue';
 import { Modal } from '@/modal';
@@ -215,6 +214,7 @@ const SharedRunRow = React.memo(function SharedRunRow(
     kind: 'workflow_run',
     facts: readWorkflowRunWorkStatusFacts({ state: props.run.state }, { viewerCanAct: false }),
   });
+  const stopLabel = t('machineDetailPage.sharedRunStopA11y', { name: props.name });
   return (
     <Item
       testID={`machine-shared-run:${props.run.id}`}
@@ -245,31 +245,16 @@ const SharedRunRow = React.memo(function SharedRunRow(
             labelVariant="micro"
             hideDot
           />
-          <Pressable
+          <IconButton
             testID={`machine-shared-run-stop:${props.run.id}`}
-            accessibilityRole="button"
-            accessibilityLabel={t('machineDetailPage.sharedRunStopA11y', {
-              name: props.name,
-            })}
+            iconName="stop-circle"
+            variant="plain"
+            accessibilityLabel={stopLabel}
+            tooltip={stopLabel}
             onPress={props.onStop}
             disabled={props.stopping}
-            style={({ pressed }) => ({
-              opacity: pressed ? motionTokens.press.opacity : 1,
-            })}
-          >
-            {props.stopping ? (
-              <ActivitySpinner
-                size="small"
-                color={theme.colors.text.secondary}
-              />
-            ) : (
-              <Icon
-                name="stop-circle"
-                size={20}
-                color={theme.colors.text.secondary}
-              />
-            )}
-          </Pressable>
+            busy={props.stopping}
+          />
         </View>
       }
     />

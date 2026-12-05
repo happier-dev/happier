@@ -221,10 +221,7 @@ const styles = StyleSheet.create((theme) => ({
         gap: theme.space.s24,
     },
     ringTotal: {
-        ...Typography.default('semiBold'),
-        fontSize: 24,
-        lineHeight: 28,
-        letterSpacing: -0.4,
+        ...Typography.variant('title'),
         color: theme.colors.text.primary,
         fontVariant: ['tabular-nums'],
     },

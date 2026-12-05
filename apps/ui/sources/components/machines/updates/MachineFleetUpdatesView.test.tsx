@@ -244,3 +244,32 @@ it('heads the table with the fleet in one count line and offers the rollout only
     t('machineFleetUpdates.prepare', { count: 2 }),
   );
 });
+
+it('keeps the rollout reach bounded at fleet scale: names up to two machines, then counts them', async () => {
+  const serverId = getActiveServerSnapshot().serverId;
+  const security = { status: 'drifted', backend: 'apt', pendingSecurity: 1, pendingAll: 1 };
+  storage.getState().applyMachines(
+    [
+      ...Array.from({ length: 40 }, (_, index) => machine(`online-${index}`, true, security)),
+      ...Array.from({ length: 500 }, (_, index) => machine(`asleep-${index}`, false, security)),
+    ],
+    true,
+    { sourceServerId: serverId },
+  );
+  const screen = await renderScreen(<MachineFleetUpdatesView />);
+  const scope = () => screen.root.findAll(
+    (node) => node.props.testID === 'machines.updates.scope' && typeof node.props.subtitle === 'string',
+  )[0];
+  await act(async () => {
+    screen.root.findAll(
+      (node) => node.props.testID === 'machines.updates.review' && typeof node.props.onPress === 'function',
+    )[0]!.props.onPress();
+  });
+  // One rule with the page's count line: a fleet's machines are counted, never listed one by one.
+  expect(scope()?.props.subtitle).toBe([
+    t('allMachines.machinesCount', { count: 40 }),
+    t('machineFleetUpdates.offlineCount', { count: 500 }),
+  ].join(' · '));
+  expect(textOf(screen.findByTestId('machines.updates.header:count')))
+    .toContain(t('machineFleetUpdates.offlineCount', { count: 500 }));
+});

@@ -1,14 +1,14 @@
 import * as React from 'react';
-import { Platform, Pressable, View } from 'react-native';
-import { HappierPressable, useHappierHitArea } from '@happier-dev/plugin-ui/presentation';
+import { Platform, View } from 'react-native';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ActivitySpinner, iconMatchedSpinnerSize } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { useChromeGlyphInk } from '@/components/ui/icons/chromeGlyphInk';
 import { TabBadge } from '@/components/ui/navigation/tabBadge/TabBadge';
-import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchoredTooltip';
 import { ActionListSection } from '@/components/ui/lists/ActionListSection';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Popover } from '@/components/ui/popover';
@@ -86,6 +86,22 @@ const UpdatesPopoverContent = React.memo(function UpdatesPopoverContent(props: R
     );
 });
 
+/**
+ * The entry's mark: warning-tinted when something failed; otherwise the info accent, the quiet neutral of the
+ * phone header's pill, or, in the sidebar footer, the chrome glyph ink, which comes up while its button is engaged.
+ */
+function UpdatesMark(props: Readonly<{ icon: PillCopy['icon'] | undefined; size: number; warning: boolean; ink: 'info' | 'neutral' | 'chrome'; open: boolean }>) {
+    const { theme } = useUnistyles();
+    const chromeInk = useChromeGlyphInk(props.open);
+    const color = props.warning
+        ? theme.colors.state.warning.foreground
+        : props.ink === 'chrome' ? chromeInk.color
+            : props.ink === 'neutral' ? theme.colors.state.neutral.foreground : theme.colors.state.info.foreground;
+    if (props.icon === 'spinner') return <ActivitySpinner size={iconMatchedSpinnerSize(props.size)} color={color} />;
+    return <Icon name={props.icon ?? 'hard-drive-download'} size={props.size} color={color}
+        style={props.ink === 'chrome' && !props.warning ? chromeInk.style : undefined} />;
+}
+
 type WebRect = Readonly<{ left: number; top: number; width: number; height: number }>;
 
 function readWebRect(event: unknown): WebRect | null {
@@ -115,18 +131,9 @@ export const UpdatesPopoverButton = React.memo(function UpdatesPopoverButton(pro
     /** A rail item in More keeps this popover owner and supplies the menu-row trigger. */
     renderTrigger?: (state: Readonly<{ onPress: (event?: unknown) => void; open: boolean; accessibilityLabel: string }>) => React.ReactNode;
 }>) {
-    const { theme } = useUnistyles();
     const router = useRouter();
     const anchorRef = React.useRef<View>(null);
     const [open, setOpen] = React.useState(false);
-    const markRef = React.useRef<View>(null);
-    const [hovered, setHovered] = React.useState(false);
-    const [focused, setFocused] = React.useState(false);
-    // A raw pressable (not `IconButton`), so it feeds its own engagement into the chrome ink.
-    const railInk = useChromeGlyphInk(open || hovered || focused);
-    // The rail button keeps a raw pressable for the tooltip's measured anchor ref; its hit area is still the shared owner's.
-    const railHitSize = props.buttonSize ?? 28;
-    const railHitArea = useHappierHitArea({ restingStyle: () => ({ width: railHitSize, height: railHitSize }) });
     const [webAnchorRect, setWebAnchorRect] = React.useState<WebRect | null>(null);
     const close = React.useCallback(() => setOpen(false), []);
     const copy = describeUpdatesEntry(props.summary);
@@ -141,54 +148,31 @@ export const UpdatesPopoverButton = React.memo(function UpdatesPopoverButton(pro
         setOpen((current) => !current);
     };
 
-    const mark = (size: number, color: string) => copy?.icon === 'spinner'
-        ? <ActivitySpinner size={iconMatchedSpinnerSize(size)} color={color} />
-        : <Icon name={(copy?.icon ?? 'hard-drive-download') as IconName} size={size} color={color} />;
-
-    const buttonSize = props.buttonSize ?? 28;
     const opensUpward = props.variant === 'footer';
-    const markColor = copy?.warning
-        ? theme.colors.state.warning.foreground
-        : props.variant === 'footer' ? railInk.color : theme.colors.state.info.foreground;
+    // The compact mark is the shared icon button: its focus ring, hit area, hover fill and tooltip are that owner's.
     const trigger = props.variant !== 'header' ? (
-        <Pressable
-            ref={markRef}
+        <IconButton
             testID={props.testID ?? `updates.entry.${props.variant}`}
-            accessibilityRole="button"
+            variant="plain"
+            size={props.buttonSize ?? 28}
             accessibilityLabel={copy?.a11y ?? t('updates.title')}
-            accessibilityState={{ expanded: open }}
-            hitSlop={railHitArea.hitSlop}
-            onLayout={railHitArea.onLayout}
+            // The sentence the mark stands for, on hover or keyboard focus.
+            tooltip={copy?.label}
+            tooltipPlacement={opensUpward ? 'top' : 'bottom'}
+            expanded={open}
+            // The footer's neighbours are plain icon buttons that stay filled while their popover is open.
+            selected={opensUpward && open}
             onPress={onPress}
-            onHoverIn={() => setHovered(true)}
-            onHoverOut={() => setHovered(false)}
-            onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
-            style={[
-                styles.railButton,
-                { width: buttonSize, height: buttonSize, borderRadius: buttonSize / 2 },
-                // The footer's neighbours are plain icon buttons that fill on hover and while open.
-                opensUpward && (hovered || open) ? styles.footerButtonActive : null,
-            ]}
-        >
-            {railHitArea.frame}
-            <View style={[styles.railGlyph, props.variant === 'footer' && !copy?.warning ? railInk.style : null]}>
-                {mark(props.markSize ?? ICON_SIZE.sm, markColor)}
-                {copy?.count && !props.hostDrawsCount ? (
-                    <TabBadge variant="count" tone={copy.warning ? 'attention' : 'neutral'} value={copy.count} style={styles.railBadge} />
-                ) : null}
-            </View>
-            {/* The sentence the mark stands for, on hover or keyboard focus (web). */}
-            {Platform.OS === 'web' && copy && !open && (hovered || focused) ? (
-                <DeferredAnchoredTooltip hovered={hovered} focused={focused}
-                    activationKey={`${hovered}:${focused}`}
-                    anchorRef={markRef}
-                    placement={opensUpward ? 'top' : 'bottom'}
-                    label={copy.label}
-                    testID={`${props.testID ?? `updates.entry.${props.variant}`}-tooltip`}
-                />
-            ) : null}
-        </Pressable>
+            icon={(
+                <View style={styles.railGlyph}>
+                    <UpdatesMark icon={copy?.icon} size={props.markSize ?? ICON_SIZE.sm} warning={copy?.warning === true}
+                        ink={props.variant === 'footer' ? 'chrome' : 'info'} open={open} />
+                    {copy?.count && !props.hostDrawsCount ? (
+                        <TabBadge variant="count" tone={copy.warning ? 'attention' : 'neutral'} value={copy.count} style={styles.railBadge} />
+                    ) : null}
+                </View>
+            )}
+        />
     ) : (
         <HappierPressable
             testID={props.testID ?? `updates.entry.${props.variant}`}
@@ -201,7 +185,7 @@ export const UpdatesPopoverButton = React.memo(function UpdatesPopoverButton(pro
             <StatusPill
                 variant={copy?.warning ? 'warning' : 'neutral'}
                 labelVariant="phrase"
-                leading={mark(ICON_SIZE.xs, copy?.warning ? theme.colors.state.warning.foreground : theme.colors.state.neutral.foreground)}
+                leading={<UpdatesMark icon={copy?.icon} size={ICON_SIZE.xs} warning={copy?.warning === true} ink="neutral" open={open} />}
                 count={copy?.count}
                 // The phone header keeps the mark and the count; the words only when there is no count.
                 label={copy?.count ? '' : (copy?.label ?? '')}
@@ -251,17 +235,10 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 0,
     },
     pillPressable: {
-        borderRadius: 8,
+        borderRadius: theme.borderRadius.md,
     },
     pillPressed: {
         opacity: 0.72,
-    },
-    railButton: {
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    footerButtonActive: {
-        backgroundColor: theme.colors.surface.selected,
     },
     railGlyph: {
         position: 'relative',
