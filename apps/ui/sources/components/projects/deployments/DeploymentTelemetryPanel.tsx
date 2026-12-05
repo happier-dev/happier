@@ -241,20 +241,22 @@ function HostedProductAnalyticsPanel(
           tabs={windowTabs}
           onSelectTab={setWindowId}
         />
-        <ProductAnalyticsTab
-          key={JSON.stringify([lifetime.scope, environment.id, 'hosted'])}
-          reads={reads}
-          active={active}
-          environmentName={props.environmentName}
-          collectorName="Happier Cloud"
-          window={{ label: windowTabs.find(entry => entry.id === windowId)?.label ?? '', ms: WINDOW_MS[windowId] }}
-          refreshKey={null}
-          lifetime={lifetime}
-          servingDeploymentId={props.hostedServingDeploymentId}
-          collectorReadiness={null}
-          endpoint={props.eventsEndpoint}
-          canEditFunnel={false}
-        />
+        <CoreCollectionScope>
+          <ProductAnalyticsTab
+            key={JSON.stringify([lifetime.scope, environment.id, 'hosted'])}
+            reads={reads}
+            active={active}
+            environmentName={props.environmentName}
+            collectorName="Happier Cloud"
+            window={{ label: windowTabs.find(entry => entry.id === windowId)?.label ?? '', ms: WINDOW_MS[windowId] }}
+            refreshKey={null}
+            lifetime={lifetime}
+            servingDeploymentId={props.hostedServingDeploymentId}
+            collectorReadiness={null}
+            endpoint={props.eventsEndpoint}
+            canEditFunnel={false}
+          />
+        </CoreCollectionScope>
       </View>
     </PageContentColumn>
   );

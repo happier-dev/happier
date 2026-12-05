@@ -46,6 +46,12 @@ The client honors browser Do Not Track and Global Privacy Control by default.
 honors `DNT: 1` and `Sec-GPC: 1` on authorized requests. It returns HTTP 200 with
 `{ "ok": true, "accepted": 0, "skipped": "dnt" }`.
 
+The browser client sends only the referring hostname on the first pageview.
+Use public labels such as `linkedin` or `launch-1-43` for UTM campaign fields.
+The client and collector drop labels over 128 characters and values shaped like
+emails, URLs, or credentials. Direct ingestion also reduces referrers to
+hostnames before storing events.
+
 Authorized callers can export a half-open time window with
 `happier.telemetry/actions/events/export`. Supply `serverId`, `environmentId`,
 `since` and `until` in epoch milliseconds, a page `limit`, and optionally
@@ -73,6 +79,57 @@ to this telemetry installation. The configured connection must be able to
 create, read, insert, and alter the analytics table. ClickHouse applies the
 analytics window through the table TTL during merges. Switching the URL
 selects a different store. Existing rows stay in their original store.
+
+## Hosted analytics in Happier 0.3 development
+
+Set `HAPPIER_HOSTED_ANALYTICS_CLICKHOUSE_URL` on the Happier server to enable
+the hosted endpoints. Point every server replica at the same dedicated
+ClickHouse database. Set `HAPPIER_ANALYTICS_RETENTION_DAYS` on those servers to
+override the 365-day table TTL. The SQL user needs access to create and alter
+the analytics table, insert events, and run reads and actor deletes.
+With the hosted URL absent, the endpoints return
+`503 hosted_analytics_not_configured`. Self-hosted collectors use their own
+store configuration and default to SQLite WAL.
+
+Send `{ "events": [...] }` to `POST /v1/hosted/analytics/events` with the
+Environment's `pub_…` key as a bearer credential or the `key` query parameter.
+Use the query parameter for cross-origin browser clients, since an OPTIONS
+preflight omits the Authorization header. Browser origins must match a
+verified HTTPS Domain for that Environment. An origin-less request uses the
+listener's per-IP rate budget. `DNT: 1` or `Sec-GPC: 1` skips events before
+usage is reserved.
+
+The Account or owning Team's `hostedAnalyticsEventsPerMonth` allowance is
+reserved before the ClickHouse write and settled against inserted rows. A
+failed write releases its reservation. Retried batches are deduplicated before
+debiting `HostedUsageBucket` (using ClickHouse primary-key `existingEventIds`
+lookup plus process-local and fail-closed owner-checked Redis `SET NX PX`
+in-flight locks across replicas), and transient settlement errors are retried
+without ever releasing a reservation after a durable ClickHouse write.
+
+Set `HAPPIER_ANALYTICS_VISITOR_SALT_SECRET` (falling back to
+`HANDY_MASTER_SECRET`) so cookieless daily rotating visitor hashes remain
+consistent across server restarts and multi-replica Cloud deployments.
+
+Both self-hosted collectors (`GET /v1/analytics/script.js`) and Happier Cloud
+(`GET /v1/hosted/analytics/script.js`) serve the canonical minified browser
+bundle backed by `@happier-dev/analytics` (`<script defer src=".../script.js" data-key="pub_..."></script>`),
+handling UTM capture, SPA referrer suppression, Web Vitals RUM, DNT/GPC, and
+`pagehide` `sendBeacon` delivery.
+
+`POST /v1/hosted/analytics/query` takes
+`{ "operation": "trend", "input": { "serverId": "...", "environmentId": "...", "since": 0, "until": 60000, "bucketMs": 60000 } }`
+with a Happier Account bearer credential. Other operations are `breakdown`,
+`funnel`, `retention`, `live`, `names`, `properties`, `export`, and `deleteActor`.
+All use the named Environment's analytics partition. Deleting an actor
+requires Environment management or data-write authority. A funnel can use a
+saved Plain Environment definition or caller-supplied `steps` for private
+definitions the server cannot open.
+
+The [ClickHouse template](../plugins/telemetry/src/analytics/clickhouseTemplate.ts)
+includes a low-RAM configuration and a backup and restore recipe for S3 or R2.
+A table backup contains all hosted tenants. Restrict its bucket to operators
+and set backup expiration to match your retention policy.
 
 ## Ingest bounds and retries
 

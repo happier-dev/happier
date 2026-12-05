@@ -1714,4 +1714,59 @@ describe('Environment Telemetry capability views', () => {
       await screen.unmount();
     }
   });
+
+  it('opens Hosted Product Analytics directly via /v1/hosted/analytics/query when events are enabled without a collector Machine', async () => {
+    const hostedCalls: Array<{ operation: string; input: unknown }> = [];
+    const detail = detailWith({ metrics: false, appLlmCost: false, exceptions: false, events: true });
+    const hostedDetail = {
+      ...detail,
+      environment: { ...detail.environment, telemetryMachineId: null },
+      content: { ...detail.content, eventsPublicKey: 'pub_hosted_123' },
+    };
+    const { TelemetryCaptureTransportContext } = await import('./telemetryCaptureReads');
+    const screen = await renderScreen(
+      <AppPresentationPlatformProvider>
+        <ModalProvider>
+          <TelemetryCaptureFixtureProvider invoke={collector(answers).invoke}>
+            <TelemetryCaptureTransportContext.Provider value={{
+              queryHostedAnalytics: async ({ operation, input }) => {
+                hostedCalls.push({ operation, input });
+                switch (operation) {
+                  case 'trend':
+                    return { totalEvents: 12, uniqueActors: 5, buckets: [{ at: now - 60_000, events: 12, uniqueActors: 5 }] };
+                  case 'breakdown':
+                    return { rows: [{ key: '/pricing', events: 12, uniqueActors: 5 }], hasMore: false };
+                  case 'funnel':
+                    return { definition: null, steps: [] };
+                  case 'retention':
+                    return { cohorts: [], weeks: 0 };
+                  default:
+                    return { rows: [], hasMore: false };
+                }
+              },
+              readReceipts: async () => ({ ok: true, items: [], nextCursor: null }),
+            }}>
+              <DeploymentTelemetryPanel
+                detail={hostedDetail}
+                lifetime={lifetime}
+                environmentName="Production"
+                active
+                eventsEndpoint={{ origin: 'https://api.happier.dev', publicKey: 'pub_hosted_123', serverTokenVariable: 'HAPPIER_TELEMETRY_TOKEN', hosted: true }}
+                onChanged={() => {}}
+              />
+            </TelemetryCaptureTransportContext.Provider>
+          </TelemetryCaptureFixtureProvider>
+        </ModalProvider>
+      </AppPresentationPlatformProvider>,
+    );
+    try {
+      await settle();
+      expect(screen.findByTestId('project-deployments.telemetry.off')).toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.hosted-analytics')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.product.trend')).not.toBeNull();
+      expect(hostedCalls.map(c => c.operation)).toEqual(expect.arrayContaining(['trend', 'breakdown', 'funnel']));
+    } finally {
+      await screen.unmount();
+    }
+  });
 });
