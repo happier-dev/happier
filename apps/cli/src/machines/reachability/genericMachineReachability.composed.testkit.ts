@@ -98,7 +98,8 @@ import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionInputV1Schema,
-  PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
+  PluginAvailabilityIntentReadActionOutputV1Schema, PluginAvailabilityIntentsListActionInputV1Schema,
+  PluginAvailabilityIntentsListActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability/actions';
 
 import { defineAccessProviderSchemas } from '@happier-dev/plugin-sdk/access-providers';
 import { defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
@@ -477,9 +478,9 @@ export function installReachabilityHomeHttpBoundary(params: Readonly<{
     const path = new URL(String(url)).pathname;
     requests.push({ path, method: 'POST' });
     if (path.startsWith('/v1/actions/')) return forwardHomeHttp(path, body, options);
-    if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read']) {
+    if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read']
+      || path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
       if (options?.signal?.aborted) throw new axios.CanceledError();
-      const input = PluginAvailabilityIntentReadActionInputV1Schema.parse(body);
       const current = await readStoredCredentialsForServerId('generic-home');
       if (options?.signal?.aborted) throw new axios.CanceledError();
       const requesterToken = signedActions?.manageGrantee?.token;
@@ -488,21 +489,33 @@ export function installReachabilityHomeHttpBoundary(params: Readonly<{
           && (!requesterToken || options?.headers?.Authorization !== `Bearer ${requesterToken}`))) {
         throw new Error('Fixture Home availability authentication is unavailable');
       }
+      // The real authored fixture commits only a local-path Machine install.
+      // This fresh Home has accepted no Account intent/release writes: null
+      // is the server owner's absent-row projection, not an executable grant.
+      // The real Account selector therefore falls through to the independently
+      // admitted physical Machine catalog; it cannot manufacture an Account release.
+      const absentIntentRead = PluginAvailabilityIntentReadActionOutputV1Schema.parse({
+        availabilityCursor: 0, hostingCapability: { enabled: false },
+        intent: null, release: null, uiArtifacts: [], packageAssets: [],
+      });
+      if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+        const input = PluginAvailabilityIntentsListActionInputV1Schema.parse(body);
+        const pluginIds = [...new Set(input.pluginIds ?? input.knownPluginIds ?? [])].sort();
+        return { status: 200, data: PluginAvailabilityIntentsListActionOutputV1Schema.parse({
+          availabilityCursor: 0,
+          pluginIds,
+          intentReads: pluginIds.map(pluginId => ({ pluginId, response: absentIntentRead })),
+          failedPluginIds: [],
+        }) };
+      }
+      const input = PluginAvailabilityIntentReadActionInputV1Schema.parse(body);
       // This fixture models the ordinary Account placement read, not removal
       // preflight or managed-resource disposition. Those remain unsupported.
       if (input.includeManagedResources !== undefined) {
         recordUnsupported('POST', path);
         throw new Error('Fixture Home managed-resource availability is unavailable');
       }
-      // The real authored fixture commits only a local-path Machine install.
-      // This fresh Home has accepted no Account intent/release writes: null
-      // is the server owner's absent-row projection, not an executable grant.
-      // The real Account selector therefore falls through to the independently
-      // admitted physical Machine catalog; it cannot manufacture an Account release.
-      return { status: 200, data: PluginAvailabilityIntentReadActionOutputV1Schema.parse({
-        availabilityCursor: 0, hostingCapability: { enabled: false },
-        intent: null, release: null, uiArtifacts: [], packageAssets: [],
-      }) };
+      return { status: 200, data: absentIntentRead };
     }
     if (path === `/v1/machines/${machineId}/admission/verify`) {
       // The new cross-person case spends the real Home's grant and installed
