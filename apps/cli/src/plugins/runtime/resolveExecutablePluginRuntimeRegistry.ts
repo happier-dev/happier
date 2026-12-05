@@ -1,3 +1,4 @@
+import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isCanvasEditDecisionPerson } from '@happier-dev/protocol/actions';
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
@@ -572,7 +573,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         generation?: number;
         /** The daemon will publish its release-less declarations after binding the registry. */
         declarationPublication?: Readonly<{
-            knownDigests?: ReadonlyMap<string, ReadonlySet<string>>;
+            census?: AccountPluginDeclarationCensus;
         }>;
         /** Daemon-owned live machine identity for host-stamped nested Action callers. */
         resolveCurrentMachineId?: () => string | null;
@@ -726,13 +727,13 @@ export async function resolveExecutablePluginRuntimeRegistry(
         transportReady: Promise.withResolvers<void>(),
     } : undefined;
     let pendingDeclarationClaims: Promise<void> | undefined;
-    let knownDeclarationDigests = params?.declarationPublication?.knownDigests ?? new Map<string, ReadonlySet<string>>();
+    let declarationCensus = params?.declarationPublication?.census;
     let contributes = params?.contributes
         ?? (params?.accountExecution ? getResolvedContributionRegistry() : await resolveMergedContributionRegistry({
             happyHomeDir: params?.happyHomeDir,
             accountStorageDependencies: params?.accountStorageDependencies,
             ...(params?.declarationPublication
-                ? { onDeclarationDigests: (digests: typeof knownDeclarationDigests) => { knownDeclarationDigests = digests; } }
+                ? { onDeclarationCensus: (observed: AccountPluginDeclarationCensus) => { declarationCensus = observed; } }
                 : {}),
         }));
     const committed = params?.accountExecution ? null : params?.generationAuthority ?? await readCurrentCommittedPluginGenerations(
@@ -5479,8 +5480,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
         if (scopedActionRuntime) return;
         const bindings = [...releaseLessDeclarationsByPluginId.keys()]
             .map(resolveReleaseLessDeclarationBinding).filter(binding => binding !== null);
+        const census = declarationCensus;
+        declarationCensus = undefined;
         const claims = daemonDeclarationPublication
-            ? await accountStorageHost.claimReleaseLessDeclarations(bindings, knownDeclarationDigests, {
+            ? await accountStorageHost.claimReleaseLessDeclarations(bindings, census, {
                 onPrepared: daemonDeclarationPublication.prepared.resolve,
                 transportReady: daemonDeclarationPublication.transportReady.promise,
             })

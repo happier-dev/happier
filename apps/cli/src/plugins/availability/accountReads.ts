@@ -9,6 +9,14 @@ import {
 
 export type AccountReadBinding = Readonly<{ credentials: StoredCredentials; serverUrl: string; signal?: AbortSignal }>;
 
+/** Existing intent-list evidence for publishing this daemon's declaration set. */
+export type AccountPluginDeclarationCensus = Readonly<{
+    accountScopeKey: string;
+    serverUrl: string;
+    reads: ReadonlyMap<string, Pick<PluginAvailabilityIntentReadActionOutputV1,
+        'intent' | 'machineDeclarations' | 'currentDeclaration'>>;
+}>;
+
 export async function postAvailability(input: AccountReadBinding, path: string, body: unknown): Promise<unknown> {
     input.signal?.throwIfAborted();
     const response = await axios.post(`${input.serverUrl.replace(/\/+$/, '')}${path}`, body, {

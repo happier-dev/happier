@@ -1,3 +1,4 @@
+import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import type { createMergedContributionRegistry, createResolvedContributionRegistry } from './createResolvedContributionRegistry';
 import { resolveBuiltInContributions } from './resolveBuiltInContributions';
 import { resolveSelectedBuiltInContributions } from './selected';
@@ -9,7 +10,7 @@ import type { AccountPluginDataStorageHostDependencies } from '@/plugins/runtime
 export async function resolveMergedContributionRegistry(
   params?: Readonly<{ happyHomeDir?: string; pluginIds?: readonly string[]; providerContributionKeys?: readonly string[]; contributionDomain?: 'providers'; agentIdentity?: PluginContributionIdentityV1;
     accountStorageDependencies?: Pick<AccountPluginDataStorageHostDependencies, 'readCredentials' | 'resolveBaseUrl'>;
-    onDeclarationDigests?: (digests: ReadonlyMap<string, ReadonlySet<string>>) => void;
+    onDeclarationCensus?: (census: AccountPluginDeclarationCensus) => void;
   }>,
 ): Promise<ResolvedContributionRegistry> {
   const { createMergedContributionRegistry, createResolvedContributionRegistry } = await import('./createResolvedContributionRegistry');
@@ -18,7 +19,7 @@ export async function resolveMergedContributionRegistry(
   const { getResolvedContributionRegistry, readCurrentBundledPluginEnablement } = await import('./builtIn/snapshot');
   const pluginEnablementById = await readCurrentBundledPluginEnablement({ happyHomeDir: params?.happyHomeDir,
     accountStorageDependencies: params?.accountStorageDependencies,
-    onDeclarationDigests: params?.onDeclarationDigests,
+    onDeclarationCensus: params?.onDeclarationCensus,
     installedPluginIds: params?.agentIdentity ? [params.agentIdentity.pluginId] : params?.pluginIds ?? 'current',
   });
   const builtIn = selection

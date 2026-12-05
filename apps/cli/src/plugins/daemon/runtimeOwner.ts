@@ -1,3 +1,4 @@
+import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import { PluginDiagnosticError } from '@/plugins/runtime/moduleFailure';
 import { realpath } from 'node:fs/promises';
 import { createDaemonArchivePluginChangePreparer } from '@/plugins/daemon/archiveChangePreparer';
@@ -986,11 +987,11 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
       params.signal?.throwIfAborted();
       const initialLease = await params.reloadController.acquireRuntimeRegistry({
         resolveRuntimeRegistry: async () => {
-          let knownDigests: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+          let census: AccountPluginDeclarationCensus | undefined;
           const recoveryContributes = params.startupMode === 'pluginRecovery'
             ? getResolvedContributionRegistry({ pluginEnablementById: await readCurrentBundledPluginEnablement({
                 happyHomeDir: params.happyHomeDir, accountStorageDependencies: params.accountStorageDependencies,
-                onDeclarationDigests: digests => { knownDigests = digests; },
+                onDeclarationCensus: observed => { census = observed; },
               }) })
             : null;
           const { resolveExecutablePluginRuntimeRegistry } = await import('@/plugins/runtime/resolveExecutablePluginRuntimeRegistry');
@@ -1004,7 +1005,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
               : {}),
             readSpawnFailureLimits: params.readSpawnFailureLimits,
             happyHomeDir: params.happyHomeDir,
-            declarationPublication: knownDigests ? { knownDigests } : {},
+            declarationPublication: census ? { census } : {},
             ...(recoveryContributes ? { contributes: recoveryContributes } : {}),
             ...(params.executeClientAction ? { executeClientAction: params.executeClientAction } : {}),
             generation: params.reloadController.getState().generation + 1,

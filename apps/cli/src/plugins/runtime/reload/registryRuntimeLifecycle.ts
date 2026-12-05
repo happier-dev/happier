@@ -1,3 +1,4 @@
+import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import { collectBlockingPluginReloadDiagnostics } from './diagnostics';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginCompatibilityDiagnostic } from '@/plugins/validation/diagnostics/types';
@@ -175,12 +176,12 @@ async function resolveCandidateContributes(
   startupMode: 'normal' | 'pluginRecovery',
   happyHomeDir: string,
   accountStorageDependencies: AccountPluginDataStorageHostDependencies | undefined,
-  onDeclarationDigests: NonNullable<Parameters<typeof readCurrentBundledPluginEnablement>[0]>['onDeclarationDigests'],
+  onDeclarationCensus: NonNullable<Parameters<typeof readCurrentBundledPluginEnablement>[0]>['onDeclarationCensus'],
 ) {
   const builtIn = getResolvedContributionRegistry({ pluginEnablementById: await readCurrentBundledPluginEnablement({
     happyHomeDir, machineEnabledById: resolveBundledPluginMachineEnablement({ state: candidate.runtimeCatalog,
       bundledPluginEnabledById: candidate.installationState.bundledPluginEnabledById }), accountStorageDependencies,
-    ...(onDeclarationDigests ? { onDeclarationDigests } : {}),
+    ...(onDeclarationCensus ? { onDeclarationCensus } : {}),
     installedPluginIds: Object.entries(candidate.installationState.plugins).flatMap(([id, installation]) => installation.enabled ? [id] : []),
   }) });
   if (startupMode === 'pluginRecovery') return builtIn;
@@ -342,7 +343,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
         ? await createPluginRegistryStateStore({ happyHomeDir: params.happyHomeDir }).read() : null;
       const firstInstallPluginIds = candidate?.mutationKind === 'install'
         ? candidate.changedPluginIds.filter(pluginId => !installedBefore?.plugins[pluginId]) : [];
-      let knownDigests: ReadonlyMap<string, ReadonlySet<string>> | undefined;
+      let census: AccountPluginDeclarationCensus | undefined;
       const candidateContributes = developmentCandidate
         ? await projectDevelopmentContributes(
             developmentCandidate,
@@ -357,7 +358,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
               ),
             )
           : await resolveCandidateContributes(candidate!, params.startupMode ?? 'normal', params.happyHomeDir,
-              params.accountStorageDependencies, params.publishDaemonDeclarations ? digests => { knownDigests = digests; } : undefined);
+              params.accountStorageDependencies, params.publishDaemonDeclarations ? observed => { census = observed; } : undefined);
       const changedPluginIdList = developmentCandidate
         ? Object.freeze([developmentCandidate.pluginId])
         : developmentRemoval
@@ -471,7 +472,7 @@ export function createDaemonPluginRegistryRuntimeLifecycle(params: Readonly<{
           readSpawnFailureLimits: params.readSpawnFailureLimits,
             happyHomeDir: params.happyHomeDir,
             contributes,
-            ...(params.publishDaemonDeclarations ? { declarationPublication: knownDigests ? { knownDigests } : {} } : {}),
+            ...(params.publishDaemonDeclarations ? { declarationPublication: census ? { census } : {} } : {}),
             generation: activationOccurrenceId,
           ...(params.settleEventWatcherMaterialization
             ? { settleEventWatcherMaterialization: params.settleEventWatcherMaterialization }

@@ -23,6 +23,9 @@ import { reloadConfiguration } from '@/configuration';
 import { readCurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { createAccountPluginDataStorageHost } from './accountPluginDataStorage';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
 import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
@@ -33,6 +36,11 @@ import { projectManagedRuntimePublicationManifest } from '@/plugins/projection/r
 describe('release-less declaration installation publisher', () => {
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_ACTIVE_SERVER_ID']);
     const machineId = 'declaration-machine';
+    const credentials = { token: 'synthetic-declaration-account', encryption: null };
+
+    function census(reads: AccountPluginDeclarationCensus['reads']): AccountPluginDeclarationCensus {
+        return { accountScopeKey: resolveAccountSettingsScopeKey(credentials), serverUrl: baseUrl, reads };
+    }
     const requests: Array<{ path: string; body: unknown; publisher: string | undefined; authorization: string | undefined }> = [];
     const storedDigests = new Set<string>();
     const server = createServer(async (request, response) => {
@@ -159,7 +167,9 @@ describe('release-less declaration installation publisher', () => {
         const heldIdentity = identity(held);
         const racedIdentity = identity(raced);
         storedDigests.add(heldIdentity.manifestDigestSha256);
-        const known = new Map([heldIdentity, racedIdentity].map(entry => [entry.pluginId, new Set([entry.manifestDigestSha256])]));
+        const known = census(new Map([heldIdentity, racedIdentity].map(entry => [entry.pluginId, {
+            intent: null, currentDeclaration: { declarationDigestSha256: entry.manifestDigestSha256 },
+        }])));
         const results = await host.claimReleaseLessDeclarations(bindings, known);
         expect(results.map(result => result.status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled']);
         expect(requests.map(({ body, path, publisher }) => ({ body, path, publisher }))).toEqual([
@@ -170,6 +180,56 @@ describe('release-less declaration installation publisher', () => {
         ]);
         await host.claimReleaseLessDeclarations(bindings, known);
         expect(requests).toHaveLength(2);
+    });
+
+    it('reuses the exact installation receipt after restart and publishes missing writer coverage', async () => {
+        const manifest = PluginManifestV2Schema.parse({ schemaVersion: 2, id: 'example.acknowledged',
+            version: '1.0.0', displayName: 'Acknowledged declaration',
+            engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: { accountCollections: [{
+                id: 'items', schemaVersion: 1, rowIdField: 'id',
+                schema: { type: 'object', properties: { id: { type: 'string', maxLength: 64 } }, required: ['id'], additionalProperties: false },
+                serverReadable: ['id'], indexes: [], relations: [],
+            }] } });
+        const contract = normalizePluginAccountCollectionContractV1({
+            pluginId: manifest.id, contribution: manifest.contributes.accountCollections![0]!,
+        });
+        const { pluginId, collectionId, schemaVersion, contractDigest } = contract;
+        const digest = computePluginUiArtifactSha256DigestV1(new TextEncoder().encode(createCanonicalJsonSigningInput(manifest)));
+        const binding = { pluginId, occurrenceId: 'startup',
+            signal: new AbortController().signal, isOccurrenceCurrent: () => true };
+        const makeHost = () => createAccountPluginDataStorageHost({ contracts: [contract],
+            readCredentials: async () => credentials,
+            isCurrentAccount: () => true, resolveAccountScopeKey: () => resolveAccountSettingsScopeKey(credentials),
+            resolveBaseUrl: () => baseUrl, resolveReleaseLessDeclaration: () => manifest });
+        expect(await makeHost().claimReleaseLessDeclarations([binding])).toEqual([{ status: 'fulfilled', value: undefined }]);
+        expect(requests).toHaveLength(1);
+        const publisher = PluginInstallationManifestPublisherHeaderV1Schema.parse(
+            JSON.parse(Buffer.from(requests[0]!.publisher!, 'base64url').toString('utf8')),
+        ).proof;
+        const read = {
+            intent: { pluginId, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled' as const, revision: '1',
+                writableCollections: [{ pluginId, collectionId, schemaVersion, contractDigest }] },
+            machineDeclarations: [{ machineId, machineInstallationId: publisher.installationId,
+                declaration: { declarationDigestSha256: digest } }],
+        };
+        const known = census(new Map([[pluginId, read]]));
+        const restarted = makeHost();
+        expect(await restarted.claimReleaseLessDeclarations([binding], known)).toEqual([{ status: 'fulfilled', value: undefined }]);
+        await restarted.claimReleaseLessDeclaration(binding);
+        expect(requests).toHaveLength(1);
+
+        // A digest held by another installation, or this installation with
+        // unresolved writer coverage, is only a body-reuse hint.
+        await makeHost().claimReleaseLessDeclarations([binding], census(new Map([[pluginId, {
+            ...read, machineDeclarations: [{ ...read.machineDeclarations[0]!, machineInstallationId: 'another-installation' }],
+        }]])));
+        await makeHost().claimReleaseLessDeclarations([binding], census(new Map([[pluginId, {
+            ...read, intent: { ...read.intent, writableCollections: [] },
+        }]])));
+        expect(requests.slice(1).map(request => request.body)).toEqual([
+            { claims: [{ pluginId, manifestDigestSha256: digest }] },
+            { claims: [{ pluginId, manifestDigestSha256: digest }] },
+        ]);
     });
 
     it('sends zero manifest bytes for the 30-plugin census after an unchanged restart', async () => {

@@ -1,3 +1,5 @@
+import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
+import { readCurrentMachineInstallation } from '@/daemon/identity/currentMachineInstallation';
 import axios from '@/api/client/credentialAxios';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -215,7 +217,7 @@ export type AccountPluginDataStorageHost = StablePluginAccountStorageHost & Read
     /** Publish the admitted startup set through the same single-claim owner. */
     claimReleaseLessDeclarations(
         bindings: readonly StorageBinding[],
-        knownDigests: ReadonlyMap<string, ReadonlySet<string>>,
+        census?: AccountPluginDeclarationCensus,
         publication?: Readonly<{ onPrepared(): void; transportReady: Promise<void> }>,
     ): Promise<readonly PromiseSettledResult<void>[]>;
     /**
@@ -1230,7 +1232,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             return Object.freeze({ ...result, accountScopeKey });
         },
         claimReleaseLessDeclaration: publishDeclaration,
-        async claimReleaseLessDeclarations(bindings, knownDigests, publication) {
+        async claimReleaseLessDeclarations(bindings, census, publication) {
             const first = bindings[0];
             if (!first || currentAccountScopeKey() === null) {
                 publication?.onPrepared();
@@ -1302,11 +1304,44 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         claim.respond.resolve(true);
                     }
                 };
-                const claimsWithHeldDigest = new Set(claims.filter(({ digestClaim }) =>
-                    knownDigests.get(digestClaim.pluginId)?.has(digestClaim.manifestDigestSha256)));
-                const outcomes = await send(claims.map(claim =>
+                const sameAccountReads = census?.accountScopeKey === resolveAccountSettingsScopeKey(credentials)
+                    && census.serverUrl.replace(/\/+$/, '') === resolveBaseUrl().replace(/\/+$/, '') ? census.reads : undefined;
+                const currentInstallation = sameAccountReads && claims.some(({ digestClaim }) =>
+                    sameAccountReads.get(digestClaim.pluginId)?.machineDeclarations?.length)
+                    ? await readCurrentMachineInstallation() : null;
+                await context.assertCurrentAccount(credentials);
+
+                const claimsWithHeldDigest = new Set<Claim>();
+                const toPublish: Claim[] = [];
+                for (const claim of claims) {
+                    const { digestClaim: { pluginId, manifestDigestSha256 }, manifest } = claim;
+                    const read = sameAccountReads?.get(pluginId);
+                    const declaresDigest = (entry: { declarationDigestSha256: string }) =>
+                        entry.declarationDigestSha256 === manifestDigestSha256;
+                    const holders = read?.machineDeclarations?.filter(entry => declaresDigest(entry.declaration)) ?? [];
+                    const intent = read?.intent;
+                    if (currentInstallation && intent?.enabled && intent.desiredVersion === null
+                        && holders.some(entry => entry.machineId === currentInstallation.machineId
+                            && entry.machineInstallationId === currentInstallation.identity.installationId)
+                        && (manifest.contributes.accountCollections ?? []).every(contribution => {
+                            const local = contractsByPluginAndCollection.get(`${pluginId}\u0000${contribution.id}`)?.contract;
+                            return local?.schemaVersion === contribution.schemaVersion
+                                && intent.writableCollections.some(ref => collectionContractMatchesRef(local, ref));
+                        })) {
+                        // Settle the existing exact-claim receipt from the admitted
+                        // Home observation so the next Collection demand also reuses it.
+                        settle(claim, undefined);
+                        continue;
+                    }
+                    if (holders.length > 0 || (read?.currentDeclaration && declaresDigest(read.currentDeclaration))) {
+                        claimsWithHeldDigest.add(claim);
+                    }
+                    toPublish.push(claim);
+                }
+                if (toPublish.length === 0) return results;
+                const outcomes = await send(toPublish.map(claim =>
                     claimsWithHeldDigest.has(claim) ? claim.digestClaim : { manifest: claim.manifest }));
-                const misses = claims.filter(claim => {
+                const misses = toPublish.filter(claim => {
                     const outcome = outcomes.get(claim.digestClaim.pluginId);
                     if (outcome && 'error' in outcome && outcome.error === 'plugin_declaration_not_found'
                         && claimsWithHeldDigest.has(claim)) return true;

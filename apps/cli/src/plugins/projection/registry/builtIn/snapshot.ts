@@ -1,3 +1,4 @@
+import type { AccountPluginDeclarationCensus } from '@/plugins/availability/accountReads';
 import type { AgentCatalogEntry, CatalogAgentId } from '@/agent/catalog/types';
 import { createResolvedContributionRegistry } from '../createResolvedContributionRegistry';
 import { resolveBuiltInContributions } from '../resolveBuiltInContributions';
@@ -18,7 +19,7 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
   machineEnabledById?: Readonly<Record<string, boolean>>;
   accountStorageDependencies?: Pick<AccountPluginDataStorageHostDependencies, 'readCredentials' | 'resolveBaseUrl'>;
   installedPluginIds?: readonly string[] | 'current';
-  onDeclarationDigests?: (digests: ReadonlyMap<string, ReadonlySet<string>>) => void;
+  onDeclarationCensus?: (census: AccountPluginDeclarationCensus) => void;
 }>): Promise<Readonly<Record<string, ResolvedPluginEnablement>>> {
   const snapshot = params?.machineEnabledById === undefined || params.installedPluginIds === 'current'
     ? await (await import('@/plugins/store/registry/currentState'))
@@ -47,7 +48,7 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
       const { readCurrentAccountPluginEnablementIntents } = await import('@/plugins/runtime/accountPluginActivationSource');
       const intents = await readCurrentAccountPluginEnablementIntents({ credentials,
         serverUrl: params?.accountStorageDependencies?.resolveBaseUrl?.() ?? resolveServerHttpBaseUrl(),
-        pluginIds, onDeclarationDigests: params?.onDeclarationDigests });
+        pluginIds, onDeclarationCensus: params?.onDeclarationCensus });
       accountEnabledById = new Map(pluginIds.map(pluginId => [pluginId, intents.get(pluginId)?.enabled ?? true]));
       accountIntents = intents;
     }

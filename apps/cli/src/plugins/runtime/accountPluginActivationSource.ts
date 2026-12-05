@@ -15,7 +15,7 @@ import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountA
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import {
     assertIntentPage, postAvailability, readNamedAccountPluginIntentReads, snapshotIntentRead,
-    type AccountReadBinding,
+    type AccountReadBinding, type AccountPluginDeclarationCensus,
 } from '@/plugins/availability/accountReads';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { StoredCredentials } from '@/persistence';
@@ -112,19 +112,15 @@ export async function readCurrentAccountPluginEnablements(input: AccountReadBind
 /** Exact admitted intent facts for Machine and Session contribution availability. */
 export async function readCurrentAccountPluginEnablementIntents(input: AccountReadBinding & Readonly<{
     pluginIds: readonly string[];
-    onDeclarationDigests?: (digests: ReadonlyMap<string, ReadonlySet<string>>) => void;
+    onDeclarationCensus?: (census: AccountPluginDeclarationCensus) => void;
 }>) {
     const reads = await readNamedAccountPluginIntentReads({ ...input,
-        includeDeclarationIdentities: input.onDeclarationDigests !== undefined });
-    if (input.onDeclarationDigests) {
-        const digests = new Map<string, ReadonlySet<string>>();
-        for (const [pluginId, read] of reads) {
-            const known = new Set(read.machineDeclarations?.map(entry => entry.declaration.declarationDigestSha256));
-            if (read.currentDeclaration) known.add(read.currentDeclaration.declarationDigestSha256);
-            if (known.size > 0) digests.set(pluginId, known);
-        }
-        input.onDeclarationDigests(digests);
-    }
+        includeDeclarationIdentities: input.onDeclarationCensus !== undefined });
+    input.onDeclarationCensus?.({
+        accountScopeKey: resolveAccountSettingsScopeKey(input.credentials),
+        serverUrl: input.serverUrl,
+        reads,
+    });
     return new Map([...reads].map(([pluginId, read]) => [pluginId, read.intent]));
 }
 
