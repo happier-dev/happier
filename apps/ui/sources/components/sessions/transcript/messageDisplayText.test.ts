@@ -88,7 +88,7 @@ describe('resolveTranscriptMessageDisplayText', () => {
         }
     });
 
-    it('retains the Provider model repair guidance in rendering, Find and copy', () => {
+    it.each(['provider', 'legacy-plan'] as const)('shows only the model cause in rendering, Find and copy (%s)', shape => {
         // Redacted stored-issue vector from PERF #40, native turn 01a180c1-505e-7dd1-a8ed-82b1d87c9001.
         // Evidence: .project/tmp/providers-audit/diag-c275/status-fields.log; raw text is the host's generic failure preview.
         const normalized = normalizeRawMessage('model-failure', 'model-failure', 1793161527008, {
@@ -100,8 +100,11 @@ describe('resolveTranscriptMessageDisplayText', () => {
                 failureCause: { code: 'provider_model_not_found', phase: 'turn',
                     failureReason: 'unclassified_provider_error', providerErrorCode: 'model_not_found' } } },
         });
-        const message = agent({ meta: normalized?.meta, text: 'codex turn failed: Codex app-server turn failed.' });
-        const guidance = presentSessionRuntimeIssue(readRuntimeIssueMessageMeta(message.meta)).message;
+        const captured = readRuntimeIssueMessageMeta(normalized?.meta)!;
+        const runtimeIssue = shape === 'provider' ? captured : { ...captured, code: 'codex_app_server_turn_failed', failureCause: undefined,
+            usageLimit: { v: 1 as const, quotaScope: 'model' as const, limitCategory: 'plan_invalid' as const, recoverability: 'manual' as const, resetAtMs: null, retryAfterMs: null } };
+        const message = agent({ meta: { ...normalized?.meta, runtimeIssueV1: runtimeIssue }, text: 'codex turn failed: Codex app-server turn failed.' });
+        const guidance = presentSessionRuntimeIssue(readRuntimeIssueMessageMeta(message.meta)).summary;
         expect(guidance).toBeTruthy();
         expect(resolveTranscriptMessageDisplayText(message).text).toBe(formatSessionFailureLine([guidance]));
         expect(resolveTranscriptMessageDisplayText(agent({ text: message.text })).text).toBe(message.text);
@@ -246,7 +249,8 @@ describe('failure line anatomy', () => {
     });
 
     it('puts what failed before its cause on the same line', () => {
-        expect(rows.modelNotFound?.split(' · ')).toHaveLength(2);
+        // UISYS accepted fix 1: the model row states its cause; its actions carry the step.
+        expect(rows.modelNotFound?.split(' · ')).toHaveLength(1);
         expect(rows.modelTransition?.split(' · ')).toHaveLength(2);
         // A sign-in refusal says what failed too, not only the step that fixes it (WAVE-ACCEPT-1117C).
         expect(rows.agentSignIn?.split(' · ')).toHaveLength(2);

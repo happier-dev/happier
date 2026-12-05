@@ -9239,6 +9239,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         requestId: ({ id }: { id: string }) => `ID de solicitud: ${id}`,
       title: "No se pudo iniciar esta sesión",
       modelSelectionRequired: "Esta sesión necesita un modelo para poder iniciarse.",
+      modelUnavailable: "Este modelo no está disponible.",
       cause: {
           workspace_path_invalid: "La ruta de la carpeta no es válida. Elige otra carpeta.",
           workspace_not_directory: "Un archivo ocupa esta ruta. Elige otra carpeta.",

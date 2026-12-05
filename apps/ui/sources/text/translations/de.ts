@@ -9261,6 +9261,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             requestId: ({ id }: { id: string }) => `Anfrage-ID: ${id}`,
           title: 'Diese Session konnte nicht gestartet werden',
           modelSelectionRequired: "Diese Session braucht ein Modell, bevor sie starten kann.",
+          modelUnavailable: "Dieses Modell ist nicht verfügbar.",
           cause: {
               workspace_path_invalid: "Der Ordnerpfad ist ungültig. Wähle einen anderen Ordner.",
               workspace_not_directory: "Eine Datei belegt diesen Ordnerpfad. Wähle einen anderen Ordner.",

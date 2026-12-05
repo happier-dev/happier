@@ -472,6 +472,15 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     recoveryAction: 'choose_model' | null;
     providerFailure?: Readonly<{ sourceLabel: string; recovery: ProviderConnectionReviewRecovery }>;
 }> {
+    const providerCode = ProviderErrorCodeV1Schema.safeParse(issue?.code);
+    const nestedProviderCode = ProviderErrorCodeV1Schema.safeParse(`provider_${issue?.failureCause?.providerErrorCode}`);
+    const providerRecovery = providerCode.success ? createProviderErrorV1(providerCode.data).action
+        : nestedProviderCode.success ? createProviderErrorV1(nestedProviderCode.data).action : null;
+    const recoveryAction = providerRecovery === 'choose_model'
+        || (issue?.usageLimit?.limitCategory === 'plan_invalid' && issue.usageLimit.quotaScope === 'model')
+        || issue?.teamCredential?.reasonCode === 'access_removed'
+        || (issue?.code === 'agent_startup_model_reconciliation_failed' && issue.failureCause?.failureReason === 'model_selection_required')
+        ? 'choose_model' as const : null;
     const resetAtMs = issue?.usageLimit?.resetAtMs;
     const resetDate = resetAtMs == null ? null : new Date(resetAtMs);
     // A refused model change happens in a running Session, so it is never a start failure: its title, then the
@@ -486,7 +495,9 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const carrierFailure = issue?.failureCause?.carrierFailure;
     // A usage limit is said as the limit itself; the provider's advice stays in Details.
     const usageLimited = isUsageLimitedRuntimeIssue(issue);
-    const summary = issue ? transitionTitle ?? localized ?? (usageLimited ? t('session.usageLimitRecovery.banner.title') : null)
+    const summary = issue ? (recoveryAction === 'choose_model' && issue.source !== 'team_credential'
+        && issue.code !== 'agent_startup_model_reconciliation_failed' ? t('session.startFailure.modelUnavailable') : null)
+        ?? transitionTitle ?? localized ?? (usageLimited ? t('session.usageLimitRecovery.banner.title') : null)
         ?? t('errors.agentStoppedWithError') : null;
     const rawText = context?.failureText ?? issue?.sanitizedPreview;
     const raw = rawText == null ? null : redactBugReportSensitiveText(rawText);
@@ -499,14 +510,6 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
                 displayNameMode: binding.displaySnapshot.connectionDisplayNameMode }).sourceLabel,
             recovery: { action: 'review_connection', connectionId: binding.connectionId } satisfies ProviderConnectionReviewRecovery,
         } : null;
-    const providerCode = ProviderErrorCodeV1Schema.safeParse(issue?.code);
-    const nestedProviderCode = ProviderErrorCodeV1Schema.safeParse(`provider_${issue?.failureCause?.providerErrorCode}`);
-    const providerRecovery = providerCode.success ? createProviderErrorV1(providerCode.data).action
-        : nestedProviderCode.success ? createProviderErrorV1(nestedProviderCode.data).action : null;
-    const recoveryAction = providerRecovery === 'choose_model'
-        || (issue?.usageLimit?.limitCategory === 'plan_invalid' && issue.usageLimit.quotaScope === 'model')
-        || issue?.teamCredential?.reasonCode === 'access_removed'
-        ? 'choose_model' as const : null;
     return {
         recoveryAction,
         ...(providerFailure ? { providerFailure } : {}),
@@ -521,7 +524,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
             raw && raw !== summary ? { key: 'output', label: t('toolView.output'), value: raw } : null,
             { key: 'code', label: t('common.error'), value: issue.code },
             issue.failureCause?.phase ? { key: 'phase', label: t('approvals.failureTechnicalLabels.phase'), value: issue.failureCause.phase } : null,
-            issue.failureCause?.code ? { key: 'cause-code', label: t('approvals.failureTechnicalLabels.causeCode'), value: issue.failureCause.code } : null,
+            issue.failureCause?.code && issue.failureCause.code !== issue.code ? { key: 'cause-code', label: t('approvals.failureTechnicalLabels.causeCode'), value: issue.failureCause.code } : null,
             issue.failureCause?.providerErrorCode ? { key: 'provider-code', label: t('approvals.failureTechnicalLabels.providerCode'),
                 value: issue.failureCause.providerErrorCode } : null,
             carrierFailure ? { key: 'connection', label: t('approvals.failureTechnicalLabels.connection'),

@@ -8926,6 +8926,7 @@ export const zhHans: TranslationStructure = {
         requestId: ({ id }: { id: string }) => `请求 ID：${id}`,
       title: "无法启动此会话",
       modelSelectionRequired: "此会话需要先选择模型才能启动。",
+      modelUnavailable: "此模型不可用。",
       cause: {
           workspace_path_invalid: "文件夹路径无效。请选择其他文件夹。",
           workspace_not_directory: "此路径已被文件占用。请选择其他文件夹。",

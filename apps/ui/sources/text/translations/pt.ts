@@ -9345,6 +9345,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         requestId: ({ id }: { id: string }) => `ID da solicitação: ${id}`,
       title: "Não foi possível iniciar esta sessão",
       modelSelectionRequired: "Esta sessão precisa de um modelo para poder iniciar.",
+      modelUnavailable: "Este modelo não está disponível.",
       cause: {
           workspace_path_invalid: "O caminho da pasta é inválido. Escolha outra pasta.",
           workspace_not_directory: "Um arquivo ocupa este caminho. Escolha outra pasta.",

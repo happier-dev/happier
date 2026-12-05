@@ -7660,6 +7660,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             },
             title: '無法啟動此工作階段',
             modelSelectionRequired: "此工作階段需要先選擇模型才能啟動。",
+            modelUnavailable: "此模型無法使用。",
             cause: {
                 workspace_path_invalid: "資料夾路徑無效。請選擇其他資料夾。",
                 workspace_not_directory: "此路徑已被檔案占用。請選擇其他資料夾。",

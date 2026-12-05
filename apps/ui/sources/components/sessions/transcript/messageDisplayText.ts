@@ -98,16 +98,19 @@ export function prepareTranscriptMessageBody(
     const agentAuth = message.kind === 'agent-text' && !message.isThinking
         ? presentSessionAgentAuthRequired(runtimeIssue)
         : null;
-    const usageLimitIssue = isUsageLimitedRuntimeIssue(runtimeIssue) ? presentSessionRuntimeIssue(runtimeIssue) : null;
+    const presentedIssue = runtimeIssue ? presentSessionRuntimeIssue(runtimeIssue) : null;
+    const usageLimitIssue = isUsageLimitedRuntimeIssue(runtimeIssue) ? presentedIssue : null;
     // Every failure row reads as one line through the line owner: what failed · its cause, ending as a sentence.
-    const runtimeFailure = usageLimitIssue
+    const runtimeFailure = presentedIssue?.recoveryAction === 'choose_model'
+        ? formatSessionFailureLine([presentedIssue.summary])
+        : usageLimitIssue
         // Worded like the usage card's cause; the card owns the recovery action.
         ? formatSessionFailureLine([usageLimitIssue.summary, usageLimitIssue.reset])
         : runtimeIssue?.code === 'provider_model_not_found' || readAgentStartupFailureCode(runtimeIssue?.code) !== null
-        ? formatSessionFailureLine([presentSessionRuntimeIssue(runtimeIssue).message], runtimeIssue?.failureCause?.providerErrorMessage)
+        ? formatSessionFailureLine([presentedIssue?.message], runtimeIssue?.failureCause?.providerErrorMessage)
         // A refused model change reads as its status; the Agent's own words wait in the row's Details.
         : readSessionModelTransitionFailureStatus(runtimeIssue?.code) !== null
-            ? presentSessionRuntimeIssue(runtimeIssue).message
+            ? presentedIssue?.message
         // Other closed startup causes (preparation) read exactly as the Session's start-failure banner.
         : runtimeIssue && Object.hasOwn(SESSION_PREPARATION_FAILURE_PREVIEWS, runtimeIssue.code)
             ? formatSessionFailureLine([resolveSessionStartFailureNotice({ issue: runtimeIssue, sessionActive: false })?.message])
@@ -115,7 +118,7 @@ export function prepareTranscriptMessageBody(
         // waits in Details. Rows with a known cause keep the words written for them, unless the Agent gave none and
         // the row would only repeat its code ("Codex turn failed: codex_continuation_unreachable").
         : runtimeIssue ? (rowSaysOnlyTheCode(runtimeIssue, message.text)
-            ? formatSessionFailureLine([presentSessionRuntimeIssue(runtimeIssue).summary])
+            ? formatSessionFailureLine([presentedIssue?.summary])
             : unexplainedRuntimeIssueSummary(runtimeIssue)) : null;
     let text: string | null;
     if (teamDenial) text = formatSessionFailureLine([teamDenial.title, teamDenial.body]);

@@ -8553,6 +8553,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           requestId: ({ id }: { id: string }) => `ID de la sol·licitud: ${id}`,
           title: 'No s’ha pogut iniciar aquesta sessió',
           modelSelectionRequired: "Aquesta sessió necessita un model per poder iniciar-se.",
+          modelUnavailable: "Aquest model no està disponible.",
           cause: {
               workspace_path_invalid: "El camí de la carpeta no és vàlid. Tria una altra carpeta.",
               workspace_not_directory: "Un fitxer ocupa aquest camí. Tria una altra carpeta.",

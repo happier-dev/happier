@@ -877,6 +877,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     // Under the notice's sentence, on its words (past the line's glyph column).
     failureRecovery: {
+        marginTop: theme.space.s8,
         paddingLeft: HAPPIER_STATE_LINE_METRICS.glyphPx + HAPPIER_STATE_LINE_METRICS.gapPx,
     },
 }));

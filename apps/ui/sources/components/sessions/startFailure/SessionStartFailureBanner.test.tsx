@@ -70,6 +70,7 @@ describe('SessionStartFailureBanner', () => {
         const chooseModel = vi.fn();
         const screen = await renderScreen(<SessionStartFailureBanner notice={refused!}
             retry={{ run: vi.fn(), busy: false }} chooseModel={chooseModel} />);
+        expect(screen.findByTestId('session-start-failure-choose-model').props.accessibilityLabel).toBe(t('session.providerBinding.chooseModelAction'));
         await pressTestInstanceAsync(screen.findByTestId('session-start-failure-choose-model'));
         expect(chooseModel).toHaveBeenCalledOnce();
         expect(screen.findByTestId('session-start-failure-retry')).toBeNull();

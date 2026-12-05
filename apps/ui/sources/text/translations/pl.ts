@@ -9079,6 +9079,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         requestId: ({ id }: { id: string }) => `Identyfikator żądania: ${id}`,
       title: "Nie udało się uruchomić tej sesji",
       modelSelectionRequired: "Ta sesja potrzebuje modelu, zanim będzie mogła się uruchomić.",
+      modelUnavailable: "Ten model jest niedostępny.",
       cause: {
           workspace_path_invalid: "Ścieżka folderu jest nieprawidłowa. Wybierz inny folder.",
           workspace_not_directory: "Plik zajmuje tę ścieżkę. Wybierz inny folder.",

@@ -1,3 +1,4 @@
+import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { useSessionManagedWakePresentation, type SessionManagedWakePresentation } from '@/components/sessions/pending/useSessionManagedWakePresentation';
 import { SessionManagedRunContext } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
 import { Typography } from "@/constants/Typography";
@@ -2507,7 +2508,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                   } }),
                       { tag: 'SessionView.startFailure.reviewConnection' });
               } } : {})}
-              {...(startFailureRetry && openModelPicker && session.lastRuntimeIssue?.failureCause?.failureReason === 'model_selection_required'
+              {...(startFailureRetry && openModelPicker && presentSessionRuntimeIssue(startFailureNotice.issue).recoveryAction === 'choose_model'
                   ? { chooseModel: openModelPicker } : {})}
               {...(disabledPluginId ? { managePlugin: () => {
                   const route = buildPluginDetailRoute('settings', disabledPluginId);

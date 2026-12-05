@@ -56,8 +56,8 @@ export const SessionStartFailureBanner = React.memo(function SessionStartFailure
                     : props.chooseModel
                     ? {
                         actionTestID: 'session-start-failure-choose-model',
-                        actionLabel: t('newSession.selectModelTitle'),
-                        actionAccessibilityLabel: t('newSession.selectModelTitle'),
+                        actionLabel: t('session.providerBinding.chooseModelAction'),
+                        actionAccessibilityLabel: t('session.providerBinding.chooseModelAction'),
                         onActionPress: props.chooseModel,
                     }
                     : retry

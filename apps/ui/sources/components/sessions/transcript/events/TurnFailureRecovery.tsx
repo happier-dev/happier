@@ -62,8 +62,8 @@ export function TurnFailureRecovery(props: Readonly<{ issue: SessionRuntimeIssue
             title={t('session.providerBinding.chooseModelAction')} onPress={picker.open} /> : null}
         {newest && mountedComposer.submitDraft ? <RoundButton testID="transcript-turn-failure-retry" size="small" display={chooseModel ? 'secondary' : 'default'}
             title={t('session.startFailure.sendAgain')} action={retry} /> : null}
-        <TextLinkButton testID="transcript-turn-failure-edit"
-            label={t('session.startFailure.editAndResend')} onPress={edit} />
+        <View><TextLinkButton testID="transcript-turn-failure-edit" size={newest ? 'row' : 'meta'}
+            label={t('session.startFailure.editAndResend')} onPress={edit} /></View>
     </View>;
 }
 

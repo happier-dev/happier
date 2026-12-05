@@ -93,6 +93,29 @@ describe('model recovery', () => {
     ])('offers the model picker for $code', shape => {
         expect(presentSessionRuntimeIssue({ v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: 1000, ...shape }).recoveryAction).toBe('choose_model');
     });
+    it.each([
+        { code: 'provider_model_not_found' },
+        { code: 'opencode_provider_session_error', failureCause: { phase: 'turn' as const, failureReason: 'unknown' as const, providerErrorCode: 'model_not_found' } },
+        { code: 'codex_app_server_turn_failed', usageLimit: { v: 1 as const, quotaScope: 'model' as const, limitCategory: 'plan_invalid' as const, recoverability: 'manual' as const, resetAtMs: null, retryAfterMs: null } },
+    ])('gives $code a cause-only model sentence in every locale', async shape => {
+        for (const language of SUPPORTED_LANGUAGE_CODES) {
+            await useLanguage(language);
+            const presented = presentSessionRuntimeIssue(issue(shape));
+            expect(presented.summary).toBe(t('session.startFailure.modelUnavailable'));
+            expect(presented.unexplained).toBe(false);
+        }
+        await useLanguage('en');
+    });
+    it('retains a distinct cause code but omits one already shown as Error', () => {
+        const same = presentSessionRuntimeIssue(issue({ failureCause: { code: KNOWN_CODE, phase: 'turn' } }));
+        expect(same.technicalLines.filter(line => line.value === KNOWN_CODE)).toHaveLength(1);
+        const distinct = presentSessionRuntimeIssue(issue({ failureCause: { code: 'native_cause', phase: 'turn' } }));
+        expect(distinct.technicalLines).toContainEqual(expect.objectContaining({ value: 'native_cause' }));
+    });
+    it('offers the same model recovery for startup reconciliation', () => {
+        expect(presentSessionRuntimeIssue(issue({ code: 'agent_startup_model_reconciliation_failed',
+            failureCause: { phase: 'client_start', failureReason: 'model_selection_required' } })).recoveryAction).toBe('choose_model');
+    });
     it('does not turn an account plan refusal into a model repair', () => {
         expect(presentSessionRuntimeIssue({ v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', code: 'codex_app_server_turn_failed', occurredAt: 1000, usageLimit: { v: 1, quotaScope: 'account', limitCategory: 'plan_invalid', recoverability: 'manual', resetAtMs: null, retryAfterMs: null } }).recoveryAction).toBeNull();
     });
