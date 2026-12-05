@@ -1,14 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { buildSessionListIndexNodeId } from '../../../../../apps/ui/sources/sync/domains/sessionList/sessionListIndexIdentity';
 import { readVisibleSessionRowOrder } from './sessionFoldersPointerDrag';
+import { sessionListRowTestId } from './sessionListRowTestId';
 
 describe('readVisibleSessionRowOrder', () => {
   it('reads base order for the supplied Home without confusing mirrors or same-id foreign Sessions', async () => {
     const serverId = 'home:["a"]';
     const sessionIds = ['one:session', 'two"session'];
     const row = (serverId: string, sessionId: string, y: number, occurrenceRole: 'base' | 'needsYou' | 'working' = 'base') => ({
-      getAttribute: () => `session-list-item-${buildSessionListIndexNodeId({ type: 'session', serverId, sessionId, occurrenceRole })}`,
+      getAttribute: () => sessionListRowTestId(serverId, sessionId, occurrenceRole),
       getBoundingClientRect: () => ({ top: y }),
     });
     // The DOM is the external browser boundary; occurrence generation stays real.
