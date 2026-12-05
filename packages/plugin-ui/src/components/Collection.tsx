@@ -3532,8 +3532,10 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // The key line names `open` and `back`, which only a collection with a detail has. One that opens nothing
   // (`detail: 'none'`), or a collection on another section's sheet (a preview among a page's sections), is read
   // rather than driven: no key hints, only the window line.
+  // The key legend belongs to the page's own collection: under one section of a page (a database Overview's
+  // Tables) it would float between that page's sections.
   const showHints = (wide || (cardsWide && detail !== 'none' && geometry?.mode === 'split')) && desktop && hasRows
-    && detail !== 'none' && enclosingPageSheet === null;
+    && detail !== 'none' && enclosingPageSheet === null && props.titleKind !== 'section';
   const transitionTracks = transition?.kind === 'travel' ? HAPPIER_COLLECTION_TRANSITION_TRACKS.columns : NO_TRACKS;
   // The bar above the rows keeps its height in the table and beside a detail, so opening or closing never moves
   // the rows under it: the table's column titles, or an empty rule beside a detail (the lab's list bar). The

@@ -1843,6 +1843,24 @@ describe('Collection table', () => {
     }
   });
 
+  it('stands grid cards on the page sheet edge, less what the page column already draws', async () => {
+    // A plugin page's column draws its row inset (UISYS-RHYTHM: fills 8, sheets 16, text 20). The grid added its own
+    // whole 16 on top, so Design Home's cards stood at 24 and its section titles at 28 (R6 M-R6-2).
+    for (const columnEdgePx of [0, HAPPIER_COLLECTION_LIST_METRICS.toolsInset]) {
+      const view = mount({ columnEdgePx, presentation: 'grid', detail: 'none' });
+      try {
+        view.measure(700);
+        let insetPx = 0;
+        for (let node: HTMLElement | null = view.query('row:a'); node !== null && node.getAttribute('data-testid') !== 'collection'; node = node.parentElement) {
+          insetPx += (Number.parseFloat(node.style.paddingLeft || '0') || 0) + (Number.parseFloat(node.style.marginLeft || '0') || 0);
+        }
+        expect(columnEdgePx + insetPx).toBe(HAPPIER_PAGE_METRICS.sheetInsetPx);
+      } finally {
+        view.unmount();
+      }
+    }
+  });
+
   it('marks a single-choice grid card by its ring alone, keeping the card own glyph', async () => {
     // A visual picker's chosen card wears the ring; a radio beside it said the same fact twice (Themes library).
     const view = mount({
@@ -3170,6 +3188,14 @@ describe('Collection table', () => {
     expect(created).toBe(0);
     await press(view.query('row:a')!);
     expect(created).toBe(1);
+    view.unmount();
+  });
+
+  it('names no keys under a table that is one section of a page (a database Overview\'s Tables)', () => {
+    // FA-DESIGN-PARITY 12-05: the key legend floated mid-page between the Overview's Tables and its Automations.
+    const view = mount({ title: 'Tables', titleKind: 'section' });
+    view.measure(1440);
+    expect(view.query('collection:hints')).toBeNull();
     view.unmount();
   });
 
