@@ -146,6 +146,14 @@ export const BUILT_IN_ACP_CONFIG: Readonly<Partial<Record<AgentId, BuiltInAcpCon
     transportProfile: 'generic',
     supportsLoadSession: true,
     supportsModes: 'yes',
+    permissionModeMapping: {
+      default: 'default',
+      'read-only': 'default',
+      plan: 'default',
+      // Kimi calls selective approval "yolo" and unattended approval "auto".
+      'safe-yolo': ['yolo', 'default'],
+      yolo: ['auto', 'default'],
+    },
     agentModeIds: ['plan'],
     supportsModels: 'yes',
     promptImageSupport: 'yes',

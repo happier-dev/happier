@@ -51,18 +51,24 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const wire = join(sessionDir, 'agents', 'main', 'wire.jsonl');
     if (!existsSync(wire)) writeFileSync(wire, JSON.stringify({ type: 'metadata', protocol_version: '1.5' }) + '\\n');
   }
-  if (request.method === 'session/prompt' && request.params.prompt.some((entry) => entry.text === 'fixture review')) {
+  const prompt = request.method === 'session/prompt' && request.params.prompt.find((entry) =>
+    entry.text === 'fixture review' || entry.text === 'fixture approval');
+  if (prompt) {
     planPrompt = request;
     const home = process.env.KIMI_CODE_HOME || ${JSON.stringify(join(dir, 'kimi-home'))};
     const wire = join(home, 'sessions', 'fixture-workspace', request.params.sessionId, 'agents', 'main', 'wire.jsonl');
     appendFileSync(wire, JSON.stringify({ type: 'turn.prompt', agentId: 'main', turnId: 1, origin: { kind: 'user' } }) + '\\n');
+    const approval = prompt.text === 'fixture approval';
     send({ method: 'session/request_permission', id: 'plan-review', params: {
       sessionId: request.params.sessionId,
-      toolCall: { toolCallId: '1:plan1', title: 'ExitPlanMode', content: [
+      toolCall: approval ? { toolCallId: '1:approval', title: 'Bash', kind: 'execute' } : { toolCallId: '1:plan1', title: 'ExitPlanMode', content: [
         { type: 'content', content: { type: 'text', text: '# Plan\\nReview fixture' } },
         { type: 'content', content: { type: 'text', text: 'Requesting approval to review the plan' } },
       ] },
-      options: [
+      options: approval ? [
+        { optionId: 'approve_once', kind: 'allow_once', name: 'Approve once' },
+        { optionId: 'reject', kind: 'reject_once', name: 'Reject' },
+      ] : [
         { optionId: 'plan_opt_0', kind: 'allow_once', name: 'Option A' },
         { optionId: 'plan_opt_1', kind: 'allow_once', name: 'Option B' },
         { optionId: 'plan_revise', kind: 'reject_once', name: 'Revise' },

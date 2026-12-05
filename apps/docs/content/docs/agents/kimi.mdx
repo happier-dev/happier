@@ -62,13 +62,15 @@ happier kimi
 
 In the development integration, Kimi Code 2.9.0 or newer can expose **Plan** in the session mode picker. Choose **Plan** before asking Kimi to prepare a plan. When Kimi requests review, use its choices in the plan card. Choose **Revise** to continue planning, or approve an option or choose **Reject and Exit** to return to **Build**.
 
-Happier starts Kimi with native manual approval and applies the Happier permission policy throughout the session. Older Kimi versions continue to run with manual approval and omit the mode picker.
+Choose Kimi’s approval behavior in **Permissions**. **Default** starts Kimi in its native manual approval mode. **Safe YOLO** uses Kimi’s **Ask When Needed** mode, which approves routine actions automatically and still asks when its rules require confirmation. **YOLO** uses Kimi’s **Never Ask** mode, which also skips Kimi’s structured questions. Happier displays the approvals and questions that Kimi sends.
+
+Kimi uses manual approval during **Plan** and for any work it continues in the same turn after plan review. Happier restores your selected approval mode before the next Build prompt. Older Kimi versions can use the native approval modes they advertise even when they do not support the Plan picker.
 
 When Kimi sends a structured question, Happier shows its choices in the session. You can select one or several answers as requested.
 
 ## Background continuations
 
-In the development integration, a continuation started by a background task makes the session active again. Happier displays its output and approvals, then returns to idle after publishing the result. The continuation retains the permission policy of the turn that started its task, even if a later turn uses a different policy.
+In the development integration, a continuation started by a background task makes the session active again. Happier displays its output and approvals, then returns to idle after publishing the result. Happier evaluates host permission requests under the policy of the turn that started the task. Kimi applies its current native approval mode to work running in the main agent, including background continuations.
 
 Cancelling the session stops pending background tasks and active continuations. The same session remains available for another prompt. A detached shell waiting for work does not itself keep the session marked active.
 

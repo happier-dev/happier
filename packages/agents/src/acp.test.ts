@@ -92,7 +92,6 @@ describe('built-in ACP config', () => {
       supportsModels: 'yes',
       mcpServers: 'pass',
     });
-    expect(getBuiltInAcpConfig('kimi')).not.toHaveProperty('permissionModeMapping');
   });
 
   it('keeps first-class Grok provider wiring out of the generic ACP catalog', () => {

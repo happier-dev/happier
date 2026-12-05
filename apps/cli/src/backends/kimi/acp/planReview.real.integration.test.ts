@@ -14,6 +14,53 @@ const executable = process.env.HAPPIER_TEST_KIMI_PLAN_PATH?.trim();
 
 describe.skipIf(!executable || process.platform === 'win32')('Kimi plan review with the official CLI', () => {
     it.each([
+        { permissionMode: 'default', requiresApproval: true },
+        { permissionMode: 'safe-yolo', requiresApproval: false },
+        { permissionMode: 'yolo', requiresApproval: false },
+    ] as const)('lets Kimi decide whether a routine write requires approval in $permissionMode', async ({ permissionMode, requiresApproval }) => {
+        await withTempDir('happier-kimi-native-approvals-', async directory => {
+            const model = await createKimiLoopbackModel(directory, {
+                filesystem: { tool: 'Write', path: 'fixture.txt', content: 'fixture contents' },
+            });
+            const session = new FakePermissionSession();
+            const permissionHandler = new ProviderEnforcedPermissionHandler(session.asApiSessionClient(), {
+                logPrefix: '[Kimi approval fixture]',
+            });
+            permissionHandler.setPermissionMode(permissionMode);
+            const backend = createKimiBackend({
+                cwd: model.workspace,
+                ...createKimiLoopbackEnvironment(model.home, executable!),
+                permissionMode,
+                permissionHandler,
+            });
+            const requests: string[] = [];
+            backend.onMessage((event) => {
+                if (event.type === 'permission-request') requests.push(event.id);
+            });
+            try {
+                if (!(backend instanceof AcpBackend)) throw new Error('Expected shared ACP backend');
+                const { sessionId } = await backend.startSession();
+                await backend.sendPrompt(sessionId, 'Write the isolated fixture file.');
+                const file = join(model.workspace, 'fixture.txt');
+                if (requiresApproval) {
+                    const readRequest = () => Object.entries(session.snapshot().requests ?? {})[0];
+                    await expect.poll(readRequest, { timeout: 10_000 }).toBeDefined();
+                    await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+                    const [id, request] = readRequest()!;
+                    await session.rpcHandlerManager.dispatchPermission({ id, occurrenceId: request.occurrenceId, approved: true });
+                }
+                await backend.waitForResponseComplete();
+                expect(await readFile(file, 'utf8')).toBe('fixture contents');
+                expect(requests).toHaveLength(requiresApproval ? 1 : 0);
+            } finally {
+                await backend.dispose();
+                permissionHandler.reset();
+                await model.close();
+            }
+        });
+    }, 30_000);
+
+    it.each([
         { optionId: 'plan_approve', approved: true, mode: 'default' },
         { optionId: 'plan_revise', approved: false, mode: 'plan' },
         { optionId: 'plan_reject_and_exit', approved: false, mode: 'default' },
@@ -33,7 +80,7 @@ describe.skipIf(!executable || process.platform === 'win32')('Kimi plan review w
             try {
                 if (!(backend instanceof AcpBackend)) throw new Error('Expected shared ACP backend');
                 const { sessionId } = await backend.startSession();
-                expect(backend.getSessionModeState()?.currentModeId).toBe('default');
+                expect(backend.getSessionModeState()?.currentModeId).toBe('auto');
                 await backend.setSessionMode(sessionId, 'plan');
                 await backend.sendPrompt(sessionId, 'Prepare a plan using only the isolated fixture.');
                 const readReview = () => Object.entries(session.snapshot().requests ?? {})
@@ -51,6 +98,10 @@ describe.skipIf(!executable || process.platform === 'win32')('Kimi plan review w
                 await session.rpcHandlerManager.dispatchPermission({ id, occurrenceId: request.occurrenceId, approved, optionId });
                 await backend.waitForResponseComplete();
                 expect(backend.getSessionModeState()?.currentModeId).toBe(mode);
+                if (mode === 'default') {
+                    await backend.clearSessionModeOverride(sessionId);
+                    expect(backend.getSessionModeState()?.currentModeId).toBe('auto');
+                }
             } finally {
                 await backend.dispose();
                 permissionHandler.reset();

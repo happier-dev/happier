@@ -862,8 +862,10 @@ export interface AcpBackendOptions {
   /** False hides and rejects mode controls when the provider's semantics are not supported. */
   sessionModesEnabled?: boolean;
 
-  /** Restrict mode controls to the provider's negotiated, supported workflow modes. */
+  /** Restrict native modes to the negotiated workflow and permission modes supported by the adapter. */
   isSessionModeAllowed?: (modeId: string, agentVersion: string | undefined) => boolean;
+  isWorkflowSessionMode?: (modeId: string) => boolean;
+  resolveBuildSessionModeId?: (advertisedModes: ReadonlyArray<{ id: string }>) => string | null;
 
   projectPlanReview?: (request: RequestPermissionRequest) => Readonly<{
     plan?: string;
@@ -2007,7 +2009,13 @@ export class AcpBackend implements AgentBackend {
             return { outcome: { outcome: 'cancelled' } };
           }
         }
-        const permissionContext = planReview ? EXPLICIT_PROVIDER_PERMISSION_CONTEXT : this.getLivePermissionContext();
+        const modeState = this.sessionModeState;
+        const selectedBuildMode = modeState && this.options.resolveBuildSessionModeId?.(modeState.availableModes);
+        // A provider with delegated approvals can still require a decision under one of its own rules.
+        // Keep that reverse request explicit. Client-side effects such as fs/write_text_file keep their host policy.
+        const permissionContext = planReview || (selectedBuildMode && selectedBuildMode !== this.options.initialSessionModeId)
+          ? EXPLICIT_PROVIDER_PERMISSION_CONTEXT
+          : this.getLivePermissionContext();
         const permissionTurnGeneration = this.turnGeneration;
         const tracksForeground = this.transport.getPermissionRequestScope?.() !== 'session';
         const hasSessionPolicy = !tracksForeground && this.options.permissionHandler !== undefined;
@@ -3069,7 +3077,7 @@ export class AcpBackend implements AgentBackend {
         if (this.options.sessionModesEnabled === false) return;
         const modeId = readCurrentModeId(update);
         if (this.options.isSessionModeAllowed) {
-          if (modeId) this.publishRestrictedSessionMode(modeId);
+          if (modeId) this.publishRestrictedSessionMode(modeId, true);
           return;
         }
         if (modeId && this.sessionModeState) {
@@ -3116,7 +3124,7 @@ export class AcpBackend implements AgentBackend {
         const configOptionsRaw = Array.isArray(configOptionsCandidate) ? configOptionsCandidate : null;
         if (configOptionsRaw && this.options.isSessionModeAllowed) {
           const currentMode = normalizeSessionConfigOptions(configOptionsRaw).find(isAcpModeConfigOptionLike)?.currentValue;
-          if (typeof currentMode === 'string') this.publishRestrictedSessionMode(currentMode);
+          if (typeof currentMode === 'string') this.publishRestrictedSessionMode(currentMode, true);
         }
         if (!configOptionsRaw || !this.reconcileSessionConfigOptions(configOptionsRaw)) return;
         this.emit({
@@ -3242,45 +3250,26 @@ export class AcpBackend implements AgentBackend {
   }
 
   private async initializeSessionControls(sessionResponse: unknown): Promise<void> {
-    const requiredModeId = this.options.initialSessionModeId;
-    let acknowledgedModeId: string | undefined;
-    if (requiredModeId !== undefined) {
-      const modeId = readNonBlankSessionControlIdentifier(requiredModeId);
-      const modes = asRecord(asRecord(sessionResponse)?.modes);
-      const availableModes = Array.isArray(modes?.availableModes) ? modes.availableModes : [];
-      if (!modeId || !availableModes.some((mode) => asRecord(mode)?.id === modeId)) {
-        throw new Error('The provider-required initial session mode was not advertised');
-      }
-      // Require an explicit reset even when the provider already reports this mode.
-      await applyAcpSessionControl(() => this.connection!.peer.setSessionMode({ sessionId: this.acpSessionId!, modeId }));
-      acknowledgedModeId = modeId;
-    }
-    this.seedSessionModesFromSessionResponse(sessionResponse, acknowledgedModeId);
+    await this.initializeSessionMode(sessionResponse);
     this.seedSessionModelsFromSessionResponse(sessionResponse);
     this.seedSessionConfigOptionsFromSessionResponse(sessionResponse);
   }
 
-  private publishRestrictedSessionMode(modeId: string): void {
+  private publishRestrictedSessionMode(modeId: string, observedFromProvider = false): void {
     const state = this.sessionModeState;
     if (!state?.availableModes.some((mode) => mode.id === modeId) || state.currentModeId === modeId) return;
     this.sessionModeState = { ...state, currentModeId: modeId };
+    const isWorkflow = this.options.isWorkflowSessionMode;
+    const completedWorkflow = observedFromProvider && isWorkflow?.(state.currentModeId) && !isWorkflow(modeId);
     this.emit({ type: 'event', name: 'current_mode_update', payload: {
       currentModeId: modeId,
-      ...(modeId === this.options.initialSessionModeId ? { completedModeId: state.currentModeId } : {}),
+      ...(completedWorkflow ? { completedModeId: state.currentModeId } : {}),
     } });
   }
 
-  private seedSessionModesFromSessionResponse(sessionResponse: unknown, acknowledgedModeId?: string): void {
-    if (this.options.sessionModesEnabled === false) return;
-    const response = asRecord(sessionResponse);
-    if (!response) return;
-    const modesRaw = asRecord(response.modes);
-    if (!modesRaw) return;
-
-    const currentModeId = acknowledgedModeId ?? getString(modesRaw, 'currentModeId');
-    const availableModesRaw = Array.isArray(modesRaw.availableModes) ? modesRaw.availableModes : null;
-    if (!currentModeId || !availableModesRaw) return;
-
+  private async initializeSessionMode(sessionResponse: unknown): Promise<void> {
+    const modesRaw = asRecord(asRecord(sessionResponse)?.modes) ?? {};
+    const availableModesRaw = Array.isArray(modesRaw.availableModes) ? modesRaw.availableModes : [];
     const availableModes: SessionMode[] = availableModesRaw
       .map((mode) => asRecord(mode))
       .filter((mode): mode is Record<string, unknown> => Boolean(mode))
@@ -3294,7 +3283,22 @@ export class AcpBackend implements AgentBackend {
       .filter((mode): mode is SessionMode => mode !== null
         && (this.options.isSessionModeAllowed?.(mode.id, this.negotiatedAgentVersion) ?? true));
 
-    if (availableModes.length === 0
+    let currentModeId = getString(modesRaw, 'currentModeId');
+    const requiredModeId = this.options.initialSessionModeId;
+    if (requiredModeId !== undefined) {
+      if (!availableModes.some(({ id }) => id === requiredModeId)) {
+        throw new Error('The provider-required initial session mode was not advertised');
+      }
+      const modeId = this.options.resolveBuildSessionModeId?.(availableModes) ?? requiredModeId;
+      if (!availableModes.some(({ id }) => id === modeId)) {
+        throw new Error('The selected initial session mode was not advertised');
+      }
+      // Explicitly set the admitted approval mode even when the provider reports it on open.
+      await applyAcpSessionControl(() => this.connection!.peer.setSessionMode({ sessionId: this.acpSessionId!, modeId }));
+      currentModeId = modeId;
+    }
+
+    if (this.options.sessionModesEnabled === false || !currentModeId || availableModes.length === 0
       || (this.options.isSessionModeAllowed && !availableModes.some((mode) => mode.id === currentModeId))) return;
 
     this.sessionModeState = { currentModeId, availableModes };
