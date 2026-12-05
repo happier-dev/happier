@@ -7804,6 +7804,8 @@ settingsSession: {
                 neverTitle: '永不',
                 neverSubtitle: '隱藏逐字稿訊息下方的時間戳記。',
             },
+            hideSuggestedRepliesTitle: "回覆後隱藏建議回覆",
+            hideSuggestedRepliesSubtitle: "在代理訊息之後傳送訊息時，移除其回覆按鈕。關閉後將保留所有按鈕。",
             messageActions: {
               groupTitle: '訊息操作',
               groupFooter: '設定逐字稿中的訊息選取與轉送操作。',

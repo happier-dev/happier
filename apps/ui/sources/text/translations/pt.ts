@@ -9214,6 +9214,8 @@ settingsSession: {
           neverTitle: "Nunca",
           neverSubtitle: "Ocultar carimbos de data e hora abaixo das mensagens da transcrição.",
         },
+        hideSuggestedRepliesTitle: "Ocultar respostas sugeridas após responder",
+        hideSuggestedRepliesSubtitle: "Remove os botões de resposta de um agente quando você envia uma mensagem depois. Desative para manter todos visíveis.",
         messageActions: {
           groupTitle: 'Ações de mensagem',
           groupFooter: 'Configure a seleção de mensagens e as ações de encaminhamento na transcrição.',

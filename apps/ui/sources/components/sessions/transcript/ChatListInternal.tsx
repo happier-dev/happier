@@ -9,6 +9,7 @@ import type { Message } from '@/sync/domains/messages/messageTypes';
 import { sync, type SessionViewportAnchorSnapshot } from '@/sync/sync';
 import { useSessionCatchingUpNewer, useSessionTailContiguousBoundary } from '@/sync/store/hooks';
 import { useSessionScreenIsFocused } from '@/components/sessions/shell/useSessionScreenIsFocused';
+import { useSuggestedRepliesAnsweredResolver } from '@/components/sessions/transcript/suggestedReplies';
 import { useSessionActionFieldOptionsForRowHeight } from '@/components/sessions/actions/useSessionActionFieldOptions';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useTranscriptMotionConfig } from '@/components/sessions/transcript/motion/useTranscriptMotionConfig';
@@ -676,6 +677,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
     // `useSetting('backendEnabledByTargetKey')` subscription, no machine-capabilities snapshot — and
     // its result identity is keyed on the enabled-agent list, so it does not churn the transcript.
     const resolveActionDraftFieldOptions = useSessionActionFieldOptionsForRowHeight();
+    const resolveSuggestedRepliesAnswered = useSuggestedRepliesAnsweredResolver(props.sessionId);
     const [scrollPin, setScrollPin] = React.useState<TranscriptScrollPinState>(() => ({
         isPinned: resolveSessionEntryViewportState(readSessionViewportForEntry(props.sessionId)).shouldFollowBottom,
         newActivityCount: 0,
@@ -1249,6 +1251,7 @@ export const ChatListInternal = React.memo((props: ChatListInternalProps) => {
         rendererKind: mainTranscriptRendererSelection.renderer.kind,
         renderWindowIndexMapRef,
         resolveActionDraftFieldOptions,
+        resolveSuggestedRepliesAnswered,
         resolveThinkingExpanded,
         rowFontScaleKey: resolveFontScaleKey(),
         rowWidthBucket: listLayoutWidthBucket,

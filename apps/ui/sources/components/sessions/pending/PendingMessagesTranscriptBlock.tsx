@@ -53,11 +53,34 @@ import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestrati
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { useTemporaryCopyFeedback } from '@/components/ui/copy/useTemporaryCopyFeedback';
 import { setClipboardStringSafe } from '@/utils/ui/clipboard';
+import { SessionMessageMedia } from '@/components/sessions/sessionMedia/SessionMessageMedia';
+import { parseSessionMediaMessageMeta } from '@/sync/domains/sessionMedia/sessionMediaMessageMeta';
+import { readPendingMessageMeta, resolvePendingMessageDisplayText } from './pendingMessageDisplayText';
 
 function getPendingText(message: PendingMessage | DiscardedPendingMessage): string {
-    const raw = (message.displayText ?? message.text) ?? '';
-    return String(raw);
+    return resolvePendingMessageDisplayText(message);
 }
+
+/** The queued utterance's attachments, painted by the same owner as its committed row. */
+const PendingMessageMedia = React.memo(function PendingMessageMedia(props: Readonly<{
+    sessionId: string;
+    meta: unknown;
+    canOpenFiles: boolean;
+    canPreviewMedia: boolean;
+}>) {
+    const media = React.useMemo(() => parseSessionMediaMessageMeta(props.meta), [props.meta]);
+    if (media.inlineImages.length === 0 && media.unavailableMedia.length === 0 && media.legacyAttachments === null) {
+        return null;
+    }
+    return (
+        <SessionMessageMedia
+            sessionId={props.sessionId}
+            media={media}
+            canOpenFiles={props.canOpenFiles}
+            canPreviewMedia={props.canPreviewMedia}
+        />
+    );
+});
 
 async function copyPendingMessageText(message: PendingMessage | DiscardedPendingMessage): Promise<boolean> {
     const text = getPendingText(message).trim();
@@ -166,6 +189,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     pendingMessages: PendingMessage[];
     discardedMessages: DiscardedPendingMessage[];
     onEditPendingMessage?: (request: PendingMessageEditRequest) => void | Promise<void>;
+    /** Transcript interaction capabilities, as the committed row receives them. Absent = fail closed. */
+    canOpenFiles?: boolean;
+    canPreviewMedia?: boolean;
     /**
      * The painted height of one queued utterance's message bubble, reported on every layout of a
      * FULLY painted bubble. The transcript carries it to the committed row that replaces this one
@@ -176,6 +202,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const contentMaxWidth = useLayoutMaxWidth();
+    const canOpenFiles = props.canOpenFiles === true;
+    const canPreviewMedia = props.canPreviewMedia === true;
     const session = useSession(props.sessionId);
     const pendingInputServerId = session?.serverId ?? resolvePreferredServerIdForSessionId(props.sessionId);
     const serverFeaturesSnapshot = useServerFeaturesSnapshotForServerId(pendingInputServerId ?? null, {
@@ -810,6 +838,12 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                     {text}
                                 </Text>
                             )}
+                            <PendingMessageMedia
+                                sessionId={props.sessionId}
+                                meta={readPendingMessageMeta(message)}
+                                canOpenFiles={canOpenFiles}
+                                canPreviewMedia={canPreviewMedia}
+                            />
                             {isCollapsible ? (
                                 <Pressable
                                     onPress={(e: any) => {
@@ -1050,6 +1084,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             />
         );
     }, [
+        canOpenFiles,
+        canPreviewMedia,
         canSteerNow,
         canReorderPendingMessages,
         paintsMessageActionRow,
@@ -1174,6 +1210,12 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             <Text numberOfLines={collapsedLines} style={{ color: theme.colors.text.primary, ...Typography.default() }}>
                                 {text}
                             </Text>
+                            <PendingMessageMedia
+                                sessionId={props.sessionId}
+                                meta={readPendingMessageMeta(message)}
+                                canOpenFiles={canOpenFiles}
+                                canPreviewMedia={canPreviewMedia}
+                            />
                             <Text style={{ marginTop: 6, color: theme.colors.text.secondary, fontSize: 12, ...Typography.default('semiBold') }}>
                                 {t('session.pendingMessages.discarded.label')}
                             </Text>
@@ -1233,6 +1275,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             />
         );
     }, [
+        canOpenFiles,
+        canPreviewMedia,
         canSteerNow,
         collapsedLines,
         hoveredMessageId,

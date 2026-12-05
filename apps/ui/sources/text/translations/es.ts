@@ -9101,6 +9101,8 @@ settingsSession: {
           neverTitle: "Nunca",
           neverSubtitle: "Oculta marcas de tiempo debajo de los mensajes de la transcripción.",
         },
+        hideSuggestedRepliesTitle: "Ocultar respuestas sugeridas al responder",
+        hideSuggestedRepliesSubtitle: "Quita los botones de respuesta de un agente cuando envías un mensaje después. Desactívalo para mantenerlos todos visibles.",
         messageActions: {
           groupTitle: 'Acciones de mensajes',
           groupFooter: 'Configura la selección de mensajes y las acciones de reenvío en la transcripción.',

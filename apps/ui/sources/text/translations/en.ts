@@ -8666,6 +8666,8 @@ settingsSession: {
                 neverTitle: 'Never',
                 neverSubtitle: 'Hide timestamps under transcript messages.',
             },
+            hideSuggestedRepliesTitle: "Hide suggested replies after you reply",
+            hideSuggestedRepliesSubtitle: "Remove an agent's reply buttons once you send a message after it. Turn off to keep every set visible.",
             messageActions: {
             groupTitle: 'Message actions',
             groupFooter: 'Configure the message selection and forwarding actions in the transcript.',

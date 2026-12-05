@@ -8854,6 +8854,8 @@ settingsSession: {
         neverTitle: "从不",
         neverSubtitle: "隐藏会话记录消息下方的时间戳。",
       },
+      hideSuggestedRepliesTitle: "回复后隐藏建议回复",
+      hideSuggestedRepliesSubtitle: "在代理消息之后发送消息时，移除其回复按钮。关闭后将保留所有按钮。",
       messageActions: {
         groupTitle: '消息操作',
         groupFooter: '配置转录中的消息选择和转发操作。',

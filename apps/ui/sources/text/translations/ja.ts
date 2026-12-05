@@ -9348,6 +9348,8 @@ settingsSession: {
           neverTitle: "表示しない",
           neverSubtitle: "トランスクリプトメッセージの下のタイムスタンプを非表示にします。",
         },
+        hideSuggestedRepliesTitle: "返信後に提案された返信を隠す",
+        hideSuggestedRepliesSubtitle: "エージェントの返信ボタンは、その後にメッセージを送信すると消えます。オフにするとすべて表示されたままになります。",
         messageActions: {
           groupTitle: 'メッセージ操作',
           groupFooter: 'トランスクリプトでのメッセージ選択と転送操作を設定します。',

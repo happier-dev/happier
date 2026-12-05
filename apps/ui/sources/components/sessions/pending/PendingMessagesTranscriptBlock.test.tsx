@@ -252,6 +252,11 @@ vi.mock('@/components/ui/scroll/useScrollEdgeFades', () => ({
     }),
 }));
 
+// Genuine boundary: thumbnails are read from the session machine over RPC.
+vi.mock('@/components/sessions/files/content/imagePreview/useSessionImagePreview', () => ({
+    useSessionImagePreview: () => ({ status: 'loaded', uri: 'blob:preview', svgXml: null, error: null }),
+}));
+
 vi.mock('@/components/ui/layout/layout', () => ({
     layout: { maxWidth: 800, headerMaxWidth: 800 },
     useLayoutMaxWidth: () => 800,
@@ -524,6 +529,47 @@ describe('PendingMessagesTranscriptBlock', () => {
             text: 'hello\nworld',
         }));
         expect(modalPrompt).not.toHaveBeenCalled();
+    });
+
+    it('keeps the uploaded attachments of a queued message visible, as its committed row will paint them', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const attachmentsBlock = 'Attachments:\n[attachments]\n- .happier/uploads/u1/shot.png (image/png)\n[/attachments]';
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1',
+            pendingMessages: [{
+                id: 'p1',
+                // A server-replayed image-only send: no typed text, so no display form survives.
+                text: attachmentsBlock,
+                displayText: undefined,
+                createdAt: 0,
+                updatedAt: 0,
+                localId: 'p1',
+                source: 'server_pending',
+                rawRecord: {
+                    role: 'user',
+                    content: { type: 'text', text: attachmentsBlock },
+                    meta: {
+                        happier: {
+                            kind: 'attachments.v1',
+                            payload: {
+                                attachments: [
+                                    { name: 'shot.png', path: '.happier/uploads/u1/shot.png', mimeType: 'image/png', sizeBytes: 10 },
+                                    { name: 'notes.pdf', path: '.happier/uploads/u1/notes.pdf', mimeType: 'application/pdf', sizeBytes: 20 },
+                                ],
+                            },
+                        },
+                    },
+                },
+            }],
+            discardedMessages: [],
+            canOpenFiles: true,
+            canPreviewMedia: true,
+        }));
+
+        expect(screen.findByTestId('message-session-media-inline-image:.happier/uploads/u1/shot.png')).toBeTruthy();
+        expect(screen.findByTestId('message-attachments-row')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('notes.pdf');
+        expect(screen.getTextContent()).not.toContain('[attachments]');
     });
 
     it('renders a per-message pending affordance label', async () => {
