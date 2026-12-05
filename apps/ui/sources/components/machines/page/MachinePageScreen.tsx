@@ -51,8 +51,8 @@ import { selectMachineNavigationItem, useMachinePageNavigation } from './machine
 import { resolveMachineNavigationCustomizer } from './machineNavigationCustomizer';
 import { MachinePhonePageStrip } from './MachinePhonePageStrip';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
-import { PhoneDestinationBackLine, usePageBackControl } from '@/components/ui/layout/usePageBackControl';
+import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
+import { usePageBackControl } from '@/components/ui/layout/usePageBackControl';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { machinesIndexHref } from './machinePageHref';
 
@@ -172,7 +172,10 @@ export function MachinePageScreen() {
     const inheritedBack = useNavigationBackControl();
     const goToMachines = React.useCallback(() => safeRouterBack({ router, fallbackHref: machinesIndexHref(door) }), [router, door]);
     const phoneBack = usePageBackControl('machine-page-back', goToMachines);
-    const backLine = phone && !inheritedBack ? <PhoneDestinationBackLine control={phoneBack} /> : null;
+    // The header draws it on its Back line above the name, which "⋯" ends when it is the header's only control (lab b6/390).
+    const headerBack = phone && !inheritedBack ? phoneBack : null;
+    const withHeaderBack = (header: React.ReactNode) => headerBack
+        ? <NavigationBackChromeProvider control={headerBack}>{header}</NavigationBackChromeProvider> : header;
     const cockpit = isMobileWorkspaceCockpitEnabled({ deviceType, mobileWorkspaceExperience: useSetting('mobileWorkspaceExperienceV1') });
     const scope = useActiveServerAccountScope(serverId);
     // Every tab is a page the column Action selects; a folded tab is never in the bar and opens under its parent,
@@ -226,8 +229,7 @@ export function MachinePageScreen() {
             <>
                 <Stack.Screen options={screenOptions} />
                 <ItemList pageColumn={MACHINE_PAGE_COLUMN}>
-                    {backLine}
-                    <MachinePageHeader target={target} managedIdentity={null} renaming={false} onRename={rename.start} tab={tab.entry.id} />
+                    {withHeaderBack(<MachinePageHeader target={target} managedIdentity={null} renaming={false} onRename={rename.start} tab={tab.entry.id} />)}
                     <ItemGroup surface="none">
                         {target.isHydratingMachine || target.namePending ? (
                             <SurfaceStateCard testID="machine-detail-loading" kind="loading" title={t('common.loading')} />
@@ -247,8 +249,7 @@ export function MachinePageScreen() {
     const pushedOnPhone = phone && isMachinePageTabPushed(tab.params);
     const chrome = pushedOnPhone ? <>{rename.editor}</> : (
         <>
-            {backLine}
-            <ManagedMachinePageHeader target={target} managedEnrolled={managedEnrolled} renaming={rename.saving} onRename={rename.start} tab={tab.entry.id} />
+            {withHeaderBack(<ManagedMachinePageHeader target={target} managedEnrolled={managedEnrolled} renaming={rename.saving} onRename={rename.start} tab={tab.entry.id} />)}
             {arrival === arrivalTarget ? <MachineArrivalHardening key={arrivalTarget} testID="machine-page.arrival-hardening"
                 serverId={serverId} machineId={machineId} machineName={machineName} /> : null}
             {cockpit ? <MachinePhonePageStrip model={navigation.model} onSelect={onSelectPage} /> : tabs.length > 1 ? (
