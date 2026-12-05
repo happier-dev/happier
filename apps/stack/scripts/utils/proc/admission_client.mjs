@@ -376,7 +376,8 @@ export async function runAdmittedTask({ root, className, floorKiB, machine,
                   try { decision = JSON.parse(line); } catch { return; }
                   if (decision?.kind !== 'slot-stalled' || decision.slotId !== admittedDuration?.slotId
                     || !payload || payloadSettled || cancellation.signal.aborted
-                    || !Number.isSafeInteger(decision.idleForMs) || !Number.isSafeInteger(decision.learnedMaxMs)) return;
+                    || !Number.isSafeInteger(decision.idleForMs)
+                    || (decision.learnedMaxMs !== null && !Number.isSafeInteger(decision.learnedMaxMs))) return;
                   const error = new StalledAdmission(
                     `no Vitest progress for ${decision.idleForMs}ms (learned class maximum ${decision.learnedMaxMs}ms)`);
                   console.error(`[preferred-execution] ${error.code}: ${error.message}`);

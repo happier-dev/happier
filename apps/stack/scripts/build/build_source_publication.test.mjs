@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import fs, { existsSync } from 'node:fs';
@@ -22,6 +23,53 @@ async function completedBundle(stacksRoot, name, completedMs = Date.now(), sourc
   await utimes(recordPath, completedMs / 1000, completedMs / 1000);
   return { directory, entrypoint };
 }
+
+test('maintenance evaluates agent QA legacy bundles and preserves selection, previous and open readers',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-qa-runtime-retention-' });
+    const stacksRoot = fixture.path('stacks');
+    const sourceRoot = join(stacksRoot, 'agent-qa-retention', 'source-runtime');
+    const bundles = {};
+    for (const [index, name] of ['obsolete', 'opened', 'previous', 'selected'].entries()) {
+      const directory = join(sourceRoot, `bundle-${name}`);
+      await mkdir(directory, { recursive: true });
+      const entrypoint = join(directory, 'entry.mjs');
+      await writeFile(entrypoint, 'export const ready = true;');
+      await writeFile(join(directory, 'source-bundle.json'), JSON.stringify({ component: 'server', entrypoint }));
+      await utimes(join(directory, 'source-bundle.json'), index + 1, index + 1);
+      bundles[name] = { directory, entrypoint };
+    }
+    await writeFile(join(sourceRoot, 'selected-server.json'), JSON.stringify(bundles.selected));
+    const handle = await open(bundles.opened.entrypoint);
+    t.after(() => handle.close());
+    const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
+    const preview = await reclaimSourceBundles({ stacksRoot });
+    assert.ok(preview.stacks.some(row => row.stack === 'agent-qa-retention'));
+    assert.equal(existsSync(bundles.obsolete.directory), true);
+    await reclaimSourceBundles({ stacksRoot, dryRun: false });
+    assert.equal(existsSync(bundles.obsolete.directory), false);
+    for (const name of ['selected', 'previous', 'opened']) assert.equal(existsSync(bundles[name].directory), true, name);
+    await reclaimSourceBundles({ stacksRoot, dryRun: false });
+    assert.equal(existsSync(bundles.previous.directory), true, 'repeat maintenance keeps the fallback');
+  });
+
+test('agent QA shared selections keep one preceding runtime after rollback settlement',
+  { skip: process.platform !== 'linux' }, async t => {
+    const fixture = await createTempFixture(t, { prefix: 'hstack-shared-qa-previous-' });
+    const stacksRoot = fixture.path('stacks');
+    const stackBaseDir = join(stacksRoot, 'agent-qa-shared');
+    const obsolete = await completedBundle(stacksRoot, 'obsolete', 1000);
+    const previous = await completedBundle(stacksRoot, 'previous', 2000);
+    const selected = await completedBundle(stacksRoot, 'selected', 3000);
+    await mkdir(join(stackBaseDir, 'source-runtime'), { recursive: true });
+    await writeRunningStackState(t, stackBaseDir);
+    await writeFile(join(stackBaseDir, 'source-runtime/selected-server.json'), JSON.stringify(selected));
+    const { reclaimSourceBundles } = await import('./build_source_runtime.mjs');
+    await reclaimSourceBundles({ stacksRoot, dryRun: false });
+    assert.equal(existsSync(previous.directory), true, 'the previous completed runtime remains available');
+    assert.equal(existsSync(selected.directory), true);
+    assert.equal(existsSync(obsolete.directory), false);
+  });
 
 test('reload settlement reclaims retired bundles but retains selections, rollback, builds and open files',
   { skip: process.platform !== 'linux' }, async t => {

@@ -223,7 +223,7 @@ test('reports idle admitted jobs without flagging slow busy jobs or releasing sl
   await idle.release();
 });
 
-test('a silent finite Vitest job in ordinary validation yields its admission only after progress stops', { ...linux, timeout: 12_000 }, async t => {
+for (const learnedHistory of [true, false]) test(`a silent finite Vitest job ${learnedHistory ? 'with' : 'without'} duration history settles only after progress stops`, { ...linux, timeout: 12_000 }, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   t.mock.timers.enable({ apis: ['setInterval'] });
@@ -231,7 +231,7 @@ test('a silent finite Vitest job in ordinary validation yields its admission onl
   const { root } = await fixture(t, { readSlotCpuUsageUsec: () => cpuUsec });
   const minute = 60_000;
   const history = JSON.stringify(['validation', '.', 'vitest', []]);
-  await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [history]: [20 * minute] }));
+  if (learnedHistory) await writeFile(join(root, 'identity-durations.json'), JSON.stringify({ [history]: [20 * minute] }));
   const vitest = join(root, 'vitest');
   const ready = join(root, 'ready');
   const stopped = join(root, 'stopped');
@@ -273,17 +273,17 @@ setInterval(() => {}, 1e6);
     assert.equal((await requestAdmissionSample(root)).waitingCount, 1);
     assert.ok(!stderr.includes('HSTACK_ADMISSION_STALLED'));
 
-    // The final burst was at minute 46. Twice the learned maximum still preserves it.
-    advance(40);
+    // The final burst was at minute 46; less than thirty idle minutes preserves it.
+    advance(29);
     assert.equal((await requestAdmissionSample(root)).activeCount, 1);
     // Fewer than one CPU burst per sample can still produce real runner output.
     const output = once(child.stdout, 'data', { signal: t.signal });
     process.kill(Number(await readFile(ready, 'utf8')), 'SIGUSR2');
     assert.match(String((await output)[0]), /test progress/);
     await requestAdmissionSample(root);
-    advance(40);
+    advance(29);
     assert.equal((await requestAdmissionSample(root)).activeCount, 1);
-    advance(1);
+    advance(2);
     assert.deepEqual(await once(child, 'close', { signal: t.signal }), [124, null]);
     assert.match(stderr, /HSTACK_ADMISSION_STALLED/);
     await waiter.admit();

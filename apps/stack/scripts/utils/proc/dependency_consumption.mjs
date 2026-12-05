@@ -7,6 +7,7 @@ import { observePidLiveness } from './pids.mjs';
 import { readJsonOwnerLockSnapshot, isJsonOwnerFileLockActive, JSON_OWNER_FILE_LOCK_BUSY_ERROR_CODE } from './jsonOwnerFileLock.mjs';
 import { createWorkspaceBuildWaitNotifier } from './workspaceBuildWaitNotifier.mjs';
 import { pruneDependencyGenerations, readCurrentDependencyGeneration } from './dependency_generations.mjs';
+import { writeJsonAtomicSync } from '../fs/json.mjs';
 
 const readers = new AsyncLocalStorage();
 const custodyVariable = 'HAPPIER_BUILD_DEPENDENCY_CUSTODY';
@@ -90,7 +91,7 @@ export async function withDependencyReadLock({ lockPath, installDir, env, signal
     for (;;) {
       signal?.throwIfAborted();
       const snapshot = observer.capture(readGate);
-      writeFileSync(recordPath, JSON.stringify({ pid: process.pid, ...(generation ? { generation } : {}) }), { flag: 'wx' });
+      writeJsonAtomicSync(recordPath, { pid: process.pid, ...(generation ? { generation } : {}) });
       // A finite checkout build must enter before the writer's turn. The
       // writer can then drain those builds while ordinary readers still enter.
       if (!isJsonOwnerFileLockActive(lockPath, { staleAfterMs: DEPENDENCY_LOCK_STALE_AFTER_MS })

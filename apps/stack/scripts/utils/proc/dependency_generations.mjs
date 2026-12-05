@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, unlinkSync } from 'node:fs';
 import { lstat, mkdir, readdir, readlink, rename, rm, symlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import { observePidLiveness } from './pids.mjs';
 import { collectWorkspacePackageJsonPaths } from './workspace_package_manifests.mjs';
+import { writeJsonAtomicSync } from '../fs/json.mjs';
 
 // Atomic dependency installs (owner ruling 2026-11-17). Each installation is a
 // generation: a shadow workspace under `<root>/.happier/deps/node_modules/<generation>/`
@@ -243,19 +244,20 @@ export function retainDependencyGeneration(readersDir, generation, pids) {
   const paths = [];
   for (const pid of pids) {
     const path = join(readersDir, `retain-${pid}-${randomUUID()}.json`);
-    writeFileSync(path, JSON.stringify({ pid, generation }), { flag: 'wx' });
+    writeJsonAtomicSync(path, { pid, generation });
     paths.push(path);
   }
   return paths;
 }
 
-function readReaderRecords(readersDir) {
+function readReaderRecords(readersDir, { dryRun = false } = {}) {
   const records = [];
   for (const name of readdirSync(readersDir, { withFileTypes: false }).filter(entry => /^reader-\d+-/.test(entry) || RETENTION_RECORD.test(entry))) {
     try {
       const record = JSON.parse(readFileSync(join(readersDir, name), 'utf8'));
+      if (!record || typeof record !== 'object') continue;
       if (observePidLiveness(record.pid).status !== 'dead') records.push(record);
-      else if (RETENTION_RECORD.test(name)) unlinkSync(join(readersDir, name));
+      else if (!dryRun && RETENTION_RECORD.test(name)) unlinkSync(join(readersDir, name));
     } catch (error) { if (error.code !== 'ENOENT' && !(error instanceof SyntaxError)) throw error; }
   }
   return records;
@@ -271,23 +273,26 @@ export function readRegisteredDependencyProcesses(readersDir) {
 /** Remove every generation no live record names, except the current one. A
  * record pins only the generation it registered on, never the newer ones (a
  * long-running Stack pinned all 18 on 2026-11-18); a writer pins the generation
- * it is installing the same way. A reader record without a generation (an older
- * client) retains all of them. Returns the removed names. */
-export async function pruneDependencyGenerations(installDir, { readersDir }) {
+ * it is installing the same way. Incomplete records cannot name a generation
+ * and do not retain unrelated installations. Returns the removed names. */
+export async function pruneDependencyGenerations(installDir, { readersDir, dryRun = false }) {
   const container = resolveDependencyGenerationContainer(installDir);
   const current = readCurrentDependencyGeneration(installDir);
   if (current === null) return [];
   const entries = await readdir(container).catch(error => error.code === 'ENOENT' ? [] : Promise.reject(error));
   if (entries.every(entry => entry === current)) return [];
   let records;
-  try { records = readReaderRecords(readersDir); }
+  try { records = readReaderRecords(readersDir, { dryRun }); }
   catch (error) { if (error.code === 'ENOENT') records = []; else throw error; }
-  if (records.some(record => typeof record.generation !== 'string')) return [];
-  const retained = new Set(records.map(record => record.generation));
+  const retained = new Set(records.flatMap(record => typeof record.generation === 'string' ? [record.generation] : []));
   const removed = [];
   for (const entry of entries) {
     const stale = entry.startsWith('.trash-');
     if (!stale && (!GENERATION_NAME.test(entry) || entry === current || retained.has(entry))) continue;
+    if (dryRun) {
+      if (!stale) removed.push(entry);
+      continue;
+    }
     // Rename first: a removal interrupted midway leaves only trash, never a
     // half-deleted generation under its own name.
     const trash = stale ? join(container, entry) : join(container, `.trash-${entry}`);

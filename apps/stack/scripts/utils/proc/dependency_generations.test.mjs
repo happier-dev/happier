@@ -351,3 +351,28 @@ test('a Stack process started on the checkout keeps the generation it started on
   await dependencies.withDependencyConsumption({ installDir, env }, async () => {});
   assert.deepEqual((await readdir(container)).length, 1);
 });
+
+
+test('malformed readers do not retain all generations and dead holders release their generation', async t => {
+  const { fixture, installDir } = await setup(t);
+  const { pruneDependencyGenerations, retainDependencyGeneration, createDependencyGeneration } = await import('./dependency_generations.mjs');
+  await moveInPlaceInstallationIntoGeneration(installDir);
+  const readersDir = fixture.path('readers');
+  await mkdir(readersDir);
+  const live = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)']);
+  t.after(() => live.kill());
+  const pinned = await createDependencyGeneration(installDir);
+  retainDependencyGeneration(readersDir, pinned.name, [live.pid]);
+  await writeFile(join(readersDir, `reader-${process.pid}-empty.json`), '');
+  await writeFile(join(readersDir, `reader-${process.pid}-null.json`), 'null');
+  await writeFile(join(readersDir, `reader-${process.pid}-old.json`), JSON.stringify({ pid: process.pid }));
+  const stale = await createDependencyGeneration(installDir);
+  assert.deepEqual(await pruneDependencyGenerations(installDir, { readersDir, dryRun: true }), [stale.name]);
+  assert.equal(existsSync(stale.genRoot), true, 'dry-run leaves the obsolete generation intact');
+  assert.deepEqual(await pruneDependencyGenerations(installDir, { readersDir }), [stale.name]);
+  assert.equal(existsSync(pinned.genRoot), true);
+  const exited = once(live, 'exit');
+  live.kill();
+  await exited;
+  assert.deepEqual(await pruneDependencyGenerations(installDir, { readersDir }), [pinned.name]);
+});

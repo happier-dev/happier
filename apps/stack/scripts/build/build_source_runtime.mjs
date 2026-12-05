@@ -54,6 +54,28 @@ export { readWorkspacePackages, resolveWorkspaceSource } from '../../../../packa
 
 const SHARED_SOURCE_INPUT_MANIFEST = '.source-runtime-shared-inputs.json';
 
+/** Own only this preparation's allocations, including explicit worker exits. */
+export async function withSourceRuntimeStaging(sourceRoot, prepare) {
+  const directories = [];
+  const cleanup = () => {
+    for (const directory of directories) {
+      try { removeOwnedDirectorySync(directory); }
+      catch (error) { console.error(`[source-runtime] staging cleanup failed (${error.code ?? error.message})`); }
+    }
+  };
+  process.once('exit', cleanup);
+  try {
+    return await prepare(async prefix => {
+      const directory = await mkdtemp(join(sourceRoot, prefix));
+      directories.push(directory);
+      return directory;
+    });
+  } finally {
+    process.off('exit', cleanup);
+    cleanup();
+  }
+}
+
 function logSourceRuntimePhase(component, phase, started, status, logger = console) {
   logger.error(`[source-bundle] phase=${phase} elapsedMs=${Math.round(performance.now() - started)} component=${component}${status ? ` status=${status}` : ''}`);
 }
@@ -567,6 +589,8 @@ async function retireSourceCandidates({ stacksRoot, bundleRoot, candidates, dryR
         || !sameSourceRetentionStat(completion, candidate.completion ?? null)
         || (candidate.fingerprint && isWorkspaceBundleLockActive(sourceBundleBuildLockPath(bundleRoot, candidate.fingerprint), { staleAfterMs: Infinity }))
         || references.some(path => path === canonicalDirectory || path.startsWith(canonicalDirectory + sep))
+        || (candidate.runtimeStack && canonicalSourceReferences(stacks.get(candidate.runtimeStack)?.references ?? [])
+          .some(path => path === canonicalDirectory || path.startsWith(canonicalDirectory + sep)))
         || (candidate.privateStack && privateSourceRecordRetains(candidate.directory, stacks.get(candidate.privateStack))));
       if (!info || retained) {
         if (candidate.result) {
@@ -602,6 +626,8 @@ async function retainSourceBundles({ stacksRoot, bundleRoot, newest, dryRun = fa
   const references = [newest];
   const candidates = [];
   const privateWeb = [];
+  const runtimeStacks = [];
+  const completedRuntimes = [];
   const newestBuilt = new Map();
   // Completion and selection share publication custody. Allocation names bind
   // unfinished graphs to existing fingerprint custody, so cancellation leaves
@@ -629,6 +655,9 @@ async function retainSourceBundles({ stacksRoot, bundleRoot, newest, dryRun = fa
     // independently and must not make an older product the newest fallback.
     const createdMs = completion.mtimeMs;
     const component = record.component ?? (record.cliDir ? 'daemon' : 'server');
+    if (!entry.name.startsWith('.retired-') && (component === 'server' || component === 'daemon')) {
+      completedRuntimes.push({ directory, createdMs, component, serverComponent: record.serverComponent, dbProvider: record.dbProvider });
+    }
     // Interrupted retirement remains ordinary cleanup input, never a reusable
     // product or a replacement for the newest completed fallback.
     // Overlay builds are retained by their declaring Stack's selection. Keep
@@ -656,19 +685,56 @@ async function retainSourceBundles({ stacksRoot, bundleRoot, newest, dryRun = fa
     const records = await readSourceRetentionStack(stackBaseDir);
     const { active, sharedReferences } = records;
     references.push(...sharedReferences);
+    if (reclaimShared && active && entry.name.startsWith('agent-qa-')) {
+      // Shared products are content-addressed, not owned by one consumer.
+      // Each live QA selection retains its closest completed predecessor of
+      // the same service shape; other consumers share those same directories.
+      for (const path of canonicalSourceReferences(readSourceSelectionPaths(stackBaseDir))) {
+        const selected = completedRuntimes.find(candidate => path === candidate.directory || path.startsWith(candidate.directory + sep));
+        if (!selected) continue;
+        let previous;
+        for (const candidate of completedRuntimes) {
+          if (candidate.component !== selected.component || candidate.serverComponent !== selected.serverComponent
+            || candidate.dbProvider !== selected.dbProvider || candidate.createdMs >= selected.createdMs) continue;
+          if (!previous || candidate.createdMs > previous.createdMs) previous = candidate;
+        }
+        if (previous) references.push(previous.directory);
+      }
+    }
     if (existsSync(sourceRoot)) {
       const entries = await readdir(sourceRoot, {withFileTypes:true});
       // Maintenance nominates only its exact private stacks; ordinary
       // publication keeps the existing runtime-bundle retention scope.
-      if (!privateStackNames) for (const bundle of entries) {
+      const maintenanceRuntime = reclaimShared && entry.name.startsWith('agent-qa-');
+      const stackRuntimeCandidates = [];
+      if (!privateStackNames || maintenanceRuntime) for (const bundle of entries) {
         if (bundle.isDirectory() && /^(?:\.retired-)?bundle-/.test(bundle.name)) {
           const directory = join(sourceRoot, bundle.name);
           const info = sourceRetentionStat(directory);
           if (!info) continue;
           const completion = sourceRetentionStat(join(directory, 'source-bundle.json'));
           const record = completion && readSourceRetentionRecord(join(directory, 'source-bundle.json'));
-          candidates.push({ directory, info, completion, fingerprint: record?.reuseFingerprint });
+          const candidate = { directory, info, completion, fingerprint: record?.reuseFingerprint,
+            ...(maintenanceRuntime ? { runtimeStack: stackBaseDir } : {}) };
+          candidates.push(candidate);
+          if (maintenanceRuntime && record) stackRuntimeCandidates.push({ ...candidate,
+            component: record.component ?? (record.cliDir ? 'daemon' : 'server') });
         }
+      }
+      if (maintenanceRuntime) {
+        // Legacy private runtime products have no shared pool fallback. Keep
+        // the selection and one completed predecessor for each service role.
+        const selected = canonicalSourceReferences(records.references).filter(path => path.startsWith(realpathSync(sourceRoot) + sep));
+        references.push(...selected);
+        const previous = new Map();
+        for (const candidate of stackRuntimeCandidates) {
+          if (basename(candidate.directory).startsWith('.retired-')) continue;
+          if (selected.some(path => path === candidate.directory || path.startsWith(candidate.directory + sep))) continue;
+          const incumbent = previous.get(candidate.component);
+          if (!incumbent || candidate.completion.mtimeMs > incumbent.completion.mtimeMs) previous.set(candidate.component, candidate);
+        }
+        references.push(...[...previous.values()].map(candidate => candidate.directory));
+        runtimeStacks.push({ stack: entry.name, runtimeRoots: stackRuntimeCandidates.length, active });
       }
       if (privateStackNames && !privateStackNames.includes(entry.name)) continue;
       const names = entries.filter(bundle => bundle.isDirectory() && /^(?:\.retired-)?web-/.test(bundle.name)).map(bundle => bundle.name);
@@ -712,19 +778,20 @@ async function retainSourceBundles({ stacksRoot, bundleRoot, newest, dryRun = fa
     .filter(candidate => !isPinned(candidate.directory));
   // Reuse the filesystem reclamation owner's descriptor, mapping and inode
   // observation: a live reader need not name its open bundle in argv.
-  const sharedNominations = nominations.filter(candidate => dirname(candidate.directory) === bundleRoot);
-  if (process.platform !== 'linux') nominations = nominations.filter(candidate => dirname(candidate.directory) !== bundleRoot);
-  else if (sharedNominations.length) {
+  if (process.platform !== 'linux') nominations = [];
+  else if (nominations.length) {
     const qualified = new Set();
-    const observation = reapHistoricalTempRoots(bundleRoot, '/proc', {
-      candidateNames: sharedNominations.map(candidate => basename(candidate.directory)),
-      minimumAgeMs: null, dryRun: true,
-      retainCandidate: directory => { qualified.add(directory); return false; },
-    });
-    if (observation.observationUnavailable) return { observationUnavailable: true, stacks: [] };
-    nominations = nominations.filter(candidate => dirname(candidate.directory) !== bundleRoot || qualified.has(candidate.directory));
+    for (const parent of new Set(nominations.map(candidate => dirname(candidate.directory)))) {
+      const observation = reapHistoricalTempRoots(parent, '/proc', {
+        candidateNames: nominations.filter(candidate => dirname(candidate.directory) === parent).map(candidate => basename(candidate.directory)),
+        minimumAgeMs: null, dryRun: true,
+        retainCandidate: directory => { qualified.add(directory); return false; },
+      });
+      if (observation.observationUnavailable) return { observationUnavailable: true, stacks: [] };
+    }
+    nominations = nominations.filter(candidate => qualified.has(candidate.directory));
   }
-  const stacks = [];
+  const stacks = [...runtimeStacks];
   for (const group of privateWeb) {
     const candidateNames = group.active ? [] : group.names.filter(name => !isPinned(join(group.parent, name)));
     // Private historical outputs retain the canonical historical age boundary,
@@ -1188,28 +1255,23 @@ async function prepareSourceRuntimeProducerInProcess({ repoDir, stackBaseDir, co
   const prepare = async () => {
     const sourceRoot = join(stackBaseDir, 'source-runtime');
     await mkdir(sourceRoot, { recursive: true });
-    let captureDir;
-    let descriptorDir;
-    try {
+    return await withSourceRuntimeStaging(sourceRoot, async allocate => {
       if (!revision) return await withBuildLocks(checkoutFingerprints, async () => {
         const sharedSourceInputs = components.length > 1
-          ? await captureSourceRuntimeSharedInputs({ repoDir, outputDir: captureDir = await mkdtemp(join(sourceRoot, 'shared-inputs-')), env, signal }) : undefined;
+          ? await captureSourceRuntimeSharedInputs({ repoDir, outputDir: await allocate('shared-inputs-'), env, signal }) : undefined;
         return await buildComponents(checkoutFingerprints, sharedSourceInputs);
       });
       // The controller describes its revision only once a capture needs it.
       const descriptorPath = revision.descriptorPath ?? await writeSourceRevisionDescriptor({ repoDir, identity: revision,
-        outputDir: descriptorDir = await mkdtemp(join(sourceRoot, 'revision-')) });
+        outputDir: await allocate('revision-') });
       const sharedSourceInputs = await captureSourceRuntimeSharedInputs({ repoDir, env, signal, treesRoot: sourceRevisionTreesRoot(stackBaseDir), revisionArchivePath, dependencyRootDir,
-        outputDir: captureDir = await mkdtemp(join(sourceRoot, 'shared-inputs-')), revision: { descriptorPath } });
+        outputDir: await allocate('shared-inputs-'), revision: { descriptorPath } });
       const fingerprints = await Promise.all(components.map(component => sourceBundleFingerprint({ repoDir, ...component, sharedSourceInputs, env })));
       // Digest adoption (94ce557e60c) against the revision's bytes, never the checkout's.
       const historical = await readCompletedProducerComponents({ ...lookup, requireCurrentSource: true, captureFingerprints: fingerprints, sharedSourceInputs });
       if (historical) return historical;
       return await withBuildLocks(fingerprints, () => buildComponents(fingerprints, sharedSourceInputs));
-    } finally {
-      if (captureDir) removeOwnedDirectorySync(captureDir);
-      if (descriptorDir) removeOwnedDirectorySync(descriptorDir);
-    }
+    });
   };
   if (pinCheckout || trailingPass === true) return await prepare();
   return await withSourceCaptureRetry({ repoDir, env, signal,
