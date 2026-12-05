@@ -138,6 +138,7 @@ export async function updateBrowserRecords<T>(
     keys: readonly string[],
     update: (current: ReadonlyMap<string, string | undefined>) => {
         values: ReadonlyMap<string, string | undefined>;
+        deletePrefix?: string;
         result: T;
     },
 ): Promise<T> {
@@ -146,6 +147,11 @@ export async function updateBrowserRecords<T>(
         // The synchronous update preserves the transaction owner's read/modify/write semantics
         // in the frame's one JavaScript realm, without cross-tab storage or coordination.
         const next = update(new Map(uniqueKeys.map((key) => [key, memoryRecords.get(key)])));
+        if (next.deletePrefix !== undefined) {
+            for (const key of memoryRecords.keys()) {
+                if (key.startsWith(next.deletePrefix)) memoryRecords.delete(key);
+            }
+        }
         for (const [key, value] of next.values) {
             if (value === undefined) memoryRecords.delete(key);
             else memoryRecords.set(key, value);
@@ -163,6 +169,7 @@ export async function updateBrowserRecords<T>(
             try {
                 const next = update(current);
                 result = next.result;
+                if (next.deletePrefix !== undefined) store.delete(browserRecordPrefixRange(next.deletePrefix));
                 for (const [key, value] of next.values) {
                     if (value === undefined) store.delete(key);
                     else store.put(value, key);

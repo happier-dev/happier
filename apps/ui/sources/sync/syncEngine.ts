@@ -313,7 +313,11 @@ import {
     saveCoveredSessionListQueryWarmCacheEntry,
     SessionListQueryCoverageRowsSchema,
     setWarmCacheAccountScope,
+    splitSessionListQueryCoverageRows,
+    type SessionListQueryCoverageProjection,
+    type SessionListQueryCoverageRows,
 } from './domains/state/warmCachePersistence';
+import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
 import {
     buildSessionListCacheEntriesFromRenderables,
     buildSessionListCacheEntryFromRenderable,
@@ -8200,7 +8204,7 @@ class Sync {
         const request: ServerFetch = (path, init, options) => requestOnHome(path, { ...init, signal: input.signal }, options);
         const binding = resolveAuthCredentialsScopeKey(credentials);
         const [retained, fresh] = await Promise.all([
-            input.restore ? loadCoveredSessionListQueryWarmCacheEntry(serverId, accountId, input.queryKey) : undefined,
+            input.restore ? loadCoveredSessionListQueryWarmCacheEntry(serverId, accountId, input.queryKey, isCurrent) : undefined,
             fetchCurrentChangesCursor({ credentials, request }),
         ]);
         if (!isCurrent()) return null;
@@ -8215,17 +8219,9 @@ class Sync {
         if (retained?.coverage?.binding === binding && retained.coverage.changesFloor === fresh.changesFloor
             && Number(retained.coverage.cursor) >= fresh.changesFloor && Number(retained.coverage.cursor) <= Number(fresh.cursor)) {
             const { coverage } = retained;
-            let projection: unknown;
-            try {
-                projection = coverage.projection.t === 'plain'
-                    ? JSON.parse(coverage.projection.v) : await encryption?.decryptRaw(coverage.projection.c);
-            } catch {
-                log.log('[session-list] Complete query warm-cache projection could not be opened');
-            }
-            const parsed = SessionListQueryCoverageRowsSchema.safeParse(projection);
-            if (parsed.success && parsed.data.length === retained.sessionIds.length
-                && parsed.data.every((row, i) => row.sessionId === retained.sessionIds[i]
-                    && (coverage.projection.t === 'encrypted' || row.encryptionMode === 'plain'))) {
+            const retainedRows = await this.openRetainedSessionListQueryRows(retained.sessionIds, coverage.projections, encryption, isCurrent);
+            if (!isCurrent()) return null;
+            if (retainedRows) {
                 const changes = new Map<string, number>();
                 let gap = false;
                 const fence = captureSessionListRetirementFence();
@@ -8255,7 +8251,7 @@ class Sync {
                     if (!isCurrent()) return null;
                     const state = storage.getState();
                     const rows = state.sessionListRowsByServerId[serverId] ?? {};
-                    const unchanged = parsed.data.filter(row => !changes.has(row.sessionId)
+                    const unchanged = retainedRows.filter(row => !changes.has(row.sessionId)
                         && !wasSessionRetiredSinceFence(fence, serverId, row.sessionId));
                     const changed = [...changes.keys()].filter(sessionId => {
                         const row = rows[sessionId];
@@ -8292,22 +8288,53 @@ class Sync {
             try {
                 if (!isCurrent()) return;
                 const rows = storage.getState().sessionListRowsByServerId[serverId] ?? {};
-                const entries = [];
+                const entries: SessionListQueryCoverageRows = [];
                 for (const id of ids) {
                     const row = rows[id];
                     if (!row) return;
                     entries.push({ ...buildSessionListCacheEntryFromRenderable(row), origin: row.origin });
                 }
-                const projection = encryption ? { t: 'encrypted' as const, c: await encryption.encryptRaw(entries) }
-                    : entries.every(row => row.encryptionMode === 'plain') ? { t: 'plain' as const, v: JSON.stringify(entries) } : null;
-                if (projection && isCurrent()) await saveCoveredSessionListQueryWarmCacheEntry(serverId, accountId, input.queryKey, {
-                    serverId, sessionIds: [...ids], coverage: { binding, cursor: checkpoint, changesFloor: fresh.changesFloor, projection },
+                if (!encryption && entries.some(row => row.encryptionMode !== 'plain')) return;
+                const projections: SessionListQueryCoverageProjection[] = [];
+                for (const chunk of splitSessionListQueryCoverageRows(entries)) {
+                    if (projections.length > 0) await yieldToEventLoop();
+                    if (!isCurrent()) return;
+                    projections.push(encryption ? { t: 'encrypted', c: await encryption.encryptRaw(chunk) }
+                        : { t: 'plain', v: JSON.stringify(chunk) });
+                }
+                if (isCurrent()) await saveCoveredSessionListQueryWarmCacheEntry(serverId, accountId, input.queryKey, {
+                    serverId, sessionIds: [...ids], coverage: { binding, cursor: checkpoint, changesFloor: fresh.changesFloor, projections },
                 }, isCurrent);
             } catch {
                 log.log('[session-list] Complete query warm-cache projection could not be saved');
             }
         } };
     };
+
+    private async openRetainedSessionListQueryRows(
+        sessionIds: readonly string[],
+        projections: readonly SessionListQueryCoverageProjection[],
+        encryption: Encryption | null,
+        isCurrent: () => boolean,
+    ): Promise<SessionListQueryCoverageRows | null> {
+        const rows: SessionListQueryCoverageRows = [];
+        try {
+            for (const [index, projection] of projections.entries()) {
+                if (index > 0) await yieldToEventLoop();
+                if (!isCurrent()) return null;
+                const decoded: unknown = projection.t === 'plain' ? JSON.parse(projection.v) : await encryption?.decryptRaw(projection.c);
+                if (!isCurrent()) return null;
+                const parsed = SessionListQueryCoverageRowsSchema.safeParse(decoded);
+                if (!parsed.success || !parsed.data.every((row, offset) => row.sessionId === sessionIds[rows.length + offset]
+                    && (projection.t === 'encrypted' || row.encryptionMode === 'plain'))) return null;
+                for (const row of parsed.data) rows.push(row);
+            }
+        } catch {
+            log.log('[session-list] Complete query warm-cache projection could not be opened');
+            return null;
+        }
+        return rows.length === sessionIds.length ? rows : null;
+    }
 
     public fetchSessionListQueryPage = async (
         serverIdRaw: string,

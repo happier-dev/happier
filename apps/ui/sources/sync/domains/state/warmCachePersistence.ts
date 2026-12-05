@@ -37,7 +37,9 @@ import { AccountStatusV1Schema, HomeCapabilitiesV1Schema, HomeGovernanceSetupSta
 
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 import { prepareWarmCacheEncryptionKey, readResolvedWarmCacheEncryptionKey } from './warmCacheEncryptionKey';
-import { deleteBrowserRecord, deleteBrowserRecordsByPrefix, readBrowserRecord, updateBrowserRecords } from './browserRecordStorage';
+import { deleteBrowserRecordsByPrefix, listBrowserRecords, updateBrowserRecords } from './browserRecordStorage';
+import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
+import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
 import { SESSION_CONTENT_AVAILABILITIES } from '@/sync/domains/session/encryptedContentAvailability';
 import { MachineLockedReasonSchema } from './storageTypes';
 import { homeAccountCredentialScope, subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
@@ -318,7 +320,10 @@ subscribeHomeCredentialMutations(event => {
             if (key) {
                 forgetScopedRecord(key);
                 if (isWebRuntime() && !usesVolatileBrowserStorage()) {
-                    void deleteBrowserRecord(key).catch(() => warnBrowserFollowCoverageFailure('delete'));
+                    void updateBrowserRecords([], () => ({
+                        deletePrefix: browserFollowCoverageAccountPrefix(key),
+                        values: new Map([[key, undefined]]), result: undefined,
+                    })).catch(() => warnBrowserFollowCoverageFailure('delete'));
                 }
             }
         }
@@ -685,23 +690,41 @@ export function saveWorkBoardSummariesWarmCache(
 export const SessionListQueryCoverageRowsSchema = z.array(z.intersection(SessionListCacheEntryV1Schema, z.object({
     origin: z.optional(SessionAwarenessOriginV1Schema),
 })));
+export type SessionListQueryCoverageRows = z.infer<typeof SessionListQueryCoverageRowsSchema>;
+
+const SessionListQueryCoverageProjectionSchema = z.discriminatedUnion('t', [
+    z.object({ t: z.literal('encrypted'), c: z.string() }),
+    z.object({ t: z.literal('plain'), v: z.string() }),
+]);
+export type SessionListQueryCoverageProjection = z.infer<typeof SessionListQueryCoverageProjectionSchema>;
+
+const sessionListQueryCoverageBasis = {
+    cursor: z.string().check(z.regex(/^\d+$/)),
+    changesFloor: z.number().check(z.int(), z.nonnegative()),
+    binding: z.string(),
+};
 
 export const SessionListQueryMembershipCacheEntryV1Schema = z.object({
     /** The exact Home identifier the corpus was read under (the query key embeds the same one). */
     serverId: z.string().check(z.minLength(1)),
     sessionIds: z.array(z.string().check(z.minLength(1))),
     coverage: z.optional(z.object({
-        cursor: z.string().check(z.regex(/^\d+$/)),
-        changesFloor: z.number().check(z.int(), z.nonnegative()),
-        binding: z.string(),
-        projection: z.discriminatedUnion('t', [
-            z.object({ t: z.literal('encrypted'), c: z.string() }),
-            z.object({ t: z.literal('plain'), v: z.string() }),
-        ]),
+        ...sessionListQueryCoverageBasis,
+        projection: SessionListQueryCoverageProjectionSchema,
     })),
 });
 
 export type SessionListQueryMembershipCacheEntryV1 = z.infer<typeof SessionListQueryMembershipCacheEntryV1Schema>;
+
+const BrowserFollowCoverageManifestSchema = z.object({
+    serverId: SessionListQueryMembershipCacheEntryV1Schema.shape.serverId,
+    sessionIds: SessionListQueryMembershipCacheEntryV1Schema.shape.sessionIds,
+    coverage: z.object(sessionListQueryCoverageBasis),
+});
+type BrowserFollowCoverageManifest = z.infer<typeof BrowserFollowCoverageManifestSchema>;
+type CoveredSessionListQueryWarmCacheEntry = Omit<BrowserFollowCoverageManifest, 'coverage'> & {
+    coverage: BrowserFollowCoverageManifest['coverage'] & { projections: SessionListQueryCoverageProjection[] };
+};
 
 const SessionListCacheEntriesSchema = z.record(z.string(), SessionListCacheEntryV1Schema);
 const SessionListQueryMembershipCacheEntriesSchema = z.record(z.string().check(z.minLength(1)), SessionListQueryMembershipCacheEntryV1Schema);
@@ -983,68 +1006,106 @@ export function saveSessionListQueryMembershipWarmCacheEntries(
     saveScopedRecord(key, { ...entries, ...covered });
 }
 
-function warnBrowserFollowCoverageFailure(operation: 'read' | 'write' | 'delete', attemptedRecord?: string): void {
+function warnBrowserFollowCoverageFailure(operation: 'read' | 'write' | 'delete', bytes?: number): void {
     console.warn('[warm-cache] Browser Follow coverage unavailable.', {
         recordKey: SESSION_LIST_QUERY_WARM_CACHE_PREFIX, operation,
-        ...(attemptedRecord !== undefined ? { bytes: utf8ByteLength(attemptedRecord) } : {}),
+        ...(bytes !== undefined ? { bytes } : {}),
     });
 }
 
-function parseBrowserFollowCoverage(raw: string | undefined): Record<string, SessionListQueryMembershipCacheEntryV1> {
-    if (raw === undefined) return {};
-    return createStoredReadSchema(SessionListQueryMembershipCacheEntriesSchema).parse(JSON.parse(raw));
+function browserFollowCoverageAccountPrefix(key: string): string {
+    return `${key}\0`;
+}
+
+function browserFollowCoverageQueryPrefix(key: string, queryKey: string): string {
+    return `${browserFollowCoverageAccountPrefix(key)}${encodeURIComponent(queryKey)}\0`;
+}
+
+function browserFollowCoverageChunkCount(rowCount: number): number {
+    return Math.max(1, Math.ceil(rowCount / SESSION_LIST_PAGE_MAX_LIMIT));
+}
+
+/** Use the existing query page boundary for each separately sealed browser record. */
+export function splitSessionListQueryCoverageRows(rows: SessionListQueryCoverageRows): SessionListQueryCoverageRows[] {
+    if (!isWebRuntime() || rows.length <= SESSION_LIST_PAGE_MAX_LIMIT) return [rows];
+    return Array.from({ length: browserFollowCoverageChunkCount(rows.length) }, (_, index) =>
+        rows.slice(index * SESSION_LIST_PAGE_MAX_LIMIT, (index + 1) * SESSION_LIST_PAGE_MAX_LIMIT));
 }
 
 export async function loadCoveredSessionListQueryWarmCacheEntry(
-    serverId: string, accountId: string, queryKey: string,
-): Promise<SessionListQueryMembershipCacheEntryV1 | undefined> {
-    if (!isWebRuntime()) return loadSessionListQueryMembershipWarmCacheEntries(serverId, accountId)[queryKey];
+    serverId: string, accountId: string, queryKey: string, isCurrent: () => boolean,
+): Promise<CoveredSessionListQueryWarmCacheEntry | undefined> {
+    if (!isWebRuntime()) {
+        const entry = loadSessionListQueryMembershipWarmCacheEntries(serverId, accountId)[queryKey];
+        if (!entry?.coverage) return undefined;
+        const { projection, ...basis } = entry.coverage;
+        return { ...entry, coverage: { ...basis, projections: [projection] } };
+    }
     const key = buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, serverId, accountId);
     if (!key || usesVolatileBrowserStorage()) return undefined;
+    const prefix = browserFollowCoverageQueryPrefix(key, queryKey);
+    let records: Map<string, string> | undefined;
     try {
-        return parseBrowserFollowCoverage(await readBrowserRecord(key))[queryKey];
+        records = await listBrowserRecords(prefix);
+        if (!isCurrent() || records.size === 0) return undefined;
+        const manifest = BrowserFollowCoverageManifestSchema.parse(JSON.parse(records.get(prefix) ?? 'null'));
+        const count = browserFollowCoverageChunkCount(manifest.sessionIds.length);
+        if (manifest.serverId !== serverId || records.size !== count + 1) throw new Error('Incomplete browser Follow coverage');
+        const projections: SessionListQueryCoverageProjection[] = [];
+        for (let index = 0; index < count; index++) {
+            if (index > 0) await yieldToEventLoop();
+            if (!isCurrent()) return undefined;
+            const projection = SessionListQueryCoverageProjectionSchema.parse(JSON.parse(records.get(`${prefix}${index}`) ?? 'null'));
+            if (index > 0 && projection.t !== projections[0]!.t) throw new Error('Inconsistent browser Follow coverage mode');
+            projections.push(projection);
+        }
+        return { ...manifest, coverage: { ...manifest.coverage, projections } };
     } catch {
-        warnBrowserFollowCoverageFailure('read');
+        const bytes = records && Array.from(records.values()).reduce((size, raw) => size + utf8ByteLength(raw), 0);
+        warnBrowserFollowCoverageFailure('read', bytes);
         return undefined;
     }
 }
 
 export async function saveCoveredSessionListQueryWarmCacheEntry(
-    serverId: string, accountId: string, queryKey: string, entry: SessionListQueryMembershipCacheEntryV1 | null,
+    serverId: string, accountId: string, queryKey: string, entry: CoveredSessionListQueryWarmCacheEntry | null,
     isCurrent: () => boolean,
 ): Promise<void> {
     const key = buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, serverId, accountId);
     if (!key || usesVolatileBrowserStorage() || !isCurrent()) return;
     if (isWebRuntime()) {
-        let attemptedRecord: string | undefined;
-        let replacedInvalid = false;
+        const prefix = browserFollowCoverageQueryPrefix(key, queryKey);
+        const values = new Map<string, string | undefined>();
         try {
-            await updateBrowserRecords([key], current => {
+            if (entry) {
+                const { projections, ...basis } = entry.coverage;
+                if (projections.length !== browserFollowCoverageChunkCount(entry.sessionIds.length)) throw new Error('Incomplete browser Follow coverage');
+                // The old single record is disposable after a complete replacement commits.
+                values.set(key, undefined);
+                values.set(prefix, JSON.stringify({ ...entry, coverage: basis }));
+                for (const [index, projection] of projections.entries()) {
+                    if (index > 0) await yieldToEventLoop();
+                    if (!isCurrent()) return;
+                    values.set(`${prefix}${index}`, JSON.stringify(projection));
+                }
+            }
+            await updateBrowserRecords([], () => {
                 // Credential retirement may have queued deletion while the database was opening.
                 if (!isCurrent()) return { values: new Map(), result: undefined };
-                const raw = current.get(key);
-                let entries: Record<string, SessionListQueryMembershipCacheEntryV1>;
-                try {
-                    entries = parseBrowserFollowCoverage(raw);
-                } catch {
-                    // fallback: warn after the transaction commits the replacement or deletion.
-                    replacedInvalid = true;
-                    entries = {};
-                }
-                if (entry) entries[queryKey] = entry;
-                else delete entries[queryKey];
-                attemptedRecord = hasAnyOwnEntries(entries) ? JSON.stringify(entries) : undefined;
-                return { values: attemptedRecord === raw ? new Map() : new Map([[key, attemptedRecord]]), result: undefined };
+                return { deletePrefix: prefix, values, result: undefined };
             });
-            if (replacedInvalid) warnDerivedCacheDropped(key);
         } catch {
-            warnBrowserFollowCoverageFailure('write', attemptedRecord);
+            const bytes = Array.from(values.values()).reduce((size, raw) => size + (raw ? utf8ByteLength(raw) : 0), 0);
+            warnBrowserFollowCoverageFailure('write', bytes);
         }
         return;
     }
     const entries = { ...loadSessionListQueryMembershipWarmCacheEntries(serverId, accountId) };
-    if (entry) entries[queryKey] = entry;
-    else delete entries[queryKey];
+    if (entry) {
+        const { projections, ...basis } = entry.coverage;
+        if (projections.length !== 1) return;
+        entries[queryKey] = { ...entry, coverage: { ...basis, projection: projections[0]! } };
+    } else delete entries[queryKey];
     saveScopedRecord(key, entries);
 }
 
