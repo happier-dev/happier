@@ -381,6 +381,19 @@ describe('accountSettings', () => {
     expect(accountSettingsParse(raw).workspaceFileViewerPreferencesV1).toEqual(value);
   });
 
+  it('refuses newly written model price cycles through canonical aliases and preserves stored rates', () => {
+    const rates = { kind: 'rates', inputUsdPerMillion: 1, outputUsdPerMillion: 2 };
+    const retained = {
+      'claude-haiku-4-5': { kind: 'map', modelId: 'claude-haiku-4-5-20251001' },
+      'private-model': rates,
+    };
+    const definition = ACCOUNT_SETTING_DEFINITIONS.usageModelPriceOverridesV1;
+    expect(accountSettingsParse({ usageModelPriceOverridesV1: retained }).usageModelPriceOverridesV1).toEqual(retained);
+    expect(definition.parseMutationValue(retained)).toMatchObject({ success: false, reason: 'invalidValue' });
+    const recovered = { ...retained, 'claude-haiku-4-5': { kind: 'map', modelId: 'private-model' } };
+    expect(definition.parseMutationValue(recovered)).toEqual({ success: true, data: recovered });
+  });
+
   it('stores only deliberate Coach preferences and leaves suppression state to the Coach KV owner', () => {
     const configured = { v: 1, disabledChecks: ['mcp_overhead', 'outside_usage'], modelSuggestion: 'complete_only' };
     expect(accountSettingsParse({ usageCoachPreferencesV1: configured }).usageCoachPreferencesV1).toEqual(configured);

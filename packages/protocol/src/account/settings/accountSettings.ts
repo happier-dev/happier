@@ -23,7 +23,7 @@ import { DeploymentCreationDefaultsV1Schema } from '../../projects/deploymentCre
 import { DEFAULT_MACHINE_OFFLINE_ALERTS_V1, MachineOfflineAlertsV1Schema } from './machineOfflineAlertsV1.js';
 import { UsagePacingTargetsV1Schema, UsageQuotaNotificationsV1Schema, DEFAULT_USAGE_QUOTA_NOTIFICATIONS_V1 } from './usagePacingPreferencesV1.js';
 import { UsageCoachPreferencesV1Schema, UsageCoachPreferenceMutationV1Schema, DEFAULT_USAGE_COACH_PREFERENCES_V1 } from './usageCoachPreferencesV1.js';
-import { UsageModelPriceOverridesV1Schema } from '../../usage/usageModelPriceSchemas.js';
+import { UsageModelPriceOverridesMutationSchema, UsageModelPriceOverridesV1Schema } from '../../usage/usageModelPriceSchemas.js';
 import { UsageNightHoursV1Schema } from '../../usage/usageWorkIntervals.js';
 import { PetAccountReferenceV1Schema } from '../../pets/selection.js';
 import { DEFAULT_ATTACHMENT_UPLOAD_MAX_FILE_BYTES_V1, MAX_ATTACHMENT_UPLOAD_FILE_BYTES_V1 } from '../../transfers/attachments/attachmentLimitsV1.js';
@@ -2430,7 +2430,12 @@ const ACCOUNT_SETTING_CANDIDATES = {
         mutationSchema: UsageCoachPreferenceMutationV1Schema,
         maximumSerializedValueBytes: ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES,
     }),
-    usageModelPriceOverridesV1: accountPreference(UsageModelPriceOverridesV1Schema, {}, 'usage model price overrides', ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES),
+    usageModelPriceOverridesV1: accountCatalogDefinition(UsageModelPriceOverridesV1Schema, {}, {
+        semanticDomain: 'usage model price overrides',
+        classification: 'preference',
+        maximumSerializedValueBytes: ACCOUNT_SETTINGS_MAX_DOCUMENT_BYTES,
+        mutationSchema: UsageModelPriceOverridesMutationSchema,
+    }),
     sessionPendingQueueDrainMode: accountCatalogDefinition(z._default(SessionPendingQueueDrainModeSchema, DEFAULT_SESSION_PENDING_QUEUE_DRAIN_MODE), DEFAULT_SESSION_PENDING_QUEUE_DRAIN_MODE, { semanticDomain: 'pending queue delivery', classification: 'policy', maximumSerializedValueBytes: 64 }),
     sessionInactiveResumePolicy: withAccountSettingAnalytics(accountCatalogDefinition(z._default(SessionInactiveResumePolicySchema, DEFAULT_SESSION_INACTIVE_RESUME_POLICY), DEFAULT_SESSION_INACTIVE_RESUME_POLICY, { semanticDomain: 'pending queue activation', classification: 'preference', maximumSerializedValueBytes: 32 }), trackAccountEnum),
     sessionPendingQueueDeliveryTiming: withAccountSettingAnalytics(accountCatalogDefinition(z._default(SessionPendingQueueDeliveryTimingSchema, DEFAULT_SESSION_PENDING_QUEUE_DELIVERY_TIMING), DEFAULT_SESSION_PENDING_QUEUE_DELIVERY_TIMING, { semanticDomain: 'pending queue delivery', classification: 'policy', maximumSerializedValueBytes: 64 }), trackAccountEnum),
