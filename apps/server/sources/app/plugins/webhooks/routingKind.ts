@@ -17,6 +17,11 @@ import type { VerifiedPluginWebhookSenderV1 } from "./verifiers/catalog";
 export type PluginWebhookRoutingKindV1 = "accountEndpoint" | "providerInstallation";
 export const DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1 = "discordSharedInstallationV1";
 
+/** Shared-app installs require Always-On. Git relays have separate eligibility. */
+export function isHostedSharedAppWebhookSetupV1(setupKind: string | null): boolean {
+    return setupKind === "slackSharedInstallationV1" || setupKind === DISCORD_SHARED_INSTALLATION_SETUP_KIND_V1;
+}
+
 export function readPluginWebhookSenderPolicyKindV1(verifierKind: PluginWebhookVerifierV1["kind"]): PluginWebhookRoutingPolicyV1["kind"] | undefined {
     switch (verifierKind) {
         case TELEGRAM_UPDATES_WEBHOOK_VERIFIER: return 'telegramSenderAllowListV1';
