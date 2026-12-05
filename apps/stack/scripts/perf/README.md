@@ -629,8 +629,27 @@ Muse Machine, one Session). Lower a budget with
 decrease; raising one is a reviewed decision, not a refresh. `--input=run.json`
 re-checks a saved run. With `--budgets`, pass `--commit-range=BASE..HEAD`
 to include the tested commit range and observed delta in each RED budget row.
+Saved proxy captures can also budget `bytes.httpBodyWire` and
+`routeBytes[route].bodyWire`. Those count response-body bytes on the wire
+without headers and require a baseline measured by the same proxy.
 Like the journeys above, this is a development QA
 check, not a CI gate.
+
+The post-commit verifier rechecks a pair supplied by the fixture custodian.
+Use the verifier state directory (`HAPPIER_COMMIT_TYPECHECK_DIR` when set)
+and atomically publish a uniquely named JSON file into `census/inbox/`.
+Set `base` and `head` to the corresponding saved census objects with
+`revision` (the full loaded commit SHA) and `fixture` (the shared fixture ID)
+added to each. Set `budgets` to the calibrated census budgets with the same
+ID in `bed`. The two captures and budgets must contain the same flow names.
+Confirm the loaded runtime and record its proof before publishing the pair.
+
+The commit hook kicks the census separately from compiler work. For a fixture
+that arrives after its commit, run
+`node scripts/workspaces/commitPackageTypecheck.mjs --rolling-census` on
+the controller. The worker visits landed candidate revisions newest first and
+writes one result per input under `census/results/`. A failed capture is
+reported as `INCOMPLETE`. Publish a corrected pair under a fresh filename.
 
 Add `--response-bytes=httpDecoded`, `--response-bytes=httpEncoded`, or both
 comma-separated when generating ceilings from comparable captures. The

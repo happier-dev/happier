@@ -2256,18 +2256,23 @@ function spawnRollingModes(repo, env, state, modes) {
 
 /**
  * Commit paths call this after HEAD moved (commit-partial.sh, commitFromPrivateIndex, the coherence
- * finalizer). It never waits: the two detached passes use separate locks. If a pass is already
+ * finalizer). It never waits: the detached passes use separate locks. If a pass is already
  * running, its holder re-reads HEAD before exiting.
  */
 export function kickRollingHeadTypecheck({ repo, env = process.env }) {
+  const state = commitPackageTypecheckStateDir(repo, env);
+  const modes = [];
+  if (existsSync(join(state, 'census', 'inbox'))) modes.push('--rolling-census');
   // A repository without a requested report or a typecheckable workspace has nothing to follow.
-  if (!readGateReportQueue(commitPackageTypecheckStateDir(repo, env)).some(entry => entry.startsWith(EXACT_REPORT))
-    && !rollingScopeDirs({ repo, base: EMPTY_TREE, head: 'HEAD', scope: 'packages' }).length
-    && !commitTypecheckApps({ repo, base: EMPTY_TREE, tree: 'HEAD' }).length) return 'rolling HEAD typecheck: no packages/* or apps to check';
+  if (readGateReportQueue(state).some(entry => entry.startsWith(EXACT_REPORT))
+    || rollingScopeDirs({ repo, base: EMPTY_TREE, head: 'HEAD', scope: 'packages' }).length
+    || commitTypecheckApps({ repo, base: EMPTY_TREE, tree: 'HEAD' }).length) {
+    modes.push('--rolling', '--rolling-entry-loads', '--rolling-attribution', '--rolling-reports');
+  }
+  if (!modes.length) return 'rolling HEAD typecheck: no packages/* or apps to check';
   const childEnv = { ...env };
   for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete childEnv[name];
-  const state = commitPackageTypecheckStateDir(repo, env);
-  spawnRollingModes(repo, childEnv, state, ['--rolling', '--rolling-entry-loads', '--rolling-attribution', '--rolling-reports']);
+  spawnRollingModes(repo, childEnv, state, modes);
   return `rolling HEAD typecheck kicked; verdicts in ${join(state, 'verdicts.log')}`;
 }
 
@@ -2566,6 +2571,11 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
   if (argv.includes('--rolling-attribution')) return await rollingAttribution(repo);
   if (argv.includes('--rolling-reports')) return await rollingReports(repo);
   if (argv.includes('--rolling-entry-loads')) return await rollingEntryLoads(repo);
+  if (argv.includes('--rolling-census')) {
+    const state = commitPackageTypecheckStateDir(repo);
+    const { rollingRequestCensus } = await import('./rollingRequestCensus.mjs');
+    return await withRollingLane(state, 'rolling-census', () => rollingRequestCensus({ git: gitAt(repo), state }));
+  }
   // By hand: one or more packets, each against its parent (or --base/--tree).
   const rev = spec => execFileSync('git', ['rev-parse', '--verify', spec], { cwd: repo, encoding: 'utf8' }).trim();
   const option = name => argv.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3);

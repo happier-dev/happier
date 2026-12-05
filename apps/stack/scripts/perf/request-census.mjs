@@ -16,7 +16,7 @@ import { networkRouteClass, safeUrl, socketFrameClassification } from './analysi
 // Route classes that materialize collections, including paged reads.
 export const SNAPSHOT_ROUTE_CLASSES = Object.freeze(['session-read-batch', 'session-list', 'organization-full', 'machine-list', 'artifact-list']);
 const TOTALS = ['requests', 'socketEvents', 'snapshotReads', 'commits', 'renders'];
-const RESPONSE_BYTE_FIELDS = { httpEncoded: 'encoded', httpDecoded: 'decoded' };
+const RESPONSE_BYTE_FIELDS = { httpEncoded: 'encoded', httpDecoded: 'decoded', httpBodyWire: 'bodyWire' };
 
 function responseByteField(metric) {
   if (!Object.hasOwn(RESPONSE_BYTE_FIELDS, metric)) throw new Error(`Unknown response-byte metric: ${metric}`);
@@ -192,6 +192,12 @@ export function checkCensusBudgets(run, budgets) {
     }
   }
   return { ok: failures.length === 0 && notRun.length === 0, failures, decreases, notRun };
+}
+
+export function formatCensusBudgetBreach({ flow, metric, observed, budget }, commitRange) {
+  return commitRange
+    ? `RED ${commitRange} ${flow} ${metric}: ${observed} > ${budget} (+${observed - budget})`
+    : `OVER BUDGET ${flow} ${metric}: ${observed} > ${budget}`;
 }
 
 export function budgetsFromRuns(runs, bed, byteMetrics = []) {
@@ -593,10 +599,7 @@ async function main() {
   console.log(formatBytesTable(run));
   if (!options.budgets) return 0;
   const result = checkCensusBudgets(run, JSON.parse(await readFile(options.budgets, 'utf8')));
-  for (const { flow, metric, observed, budget } of result.failures) {
-    if (commitRange) console.log(`RED ${commitRange} ${flow} ${metric}: ${observed} > ${budget} (+${observed - budget})`);
-    else console.log(`OVER BUDGET ${flow} ${metric}: ${observed} > ${budget}`);
-  }
+  for (const row of result.failures) console.log(formatCensusBudgetBreach(row, commitRange));
   for (const flow of result.notRun) console.log(`NOT RUN ${flow}`);
   if (result.decreases.length) console.log(`${result.decreases.length} metric(s) below budget; lower the budget once the decrease is confirmed`);
   console.log(result.ok ? 'CENSUS WITHIN BUDGET' : 'CENSUS FAILED');
