@@ -62,6 +62,39 @@ describe('local capture SDK launch contribution', () => {
    const client = createConnection(slot.port, '127.0.0.1'); await once(client, 'connect'); const response = once(client, 'data'); client.write('relay-ok'); expect((await response)[0].toString()).toBe('relay-ok'); client.destroy();
   } finally { if (result.kind === 'replace') await result.release(); await upstream.close(); f.close(); }
  });
+ it.each<{ offered: Record<string, string>; reason: string }>([
+  { offered: { READ_URL: 'postgres://remote.example/db', OTEL_EXPORTER_OTLP_ENDPOINT: 'https://collector.example' }, reason: 'unsupported_loopback_authority' },
+  { offered: { OTEL_EXPORTER_OTLP_PROTOCOL: 'grpc' }, reason: 'unsupported_otlp_transport' },
+ ])('relays the eligible database when $reason prevents another capture path', async ({ offered, reason }) => {
+  const f = createCaptureSqliteFixture();
+  const upstream = await listener(), slot = await listener();
+  await slot.close();
+  let release: (() => Promise<void>) | undefined;
+  try {
+   for (const migration of captureMigrations) await migration.up(f.db);
+   const runtime = await createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
+   const contribution = createLocalCaptureContribution({ environmentNames: ['READ_URL', 'DATABASE_URL'], readEnabled: () => true,
+    acquireLocalCapture: options => bindLocalCapture({ ...options, runtime }) });
+   const result = await contribution.prepare({
+    ...input({ DATABASE_URL: `postgres://127.0.0.1:${upstream.port}/db`, ...offered }),
+    async requestListenerPorts(keys) {
+     expect(keys).toEqual([JSON.stringify(['postgresql', '127.0.0.1', upstream.port])]);
+     return { kind: 'ready', assignment: { ports: [], listenerPorts: { [keys[0]!]: slot.port } } };
+    },
+   });
+   if (result.kind === 'replace') release = result.release;
+   expect(result).toMatchObject({ kind: 'replace', defaults: {}, warning: { reason } });
+   if (result.kind !== 'replace') throw new Error('Expected the eligible database to be forwarded');
+   expect(result.replacements).toEqual({ DATABASE_URL: `postgres://127.0.0.1:${slot.port}/db` });
+   const client = createConnection(slot.port, '127.0.0.1');
+   try {
+    await once(client, 'connect');
+    const response = once(client, 'data');
+    client.write('relay-ok');
+    expect((await response)[0].toString()).toBe('relay-ok');
+   } finally { client.destroy(); }
+  } finally { await release?.(); await upstream.close(); f.close(); }
+ });
  it('preserves original values on bind and port-owner failures with their native reason', async () => {
   const f = createCaptureSqliteFixture();
   for (const migration of captureMigrations) await migration.up(f.db);

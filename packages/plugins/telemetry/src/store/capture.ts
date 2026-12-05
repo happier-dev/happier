@@ -13,6 +13,7 @@ import type { DatabaseCaptureCostMetadataV1 } from '@happier-dev/database-protoc
 import type { NormalizedMetricPoint } from '../otlp/types.js';
 import type { ExceptionApplicationOrigin } from '../exceptions/contracts.js';
 import { REQUEST_DATABASE_TIME_SQL_CTES, REQUEST_SPANS_SQL_CTES, REQUEST_ANCESTRY_SQL_CTE, type RequestSpanEvidence } from '../analysis/requests.js';
+import type { TELEMETRY_PARTITION_PREFIX } from '../telemetry/assignments.js';
 
 export const captureMigrations: readonly DaemonDatabaseMigration[] = [{ version: 1, id: 'capture', async up(tx) {
  await tx.execute('CREATE TABLE captureSummaries (id TEXT NOT NULL, worktree TEXT NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, at INTEGER NOT NULL, shape TEXT, traceId TEXT, spanId TEXT, durationMs REAL, outcome TEXT, parentSpanId TEXT, spanKind INTEGER, serviceName TEXT, endpointMethod TEXT, endpointRoute TEXT, httpStatusCode INTEGER, statementKind TEXT, parameterIdentity TEXT, executionIdentity TEXT, callsite TEXT, transactionId TEXT, retryOf TEXT, connectionId TEXT, PRIMARY KEY(worktree,id))');
@@ -348,14 +349,16 @@ FROM selected ORDER BY at DESC,id DESC`;
     capabilityLastSampleAt: { metrics, appLlmCost: row?.appLlmCost ?? null, exceptions: row?.exceptions ?? null },
    };
   },
-  async listPartitions(): Promise<readonly string[]> {
+  async listPartitions(prefix?: typeof TELEMETRY_PARTITION_PREFIX): Promise<readonly string[]> {
    const partitions: string[] = [];
+   // Retention can remove summaries before the matching detail chunk. Include
+   // every owned table, restricting each index scan to the requested partition scope.
+   const predicate = prefix === undefined ? 'worktree > ?' : 'worktree > ? AND worktree GLOB ?';
+   const unionTables = captureRetentionTables.map(({ table }) => `SELECT worktree FROM ${table} WHERE ${predicate}`).join(' UNION ');
    let after = '';
    while (true) {
-    // Retention can remove summaries before the matching detail chunk. Include
-    // every owned table so an offline assignment withdrawal clears all history.
-    const unionTables = captureRetentionTables.map(({ table }) => `SELECT worktree FROM ${table}`).join(' UNION ');
-    const { rows: page, pageSize } = await queryPage(`SELECT worktree FROM (${unionTables}) WHERE worktree > ? ORDER BY worktree LIMIT ?`, [after], limits.maximumResultRows);
+    const params = captureRetentionTables.flatMap(() => prefix === undefined ? [after] : [after, `${prefix}*`]);
+    const { rows: page, pageSize } = await queryPage(`SELECT worktree FROM (${unionTables}) ORDER BY worktree LIMIT ?`, params, limits.maximumResultRows);
     for (const row of page) partitions.push(String(row.worktree));
     if (page.length < pageSize) return partitions;
     after = partitions[partitions.length - 1]!;

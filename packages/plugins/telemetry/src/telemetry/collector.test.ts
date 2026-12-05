@@ -1,4 +1,4 @@
-import type { DaemonDatabaseRow, DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabaseRow, type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { startTelemetryCollector } from './collector.js';
@@ -78,18 +78,28 @@ describe('production collector assignment lifecycle', () => {
         } finally { await collector.stop(); expect(subscribed).toBe(0); await runtime.ingest.settled(); database.close(); }
     });
 
-    it('clears offline-withdrawn environment partitions represented only by captureDatabaseFindings', async () => {
+    it('reconciles offline withdrawals without reading unrelated worktree partition rows', async () => {
         const database = await fixture();
         const { runtime } = database;
+        const count = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows + 1;
+        for (let i = 0; i < count; i++) {
+            await database.db.execute('INSERT INTO captureSummaries(id,worktree,kind,source,at) VALUES(?,?,?,?,?)',
+                ['query', JSON.stringify(['account', 'home', 'machine', 'project', `local-${i}`]), 'query', 'wire', 1]);
+        }
         await runtime.store.retainDatabaseFinding('environment:offline-finding-only', 'finding-1', 100);
         await runtime.store.retainDatabaseFinding('environment:active', 'finding-1', 100);
+        const firstRead = database.queryRows.length;
         const collector = await startTelemetryCollector({ port: 0, runtime,
             readAssignments: async () => [{ environmentId: 'active', tokenHash: hash('token-active') }],
             subscribeAssignmentsChanged: () => () => {},
         });
         try {
+            // Only the two retained production partitions cross the database boundary at startup.
+            expect(database.queryRows.slice(firstRead)).toEqual([2]);
             expect(await runtime.store.hasDatabaseFinding('environment:offline-finding-only', 'finding-1')).toBe(false);
             expect(await runtime.store.hasDatabaseFinding('environment:active', 'finding-1')).toBe(true);
+            expect(await runtime.store.list({ worktree: JSON.stringify(['account', 'home', 'machine', 'project', 'local-0']), limit: 1 }))
+                .toEqual([expect.objectContaining({ id: 'query' })]);
         } finally { await collector.stop(); await runtime.ingest.settled(); database.close(); }
     });
 

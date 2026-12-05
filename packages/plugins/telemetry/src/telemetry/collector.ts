@@ -28,14 +28,11 @@ export interface TelemetryCollector {
 export async function startTelemetryCollector(options: TelemetryCollectorOptions): Promise<TelemetryCollector> {
     const admission = createTelemetryAssignments();
     const { analytics } = options;
-    const knownPartitions = new Set<string>();
     let receiver: { endpoint: string; release: () => Promise<void> } | null = null;
     let stopped = false;
     // Reconcile offline removal from the same store, without a second persisted
     // assignment record. Local capture partitions are never selected for deletion.
-    for (const partition of await options.runtime.store.listPartitions()) {
-        if (partition.startsWith(TELEMETRY_PARTITION_PREFIX)) knownPartitions.add(partition);
-    }
+    const knownPartitions = new Set(await options.runtime.store.listPartitions(TELEMETRY_PARTITION_PREFIX));
     let pending = Promise.resolve();
     let assignmentReads = Promise.resolve();
     let appliedAssignments: readonly TelemetryAssignment[] = [];

@@ -43,23 +43,31 @@ export function createLocalCaptureContribution(options: LocalCaptureContribution
   const { projectedEnvironment: environment } = await input.readEnvironment();
   const selected: { slot: string; offer: Omit<CaptureUrlOffer, 'assignedPort'> }[] = [];
   const keys = new Set<string>();
+  let skippedReason: string | undefined;
   for (const name of options.environmentNames) {
    const original = environment[name];
    if (original === undefined) continue;
    const parsed = postgresqlCaptureUrl(original);
-   if (!parsed.eligible) return unavailable(parsed.reason);
+   if (!parsed.eligible) {
+    skippedReason ??= parsed.reason;
+    continue;
+   }
    const slot = JSON.stringify(['postgresql', parsed.upstream.host, parsed.upstream.port]);
    keys.add(slot);
    selected.push({ slot, offer: { name, original, upstream: parsed.upstream, hostSpan: parsed.hostSpan } });
   }
-  const localOtlp = environment.OTEL_EXPORTER_OTLP_ENDPOINT === undefined
+  let localOtlp = environment.OTEL_EXPORTER_OTLP_ENDPOINT === undefined
    && environment.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT === undefined && environment.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT === undefined;
   if (localOtlp) for (const name of LOCAL_CAPTURE_OTLP_PROTOCOL_ENVIRONMENT_NAMES) {
    const protocol = environment[name];
-   if (protocol !== undefined && protocol !== 'http/protobuf' && protocol !== 'http/json') return unavailable('unsupported_otlp_transport');
+   if (protocol !== undefined && protocol !== 'http/protobuf' && protocol !== 'http/json') {
+    skippedReason ??= 'unsupported_otlp_transport';
+    localOtlp = false;
+    break;
+   }
   }
   if (localOtlp) keys.add('otlp');
-  if (!keys.size) return { kind: 'unchanged' };
+  if (!keys.size) return skippedReason ? unavailable(skippedReason) : { kind: 'unchanged' };
   let ports = input.assignedPorts;
   if (input.requestListenerPorts) {
    const result = await input.requestListenerPorts([...keys]);
@@ -91,8 +99,8 @@ export function createLocalCaptureContribution(options: LocalCaptureContribution
    controller.abort();
    return unavailable(error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'action_failed');
   }
-  const failedBinding = lease.failures[0];
-  const warning = failedBinding && unavailable(failedBinding.code);
+  const reason = lease.failures[0]?.code ?? skippedReason;
+  const warning = reason === undefined ? undefined : unavailable(reason);
   if (warning && !lease.endpoint && Object.keys(lease.replacements).length === 0) {
    await lease.release();
    controller.abort();
