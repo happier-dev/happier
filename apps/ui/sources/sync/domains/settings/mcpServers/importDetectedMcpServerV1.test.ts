@@ -170,6 +170,56 @@ describe('buildImportedMcpServerFromDetectedV1', () => {
         expect(out.binding.target).toEqual({ t: 'workspace', machineId: 'machine-123', workspaceRoot: '/repo' });
     });
 
+    it('prefers the explicit source workspaceRoot over the config file location', () => {
+        const settings = createEmptySettings();
+        const detected: DetectedMcpServerV1 = {
+            provider: 'claude',
+            name: 'local-tools',
+            transport: 'http',
+            remote: { url: 'http://localhost:1234/mcp', headers: [] },
+            envKeys: [],
+            enabled: null,
+            source: { kind: 'project', path: '/home/alice/.claude.json', workspaceRoot: '/work/repo/' },
+        };
+
+        const out = buildImportedMcpServerFromDetectedV1({
+            existingSettings: settings,
+            detected,
+            machineId: 'machine-123',
+            nowMs: 123,
+            generateId: (() => 'id1') as any,
+        });
+
+        expect(out.binding.target).toEqual({ t: 'workspace', machineId: 'machine-123', workspaceRoot: '/work/repo' });
+    });
+
+    it.each([
+        ['C:\\repo\\', 'C:\\repo'],
+        ['C:\\', 'C:\\'],
+        ['/', '/'],
+        ['/work/repo /', '/work/repo '],
+    ])('keeps native separators and filesystem roots in an explicit workspaceRoot (%s)', (input, expected) => {
+        const detected: DetectedMcpServerV1 = {
+            provider: 'claude',
+            name: 'local-tools',
+            transport: 'http',
+            remote: { url: 'http://localhost:1234/mcp', headers: [] },
+            envKeys: [],
+            enabled: null,
+            source: { kind: 'project', path: 'C:\\Users\\alice\\.claude.json', workspaceRoot: input },
+        };
+
+        const out = buildImportedMcpServerFromDetectedV1({
+            existingSettings: createEmptySettings(),
+            detected,
+            machineId: 'machine-123',
+            nowMs: 123,
+            generateId: (() => 'id1') as any,
+        });
+
+        expect(out.binding.target).toEqual({ t: 'workspace', machineId: 'machine-123', workspaceRoot: expected });
+    });
+
     it('reuses an existing imported server instead of creating a suffixed duplicate', () => {
         const settings: McpServersSettingsV1 = {
             v: 1,

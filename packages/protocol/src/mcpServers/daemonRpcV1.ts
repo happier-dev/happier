@@ -29,6 +29,9 @@ export const DetectedMcpServerV1Schema = lazySchema(() => z
     source: z.object({
       kind: z.enum(['user', 'project']),
       path: z.string().min(1),
+      // Project directory the server applies to, when it cannot be derived from `path`
+      // (e.g. Claude local-scope servers stored in the shared ~/.claude.json).
+      workspaceRoot: z.string().min(1).optional(),
     }).passthrough(),
   })
   .passthrough()

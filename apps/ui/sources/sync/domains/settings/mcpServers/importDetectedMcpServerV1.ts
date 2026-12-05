@@ -45,12 +45,27 @@ function inferWorkspaceRootFromDetectedProjectPath(sourcePath: string): string |
     return workspaceRoot || (normalized.startsWith('/') ? '/' : null);
 }
 
+// Keep the daemon's native separators (so it matches roots stored by the workspace picker) and only
+// drop trailing separators, never the one that makes a filesystem root (`/`, `C:\`) absolute.
+function normalizeExplicitWorkspaceRoot(raw: unknown): string {
+    if (typeof raw !== 'string') return '';
+    // Only leading whitespace: a directory name may legitimately end with a space.
+    const trimmed = raw.trimStart();
+    if (trimmed === '') return '';
+    const stripped = trimmed.replace(/[\\/]+$/, '');
+    if (stripped === trimmed) return trimmed;
+    if (stripped === '') return trimmed.charAt(0);
+    if (/^[A-Za-z]:$/.test(stripped)) return stripped + trimmed.charAt(stripped.length);
+    return stripped;
+}
+
 function buildBindingTargetFromDetected(params: Readonly<{
     detected: DetectedMcpServerV1;
     machineId: string;
 }>): McpServerBindingTargetV1 {
     if (params.detected.source.kind === 'project') {
-        const workspaceRoot = inferWorkspaceRootFromDetectedProjectPath(params.detected.source.path);
+        const explicitRoot = normalizeExplicitWorkspaceRoot(params.detected.source.workspaceRoot);
+        const workspaceRoot = explicitRoot || inferWorkspaceRootFromDetectedProjectPath(params.detected.source.path);
         if (workspaceRoot) {
             return { t: 'workspace', machineId: params.machineId, workspaceRoot };
         }
