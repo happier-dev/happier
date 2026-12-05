@@ -83,12 +83,16 @@ describe('self command helpers', () => {
 
   it.each([
     { channel: 'stable' as const, version: '1.2.3', expected: true },
+    { channel: 'stable' as const, version: '0.2.26', expected: true },
+    { channel: 'stable' as const, version: '1.2.3-stable.1', expected: false },
     { channel: 'stable' as const, version: '1.2.3-preview.1', expected: false },
     { channel: 'stable' as const, version: '1.2.3-dev.1', expected: false },
     { channel: 'preview' as const, version: '1.2.3-preview.1', expected: true },
     { channel: 'preview' as const, version: '1.2.3-dev.1', expected: false },
     { channel: 'publicdev' as const, version: '1.2.3-dev.1', expected: true },
     { channel: 'publicdev' as const, version: '1.2.3-preview.1', expected: false },
+    { channel: 'alpha' as const, version: '0.3.0-alpha.1', expected: true },
+    { channel: 'alpha' as const, version: '0.3.0', expected: false },
     { channel: 'stable' as const, version: 'not-a-version', expected: false },
   ])('matches candidate version $version to channel $channel', ({ channel, version, expected }) => {
     expect(doesVersionMatchChannel(version, channel)).toBe(expected);

@@ -6,6 +6,7 @@ export function doesVersionMatchReleaseRing(version: string | null | undefined, 
   const parsed = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9a-z.-]+))?(?:\+.*)?$/.exec(value);
   if (!parsed) return false;
   const prerelease = parsed[4] ?? '';
+  if (ring === 'stable') return prerelease === '';
   const suffix = getReleaseRingCatalogEntry(ring).rollingReleaseSuffix;
   return suffix ? prerelease.startsWith(`${suffix}.`) : prerelease === '';
 }

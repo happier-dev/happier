@@ -47,7 +47,7 @@ async function readFixtureVersion(command: string): Promise<string | null> {
 }
 
 describe('runManagedCliUpdate — the one CLI update transaction', () => {
-  const stableTargetVersion = '2.0.0-stable.1';
+  const stableTargetVersion = '2.0.0';
   let homeDir = '';
   let env: NodeJS.ProcessEnv = {};
 

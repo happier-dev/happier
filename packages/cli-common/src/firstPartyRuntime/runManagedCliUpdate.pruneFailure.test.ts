@@ -36,7 +36,7 @@ async function createPayload(rootDir: string, versionId: string): Promise<string
 }
 
 describe('runManagedCliUpdate after commit', () => {
-  const targetVersion = '2.0.0-stable.1';
+  const targetVersion = '2.0.0';
   let homeDir = '';
   let env: NodeJS.ProcessEnv;
   beforeEach(async () => {
