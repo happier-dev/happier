@@ -97,14 +97,16 @@ export function readPluginPublicationApprovalSubject(request: ApprovalRequest | 
 }
 
 function readRetainedPluginObligationSubject(request: Pick<Extract<ApprovalRequest, { v: 2 }>,
-  'actionId' | 'executionOriginV1' | 'actionArgs' | 'requestInputDigest'>): PluginPublicationApprovalSubject | null {
+  'actionId' | 'executionOriginV1' | 'actionArgs' | 'requestInputDigest' | 'settledReceiptV1'>): PluginPublicationApprovalSubject | null {
   const actionId = request.actionId;
   if (!isRetainedPluginObligationActionId(actionId)) return null;
   const origin = request.executionOriginV1;
   if (origin.surface !== 'plugin' || origin.authority !== 'account_automation' || origin.caller.kind !== 'plugin'
     || !origin.accountId || !origin.machineId || !origin.caller.contributionLocalId
     || origin.externalActionExecutionAuthorization || origin.discussionReplyReturn) return null;
-  const localId = readRetainedPluginObligationKey(actionId, request.actionArgs);
+  const localId = request.settledReceiptV1
+    ? request.settledReceiptV1.pluginObligationKey ?? null
+    : readRetainedPluginObligationKey(actionId, request.actionArgs);
   if (localId === null) return null;
   return { home: origin.serverIdentityId ?? origin.serverId, accountId: origin.accountId, machineId: origin.machineId,
     pluginId: origin.caller.pluginId, contributionLocalId: origin.caller.contributionLocalId,
@@ -171,15 +173,17 @@ function creationOriginSubject(request: ApprovalRequestV2) {
 export function assertApprovalRequestCreationBinding(request: ApprovalRequestV2, proposed: ApprovalRequestV2): void {
   // A terminal receipt no longer retains replay-only operands or its original
   // envelope. Compare the proposal through the same canonical settlement owner.
-  const subject = request.status === 'open' || request.status === 'approved' || request.status === 'executing'
-    ? proposed : settleApprovalRequestReplayInputs(proposed);
+  const pending = request.status === 'open' || request.status === 'approved' || request.status === 'executing';
+  const subject = pending ? proposed : settleApprovalRequestReplayInputs(proposed);
   if (subject.v !== 2) throw new ApprovalRequestConflict(['v']);
   // Report only field names: captured operands, origin proofs and credentials stay private.
   const mismatches: ApprovalRequestConflictFieldV1[] = [];
   if (request.actionId !== proposed.actionId) mismatches.push('actionId');
-  if (request.requestInputDigest !== proposed.requestInputDigest) mismatches.push('requestInputDigest');
+  const expectedDigest = request.requestInputDigest === undefined ? proposed.requestInputDigest : subject.requestInputDigest;
+  if (request.requestInputDigest !== expectedDigest) mismatches.push('requestInputDigest');
   if (request.deciderRequirement !== proposed.deciderRequirement) mismatches.push('deciderRequirement');
-  if (!sameStrictJsonValue(request.actionArgs, subject.actionArgs, { omitUndefinedObjectMembers: true }))
+  const sameArgs = (args: unknown) => sameStrictJsonValue(request.actionArgs, args, { omitUndefinedObjectMembers: true });
+  if (!sameArgs(subject.actionArgs) && (pending || !sameArgs(proposed.actionArgs)))
     mismatches.push('actionArgs');
   if (!sameStrictJsonValue(creationOriginSubject(request), creationOriginSubject(subject)))
     mismatches.push('executionOriginV1');

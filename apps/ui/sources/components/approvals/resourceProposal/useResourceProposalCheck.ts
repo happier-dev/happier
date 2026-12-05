@@ -120,6 +120,7 @@ async function checkStorage(
       verdict: item.verdict,
       reason: item.reason,
       expect: item.expect,
+      ...(model.receiptOnly ? { storageRef: item.ref } : {}),
       bytes: item.size.freesBytes,
       onDiskBytes:
         item.size.allocatedBytes > item.size.freesBytes
@@ -506,9 +507,9 @@ export function useResourceProposalCheck(
     trashReceipts.get(display.result.batchId) ?? { kind: 'checking' });
   const selectedCount = rows.filter((row) => row.selected).length;
   const approvedKeys = localRun ? new Set(rows.filter((row) => row.selected).map((row) => row.item.key)) : resourceProposalApprovedKeys(approval, model);
-  const retryKeys = new Set([...(resolveResourceProposalOutcomes(display, approvedKeys) ?? [])]
-    .filter(([key, outcome]) => (retriedOutcomes.get(key) ?? outcome).status === 'skipped')
-    .map(([key]) => key));
+  const outcomes = resolveResourceProposalOutcomes(display, approvedKeys);
+  const retryKeys = new Set(model.items.filter(({ key }) =>
+    (retriedOutcomes.get(key) ?? outcomes?.get(key))?.status === 'skipped').map(({ key }) => key));
   const stale = display.kind === 'ask' && display.stale;
   const approveWithheld = selectedCount === 0 || stale || check.kind !== 'ready';
   const runFromUi = async (keys: ReadonlySet<string> | null): Promise<boolean> => {

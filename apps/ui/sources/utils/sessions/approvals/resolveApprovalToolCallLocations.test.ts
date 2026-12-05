@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { ApprovalRequestV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestV1Schema, type ApprovalRequestV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 
 import type { ToolCallMessage } from "@happier-dev/session-core/messages";
 import { buildMessageRouteId } from "@happier-dev/session-core/messages";
@@ -76,22 +77,22 @@ describe('resolveApprovalToolCallLocations', () => {
         expect(out.get('approval-1')).toEqual({ kind: 'top', messageId: 'tool:tool-1', seq: 10 });
     });
 
-    it('resolves approval origins by a unique tool name and input fallback', () => {
+    it.each(['historical', 'receipt'] as const)('resolves %s origins by a unique tool name and input fallback', mode => {
         const first = toolMessage({ id: 'msg-1', seq: 10, name: 'session_list', input: { limit: 10 } });
         const second = toolMessage({ id: 'msg-2', seq: 11, name: 'session_list', input: { limit: 20 } });
-
+        const request = approval({ origin: {
+            kind: 'transcript_tool_call', sessionId: 's1', toolName: 'session_list', toolInput: { limit: 20 },
+        } });
+        const retained = mode === 'receipt'
+            ? ApprovalRequestV1Schema.parse({ ...settleApprovalRequestReplayInputs(request),
+                status: 'rejected', updatedAtMs: 2, decision: { kind: 'reject', decidedAtMs: 2 } })
+            : request;
+        if (mode === 'receipt') expect(retained.origin).not.toHaveProperty('toolInput');
         const out = resolveApprovalToolCallLocations({
             approvals: [
                 {
                     artifactId: 'approval-1',
-                    approval: approval({
-                        origin: {
-                            kind: 'transcript_tool_call',
-                            sessionId: 's1',
-                            toolName: 'session_list',
-                            toolInput: { limit: 20 },
-                        },
-                    }),
+                    approval: retained,
                 },
             ],
             sessionId: 's1',

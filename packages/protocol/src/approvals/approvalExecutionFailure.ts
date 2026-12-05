@@ -66,6 +66,9 @@ import { DeploymentDomainFailureDetailsV1Schema } from '../deployments/deploymen
 import { DeploymentFailureRecoveryV1Schema, projectDeploymentDomainFailureStorageDetailsV1 } from '../deployments/deploymentFailureRecoveryV1.js';
 import { DeploymentExecutionFailureDetailsV1Schema, DeploymentReviewConflictFailureDetailsV1Schema, DeploymentSourceAdmissionFailureV1Schema } from '../deployments/deploymentReceiptEventsV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
+import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
+import { digestApprovalReceiptValueV1 } from './approvalReceiptFactsV1.js';
+import { isApprovalRequestV2TerminalStatus } from './approvalRequestStatus.js';
 import { OpenProjectInputV1Schema, OpenProjectRefusalV1Schema, projectOpenProjectRefusalV1 } from '../projects/openProjectV1.js';
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '../local/services/actionIdsV1.js';
 import {
@@ -101,7 +104,7 @@ function parseStrictApprovalFailure(input: Readonly<{
     executionOriginV1: Pick<ApprovalRequestV2['executionOriginV1'], 'serverId' | 'serverIdentityId' | 'sessionId' | 'target' | 'caller' | 'surface'>;
   }>;
   failure: ActionExecuteFailure;
-}>, storedRead = false): ActionExecuteFailure | null {
+}>, storedRead = false, admittedReceipt = false): ActionExecuteFailure | null {
   const workflowRefusal = readActionFailurePresentationV1(input.failure.errorCode, input.failure.details);
   if (workflowRefusal) return { ...input.failure,
     details: workflowRefusal.startRefusal ?? (workflowRefusal.message === null ? undefined : { message: workflowRefusal.message }) };
@@ -114,7 +117,7 @@ function parseStrictApprovalFailure(input: Readonly<{
     const refusal = readTeamCreationPolicyRefusalV1(input.failure.errorCode, input.failure.details);
     if (refusal) {
       const schema = storedRead ? createStoredReadSchema(TeamCreateInputV1Schema) : TeamCreateInputV1Schema;
-      if (!schema.safeParse(input.request.actionArgs).success) return null;
+      if (!admittedReceipt && !schema.safeParse(input.request.actionArgs).success) return null;
       return { ...input.failure, details: { error: input.failure.errorCode, details: refusal } };
     }
   }
@@ -123,7 +126,7 @@ function parseStrictApprovalFailure(input: Readonly<{
     const details = schema.safeParse(input.failure.details);
     if (details.success) {
       const args = storedRead ? createStoredReadSchema(DaemonLocalServiceLauncherStartRequestV1Schema) : DaemonLocalServiceLauncherStartRequestV1Schema;
-      return args.safeParse(input.request.actionArgs).success ? { ...input.failure, details: details.data } : null;
+      return admittedReceipt || args.safeParse(input.request.actionArgs).success ? { ...input.failure, details: details.data } : null;
     }
   }
   const finiteCommand = (storedRead ? createStoredReadSchema(FiniteCommandFailureDetailsV1Schema)
@@ -131,7 +134,7 @@ function parseStrictApprovalFailure(input: Readonly<{
   if (finiteCommand.success) {
     const schema = getActionSpec(input.request.actionId).inputSchema;
     const args = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.request.actionArgs);
-    return args.success ? { ...input.failure, details: finiteCommand.data } : null;
+    return admittedReceipt || args.success ? { ...input.failure, details: finiteCommand.data } : null;
   }
   if (input.request.actionId === 'machines.command.run'
     && (input.failure.errorCode === 'command_failed' || input.failure.errorCode === 'command_cancelled')) {
@@ -141,7 +144,7 @@ function parseStrictApprovalFailure(input: Readonly<{
       : WorkflowMachineCommandOutputV1Schema).safeParse(input.failure.details);
     const schema = getActionSpec(input.request.actionId).inputSchema;
     const args = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.request.actionArgs);
-    return args.success && details.success ? { ...input.failure, details: details.data } : null;
+    return (admittedReceipt || args.success) && details.success ? { ...input.failure, details: details.data } : null;
   }
   if (input.request.actionId === MACHINE_SETUP_APPLY_ACTION_ID_V1
     || WorkflowActionIdV1Schema.safeParse(input.request.actionId).success) {
@@ -152,7 +155,7 @@ function parseStrictApprovalFailure(input: Readonly<{
     if (workflow.success && 'details' in workflow.data && workflow.data.details !== undefined) {
       const schema = getActionSpec(input.request.actionId).inputSchema;
       const args = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.request.actionArgs);
-      return args.success ? { ...input.failure, details: workflow.data.details } : null;
+      return admittedReceipt || args.success ? { ...input.failure, details: workflow.data.details } : null;
     }
   }
   if (input.request.actionId === DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1) {
@@ -163,7 +166,7 @@ function parseStrictApprovalFailure(input: Readonly<{
       .safeParse(raw && typeof raw === 'object' && 'receiver' in raw ? { receiver: raw.receiver } : null);
     if (details.success) {
       const args = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.request.actionArgs);
-      return args.success && 'destinationSetup' in args.data && args.data.destinationSetup?.machineId === details.data.receiver.machineId
+      return admittedReceipt || args.success && 'destinationSetup' in args.data && args.data.destinationSetup?.machineId === details.data.receiver.machineId
         ? { ...input.failure, details: details.data } : null;
     }
   }
@@ -173,7 +176,7 @@ function parseStrictApprovalFailure(input: Readonly<{
       : DeploymentBackupFailureDetailsV1Schema).safeParse(input.failure.details);
     if (details.success) {
       const args = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.request.actionArgs);
-      return args.success && details.data.code === input.failure.errorCode
+      return (admittedReceipt || args.success) && details.data.code === input.failure.errorCode
         ? { ...input.failure, details: details.data } : null;
     }
   }
@@ -182,7 +185,7 @@ function parseStrictApprovalFailure(input: Readonly<{
     const recovery = DeploymentFailureRecoveryV1Schema.safeParse(input.failure.details);
     if (recovery.success) {
       const args = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.request.actionArgs);
-      return args.success ? { ...input.failure, details: recovery.data } : null;
+      return admittedReceipt || args.success ? { ...input.failure, details: recovery.data } : null;
     }
   }
   if (input.request.actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 && input.failure.errorCode === 'machine_unavailable') {
@@ -190,7 +193,9 @@ function parseStrictApprovalFailure(input: Readonly<{
     const args = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.request.actionArgs);
     const details = (storedRead ? createStoredReadSchema(DeploymentMachineUnavailableV1Schema)
       : DeploymentMachineUnavailableV1Schema).safeParse(input.failure.details);
-    if (!args.success || args.data.controllerMachineId === null || !details.success) return null;
+    if (!details.success) return null;
+    if (admittedReceipt) return { ...input.failure, details: details.data };
+    if (!args.success || args.data.controllerMachineId === null) return null;
     // Creation records its selected placement. Runtime-resolved placement belongs
     // to its admitted Environment and cannot be inferred from another Action's args.
     const selected = details.data.role === 'controller' ? [args.data.controllerMachineId]
@@ -205,19 +210,19 @@ function parseStrictApprovalFailure(input: Readonly<{
     const retirement = (storedRead ? createStoredReadSchema(DeploymentDomainFailureDetailsV1Schema)
       : DeploymentDomainFailureDetailsV1Schema).safeParse(input.failure.details);
     if (retirement.success && 'step' in retirement.data && retirement.data.step === 'removeDomain') {
-      return args.success && retirement.data.environmentId === args.data.environmentId
+      return admittedReceipt || args.success && retirement.data.environmentId === args.data.environmentId
         ? { ...input.failure, details: retirement.data } : null;
     }
     const removal = (storedRead ? createStoredReadSchema(DeploymentTeardownEnvironmentPartialDetailsV1Schema)
       : DeploymentTeardownEnvironmentPartialDetailsV1Schema).safeParse(input.failure.details);
     if (removal.success) {
-      return args.success && removal.data.environmentId === args.data.environmentId
+      return admittedReceipt || args.success && removal.data.environmentId === args.data.environmentId
         ? { ...input.failure, details: removal.data } : null;
     }
     if (input.failure.errorCode === 'unsupported_action') {
       const details = (storedRead ? createStoredReadSchema(DeploymentTeardownRefusalDetailsV1Schema)
         : DeploymentTeardownRefusalDetailsV1Schema).safeParse(input.failure.details);
-      return args.success && details.success ? { ...input.failure, details: details.data } : null;
+      return (admittedReceipt || args.success) && details.success ? { ...input.failure, details: details.data } : null;
     }
     const { ok: _ok, ...receipt } = DeploymentReceiptAcceptedResultV1Schema._zod.def.options[0].shape;
     const detailsSchema = z.strictObject({ ...receipt, step: DeploymentTeardownStepV1Schema,
@@ -226,14 +231,14 @@ function parseStrictApprovalFailure(input: Readonly<{
     if (details.success) {
       const expectedCode = details.data.state === 'failed' ? 'deployment_failed'
         : details.data.state === 'outcome_unknown' ? 'outcome_unknown' : null;
-      return args.success && details.data.environmentId === args.data.environmentId
+      return (admittedReceipt || args.success && details.data.environmentId === args.data.environmentId)
         && expectedCode === input.failure.errorCode ? { ...input.failure, details: details.data } : null;
     }
   }
   if (input.request.actionId === 'projects.open') {
     const args = (storedRead ? createStoredReadSchema(OpenProjectInputV1Schema) : OpenProjectInputV1Schema).safeParse(input.request.actionArgs);
     const details = (storedRead ? createStoredReadSchema(OpenProjectRefusalV1Schema) : OpenProjectRefusalV1Schema).safeParse(input.failure.details);
-    return args.success && details.success && details.data.code === input.failure.errorCode
+    return (admittedReceipt || args.success) && details.success && details.data.code === input.failure.errorCode
       ? { ...input.failure, details: details.data } : null;
   }
   if (isDeploymentActionIdV1(input.request.actionId) && deploymentOperationForRootActionV1(input.request.actionId)) {
@@ -241,11 +246,11 @@ function parseStrictApprovalFailure(input: Readonly<{
     const args = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.request.actionArgs);
     const settlement = DeploymentReceiptSettlementFailureDetailsV1Schema.safeParse(input.failure.details);
     if (settlement.success) {
-      return args.success && 'environmentId' in args.data && settlement.data.environmentId === args.data.environmentId
+      return (admittedReceipt || args.success && 'environmentId' in args.data && settlement.data.environmentId === args.data.environmentId)
         && readDeploymentReceiptFailureCodeV1(settlement.data.state) === input.failure.errorCode
         ? { ...input.failure, details: settlement.data } : null;
     }
-    if (args.success && input.failure.errorCode === 'agent_isolation_unavailable') {
+    if ((admittedReceipt || args.success) && input.failure.errorCode === 'agent_isolation_unavailable') {
       const sourceAdmission = (storedRead ? createStoredReadSchema(DeploymentSourceAdmissionFailureV1Schema)
         : DeploymentSourceAdmissionFailureV1Schema).safeParse(input.failure.details);
       if (sourceAdmission.success) return { ...input.failure, details: sourceAdmission.data };
@@ -253,12 +258,13 @@ function parseStrictApprovalFailure(input: Readonly<{
     const deploymentDetails = z.union([DeploymentExecutionFailureDetailsV1Schema, DeploymentReviewConflictFailureDetailsV1Schema]);
     const details = (storedRead ? createStoredReadSchema(deploymentDetails) : deploymentDetails).safeParse(input.failure.details);
     if (details.success) {
+      if ('failure' in details.data
+        ? ![details.data.failure.code, details.data.cleanupFailure?.code].includes(input.failure.errorCode)
+        : input.failure.errorCode !== 'deployment_conflict' || input.failure.effectAttempted !== false) return null;
+      if (admittedReceipt) return { ...input.failure, details: details.data };
       if (!args.success || !('serverId' in args.data) || !('environmentId' in args.data)
         || details.data.environmentId !== args.data.environmentId
-        || 'targetLinkId' in args.data && args.data.targetLinkId !== undefined && details.data.targetLinkId !== args.data.targetLinkId
-        || ('failure' in details.data
-          ? ![details.data.failure.code, details.data.cleanupFailure?.code].includes(input.failure.errorCode)
-          : input.failure.errorCode !== 'deployment_conflict' || input.failure.effectAttempted !== false)) return null;
+        || 'targetLinkId' in args.data && args.data.targetLinkId !== undefined && details.data.targetLinkId !== args.data.targetLinkId) return null;
       return isSameApprovalHome(input.request, args.data.serverId, details.data.serverId)
         ? { ...input.failure, details: details.data } : null;
     }
@@ -270,6 +276,7 @@ function parseStrictApprovalFailure(input: Readonly<{
       : DeploymentDomainFailureDetailsV1Schema).safeParse(
         projectDeploymentDomainFailureStorageDetailsV1(input.failure.errorCode, input.failure.details));
     if (details.success) {
+      if (admittedReceipt) return { ...input.failure, details: details.data };
       // A DNS preview verify names no Domain yet, so no Domain failure can belong to it.
       if (!args.success || !('domainId' in args.data) || details.data.environmentId !== args.data.environmentId
         || details.data.domainId !== args.data.domainId) return null;
@@ -296,7 +303,8 @@ function parseStrictApprovalFailure(input: Readonly<{
   if (clientDetails.success) {
     const spec = getActionSpec(input.request.actionId);
     const args = (storedRead ? createStoredReadSchema(spec.inputSchema) : spec.inputSchema).safeParse(input.request.actionArgs);
-    if (!args.success || resolveActionExecutionPlacementForInput(spec, args.data, input.request.executionOriginV1.caller, input.request.executionOriginV1.surface) !== 'client') return null;
+    if (!admittedReceipt && (!args.success
+      || resolveActionExecutionPlacementForInput(spec, args.data, input.request.executionOriginV1.caller, input.request.executionOriginV1.surface) !== 'client')) return null;
     const mayHaveEffect = spec.sideEffectClass !== 'read' && spec.sideEffectClass !== 'none';
     const code = input.failure.errorCode;
     const expected = mayHaveEffect ? code === 'outcome_uncertain'
@@ -311,9 +319,12 @@ function parseStrictApprovalFailure(input: Readonly<{
     if (details.success) {
       const schema = PROVIDER_ACTION_INPUT_SCHEMAS_V1[input.request.actionId];
       const args = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.request.actionArgs);
-      if (!args.success || details.data.code !== input.failure.errorCode) return null;
-      for (const key of ['connectionId', 'machineId', 'sourceProfileId'] as const) {
-        if (details.data[key] !== undefined && (!(key in args.data) || Reflect.get(args.data, key) !== details.data[key])) return null;
+      if (details.data.code !== input.failure.errorCode) return null;
+      if (!admittedReceipt) {
+        if (!args.success) return null;
+        for (const key of ['connectionId', 'machineId', 'sourceProfileId'] as const) {
+          if (details.data[key] !== undefined && (!(key in args.data) || Reflect.get(args.data, key) !== details.data[key])) return null;
+        }
       }
       return { ...input.failure, details: details.data };
     }
@@ -324,7 +335,8 @@ function parseStrictApprovalFailure(input: Readonly<{
     if (details.success) {
       const spec = getActionSpec(input.request.actionId);
       const args = (storedRead ? createStoredReadSchema(spec.inputSchema) : spec.inputSchema).safeParse(input.request.actionArgs);
-      if (!args.success || resolveActionExecutionPlacementForInput(spec, args.data, input.request.executionOriginV1.caller, input.request.executionOriginV1.surface) !== 'account'
+      if (!admittedReceipt && (!args.success
+        || resolveActionExecutionPlacementForInput(spec, args.data, input.request.executionOriginV1.caller, input.request.executionOriginV1.surface) !== 'account')
         || spec.sideEffectClass === 'read' || spec.sideEffectClass === 'none') return null;
       return { ...input.failure, details: details.data };
     }
@@ -342,6 +354,7 @@ function parseStrictApprovalFailure(input: Readonly<{
       : DeploymentTemplateInstantiationPartialV1Schema).safeParse(input.failure.details);
     if (details.success) {
       if (details.data.errorCode !== input.failure.errorCode) return null;
+      if (admittedReceipt) return { ...input.failure, details: details.data };
       if (input.request.actionId === 'deployments.templates.instantiate') {
         const args = (storedRead ? createStoredReadSchema(DeploymentTemplateInstantiateInputV1Schema)
           : DeploymentTemplateInstantiateInputV1Schema).safeParse(input.request.actionArgs);
@@ -407,7 +420,7 @@ function parseStrictApprovalFailure(input: Readonly<{
   if (input.request.actionId === 'machines.reachability.configure') {
     const args = (storedRead ? createStoredReadSchema(MachineReachabilityConfigureInputV1Schema)
       : MachineReachabilityConfigureInputV1Schema).safeParse(input.request.actionArgs);
-    if (!args.success) return null;
+    if (!admittedReceipt && !args.success) return null;
     const schema = input.failure.errorCode === 'effect_in_progress'
       ? MachineReachabilityBusyFailureDetailsV1Schema : MachineReachabilityConfigureFailureDetailsV1Schema;
     const details = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.failure.details);
@@ -422,14 +435,14 @@ function parseStrictApprovalFailure(input: Readonly<{
       : WidgetBindingResolutionV1Schema).safeParse(input.failure.details);
     // A refused admission contains field facts only. Never persist resolved
     // values, or promote an unrelated Action's opaque error bag into history.
-    return args.success && details.success && details.data.status !== 'ready'
+    return (admittedReceipt || args.success) && details.success && details.data.status !== 'ready'
       ? { ...input.failure, details: details.data } : null;
   }
   if (input.request.actionId === 'settings.set') {
     if (input.failure.errorCode !== 'account_settings_invalid') return null;
     const schema = SettingsDeclarationActionInputSchemasV1['settings.set'];
     const args = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.request.actionArgs);
-    if (!args.success || args.data.target || !readAccountSettingDeclarationV1(args.data.anchor)) return null;
+    if (!admittedReceipt && (!args.success || args.data.target || !readAccountSettingDeclarationV1(args.data.anchor))) return null;
     const details = (storedRead ? createStoredReadSchema(AccountSettingsMutationInvalidResultSchema)
       : AccountSettingsMutationInvalidResultSchema).safeParse(input.failure.details);
     return details.success ? { ...input.failure, details: details.data } : null;
@@ -439,7 +452,7 @@ function parseStrictApprovalFailure(input: Readonly<{
     const inputSchema = PROJECT_ACTION_INPUT_SCHEMAS_V1[projectActionId];
     const args = (storedRead ? createStoredReadSchema(inputSchema) : inputSchema)
       .safeParse(input.request.actionArgs);
-    if (!args.success || args.data.workspace.serverId !== input.request.executionOriginV1.serverId) return null;
+    if (!admittedReceipt && (!args.success || args.data.workspace.serverId !== input.request.executionOriginV1.serverId)) return null;
     const details = (storedRead
       ? createStoredReadSchema(ProjectWorkerNoAcceptanceFailureDetailsV1Schema)
       : ProjectWorkerNoAcceptanceFailureDetailsV1Schema).safeParse(input.failure.details);
@@ -483,7 +496,7 @@ function parseStrictApprovalFailure(input: Readonly<{
     }
     const details = (storedRead ? createStoredReadSchema(removal.failure) : removal.failure)
       .safeParse(domainDetails);
-    return args.success && details.success && details.data.error === removal.code
+    return (admittedReceipt || args.success) && details.success && details.data.error === removal.code
       ? { ...input.failure, details: details.data.error === 'account_erasure_deployment_cleanup_required' && 'blocker' in details.data
         ? projectAccountErasureDeploymentActionDetailsV1(details.data.blocker) : details.data }
       : null;
@@ -499,6 +512,7 @@ function parseStrictApprovalFailure(input: Readonly<{
         ? { expectedSessionId: input.request.executionOriginV1.sessionId }
         : {}),
       expectedServerId: input.request.executionOriginV1.serverId,
+      admittedReceipt,
     },
   );
   return parsed.success && parsed.kind === 'failure' ? parsed.data : null;
@@ -520,7 +534,8 @@ export function projectApprovalExecutionFailureV2(input: Readonly<{
     : parseStrictApprovalFailure({ request: input.request, failure: input.failure });
   const failureCause = ActionFailureCauseV1Schema.safeParse(input.failure.failureCause);
   const effectAttempted = input.failure.effectAttempted ?? input.effectAttempted;
-  return {
+  const details = strictFailure?.details;
+  const execution = {
     executedAtMs: input.executedAtMs,
     ...(input.failure.requestId === undefined ? {} : { requestId: input.failure.requestId }),
     ...(effectAttempted !== undefined ? { effectAttempted } : {}),
@@ -528,8 +543,31 @@ export function projectApprovalExecutionFailureV2(input: Readonly<{
     errorCode: input.failure.errorCode,
     error: input.failure.error,
     ...(failureCause.success ? { failureCause: failureCause.data } : {}),
-    ...(strictFailure?.details !== undefined ? { details: strictFailure.details } : {}),
+    ...(details !== undefined ? { details } : {}),
   };
+  if (details === undefined || isHistoricalPublishApprovalRequestV2(input.request)) return execution;
+  const inputDigest = input.request.requestInputDigest
+    ?? computeActionInputApprovalDigestV1(input.request.actionId, input.request.actionArgs);
+  return { ...execution, receiptDetailsDigest: boundApprovalFailureDigest(input.request, inputDigest, execution) };
+}
+
+function boundApprovalFailureDigest(
+  request: Readonly<{ actionId: string; executionOriginV1: Readonly<{ requestId: string }> }>,
+  inputDigest: string, execution: ApprovalExecutionV2,
+): string {
+  return digestApprovalReceiptValueV1('happier.approval.failure.v1', [
+    request.actionId, request.executionOriginV1.requestId, inputDigest,
+    execution.errorCode, execution.error, execution.effectAttempted ?? null, execution.details,
+  ]);
+}
+
+/** The transition owner checks that compact recovery came from the admitted operands. */
+export function matchesAdmittedApprovalFailureReceiptV1(request: ApprovalRequestV2, execution: ApprovalExecutionV2): boolean {
+  if (!execution.receiptDetailsDigest || execution.ok || !execution.errorCode || !execution.error) return false;
+  const failure: ActionExecuteFailure = { ...execution, ok: false, errorCode: execution.errorCode, error: execution.error };
+  const canonical = projectApprovalExecutionFailureV2({ request, failure, executedAtMs: execution.executedAtMs });
+  return canonical.receiptDetailsDigest === execution.receiptDetailsDigest
+    && sameStrictJsonValue(canonical.details, execution.details, { omitUndefinedObjectMembers: true });
 }
 
 /** Live plugin callers and retained approval receipts use the same busy reason. */
@@ -741,6 +779,18 @@ export function readApprovalExecutionFailure(
   }
   const details = request.execution?.details;
   if (details === undefined) return failure;
+  // The compact writer has already consumed and validated the original
+  // operands. Stored full-input records continue through the legacy parser.
+  if (request.requestInputDigest && request.execution?.receiptDetailsDigest && !request.execution.ok
+    && isApprovalRequestV2TerminalStatus(request.status)) {
+    try {
+      const projected = parseStrictApprovalFailure({ request, failure: { ...failure, details } }, true, true);
+      if (!projected?.details) return failure;
+      const canonical = { ...request.execution, details: projected.details };
+      return request.execution.receiptDetailsDigest === boundApprovalFailureDigest(request, request.requestInputDigest, canonical)
+        ? projected : failure;
+    } catch { return failure; }
+  }
   return parseStrictApprovalFailure({
     request,
     failure: { ...failure, details },

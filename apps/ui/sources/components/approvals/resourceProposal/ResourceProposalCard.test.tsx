@@ -37,7 +37,7 @@ import type {
 } from '@happier-dev/protocol/storage/storageV1';
 import { MachineStorageCategoryListResultV1Schema, PileApplyResultV1Schema, PileReviewV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { MachineStorageDeleteNowInputV1Schema } from '@happier-dev/protocol/storage/storageV1';
-import { resolveApprovalRequestExecutionInput } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { MachineGuardActivityListV1Schema } from '@happier-dev/protocol/machines/guard/activityV1';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import tweetnacl from 'tweetnacl';
@@ -1154,6 +1154,34 @@ describe('resource proposal card', () => {
     await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-retry-old-wt')).toBeNull());
     expect(screen.findByTestId('resource-proposal-retry-playwright')).not.toBeNull();
     expect(calls(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED)).toHaveLength(0);
+    await screen.unmount();
+  });
+
+  it('retries only the failed item from a compact Trash receipt with freshly checked operands', async () => {
+    const decision = { kind: 'approve', decidedAtMs: 2 } as const;
+    const pending = proposal({ status: 'executing', decision, updatedAtMs: 2, preview: { purpose: 'private' } });
+    const execution = { executedAtMs: 3, ok: true, result: PileApplyResultV1Schema.parse({
+      batchId: 'compact-trash', mode: 'trash', inTrashBytes: GB, freedBytes: 0, trashEntryIds: ['entry-wt-merged'],
+      outcomes: [{ itemId: 'old-wt', status: 'failed', reason: { code: 'operation_failed' } }, { itemId: 'wt-merged', status: 'moved' }],
+    }) };
+    const receipt = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(pending, execution),
+      status: 'executed', execution, updatedAtMs: 3 });
+    const screen = await render(receipt);
+    await vi.waitFor(() => expect(screen.findByTestId('resource-proposal-retry-old-wt')).toBeTruthy());
+    expect(screen.findByTestId('resource-proposal-retry-wt-merged')).toBeNull();
+    expect(screen.findByTestId('resource-proposal-retry-playwright')).toBeNull();
+    checkExpect = itemId => `refreshed-${itemId}`;
+    await screen.pressByTestIdAsync('resource-proposal-retry-old-wt');
+    await vi.waitFor(() => expect(calls(RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)).toHaveLength(1));
+    expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK).at(-1)?.payload).toMatchObject({
+      refs: [{ itemId: 'old-wt', path: ref('old-wt').path }],
+    });
+    expect(calls(RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)[0]?.payload).toMatchObject({
+      items: [{ ref: ref('old-wt'), expect: 'refreshed-old-wt' }],
+    });
+    await vi.waitFor(() => expect(readApproval()).toMatchObject({
+      status: 'executed', storageRetryResults: [{ outcomes: [{ itemId: 'old-wt', status: 'moved' }] }],
+    }));
     await screen.unmount();
   });
 

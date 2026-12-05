@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 
 import { ApprovalRequestV1Schema, ApprovalRequestV2Schema } from './approvalRequestV1.js';
+import { settleApprovalRequestReplayInputs } from './approvalRequestTransition.js';
 import {
   approvalArtifactBodyMatchesHeaderV1,
   readApprovalArtifactAdmissionV1,
@@ -97,6 +98,13 @@ describe('approval Artifact header correspondence', () => {
     expect(approvalArtifactBodyMatchesHeaderV1({ ...header, approvalListFacts: {} }, JSON.stringify(request))).not.toBeNull();
     expect(approvalArtifactBodyMatchesHeaderV1({ ...header,
       approvalListFacts: { environmentSecretRequest: 'production' } }, JSON.stringify(request))).toBeNull();
+    const receipt = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(request), status: 'rejected',
+      updatedAtMs: 3, decision: { kind: 'reject', decidedAtMs: 3 } });
+    const receiptHeader = buildApprovalRequestArtifactHeaderV1(receipt);
+    expect(receipt.actionArgs).toBeNull();
+    expect(receiptHeader.approvalListFacts).toEqual(header.approvalListFacts);
+    expect(receiptHeader.approvalSubjectKey).toBe(header.approvalSubjectKey);
+    expect(approvalArtifactBodyMatchesHeaderV1(receiptHeader, JSON.stringify(receipt))?.request).toEqual(receipt);
     const settled = { ...request, actionArgs: { ...request.actionArgs as Record<string, unknown>,
       set: [{ purpose: 'variable', phase: 'runtime', name: 'TOKEN', source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('saved-secret'), resourceRevision: 1 } }] } };
     expect(buildApprovalRequestArtifactHeaderV1(settled).approvalListFacts).toEqual({});
@@ -588,6 +596,13 @@ describe('approval Artifact header correspondence', () => {
     expect(approvalArtifactBodyMatchesHeaderV1(header, JSON.stringify(discussion))?.request).toEqual(discussion);
     expect(approvalArtifactBodyMatchesHeaderV1({ ...header, approvalListFacts: { discussionId: 'other' } }, JSON.stringify(discussion))).toBeNull();
     expect(approvalArtifactBodyMatchesHeaderV1({ ...header, approvalListFacts: {} }, JSON.stringify(discussion))).toBeNull();
+    const receipt = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(discussion),
+      status: 'rejected', updatedAtMs: discussion.updatedAtMs + 1,
+      decision: { kind: 'reject', decidedAtMs: discussion.updatedAtMs + 1 } });
+    const receiptHeader = buildApprovalRequestArtifactHeaderV1(receipt);
+    expect(receiptHeader.approvalListFacts).toEqual(header.approvalListFacts);
+    expect(approvalArtifactBodyMatchesHeaderV1(receiptHeader, JSON.stringify(receipt))?.request).toEqual(receipt);
+    expect(JSON.stringify(receipt)).not.toContain('Hello');
     // A header written before the facts existed is unclassified, not contradictory.
     const { approvalListFacts: _facts, ...unclassified } = header;
     expect(approvalArtifactBodyMatchesHeaderV1(unclassified, JSON.stringify(discussion))?.request).toEqual(discussion);

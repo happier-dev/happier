@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createSessionSurfaceNoteDocumentV1 } from '@happier-dev/protocol/sessions/board';
 import { SESSION_BOARD_ACTION_MCP_TOOL_NAMES_V1 } from '@happier-dev/protocol/sessions/board/actionIds';
+import { readApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protocol/sessions/board/transcriptReference';
 
 import { resolveTranscriptSessionBoardItemReference } from '@/components/sessions/transcript/references/transcriptSessionBoardItemReference';
 
@@ -94,7 +96,7 @@ describe('resolveApprovalVisualTranscriptOccurrence', () => {
         })).toEqual({ kind: 'pending' });
     });
 
-    it('returns the exact same applied reference as the Allowed tool-call occurrence', () => {
+    it.each(['historical', 'compact'] as const)('presents and publishes the same %s applied reference as an Allowed call', (form) => {
         const allowed = resolveTranscriptSessionBoardItemReference({
             toolName: TOOL_NAME,
             state: 'completed',
@@ -102,16 +104,30 @@ describe('resolveApprovalVisualTranscriptOccurrence', () => {
             result: appliedResult,
             address: ADDRESS,
         });
+        const execution = { executedAtMs: 3, effectAttempted: true, ok: true, result: appliedResult };
         const request = approval({
+            ...(form === 'compact' ? settleApprovalRequestReplayInputs(approval()) : {}),
             status: 'executed',
             updatedAtMs: 3,
             decision: { kind: 'approve', decidedAtMs: 2 },
-            execution: { executedAtMs: 3, effectAttempted: true, ok: true, result: appliedResult },
+            execution,
         });
+        if (form === 'compact') expect(JSON.stringify(request)).not.toContain('ship it');
 
         expect(resolveApprovalVisualTranscriptOccurrence({ approval: request, address: ADDRESS }))
             .toEqual({ kind: 'approved', reference: allowed });
         expect(presentsApprovalVisualTranscriptOccurrence(request)).toBe(true);
+        expect(readApprovalTranscriptVisualPublicationV1({ artifactId: 'approval-1', approval: { family: 'built_in', request } }))
+            .toMatchObject({ sessionId: ADDRESS.sessionId, surfaceItemReference: { references: [
+                { itemId: actionArgs.itemId, itemRevision: REVISION, approvalRequestArtifactId: 'approval-1' },
+            ] } });
+        const mismatched = { ...request, execution: { ...execution, result: {
+            ...appliedResult, result: { ...appliedResult.result, itemId: 'unrelated-item' },
+        } } };
+        expect(resolveApprovalVisualTranscriptOccurrence({ approval: mismatched, address: ADDRESS }))
+            .toEqual({ kind: 'failed', errorCode: 'invalid_action_output' });
+        expect(readApprovalTranscriptVisualPublicationV1({ artifactId: 'approval-1', approval: { family: 'built_in', request: mismatched } }))
+            .toBeNull();
     });
 
     it('distinguishes denied, expired and stale outcomes without a visual reference', () => {

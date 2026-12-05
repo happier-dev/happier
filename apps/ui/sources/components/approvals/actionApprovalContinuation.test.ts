@@ -31,6 +31,7 @@ import { SessionBoardItemUpsertInputV1Schema, SessionBoardMutationActionResultV1
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createActionApprovalContinuationObserver } from './actionApprovalContinuation';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
@@ -150,6 +151,27 @@ function executedArtifact(overrides?: Readonly<{
 }
 
 describe('exact deferred Action settlement', () => {
+    it('matches compact receipts to the originating input without retaining the operands', async () => {
+        const previous = executedArtifact();
+        const full = JSON.parse(previous.body) as ApprovalRequestV2;
+        const request = { ...settleApprovalRequestReplayInputs({ ...full, status: 'executing' }), status: 'executed' as const };
+        expect(request.actionArgs).toBeNull();
+        const receipt = { ...previous, body: JSON.stringify(request), header: buildApprovalRequestArtifactHeaderV1(request) };
+        for (const expectedInput of [actionInput, { ...actionInput, connectionId: 'other-connection' }]) {
+            const onSucceeded = vi.fn();
+            const onFailed = vi.fn();
+            const continuation = createActionApprovalContinuation({ artifactId: receipt.id, actionId,
+                scope: { serverId: 'home-1', accountId: 'account-1' }, expectedInput, onSucceeded, onFailed });
+            expect(await continuation.onExecuted(receipt)).toBe('consumed');
+            if (expectedInput === actionInput) {
+                expect(onSucceeded).toHaveBeenCalledWith(actionResult);
+                expect(onFailed).not.toHaveBeenCalled();
+            } else {
+                expect(onSucceeded).not.toHaveBeenCalled();
+                expect(onFailed).toHaveBeenCalledWith('approval_binding_mismatch');
+            }
+        }
+    });
     it.each([true, false])('joins a Machine Apply receipt only for the admitted child request (%s)', async matchingRequest => {
         const machineAction = 'machines.setup.apply';
         const requestId = 'reviewed-machine-child';
@@ -443,9 +465,7 @@ describe('createHomeActionApprovalContinuation', () => {
             expect(terminal.request.actionArgs).toEqual({ backend: {
                 id: 'custom-agent', name: 'custom-agent', title: 'Custom agent', launch: { kind: 'command' as const, command: 'custom-agent', args: [] }, env: [],
             }, expectedRevision: 1 });
-            expect(terminal.request.preview).toMatchObject({ actionId: 'agents.acp.backends.upsert', actionArgs: {
-                backend: { env: [] }, expectedRevision: 1,
-            } });
+            expect(terminal.request).not.toHaveProperty('preview');
 
             const onSucceeded = vi.fn();
             const onFailed = vi.fn();

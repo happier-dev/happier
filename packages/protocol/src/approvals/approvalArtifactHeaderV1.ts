@@ -15,6 +15,7 @@ import { isDeploymentActionIdV1, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '..
 import { DeploymentBindingsPatchInputV1Schema } from '../deployments/deploymentBindingPatchV1.js';
 import { isDiscussionActionIdV1 } from '../discussions/actionIds.js';
 import type { InboxArtifactAdmissionDispositionV1 } from '../artifacts/artifactKindV1.js';
+import { readApprovalDeploymentEnvironmentIdV1 } from './approvalReceiptFactsV1.js';
 export { APPROVAL_ARTIFACT_KINDS_V1 } from './approvalArtifactKindV1.js';
 import {
   StoredExecutionRunHostActionApprovalRequestV1Schema,
@@ -84,16 +85,16 @@ export function deriveDeploymentEnvironmentApprovalSubjectKeyV1(input: Readonly<
 
 /** One subject-index producer; a header hint never substitutes for body admission. */
 export function readApprovalRequestArtifactSubjectKeyV1(request: ApprovalRequest): string | null {
+  if (isDeploymentActionIdV1(request.actionId)) {
+    const environmentId = readApprovalDeploymentEnvironmentIdV1(request.v === 2 ? request : { actionArgs: request.actionArgs });
+    return environmentId ? deriveDeploymentEnvironmentApprovalSubjectKeyV1({ environmentId }) : null;
+  }
+  if (request.v === 2 && request.settledReceiptV1) return request.settledReceiptV1.subjectKey ?? null;
   if (request.v === 2 && request.actionId === 'localServices.launcher.start') {
     const input = DaemonLocalServiceLauncherStartRequestV1Schema.safeParse(request.actionArgs);
     return input.success && input.data.workspace && input.data.declaration?.selection.kind === 'manifest'
       && input.data.declaration.workspaceRefId === input.data.workspace.workspaceId
       ? deriveProjectServiceStartApprovalSubjectKeyV1({ machineId: input.data.workspace.machineId, refId: input.data.declaration.workspaceRefId }) : null;
-  }
-  if (isDeploymentActionIdV1(request.actionId)) {
-    const input = request.actionArgs;
-    return input && typeof input === 'object' && 'environmentId' in input && typeof input.environmentId === 'string'
-      ? deriveDeploymentEnvironmentApprovalSubjectKeyV1({ environmentId: input.environmentId }) : null;
   }
   if (request.actionId !== 'machines.managed.delete') return null;
   const input = ManagedDeleteInputV1Schema.safeParse(request.actionArgs);
@@ -103,6 +104,7 @@ export function readApprovalRequestArtifactSubjectKeyV1(request: ApprovalRequest
 /** Acquisition-only subjects do not participate in header/body correspondence. */
 function readApprovalRequestArtifactSubjectIndexKeyV1(request: ApprovalRequest, matchedKey: string | null): string | null {
   if (matchedKey !== null) return matchedKey;
+  if (request.v === 2 && request.settledReceiptV1) return request.settledReceiptV1.acquisitionKey ?? null;
   if (request.actionId === MANAGED_POWER_SET_ACTION_ID_V1) {
     const input = ManagedPowerInputV1Schema.safeParse(request.actionArgs);
     return input.success ? deriveManagedPowerApprovalSubjectKeyV1(input.data) : null;
@@ -131,16 +133,33 @@ export function deriveApprovalArtifactListFactsV1(request: ApprovalRequest): App
   if (request.v !== 2) return {};
   const caller = request.executionOriginV1.caller;
   const args = request.actionArgs;
-  const discussionId = isDiscussionActionIdV1(request.actionId) && args && typeof args === 'object' && !Array.isArray(args)
+  const legacyDiscussionId = isDiscussionActionIdV1(request.actionId) && args && typeof args === 'object' && !Array.isArray(args)
     && 'discussionId' in args && typeof args.discussionId === 'string' && args.discussionId ? args.discussionId : null;
-  const bindingPatch = request.actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1
+  const bindingPatch = !request.settledReceiptV1 && request.actionId === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1
     ? DeploymentBindingsPatchInputV1Schema.safeParse(args) : null;
-  const environmentSecretRequest = bindingPatch?.success && bindingPatch.data.set.some(row =>
-    row.source.kind === 'secret' && row.source.ref === 'person_selects') ? bindingPatch.data.environmentId : null;
+  const discussionId = request.settledReceiptV1 ? request.settledReceiptV1.discussionId : legacyDiscussionId;
+  const environmentSecretRequest = request.settledReceiptV1
+    ? request.settledReceiptV1.personSelectsEnvironmentSecret && request.settledReceiptV1.environmentId
+    : bindingPatch?.success && bindingPatch.data.set.some(row =>
+      row.source.kind === 'secret' && row.source.ref === 'person_selects') ? bindingPatch.data.environmentId : null;
   return {
     ...(environmentSecretRequest ? { environmentSecretRequest } : {}),
     ...(caller.kind === 'automationRun' ? { automationId: caller.automationId } : {}),
     ...(discussionId ? { discussionId, ...(request.discussionDraftReview === true ? { discussionDraftReview: true as const } : {}) } : {}),
+  };
+}
+
+export function projectApprovalArtifactReceiptFactsV1(request: ApprovalRequest) {
+  const subjectKey = readApprovalRequestArtifactSubjectKeyV1(request);
+  const acquisitionKey = subjectKey ? null : readApprovalRequestArtifactSubjectIndexKeyV1(request, null);
+  const { discussionId, environmentSecretRequest } = deriveApprovalArtifactListFactsV1(request);
+  const environmentId = isDeploymentActionIdV1(request.actionId) ? readApprovalDeploymentEnvironmentIdV1(request) : undefined;
+  return {
+    ...(subjectKey && !environmentId ? { subjectKey } : {}),
+    ...(acquisitionKey ? { acquisitionKey } : {}),
+    ...(discussionId ? { discussionId } : {}),
+    ...(environmentId ? { environmentId } : {}),
+    ...(environmentSecretRequest ? { personSelectsEnvironmentSecret: true as const } : {}),
   };
 }
 

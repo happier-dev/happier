@@ -1,7 +1,7 @@
 import { projectApprovalExecutionFailureV2, readApprovalExecutionFailure } from './approvalExecutionFailure.js';
 import { describe, expect, it } from 'vitest';
 import { ApprovalRequestV2Schema } from './approvalRequestV1.js';
-import { decideApprovalRequestTransition } from './approvalRequestTransition.js';
+import { decideApprovalRequestTransition, settleApprovalRequestReplayInputs } from './approvalRequestTransition.js';
 import { projectApprovalRequestForPublicRead } from '../actions/actionApprovalPresentation.js';
 import { ApprovalRequestPublicReadSchema } from './approvalRequestPublicRead.js';
 import { ApprovalRequestDecideInputSchema } from '../actions/specs/approvals.js';
@@ -132,7 +132,7 @@ describe('automatic check approval invariants (PROGRAM D2/C3/D14)', () => {
         results: [{ ...checking.runs[0], outcome: 'failed', resultId: 'result', reason: 'Release check failed' }] } });
     expect(decideApprovalRequestTransition(pending, override)).toEqual({ ok: true, changed: true });
     expect(override).not.toHaveProperty('decision');
-    expect(decideApprovalRequestTransition(override, { ...override, status: 'rejected', updatedAtMs: 4,
+    expect(decideApprovalRequestTransition(override, { ...settleApprovalRequestReplayInputs(override), status: 'rejected', updatedAtMs: 4,
       decision: { kind: 'reject', decidedAtMs: 4 } })).toEqual({ ok: true, changed: true });
     const replacedRun = { ...override,
       automaticChecks: { ...checking, phase: 'override', runs: [{ ...checking.runs[0], runId: 'replacement' }],
@@ -156,7 +156,7 @@ describe('automatic check approval invariants (PROGRAM D2/C3/D14)', () => {
   it('keeps cancellation terminal against a late check result', () => {
     const original = ApprovalRequestV2Schema.parse(request);
     const pending = ApprovalRequestV2Schema.parse({ ...original, automaticChecks: checking });
-    const canceled = ApprovalRequestV2Schema.parse({ ...pending, status: 'canceled', updatedAtMs: 3 });
+    const canceled = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(pending), status: 'canceled', updatedAtMs: 3 });
     expect(decideApprovalRequestTransition(pending, canceled)).toEqual({ ok: true, changed: true });
     const lateResult = { ...canceled, status: 'approved' as const,
       automaticChecks: { ...checking, phase: 'passed', results: [{ ...checking.runs[0], outcome: 'passed' }] } };

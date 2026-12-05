@@ -1,10 +1,11 @@
 import { maybeParseJson } from '../../activity/parseJson.js';
 import { createHappierActionToolNameIndex, isRecord, readHappierActionExecuteActionId, readHappierActionId, readHappierActionToolName, readHappierActionToolPayload, readHappierActionToolResultCandidates } from '../../actions/happierActionToolResult.js';
 import { SESSION_BOARD_ACTION_IDS_V1, SESSION_BOARD_ACTION_MCP_TOOL_NAMES_V1 } from './actionIds.js';
-import { parseSessionBoardActionExecuteOutcomeV1, parseSessionBoardActionPortResultV1, SessionBoardItemUpsertInputV1Schema } from './actions.js';
+import { parseSessionBoardActionExecuteOutcomeV1, parseSessionBoardActionPortResultV1, parseStoredSessionBoardUpsertAcknowledgementV1, SessionBoardItemUpsertInputV1Schema, type SessionBoardMutationActionResultV1 } from './actions.js';
 import type { SessionBoardItemWidth } from './layout.js';
 import type { ApprovalTranscriptVisualPublicationV1, SessionTranscriptSurfaceItemReferenceReadV1 } from '../messages/transcriptObservationV1.js';
 import type { ParsedApprovalArtifactBodyV1 } from '../../approvals/approvalArtifactHeaderV1.js';
+import type { ApprovalRequest } from '../../approvals/approvalRequestV1.js';
 import type { SessionForkVisualOriginV1 } from './forkVisualCopies.js';
 import type { ServerProfileScopeResolver } from '../../features/payload/capabilities/serverIdentityCapabilities.js';
 
@@ -68,17 +69,46 @@ function resolveBoardItemReference(
             : parseSessionBoardActionPortResultV1('session.board.item.upsert', toolInput, candidate, options);
         if (!parsed.success || (parsed.kind !== 'applied' && parsed.kind !== 'success')) continue;
         const data = parsed.data;
-        if (!('result' in data) || data.result.operation !== 'upsert_item') continue;
-        const intent = 'itemDestination' in data ? data.itemDestination : 'board';
-        if (intent !== 'transcript' && intent !== 'board' && intent !== 'both') continue;
-        return Object.freeze({
-            address, itemId: data.result.itemId,
-            itemRevision: data.result.itemRevision ?? null, outcome: data.result.outcome,
-            destination: data.destination ? Object.freeze({ tabId: data.destination.tabId, width: data.destination.width }) : null,
-            itemDestination: intent,
-        });
+        const reference = 'result' in data ? projectBoardItemReference(data, address) : null;
+        if (reference) return reference;
     }
     return null;
+}
+
+function projectBoardItemReference(
+    data: SessionBoardMutationActionResultV1,
+    address: TranscriptSessionBoardItemReferenceV1['address'],
+): TranscriptSessionBoardItemReferenceV1 | null {
+    if (data.result.operation !== 'upsert_item') return null;
+    return Object.freeze({
+        address, itemId: data.result.itemId,
+        itemRevision: data.result.itemRevision ?? null, outcome: data.result.outcome,
+        destination: data.destination ? Object.freeze({ tabId: data.destination.tabId, width: data.destination.width }) : null,
+        itemDestination: data.itemDestination ?? 'board',
+    });
+}
+
+export function resolveSettledApprovalTranscriptVisualV1(input: Readonly<{
+    request: ApprovalRequest;
+    address: TranscriptSessionBoardItemReferenceV1['address'];
+    resolveServerScopeId?: ServerProfileScopeResolver;
+}>): TranscriptSessionBoardItemReferenceV1 | null {
+    const { request, address, resolveServerScopeId } = input;
+    if (request.actionId !== 'session.board.item.upsert' || request.origin?.kind !== 'transcript_tool_call'
+        || request.status !== 'executed' || request.execution?.ok === false) return null;
+    const result = request.execution?.result;
+    if (request.v === 2 && request.settledReceiptV1) {
+        const binding = request.settledReceiptV1.boardUpsert;
+        if (!binding || request.origin.sessionId !== address.sessionId) return null;
+        const acknowledgement = parseStoredSessionBoardUpsertAcknowledgementV1(binding, result, {
+            expectedSessionId: address.sessionId, expectedServerId: address.serverId, resolveServerScopeId,
+        });
+        return acknowledgement ? projectBoardItemReference(acknowledgement, address) : null;
+    }
+    return resolveTranscriptSessionBoardItemReferenceV1({
+        toolName: SESSION_BOARD_ACTION_MCP_TOOL_NAMES_V1['session.board.item.upsert'],
+        state: 'completed', input: request.actionArgs, result, address, resolveServerScopeId,
+    });
 }
 
 /**
@@ -146,8 +176,7 @@ export function readApprovalTranscriptVisualPublicationV1(input: Readonly<{
         || request.status !== 'executed' || request.execution?.ok === false) return null;
     const result = request.execution?.result;
     if (!isRecord(result) || typeof result.serverId !== 'string') return null;
-    const reference = resolveTranscriptSessionBoardItemReferenceV1({ toolName: 'session_board_item_upsert',
-        state: 'completed', input: request.actionArgs, result,
+    const reference = resolveSettledApprovalTranscriptVisualV1({ request,
         address: { serverId: result.serverId, sessionId: request.origin.sessionId } });
     if (!reference?.itemRevision || reference.itemDestination === 'board') return null;
     return { v: 1, sessionId: reference.address.sessionId, surfaceItemReference: { v: 1, references: [{

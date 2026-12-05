@@ -114,6 +114,8 @@ export function projectApprovalExecutionForObservation(request: ApprovalRequest 
     ...(execution.errorCode === undefined ? {} : { errorCode: execution.errorCode }),
     ...(execution.error === undefined ? {} : { error: execution.error }),
     ...(details === undefined ? {} : { details }),
+    ...(details !== undefined && request.v === 2 && request.execution?.receiptDetailsDigest
+      ? { receiptDetailsDigest: request.execution.receiptDetailsDigest } : {}),
     ...(failureCause === undefined ? {} : { failureCause }),
     ...(operationCredentialUses?.length ? { operationCredentialUses } : {}),
   };
@@ -153,7 +155,7 @@ export function projectApprovalRequestForPublicRead(request: ApprovalRequest | T
   // Released V1 storage preserves unknown fields for forward readability. That
   // custody contract does not publish unknown authority or credential fields.
   const disclosed: Record<string, unknown> = Object.fromEntries(Object.keys(builtIn.v === 2 ? ApprovalRequestV2Schema.shape : ApprovalRequestV1Schema.shape)
-    .filter(key => key !== 'environmentApprovalScope' && Object.hasOwn(builtIn, key))
+    .filter(key => key !== 'environmentApprovalScope' && key !== 'settledReceiptV1' && Object.hasOwn(builtIn, key))
     .map(key => [key, Reflect.get(builtIn, key)]));
   const actionId = ActionIdSchema.safeParse(builtIn.actionId);
   const spec = actionId.success ? getActionSpec(actionId.data) : null;
@@ -163,7 +165,7 @@ export function projectApprovalRequestForPublicRead(request: ApprovalRequest | T
   if (builtIn.origin) {
     // Native tool wrappers can repeat pre-projection operands in several shapes;
     // the public actionArgs already carries their canonical observation.
-    const { toolInput: _rawInput, ...origin } = builtIn.origin;
+    const { toolInput: _rawInput, toolInputDigest: _inputDigest, ...origin } = builtIn.origin;
     disclosed.origin = origin;
   }
   // Private review previews have no shared observation schema. The Action's

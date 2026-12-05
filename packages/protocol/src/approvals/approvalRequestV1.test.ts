@@ -946,7 +946,8 @@ describe('ApprovalRequestV1Schema', () => {
         serverId: 'home', accountId: 'account', machineId: 'machine', actionId, requestId: 'request' } });
     const failure = { ok: false as const, errorCode: code, error: code, effectAttempted, details };
     const execution = projectApprovalExecutionFailureV2({ request, failure, executedAtMs: 3, effectAttempted });
-    expect(execution).toEqual({ executedAtMs: 3, ok: false, errorCode: code, error: code, effectAttempted, details });
+    expect(execution).toEqual({ executedAtMs: 3, ok: false, errorCode: code, error: code, effectAttempted, details,
+      receiptDetailsDigest: expect.any(String) });
     const stored = StoredApprovalRequestSchema.parse({ ...request,
       status: effectAttempted ? 'outcome_unknown' : 'failed', updatedAtMs: 3,
       decision: { kind: 'approve', decidedAtMs: 2 }, execution });

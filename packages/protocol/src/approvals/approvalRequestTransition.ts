@@ -1,12 +1,22 @@
 import { isWorkspaceSyncRelationshipWriteActionId } from '../actions/actionIds.js';
-import { ActionIdSchema } from '../actions/actionIds.js';
+import { ActionIdSchema, SECRET_REQUEST_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
+import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
+import { readPluginInstallApprovalPendingReview } from '../actions/actionApprovalPresentation.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { ApprovalRequestUpdateSchema, ApprovalRequestV2Schema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1, type ApprovalRequest, type ApprovalRequestV2, type CurrentApprovalRequest, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
 import { RPC_ERROR_CODES } from '../rpc/errors.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
 import type { SessionInputAdmissionResultV1 } from '../sessions/messages/sessionInputAdmission.js';
 import { actionAutomationTriggerKeyV1, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
+import { projectApprovalArtifactReceiptFactsV1 } from './approvalArtifactHeaderV1.js';
+import { readPluginPublicationApprovalSubject } from './creation.js';
+import { developmentPluginInstallApprovalIdentityV1, digestApprovalTranscriptToolInputV1,
+  digestPluginInstallApprovalReviewV1, digestPluginInstallDevelopmentIdentityV1 } from './approvalReceiptFactsV1.js';
+import { MachineStorageDeleteNowInputV1Schema, MachineStorageTrashMoveInputV1Schema, PileApplyResultStoredV1Schema } from '../storage/storageV1.js';
+import { DiscussionReplyInputV1Schema } from '../discussions/actions.js';
+import { projectSessionBoardUpsertReceiptBindingV1 } from '../sessions/board/actions.js';
+import { matchesAdmittedApprovalFailureReceiptV1 } from './approvalExecutionFailure.js';
 export { createApprovalRequestArtifact, deriveApprovalRequestArtifactId, assertApprovalRequestCreationBinding, ApprovalRequestConflict } from './creation.js';
 
 /**
@@ -63,25 +73,22 @@ function isSettled(status: ApprovalRequestStatus): boolean {
  * private `approvalPresentation.projectInput` when its spec declares
  * `retainInputOnSettlement`, or otherwise `projectObservationInput`,
  * of the admitted input. Review history keeps exactly the declared operands people approved,
- * without widening what shared Action observations disclose. A request that is already
- * settled, an Action with live-only input custody (its record already holds that
- * projection since creation), a historical Action id with no current spec, and
- * an Action without a projection keep their stored operands unchanged, so the
- * projection is applied exactly once and never to its own output.
+ * without widening what shared Action observations disclose. Existing history is
+ * read as written. A current input without a declared projection is discarded.
  */
 export function settleApprovalRequestActionArgs(request: ApprovalRequest): unknown {
   if (isSettled(request.status)) return request.actionArgs;
   const actionId = ActionIdSchema.safeParse(request.actionId);
-  if (!actionId.success) return request.actionArgs;
+  if (!actionId.success) return null;
   const spec = getActionSpec(actionId.data);
+  if (actionId.data === SECRET_REQUEST_ACTION_ID_V1) return null;
   if (spec.approvalInputCustody === 'live_only') return request.actionArgs;
   if (spec.approvalPresentation?.retainInputOnSettlement && spec.approvalPresentation.projectInput
     && spec.inputSchema.safeParse(request.actionArgs).success) {
     const review = spec.approvalPresentation.projectInput(request.actionArgs);
     return spec.approvalPresentation.inputSchema ? spec.approvalPresentation.inputSchema.parse(review) : review;
   }
-  if (!spec.projectObservationInput) return request.actionArgs;
-  return spec.projectObservationInput(request.actionArgs);
+  return spec.projectObservationInput?.(request.actionArgs) ?? null;
 }
 
 /** The decision choice shares the existing terminal secret-projection contract. */
@@ -93,21 +100,83 @@ export function settleApprovalRequestDecision(request: ApprovalRequest): Approva
 }
 
 /** Raw replay operands share one lifetime, including the original finite invocation envelope. */
-export function settleApprovalRequestReplayInputs(request: ApprovalRequestV2): ApprovalRequestV2;
-export function settleApprovalRequestReplayInputs(request: StoredApprovalRequestV2): StoredApprovalRequestV2;
-export function settleApprovalRequestReplayInputs(request: CurrentApprovalRequest): CurrentApprovalRequest;
-export function settleApprovalRequestReplayInputs(request: ApprovalRequest): ApprovalRequest;
-export function settleApprovalRequestReplayInputs(request: ApprovalRequest): ApprovalRequest {
-  if (isHistoricalPublishApprovalRequestV2(request)) return request;
+export function settleApprovalRequestReplayInputs(request: ApprovalRequestV2, execution?: ApprovalRequest['execution']): ApprovalRequestV2;
+export function settleApprovalRequestReplayInputs(request: StoredApprovalRequestV2, execution?: ApprovalRequest['execution']): StoredApprovalRequestV2;
+export function settleApprovalRequestReplayInputs(request: CurrentApprovalRequest, execution?: ApprovalRequest['execution']): CurrentApprovalRequest;
+export function settleApprovalRequestReplayInputs(request: ApprovalRequest, execution?: ApprovalRequest['execution']): ApprovalRequest;
+export function settleApprovalRequestReplayInputs(request: ApprovalRequest, execution?: ApprovalRequest['execution']): ApprovalRequest {
+  if (isSettled(request.status) || isHistoricalPublishApprovalRequestV2(request)) return request;
   const actionArgs = settleApprovalRequestActionArgs(request);
   const decision = settleApprovalRequestDecision(request);
-  if (request.v !== 2) return { ...request, actionArgs, decision };
+  const { preview: _preview, origin: originalToolOrigin, ...subject } = request;
+  const origin = originalToolOrigin && settleTranscriptOrigin(originalToolOrigin);
+  const preview = request.actionId === SECRET_REQUEST_ACTION_ID_V1 && request.preview && typeof request.preview === 'object'
+    && 'sessionSecretRequestInstance' in request.preview && typeof request.preview.sessionSecretRequestInstance === 'string'
+    ? { sessionSecretRequestInstance: request.preview.sessionSecretRequestInstance } : undefined;
+  // Confidential fill keeps its declared value-free request; its schema also
+  // admits the same private review while pending, with no confidential value.
+  const keptArgs = request.actionId === 'computer.secret.fill' || request.actionId === 'browser.automation.secret.fill'
+    ? request.actionArgs : actionArgs;
+  const settled = {
+    ...subject, actionArgs: keptArgs, decision,
+    ...(origin ? { origin } : {}), ...(preview ? { preview } : {}),
+  };
+  if (settled.v !== 2 || request.v !== 2) return settled;
+  const settledReceiptV1 = projectApprovalReceiptFacts(request, execution);
+  const requestInputDigest = request.requestInputDigest
+    ?? computeActionInputApprovalDigestV1(request.actionId, request.actionArgs);
   const { originalActionEnvelope: _envelope, ...executionOriginV1 } = request.executionOriginV1;
   const automaticChecks = request.automaticChecks;
   const humanDecision = automaticChecks?.humanDecision;
-  return { ...request, actionArgs, decision, executionOriginV1,
+  return { ...settled, requestInputDigest, executionOriginV1,
+    ...(Object.keys(settledReceiptV1).length ? { settledReceiptV1 } : {}),
     ...(automaticChecks ? { automaticChecks: { ...automaticChecks,
       ...(humanDecision ? { humanDecision: settleApprovalRequestDecision({ ...request, decision: humanDecision }) } : {}) } } : {}) };
+}
+
+function settleTranscriptOrigin(origin: NonNullable<ApprovalRequest['origin']>): NonNullable<ApprovalRequest['origin']> {
+  const { toolInput, ...binding } = origin;
+  const digest = !origin.messageId && !origin.parentMessageId && !origin.toolCallId
+    ? digestApprovalTranscriptToolInputV1(toolInput) : undefined;
+  return digest ? { ...binding, toolInputDigest: digest } : binding;
+}
+
+function projectApprovalReceiptFacts(request: ApprovalRequestV2, execution: ApprovalRequest['execution']) {
+  const storageRetryRefs = projectStorageRetryRefs(request, execution);
+  const reply = request.actionId === 'discussion.reply' && request.executionOriginV1.discussionReplyReturn
+    ? DiscussionReplyInputV1Schema.safeParse(request.actionArgs) : null;
+  const pluginObligationKey = readPluginPublicationApprovalSubject(request)?.localId;
+  const pending = request.actionId === 'plugins.install' ? readPluginInstallApprovalPendingReview(request.preview) : null;
+  const development = pending ? developmentPluginInstallApprovalIdentityV1(pending, request.executionOriginV1) : null;
+  const boardUpsert = request.actionId === 'session.board.item.upsert' && request.origin?.kind === 'transcript_tool_call'
+    ? projectSessionBoardUpsertReceiptBindingV1(request.actionArgs) : undefined;
+  return {
+    ...projectApprovalArtifactReceiptFactsV1(request),
+    ...(boardUpsert ? { boardUpsert } : {}),
+    ...(storageRetryRefs ? { storageRetryRefs } : {}),
+    ...(reply?.success && reply.data.localId && reply.data.replyTarget.kind === 'message'
+      ? { discussionReply: { localId: reply.data.localId, messageId: reply.data.replyTarget.messageId } } : {}),
+    ...(pluginObligationKey ? { pluginObligationKey } : {}),
+    ...(pending ? { pluginInstall: { pendingChangeId: pending.pendingChangeId, reviewDigest: digestPluginInstallApprovalReviewV1(pending),
+      ...(development ? { developmentIdentityDigest: digestPluginInstallDevelopmentIdentityV1(development) } : {}) } } : {}),
+  };
+}
+
+/** A new retry uses the settled failure and the already admitted operand set. */
+function projectStorageRetryRefs(request: ApprovalRequestV2, execution: ApprovalRequest['execution']) {
+  if (execution?.ok !== true) return undefined;
+  const trash = request.actionId === 'machines.storage.trash.move';
+  if (!trash && request.actionId !== 'machines.storage.deleteNow') return undefined;
+  const result = PileApplyResultStoredV1Schema.safeParse(execution.result);
+  if (!result.success || result.data.mode !== (trash ? 'trash' : 'delete')) return undefined;
+  const admitted = resolveApprovalRequestExecutionInput(request);
+  if (!admitted.ok) return undefined;
+  const input = (trash ? MachineStorageTrashMoveInputV1Schema : MachineStorageDeleteNowInputV1Schema).safeParse(admitted.input);
+  if (!input.success || input.data.machineId !== request.executionOriginV1.machineId) return undefined;
+  const unsuccessful = new Set(result.data.outcomes.filter(outcome => outcome.status !== 'moved' && outcome.status !== 'deleted')
+    .map(outcome => outcome.itemId));
+  return input.data.items.filter(({ ref }) => unsuccessful.has(ref.itemId))
+    .map(({ ref: { itemId, path } }) => ({ itemId, path }));
 }
 
 /** Input admission only, shared by the transition writer and the replay executor. */
@@ -205,8 +274,12 @@ export function decideApprovalRequestTransition(
 ): ApprovalRequestTransitionDecision {
   if (options?.expectedStatus !== undefined && existing.status !== options.expectedStatus) return INVALID_TRANSITION;
   const settling = !isSettled(existing.status) && isSettled(next.status);
-  const expected = settling ? settleApprovalRequestReplayInputs(existing) : existing;
+  const expected = settling ? settleApprovalRequestReplayInputs(existing, next.execution) : existing;
   if (!durablyEqual(immutableSubject(expected, expected.actionArgs), immutableSubject(next, next.actionArgs))) {
+    return SUBJECT_MISMATCH;
+  }
+  if (settling && existing.v === 2 && next.v === 2 && !isHistoricalPublishApprovalRequestV2(existing)
+    && next.execution?.receiptDetailsDigest && !matchesAdmittedApprovalFailureReceiptV1(existing, next.execution)) {
     return SUBJECT_MISMATCH;
   }
   if (!preservesAutomaticChecks(expected, next)) return SUBJECT_MISMATCH;

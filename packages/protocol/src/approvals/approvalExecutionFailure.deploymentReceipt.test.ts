@@ -37,6 +37,7 @@ it.each([
   expect(execution).toMatchObject({ requestId, details });
   const stored = StoredApprovalRequestSchema.parse({ ...settled.request,
     decision: { kind: 'approve', decidedAtMs: 2 }, execution });
+  expect(JSON.stringify(stored.actionArgs)).not.toContain('candidate');
   expect(readApprovalExecutionFailure(stored)).toMatchObject({ requestId, details });
   expect(projectApprovalRequestForPublicRead(stored)).toMatchObject({ execution: { requestId, details } });
   expect(buildApprovalDecisionResult(stored)).toMatchObject({ ok: true,

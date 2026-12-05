@@ -107,7 +107,6 @@ export function projectSettledApprovalExecution(args: Readonly<{
     : exec;
   // Deferred replay has already read the raw arguments. Terminal history keeps
   // the Action's own observation projection instead of write-only secrets.
-  const settledRequest = settleApprovalRequestReplayInputs(request);
   const executionReceipt = {
     updatedAtMs: Math.max(executedAtMs, request.updatedAtMs),
     execution: persistedExec.ok
@@ -116,6 +115,7 @@ export function projectSettledApprovalExecution(args: Readonly<{
         ? projectApprovalExecutionFailureV2({ request, failure: persistedExec, executedAtMs, effectAttempted })
         : { executedAtMs, ok: false, errorCode: persistedExec.errorCode, error: persistedExec.error },
   };
+  const settledRequest = settleApprovalRequestReplayInputs(request, executionReceipt.execution);
   const nextExecuted: ApprovalRequest = settledRequest.v === 2
     ? { ...settledRequest, ...executionReceipt,
         status: exec.ok ? 'executed' : effectAttempted !== false && isActionOutcomeUnknownErrorCodeV1(exec.errorCode) ? 'outcome_unknown' : 'failed' }

@@ -16,8 +16,12 @@ import {
 } from '@happier-dev/protocol';
 import { libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { normalizeActionExecutorThrownError, settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
-import type { Credentials } from '@/persistence';
+import type { Credentials, StoredCredentials } from '@/persistence';
 
 import { createCliApprovalsArtifactStore } from './artifactStore';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
@@ -44,7 +48,7 @@ type StoredArtifact = {
   id: string;
   ownerAccountId: string;
   access: 'owner';
-  encryptionMode: 'e2ee';
+  encryptionMode: 'plain' | 'e2ee';
   header: string;
   headerVersion: number;
   body: string;
@@ -58,11 +62,13 @@ type StoredArtifact = {
 describe('approval Artifact cross-device decision', () => {
   let artifacts: Map<string, StoredArtifact>;
   let fixtureDirectory: string;
+  let encryptionMode: StoredArtifact['encryptionMode'];
 
   beforeEach(async () => {
     fixtureDirectory = await mkdtemp(join(tmpdir(), 'happier-approval-cross-device-'));
     fixtureConfiguration.activeServerDir = fixtureDirectory;
     artifacts = new Map();
+    encryptionMode = 'e2ee';
     mockGet.mockReset();
     mockPost.mockReset();
 
@@ -70,7 +76,7 @@ describe('approval Artifact cross-device decision', () => {
       if (url.endsWith('/recipients')) {
         const artifactId = decodeURIComponent(url.split('/').at(-3) ?? '');
         const artifact = artifacts.get(artifactId);
-        return { status: 200, data: { artifactId, ownerAccountId: 'account', access: 'owner', encryptionMode: 'e2ee',
+        return { status: 200, data: { artifactId, ownerAccountId: 'account', access: 'owner', encryptionMode,
           dataEncryptionKey: artifact?.dataEncryptionKey, callerDataEncryptionKey: artifact?.dataEncryptionKey, recipients: [] } };
       }
       const artifactId = decodeURIComponent(url.split('/').at(-1) ?? '');
@@ -88,7 +94,7 @@ describe('approval Artifact cross-device decision', () => {
         if (artifacts.has(id)) return { status: 200, data: artifacts.get(id) };
         artifacts.set(id, {
           id,
-          ownerAccountId: 'account', access: 'owner', encryptionMode: 'e2ee',
+          ownerAccountId: 'account', access: 'owner', encryptionMode,
           header: String(body.header),
           headerVersion: 1,
           body: String(body.body),
@@ -133,6 +139,52 @@ describe('approval Artifact cross-device decision', () => {
 
   afterEach(async () => {
     await rm(fixtureDirectory, { recursive: true, force: true });
+  });
+
+  it.each(['plain', 'e2ee'] as const)('settles a %s Sync Ask to a receipt and rejoins it on repeat', async mode => {
+    encryptionMode = mode;
+    const machineKey = new Uint8Array(32).fill(7);
+    const credentials: StoredCredentials = { token: 'account-token', encryption: mode === 'plain' ? null : {
+      type: 'dataKey', machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey),
+    } };
+    const createStore = () => createCliApprovalsArtifactStore({ credentials, getAccountEncryptionMode: async () => mode });
+    const actionId = 'workspace.sync.relationship.create';
+    const policy = { v: 1, selection: 'all_files', extraIgnorePatterns: [], extraIncludePatterns: [] } as const;
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({
+      v: 1, sourceWorkspaceRefId: 'source', targetMachineId: 'worker',
+      targetPath: '/private-sync-operand', mode: 'keep_synced', destinationIntent: 'use_existing',
+      contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) },
+    });
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: { surface: 'cli' }, actionId, summary: 'Link workspace',
+      actionArgs, requestInputDigest: computeActionInputApprovalDigestV1(actionId, actionArgs),
+      preview: { actionId, actionArgs, reviewOnly: 'private-sync-preview' },
+      origin: { kind: 'transcript_tool_call', sessionId: 'session', toolCallId: 'tool-call',
+        toolInput: { path: '/private-transcript-operand' } },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+        serverId: 'srv_home', serverIdentityId: 'srv_home', accountId: 'account', actionId, requestId: 'sync-request' },
+    });
+    const writer = createStore();
+    const { artifactId } = await writer.approvalsCreate({ request, serverId: 'srv_home' });
+    const identity = { artifactId, serverId: 'srv_home' };
+    expect(await writer.approvalsGet(identity)).toMatchObject({ actionArgs, preview: request.preview });
+    const decision = { kind: 'reject', decidedAtMs: 2 } as const;
+    const settled = { ...settleApprovalRequestReplayInputs(request), status: 'rejected', updatedAtMs: 2, decision } as const;
+    expect(await writer.approvalsUpdate({ ...identity, request: settled, expectedStatus: 'open' })).toMatchObject({ ok: true });
+
+    const reader = createStore();
+    const receipt = await reader.approvalsGet(identity);
+    expect(receipt).toMatchObject({ status: 'rejected', decision, actionArgs: null,
+      origin: { toolCallId: 'tool-call' }, requestInputDigest: request.requestInputDigest });
+    expect(receipt).not.toHaveProperty('preview');
+    expect(receipt).not.toHaveProperty('origin.toolInput');
+    const writes = mockPost.mock.calls.length;
+    expect(await reader.approvalsCreate({ request, serverId: 'srv_home' })).toMatchObject({ artifactId, request: receipt });
+    const changed = getActionSpec(actionId).inputSchema.parse({ ...actionArgs as object, targetPath: '/other-path' });
+    await expect(reader.approvalsCreate({ request: { ...request, actionArgs: changed,
+      requestInputDigest: computeActionInputApprovalDigestV1(actionId, changed) }, serverId: 'srv_home' }))
+      .rejects.toMatchObject({ code: 'approval_request_conflict' });
+    expect(mockPost.mock.calls.length).toBe(writes);
   });
 
   it('rejoins a contributed Action request identity and refuses a changed input', async () => {
@@ -263,7 +315,7 @@ describe('approval Artifact cross-device decision', () => {
     const approved = ApprovalRequestV2Schema.parse({ ...request, status: 'approved', updatedAtMs: 2,
       decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 } });
     const executing = ApprovalRequestV2Schema.parse({ ...approved, status: 'executing', updatedAtMs: 3 });
-    const executed = ApprovalRequestV2Schema.parse({ ...executing, status: 'executed', updatedAtMs: 4,
+    const executed = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(executing), status: 'executed', updatedAtMs: 4,
       execution: { executedAtMs: 4, ok: true, result: { published: true } } });
     for (const settled of [approved, executing, executed]) {
       expect(await store.approvalsUpdate({ ...first, request: settled })).toEqual({ ok: true });
@@ -300,7 +352,7 @@ describe('approval Artifact cross-device decision', () => {
     });
     const next = await createStore().approvalsCreate({ request: nextQuestion, serverId: 'profile-a' });
     expect(next).not.toEqual(first);
-    const rejected = ApprovalRequestV2Schema.parse({ ...nextQuestion, status: 'rejected', updatedAtMs: 2,
+    const rejected = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(nextQuestion), status: 'rejected', updatedAtMs: 2,
       decision: { kind: 'reject', authority: 'present_user', decidedAtMs: 2 } });
     expect(await store.approvalsUpdate({ ...next, request: rejected })).toEqual({ ok: true });
     expect(await createStore().approvalsCreate({ request: nextQuestion, serverId: 'profile-a' }))

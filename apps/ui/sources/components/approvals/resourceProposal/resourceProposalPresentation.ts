@@ -9,6 +9,7 @@ import {
 import {
   PileApplyResultStoredV1Schema,
   type PileApplyResultV1,
+  type PileItemRefV1,
   type TrashEntryV1,
   type StorageReasonV1,
 } from '@happier-dev/protocol/storage/storageV1';
@@ -30,6 +31,8 @@ export type ResourceProposalItemFacts = Readonly<{
   reason: StorageReasonV1 | null;
   /** The current expectation; approval submits it in place of the proposal's. */
   expect: unknown;
+  /** A compact receipt obtains the full operand from the Machine's current Storage check. */
+  storageRef?: PileItemRefV1;
   /** What removing it gives back (counted once), or the memory it holds. */
   bytes: number | null;
   /** On disk when that is more than it gives back ("7.1 GB of 9.8 GB on disk"). */
@@ -201,6 +204,12 @@ export function buildResourceProposalNarrowedInput(
   rows: readonly ResourceProposalRow[],
   options: Readonly<{ keepUndo?: boolean }> = {},
 ): Readonly<Record<string, unknown>> | null {
+  if (model.receiptOnly) {
+    const items = rows.flatMap(({ selected, facts }) => selected && facts?.storageRef ? [{
+      ref: facts.storageRef, expect: facts.expect, ...(model.storageMode === 'trash' ? { claimedVerdict: facts.verdict } : {}),
+    }] : []);
+    return items.length ? { ...model.args, items } : null;
+  }
   const kept = rows.filter((row) => row.selected).map(refreshed);
   if (kept.length === 0) return null;
   const path = model.kind === 'storage' ? 'items' : model.actionId === 'machines.processes.leftBehind.cleanUp' ? 'refs' : 'targets';

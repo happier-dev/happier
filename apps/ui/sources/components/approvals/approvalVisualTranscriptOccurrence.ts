@@ -1,12 +1,10 @@
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
-import { SESSION_BOARD_ACTION_MCP_TOOL_NAMES_V1 } from '@happier-dev/protocol/sessions/board/actionIds';
+import { resolveSettledApprovalTranscriptVisualV1 } from '@happier-dev/protocol/sessions/board/transcriptReference';
 
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
-import {
-    resolveTranscriptSessionBoardItemReference,
-    type TranscriptSessionBoardItemReference,
-} from '@/components/sessions/transcript/references/transcriptSessionBoardItemReference';
+import type { TranscriptSessionBoardItemReference } from '@/components/sessions/transcript/references/transcriptSessionBoardItemReference';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
 export type ApprovalVisualTranscriptOccurrence = Readonly<
     | { kind: 'pending' }
@@ -51,12 +49,10 @@ export function resolveApprovalVisualTranscriptOccurrence(input: Readonly<{
         return { kind: 'failed', errorCode: approval.execution?.errorCode ?? 'action_failed' };
     }
 
-    const reference = resolveTranscriptSessionBoardItemReference({
-        toolName: SESSION_BOARD_ACTION_MCP_TOOL_NAMES_V1['session.board.item.upsert'],
-        state: 'completed',
-        input: approval.actionArgs,
-        result: approval.execution?.result,
+    const reference = resolveSettledApprovalTranscriptVisualV1({
+        request: approval,
         address: input.address,
+        resolveServerScopeId: resolveServerProfileScopeIdForIdentifier,
     });
     return reference ? { kind: 'approved', reference } : { kind: 'failed', errorCode: 'invalid_action_output' };
 }

@@ -252,6 +252,32 @@ export const SessionBoardItemUpsertInputV1Schema: z.ZodMiniType<SessionBoardItem
   : input)));
 export type SessionBoardItemUpsertInputV1 = z.input<typeof SessionBoardItemUpsertInputV1Schema>;
 
+/** Only the admitted operands the visual acknowledgement must still match. */
+export const SessionBoardUpsertReceiptBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  itemId: SessionSurfaceItemIdSchema,
+  creates: z.boolean(),
+  destination: z.optional(SessionSurfaceItemDestinationV1Schema),
+  placement: z.optional(z.strictObject({
+    tabId: SessionBoardItemPlacementV1Schema.shape.tabId,
+    width: SessionBoardItemPlacementV1Schema.shape.width,
+    frameStyle: SessionBoardItemPlacementV1Schema.shape.frameStyle,
+  })),
+}));
+type SessionBoardUpsertReceiptBindingV1 = z.infer<typeof SessionBoardUpsertReceiptBindingV1Schema>;
+
+export function projectSessionBoardUpsertReceiptBindingV1(input: unknown): SessionBoardUpsertReceiptBindingV1 | undefined {
+  const parsed = SessionBoardItemUpsertInputV1Schema.safeParse(input);
+  if (!parsed.success) return undefined;
+  return boardUpsertReceiptBinding(parsed.data);
+}
+
+function boardUpsertReceiptBinding({ itemId, expectedItemRevision, destination, placement }: SessionBoardItemUpsertInputV1): SessionBoardUpsertReceiptBindingV1 {
+  return {
+    itemId, creates: expectedItemRevision === null, destination,
+    ...(placement ? { placement: { tabId: placement.tabId, width: placement.width, frameStyle: placement.frameStyle } } : {}),
+  };
+}
+
 type SessionBoardAuthoredItemUpsertV1 = z.output<typeof SessionBoardAuthoredItemUpsertInputV1Schema>;
 
 /** Materialize an already admitted creation size; permission and size choice remain host-owned. */
@@ -872,7 +898,7 @@ function parseBoardFailure(
   actionId: SessionBoardActionIdV1,
   input: unknown,
   result: Readonly<Record<string, unknown>>,
-  options: Readonly<{ expectedSessionId?: string; expectedServerId?: string }>,
+  options: Readonly<{ expectedSessionId?: string; expectedServerId?: string; admittedReceipt?: boolean }>,
   storedRead = false,
 ): SessionBoardActionPortResultParseV1 {
   const readSchema = <T extends z.ZodMiniType>(schema: T): T => storedRead ? createStoredReadSchema(schema) : schema;
@@ -949,7 +975,7 @@ function parseBoardFailure(
       || options.expectedSessionId === undefined
       || parsed.data.recovery.sessionId !== options.expectedSessionId
     ) return { success: false };
-    if (!isSessionBoardActionInputCorrespondingV1(actionId, input, parsed.data.recovery.intent)) {
+    if (!options.admittedReceipt && !isSessionBoardActionInputCorrespondingV1(actionId, input, parsed.data.recovery.intent)) {
       return { success: false };
     }
     return { success: true, kind: 'failure', data: { ok: false, errorCode, error: errorCode, details: parsed.data } };
@@ -967,10 +993,12 @@ export function parseStoredSessionBoardActionFailureV1(
   actionId: SessionBoardActionIdV1,
   input: unknown,
   failure: unknown,
-  options: Readonly<{ expectedSessionId?: string; expectedServerId?: string }> = {},
+  options: Readonly<{ expectedSessionId?: string; expectedServerId?: string; admittedReceipt?: boolean }> = {},
 ): SessionBoardActionPortResultParseV1 {
+  if (!failure || typeof failure !== 'object' || Array.isArray(failure)) return { success: false };
+  if (options.admittedReceipt) return parseBoardFailure(actionId, undefined, failure as Readonly<Record<string, unknown>>, options, true);
   const parsedInput = createStoredReadSchema(SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1[actionId]).safeParse(input);
-  if (!parsedInput.success || !failure || typeof failure !== 'object' || Array.isArray(failure)) return { success: false };
+  if (!parsedInput.success) return { success: false };
   return parseBoardFailure(actionId, parsedInput.data, failure as Readonly<Record<string, unknown>>, options, true);
 }
 
@@ -1023,22 +1051,9 @@ export function parseSessionBoardActionPortResultV1(
   const mutationOutput = output as SessionBoardMutationActionResultV1;
   if (actionId === 'session.board.item.upsert') {
     const upsert = parsedInput.data as SessionBoardItemUpsertInputV1;
-    if (
-      mutationOutput.result.operation !== 'upsert_item'
-      || mutationOutput.result.itemId !== upsert.itemId
-      || (upsert.expectedItemRevision === null
-        ? mutationOutput.result.outcome === 'updated'
-        : mutationOutput.result.outcome === 'created')
-      || (upsert.placement !== undefined && mutationOutput.result.layoutRevision === undefined)
-      || (upsert.placement !== undefined && (
-        mutationOutput.destination === null
-        || (upsert.placement.tabId !== undefined && mutationOutput.destination.tabId !== upsert.placement.tabId)
-        || !sessionBoardPlacedDestinationRetainsPlacementV1(mutationOutput.destination, upsert.placement)
-      ))
-      || (upsert.placement === undefined && mutationOutput.destination !== null)
-      || (upsert.expectedItemRevision === null && mutationOutput.itemDestination !== undefined
-        && mutationOutput.itemDestination !== upsert.destination)
-    ) return { success: false };
+    if (!matchesSessionBoardUpsertAcknowledgementV1(boardUpsertReceiptBinding(upsert), mutationOutput)) {
+      return { success: false };
+    }
   } else if (actionId === 'session.board.item.remove') {
     const remove = parsedInput.data as SessionBoardItemRemoveInputV1;
     if (mutationOutput.result.operation !== 'remove_item' || mutationOutput.result.itemId !== remove.itemId
@@ -1055,6 +1070,33 @@ export function parseSessionBoardActionPortResultV1(
     ) return { success: false };
   }
   return { success: true, kind: 'success', data: mutationOutput };
+}
+
+function matchesSessionBoardUpsertAcknowledgementV1(
+  upsert: SessionBoardUpsertReceiptBindingV1,
+  output: SessionBoardMutationActionResultV1,
+): boolean {
+  const { result, destination, itemDestination } = output;
+  if (result.operation !== 'upsert_item' || result.itemId !== upsert.itemId
+    || result.outcome === (upsert.creates ? 'updated' : 'created')
+    || (upsert.creates && itemDestination !== undefined && itemDestination !== upsert.destination)) return false;
+  if (!upsert.placement) return destination === null;
+  return result.layoutRevision !== undefined && destination !== null
+    && (upsert.placement.tabId === undefined || destination.tabId === upsert.placement.tabId)
+    && sessionBoardPlacedDestinationRetainsPlacementV1(destination, upsert.placement);
+}
+
+/** Successful terminal visuals use the same acknowledgement checks as a live upsert. */
+export function parseStoredSessionBoardUpsertAcknowledgementV1(
+  binding: SessionBoardUpsertReceiptBindingV1,
+  result: unknown,
+  options: Readonly<{ expectedSessionId: string; expectedServerId: string; resolveServerScopeId?: ServerProfileScopeResolver }>,
+): SessionBoardMutationActionResultV1 | null {
+  const parsed = SessionBoardMutationActionResultV1Schema.safeParse(result);
+  if (!parsed.success || parsed.data.sessionId !== options.expectedSessionId
+    || !areServerProfileIdentifiersEquivalent(parsed.data.serverId, options.expectedServerId, options.resolveServerScopeId)
+    || !matchesSessionBoardUpsertAcknowledgementV1(binding, parsed.data)) return null;
+  return parsed.data;
 }
 
 export type SessionBoardActionExecuteOutcomeParseV1 =

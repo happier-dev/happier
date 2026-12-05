@@ -1,5 +1,6 @@
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { buildActionExecuteResultFromRecordedApprovalExecution } from '@happier-dev/protocol/actions/actionExecutor';
 import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { projectApprovalReviewInput, resolveApprovalPresentationInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
@@ -262,17 +263,23 @@ function canonicalApprovalInputIdentity(value: unknown): string | null {
  * declaring `approvalInputCustody: 'live_only'`, and any settled request,
  * durably carries only the projection.
  */
-function canonicalObservedApprovalInput(actionId: ActionId, input: unknown): string | null {
+function readApprovalInputBinding(actionId: ActionId, input: unknown): Readonly<{
+    expectedInputCanonical: string | null;
+    expectedInputDigest?: string;
+}> {
     const spec = getActionSpec(actionId);
     const parsed = spec.inputSchema.safeParse(input);
-    if (!parsed.success) return null;
+    if (!parsed.success) return { expectedInputCanonical: null };
     try {
         const projected = projectApprovalReviewInput(spec, parsed.data);
         // Compare the schema-admitted native operand as the Artifact transport records it.
         // Unsupported carriers still refuse; only optional undefined object members disappear.
-        return canonicalApprovalInputIdentity(projectNativeJsonValueForTransport(projected));
+        return {
+            expectedInputCanonical: canonicalApprovalInputIdentity(projectNativeJsonValueForTransport(projected)),
+            expectedInputDigest: computeActionInputApprovalDigestV1(actionId, parsed.data),
+        };
     } catch {
-        return null;
+        return { expectedInputCanonical: null };
     }
 }
 
@@ -282,6 +289,7 @@ function inspectActionApprovalRequest(input: Readonly<{
     actionId: ActionId;
     scope: ServerAccountScope;
     expectedInputCanonical?: string | null;
+    expectedInputDigest?: string;
     expectedRequestId?: string;
     expectedExecutionOriginCanonical?: string | null;
 }>): ApprovalRequestInspection {
@@ -330,7 +338,9 @@ function inspectActionApprovalRequest(input: Readonly<{
             )
         )
     ) return { kind: 'binding_mismatch' };
-    if (input.expectedInputCanonical !== undefined) {
+    const matchesAdmittedInput = request.preview === undefined && input.expectedInputDigest !== undefined
+        && request.requestInputDigest === input.expectedInputDigest;
+    if (input.expectedInputCanonical !== undefined && !matchesAdmittedInput) {
         const projected = resolveApprovalPresentationInput({
             actionId: input.actionId,
             actionArgs: request.actionArgs,
@@ -370,7 +380,7 @@ type CreateActionApprovalContinuationInput<TValue, TActionId extends ActionId> =
      * canonical JSON of its observation projection against the projection the
      * durable record carries, without logging either value. This prevents a
      * same-Action approval for another resource or mutation from satisfying
-     * this continuation. See `canonicalObservedApprovalInput` for the one
+     * this continuation. See `readApprovalInputBinding` for the one
      * operand that projection deliberately drops.
      */
     expectedInput?: unknown;
@@ -391,15 +401,15 @@ export function createActionApprovalContinuation<TValue, TActionId extends Actio
 export function createActionApprovalContinuation(
     input: CreateActionApprovalContinuationInput<unknown, ActionId>,
 ): ActionApprovalContinuation {
-    const expectedInputCanonical = Object.prototype.hasOwnProperty.call(input, 'expectedInput')
-        ? canonicalObservedApprovalInput(input.actionId, input.expectedInput)
-        : undefined;
+    const binding = Object.prototype.hasOwnProperty.call(input, 'expectedInput')
+        ? readApprovalInputBinding(input.actionId, input.expectedInput)
+        : {};
     const expectedExecutionOriginCanonical = Object.prototype.hasOwnProperty.call(input, 'expectedExecutionOrigin')
         ? canonicalApprovalInputIdentity(input.expectedExecutionOrigin)
         : undefined;
     const inspect = (artifact: DecryptedArtifact) => inspectActionApprovalRequest({
         artifact, artifactId: input.artifactId, actionId: input.actionId, scope: input.scope,
-        ...(expectedInputCanonical !== undefined ? { expectedInputCanonical } : {}),
+        ...binding,
         ...(input.expectedRequestId !== undefined ? { expectedRequestId: input.expectedRequestId } : {}),
         ...(expectedExecutionOriginCanonical !== undefined ? { expectedExecutionOriginCanonical } : {}),
     });

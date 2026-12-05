@@ -66,6 +66,8 @@ import { validateConfidentialApprovalRequest } from './confidential.js';
 import { MachineStorageTrashMoveInputV1Schema, PileApplyResultStoredV1Schema, PileApplyResultV1Schema } from '../storage/storageV1.js';
 import { prepareDocDiscussionMutationV1 } from '../artifacts/artifactCollaborationActionsV1.js';
 import { RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+import { ApprovalReceiptDigestV1Schema, ApprovalReceiptFactsV1Schema } from './approvalReceiptFactsV1.js';
+import { isApprovalRequestV2TerminalStatus } from './approvalRequestStatus.js';
 export { ApprovalStaleReasonSchema, ApprovalStaleFailureDetailsSchema, type ApprovalStaleReason } from './approvalStaleReason.js';
 
 const ApprovalRequestedSurfaceSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
@@ -90,6 +92,7 @@ export const ApprovalRequestOriginV1Schema = lazyZodSchema(() => z.strictObject(
   mcpRequestId: z.optional(z.string().check(z.minLength(1))),
   toolName: z.optional(z.string().check(z.minLength(1))),
   toolInput: z.optional(z.unknown()),
+  toolInputDigest: z.optional(ApprovalReceiptDigestV1Schema),
 }).check(z.superRefine((value, ctx) => {
   if (value.messageId || value.parentMessageId || value.toolCallId || value.toolName) {
     return;
@@ -170,6 +173,8 @@ export const ApprovalExecutionV2Schema = lazyZodSchema(() => z.strictObject({
   errorCode: z.optional(z.string().check(z.minLength(1))),
   error: z.optional(z.string().check(z.minLength(1))),
   details: z.optional(z.unknown()),
+  /** Private binding to the failure details admitted before replay input is erased. */
+  receiptDetailsDigest: z.optional(ApprovalReceiptDigestV1Schema),
   failureCause: z.optional(ActionFailureCauseV1Schema),
   /** Host-stamped actual credential admissions, not plugin result data or replay authority. */
   operationCredentialUses: z.optional(z.array(ActionOperationCredentialUseV1Schema)),
@@ -726,11 +731,13 @@ function validateStorageRetryResults(value: Readonly<Record<string, unknown>>, c
   const issue = () => ctx.addIssue({ code: "custom", path: ['storageRetryResults'],
     message: 'Storage retry receipts require distinct settled batches for the proposal’s unsuccessful items' });
   const original = PileApplyResultStoredV1Schema.safeParse((value.execution as ApprovalExecutionV2 | undefined)?.result);
-  const args = MachineStorageTrashMoveInputV1Schema.safeParse(value.actionArgs);
+  const facts = ApprovalReceiptFactsV1Schema.safeParse(value.settledReceiptV1);
+  const args = facts.success ? null : MachineStorageTrashMoveInputV1Schema.safeParse(value.actionArgs);
+  const refs = facts.success ? facts.data.storageRetryRefs : args?.success ? args.data.items.map(item => item.ref) : undefined;
   const retries = z.array(PileApplyResultV1Schema).check(z.minLength(1)).safeParse(value.storageRetryResults);
   if (value.v !== 2 || value.status !== 'executed' || value.actionId !== 'machines.storage.trash.move'
-    || !original.success || !args.success || !retries.success) { issue(); return; }
-  const requested = new Set(args.data.items.map(item => item.ref.itemId));
+    || !original.success || !refs || !retries.success) { issue(); return; }
+  const requested = new Set(refs.map(ref => ref.itemId));
   const unsuccessful = new Set(original.data.outcomes.filter(outcome => requested.has(outcome.itemId)
     && outcome.status !== 'moved' && outcome.status !== 'deleted').map(outcome => outcome.itemId));
   const batches = new Set([original.data.batchId]);
@@ -803,6 +810,7 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   handoffTargetReplacementApproval: z.ZodMiniOptional<typeof HandoffTargetReplacementApprovalV1Schema>;
   executionOriginV1: typeof ApprovalExecutionOriginV1Schema;
   requestInputDigest: z.ZodMiniOptional<z.ZodMiniString>;
+  settledReceiptV1: z.ZodMiniOptional<typeof ApprovalReceiptFactsV1Schema>;
   environmentApprovalScope: z.ZodMiniOptional<typeof BuiltInEnvironmentApprovalScopeV1Schema>;
   requesterConfirmation: z.ZodMiniOptional<typeof ApprovalRequesterConfirmationV1Schema>;
   discussionDraftReview: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
@@ -824,7 +832,8 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   origin: z.optional(ApprovalRequestOriginV1Schema),
   executionOriginV1: ApprovalExecutionOriginV1Schema,
   /** Private binding of the original admitted input, including live-only operands. */
-  requestInputDigest: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
+  requestInputDigest: z.optional(ApprovalReceiptDigestV1Schema),
+  settledReceiptV1: z.optional(ApprovalReceiptFactsV1Schema),
   /** Private admitted scope in the immutable approval subject. Null denotes admitted global scope. */
   environmentApprovalScope: z.optional(BuiltInEnvironmentApprovalScopeV1Schema),
   requesterConfirmation: z.optional(ApprovalRequesterConfirmationV1Schema),
@@ -853,6 +862,10 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
 }).check(z.superRefine((value, ctx) => {
   validateApprovalRequestLifecycle(value, ctx);
   validateStorageRetryResults(value, ctx);
+  const terminal = isApprovalRequestV2TerminalStatus(value.status);
+  if (!terminal && value.settledReceiptV1) {
+    ctx.addIssue({ code: 'custom', path: ['settledReceiptV1'], message: 'Receipt facts require a terminal approval' });
+  }
   if (value.discussionDraftReview && value.actionId !== 'discussion.post' && value.actionId !== 'discussion.reply') {
     ctx.addIssue({ code: 'custom', path: ['discussionDraftReview'], message: 'Draft review describes a Discussion publication' });
   }
@@ -863,7 +876,7 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
     ctx.addIssue({ code: "custom", path: ['executionOriginV1', 'actionId'], message: 'execution origin Action must match the approved Action' });
   }
   const targets = value.executionOriginV1.sessionTargetsV1;
-  if (value.actionId === 'action.invoke' && targets) {
+  if (value.actionId === 'action.invoke' && targets && !(terminal && value.actionArgs === null)) {
     const invocation = getActionSpec('action.invoke').inputSchema.safeParse(value.actionArgs);
     let matches = false;
     if (invocation.success && invocation.data && typeof invocation.data === 'object' && !Array.isArray(invocation.data)) {

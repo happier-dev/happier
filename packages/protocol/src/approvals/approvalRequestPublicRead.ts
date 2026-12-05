@@ -20,6 +20,7 @@ import {
 import { ApprovalStaleFailureDetailsSchema } from './approvalStaleReason.js';
 import { TargetActionApprovalRequestV1Schema } from './targetActionApprovalRequestV1.js';
 import { ApprovalAutomaticChecksV1Schema, ApprovalAutomaticSelectedTriggerV1Schema } from './approvalAutomaticChecks.js';
+import { readApprovalDeploymentEnvironmentIdV1, type ApprovalReceiptFactsV1 } from './approvalReceiptFactsV1.js';
 
 /** Matches projectApprovalRequestForPublicRead; never accepts private replay custody. */
 const ApprovalPublicExecutionOriginV1Schema = lazyZodSchema(() => {
@@ -34,7 +35,7 @@ const HistoricalPublishPublicExecutionOriginV1Schema = lazyZodSchema(() => z.str
 }));
 
 const ApprovalPublicOriginV1Schema = lazyZodSchema(() => {
-  const { toolInput: _input, ...shape } = ApprovalRequestOriginV1Schema.shape;
+  const { toolInput: _input, toolInputDigest: _inputDigest, ...shape } = ApprovalRequestOriginV1Schema.shape;
   return z.strictObject(shape);
 });
 
@@ -66,7 +67,7 @@ const ApprovalPublicAutomaticChecksV1Schema = lazyZodSchema(() => {
 });
 
 const ApprovalPublicRequestV2Schema = lazyZodSchema(() => {
-  const { environmentApprovalScope: _scope, ...shape } = ApprovalRequestV2Schema.shape;
+  const { environmentApprovalScope: _scope, settledReceiptV1: _receipt, ...shape } = ApprovalRequestV2Schema.shape;
   return z.strictObject({
     ...shape,
     actionArgs: StrictJsonValueSchema,
@@ -183,12 +184,11 @@ export type DeploymentApprovalReceiptV1 = z.infer<typeof DeploymentApprovalRecei
 /** Observation only: decide/replay and receipt admission remain with their existing owners. */
 export function projectDeploymentApprovalReceiptV1(approvalId: string,
   request: Readonly<{ actionId?: string; status: string; actionArgs?: unknown;
+    settledReceiptV1?: Pick<ApprovalReceiptFactsV1, 'environmentId'>;
     execution?: Readonly<{ ok: boolean; result?: unknown }> }>): DeploymentApprovalReceiptV1 | null {
   const operation = deploymentOperationForRootActionV1(request.actionId ?? '');
   if (!operation) return null;
-  const args = request.actionArgs;
-  const environmentId = args && typeof args === 'object' && 'environmentId' in args
-    && typeof args.environmentId === 'string' ? args.environmentId : undefined;
+  const environmentId = readApprovalDeploymentEnvironmentIdV1(request);
   const subject = { approvalId, operation, ...(environmentId ? { environmentId } : {}) };
   if (request.status === 'executed' && request.execution?.ok) {
     const receipt = DeploymentReceiptAcceptedResultV1Schema.safeParse(request.execution.result);

@@ -21,6 +21,7 @@ import { createPluginReloadController } from '@/plugins/runtime/reload/controlle
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
 import { projectApprovalExecutionFailureV2 } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
+import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import type { StoredCredentials } from '@/persistence';
@@ -948,7 +949,7 @@ describe('plugin install approval Artifact rejoin', () => {
       const request = ApprovalRequestV2Schema.parse({ ...installRequest(), actionArgs: { path: entryPath, dev: true },
         preview: { pluginInstall: { pendingReview: first } } });
       const created = await store.approvalsCreate({ request, serverId: 'home-1' });
-      const rejected = ApprovalRequestV2Schema.parse({ ...request, status: 'rejected', updatedAtMs: 2,
+      const rejected = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(request), status: 'rejected', updatedAtMs: 2,
         decision: { kind: 'reject', decidedAtMs: 2 } });
       expect(await store.approvalsUpdate({ ...created, request: rejected, serverId: 'home-1' })).toEqual({ ok: true });
       const retry = await owner.changeService.requestPluginChange(input);
@@ -999,7 +1000,7 @@ describe('plugin install approval Artifact rejoin', () => {
       const request = ApprovalRequestV2Schema.parse({ ...installRequest(), actionArgs: { kind: 'path', path: pluginRoot },
         preview: { pluginInstall: { pendingReview: candidate } } });
       const created = await store.approvalsCreate({ request, serverId: 'home-1' });
-      let terminal = ApprovalRequestV2Schema.parse({ ...request,
+      let terminal = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(request),
         status: outcome === 'rejected' ? 'rejected' : 'canceled', updatedAtMs: 2,
         ...(outcome === 'rejected' ? { decision: { kind: 'reject', decidedAtMs: 2 } } : {}) });
       if (outcome !== 'rejected' && outcome !== 'canceled' && outcome !== 'successor') {
@@ -1008,7 +1009,7 @@ describe('plugin install approval Artifact rejoin', () => {
         expect(await store.approvalsUpdate({ ...created, request: approved, serverId: 'home-1' })).toEqual({ ok: true });
         // Existing approval owners record withdrawal as approval_canceled and
         // unavailable origin/source authority as approval_stale, not new states.
-        terminal = ApprovalRequestV2Schema.parse({ ...approved,
+        terminal = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(approved),
           status: outcome === 'unknown_admission' ? 'outcome_unknown' : 'failed', updatedAtMs: 3,
           execution: projectApprovalExecutionFailureV2({ request: approved, executedAtMs: 3, effectAttempted: outcome === 'unknown_admission',
             failure: outcome === 'expired_change'
@@ -1080,8 +1081,9 @@ describe('plugin install approval Artifact rejoin', () => {
               ...(mismatch === 'account' ? { accountId: 'another-account' } : {}),
               ...(mismatch === 'home' ? { serverIdentityId: 'another-home' } : {}),
               ...(mismatch === 'machine' ? { machineId: 'another-machine', target: { kind: 'machine', machineId: 'another-machine' } } : {}) },
-            ...(mismatch === 'review' ? { preview: { pluginInstall: { pendingReview: { ...candidate,
-              review: { ...candidate.review, version: '9.0.0' } } } } } : {}),
+            ...(mismatch === 'review' ? { settledReceiptV1: settleApprovalRequestReplayInputs({ ...request,
+              preview: { pluginInstall: { pendingReview: { ...candidate, review: { ...candidate.review, version: '9.0.0' } } } },
+            }).settledReceiptV1 } : {}),
           });
           rows.set(created.artifactId, { ...owned,
             ...(mismatch === 'access' ? { ownerAccountId: 'another-account', access: 'view' } : {}),
@@ -1146,10 +1148,15 @@ describe('plugin install approval Artifact rejoin', () => {
     const first = await store.approvalsCreate({ request, serverId: 'home-1' });
     await expect(store.approvalsCreate({ request: { ...request, actionArgs: { kind: 'path', path: '/tmp/other' } }, serverId: 'home-1' }))
       .rejects.toMatchObject({ code: 'approval_request_conflict' });
-    const rejected = ApprovalRequestV2Schema.parse({ ...request, status: 'rejected', updatedAtMs: 2,
+    const rejected = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(request), status: 'rejected', updatedAtMs: 2,
       decision: { kind: 'reject', decidedAtMs: 2 } });
     expect(await store.approvalsUpdate({ ...first, request: rejected, serverId: 'home-1' })).toEqual({ ok: true });
-    expect(await store.approvalsCreate({ request, serverId: 'home-1' })).toEqual({ artifactId: first.artifactId, request: rejected });
+    const afterRestart = createStore();
+    expect(await afterRestart.approvalsCreate({ request, serverId: 'home-1' })).toEqual({ artifactId: first.artifactId, request: rejected });
+    await expect(afterRestart.approvalsCreate({ request: { ...request, actionArgs: { kind: 'path', path: '/tmp/other' } }, serverId: 'home-1' }))
+      .rejects.toMatchObject({ code: 'approval_request_conflict' });
+    expect(JSON.stringify(await afterRestart.approvalsGet({ artifactId: first.artifactId, serverId: 'home-1' })))
+      .not.toContain('/tmp/example');
     expect(rows.size).toBe(1);
   });
 
@@ -1202,9 +1209,9 @@ describe('plugin install approval Artifact rejoin', () => {
         expect(await store.approvalsUpdate({ ...first, request: executing, serverId: 'home-1' })).toEqual({ ok: true });
       }
       const terminal = ApprovalRequestV2Schema.parse(status === 'rejected'
-        ? { ...request, status, updatedAtMs: 2,
+        ? { ...settleApprovalRequestReplayInputs(request), status, updatedAtMs: 2,
             decision: { kind: 'reject', decidedAtMs: 2 } }
-        : { ...request, status, updatedAtMs: 4,
+        : { ...settleApprovalRequestReplayInputs(request), status, updatedAtMs: 4,
             decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' },
             execution: status === 'executed'
               ? { executedAtMs: 4, ok: true, result: { kind: 'committed' } }
@@ -1236,7 +1243,7 @@ describe('plugin install approval Artifact rejoin', () => {
     const request = installRequest();
     const store = createStore();
     const first = await store.approvalsCreate({ request, serverId: 'home-1' });
-    const rejected = ApprovalRequestV2Schema.parse({ ...request, status: 'rejected', updatedAtMs: 2,
+    const rejected = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(request), status: 'rejected', updatedAtMs: 2,
       decision: { kind: 'reject', decidedAtMs: 2 } });
     expect(await store.approvalsUpdate({ ...first, request: rejected, serverId: 'home-1' })).toEqual({ ok: true });
 
@@ -1254,7 +1261,7 @@ describe('plugin install approval Artifact rejoin', () => {
     const request = installRequest();
     const store = createStore();
     const first = await store.approvalsCreate({ request, serverId: 'home-1' });
-    const rejected = ApprovalRequestV2Schema.parse({ ...request, status: 'rejected', updatedAtMs: 2,
+    const rejected = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(request), status: 'rejected', updatedAtMs: 2,
       decision: { kind: 'reject', decidedAtMs: 2 } });
     await store.approvalsUpdate({ ...first, request: rejected, serverId: 'home-1' });
     const nextRequest = ApprovalRequestV2Schema.parse({ ...request,

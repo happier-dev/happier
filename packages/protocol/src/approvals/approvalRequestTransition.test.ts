@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { ApprovalRequestV2Schema, HistoricalPublishApprovalRequestV2Schema, StoredApprovalRequestSchema, type ApprovalRequestV2 } from './approvalRequestV1.js';
 import { RETIRED_DEPLOYMENT_PUBLISH_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { createApprovalAutomaticChecksV1 } from '../actions/executor/automaticApprovalContinuation.js';
-import { decideApprovalRequestTransition, isApprovalResultRouteUnavailableV1, resolveApprovalRequestExecutionInput, settleApprovalRequestActionArgs } from './approvalRequestTransition.js';
+import { projectSettledApprovalExecution } from '../actions/executor/approvalResults.js';
+import { decideApprovalRequestTransition, isApprovalResultRouteUnavailableV1, resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from './approvalRequestTransition.js';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { PileApplyResultV1Schema } from '../storage/storageV1.js';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../actions/externalActionExecutionAuthorization.js';
@@ -77,8 +78,7 @@ describe('finite original envelope settlement', () => {
       .toMatchObject({ ok: false, errorCode: 'subject_mismatch' });
     const existing = status === 'executed' || status === 'failed' ? ApprovalRequestV2Schema.parse({ ...open,
       status: 'executing', decision: { kind: 'approve', decidedAtMs: 1 } }) : open;
-    const next = ApprovalRequestV2Schema.parse({ ...existing, status, updatedAtMs: 2,
-      actionArgs: settleApprovalRequestActionArgs(existing), executionOriginV1: settledOrigin,
+    const next = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(existing), status, updatedAtMs: 2,
       decision: status === 'rejected' ? { kind: 'reject', decidedAtMs: 2 }
         : status === 'canceled' ? undefined : existing.decision,
       ...(status === 'executed' ? { execution: { executedAtMs: 2, ok: true, result: {} } }
@@ -159,6 +159,40 @@ describe('Environment binding person selection approval transition', () => {
 });
 
 describe('open decision readability', () => {
+  it('settles a contributed Session approval using its bound target without retaining the invocation', () => {
+    const base = openRequest();
+    const actionId = 'action.invoke';
+    const open = ApprovalRequestV2Schema.parse({ ...base, actionId,
+      actionArgs: { action: { pluginId: 'example.links', localId: 'link' },
+        input: { sessionId: 'reviewed-session', description: 'Private invocation description' } },
+      executionOriginV1: { ...base.executionOriginV1, actionId, sessionTargetsV1: {
+        actionId, field: 'input.sessionId', targets: [{ serverId: 'home', sessionId: 'reviewed-session' }], selector: false,
+      } } });
+    const receipt = ApprovalRequestV2Schema.parse({ ...settleApprovalRequestReplayInputs(open),
+      status: 'rejected', updatedAtMs: 2, decision: { kind: 'reject', decidedAtMs: 2 } });
+    expect(receipt.executionOriginV1.sessionTargetsV1).toEqual(open.executionOriginV1.sessionTargetsV1);
+    expect(decideApprovalRequestTransition(open, receipt)).toEqual({ ok: true, changed: true });
+    expect(JSON.stringify(receipt)).not.toContain('Private invocation description');
+    expect(ApprovalRequestV2Schema.safeParse({ ...open, actionArgs: receipt.actionArgs }).success).toBe(false);
+  });
+
+  it('keeps only the runner binding in an unanswered Session-secret receipt', () => {
+    const base = openRequest();
+    const actionId = SECRET_REQUEST_ACTION_ID_V1;
+    const actionArgs = { purpose: 'Private request purpose', delivery: { kind: 'session_commands', variable: 'API_TOKEN' } };
+    const open = ApprovalRequestV2Schema.parse({ ...base, actionId, actionArgs, preview: {
+      actionId, actionArgs, sessionSecretRequestInstance: 'runner',
+    }, approval: { flow: 'deferred', result: 'required' },
+      executionOriginV1: { ...base.executionOriginV1, actionId, accountId: 'account', machineId: 'machine' } });
+    const failed = { ...settleApprovalRequestReplayInputs(open), status: 'failed', updatedAtMs: 2,
+      execution: { executedAtMs: 2, ok: false, effectAttempted: false,
+        errorCode: 'target_unavailable', error: 'target_unavailable' } } as const;
+    expect(ApprovalRequestV2Schema.parse(JSON.parse(JSON.stringify(failed)))).toEqual(failed);
+    expect(decideApprovalRequestTransition(open, failed, { expectedStatus: 'open' })).toEqual({ ok: true, changed: true });
+    expect(JSON.stringify(failed)).not.toContain('Private request purpose');
+    expect(JSON.stringify(failed)).toContain('runner');
+  });
+
   it('settles only the exact, still-open Session secret request without an approval decision', () => {
     const actionId = SECRET_REQUEST_ACTION_ID_V1;
     const actionArgs = { purpose: 'Read an authorized test value', delivery: { kind: 'session_commands', variable: 'API_TOKEN' } };
@@ -167,7 +201,7 @@ describe('open decision readability', () => {
     const open = ApprovalRequestV2Schema.parse({ ...base, actionId, actionArgs,
       approval: { flow: 'deferred', result: 'required' }, preview,
       executionOriginV1: { ...base.executionOriginV1, actionId, accountId: 'account', machineId: 'machine' } });
-    const failed = { ...open, status: 'failed', updatedAtMs: 2,
+    const failed = { ...settleApprovalRequestReplayInputs(open), status: 'failed', updatedAtMs: 2,
       execution: { executedAtMs: 2, ok: false, effectAttempted: false, errorCode: 'target_unavailable', error: 'target_unavailable' } } as const;
     const options = { expectedStatus: 'open' } as const;
     expect(ApprovalRequestV2Schema.safeParse(failed).success).toBe(true);
@@ -262,6 +296,35 @@ describe('settled storage proposal retry receipts', () => {
       executionOriginV1: { ...base.executionOriginV1, actionId }, status: 'executed', updatedAtMs: 3,
       decision: { kind: 'approve', decidedAtMs: 2 }, execution: { executedAtMs: 3, ok: true, result: first } });
   }
+  it('keeps only failed Storage references and refuses unrelated retry receipts', () => {
+    const historical = executed();
+    const requested = historical.actionArgs as { machineId: string; items: readonly { ref: { itemId: string; path: string } }[] };
+    const original = requested.items[0]!;
+    const unrelated = { ...original, ref: { ...original.ref, itemId: 'unselected', path: '/private/unselected' } };
+    const moved = { ...original, ref: { ...original.ref, itemId: 'moved', path: '/private/moved' } };
+    const executing = ApprovalRequestV2Schema.parse({ ...historical, status: 'executing', execution: undefined,
+      actionArgs: { ...requested, items: [original, unrelated, moved], goalBytes: 100 },
+      executionOriginV1: { ...historical.executionOriginV1, machineId: requested.machineId },
+      preview: { note: 'private preview' },
+      decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user',
+        narrowedInput: { machineId: requested.machineId, items: [original, moved], goalBytes: 100 } } });
+    const result = PileApplyResultV1Schema.parse({ ...first, outcomes: [...first.outcomes,
+      { itemId: 'moved', status: 'moved' }, { itemId: 'unselected', status: 'failed' }] });
+    const receipt = ApprovalRequestV2Schema.parse(projectSettledApprovalExecution({
+      request: executing, actionId: 'machines.storage.trash.move', exec: { ok: true, result },
+      dispatchEffectAttempted: true, executedAtMs: 3,
+    }).request);
+    expect(decideApprovalRequestTransition(executing, receipt)).toEqual({ ok: true, changed: true });
+    expect(receipt.settledReceiptV1).toEqual({ storageRetryRefs: [{ itemId: 'item', path: '/cache/item' }] });
+    expect(receipt.actionArgs).toBeNull();
+    expect(receipt.decision?.narrowedInput).toBeNull();
+    expect(receipt.preview).toBeUndefined();
+    expect(decideApprovalRequestTransition(receipt, { ...receipt, updatedAtMs: 4, storageRetryResults: [retry] }))
+      .toEqual({ ok: true, changed: true });
+    expect(decideApprovalRequestTransition(receipt, { ...receipt, updatedAtMs: 4, storageRetryResults: [
+      { ...retry, outcomes: [{ itemId: 'unselected', status: 'moved' }] },
+    ] })).toMatchObject({ ok: false, errorCode: 'subject_mismatch' });
+  });
   it('admits an append-only strict retry result for an initially failed item without rewriting the execution', () => {
     const existing = executed();
     const next = { ...existing, updatedAtMs: 4, storageRetryResults: [retry] };

@@ -8,9 +8,10 @@ import { createApprovalRequestArtifact, assertApprovalRequestCreationBinding, Ap
 import type { ApprovalRequesterConfirmationV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { isApprovalRequestV2InFlightStatus } from '@happier-dev/protocol/approvals/approvalRequestStatus';
 import { readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { developmentPluginInstallApprovalIdentityV1 as developmentApprovalIdentity,
+  digestPluginInstallApprovalReviewV1, digestPluginInstallDevelopmentIdentityV1 } from '@happier-dev/protocol/approvals/approvalReceiptFactsV1';
 import type { PluginChangePendingReviewResult } from '@happier-dev/protocol/marketplace/internal';
-import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { DiscussionReplyInputV1Schema } from '@happier-dev/protocol/discussions/actions';
 import type { DiscussionWorkflowPostPublicationV1 } from '@happier-dev/protocol/discussions/api';
 import { deriveSessionMessageReplyReturnLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -50,25 +51,9 @@ type PluginInstallReview = Extract<PluginChangePendingReviewResult, { reviewKind
 type PluginInstallIntent = Omit<PluginInstallReview, 'pendingChangeId'>;
 type PluginInstallMachine = Readonly<{ machineId: string; serverIdentityId: string }>;
 
-function developmentApprovalIdentity(
-  pending: PluginInstallIntent,
-  origin: PluginInstallApprovalSubject['origin'],
-  observationFreshness: 'stale' | 'current' = 'stale',
-): string | null {
-  const { review, reason, currentVersion, authorityExpansion } = pending;
-  if (review.updateChannel.kind !== 'path' || !review.updateChannel.development || !origin.machineId || !origin.serverIdentityId) return null;
-  const observation = review.daemonRights?.observation;
-  if (observationFreshness === 'current' && !observation) return null;
-  // Retained approvals disclose a snapshot. Neither sample time nor transport
-  // freshness changes the rights that were observed.
-  const rights = observation ? {
-    freshness: observationFreshness,
-    observation: { ...observation, observedAt: undefined },
-  } : review.daemonRights;
-  return createCanonicalJsonSigningInput(projectNativeJsonValueForTransport([
-    'happier:development-install-approval:v1', origin.serverIdentityId, origin.machineId,
-    reason, currentVersion, authorityExpansion, { ...review, daemonRights: rights },
-  ]));
+function readPluginInstallApprovalCandidateId(request: ApprovalRequestV2): string | undefined {
+  return request.settledReceiptV1?.pluginInstall?.pendingChangeId
+    ?? readPluginInstallApprovalPendingReview(request.preview)?.pendingChangeId;
 }
 
 type PluginInstallApprovalSubjectMismatch = Readonly<{
@@ -100,13 +85,18 @@ function matchPluginInstallApprovalSubject(request: ApprovalRequest, expected: P
   if (request.v !== 2 || request.actionId !== 'plugins.install') return { matched: false,
     mismatches: [pluginInstallSubjectMismatch('artifact.family', request, expected)] };
   const origin = request.executionOriginV1;
+  const receipt = request.settledReceiptV1?.pluginInstall;
   const pendingReview = readPluginInstallApprovalPendingReview(request.preview);
   const mismatches: PluginInstallApprovalSubjectMismatch[] = [];
-  const sameReview = developmentIdentity && pendingReview
-    ? developmentApprovalIdentity(pendingReview, origin) === developmentIdentity
-    : sameStrictJsonValue(pendingReview, expected.pendingReview);
+  const sameReview = receipt
+    ? developmentIdentity
+      ? receipt.developmentIdentityDigest === digestPluginInstallDevelopmentIdentityV1(developmentIdentity)
+      : receipt.reviewDigest === digestPluginInstallApprovalReviewV1(expected.pendingReview)
+    : developmentIdentity && pendingReview
+      ? developmentApprovalIdentity(pendingReview, origin) === developmentIdentity
+      : sameStrictJsonValue(pendingReview, expected.pendingReview);
   if (!sameReview) {
-    mismatches.push(pluginInstallSubjectMismatch('pendingReview', pendingReview, expected.pendingReview));
+    mismatches.push(pluginInstallSubjectMismatch('pendingReview', receipt ?? pendingReview, expected.pendingReview));
   }
   for (const field of ['accountId', 'machineId', 'serverIdentityId'] as const) {
     if (origin[field] !== expected.origin[field]) {
@@ -144,38 +134,43 @@ function readDiscussionReplyApprovalSubject(request: ApprovalRequest) {
   if (request.v !== 2 || request.actionId !== 'discussion.reply' || !request.executionOriginV1.discussionReplyReturn) return null;
   const origin = request.executionOriginV1;
   const returned = origin.discussionReplyReturn!;
-  const input = DiscussionReplyInputV1Schema.safeParse(request.actionArgs);
+  const receipt = request.settledReceiptV1;
+  const legacy = receipt ? null : DiscussionReplyInputV1Schema.safeParse(request.actionArgs);
+  const input = receipt?.discussionId && receipt.discussionReply ? {
+    discussionId: receipt.discussionId, localId: receipt.discussionReply.localId,
+    replyTarget: { kind: 'message' as const, messageId: receipt.discussionReply.messageId },
+  } : legacy?.success ? legacy.data : null;
   if ('kind' in returned) {
     const localId = deriveWorkflowDiscussionReplyLocalIdV1(returned.producer);
-    if (!origin.accountId || !origin.machineId || origin.caller.kind !== 'workflowRun' || origin.caller.runId !== returned.producer.runId || !input.success
-      || input.data.localId !== localId || origin.requestId !== localId
-      || input.data.discussionId !== returned.origin.discussion.discussionId
-      || input.data.replyTarget.kind !== 'message' || input.data.replyTarget.messageId !== returned.origin.messageId) {
+    if (!origin.accountId || !origin.machineId || origin.caller.kind !== 'workflowRun' || origin.caller.runId !== returned.producer.runId || !input
+      || input.localId !== localId || origin.requestId !== localId
+      || input.discussionId !== returned.origin.discussion.discussionId
+      || input.replyTarget.kind !== 'message' || input.replyTarget.messageId !== returned.origin.messageId) {
       throw createActionExecuteFailureError({ ok: false, errorCode: 'subject_mismatch', error: 'approval_request_subject_mismatch' });
     }
     return { identity: workflowDiscussionReplyApprovalIdentity({ serverIdentityId: origin.serverIdentityId,
       accountId: origin.accountId, machineId: origin.machineId, producer: returned.producer }),
-      discussionId: input.data.discussionId, replyTarget: input.data.replyTarget,
+      discussionId: input.discussionId, replyTarget: input.replyTarget,
       producer: returned.producer, origin: returned.origin, workflowAuthorization: origin.caller.authorization,
       requesterConfirmation: request.requesterConfirmation };
   }
   if (!origin.accountId || !origin.machineId || !origin.sessionId
-    || (origin.caller.kind !== 'host' && origin.caller.kind !== 'session' && origin.caller.kind !== 'workflowRun') || !input.success) {
+    || (origin.caller.kind !== 'host' && origin.caller.kind !== 'session' && origin.caller.kind !== 'workflowRun') || !input) {
     throw createActionExecuteFailureError({ ok: false, errorCode: 'subject_mismatch', error: 'approval_request_subject_mismatch' });
   }
   const localId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: origin.sessionId,
     localId: returned.requestLocalId, ...(returned.acceptedTurnId ? { acceptedTurnId: returned.acceptedTurnId } : {}) });
   const addressing = origin.sessionInputSource?.discussionAddressing;
-  if (input.data.localId !== localId || origin.requestId !== localId || input.data.replyTarget.kind !== 'message'
-    || addressing && (addressing.discussionId !== input.data.discussionId
-      || addressing.messageId !== input.data.replyTarget.messageId || addressing.participantSessionId !== origin.sessionId)) {
+  if (input.localId !== localId || origin.requestId !== localId || input.replyTarget.kind !== 'message'
+    || addressing && (addressing.discussionId !== input.discussionId
+      || addressing.messageId !== input.replyTarget.messageId || addressing.participantSessionId !== origin.sessionId)) {
     throw createActionExecuteFailureError({ ok: false, errorCode: 'subject_mismatch', error: 'approval_request_subject_mismatch' });
   }
   return {
     identity: [origin.serverIdentityId ?? origin.serverId, origin.accountId, origin.machineId, origin.sessionId,
       returned.requestLocalId, returned.acceptedTurnId ?? null],
-    discussionId: input.data.discussionId,
-    replyTarget: input.data.replyTarget,
+    discussionId: input.discussionId,
+    replyTarget: input.replyTarget,
     sessionInputSource: origin.sessionInputSource,
     ...(origin.caller.kind === 'workflowRun' ? { workflowAuthorization: origin.caller.authorization } : {}),
     requesterConfirmation: request.requesterConfirmation,
@@ -250,12 +245,13 @@ export function createCliApprovalCreation(params: Readonly<{
         inspect: artifact => {
           if (!artifact || artifact.access !== 'owner') return { followSuccessor: false, pendingChangeId: null };
           const request = readBuiltInApprovalArtifact(artifact.header, artifact.body);
-          const pending = request ? readPluginInstallApprovalPendingReview(request.preview) : null;
-          if (!request || !pending || !matchPluginInstallApprovalSubject(request, { pendingReview: pending, origin }, identity).matched) {
+          const pendingChangeId = request?.v === 2 ? readPluginInstallApprovalCandidateId(request) : undefined;
+          if (!request || !pendingChangeId
+            || !matchPluginInstallApprovalSubject(request, { pendingReview: { ...review, pendingChangeId }, origin }, identity).matched) {
             return { followSuccessor: false, pendingChangeId: null };
           }
           return request.status === 'open'
-            ? { followSuccessor: false, pendingChangeId: pending.pendingChangeId }
+            ? { followSuccessor: false, pendingChangeId }
             : { followSuccessor: true, pendingChangeId: null };
         },
       });
@@ -277,8 +273,7 @@ export function createCliApprovalCreation(params: Readonly<{
           if (!request || !matchPluginInstallApprovalSubject(request, { pendingReview, origin }, identity).matched) {
             return { followSuccessor: false, sameCandidate: false };
           }
-          const retained = readPluginInstallApprovalPendingReview(request.preview);
-          const sameCandidate = retained?.pendingChangeId === pendingReview.pendingChangeId;
+          const sameCandidate = readPluginInstallApprovalCandidateId(request) === pendingReview.pendingChangeId;
           const retired = !isApprovalRequestV2InFlightStatus(request.status);
           return { followSuccessor: retired || (!sameCandidate && request.status !== 'open'), retired: retired && sameCandidate, sameCandidate };
         },
@@ -392,7 +387,7 @@ export function createCliApprovalCreation(params: Readonly<{
           ]);
         }
         const existing = subject.request;
-        const sameCandidate = readPluginInstallApprovalPendingReview(existing.preview)?.pendingChangeId === pendingReview?.pendingChangeId;
+        const sameCandidate = readPluginInstallApprovalCandidateId(existing) === pendingReview?.pendingChangeId;
         if (!sameCandidate && existing.status === 'open') {
           throw pluginInstallSubjectMismatchError([pluginInstallSubjectMismatch('pendingReview', existing.preview, request.preview)]);
         }

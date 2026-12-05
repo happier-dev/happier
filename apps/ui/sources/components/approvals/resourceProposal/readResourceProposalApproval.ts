@@ -49,6 +49,7 @@ export type ResourceProposalModel = Readonly<{
   /** The in-session disk-full fix (R37): the request empties the Trash and retries. */
   emptyAfter: boolean;
   retry: boolean;
+  receiptOnly?: true;
   args: Readonly<Record<string, unknown>>;
 }>;
 
@@ -109,11 +110,32 @@ function readProcesses(
 
 /**
  * The proposal card's reader (plan 60 AGW-6): an approval of a resource set Action is a proposal.
- * Pure: it reads the immutable admitted arguments and never decides anything about approval.
+ * Pending proposals use admitted arguments. A compact Storage receipt uses its original Machine and retry references.
  */
 export function readResourceProposalApproval(
-  approval: Pick<ApprovalRequest, 'actionId' | 'actionArgs'>,
+  approval: ApprovalRequest | Pick<ApprovalRequest, 'actionId' | 'actionArgs'>,
 ): ResourceProposalModel | null {
+  if ((approval.actionId === 'machines.storage.trash.move' || approval.actionId === 'machines.storage.deleteNow')
+    && 'v' in approval && approval.v === 2 && approval.status === 'executed'
+    && approval.settledReceiptV1?.storageRetryRefs && approval.executionOriginV1.machineId) {
+    const { machineId, serverId } = approval.executionOriginV1;
+    return {
+      kind: 'storage',
+      storageMode: approval.actionId === 'machines.storage.trash.move' ? 'trash' : 'delete',
+      actionId: approval.actionId,
+      machineId,
+      serverId,
+      items: approval.settledReceiptV1.storageRetryRefs.map(ref => ({
+        key: ref.itemId, path: ref.path, claimedVerdict: 'check', reason: null, owner: null, operand: { ref },
+      })),
+      notIncluded: [],
+      goalBytes: null,
+      emptyAfter: false,
+      retry: false,
+      receiptOnly: true,
+      args: { machineId },
+    };
+  }
   if (approval.actionId === 'machines.storage.trash.move') {
     const parsed = MachineStorageTrashMoveInputV1Schema.safeParse(
       approval.actionArgs,
@@ -142,6 +164,6 @@ export function readResourceProposalApproval(
 }
 
 /** A decided proposal stays in the transcript as its receipt or its declined line (AGW-8). */
-export function presentsSettledResourceProposal(approval: Pick<ApprovalRequest, 'actionId' | 'actionArgs'>): boolean {
+export function presentsSettledResourceProposal(approval: ApprovalRequest): boolean {
   return readResourceProposalApproval(approval) !== null;
 }
