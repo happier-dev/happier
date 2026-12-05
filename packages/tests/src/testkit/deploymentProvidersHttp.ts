@@ -203,7 +203,7 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
             if (selectsDatabase) return ok([{ database: 'postgres' }]);
             if (body.query.includes('FROM pg_catalog.pg_namespace')) return ok([{ nspname: 'public' }, { nspname: 'second' }]);
             if (body.query.includes('FROM pg_catalog.pg_class')) {
-              return ok([{ relkind: 'r', size_bytes: '30', relname: 'dbw_managed_sentinel', estimated_rows: '1',
+              return ok([{ nspname: 'public', relkind: 'r', size_bytes: '30', relname: 'dbw_managed_sentinel', estimated_rows: '1',
                 relation_bytes: '10', table_bytes: '20', index_bytes: '10' }]);
             }
             return ok(body.query.includes('WHERE false') ? [] : [{ marker: branch.marker, absent: null, empty_text: '' }]);
