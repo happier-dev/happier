@@ -1,5 +1,5 @@
 import type { UsageAnalyticsContribution, UsageObservationCost, UsageObservationTokens, UsagePricingPopulation } from './usageAnalyticsContracts.js';
-import { addUsageCost, aggregateUsageContributionCosts, addUsageMeasuredTokens, createUsageCostAccumulator, createUsageCostPartitionAccumulator, addUsageTokens, createEmptyUsageCost, resolveUsageContributionCosts, selectResolvedUsageCost, usageCostAggregationBasis, type AggregatedUsageCost } from './usageAggregation.js';
+import { addUsageCost, aggregateUsageContributionCosts, addUsageMeasuredTokens, createUsageCostAccumulator, createUsageCostPartitionAccumulator, addUsageTokens, createEmptyUsageCost, resolveUsageContributionCostsByMode, selectResolvedUsageCost, usageCostAggregationBasis, type AggregatedUsageCost } from './usageAggregation.js';
 import { createUsageModelCostEstimator, priceUsageObservation } from './usageCostProjection.js';
 import type { UsagePricingReuse } from './usagePricingReuse.js';
 import { hasUnresolvedUsageReportedTotalScope, resolveUsageCostBasis, resolveUsageCostFacts, serializeUsageCostBasis, type UsageCostMode } from './usageCostFacts.js';
@@ -43,15 +43,16 @@ export function resolveUsagePricingPopulationStates(rows: readonly UsagePricingO
     // Ordinary observed money has no identity-scoped overlap. Do not build
     // three event-identity indexes for that population (or each ranked subset).
     if (!rows.some(row => row.cost.reportedTotalId !== undefined || row.cost.reportedTotalContributionIds !== undefined)) return new Map();
-    return new Map(modes.map(mode => {
-        const resolved = resolveUsageContributionCosts(rows, mode);
+    const states = new Map<UsageCostMode, ReadonlyMap<UsagePricingOperand, UsageObservationCost>>();
+    for (const [mode, resolved] of resolveUsageContributionCostsByMode(rows, modes)) {
         const scoped = new Map<UsagePricingOperand, UsageObservationCost>();
         for (let index = 0; index < rows.length; index++) {
             const row = rows[index]!;
             if (resolved[index] !== row.cost) scoped.set(row, resolved[index]!);
         }
-        return [mode, scoped] as const;
-    }));
+        states.set(mode, scoped);
+    }
+    return states;
 }
 function encode(value: ExactUsageMoney): Decimal { return { units: String(value.units), scale: value.scale }; }
 function decode(value: Decimal): ExactUsageMoney { return { units: BigInt(value.units), scale: value.scale }; }

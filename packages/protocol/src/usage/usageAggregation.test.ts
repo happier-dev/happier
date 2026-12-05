@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { resolveUsageMeasuredTokens, addUsageTokens, createEmptyUsageTokens, addUsageCostForMode, aggregateUsageContributionCosts, aggregateUsageCostPartitions, aggregateUsageCosts, resolveUsageContributionCosts, withEffectiveUsageCost } from './usageAggregation.js';
 import { resolveUsageCostBasis, serializeUsageCostBasis } from './usageCost.js';
 import { projectUsageContributionTotals } from './usageActivityProjectionFacts.js';
+import { resolveUsagePricingPopulationStates } from './usagePricingPopulation.js';
 import { buildUsageBreakdownList } from './usageLeaderProjection.js';
 import { UsageAnalyticsQueryResponseSchema, UsageObservationCostSchema, type UsageAnalyticsContribution } from './usageAnalyticsContracts.js';
 import { normalizeLegacyUsageTokens } from './legacyUsageTokens.js';
@@ -427,4 +428,29 @@ it('conserves the 424671 parts-only tokens alongside reported totals without rep
         expect(merged.tokens, dimension).toEqual(total);
         expect([...groups.values()].reduce((sum, group) => sum + (resolveUsageMeasuredTokens(fold(group)).total ?? 0), 0), dimension).toBe(425671);
     }
+});
+
+it.each([128, 256])('reads each of %i admitted measured token operands once per fold', count => {
+    let reads = 0;
+    const tokens = createEmptyUsageTokens();
+    Object.defineProperty(tokens, 'input', { enumerable: true, get() { reads++; return 2; } });
+    const summed = Array.from({ length: count }, () => tokens).reduce(addUsageTokens, createEmptyUsageTokens());
+    expect(summed).toEqual({ ...createEmptyUsageTokens(), input: count * 2 });
+    expect(reads).toBe(count);
+});
+
+it.each([128, 256])('admits %i report members once for the compact pricing modes', count => {
+    const ids = Array.from({ length: count }, (_, index) => String(index));
+    let memberReads = 0;
+    const scope = ids.map(id => id);
+    ids.forEach((id, index) => Object.defineProperty(ids, index, { get() { memberReads++; return id; } }));
+    const cost = { reportedUsd: 1, estimatedUsd: 2, currency: 'USD', costSource: 'provider_reported' as const };
+    const tokens = createEmptyUsageTokens();
+    const rows = scope.map(id => ({ id, cost: { ...cost, reportedTotalId: 'report' }, tokens, modelId: null, observedAtMs: 0 }));
+    const report = { id: 'report', cost: { ...cost, estimatedUsd: 0, reportedTotalContributionIds: ids }, tokens, modelId: null, observedAtMs: 1 };
+    const states = resolveUsagePricingPopulationStates([...rows, report]);
+    expect(resolveUsageCostBasis(states.get('reported')!.get(report)!, 'reported')?.amountUsd).toBe(1);
+    expect(states.get('auto')?.size).toBe(count + 1);
+    expect(states.get('estimated')?.has(report)).toBe(true);
+    expect(memberReads).toBe(count);
 });

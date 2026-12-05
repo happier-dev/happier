@@ -293,6 +293,41 @@ describe('captured usage query projection', () => {
             expect(result.value.scopeKeys?.map(({ dimension }) => dimension).sort()).toEqual(['agent', 'machine', 'project', 'source']);
         }
     }, 120_000);
+    it('shares selected-money work across rich demands that use the same series population', async () => {
+        const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 0, endMs: 200 },
+            includeSeries: true, includeActivity: false, includeInsights: false, includeLeaders: false });
+        const breakdown = UsageAnalyticsQueryRequestSchema.parse({ ...query, breakdowns: ['model'] });
+        const queries = [query, breakdown];
+        const priceCatalog = { fetchEnabled: false, stored: null };
+        const rows = Array.from({ length: 256 }, (_, index) => ({
+            ...row(String(index), 1, null), modelId: 'claude-haiku-4-5', reportedCostUsd: 0.125,
+            costSource: 'provider_reported',
+        }));
+        const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [], priceCatalog, messageCountsBySession: undefined };
+        const inspector = new InspectorSession();
+        inspector.connect();
+        try {
+            await inspector.post('Profiler.enable');
+            await inspector.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+            const projected = await projectUsageAnalyticsBatch({ priceCatalog,
+                snapshots: new Map(queries.map(demand => [getUsageAnalyticsQueryRequestKey(demand), snapshot])),
+            }, queries, true, true);
+            const coverage = await inspector.post('Profiler.takePreciseCoverage');
+            const callCount = (name: string) => coverage.result.filter(script => script.url.includes('usageAggregation.'))
+                .flatMap(script => script.functions).filter(fn => fn.functionName === name)
+                .reduce((sum, fn) => sum + fn.ranges[0]!.count, 0);
+            for (const result of projected.results) {
+                if (!('value' in result)) throw new Error('Expected priced usage');
+                expect(result.value.totals.cost.reportedUsd).toBe(32);
+                expect(result.value.series?.[0]?.cost.reportedUsd).toBe(32);
+            }
+            expect(callCount('createUsageCostPartitionAccumulator'), 'the selected-money owner actually ran').toBeGreaterThan(0);
+            expect(callCount('aggregateUsageContributionCosts'), 'no selected-money fold before pricing replaces that selection').toBe(0);
+        } finally {
+            await inspector.post('Profiler.stopPreciseCoverage');
+            inspector.disconnect();
+        }
+    });
     it('preserves compact money and series across cost modes and leaves requested detail and ranked candidates priced', async () => {
         const rows = [
             { ...row('known', 31, null), modelId: 'claude-haiku-4-5' },

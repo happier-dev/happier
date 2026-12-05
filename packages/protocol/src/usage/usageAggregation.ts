@@ -52,10 +52,11 @@ export function resolveUsageMeasuredTokens(tokens: Readonly<Pick<UsageAnalyticsT
 
 /** Presentation fold only: reconciliation continues to add raw provider counters. */
 export function addUsageMeasuredTokens(left: UsageAnalyticsTokens, right: UsageAnalyticsTokens): UsageAnalyticsTokens {
+    const raw = addUsageTokens(left, right);
+    if (!left.measured && !right.measured && left.total !== null && right.total !== null) return raw;
     const a = resolveUsageMeasuredTokens(left);
     const b = resolveUsageMeasuredTokens(right);
     const total = addUsageMeasurements(a.total, b.total);
-    const raw = addUsageTokens(left, right);
     return total !== null && (a.fromParts || b.fromParts)
         ? { ...raw, measured: { total, fromParts: true } } : raw;
 }
@@ -65,22 +66,24 @@ export function compareUsageMeasurementsDescending(left: number | null, right: n
     return left === null ? right === null ? 0 : 1 : right === null ? -1 : right - left;
 }
 
+const usageTokenFields = ['input', 'output', 'reasoning', 'cacheRead', 'cacheWrite', 'total'] as const;
+
 export function addUsageTokens(left: UsageObservationTokens, right: UsageObservationTokens): UsageObservationTokens {
-    const total = { input: addUsageMeasurements(left.input, right.input), output: addUsageMeasurements(left.output, right.output),
-        reasoning: addUsageMeasurements(left.reasoning, right.reasoning), cacheRead: addUsageMeasurements(left.cacheRead, right.cacheRead),
-        cacheWrite: addUsageMeasurements(left.cacheWrite, right.cacheWrite), total: addUsageMeasurements(left.total, right.total) };
-    const fields = Object.keys(total) as Array<keyof UsageObservationTokens>;
-    if (!hasUsageMoneyProvenance(left) && !hasUsageMoneyProvenance(right)
-        && fields.every(field => (left[field] === null || Number.isSafeInteger(left[field]))
-            && (right[field] === null || Number.isSafeInteger(right[field]))
-            && (total[field] === null || Number.isSafeInteger(total[field])))) return total;
-    return withUsageMoney(total, Object.fromEntries(fields.flatMap(field => {
+    const total = createEmptyUsageTokens();
+    const hasExactOperands = hasUsageMoneyProvenance(left) || hasUsageMoneyProvenance(right);
+    let exact: Partial<Record<typeof usageTokenFields[number], ExactUsageMoney>> | undefined;
+    for (const field of usageTokenFields) {
         const a = left[field];
         const b = right[field];
-        if (a === null && b === null) return [];
-        return [[field, a === null ? readUsageMoney(right, field, b!) : b === null ? readUsageMoney(left, field, a)
-            : addUsageMoney(readUsageMoney(left, field, a), readUsageMoney(right, field, b))]];
-    })));
+        const sum = addUsageMeasurements(a, b);
+        total[field] = sum;
+        if (sum === null || (!hasExactOperands && Number.isSafeInteger(a ?? 0)
+            && Number.isSafeInteger(b ?? 0) && Number.isSafeInteger(sum))) continue;
+        exact ??= {};
+        exact[field] = a === null ? readUsageMoney(right, field, b!) : b === null ? readUsageMoney(left, field, a)
+            : addUsageMoney(readUsageMoney(left, field, a), readUsageMoney(right, field, b));
+    }
+    return exact ? withUsageMoney(total, exact) : total;
 }
 
 /** Fold raw monetary operands before publishing their public numeric representation. */
@@ -213,24 +216,51 @@ function publishSelectedCost(state: SelectedCostOperands): UsageSelectedCostAccu
         ...(state.missing ? { partial: true as const } : {}), amountUsd: usageMoneyToNumber(state.amount!) }, { amountUsd: state.amount! }) : null };
 }
 
+type UsageContributionCostRow = { id?: string; cost: UsageObservationCost };
+
+function admitUsageReportedTotalScope(rows: readonly UsageContributionCostRow[]) {
+    const scopedTotals: Array<{ id: string; members: readonly string[] }> = [];
+    for (const row of rows) {
+        const members = row.cost.reportedTotalContributionIds;
+        if (members && row.id) scopedTotals.push({ id: row.id, members });
+    }
+    if (scopedTotals.length === 0) return undefined;
+    const ids = new Set<string>();
+    for (const { id } of rows) if (id) ids.add(id);
+    const completeTotals = new Map<string, ReadonlySet<string>>();
+    reports: for (const { id, members } of scopedTotals) {
+        const scope = new Set<string>();
+        for (const member of members) {
+            if (!ids.has(member)) continue reports;
+            scope.add(member);
+        }
+        completeTotals.set(id, scope);
+    }
+    return completeTotals;
+}
+
 /** Resolve whole-total overlap only within the actual selected population, including bucket/Work subsets. */
-export function resolveUsageContributionCosts(rows: readonly { id?: string; cost: UsageObservationCost }[], mode: UsageCostMode): UsageObservationCost[] {
+export function resolveUsageContributionCosts(rows: readonly UsageContributionCostRow[], mode: UsageCostMode): UsageObservationCost[] {
+    return resolveCostsWithReportedTotalScope(rows, mode,
+        mode === 'auto' || mode === 'reported' ? admitUsageReportedTotalScope(rows) : undefined);
+}
+
+/** Money modes share report membership in the same admitted population. */
+export function* resolveUsageContributionCostsByMode<Mode extends UsageCostMode>(rows: readonly UsageContributionCostRow[],
+    modes: readonly Mode[]): Generator<readonly [Mode, UsageObservationCost[]], void, void> {
+    const totals = modes.some(mode => mode === 'auto' || mode === 'reported') ? admitUsageReportedTotalScope(rows) : undefined;
+    for (const mode of modes) yield [mode, resolveCostsWithReportedTotalScope(rows, mode, totals)];
+}
+
+function resolveCostsWithReportedTotalScope(rows: readonly UsageContributionCostRow[], mode: UsageCostMode,
+    completeTotals: ReadonlyMap<string, ReadonlySet<string>> | undefined): UsageObservationCost[] {
     if (mode === 'estimated') return rows.map(row => {
         // A scoped money-only report is not another estimated-token population.
         if (!row.cost.reportedTotalContributionIds || row.cost.estimatedUsd !== 0) return row.cost;
         const cost: AggregatedUsageCost = { ...row.cost, [usageCostAggregationBasis]: { mode, available: true, covered: true } };
         return cost;
     });
-    if (mode !== 'auto' && mode !== 'reported') return rows.map(row => row.cost);
-    const scopedTotals: Array<{ id: string; members: readonly string[] }> = [];
-    for (const row of rows) {
-        const members = row.cost.reportedTotalContributionIds;
-        if (members && row.id) scopedTotals.push({ id: row.id, members });
-    }
-    if (scopedTotals.length === 0) return rows.map(row => row.cost);
-    const ids = new Set(rows.flatMap(row => row.id ? [row.id] : []));
-    const completeTotals = new Map(scopedTotals.filter(({ members }) => members.every(id => ids.has(id)))
-        .map(({ id, members }) => [id, new Set(members)]));
+    if (!completeTotals?.size || (mode !== 'auto' && mode !== 'reported')) return rows.map(row => row.cost);
     return rows.map(row => {
         const total = row.cost.reportedTotalId && completeTotals.get(row.cost.reportedTotalId);
         if (total && row.id && total.has(row.id)) {

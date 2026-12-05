@@ -14,10 +14,9 @@ import { hasCompleteUsageCostEvidence, projectUsageAnalyticsSummarySteps, readUs
 import { resolveCapturedUsageModelPriceCatalog, type CapturedUsageModelPriceCatalog } from './usageModelPriceCatalog';
 import type { ScopedUsageContribution, ScopedUsageReplayContext } from "./query/resolveScopedUsageContributions";
 import { createEmptyUsageCost, createEmptyUsageTokens } from "./usageMetrics";
-import { withEffectiveUsageCost, type UsageCostMode } from "./query/resolveUsageCostMode";
 import type { UsageQueryEvent } from "./query/loadUsageEventsForQuery";
 import { buildUsageResultProjection } from "./query/buildUsageResultProjection";
-import { addUsageMeasuredTokens, aggregateUsageContributionCosts } from '@happier-dev/protocol/usage/usageAggregation';
+import { addUsageMeasuredTokens, aggregateUsageCosts } from '@happier-dev/protocol/usage/usageAggregation';
 import { projectUsageContributionTotals } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { projectUsageAnalyticsPopulation, type UsageAnalyticsPopulation } from './query/projectUsageAnalyticsPopulation';
@@ -35,17 +34,17 @@ function readContributionContext(row: ScopedUsageContribution): UsageObservation
     };
 }
 
-function toUsageTotals(rows: ScopedUsageContribution[], costMode: UsageCostMode, deferCost = false): UsageAnalyticsTotals {
-    const cost = deferCost ? createEmptyUsageCost() : aggregateUsageContributionCosts(rows, costMode);
+function toUsageTotals(rows: ScopedUsageContribution[], deferCost: boolean): UsageAnalyticsTotals {
+    // The rich pricing owner selects money after admitting tariffs and report scope.
+    const cost = deferCost ? createEmptyUsageCost() : aggregateUsageCosts(rows.map(row => row.cost));
     return projectUsageContributionTotals(rows.map(row => ({ tokens: row.tokens,
-        eventCount: row.contributingEventIds.length, context: readContributionContext(row) })), withEffectiveUsageCost(cost, costMode));
+        eventCount: row.contributingEventIds.length, context: readContributionContext(row) })), cost);
 }
 
 function buildSeries(
     rows: ScopedUsageContribution[],
     granularity: UsageAnalyticsQueryRequest['granularity'],
     timeZoneOffsetMinutes: number,
-    costMode: UsageCostMode,
 ): UsageAnalyticsSeriesBucket[] {
     const buckets = new Map<number, { value: UsageAnalyticsSeriesBucket; rows: ScopedUsageContribution[] }>();
 
@@ -73,7 +72,7 @@ function buildSeries(
     // Publish exact monetary operands once per bucket rather than rebuilding
     // an accumulator and its numeric/provenance output for every input row.
     return Array.from(buckets.values(), ({ value, rows }) => ({ ...value,
-        cost: aggregateUsageContributionCosts(rows, costMode),
+        cost: aggregateUsageCosts(rows.map(row => row.cost)),
     })).sort((left, right) => left.bucketStartMs - right.bucketStartMs);
 }
 
@@ -175,7 +174,7 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     // Compact pricing replaces these money outputs before any result leaves
     // this owner. Do not first aggregate event-money facts that it discards.
     const grouped = groupPrices && !publicPopulation && rankedDimensions.size === 0 && !request.includeModelTimeline;
-    const totals = toUsageTotals(totalContributions, costMode, grouped);
+    const totals = toUsageTotals(totalContributions, grouped);
     yield;
     const sessionIds = Array.from(
         new Set(
@@ -257,11 +256,9 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
         coverageReasons: totalContributions.flatMap((row) => row.coverageReasons ?? []),
         timelineTruncated: timelineTruncatedFor(request.topLimit), request, ranked: rankedFor(request),
     });
-    const { effectiveUsd: _selected, ...rawCost } = totals.cost;
-    totals.cost = rawCost;
     yield;
     const series = request.includeSeries
-        ? buildSeries(totalContributions, request.granularity, request.timeZoneOffsetMinutes, costMode)
+        ? buildSeries(totalContributions, request.granularity, request.timeZoneOffsetMinutes)
         : undefined;
     if (request.includeSeries) yield;
     const activity = request.includeActivity
