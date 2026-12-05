@@ -11,7 +11,11 @@ import {
 } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 
-import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, MACHINE_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import {
+  ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1,
+  ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1,
+  MACHINE_LIST_ACTION_ID_V1,
+} from '@happier-dev/protocol/actions/actionIds';
 import { MACHINE_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { resolveCliHomeStoragePaths } from '../../../../apps/cli/src/configuration/homeStoragePaths';
@@ -79,11 +83,25 @@ describe('Remove machine signs out a paired computer', () => {
         expect(await invoke(removed.homeDir, 'removed-before', MACHINE_LIST_ACTION_ID_V1, { serverId: fixture.serverId }))
           .toMatchObject({ ok: true });
         const beforeDevices = await invoke(retained.homeDir, 'devices-before', ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, {});
-        const beforeRows = AccountSignInsListEnvelopeSchema.parse(beforeDevices).data.signIns;
+        const { signIns: beforeRows, legacySignIns } = AccountSignInsListEnvelopeSchema.parse(beforeDevices).data;
         expect(beforeRows[0]).toMatchObject({ machineId: retained.target.machineId, current: true });
         const removedSignIn = beforeRows.find(row => row.machineId === machineId);
         expect(removedSignIn).toMatchObject({ current: false, kind: 'terminal' });
         expect(beforeRows).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'account', current: false })]));
+
+        expect(legacySignIns).toBe('possible');
+        const grouped = await invoke(retained.homeDir, 'sign-out-pre-update-devices', ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, {});
+        expect(grouped).toMatchObject({ ok: true, data: { status: 'signed_out' } });
+        const afterGrouped = AccountSignInsListEnvelopeSchema.parse(
+          await invoke(retained.homeDir, 'devices-after-grouped-sign-out', ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, {}),
+        ).data;
+        expect(afterGrouped.legacySignIns).toBe('none');
+        expect(new Set(afterGrouped.signIns.map(row => row.id))).toEqual(new Set(beforeRows.map(row => row.id)));
+        expect(afterGrouped.signIns.find(row => row.current)?.id).toBe(beforeRows[0].id);
+        expect(await invoke(removed.homeDir, 'second-device-after-grouped-sign-out', MACHINE_LIST_ACTION_ID_V1, {
+          serverId: fixture.serverId,
+        })).toMatchObject({ ok: true });
+
         const revokePath = `/v1/machines/${machineId}/revoke`;
         const outsiderRevoke = await fetch(new URL(revokePath, fixture.actionServerApiUrl), {
           method: 'POST', headers: { Authorization: `Bearer ${outsider.auth.token}` },
