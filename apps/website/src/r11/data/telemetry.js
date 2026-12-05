@@ -841,7 +841,7 @@ export default {
       id: 'privacy',
       eyebrow: 'Stays on your machines',
       title: 'Your requests, logs and stacks stay on a machine you own',
-      lede: 'The collector is one of your Machines. Happier relays each read to it, encrypted, and keeps only what it needs to tell you something broke.',
+      lede: 'The collector retains the raw data. Reads follow your Account encryption mode, and PRs & Issues keeps a summary so you can still see an issue when its collector is unavailable.',
       people: [
         {
           kind: 'person',
@@ -874,8 +874,8 @@ export default {
           text: 'Secrets in log text, attributes and exception messages are masked as they arrive, and SQL is kept with its values masked.',
         },
         {
-          title: 'Titles and counts, nothing more',
-          text: 'Your account keeps issue titles and counts, encrypted under your account’s encryption mode. Requests, stacks and logs stay on the collector.',
+          title: 'Issue summaries in your Account',
+          text: 'Your Account keeps issue summaries under its encryption mode. The collector keeps the retained requests, stacks and logs.',
         },
         {
           title: 'You choose how long',
@@ -945,8 +945,8 @@ export default {
         {
           icon: 'cube',
           href: '/features/actions',
-          title: 'Agent &amp; CLI Action parity',
-          text: 'Every Telemetry view, check, regression comparison and exception Resolve/Reopen/Ignore runs on typed Actions agents and the CLI can call, with worktree SQL gated by Database access.',
+          title: 'Telemetry Actions for agents and CLI',
+          text: 'Read captured telemetry, compare releases and resolve, reopen or ignore an exception through typed Actions. Worktree SQL requires access to the selected database.',
         },
       ],
     },
@@ -999,10 +999,10 @@ export default {
         {
           title: 'Storage and retention',
           claim: 'On your collector, for as long as you choose',
-          body: 'Everything is kept on the collector Machine. Your account keeps issue titles and counts so you hear about problems, encrypted under your account’s encryption mode.',
+          body: 'Raw captures stay on the collector Machine. Your Account keeps issue summaries under its encryption mode.',
           specs: [
             ['Collector', 'Requests, traces, logs, stacks, queries'],
-            ['Account', 'Issue titles and counts'],
+            ['Account', 'Issue summaries'],
             ['Never', 'Prompts and replies of your app’s model calls'],
             ['Retention', 'The Machine’s “keep N days” setting'],
           ],
@@ -1024,7 +1024,7 @@ export default {
         ],
         [
           'Where is my telemetry stored?',
-          'On the collector, one of your own Machines with the Telemetry role turned on, or a collector deployed next to your relay. Happier relays each read to it, encrypted. Your account keeps only issue titles and counts.',
+          'The collector stores raw telemetry. Your Account keeps issue summaries. Reads follow your Account encryption mode, including when Home relays a request to the collector.',
         ],
         [
           'Can apps on Vercel or Cloudflare send telemetry?',
@@ -1040,7 +1040,7 @@ export default {
         ],
         [
           'Will agents see my secrets?',
-          'Secrets are masked before anything is stored, and the brief names the token variable, never its value. Expanded log text can still contain what your app logged, so log carefully.',
+          'The collector masks known secret patterns. The setup brief names the token variable. Keep credentials and sensitive data out of application logs.',
         ],
         [
           'Are my app’s AI costs mixed with my agents’ usage?',

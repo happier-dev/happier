@@ -213,7 +213,7 @@ function decideDb(env, asker, op) {
   const person = asker.kind === 'agent' ? asker.for : asker.id;
   const mayWrite = env.editing && env.editors.includes(person);
   if (asker.kind === 'agent' && env.agents === 'none') return ['block', 'No access', 'Agents can’t open this database at all.'];
-  if (op === 'read') return ['ok', 'Allowed', asker.kind === 'agent' ? 'Reads run right away; results travel encrypted to the session.' : 'Anyone who can open this Environment can read it.'];
+  if (op === 'read') return ['ok', 'Allowed', asker.kind === 'agent' ? 'Results follow the Account’s encryption mode.' : 'Anyone with read access to this database can inspect it.'];
   if (!mayWrite) return ['block', 'Read only', asker.kind === 'agent' ? `Never more than ${asker.for === 'jon' ? 'Jon' : 'Ana'} can do, and ${asker.for === 'jon' ? 'Jon' : 'Ana'} isn’t an editor here.` : 'Not one of the people who can edit this database.'];
   if (asker.kind === 'agent' && env.agents === 'read') return ['block', 'Read only', 'Agents can read this database and never change it.'];
   if (asker.kind === 'agent' && env.changes === 'ask') return ['ask', 'Asks first', 'Waits on an approval card that shows the exact SQL.'];
@@ -408,7 +408,7 @@ const ACTIONS_CODE = {
 <span class="c-sun">$</span> happier deployments backups restore --environment-id &lt;id&gt;
 
 <span class="c-dim"># Browse, SQL, Explain, Insights Stats, Activity Cancel, findings &amp; open</span>
-<span class="c-dim"># Every UI action is also a typed Action agents can call</span>
+<span class="c-dim"># Agents use typed Actions under your database access policy</span>
 <span class="c-dim"># No Workbench view open, no queries to your database</span>`,
 };
 
@@ -501,8 +501,8 @@ export default {
         { icon: 'clock', href: '#backups-drills', title: 'Encrypted restic backups', text: 'Stream PostgreSQL, MySQL and MariaDB dumps plus data volumes to S3-compatible storage, SFTP, or another Machine.' },
         { icon: 'check', href: '#backups-drills', title: 'Verified restores &amp; Restore Drills', text: 'Two-phase PostgreSQL restore with automatic safety backup, MySQL/MariaDB restore to a new private database, and scheduled Restore Drills.' },
         { icon: 'rocket', href: '#insights-ops', title: 'Data-safe Database Move', text: 'Graduate an inline Compose database into its own Environment via snapshot, integrity check, and cutover.' },
-        { icon: 'lock', href: '#e2ee', title: 'Rows &amp; SQL stay off Home', text: 'Results travel straight from your machine to your device under your Account encryption mode; approval cards never store parameter values.' },
-        { icon: 'cube', href: '#under-the-hood', title: 'Full agent &amp; CLI Action parity', text: 'Every UI database action is also a typed Action agents, CLI and MCP can call under the same access rules, plus plugin engines.' },
+        { icon: 'lock', href: '#e2ee', title: 'Results follow your Account encryption mode', text: 'End-to-end encrypted Accounts keep query results unreadable to Home. Reviewed changes use private approval cards.' },
+        { icon: 'cube', href: '#under-the-hood', title: 'Database Actions for agents and CLI', text: 'Agents can browse tables, run SQL, review changes and investigate findings under the access you grant.' },
       ],
     },
 
@@ -775,22 +775,22 @@ export default {
       type: 'seat',
       id: 'e2ee',
       eyebrow: 'Private by design',
-      title: 'Your rows and SQL never sit on our servers',
-      lede: 'Table rows, query results, SQL statements and captured queries never persist on Happier Home; they travel straight from your machine to your device under your Account encryption mode.',
+      title: 'Database results follow your Account encryption mode',
+      lede: 'Your Machine reads the database. Home relays results when needed. End-to-end encrypted Accounts keep the contents unreadable to Home. Plain Accounts use server-readable transport.',
       people: [
-        { kind: 'person', id: 'you@happier', label: 'You', sub: 'Workbench, encrypted' },
+        { kind: 'person', id: 'you@happier', label: 'You', sub: 'Workbench' },
         { kind: 'person', id: 'maya@northstar', label: 'Teammate', sub: 'Editor · Policy checked' },
         { kind: 'bot', id: 'scout', label: 'Your Machine', sub: 'Database Daemon' },
-        { kind: 'empty', id: 'home', label: 'Happier Home', sub: 'no rows · no SQL' },
+        { kind: 'empty', id: 'home', label: 'Happier Home', sub: 'admission · relay' },
       ],
       vows: [
         {
-          title: 'Parameter values are never stored',
-          text: 'SQL parameters and staged cell values appear only on live approval cards and are never persisted in server history.',
+          title: 'Live approval details',
+          text: 'An approval card can show SQL, parameters and staged values while you review it. Sensitive inputs are cleared when the approval settles.',
         },
         {
           title: 'Clear access-policy boundary',
-          text: 'Home can read only the access rules themselves (who can edit and how much agents may do), so it can check every request and a removed person loses access on their next one.',
+          text: 'Home can read the access rules, including who can edit and how much agents may do. Access changes take effect on the next request.',
         },
         {
           title: 'Quiet when you are not looking',
@@ -827,11 +827,11 @@ export default {
       title: 'What works with which database, and how to extend it',
       rows: [
         {
-          title: 'Every UI database action is an Action',
-          claim: 'The same typed Actions in the app, the command line, MCP and your agents',
-          body: 'Discovery, browsing, Structure, SQL, Explain, staged edits, Insights Stats, Activity Cancel, findings, read-only login setup, backups and opening a SQLite file all run through the same typed Actions under the same access rules (only saving an export directly to a device file stays person-only; agents use the row-export Action).',
+          title: 'Typed database Actions',
+          claim: 'Agents use the same database operations under your access rules',
+          body: 'Discovery, browsing, Structure, SQL, Explain, reviewed Apply, Insights, Activity Cancel, read-only login setup and backups use typed Actions. An agent can export rows through an Action. Saving directly to the chosen device uses that device’s file picker.',
           specs: [
-            ['Agent parity', 'Every UI database operation is callable by agents under your access level'],
+            ['Agent access', 'The person’s permissions and the database’s agent level both apply'],
             ['Backups', '<code>happier deployments backups run | verify | restore</code>'],
             ['Move', 'Move a database to another server with an integrity check'],
             ['Idle', 'No Workbench view open, no queries to your database'],
@@ -908,8 +908,8 @@ export default {
           'On direct PostgreSQL 16+ connections with the hypopg extension installed, Happier tests hypothetical single-column B-tree indexes in memory for qualifying SELECT * statements with an integer filter or sort column, without touching disk. When the planner would use an index and its estimated cost at least halves, Happier shows the before and after planner costs and can brief your agent to write a migration you review.',
         ],
         [
-          'Do my database rows or SQL queries ever touch Happier’s servers?',
-          'No. Table rows, query results, SQL statements, and captured telemetry never persist on Happier Home and travel straight from your machine to your device under your Account encryption mode. Only the access rules are readable by the server, so Home can check every request.',
+          'How does my Account encryption mode affect database results?',
+          'Happier Home can relay results from your Machine. With end-to-end encryption, Home cannot read those results. Plain Accounts use server-readable transport. Pending approval cards follow your Account encryption mode too.',
         ],
         [
           'How do backups and Restore Drills work?',

@@ -40,6 +40,10 @@ parameters. SQL history is kept on the current device for that target.
 Use **History → Clear history** to review and clear that target's history. The
 SQL in the editor stays in place.
 
+Query results follow your Account encryption mode. With end-to-end encryption,
+Home can relay the results without reading them. Plain Accounts use
+server-readable transport. Pending approval cards follow the same Account mode.
+
 On PostgreSQL, table and index sizes are estimates from the database catalog.
 PostgreSQL refreshes these estimates during maintenance such as `ANALYZE` and
 `VACUUM`. The schema rail can list tables while an exclusive table lock is held.
