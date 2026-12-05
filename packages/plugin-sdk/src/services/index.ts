@@ -370,7 +370,8 @@ export type PluginServiceId =
     | 'actions'
     | 'targetedContributions'
     | 'interactions'
-    | 'composerContent';
+    | 'composerContent'
+    | 'growthPlacement';
 
 /** Private, requester-bound Project input on the executing daemon. Values must stay in-process. */
 export type WorktreeEnvironmentServiceV1 = Readonly<{

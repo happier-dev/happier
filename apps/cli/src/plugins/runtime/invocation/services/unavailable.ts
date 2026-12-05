@@ -954,6 +954,13 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
             return fileSystem ? params.composerContent?.bind({ seed, fileSystem }) ?? null : null;
         },
     },
+    growthPlacement: {
+        id: 'growthPlacement', publicProperty: 'growthPlacement', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
+        createUnavailable(): undefined { return undefined; },
+        createAvailable({ seed }): PluginServices['growthPlacement'] | null {
+            return bindGrowthPlacement(seed) ?? null;
+        },
+    },
     interactions: {
         id: 'interactions', publicProperty: 'interactions', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
         createUnavailable(_code?: string): InteractionsService {
@@ -1192,6 +1199,5 @@ export function createPluginInvocationServicesFromDescriptors(
                 });
         },
         ...services,
-        ...(seed.requesterAccount ? { growthPlacement: bindGrowthPlacement(seed) } : {}),
     });
 }

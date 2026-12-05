@@ -121,6 +121,7 @@ type _ServiceIdsMustBeExact = AssertTrue<Equal<
     | 'targetedContributions'
     | 'interactions'
     | 'composerContent'
+    | 'growthPlacement'
 >>;
 type _ServicePropertiesMustBeExact = AssertTrue<Equal<
     Exclude<keyof PluginServices, 'availability'>,
