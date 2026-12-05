@@ -428,6 +428,7 @@ vi.mock('expo-file-system', () => ({
             this.uri = `${String(base)}${String(name ?? '')}`;
         }
         write(_content: any) { }
+        async base64() { return 'AQID'; }
         delete = fileDelete;
     },
 }));

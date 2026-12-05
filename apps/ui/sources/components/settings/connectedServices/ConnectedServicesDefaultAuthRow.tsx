@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import {
@@ -30,6 +30,7 @@ import type { ConnectedServicesSelectionOptionAvailability } from '@/components/
 import type { ConnectedServicesServiceBinding } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { resolveConnectedServiceDisplayName } from './model/resolveConnectedServiceDisplayName';
 import { Icon } from '@/components/ui/icons/Icon';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import {
     resolveConnectedServicesAuthLabel,
     type ConnectedServicesAuthWarningCode,
@@ -377,28 +378,22 @@ function ConnectedServicesPoolAdoptionSuggestion(props: Readonly<{
                 {t('connectedServices.defaultAuth.poolSuggestion.body', { pool: suggestion.groupLabel })}
             </Text>
             <View style={styles.suggestionActions}>
-                <Pressable
+                <RoundButton
                     testID={`settings-connected-services-pool-adoption-suggestion-${props.agentId}-${suggestion.serviceId}-dismiss`}
-                    accessibilityRole="button"
                     accessibilityLabel={t('connectedServices.defaultAuth.poolSuggestion.dismiss')}
+                    title={t('connectedServices.defaultAuth.poolSuggestion.dismiss')}
                     onPress={() => props.onDismiss(suggestion)}
-                    style={styles.suggestionSecondaryButton}
-                >
-                    <Text style={styles.suggestionSecondaryLabel}>
-                        {t('connectedServices.defaultAuth.poolSuggestion.dismiss')}
-                    </Text>
-                </Pressable>
-                <Pressable
+                    size="small"
+                    display="inverted"
+                />
+                <RoundButton
                     testID={`settings-connected-services-pool-adoption-suggestion-${props.agentId}-${suggestion.serviceId}-accept`}
-                    accessibilityRole="button"
                     accessibilityLabel={t('connectedServices.defaultAuth.poolSuggestion.accept')}
+                    title={t('connectedServices.defaultAuth.poolSuggestion.accept')}
                     onPress={() => props.onAccept(suggestion)}
-                    style={styles.suggestionPrimaryButton}
-                >
-                    <Text style={styles.suggestionPrimaryLabel}>
-                        {t('connectedServices.defaultAuth.poolSuggestion.accept')}
-                    </Text>
-                </Pressable>
+                    size="small"
+                    display="contrast"
+                />
             </View>
         </View>
     );
@@ -441,25 +436,7 @@ const stylesheet = StyleSheet.create((theme) => ({
     suggestionActions: {
         flexDirection: 'row',
         justifyContent: 'flex-end',
+        alignItems: 'center',
         gap: 8,
-    },
-    suggestionSecondaryButton: {
-        paddingVertical: 8,
-        paddingHorizontal: 12,
-        borderRadius: 8,
-    },
-    suggestionSecondaryLabel: {
-        fontSize: 13,
-        color: theme.colors.text.secondary,
-    },
-    suggestionPrimaryButton: {
-        paddingVertical: 8,
-        paddingHorizontal: 12,
-        borderRadius: 8,
-        backgroundColor: theme.colors.accent.blue,
-    },
-    suggestionPrimaryLabel: {
-        fontSize: 13,
-        color: theme.colors.button.primary.tint,
     },
 }));

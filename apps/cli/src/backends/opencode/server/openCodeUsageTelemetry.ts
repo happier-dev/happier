@@ -9,10 +9,12 @@ function readContextWindowTokens(value: unknown): number | null {
   return parsed !== null ? Math.trunc(parsed) : null;
 }
 
-function readProviderModelId(info: Record<string, unknown>): string | null {
+export function readOpenCodeUsageModelId(value: unknown): string | null {
+  const info = asRecord(value);
+  if (!info) return null;
   const nestedModel = asRecord(info.model);
   const providerID = normalizeString(info.providerID ?? nestedModel?.providerID);
-  const modelID = normalizeString(info.modelID ?? nestedModel?.modelID);
+  const modelID = normalizeString(info.modelID ?? nestedModel?.modelID ?? nestedModel?.id);
   if (!providerID || !modelID) return null;
   return `${providerID}/${modelID}`;
 }
@@ -66,7 +68,7 @@ export function readOpenCodeUsageTelemetryFromMessageInfo(params: Readonly<{
   return {
     used,
     size,
-    model: readProviderModelId(info),
+    model: readOpenCodeUsageModelId(info),
     ...(costTotal !== null ? { cost: { total: costTotal } } : {}),
   };
 }

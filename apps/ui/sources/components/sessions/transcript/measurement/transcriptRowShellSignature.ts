@@ -1,3 +1,4 @@
+import { resolvePendingMessageDisplayText } from '@/components/sessions/pending/pendingMessageDisplayText';
 import type { ChatListItem } from '@/components/sessions/chatListItems';
 import type { TranscriptTurn } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
 import type { TranscriptToolGroupUnitItem } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
@@ -115,6 +116,12 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
      * that answers this question. Rows other than `action-draft` never call it.
      */
     resolveActionDraftFieldOptions: ResolveSessionActionFieldOptions;
+    /**
+     * Whether an agent reply's suggested-reply buttons are hidden because the user answered. The
+     * buttons collapse without a content write, so an offscreen row needs this to drop the height it
+     * was measured at while they showed.
+     */
+    resolveSuggestedRepliesAnswered: (message: Message) => boolean;
     resolveThinkingExpanded: (messageId: string) => boolean;
     sessionActive: boolean;
     widthBucket: string;
@@ -156,6 +163,11 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
                     getMessageById: params.getMessageById,
                     messageIds: [item.messageId],
                     resolveThinkingExpanded: params.resolveThinkingExpanded,
+                }),
+                buildSuggestedRepliesExpansionKey({
+                    getMessageById: params.getMessageById,
+                    messageIds: [item.messageId],
+                    resolveSuggestedRepliesAnswered: params.resolveSuggestedRepliesAnswered,
                 }),
             ].join('|'),
             rowState,
@@ -292,6 +304,11 @@ export function buildTranscriptRowShellSignature(params: Readonly<{
                     getMessageById: params.getMessageById,
                     messageIds,
                     resolveThinkingExpanded: params.resolveThinkingExpanded,
+                }),
+                buildSuggestedRepliesExpansionKey({
+                    getMessageById: params.getMessageById,
+                    messageIds,
+                    resolveSuggestedRepliesAnswered: params.resolveSuggestedRepliesAnswered,
                 }),
             ].join('|'),
             rowState: hasToolProgress
@@ -452,7 +469,7 @@ function buildTextExtentPresentationKey(rendered: string, maxLines: number | nul
 }
 
 /**
- * Reads `displayText ?? text` — the same string `PendingMessagesTranscriptBlock` renders.
+ * Reads `resolvePendingMessageDisplayText` — the same string `PendingMessagesTranscriptBlock` renders.
  *
  * Keyed as UNBOUNDED. Observed 2026-08-11 and deliberately left alone this round: the block paints
  * that text through `numberOfLines={collapsedLines}` while the message is COLLAPSED, so this is an
@@ -461,8 +478,8 @@ function buildTextExtentPresentationKey(rendered: string, maxLines: number | nul
  * own local state, neither of which reaches this module. Fixing it needs that state threaded in, not
  * a hardcoded clamp here, which would UNDER-key the expanded message.
  */
-function buildPendingTextPresentationKey(message: Pick<PendingMessage, 'text' | 'displayText'>): string {
-    return buildTextExtentPresentationKey((message.displayText ?? message.text) ?? '', null);
+function buildPendingTextPresentationKey(message: Pick<PendingMessage, 'text' | 'displayText' | 'rawRecord'>): string {
+    return buildTextExtentPresentationKey(resolvePendingMessageDisplayText(message), null);
 }
 
 function buildPendingMessagePresentationKey(
@@ -879,6 +896,18 @@ function buildThinkingExpansionKey(params: Readonly<{
     });
     if (thinkingIds.length === 0) return 'thinking:none';
     return `thinking:${thinkingIds.map((messageId) => `${messageId}:${params.resolveThinkingExpanded(messageId) ? 'expanded' : 'collapsed'}`).join(',')}`;
+}
+
+function buildSuggestedRepliesExpansionKey(params: Readonly<{
+    getMessageById: (messageId: string) => Message | null;
+    messageIds: readonly string[];
+    resolveSuggestedRepliesAnswered: (message: Message) => boolean;
+}>): string {
+    const answeredIds = params.messageIds.filter((messageId) => {
+        const message = params.getMessageById(messageId);
+        return message !== null && params.resolveSuggestedRepliesAnswered(message);
+    });
+    return answeredIds.length === 0 ? 'replies:none' : `replies:answered:${answeredIds.join(',')}`;
 }
 
 function buildStableJsonSignature(value: unknown): string {

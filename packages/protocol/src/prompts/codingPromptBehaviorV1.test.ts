@@ -9,6 +9,7 @@ import {
   resolveCodingPromptBehaviorV1,
   resolveCodingPromptSessionTitleInstructionModeV1,
 } from './codingPromptBehaviorV1.js';
+import { HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1 } from './systemPromptBaseV1.js';
 
 describe('codingPromptBehaviorV1 (overrides)', () => {
   it('requests initial title generation only while the session has no usable title', () => {
@@ -23,6 +24,17 @@ describe('codingPromptBehaviorV1 (overrides)', () => {
     expect(resolveCodingPromptSessionTitleInstructionModeV1({
       codingPromptBehaviorV1: { sessionTitleUpdates: 'disabled' },
     }, null)).toBe('disabled');
+  });
+
+  it('lets initial naming recover an existing provider echo while preserving a legacy name', () => {
+    // Kimi Code 2.9.0 collapses whitespace and keeps the first 200 characters.
+    const text = HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1.replace(/\s+/gu, ' ').slice(0, 200);
+    const metadata = { summary: { text } };
+    expect(resolveCodingPromptSessionTitleInstructionModeV1({}, metadata)).toBe('initial');
+    expect(resolveCodingPromptSessionTitleInstructionModeV1({}, { ...metadata, name: 'Legacy title' })).toBe('disabled');
+    expect(resolveCodingPromptSessionTitleInstructionModeV1({
+      codingPromptBehaviorV1: { sessionTitleUpdates: 'disabled' },
+    }, metadata)).toBe('disabled');
   });
 
   it.each([

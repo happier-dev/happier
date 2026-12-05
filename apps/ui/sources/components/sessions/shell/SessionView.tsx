@@ -279,6 +279,7 @@ import { readControlSwitchUiTimeoutMsFromEnv } from '@/sync/domains/session/cont
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { useVoiceSessionSnapshot, voiceSessionManager } from '@/voice/session/voiceSession';
 import { getVoiceAdapterRegistry } from '@/voice/session/voiceAdapterRegistry';
+import { subscribeToVoiceComposerDraft } from '@/voice/local/voiceComposerDraft';
 import { isVoiceConversationSystemSessionMetadata } from '@/voice/sessionBinding/voiceConversationSession';
 import { resolveVoiceSessionComposerRouting } from '@/voice/sessionBinding/voiceSessionComposerRouting';
 import { sendVoiceSessionComposerText } from '@/voice/sessionBinding/sendVoiceSessionComposerText';
@@ -4361,7 +4362,10 @@ function SessionViewLoaded({
         draftConflict,
         draftStatus,
         draftScope,
-    } = useDraft(sessionId, composerTextStore, { active: surfaceFocused });
+    } = useDraft(sessionId, composerTextStore, {
+        active: surfaceFocused,
+        subscribeAfterHydration: subscribeToVoiceComposerDraft,
+    });
     const draftConflictBanner = useSessionDraftConflictComposerBanner(draftConflict);
     const draftSyncStatusBadge = React.useMemo(
         () => buildSessionDraftSyncStatusBadge(

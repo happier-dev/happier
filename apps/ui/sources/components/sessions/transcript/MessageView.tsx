@@ -14,6 +14,7 @@ import { ToolTimelineRow } from '@/components/tools/shell/views/ToolTimelineRow'
 import { buildMessageRouteId, resolveMessageRouteIdForDisplay } from '@/sync/domains/messages/messageRouteIds';
 import { sync } from '@/sync/sync';
 import { Option, type OptionLongPressHandler } from '@/components/markdown/MarkdownView';
+import { MarkdownInteractiveOptionsFrameContext, type MarkdownInteractiveOptionsFrame } from '@/components/markdown/MarkdownBlockView';
 import { isCommittedMessageDiscarded } from "@/utils/sessions/discardedCommittedMessages";
 import { shouldShowTranscriptRowActions, shouldShowTranscriptRowPinAction } from '@/components/sessions/transcript/messageCopyVisibility';
 import { renderStructuredMessage, StructuredMessageBlock } from '@/components/sessions/transcript/structured/StructuredMessageBlock';
@@ -37,16 +38,13 @@ import {
   resolveUnsupportedContentPresentation,
   type UnsupportedContentPresentation,
 } from '@/sync/domains/messages/unsupportedContentPresentation';
-import { AttachmentsMessageRow } from '@/components/sessions/attachments/messages/AttachmentsMessageRow';
-import { SessionMediaInlineImages } from '@/components/sessions/sessionMedia/SessionMediaInlineImages';
-import { SessionMediaUnavailableItems } from '@/components/sessions/sessionMedia/SessionMediaUnavailableItems';
+import { SessionMessageMedia } from '@/components/sessions/sessionMedia/SessionMessageMedia';
 import { parseSessionMediaMessageMeta } from '@/sync/domains/sessionMedia/sessionMediaMessageMeta';
 import { canForkFromMessage } from '@/sync/domains/sessionFork/forkUiSupport';
 import { resolveForkFromMessageSemantics } from '@/sync/domains/sessionFork/forkFromMessageSemantics';
 import { openSessionForkStrategyFlow } from '@/components/sessions/fork/openSessionForkStrategyFlow';
 import { readMachineTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { resolveServerIdForSessionIdFromLocalCache } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
-import { getImageMimeTypeFromPath } from '@/scm/utils/filePresentation';
 import { normalizeVoiceAgentTurnTranscriptText } from '@happier-dev/agents';
 import { MessageSelectionCheckbox } from '@/components/sessions/transcript/messageSelection/MessageSelectionCheckbox';
 import { SelectMessageButton } from '@/components/sessions/transcript/messageSelection/SelectMessageButton';
@@ -93,7 +91,9 @@ import {
   deriveTranscriptInteractionFromSession,
   type TranscriptInteraction,
 } from '@/utils/sessions/deriveTranscriptInteraction';
-import { useSessionInteractionSource, useSessionReferenceTarget } from '@/sync/domains/state/storage';
+import { useIsFollowedByUserTextMessage, useSessionInteractionSource, useSessionReferenceTarget } from '@/sync/domains/state/storage';
+import { TranscriptCollapsible } from '@/components/sessions/transcript/motion/TranscriptCollapsible';
+import { mayHaveSuggestedReplies } from '@/components/sessions/transcript/suggestedReplies';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { getSessionDisplayTitle } from '@/utils/sessions/sessionUtils';
 
@@ -590,19 +590,6 @@ function UserTextBlock(props: {
     [props.message.meta],
   );
   const attachmentsMeta = parsedSessionMediaMeta.legacyAttachments;
-  const sessionMediaInlineImages = parsedSessionMediaMeta.inlineImages;
-  const unavailableSessionMedia = parsedSessionMediaMeta.unavailableMedia;
-
-  const nonImageAttachments = React.useMemo(() => {
-    if (!attachmentsMeta) return [];
-    return attachmentsMeta.attachments.filter((a) => {
-      if (a.mimeType && a.mimeType.startsWith('image/')) return false;
-      return getImageMimeTypeFromPath(a.path) == null;
-    });
-  }, [attachmentsMeta]);
-  const handleOpenAttachmentPath = React.useCallback((filePath: string) => {
-    pushSessionFileDeepLink(router, { sessionId: props.sessionId, filePath });
-  }, [props.sessionId, router]);
 
   const unsupportedContentText = unsupportedContentMeta
     ? resolveUnsupportedContentText({
@@ -744,22 +731,12 @@ function UserTextBlock(props: {
           >
             {provenance ? <SessionMessageProvenanceAttribution messageId={props.message.id} provenance={provenance} /> : null}
             {structuredNode}
-            {sessionMediaInlineImages.length > 0 ? (
-              <SessionMediaInlineImages
-                sessionId={props.sessionId}
-                media={sessionMediaInlineImages}
-                onOpenPath={handleOpenAttachmentPath}
-                fileOpenEnabled={props.canOpenFiles}
-                mediaPreviewEnabled={props.canPreviewMedia}
-              />
-            ) : null}
-            <SessionMediaUnavailableItems items={unavailableSessionMedia} />
-            {nonImageAttachments.length > 0 ? (
-              <AttachmentsMessageRow
-                attachments={nonImageAttachments}
-                onOpenPath={props.canOpenFiles ? handleOpenAttachmentPath : undefined}
-              />
-            ) : null}
+            <SessionMessageMedia
+              sessionId={props.sessionId}
+              media={parsedSessionMediaMeta}
+              canOpenFiles={props.canOpenFiles}
+              canPreviewMedia={props.canPreviewMedia}
+            />
             {isDiscarded ? (
               <Text selectable style={styles.discardedCommittedMessageLabel}>{t('message.discarded')}</Text>
             ) : null}
@@ -883,22 +860,12 @@ function UserTextBlock(props: {
                 onJumpToAnchor={handleJumpToAnchor}
               />
               <MarkdownView {...quoteMarkdownProps} codeBlockStateKey={JSON.stringify([props.sessionId, props.message.id])} markdown={renderedMarkdownText} onOptionPress={handleOptionPress} onOptionLongPress={handleOptionLongPress} onLinkPress={handleMarkdownLinkPress} selectable={true} profile="transcript" textStyle={styles.transcriptMarkdownText} />
-              {sessionMediaInlineImages.length > 0 ? (
-                <SessionMediaInlineImages
-                  sessionId={props.sessionId}
-                  media={sessionMediaInlineImages}
-                  onOpenPath={handleOpenAttachmentPath}
-                  fileOpenEnabled={props.canOpenFiles}
-                  mediaPreviewEnabled={props.canPreviewMedia}
-                />
-              ) : null}
-              <SessionMediaUnavailableItems items={unavailableSessionMedia} />
-              {nonImageAttachments.length > 0 ? (
-                <AttachmentsMessageRow
-                  attachments={nonImageAttachments}
-                  onOpenPath={props.canOpenFiles ? handleOpenAttachmentPath : undefined}
-                />
-              ) : null}
+              <SessionMessageMedia
+                sessionId={props.sessionId}
+                media={parsedSessionMediaMeta}
+                canOpenFiles={props.canOpenFiles}
+                canPreviewMedia={props.canPreviewMedia}
+              />
               {structuredReferences.length > 0 ? (
                 <StructuredReferencesRow
                   sessionId={props.sessionId}
@@ -1057,11 +1024,6 @@ function AgentTextBlock(props: {
     () => parseSessionMediaMessageMeta(props.message.meta),
     [props.message.meta],
   );
-  const sessionMediaInlineImages = parsedSessionMediaMeta.inlineImages;
-  const unavailableSessionMedia = parsedSessionMediaMeta.unavailableMedia;
-  const handleOpenMediaPath = React.useCallback((filePath: string) => {
-    pushSessionFileDeepLink(router, { sessionId: props.sessionId, filePath });
-  }, [props.sessionId, router]);
   const unsupportedContentText = unsupportedContentMeta
     ? resolveUnsupportedContentText({
       presentation: resolveUnsupportedContentPresentation({
@@ -1119,6 +1081,26 @@ function AgentTextBlock(props: {
       }
     })(), { tag: 'MessageView.handleOptionPress.agentMessage' });
   }, [props.canSendMessages, props.sessionId]);
+  const hideSuggestedRepliesAfterReplyRaw = props.messageDisplayCommon.transcriptHideSuggestedRepliesAfterReply;
+  const hideSuggestedRepliesAfterReply = props.historical !== true && (
+    typeof hideSuggestedRepliesAfterReplyRaw === 'boolean'
+      ? hideSuggestedRepliesAfterReplyRaw
+      : settingsDefaults.transcriptHideSuggestedRepliesAfterReply
+  );
+  // The options stay in the message text; answering only hides their buttons, so turning the
+  // setting off brings every set back.
+  const suggestedRepliesAnswered = useIsFollowedByUserTextMessage(
+    props.sessionId,
+    props.message,
+    hideSuggestedRepliesAfterReply && mayHaveSuggestedReplies(props.message),
+  );
+  const messageId = props.message.id;
+  const messageCreatedAt = props.message.createdAt;
+  const frameSuggestedReplies = React.useCallback<MarkdownInteractiveOptionsFrame>((options) => (
+    <TranscriptCollapsible id={`suggested-replies:${messageId}`} createdAt={messageCreatedAt} expanded={!suggestedRepliesAnswered}>
+      {options}
+    </TranscriptCollapsible>
+  ), [messageCreatedAt, messageId, suggestedRepliesAnswered]);
   const handleOptionLongPress = React.useCallback<OptionLongPressHandler>(async (option) => {
     const ok = await setClipboardStringSafe(option.title);
     if (!ok) {
@@ -1309,6 +1291,7 @@ function AgentTextBlock(props: {
           </View>
         ) : null}
         {structuredNode}
+        <MarkdownInteractiveOptionsFrameContext.Provider value={frameSuggestedReplies}>
         {isStructuredOnly ? null : (
           renderThinkingAsToolCard ? (
             <ToolView
@@ -1421,6 +1404,7 @@ function AgentTextBlock(props: {
             )
           )
         )}
+        </MarkdownInteractiveOptionsFrameContext.Provider>
         {structuredReferences.length > 0 && !isStructuredOnly ? (
           <StructuredReferencesRow
             sessionId={props.sessionId}
@@ -1428,16 +1412,12 @@ function AgentTextBlock(props: {
             fileOpenEnabled={props.canOpenFiles}
           />
         ) : null}
-        {sessionMediaInlineImages.length > 0 ? (
-          <SessionMediaInlineImages
-            sessionId={props.sessionId}
-            media={sessionMediaInlineImages}
-            onOpenPath={handleOpenMediaPath}
-            fileOpenEnabled={props.canOpenFiles}
-            mediaPreviewEnabled={props.canPreviewMedia}
-          />
-        ) : null}
-        <SessionMediaUnavailableItems items={unavailableSessionMedia} />
+        <SessionMessageMedia
+          sessionId={props.sessionId}
+          media={parsedSessionMediaMeta}
+          canOpenFiles={props.canOpenFiles}
+          canPreviewMedia={props.canPreviewMedia}
+        />
         <MessageActionRow
           messageId={props.message.id}
           timestampText={timestampText}
@@ -1701,28 +1681,18 @@ function ToolCallBlock(props: {
   toolChromeCommon: TranscriptToolChromeCommon;
   toolRouteCommon: TranscriptToolRouteCommon;
 }) {
-  const router = useRouter();
   const sessionMedia = React.useMemo(
     () => parseSessionMediaMessageMeta(props.message.meta),
     [props.message.meta],
   );
-  const handleOpenMediaPath = React.useCallback((filePath: string) => {
-    pushSessionFileDeepLink(router, { sessionId: props.sessionId, filePath });
-  }, [props.sessionId, router]);
   const hasToolMedia = sessionMedia.inlineImages.length > 0 || sessionMedia.unavailableMedia.length > 0;
   const toolMedia = hasToolMedia ? (
-    <>
-      {sessionMedia.inlineImages.length > 0 ? (
-        <SessionMediaInlineImages
-          sessionId={props.sessionId}
-          media={sessionMedia.inlineImages}
-          onOpenPath={handleOpenMediaPath}
-          fileOpenEnabled={props.interaction.canOpenFiles === true}
-          mediaPreviewEnabled={props.interaction.canPreviewMedia === true}
-        />
-      ) : null}
-      <SessionMediaUnavailableItems items={sessionMedia.unavailableMedia} />
-    </>
+    <SessionMessageMedia
+      sessionId={props.sessionId}
+      media={sessionMedia}
+      canOpenFiles={props.interaction.canOpenFiles === true}
+      canPreviewMedia={props.interaction.canPreviewMedia === true}
+    />
   ) : null;
 
   const handleJumpToAnchor = useStructuredMessageJumpHandler(

@@ -1992,6 +1992,9 @@ export async function claudeRemoteLauncher(
                     ) => {
                         await unifiedBinding.sessionOptions.onTerminalPromptInjected?.(acceptedPrompt);
                     },
+                    onHostPromptSubmitted: (uuid: string) => {
+                        session.client.recordClaudeJsonlMessageConsumed?.({ type: 'user', uuid });
+                    },
                     onPromptAcceptedByProvider: ({ userMessageLocalIds, appliedModelId }: {
                         maxUserMessageSeq: number | null;
                         userMessageLocalIds: readonly string[];

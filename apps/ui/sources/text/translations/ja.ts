@@ -9348,6 +9348,8 @@ settingsSession: {
           neverTitle: "表示しない",
           neverSubtitle: "トランスクリプトメッセージの下のタイムスタンプを非表示にします。",
         },
+        hideSuggestedRepliesTitle: "返信後に提案された返信を隠す",
+        hideSuggestedRepliesSubtitle: "エージェントの返信ボタンは、その後にメッセージを送信すると消えます。オフにするとすべて表示されたままになります。",
         messageActions: {
           groupTitle: 'メッセージ操作',
           groupFooter: 'トランスクリプトでのメッセージ選択と転送操作を設定します。',
@@ -10200,6 +10202,8 @@ settingsSession: {
         },
       },
       conversationMode: "会話モード",
+      transcriptDelivery: "マイクを停止したとき",
+      transcriptDeliveryComposer: "メッセージ入力欄に挿入",
       conversationModeSubtitle:
         "セッションへ直接、またはメディエーターで明示的にコミット",
       conversation: {
@@ -10215,7 +10219,7 @@ settingsSession: {
           silenceTitle: "無音タイムアウト（ms）",
           minSpeechTitle: "最小発話（ms）",
           pushToTalkTitle: "プッシュ・トゥ・トーク",
-          pushToTalkSubtitle: "このプロバイダーは録音完了後に文字起こしします。送信するにはもう一度マイクをタップしてください。ハンズフリーにはデバイスまたはローカルニューラル音声認識を選択してください。",
+          pushToTalkSubtitle: "このプロバイダーは録音完了後に文字起こしします。録音を停止するにはもう一度マイクをタップしてください。ハンズフリーにはデバイスまたはローカルニューラル音声認識を選択してください。",
         },
         customBackendIdSubtitle: "カスタム backend ID を入力します。",
         searchBackendsPlaceholder: "backend を検索",

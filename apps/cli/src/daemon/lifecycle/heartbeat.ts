@@ -3,7 +3,6 @@ import { readFileSync } from 'fs';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { DaemonLocallyPersistedState } from '@/persistence';
 import { readDaemonState, writeDaemonStateIfLockOwned } from '@/persistence';
-import { projectPath } from '@/projectPath';
 import { logger } from '@/ui/logger';
 import { gcExecutionRunMarkers } from '@/daemon/executionRunRegistry';
 import { findHappyProcessByPid } from '@/daemon/doctor';
@@ -326,12 +325,10 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
       await cleanupPidMapIfUntracked(spawnResourceCleanupByPid);
       await cleanupPidMapIfUntracked(sessionAttachCleanupByPid);
 
-      // Check if daemon needs update
-      // If version on disk is different from the one in package.json - we need to restart
-      // BIG if - does this get updated from underneath us on npm upgrade?
+      // Compare against the build that a replacement would actually launch.
       const projectVersion = resolveComparableCliVersion({
         fallbackVersion: currentCliVersion,
-        projectRootPath: projectPath(),
+
         readFileSyncImpl: readFileSync,
       });
 

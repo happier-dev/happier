@@ -9101,6 +9101,8 @@ settingsSession: {
           neverTitle: "Nunca",
           neverSubtitle: "Oculta marcas de tiempo debajo de los mensajes de la transcripción.",
         },
+        hideSuggestedRepliesTitle: "Ocultar respuestas sugeridas al responder",
+        hideSuggestedRepliesSubtitle: "Quita los botones de respuesta de un agente cuando envías un mensaje después. Desactívalo para mantenerlos todos visibles.",
         messageActions: {
           groupTitle: 'Acciones de mensajes',
           groupFooter: 'Configura la selección de mensajes y las acciones de reenvío en la transcripción.',
@@ -9966,6 +9968,8 @@ settingsSession: {
         },
       },
       conversationMode: "Modo de conversación",
+      transcriptDelivery: "Al detener el micrófono",
+      transcriptDeliveryComposer: "Insertar en el campo de mensaje",
       conversationModeSubtitle:
         "Directo a la sesión, o mediador con commit explícito",
       conversation: {
@@ -9981,7 +9985,7 @@ settingsSession: {
           silenceTitle: "Tiempo de silencio (ms)",
           minSpeechTitle: "Habla mínima (ms)",
           pushToTalkTitle: "Pulsar para hablar",
-          pushToTalkSubtitle: "Este proveedor transcribe una grabación terminada; toca el micrófono otra vez para enviar. Para manos libres, elige el reconocimiento de voz del dispositivo o el neuronal local.",
+          pushToTalkSubtitle: "Este proveedor transcribe una grabación terminada; toca el micrófono otra vez para detener la grabación. Para manos libres, elige el reconocimiento de voz del dispositivo o el neuronal local.",
         },
         customBackendIdSubtitle: "Introduce un id de backend personalizado.",
         searchBackendsPlaceholder: "Buscar backends",

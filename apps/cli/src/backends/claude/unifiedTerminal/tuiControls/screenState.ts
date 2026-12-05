@@ -181,7 +181,8 @@ const FOCUSED_UNINDEXED_SELECTION_LINE = new RegExp(
   `^[^\\S\\n]*${SELECTION_FOCUS_GLYPH_SOURCE}[^\\S\\n]+(?!\\d+\\.|[◯◉○●◐◑])(.+?)[^\\S\\n]*$`,
   'u',
 );
-const SELECTION_CONFIRM_HINT = /enter to confirm[^\n]*esc to cancel/i;
+// External CLAUDE.md import consent labels the same chooser action "Esc to disable".
+const SELECTION_CONFIRM_HINT = /enter to confirm[^\n]*esc to (?:cancel|disable)\b/i;
 // Claude Code 2.1.280 live capture: the automatic wait is a footer, not a numbered chooser.
 const USAGE_LIMIT_WAIT_FOOTER = /(?:^|\n)[^\S\n]*continuing automatically[^\n]*\besc to cancel\b/i;
 // Rewind is a sparse message selector: `(current)` can be the only visible focused row.

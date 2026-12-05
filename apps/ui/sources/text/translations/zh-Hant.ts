@@ -7804,6 +7804,8 @@ settingsSession: {
                 neverTitle: '永不',
                 neverSubtitle: '隱藏逐字稿訊息下方的時間戳記。',
             },
+            hideSuggestedRepliesTitle: "回覆後隱藏建議回覆",
+            hideSuggestedRepliesSubtitle: "在代理訊息之後傳送訊息時，移除其回覆按鈕。關閉後將保留所有按鈕。",
             messageActions: {
               groupTitle: '訊息操作',
               groupFooter: '設定逐字稿中的訊息選取與轉送操作。',
@@ -8309,11 +8311,13 @@ settingsSession: {
                 },
             },
             conversationMode: '對話模式',
+            transcriptDelivery: '停止麥克風時',
+            transcriptDeliveryComposer: '插入訊息輸入框',
             conversationModeSubtitle: '直接寫入工作階段，或使用中介並顯式提交',
             conversation: {
                 handsFree: {
                     pushToTalkTitle: '按鍵說話',
-                    pushToTalkSubtitle: '此提供商會轉寫完成的錄音，再次點按麥克風即可傳送。如需免持操作，請選擇裝置或本機神經語音辨識。',
+                    pushToTalkSubtitle: '此提供商會轉寫完成的錄音，再次點按麥克風即可停止錄音。如需免持操作，請選擇裝置或本機神經語音辨識。',
                 },
             },
             neuralStt: {

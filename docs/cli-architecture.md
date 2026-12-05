@@ -1997,6 +1997,14 @@ attachable. There is no parallel Herdr session synchronization service.
 
 ## Daemon architecture
 
+In current 0.2 development source, the daemon checks the version stamp beside the
+packaged JavaScript entrypoint selected by its launcher. The CLI build stamps the
+version from the compiler input, so editing the checkout's package metadata
+alone does not trigger a restart. If the selected build has no readable stamp,
+the daemon keeps its running version for the comparison. A replacement daemon
+reports its own loaded CLI version during startup, which the incumbent verifies
+before handing off.
+
 In current 0.2 development source, Windows process inspection in
 `apps/cli/src/daemon/doctor.ts` awaits PowerShell/CIM asynchronously for both
 PID-specific enrichment and the full-discovery fallback. Slow queries keep the

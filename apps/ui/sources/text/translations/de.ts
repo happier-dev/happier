@@ -8635,6 +8635,8 @@ settingsSession: {
                 neverTitle: 'Nie',
                 neverSubtitle: 'Zeitstempel unter den Transkript-Nachrichten ausblenden.',
             },
+            hideSuggestedRepliesTitle: "Antwortvorschläge nach deiner Antwort ausblenden",
+            hideSuggestedRepliesSubtitle: "Entfernt die Antwortknöpfe eines Agenten, sobald du danach eine Nachricht sendest. Deaktivieren, um alle sichtbar zu lassen.",
             messageActions: {
             groupTitle: 'Nachrichtenaktionen',
             groupFooter: 'Die Aktionen zum Auswählen und Weiterleiten von Nachrichten im Transkript einstellen.',
@@ -9485,6 +9487,8 @@ settingsSession: {
                 },
             },
             conversationMode: 'Gesprächsmodus',
+            transcriptDelivery: 'Beim Stoppen des Mikrofons',
+            transcriptDeliveryComposer: 'Ins Eingabefeld einfügen',
             conversationModeSubtitle: 'Direkt in die Session oder Voice-Agent mit ausdrücklichem Absenden',
             conversation: {
                 mode: {
@@ -9498,7 +9502,7 @@ settingsSession: {
                     silenceTitle: 'Stille-Timeout (ms)',
                     minSpeechTitle: 'Mindestlänge der Sprache (ms)',
                     pushToTalkTitle: 'Push-to-Talk',
-                    pushToTalkSubtitle: 'Dieser Anbieter transkribiert eine fertige Aufnahme – tippe erneut auf das Mikrofon, um zu senden. Für die freihändige Nutzung wähle Geräte- oder lokale neuronale Spracherkennung.',
+                    pushToTalkSubtitle: 'Dieser Anbieter transkribiert eine fertige Aufnahme – tippe erneut auf das Mikrofon, um die Aufnahme zu beenden. Für die freihändige Nutzung wähle Geräte- oder lokale neuronale Spracherkennung.',
                 },
                 customBackendIdSubtitle: 'Gib eine eigene Backend-ID ein.',
                 searchBackendsPlaceholder: 'Backends suchen',
