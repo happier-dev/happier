@@ -3,7 +3,9 @@ import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerCont
 import { readHostReviewedChildOperationV1, isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildRoleV1,
     readHostAdmittedReviewedParentV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
-    DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, isDeploymentTargetLinkActionIdV1, deploymentOperationForRootActionV1, deploymentTargetDomainRoleForActionV1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+    DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, DEPLOYMENT_ROOT_ACTION_ROLES_V1,
+    isDeploymentRootActionRoleAdmittedV1, isDeploymentTargetLinkActionIdV1, deploymentOperationForRootActionV1,
+    deploymentTargetDomainRoleForActionV1, deploymentChildEffectActionIdForRootV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { DEPLOYMENT_WORKER_BUILDS_SETTINGS_CHILD_ROLE_V1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -219,6 +221,10 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
     // re-admitting it from that deliberately read-only Environment projection.
     const admittedParent = admittedReviewedChild
         ? parent : readHostAdmittedReviewedParentV1(request.context.hostReviewedChild);
+    if (admittedParent && DEPLOYMENT_ROOT_ACTION_ROLES_V1.has(admittedParent.actionId)
+        && !matched.some(entry => isDeploymentRootActionRoleAdmittedV1(admittedParent.actionId, entry.binding.role))) {
+        return refuse('action_forbidden');
+    }
     if (matched.some(entry => entry.binding.role === 'create')
         && (matched.some(entry => entry.binding.role !== 'create')
             || !parent || !isDeploymentTargetLinkActionIdV1(parent.actionId)

@@ -1,4 +1,5 @@
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DEPLOYMENT_ROOT_ACTION_ROLES_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isProjectFiniteActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isManagedProvisionerOperationActionForRootV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { readDeploymentTargetActionRolesV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
@@ -99,27 +100,6 @@ export async function admitTeamCredentialDirectActionDeclarationInTx(tx: Tx, inp
     return { ok: false, reason: pluginId !== undefined && !selected ? 'plugin_declaration_not_found' : 'not_declared' };
 }
 
-const DEPLOYMENT_ROOT_ACTION_ROLES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-    ['deployments.targets.check', new Set(['inspect'])],
-    ['deployments.targets.link', new Set(['create', 'inspect', 'link', 'observe', 'projects.provision', 'projects.observe', 'connectionSecret.save', 'connectionSecret.reference'])],
-    ['deployments.deploy', new Set(['deploy', 'uploadDeploy', 'observe'])],
-    ['deployments.rollback', new Set(['rollback', 'observe'])],
-    ['deployments.promote', new Set(['promote', 'observe'])],
-    ['deployments.cancel', new Set(['cancel', 'observe'])],
-    ['deployments.teardown', new Set(['teardown', 'observe', 'domains.remove', 'projects.delete', 'projects.observe', 'branches.delete', 'projects.teardownPreview'])],
-    ['deployments.logs.read', new Set(['logs.build', 'logs.runtime', 'observe'])],
-    ['deployments.observation.get', new Set(['observe', 'variables.read', 'projects.observe'])],
-    ['deployments.receipts.observe', new Set(['observe'])],
-    ['deployments.bindings.set', new Set(['variables.sync'])],
-    ['deployments.environments.telemetry.set', new Set(['variables.sync'])],
-    ['deployments.domains.add', new Set(['domains.add'])],
-    ['deployments.domains.remove', new Set(['domains.remove'])],
-    ['deployments.domains.verify', new Set(['domains.verify'])],
-    ['deployments.environments.create', new Set(['create', 'inspect', 'link', 'deploy', 'uploadDeploy', 'observe', 'projects.provision', 'branches.create', 'connectionSecret.save', 'connectionSecret.reference', 'variables.sync'])],
-    ['deployments.templates.instantiate', new Set(['create', 'inspect', 'link', 'deploy', 'uploadDeploy', 'observe', 'projects.provision', 'branches.create', 'connectionSecret.save', 'connectionSecret.reference', 'variables.sync'])],
-    ['deployments.environments.update', new Set(['inspect', 'link', 'variables.sync'])],
-]);
-
 function isDeclaredOptionsReadAction(
     identity: Readonly<{ pluginId: string; localId: string }>,
     manifest: ParsedPluginManifestV2,
@@ -148,7 +128,7 @@ function isDeploymentTargetActionForRoot(
     identity: Readonly<{ pluginId: string; localId: string }>,
     manifest: ParsedPluginManifestV2,
 ): boolean {
-    const allowedRoles = DEPLOYMENT_ROOT_ACTION_ROLES.get(rootActionId);
+    const allowedRoles = DEPLOYMENT_ROOT_ACTION_ROLES_V1.get(rootActionId);
     if (!allowedRoles) return false;
     // Reviewed child roots require the signed reviewed-child annotation to match; deployments.targets.check
     // directly inspects the declared target under its own root without a separate review child.
@@ -172,7 +152,7 @@ function isDeclaredOptionsReadActionForRoot(
 ): boolean {
     if (!isDeclaredOptionsReadAction(identity, manifest)) return false;
     if (rootActionId === 'action.options.resolve') return true;
-    const allowedDeploymentRoles = DEPLOYMENT_ROOT_ACTION_ROLES.get(rootActionId);
+    const allowedDeploymentRoles = DEPLOYMENT_ROOT_ACTION_ROLES_V1.get(rootActionId);
     if (allowedDeploymentRoles) {
         return (manifest.contributes.deploymentTargets ?? []).some(descriptor =>
             readDeploymentTargetActionRolesV1(descriptor).some(binding => allowedDeploymentRoles.has(binding.role)),

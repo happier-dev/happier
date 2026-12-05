@@ -9,7 +9,8 @@ import { createActionExecuteFailureError, ActionApprovalRequestCreatedResultSche
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { deploymentInProgressStates, isDeploymentSettledV1, DeploymentProviderTeardownContentV1Schema, type DeploymentProviderTeardownContentV1, DeploymentPlatformContentV1Schema, resolveDeploymentSourceMethodV1, type DeploymentPlatformContentV1, type DeploymentContentV1, type DeploymentEnvironmentDetailV1, type DeploymentReceiptDetailV1, type DeploymentReceiptFailureV1 } from '@happier-dev/deployments/contracts/v1';
 import { readProviderDeploymentCancellationIdV1 } from '@happier-dev/deployments/contracts/v1';
-import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
+    DEPLOYMENT_ROOT_ACTION_ROLES_V1, isDeploymentRootActionRoleAdmittedV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { projectDeploymentReviewRevisionV1 } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { DEPLOYMENT_TEARDOWN_STEPS_V1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
 import { readDeploymentTargetDisplayNameV1, readPlatformResourceName, selectDeploymentTargetRemovalChoicesV1 } from '@happier-dev/deployments';
@@ -183,6 +184,9 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             const registry = lease.registry.contributes;
             const descriptor = readRuntimeDescriptor(link, registry);
             if (absent && role === 'cancel' && descriptor.actions.cancel === undefined) return absent();
+            const rootActionId = request.context.externalActionExecutionAuthorization?.binding.actionId;
+            if (rootActionId && DEPLOYMENT_ROOT_ACTION_ROLES_V1.has(rootActionId)
+                && !isDeploymentRootActionRoleAdmittedV1(rootActionId, role)) return refuse('action_forbidden');
             const { action, declaration, executionTarget } = readRoleAction(descriptor, role, registry);
             // A retry can observe the retained receipt instead of sending it again.
             // Both declarations come from this same selected target and registry lease.
@@ -718,7 +722,10 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 content = captureControllerBuildLog(content, buildOutput);
                 effectContent = content;
                 if (!result.ok) {
-                    const unknown = isActionOutcomeUnknownErrorCodeV1(result.errorCode) || result.effectAttempted === true;
+                    const httpStatus = result.failureCause?.httpStatus;
+                    const vendorClientRefusal = typeof httpStatus === 'number' && httpStatus >= 400 && httpStatus < 500;
+                    const unknown = isActionOutcomeUnknownErrorCodeV1(result.errorCode)
+                        || (result.effectAttempted === true && !vendorClientRefusal);
                     const failureContent = receiptFailureContent(content, result, result.effectAttempted === false
                         ? 'admission' : role === 'observe' || role === 'teardown' ? role : 'send');
                     providerEffectObserved = unknown;

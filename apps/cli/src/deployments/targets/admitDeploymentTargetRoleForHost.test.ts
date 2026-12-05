@@ -347,6 +347,27 @@ describe('deployment role host admission', () => {
         expect(fixture.state.reads).toBe(0);
     });
 
+    it('refuses a deployment root Action invoking a target role absent from DEPLOYMENT_ROOT_ACTION_ROLES_V1', async () => {
+        const fixture = createDeploymentTargetRoleAdmissionFixture('inspect');
+        const action = { pluginId: fixture.request.pluginId, localId: fixture.request.localId };
+        const role = 'domains.remove' as const;
+        const input = normalizeStrictJsonValue({ ...fixture.input, domainId: 'domain', domain: { hostname: 'app.example.test' } });
+        const request = { ...fixture.request, role, input,
+            bindings: [{ ...fixture.request.bindings[0]!, role }] };
+        const port = createHostReviewedChildPortV1({ actionId: 'deployments.cancel',
+            input: { serverId: fixture.input.serverId, environmentId: fixture.input.environmentId,
+                domainId: 'domain', targetLinkId: fixture.input.targetLinkId },
+            context: fixture.request.context, reviewAdmitted: true,
+            plan: { children: [{ action, role, input }] },
+            policies: [{ action, role, surface: 'cli' }],
+            async execute(_envelope, context) {
+                const admitted = await admitDeploymentTargetRoleForHost({ ...request, context }, fixture.host);
+                return { ok: true, result: normalizeStrictJsonValue({ role: admitted.role }) };
+            },
+        });
+        await expect(port.invoke({ action, role, input })).rejects.toMatchObject({ code: 'action_forbidden' });
+    });
+
     it('refuses observation whose supplied operation differs from the retained receipt', async () => {
         const fixture = createDeploymentTargetRoleAdmissionFixture('observe');
         await expect(admitDeploymentTargetRoleForHost({ ...fixture.request,

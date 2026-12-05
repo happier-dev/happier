@@ -324,3 +324,29 @@ export const DEPLOYMENT_RESTART_ACTION_ID_V1 = 'deployments.restart';
 /** Reinstall on this Machine, in order: relink the same Machines at their current installation, save bindings again, deploy. */
 export const DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 = [DEPLOYMENT_TARGET_LINK_ACTION_ID_V1,
   DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, DEPLOYMENT_DEPLOY_ACTION_ID_V1] as const;
+
+/** Canonical map of deployment target roles each deployment root Action may invoke. Shared by server admission and CLI dispatch. */
+export const DEPLOYMENT_ROOT_ACTION_ROLES_V1: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  [DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1, new Set(['inspect'])],
+  [DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, new Set(['create', 'inspect', 'link', 'observe', 'projects.provision', 'projects.observe', 'connectionSecret.save', 'connectionSecret.reference'])],
+  [DEPLOYMENT_DEPLOY_ACTION_ID_V1, new Set(['deploy', 'uploadDeploy', 'observe'])],
+  [DEPLOYMENT_ROLLBACK_ACTION_ID_V1, new Set(['rollback', 'observe'])],
+  [DEPLOYMENT_PROMOTE_ACTION_ID_V1, new Set(['promote', 'observe'])],
+  [DEPLOYMENT_CANCEL_ACTION_ID_V1, new Set(['cancel', 'observe'])],
+  [DEPLOYMENT_TEARDOWN_ACTION_ID_V1, new Set(['teardown', 'observe', 'domains.remove', 'projects.delete', 'projects.observe', 'branches.delete', 'projects.teardownPreview'])],
+  [DEPLOYMENT_LOGS_READ_ACTION_ID_V1, new Set(['logs.build', 'logs.runtime', 'observe'])],
+  [DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1, new Set(['observe', 'variables.read', 'projects.observe'])],
+  [DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1, new Set(['observe'])],
+  [DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, new Set(['variables.sync'])],
+  [DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, new Set(['variables.sync'])],
+  [DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1, new Set(['domains.add'])],
+  [DEPLOYMENT_DOMAINS_REMOVE_ACTION_ID_V1, new Set(['domains.remove'])],
+  [DEPLOYMENT_DOMAIN_VERIFY_ACTION_ID_V1, new Set(['domains.verify'])],
+  [DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, new Set(['create', 'inspect', 'link', 'deploy', 'uploadDeploy', 'observe', 'projects.provision', 'branches.create', 'connectionSecret.save', 'connectionSecret.reference', 'variables.sync'])],
+  [DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, new Set(['create', 'inspect', 'link', 'deploy', 'uploadDeploy', 'observe', 'projects.provision', 'branches.create', 'connectionSecret.save', 'connectionSecret.reference', 'variables.sync'])],
+  [DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1, new Set(['inspect', 'link', 'variables.sync'])],
+]);
+
+export function isDeploymentRootActionRoleAdmittedV1(rootActionId: string, role: string): boolean {
+  return DEPLOYMENT_ROOT_ACTION_ROLES_V1.get(rootActionId)?.has(role) ?? false;
+}
