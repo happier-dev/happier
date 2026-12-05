@@ -1,4 +1,8 @@
 import { z } from "zod/mini";
+import { ACCOUNT_ACTIVITY_DELIVERY_PRESENCE_HTTP_PATH_V1, AccountActivityDeliveryPresenceV1Schema } from '@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1';
+import { readAccountDeliveryPresence } from '@/app/activity/readAccountDeliveryPresence';
+import { markAccountPushRegistrationsChanged } from '@/app/activity/markAccountPushRegistrationsChanged';
+import { inTx } from '@/storage/inTx';
 import { PushNotificationTestResultSchema } from '@happier-dev/protocol/push/pushNotificationTest';
 import { sendAccountExpoPushMessages } from '@/app/activity/accountPushTransport';
 import { forgetAccountActivityBadgeDevice } from '@/app/activity/refreshAccountActivityBadgePushes';
@@ -28,6 +32,16 @@ function normalizeClientServerUrl(raw: unknown): string | null {
 }
 
 export function pushRoutes(app: Fastify) {
+    app.get(ACCOUNT_ACTIVITY_DELIVERY_PRESENCE_HTTP_PATH_V1, {
+        schema: { response: { 200: AccountActivityDeliveryPresenceV1Schema } },
+        preHandler: app.authenticate,
+    }, async (request, reply) => {
+        if (request.externalActionExecutionAuthorized === true
+            || request.authTokenKind !== 'account' && request.authTokenKind !== 'terminal')
+            return reply.code(403).send({ error: 'forbidden' });
+        const presence = await readAccountDeliveryPresence(request.userId);
+        return presence ? reply.send(presence) : reply.code(403).send({ error: 'account_inactive' });
+    });
     // Deliberate plumbing check: exact Account registration, fixed payload, ordinary
     // Home push transport. It changes no alert policy or enrollment state.
     app.post('/v1/push-tokens/:tokenId/test', {
@@ -109,15 +123,15 @@ export function pushRoutes(app: Fastify) {
             if (current && (clientServerUrl === undefined || current.clientServerUrl === clientServerUrl)) {
                 return reply.send({ success: true });
             }
-            const registration = await db.accountPushToken.upsert({
-                where,
-                update,
-                create: {
-                    accountId: userId,
-                    token,
-                    clientServerUrl: clientServerUrl ?? null,
-                },
-                select: { id: true },
+            const registration = await inTx(async tx => {
+                const row = await tx.accountPushToken.upsert({
+                    where,
+                    update,
+                    create: { accountId: userId, token, clientServerUrl: clientServerUrl ?? null },
+                    select: { id: true },
+                });
+                if (row.id !== current?.id) await markAccountPushRegistrationsChanged(tx, [userId]);
+                return row;
             });
             if (registration.id !== current?.id) forgetAccountActivityBadgeDevice(userId, token);
 
@@ -149,11 +163,9 @@ export function pushRoutes(app: Fastify) {
         const { token } = request.params;
 
         try {
-            await db.accountPushToken.deleteMany({
-                where: {
-                    accountId: userId,
-                    token: token
-                }
+            await inTx(async tx => {
+                const removed = await tx.accountPushToken.deleteMany({ where: { accountId: userId, token } });
+                if (removed.count) await markAccountPushRegistrationsChanged(tx, [userId]);
             });
             forgetAccountActivityBadgeDevice(userId, token);
 

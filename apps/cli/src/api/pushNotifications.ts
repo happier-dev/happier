@@ -20,6 +20,7 @@ import type { LiveActivityRemoteUpdateRequestV1 } from '@happier-dev/protocol';
 import { configuration } from '@/configuration'
 import { fetchSessionById, type RawSessionRecord } from '@/session/transport/http/sessionsHttp'
 import { readAccountSessionDeliveryMutedScopes } from './sessionDeliveryMuteTransport';
+import { readAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
 import { readHeldAccountDeliveryMutes, readHeldSessionNotificationContext } from '@/notifications/activity/heldSessionNotificationFacts';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { NotificationQuestionAnswerV1Schema } from '@happier-dev/protocol/push/notificationQuestionActions';
@@ -186,6 +187,7 @@ export class PushNotificationClient {
      * Fetch all push tokens for the authenticated user
      */
     async fetchPushTokens(options?: Pick<PushNotificationDeliveryOptions, 'suppressIfComputerFocused'>): Promise<PushToken[]> {
+        if (readAccountDeliveryPresence({ token: this.token, serverHttpBaseUrl: this.baseUrl })?.pushTokens === false) return []
         const debugPush = isPushDebugEnabled(this.environment)
         const nowMs = Date.now()
         if (this.pushTokenFetchFailureCooldownUntilMs > nowMs) {

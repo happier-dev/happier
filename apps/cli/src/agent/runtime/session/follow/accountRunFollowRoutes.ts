@@ -1,3 +1,4 @@
+import { readAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
 import axios from '@/api/client/credentialAxios';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { followDeliveryMuteScopeKeyV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
@@ -64,6 +65,9 @@ export function createAccountRunFollowRoutes(input: Readonly<{
     return undefined;
   };
   const read = (request: Request, context: DispatchContext = {}, diagnostic?: SessionFollowRunRouteReleaseReasonV1): Promise<Routes | null> => {
+    if (sourceOf(request).kind === 'workflow_run' && readAccountDeliveryPresence({
+      token: input.credentials.token, serverHttpBaseUrl: input.serverHttpBaseUrl,
+    })?.workflowReceivers === false) return Promise.resolve(null);
     const key = keyOf(request);
     const demand: Demand = demands.get(key) ?? { request, contexts: [], unavailable: false, pending: null };
     if (!demand.contexts.some(previous => sameStrictJsonValue(previous, context))) demand.contexts.push(context);

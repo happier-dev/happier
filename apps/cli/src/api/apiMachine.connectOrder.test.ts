@@ -20,6 +20,11 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
+import {
+  ACCOUNT_ACTIVITY_DELIVERY_PRESENCE_HTTP_PATH_V1,
+  ACCOUNT_PUSH_REGISTRATIONS_CHANGE_ENTITY_ID,
+} from '@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1';
+import { readAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
 import { ApiMachineClient } from './apiMachine';
 import { ApiClient } from './api';
 import { createMachineContentCodec } from './machine/machineStoredContent';
@@ -131,6 +136,48 @@ vi.mock('@/ui/logger', () => ({
 }));
 
 describe('ApiMachineClient connect ordering', () => {
+  it.each(['true', 'false'])('hydrates delivery presence, reobserves a push registration wake, and retires it on disconnect (feed=%s)', async feed => {
+    vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', feed);
+    const accountId = `delivery-account-${feed}`;
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const scope = { token, serverHttpBaseUrl: 'https://example.test' };
+    const machine = { id: 'delivery-presence-machine', encryptionMode: 'plain' as const, metadata: null,
+      metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+    const socket = createApiSessionSocketStub({ disconnectReason: 'transport close' });
+    bindApiSessionSocketSequenceMock(ioMock, [socket]);
+    let pushTokens = false;
+    const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const request = new URL(String(url));
+      if (request.pathname === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+      if (request.pathname === '/v2/changes') {
+        return { status: 200, data: { nextCursor: pushTokens ? 1 : 0,
+          changes: pushTokens && Number(request.searchParams.get('after')) < 1
+            ? [{ cursor: 1, kind: 'account', entityId: ACCOUNT_PUSH_REGISTRATIONS_CHANGE_ENTITY_ID, changedAt: 1 }] : [] } };
+      }
+      if (request.pathname === ACCOUNT_ACTIVITY_DELIVERY_PRESENCE_HTTP_PATH_V1) {
+        return { status: 200, data: { workflowReceivers: false, personalSources: false,
+          pushTokens, muteScopes: [], emptyNotificationChannelCatalogRevision: null } };
+      }
+      return { status: 404 };
+    });
+    const client = new ApiMachineClient(token, machine, undefined, { loadMachine: async () => machine });
+    try {
+      client.connect();
+      await vi.waitFor(() => expect(readAccountDeliveryPresence(scope)?.pushTokens).toBe(false), { timeout: 10_000 });
+      pushTokens = true;
+      socket.trigger('update', { id: 'push-registrations', seq: 1, createdAt: 1,
+        body: { t: 'account-change', entityIds: [ACCOUNT_PUSH_REGISTRATIONS_CHANGE_ENTITY_ID] } });
+      expect(readAccountDeliveryPresence(scope)).toBeUndefined();
+      await vi.waitFor(() => expect(readAccountDeliveryPresence(scope)?.pushTokens).toBe(true));
+      socket.disconnect();
+      expect(readAccountDeliveryPresence(scope)).toBeUndefined();
+    } finally {
+      await client.shutdown();
+      http.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('republishes a legacy Kept deadline in encrypted Machine metadata on a ready connection', async () => {
     vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', 'false');
     vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })));

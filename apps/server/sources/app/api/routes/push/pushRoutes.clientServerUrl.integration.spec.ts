@@ -54,6 +54,31 @@ describe("pushRoutes (clientServerUrl) (integration)", () => {
         await harness.close();
     });
 
+    it('projects only the authenticated Account’s activity delivery demand and publishes token changes', async () => {
+        const app = createTestApp();
+        const account = await db.account.create({ data: { publicKey: 'pk_delivery_presence_owner' } });
+        const other = await db.account.create({ data: { publicKey: 'pk_delivery_presence_other' } });
+        const credential = await auth.createToken(account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const headers = { authorization: `Bearer ${credential}` };
+        const empty = { workflowReceivers: false, personalSources: false, pushTokens: false,
+            emptyNotificationChannelCatalogRevision: null, muteScopes: [] };
+        await db.accountPushToken.create({ data: { accountId: other.id, token: 'ExponentPushToken[other]' } });
+        const read = () => app.inject({ method: 'GET', url: '/v2/account/activity-delivery-presence', headers });
+        const initial = await read();
+        expect(initial.statusCode).toBe(200);
+        expect(initial.json()).toEqual(empty);
+
+        const token = 'ExponentPushToken[new]';
+        expect((await app.inject({ method: 'POST', url: '/v1/push-tokens', headers, payload: { token } })).statusCode).toBe(200);
+        expect((await read()).json()).toEqual({ ...empty, pushTokens: true });
+        const change = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, entityId: 'push-registrations' } });
+
+        expect((await app.inject({ method: 'DELETE', url: `/v1/push-tokens/${encodeURIComponent(token)}`, headers })).statusCode).toBe(200);
+        expect((await read()).json()).toEqual(empty);
+        const deletion = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, entityId: 'push-registrations' } });
+        expect(deletion.cursor).toBeGreaterThan(change.cursor);
+    });
+
     it('sends a deliberate diagnostic only to the addressed authenticated registration', async () => {
         diagnosticSend.mockClear();
         const app = createTestApp();

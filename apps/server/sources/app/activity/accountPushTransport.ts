@@ -1,7 +1,8 @@
 import { Expo, type ExpoPushMessage } from "expo-server-sdk";
 import { collectExpoPushTokensMarkedUnregistered, getExpoErrorCode } from '@happier-dev/protocol/push/expoPushDelivery';
 
-import { db } from "@/storage/db";
+import { inTx } from "@/storage/inTx";
+import { markAccountPushRegistrationsChanged } from "./markAccountPushRegistrationsChanged";
 import { log } from "@/utils/logging/log";
 
 const expo = new Expo();
@@ -22,13 +23,11 @@ export type AccountPushDelivery = Readonly<{
 
 async function deleteInvalidAccountPushTokens(deliveries: ReadonlyArray<AccountPushDelivery>): Promise<void> {
     if (deliveries.length === 0) return;
-    await db.accountPushToken.deleteMany({
-        where: {
-            OR: deliveries.map((delivery) => ({
-                accountId: delivery.accountId,
-                token: delivery.token,
-            })),
-        },
+    await inTx(async tx => {
+        const removed = await tx.accountPushToken.deleteMany({
+            where: { OR: deliveries.map(({ accountId, token }) => ({ accountId, token })) },
+        });
+        if (removed.count) await markAccountPushRegistrationsChanged(tx, deliveries.map(delivery => delivery.accountId));
     });
 }
 

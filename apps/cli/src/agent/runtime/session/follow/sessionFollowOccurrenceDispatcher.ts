@@ -19,6 +19,7 @@ import { SessionFollowRelationWitnessesV1Schema, type SessionFollowRelationWitne
 import { SessionFollowSourceTurnV1Schema, SessionFollowStalledOccurrenceV1Schema, isSessionFollowStalledOccurrenceCurrentV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
 import { readSessionDeliveryMutedScopes } from '@/api/sessionDeliveryMuteTransport';
 import { readCliSessionListFilterFactsV1 } from '@/cli/output/session/sessionListFilterFacts';
 import type { StoredCredentials } from '@/persistence';
@@ -253,6 +254,8 @@ export function createSessionFollowOccurrenceDispatcher(input: Readonly<{
   };
   runRoutes.bindDiscussionDispatch(dispatchDiscussion);
   const readAccountSourceInterests = async (source?: RunFollowOriginalV1['source']) => {
+    if (readAccountDeliveryPresence({ token: input.credentials.token, serverHttpBaseUrl: input.serverHttpBaseUrl })
+      ?.personalSources === false) return new Map<string, AccountSourceInterest>();
     let cursor: string | undefined;
     const relations: OtherAccountFollowV1[] = [];
     do {

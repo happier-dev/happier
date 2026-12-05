@@ -1,4 +1,5 @@
 import { $ZodError } from 'zod/v4/core';
+import { readAccountDeliveryPresence } from '@/notifications/activity/accountDeliveryPresence';
 import { isRetryableAccountEncryptionCurrentnessError } from '@/api/client/accountEncryptionCurrentness';
 import axios from '@/api/client/credentialAxios';
 import { randomBytes } from 'node:crypto';
@@ -91,6 +92,15 @@ export function createCliNotificationChannelStore(input: Readonly<{
     const context = await readStorageContext('identity');
     const accountId = readAccountIdFromToken(input.credentials.token);
     if (!accountId) throw Object.assign(new Error('Account identity unavailable'), { code: 'unauthorized' });
+    if (cleanupActiveSource === false) {
+      const revision = readAccountDeliveryPresence({ token: input.credentials.token, serverHttpBaseUrl: base })
+        ?.emptyNotificationChannelCatalogRevision;
+      if (revision !== undefined && revision !== null) {
+        const catalog = { status: 'ready' as const, revision, channels: [], diagnostics: [] };
+        await onReady?.(catalog);
+        return catalog;
+      }
+    }
     const reobserveMode = async () => {
       const current = await readStorageContext();
       if (current.mode !== context.mode) throw Object.assign(new Error('Account mode changed'), { code: 'account-mode-mismatch' });

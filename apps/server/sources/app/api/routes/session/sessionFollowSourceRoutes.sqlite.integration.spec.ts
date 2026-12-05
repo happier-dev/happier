@@ -30,6 +30,10 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
+import {
+    ACCOUNT_ACTIVITY_DELIVERY_PRESENCE_HTTP_PATH_V1, ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID,
+} from '@happier-dev/protocol/sessions/follow/accountActivityDeliveryPresenceV1';
+import { pushRoutes } from '../push/pushRoutes';
 import { registerSessionFollowSourceRoutes } from './registerSessionFollowSourceRoutes';
 import { registerSessionFollowRoutes } from './registerSessionFollowRoutes';
 import type { Fastify as AppFastify } from '@/app/api/types';
@@ -61,6 +65,7 @@ async function buildApp(accountId: string, forwardRpcForUser?: AppFastify['forwa
     registerSessionFollowSourceRoutes(app);
     registerSessionFollowRoutes(app);
     registerPublicShareReadRoutes(app);
+    pushRoutes(app);
     await app.ready();
     return app;
 }
@@ -214,11 +219,22 @@ describe('Session Follow source routes', () => {
         const accepted = ingress === 'machine' ? { status: 'accepted' } : { ok: true, didWrite: true };
         const repeated = ingress === 'machine' ? { status: 'alreadyAccepted' } : { ok: true, didWrite: false };
         try {
+            const readPresence = async () => {
+                const response = await app.inject({ method: 'GET', url: ACCOUNT_ACTIVITY_DELIVERY_PRESENCE_HTTP_PATH_V1 });
+                expect(response.statusCode).toBe(200);
+                return response.json();
+            };
+            if (kind === 'workflow') expect(await readPresence()).toMatchObject({ workflowReceivers: false });
             for (const session of receivers) {
                 const path = resolveSessionFollowActionRequest('follow.set', {
                     receiver: { kind: 'session', sessionId: session.id }, source, policy: { preset: 'important' },
                 }).path;
                 expect((await app.inject({ method: 'PUT', url: path, payload: { policy: { preset: 'important' } } })).statusCode).toBe(200);
+            }
+            if (kind === 'workflow') {
+                expect(await readPresence()).toMatchObject({ workflowReceivers: true });
+                expect(await db.accountChange.findFirst({ where: { accountId: owner.id,
+                    kind: 'account', entityId: ACCOUNT_WORKFLOW_FOLLOW_RECEIVERS_CHANGE_ENTITY_ID } })).not.toBeNull();
             }
             expect(await mute('set')).toMatchObject({ ok: true });
             version = 1;

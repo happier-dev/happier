@@ -1,3 +1,4 @@
+import { readAccountDeliveryPresence } from './accountDeliveryPresence';
 import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
 import type { AccountSettings, WorkflowRunUpdateKindV1 } from '@happier-dev/protocol';
 import axios from '@/api/client/credentialAxios';
@@ -63,7 +64,8 @@ export function createWorkflowRunCommittedNotificationHandler(params: Readonly<{
     const updateKind = reviewEntry === true ? 'review_required' : updateKindForResult(result);
     if (!updateKind) return;
     try {
-      if (params.followSource && (result.state === 'succeeded' || result.state === 'failed' || result.state === 'interrupted')) {
+      if (params.followSource && readAccountDeliveryPresence(params.followSource)?.personalSources !== false
+        && (result.state === 'succeeded' || result.state === 'failed' || result.state === 'interrupted')) {
         const route = resolveSessionFollowActionRequest('follow.get', { receiver: { kind: 'account' },
           source: { kind: 'workflow_run', runId: run.id } });
         const response = await axios.get(`${params.followSource.serverHttpBaseUrl}${route.path}`, {

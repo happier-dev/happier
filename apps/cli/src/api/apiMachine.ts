@@ -1,6 +1,7 @@
 import { cliRequestOrigin } from '@/api/client/requestOrigin';
 import { publishDaemonHostEvent } from '@/daemon/events/publishDaemonHostEvent';
 import { registerManagedRepositoryHookFromHome } from './machine/writeManagedRepositoryHookFromHome';
+import { createAccountDeliveryPresence, isAccountDeliveryPresenceEntity } from '@/notifications/activity/accountDeliveryPresence';
 import { projectAccountEntitiesInvalidationForHost } from '@/daemon/events/accountEntityInvalidation';
 import { readMachinePresenceAutomationOccurrenceV1 } from '@happier-dev/protocol/machines/machinePresenceTransitionsV1';
 import { applyCliActionAutomationUpdateV1, reconnectCliActionAutomationsV1, refreshCliActionAutomationsFromChangesV1 } from './actionAutomations';
@@ -755,6 +756,7 @@ type AutomationWorkInvalidation =
 
 export class ApiMachineClient {
     private socket: Socket<ServerToDaemonEvents, DaemonToServerEvents> | null = null;
+    private accountDeliveryPresence: ReturnType<typeof createAccountDeliveryPresence> | undefined;
     private keepAliveInterval: NodeJS.Timeout | null = null;
     private rpcHandlerManager: RpcHandlerManager;
     private readonly machineRpcAdmissionBoundary: MachineRpcAdmissionBoundary;
@@ -1449,6 +1451,8 @@ export class ApiMachineClient {
     }
 
     private teardownActiveSocket(transportReason?: string): void {
+        this.accountDeliveryPresence?.dispose();
+        this.accountDeliveryPresence = undefined;
         this.machineAdminAccessInspectedTransport = null;
         this.startupAgentIsolation?.controller.abort();
         this.startupAgentIsolation?.settlement.resolve(false);
@@ -6662,6 +6666,13 @@ export class ApiMachineClient {
                         });
                     }
 
+                    if (socket && this.socket === socket && socket.connected && readAccountIdFromToken(this.token)) {
+                        this.accountDeliveryPresence?.dispose();
+                        this.accountDeliveryPresence = createAccountDeliveryPresence({
+                            token: this.token, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
+                        });
+                        void this.accountDeliveryPresence.refresh();
+                    }
                     this.startChangesSyncWithRetry({ reason: isReconnect ? 'reconnect' : 'connect' });
                     this.startKeepAlive();
 
@@ -6927,6 +6938,9 @@ export class ApiMachineClient {
         socket.on('update', (data: Update) => {
             if (this.projectionSchedulingClosed || !this.isActiveTransportGeneration(transportGeneration) || socket !== this.socket) {
                 return;
+            }
+            if (data.body.t === 'account-change' && data.body.entityIds?.some(isAccountDeliveryPresenceEntity)) {
+                void this.accountDeliveryPresence?.refresh();
             }
             applyCliActionAutomationUpdateV1({ token: this.token,
                 serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl, body: data.body });
@@ -7543,6 +7557,7 @@ export class ApiMachineClient {
                 }
 
                 if (result.status === 'cursor-gone') {
+                    void this.accountDeliveryPresence?.refresh();
                     await this.notifySessionFollowRulesChanged({ full: true, workflowRunIds: [], continuityReset: true, receiverContinuityLost: true });
                     publishSessionFollowWakeInvalidation();
                     this.applyResourceSessionAccessWitness({ accountId });
@@ -7620,6 +7635,10 @@ export class ApiMachineClient {
                 }
 
                 const changes = result.response.changes;
+                // A pushed page arrived in the Account wake that already refreshed presence.
+                if (!pushed && changes.some(change => change.kind === 'account' && isAccountDeliveryPresenceEntity(change.entityId))) {
+                    void this.accountDeliveryPresence?.refresh();
+                }
                 const machinePresenceOccurrences = changes.flatMap(change => {
                     if (change.kind !== 'machine') return [];
                     const occurrence = readMachinePresenceAutomationOccurrenceV1(change.hint);
