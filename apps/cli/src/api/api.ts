@@ -196,7 +196,7 @@ import { consumeMachineReplacementCandidateAfterRegistration } from '@/daemon/ma
 import { resolveMachineRegistrationIdentity } from '@/daemon/machineIdentity/resolveMachineRegistrationIdentity';
 import { resolveSessionEncryptionContextFromCredentials, tryDecryptSessionOwnerMetadata } from '@/session/transport/encryption/sessionEncryptionContext';
 import {
-  buildSessionMetadataEnvelopeCreateFields,
+  buildSessionMetadataEnvelopeFields,
   SessionMetadataPrivacyUpgradeRequiredError,
 } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 export { SessionMetadataPrivacyUpgradeRequiredError } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -710,8 +710,8 @@ export class ApiClient {
       opts.signal?.throwIfAborted();
       let preparingMachineAccess = false;
       try {
-        const metadataEnvelopeFields = desiredSessionEncryptionMode === 'plain'
-          ? buildSessionMetadataEnvelopeCreateFields({
+        const { ownerMetadataValue: submittedOwnerMetadata, ...metadataEnvelopeFields } = desiredSessionEncryptionMode === 'plain'
+          ? buildSessionMetadataEnvelopeFields({
               credentials: this.credential,
               accountEncryptionMode: accountEncryptionCurrentness.mode,
               metadata: creationMetadata,
@@ -722,7 +722,7 @@ export class ApiClient {
               if (!encryptionContext) {
                 throw new Error('Session encryption context is unavailable');
               }
-              return buildSessionMetadataEnvelopeCreateFields({
+              return buildSessionMetadataEnvelopeFields({
                 credentials: this.credential,
                 accountEncryptionMode: accountEncryptionCurrentness.mode,
                 metadata: creationMetadata,
@@ -818,7 +818,10 @@ export class ApiClient {
           StoredSessionOwnerMetadataEnvelopeV1Schema.safeParse(
             rawOwnerMetadata,
           );
-        const resolveRuntimeMetadata = (decodedMetadata: unknown): Metadata => {
+        const resolveReturnedMetadata = (decodedMetadata: unknown): Readonly<{
+          metadata: Metadata;
+          ownerMetadata: SessionOwnerMetadataV1 | null;
+        }> => {
           const metadata = tryReadApiSessionMetadataForLayout(
             decodedMetadata,
             metadataLayoutVersion,
@@ -827,38 +830,37 @@ export class ApiClient {
             throw new Error('Session metadata does not match its declared privacy layout');
           }
           if (metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1) {
-            return metadata;
+            return { metadata, ownerMetadata: null };
           }
-          const ownerMetadata = tryDecryptSessionOwnerMetadata({
-            credentials: this.credential,
-            accountEncryptionMode: accountEncryptionCurrentness.mode,
-            rawSession: {
-              metadataLayoutVersion,
-              ownerMetadata: rawOwnerMetadata,
-            },
-          });
+          // The authenticated Home accepted the ciphertext this operation just
+          // sealed. Rejoins and changed envelopes must open the returned owner data.
+          const submittedEnvelope = metadataEnvelopeFields.ownerMetadata;
+          const returnedEnvelope = parsedOwnerMetadataEnvelope.success ? parsedOwnerMetadataEnvelope.data : null;
+          const ownerMetadata = response.data.created === true
+            && submittedEnvelope.t === 'encrypted'
+            && returnedEnvelope?.t === 'encrypted'
+            && returnedEnvelope.c === submittedEnvelope.c
+            ? submittedOwnerMetadata
+            : tryDecryptSessionOwnerMetadata({
+                credentials: this.credential,
+                accountEncryptionMode: accountEncryptionCurrentness.mode,
+                rawSession: raw,
+              });
           if (!ownerMetadata) {
             throw new SessionMetadataPrivacyUpgradeRequiredError([]);
           }
-          return projectSessionOwnerCompatibilityViewV1({
-            sharedMetadata: StoredSessionSharedMetadataV1Schema.parse(decodedMetadata),
+          return {
+            metadata: projectSessionOwnerCompatibilityViewV1({
+              sharedMetadata: StoredSessionSharedMetadataV1Schema.parse(decodedMetadata),
+              ownerMetadata,
+            }) as Metadata,
             ownerMetadata,
-          }) as Metadata;
+          };
         };
 
         if (sessionEncryptionMode === 'plain') {
           const decodedMetadata = JSON.parse(String(raw.metadata ?? 'null'));
-          const runtimeMetadata = resolveRuntimeMetadata(decodedMetadata);
-          const ownerMetadata = metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
-            ? tryDecryptSessionOwnerMetadata({
-                credentials: this.credential,
-                accountEncryptionMode: accountEncryptionCurrentness.mode,
-                rawSession: {
-                  metadataLayoutVersion,
-                  ownerMetadata: rawOwnerMetadata,
-                },
-              })
-            : null;
+          const { metadata: runtimeMetadata, ownerMetadata } = resolveReturnedMetadata(decodedMetadata);
           assertSessionCreationCorrespondenceMatches(
             opts.metadata.sessionCreationCorrespondenceV1,
             ownerMetadata,
@@ -903,17 +905,7 @@ export class ApiClient {
           responseEncryptionContext.encryptionVariant,
           decodeBase64(raw.metadata),
         );
-        const runtimeMetadata = resolveRuntimeMetadata(decodedMetadata);
-        const ownerMetadata = metadataLayoutVersion === SESSION_METADATA_LAYOUT_VERSION_V1
-          ? tryDecryptSessionOwnerMetadata({
-              credentials: keyedCredential,
-              accountEncryptionMode: accountEncryptionCurrentness.mode,
-              rawSession: {
-                metadataLayoutVersion,
-                ownerMetadata: rawOwnerMetadata,
-              },
-            })
-          : null;
+        const { metadata: runtimeMetadata, ownerMetadata } = resolveReturnedMetadata(decodedMetadata);
         assertSessionCreationCorrespondenceMatches(
           opts.metadata.sessionCreationCorrespondenceV1,
           ownerMetadata,

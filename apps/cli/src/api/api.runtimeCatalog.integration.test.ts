@@ -11,7 +11,7 @@ import { captureConsoleText } from '@/testkit/logger/captureOutput';
 import { logger } from '@/ui/logger';
 import { AccountEncryptionModeResponseSchema, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { MachinePublishedRowV1Schema, type MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
-import type { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
+import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 
 function createSessionFromCreationFields(body: ReturnType<typeof buildSessionMetadataEnvelopeCreateFields>) {
     const { sharedMetadata, ...fields } = body;
@@ -254,6 +254,40 @@ describe('Api server error handling', () => {
             const { creationAuthorizationProof, ...sentBody } = sessionPost[1] as Record<string, unknown>;
             expect(creationAuthorizationProof).toEqual({ v: 1, signedTag: 'test-tag' });
             expect(signedBodies).toEqual([sentBody]);
+        });
+
+        it.each([
+            { created: true, returnsDifferentEnvelope: false, expectedOpens: 0 },
+            { created: false, returnsDifferentEnvelope: false, expectedOpens: 1 },
+            { created: true, returnsDifferentEnvelope: true, expectedOpens: 1 },
+        ])('reuses the create tuple only when Home returns its exact owner envelope (%j)', async ({
+            created, returnsDifferentEnvelope, expectedOpens,
+        }) => {
+            const open = vi.spyOn(tweetnacl.secretbox, 'open');
+            let ownerNonce: Buffer | undefined;
+            const committedPath = returnsDifferentEnvelope ? '/different-committed-path' : testMetadata.path;
+            try {
+                mockPost.mockImplementation(async (_url: string, body: ReturnType<typeof buildSessionMetadataEnvelopeCreateFields>) => {
+                    expect(body).not.toHaveProperty('ownerMetadataValue');
+                    const ownerMetadata = returnsDifferentEnvelope ? buildSessionMetadataEnvelopeCreateFields({
+                        credentials: { token: 'fake-token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+                        accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+                        metadata: { ...testMetadata, path: committedPath }, agentState: null,
+                        encryptionVariant: 'legacy', encryptionKey: new Uint8Array(32),
+                    }).ownerMetadata : body.ownerMetadata;
+                    if (ownerMetadata.t !== 'encrypted') throw new Error('Expected encrypted owner metadata');
+                    ownerNonce = Buffer.from(ownerMetadata.c, 'base64').subarray(2, 26);
+                    return { status: 201, data: { session: createSessionFromCreationFields({ ...body, ownerMetadata }), created } };
+                });
+
+                await expect(api.getOrCreateSession({ tag: 'owner-envelope', metadata: testMetadata, state: null }))
+                    .resolves.toMatchObject({ metadata: { ...testMetadata, path: committedPath }, ownerMetadata: { workspace: { path: committedPath } } });
+                expect(ownerNonce).toBeDefined();
+                const openedOwnerEnvelope = open.mock.calls.filter(([, nonce]) => ownerNonce?.equals(nonce));
+                expect(openedOwnerEnvelope).toHaveLength(expectedOpens);
+            } finally {
+                open.mockRestore();
+            }
         });
 
         it('delays session creation when HAPPIER_E2E_DELAY_CREATE_SESSION_MS is set', async () => {
