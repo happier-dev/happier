@@ -91,39 +91,89 @@ function backgroundContext(
 }
 
 describe('Checkpointed poll supervisor', () => {
-  it('emits the affected provider and connection for an exact change and keeps reset broad', async () => {
+  it('updates and deletes exact connection rows while unknown IDs and reset rediscover connections', async () => {
     const controller = new AbortController();
     const emit = vi.fn(async () => ({ status: 'admitted' as const, sequence: 1, subscriberCount: 2 }));
     let notifyConnections: CollectionListener | undefined;
-    const rows = connectionRows(2).map((row, index) => ({
-      ...row,
-      value: { ...row.value, payload: { providerPluginId: index === 0
-        ? 'happier.channel.slack' : 'happier.channel.discord' } },
+    const rows = connectionRows(20).map(({ rowId, revision }, index) => ({
+      rowId, revision,
+      value: createCurrentConversationConnectionFixture({ connectionId: rowId, authority: {
+        providerPluginId: index === 0 ? 'happier.channel.slack' : 'happier.channel.discord',
+        providerContributionSelection: { contributionId: 'test-provider' },
+        providerSetupInput: {}, credentialRef: null,
+        transportOrigin: { serverIdentityId: 'srv_test', machineId: 'original' },
+        providerConnectionKey: rowId, providerConfig: {}, routingIdentityKey: 'a'.repeat(43),
+        integrationPrincipal: { id: 'principal-1' }, authorityEpoch: 1,
+      } }),
     }));
+    const get = vi.fn(async (id: string) => rows.find(row => row.rowId === id) ?? null);
+    const discovery = vi.fn(() => [...rows]);
+    const getCurrentExecutionRouting = vi.fn(async () => null);
+    const settle = () => new Promise<void>(resolve => setImmediate(resolve));
     const base = backgroundContext(controller.signal);
     const context = { ...base, services: { ...base.services, storage: { account: { collection: () => ({
-      get: async () => null,
+      get,
       query: async (request: PollTestSelection) => ({
-        rows: request.prefix?.[0] === 'connection' ? rows : [], changeCursor: 1,
+        rows: request.prefix?.[0] === 'connection' ? discovery() : [], changeCursor: 1,
       }),
       watch: (selection: PollTestSelection, notify: CollectionListener) => {
         if (selection.prefix?.[0] === 'connection') notifyConnections = notify;
         return { dispose() {} };
       },
-    }) } }, events: { ...base.services.events, plugin: { emit } } } } as unknown as BackgroundServiceContext;
+    }) } }, actions: { getCurrentExecutionRouting },
+    events: { ...base.services.events, plugin: { emit } } } } as unknown as BackgroundServiceContext;
     const supervisor = createIngressSupervisor();
     const running = supervisor.run(context);
     try {
-      await new Promise<void>(resolve => setImmediate(resolve));
+      await settle();
+      expect(discovery).toHaveBeenCalledTimes(1);
       expect(emit).not.toHaveBeenCalled();
-      rows[0] = { ...rows[0]!, revision: 2 };
+      get.mockClear();
+      getCurrentExecutionRouting.mockClear();
+      const current = rows[0]!;
+      rows[0] = { ...current, revision: 2, value: { ...current.value, payload: {
+        ...current.value.payload, transportOrigin: { ...current.value.payload.transportOrigin, machineId: 'moved' },
+      } } };
       notifyConnections?.({ kind: 'changed', changeCursor: 2, rowIds: ['connection-1'] });
-      await vi.waitFor(() => expect(emit).toHaveBeenCalledExactlyOnceWith('connections-invalidated-v1', {
+      await settle();
+      expect(emit).toHaveBeenCalledExactlyOnceWith('connections-invalidated-v1', {
         connection: { connectionId: 'connection-1', providerPluginId: 'happier.channel.slack' },
-      }, expect.objectContaining({ signal: expect.any(AbortSignal) })));
-      notifyConnections?.({ kind: 'reset', changeCursor: 3 });
-      await vi.waitFor(() => expect(emit).toHaveBeenCalledTimes(2));
-      expect(emit).toHaveBeenLastCalledWith('connections-invalidated-v1', {}, expect.any(Object));
+      }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+      expect(discovery).toHaveBeenCalledTimes(1);
+      // One projection lookup and one fresh admission lookup for the moved connection.
+      expect(get.mock.calls.map(([id]) => id)).toEqual(['connection-1', 'connection-1']);
+      expect(getCurrentExecutionRouting).toHaveBeenCalledTimes(1);
+
+      rows.shift();
+      get.mockClear();
+      getCurrentExecutionRouting.mockClear();
+      emit.mockClear();
+      notifyConnections?.({ kind: 'changed', changeCursor: 3, rowIds: ['connection-1'] });
+      await settle();
+      expect(emit).toHaveBeenCalledExactlyOnceWith('connections-invalidated-v1', {
+        connection: { connectionId: 'connection-1', providerPluginId: 'happier.channel.slack' },
+      }, expect.any(Object));
+      expect(getCurrentExecutionRouting).not.toHaveBeenCalled();
+      expect(discovery).toHaveBeenCalledTimes(1);
+      expect(get).toHaveBeenCalledExactlyOnceWith('connection-1', expect.any(Object));
+
+      for (const [notice, id] of [
+        [{ kind: 'changed', changeCursor: 4 }, 'connection-2'],
+        [{ kind: 'reset', changeCursor: 5 }, 'connection-3'],
+      ] as const) {
+        const index = rows.findIndex(row => row.rowId === id);
+        const row = rows[index]!;
+        rows[index] = { ...row, revision: row.revision + 1 };
+        emit.mockClear();
+        get.mockClear();
+        getCurrentExecutionRouting.mockClear();
+        notifyConnections?.(notice);
+        await settle();
+        expect(discovery).toHaveBeenCalledTimes(notice.changeCursor - 2);
+        expect(get).toHaveBeenCalledExactlyOnceWith(id, expect.any(Object));
+        expect(getCurrentExecutionRouting).toHaveBeenCalledTimes(1);
+        expect(emit).toHaveBeenCalledExactlyOnceWith('connections-invalidated-v1', {}, expect.any(Object));
+      }
     } finally {
       controller.abort();
       await running;

@@ -1,5 +1,6 @@
 import { createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
+import type { PluginCollectionInvalidation } from '@happier-dev/plugin-sdk/collections';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -27,7 +28,11 @@ import {
 
 import { assertChannelsTestCollectionQueryLimit } from './testkit/collectionQueryBound.js';
 class MemoryAccountCollection {
-  readonly observers = new Set<Readonly<{ query: { index?: string; prefix?: readonly unknown[] }; notify: () => void }>>();
+  readonly observers = new Set<Readonly<{
+    query: { index?: string; prefix?: readonly unknown[] };
+    notify: (notice: PluginCollectionInvalidation) => void;
+  }>>();
+  private changeCursor = 0;
   readonly rows = new Map<string, Readonly<{
     rowId: string;
     revision: number;
@@ -51,16 +56,36 @@ class MemoryAccountCollection {
     }
     const row = { rowId, revision: (current?.revision ?? 0) + 1, value };
     this.rows.set(rowId, row);
-    for (const observer of this.observers) {
-      if (observer.query.index !== CHANNEL_DELIVERIES_INDEX_ID.byConnectionAttention
-        || [current, row].some(candidate => candidate !== undefined
-          && candidate.value['connection-id'] === observer.query.prefix?.[0]
-          && candidate.value.attention === observer.query.prefix?.[1])) observer.notify();
-    }
+    this.publish({ kind: 'changed', changeCursor: ++this.changeCursor, rowIds: [rowId] }, [current, row]);
     return row;
   }
 
-  watch(query: { index?: string; prefix?: readonly unknown[] }, notify: () => void) {
+  deleteConnection(rowId: string) {
+    const row = this.rows.get(rowId);
+    this.rows.delete(rowId);
+    this.publish({ kind: 'changed', changeCursor: ++this.changeCursor, rowIds: [rowId] }, [row]);
+  }
+
+  invalidate(kind: 'changed' | 'reset') {
+    for (const observer of this.observers) observer.notify({ kind, changeCursor: ++this.changeCursor });
+  }
+
+  private publish(notice: PluginCollectionInvalidation, rows: ReadonlyArray<
+    Readonly<{ value: Record<string, unknown> }> | undefined
+  >) {
+    for (const observer of this.observers) {
+      const { index, prefix } = observer.query;
+      if (index === CHANNEL_STATE_INDEX_ID.byKind
+        && !rows.some(candidate => candidate?.value['record-kind'] === prefix?.[0])) continue;
+      if (index === CHANNEL_DELIVERIES_INDEX_ID.byConnectionAttention
+        && !rows.some(candidate => candidate !== undefined
+          && candidate.value['connection-id'] === prefix?.[0]
+          && candidate.value.attention === prefix?.[1])) continue;
+      observer.notify(notice);
+    }
+  }
+
+  watch(query: { index?: string; prefix?: readonly unknown[] }, notify: (notice: PluginCollectionInvalidation) => void) {
     const observer = { query, notify };
     this.observers.add(observer);
     return { dispose: () => { this.observers.delete(observer); } };
@@ -84,10 +109,10 @@ class MemoryAccountCollection {
             && row.value.attention === selected[1]);
         }
         if (request.index === CHANNEL_STATE_INDEX_ID.byConnectionBindingV2) {
-          return row.value['connection-id'] === prefix[0]
-            && (row.value['binding-id'] ?? null) === prefix[1]
-            && row.value['record-kind'] === prefix[2]
-            && row.value.attention === prefix[3];
+          return (request.prefixes ?? [prefix]).some(selected => row.value['connection-id'] === selected[0]
+            && (row.value['binding-id'] ?? null) === selected[1]
+            && row.value['record-kind'] === selected[2]
+            && (selected.length < 4 || row.value.attention === selected[3]));
         }
         return true;
       })
@@ -158,6 +183,61 @@ async function connectionProjectionFixture() {
 }
 
 describe('Channels connections Resource invalidation', () => {
+  it('updates and deletes exact connection rows while unknown IDs and reset rediscover connections', async () => {
+    const { state, deliveries, connection, options, producer } = await connectionProjectionFixture();
+    const peer = createCurrentConversationConnectionFixture({
+      connectionId: 'connection-2', authority: { ...connection.payload, providerConnectionKey: 'connection-2' },
+    });
+    await state.put(peer, { expectedRevision: 'absent' });
+    const observation = await producer.observe(() => undefined, options);
+    const query = vi.spyOn(state, 'query');
+    const read = async () => JSON.parse(resourceText(await producer.read(options))).connections;
+    const expectExactRead = () => {
+      expect(query).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
+        prefix: ['connection-1', null, CHANNEL_STATE_RECORD_KIND.connection],
+      }), expect.any(Object));
+    };
+    try {
+      expect(await read()).toHaveLength(2);
+      query.mockClear();
+      const moved = withConversationConnectionPayload({
+        row: { rowId: connection.id, revision: 1, value: connection },
+        payload: { ...connection.payload, transportOrigin: { ...connection.payload.transportOrigin, machineId: 'machine-2' } },
+      });
+      await state.put(moved, { expectedRevision: 1 });
+      expect(await read()).toMatchObject([
+        { connectionId: 'connection-1', selectedMachineId: 'machine-2' },
+        { connectionId: 'connection-2', selectedMachineId: 'machine-1' },
+      ]);
+      expectExactRead();
+
+      query.mockClear();
+      state.deleteConnection(connection.id);
+      expect(await read()).toMatchObject([{ connectionId: 'connection-2' }]);
+      expectExactRead();
+      expect([...deliveries.observers].map(observer => observer.query.prefix)).toEqual([['connection-2', true]]);
+
+      for (const kind of ['changed', 'reset'] as const) {
+        const row = (await state.get(peer.id))!;
+        const updated = withConversationConnectionPayload({
+          row: { ...row, value: peer },
+          payload: { ...peer.payload, transportOrigin: { ...peer.payload.transportOrigin, machineId: kind } },
+        });
+        await state.put(updated, { expectedRevision: row.revision });
+        state.invalidate(kind);
+        query.mockClear();
+        expect(await read()).toMatchObject([{ connectionId: 'connection-2', selectedMachineId: kind }]);
+        expect(query).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          index: CHANNEL_STATE_INDEX_ID.byKind, prefix: [CHANNEL_STATE_RECORD_KIND.connection],
+        }), expect.any(Object));
+      }
+    } finally {
+      await observation.dispose();
+      await producer.dispose();
+    }
+  });
+
   it('observes delivery attention when observation starts during an earlier read', async () => {
     const { state, deliveries, options, producer } = await connectionProjectionFixture();
     let markAttentionQueryStarted!: () => void;

@@ -742,6 +742,7 @@ function projectConversationConnectionManagementRow(
  */
 export async function readConversationConnectionManagementRows(input: Readonly<{
   collection: Pick<ChannelStateBindingCollection, 'query'>;
+  connectionIds?: readonly string[];
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }>): Promise<Readonly<{ connections: readonly ConversationConnectionManagementRow[] }>> {

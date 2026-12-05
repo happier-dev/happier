@@ -90,7 +90,8 @@ function createConnectionsResourceProducer(): Awaited<ReturnType<NonNullable<Plu
   const dirtyAttention = new Set<string>();
   const deliveryObservations = new Map<string, { dispose(): void }>();
   let invalidate: (() => void) | undefined;
-  let metadataDirty = true;
+  let discoverConnections = true;
+  let changedConnectionIds = new Set<string>();
   let stateObservation: { dispose(): void } | undefined;
   let observationStorage: ReturnType<typeof requireChannelsResourceAccountStorage> | undefined;
   const notify = () => { invalidate?.(); };
@@ -112,16 +113,20 @@ function createConnectionsResourceProducer(): Awaited<ReturnType<NonNullable<Plu
   }
 
   async function readMetadata(options: PluginDynamicResourceInvocationOptionsV1) {
-    if (!metadataDirty) return;
-    metadataDirty = false;
+    if (!discoverConnections && changedConnectionIds.size === 0) return;
+    const fullDiscovery = discoverConnections;
+    const changedIds = changedConnectionIds;
+    discoverConnections = false;
+    changedConnectionIds = new Set();
     const storage = requireChannelsResourceAccountStorage(options, 'connections');
     try {
       const rows = await readConversationConnectionManagementRows({
         collection: storage.collection(CHANNEL_STATE_COLLECTION), signal: options.signal,
+        ...(fullDiscovery ? {} : { connectionIds: [...changedIds] }),
       });
-      const retained = new Set(rows.connections.map(row => row.connectionId));
-      for (const id of connections.keys()) {
-        if (retained.has(id)) continue;
+      const removedIds = new Set(fullDiscovery ? connections.keys() : changedIds);
+      for (const row of rows.connections) removedIds.delete(row.connectionId);
+      for (const id of removedIds) {
         connections.delete(id);
         dirtyAttention.delete(id);
         deliveryObservations.get(id)?.dispose();
@@ -135,7 +140,8 @@ function createConnectionsResourceProducer(): Awaited<ReturnType<NonNullable<Plu
         watchAttention(row.connectionId);
       }
     } catch (error) {
-      metadataDirty = true;
+      discoverConnections ||= fullDiscovery;
+      for (const id of changedIds) changedConnectionIds.add(id);
       throw error;
     }
   }
@@ -145,7 +151,7 @@ function createConnectionsResourceProducer(): Awaited<ReturnType<NonNullable<Plu
       if (invalidate === undefined) {
         connections.clear();
         dirtyAttention.clear();
-        metadataDirty = true;
+        discoverConnections = true;
       }
       const access = createChannelsCollectionAccess(requireChannelsResourceAccountStorage(options, 'connections'));
       const boundOptions = { ...options, accountStorage: access.storage };
@@ -171,14 +177,21 @@ function createConnectionsResourceProducer(): Awaited<ReturnType<NonNullable<Plu
     },
     observe(onInvalidate, options) {
       invalidate = onInvalidate;
-      metadataDirty = true;
+      discoverConnections = true;
       for (const id of connections.keys()) dirtyAttention.add(id);
       const storage = requireChannelsResourceAccountStorage(options, 'connections');
       observationStorage = storage;
       for (const id of connections.keys()) watchAttention(id);
       stateObservation ??= storage.collection(CHANNEL_STATE_COLLECTION).watch({
         index: CHANNEL_STATE_INDEX_ID.byKind, prefix: [CHANNEL_STATE_RECORD_KIND.connection], order: 'asc',
-      }, () => { metadataDirty = true; notify(); });
+      }, notice => {
+        if (notice?.kind === 'changed' && notice.rowIds?.length) {
+          for (const rowId of notice.rowIds) changedConnectionIds.add(rowId);
+        } else {
+          discoverConnections = true;
+        }
+        notify();
+      });
       return { dispose: stopObserving };
     },
     dispose() {

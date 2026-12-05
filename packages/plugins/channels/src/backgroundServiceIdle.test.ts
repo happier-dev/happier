@@ -1,4 +1,5 @@
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
+import type { PluginCollectionInvalidation } from '@happier-dev/plugin-sdk/collections';
 import { PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { describe, expect, it, vi } from 'vitest';
@@ -8,24 +9,29 @@ import { CHANNEL_DELIVERIES_COLLECTION } from './collections.js';
 import { PLUGIN_MANIFEST } from './manifest.js';
 
 function collectionBoundary(onRead?: (reads: number) => void, queryFailure?: PluginError) {
-  const listeners = new Set<() => void>();
+  const listeners = new Set<(notice: PluginCollectionInvalidation) => void>();
   let populated = false;
   let reads = 0;
+  let changeCursor = 0;
+  const publish = (kind: 'changed' | 'reset') => {
+    const notice = { kind, changeCursor: ++changeCursor };
+    for (const listener of listeners) listener(notice);
+  };
   return {
     listeners,
     get reads() { return reads; },
-    populate() { populated = true; for (const listener of listeners) listener(); },
-    reset() { for (const listener of listeners) listener(); },
+    populate() { populated = true; publish('changed'); },
+    reset() { publish('reset'); },
     async query(request: Readonly<{ prefix?: readonly unknown[] }>) {
       reads += 1;
       if (queryFailure) throw queryFailure;
       const page = { rows: populated && request.prefix === undefined
         ? [{ rowId: 'identity', revision: 1, value: { id: 'identity', 'record-kind': 'connection-identity-key' } }]
-        : [], changeCursor: reads };
+        : [], changeCursor };
       onRead?.(reads);
       return page;
     },
-    watch(_request: unknown, listener: () => void) {
+    watch(_request: unknown, listener: (notice: PluginCollectionInvalidation) => void) {
       listeners.add(listener);
       return { dispose() { listeners.delete(listener); } };
     },
