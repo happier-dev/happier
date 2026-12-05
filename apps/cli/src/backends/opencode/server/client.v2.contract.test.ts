@@ -242,6 +242,29 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
     await client.dispose();
   });
 
+  it('reads one released V2 assistant message by session and message ID', async () => {
+    const { calls } = stubReleasedV2Server((call) => {
+      if (call.path === '/api/session/ses_1/message/msg_a1') {
+        return Response.json({ data: {
+          id: 'msg_a1', type: 'assistant', time: { created: 3, completed: 4 },
+          agent: 'build', model: { providerID: 'openai', id: 'gpt-5' }, content: [],
+        } });
+      }
+      return undefined;
+    });
+    const client = await makeReleasedV2Client();
+    try {
+      await expect(client.sessionMessageGet({ sessionId: 'ses_1', messageId: 'msg_a1' })).resolves.toMatchObject({
+        info: { id: 'msg_a1', role: 'assistant', sessionID: 'ses_1', model: { providerID: 'openai', modelID: 'gpt-5' } },
+      });
+      expect(calls.filter((call) => call.path.includes('/message'))).toEqual([
+        { path: '/api/session/ses_1/message/msg_a1', method: 'GET', search: '' },
+      ]);
+    } finally {
+      await client.dispose();
+    }
+  });
+
   it.each(['steer', 'queue'] as const)('preserves native agent attachments with %s delivery', async (delivery) => {
     const { calls } = stubReleasedV2Server(() => undefined);
     const client = await makeReleasedV2Client();

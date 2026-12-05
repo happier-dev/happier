@@ -170,6 +170,7 @@ function createFakeClient(opts: Readonly<{
     sessionUpdate: vi.fn(async ({ sessionId }: { sessionId: string }) => ({ id: sessionId })),
     sessionSetModel: vi.fn<OpenCodeServerRuntimeClient['sessionSetModel']>(async () => {}),
     sessionSetAgent: vi.fn<OpenCodeServerRuntimeClient['sessionSetAgent']>(async () => {}),
+    sessionMessageGet: vi.fn<OpenCodeServerRuntimeClient['sessionMessageGet']>(async () => null),
     sessionMessagesList: vi.fn(async (_params: { sessionId: string }) => ([] as unknown[])),
     sessionDiff: vi.fn(async () => ([] as unknown[])),
     sessionPromptAsync: vi.fn<OpenCodeServerRuntimeClient['sessionPromptAsync']>(async () => {}),
@@ -2149,7 +2150,12 @@ describe('createOpenCodeServerRuntime', () => {
     })));
   });
 
-  it.each(['ended', 'failed'])('publishes native V2 step %s usage without counting other sessions', async (outcome) => {
+  it.each([
+    ['ended', true],
+    ['failed', true],
+    ['ended', false],
+    ['failed', false],
+  ] as const)('publishes native V2 step %s usage for the matching assistant (start observed: %s)', async (outcome, startObserved) => {
     const client = createFakeClient();
     client.globalConfigGet = vi.fn(async () => ({ model: 'custom/default-model' }));
     client.providersList = vi.fn(async () => ([{
@@ -2160,6 +2166,15 @@ describe('createOpenCodeServerRuntime', () => {
         'my-model': { id: 'my-model', name: 'My model', limit: { context: 123456 } },
       },
     }]));
+    client.sessionMessageGet.mockImplementation(async ({ messageId }) => ({
+      info: {
+        id: messageId,
+        sessionID: 'ses_1',
+        role: 'assistant',
+        model: { providerID: 'custom', modelID: 'my-model' },
+      },
+      parts: [],
+    }));
     const session = createFakeSession();
     const runtime = createOpenCodeServerRuntime({
       directory: '/tmp',
@@ -2177,8 +2192,9 @@ describe('createOpenCodeServerRuntime', () => {
         await client.__emit({ directory: '/tmp', payload: { type: normalized.type, properties: normalized.properties } });
       };
       await emitNative('session.step.started', {
-         sessionID: 'ses_1', assistantMessageID: 'assistant-usage',
-         model: { providerID: 'custom', id: 'my-model' },
+        sessionID: 'ses_1',
+        assistantMessageID: startObserved ? 'assistant-usage' : 'assistant-default',
+        model: { providerID: 'custom', id: startObserved ? 'my-model' : 'default-model' },
       });
       const tokens = { input: 1000, output: 100, reasoning: 20, cache: { read: 2000, write: 300 } };
       await emitNative('session.step.started', {
@@ -2197,10 +2213,17 @@ describe('createOpenCodeServerRuntime', () => {
           used: 3420, size: 123456, cost: { total: 0 },
         }),
       ]);
-      await emitNative('session.step.started', {
-        sessionID: 'ses_1', assistantMessageID: 'assistant-default',
-        model: { providerID: 'custom', id: 'default-model' },
-      });
+      if (startObserved) {
+        expect(client.sessionMessageGet).not.toHaveBeenCalled();
+        await emitNative('session.step.started', {
+          sessionID: 'ses_1', assistantMessageID: 'assistant-default',
+          model: { providerID: 'custom', id: 'default-model' },
+        });
+      } else {
+        expect(client.sessionMessageGet.mock.calls).toEqual([[
+          expect.objectContaining({ sessionId: 'ses_1', messageId: 'assistant-usage' }),
+        ]]);
+      }
       await emitNative(`session.step.${outcome}`, {
         sessionID: 'ses_1', assistantMessageID: 'assistant-default', tokens,
       });
@@ -3528,9 +3551,10 @@ describe('createOpenCodeServerRuntime', () => {
     const modelsBeforeOlderRefresh = session.__getMetadata().sessionModelsV1;
     finishOlderCatalogRefresh();
     await expect.poll(() => session.__getMetadata().sessionModelsV1).not.toBe(modelsBeforeOlderRefresh);
-    await expect.poll(() => session.__getMetadata().sessionModelsV1?.availableModels?.map((model: { id: string }) => model.id)).toEqual(
-      olderCapacity ? ['openai/gpt-5.2', 'openai/gpt-5.4-mini'] : ['openai/gpt-5.2'],
-    );
+    expect(session.__getMetadata().sessionModelsV1?.availableModels).toEqual([
+      expect.objectContaining({ id: 'openai/gpt-5.2', contextWindowTokens: 400000 }),
+      ...(olderCapacity ? [expect.objectContaining({ id: 'openai/gpt-5.4-mini', contextWindowTokens: 123456 })] : []),
+    ]);
     await client.__emit({ directory: '/tmp', payload: { type: 'message.updated', properties: { info: {
       id: 'usage-new-model', role: 'assistant', sessionID: 'ses_1',
       providerID: 'openai', modelID: 'gpt-5.4-mini', tokens: { input: 160 },

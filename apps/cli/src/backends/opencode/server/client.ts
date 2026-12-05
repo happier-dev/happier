@@ -311,6 +311,7 @@ export type OpenCodeServerRuntimeClient = Readonly<{
   sessionSetModel: (opts: { sessionId: string; model?: OpenCodeModelRef; variant?: string }) => Promise<void>;
   /** V2 durably selects the native session agent; V1 keeps its prompt-owned selection. */
   sessionSetAgent: (opts: { sessionId: string; agent: string }) => Promise<void>;
+  sessionMessageGet: (opts: { sessionId: string; messageId: string; signal?: AbortSignal }) => Promise<unknown>;
   sessionMessagesList: (opts: { sessionId: string }) => Promise<unknown[]>;
   /** Raw provider envelope reserved for fail-closed authoritative inventory readers. */
   sessionMessagesListRaw?: (opts: { sessionId: string }) => Promise<unknown>;
@@ -1137,6 +1138,17 @@ async function createOpenCodeServerRuntimeClientUnderLock(
         return { api, raw };
       });
       return api.kind === 'v2' ? normalizeOpenCodeV2Session(readWrappedOpenCodeV2Data(raw)) : raw as OpenCodeSession;
+    },
+    sessionMessageGet: async ({ sessionId, messageId, signal }) => {
+      if ((await ensureApiGeneration()).kind !== 'v2') return null;
+      const raw = await fetchJson<unknown>({
+        url: buildUrl(baseUrl, `/api/session/${encodeURIComponent(sessionId)}/message/${encodeURIComponent(messageId)}`),
+        method: 'GET',
+        headers,
+        timeoutMs: httpTimeoutMs,
+        signal,
+      });
+      return normalizeOpenCodeV2Message(readWrappedOpenCodeV2Data(raw), sessionId);
     },
     sessionMessagesList: async ({ sessionId }) => {
       const raw = await fetchSessionMessagesListRaw(sessionId);
