@@ -246,6 +246,9 @@ describe('Home widget projection subscription', () => {
         const section = <HubBuiltinWidgetSection id="usage_capacity" testID="settings-overview-usage-widget" />;
         const screen = await renderScreen(<Projection>{section}</Projection>);
         try {
+            expect(screen.findByTestId('settings-overview-usage-widget.body')).toBeNull();
+            await screen.pressByTestIdAsync('settings-overview-usage-widget.disclosure.header');
+            expect(screen.findByTestId('settings-overview-usage-widget.body')).not.toBeNull();
             expect(screen.findByTestId('settings-overview-usage-widget')).not.toBeNull();
             expect(screen.getTextContent()).toContain('usage.widgets.usage_capacity');
             boundary.projection = instrument(projection('available', 'current', 2)!);

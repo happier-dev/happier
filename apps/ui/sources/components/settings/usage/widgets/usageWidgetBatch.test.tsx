@@ -18,6 +18,7 @@ import { invalidateHomeAccountReadJoins } from '@/sync/runtime/orchestration/hom
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { invalidateUsageQueryResources } from '@/sync/api/account/usageQueryResource';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import {
   UsageWidgetBatchProvider,
@@ -87,6 +88,7 @@ const clauses = readUsageWidgetQueryOverrides(normalizeUsageQuery({ granularity:
 let home: Awaited<ReturnType<typeof serveAccountHomes>> | undefined;
 afterEach(async () => {
   standardCleanup();
+  setReducedMotionPreferenceOverride(null);
   retireActiveServerAccountScopeLifetime();
   invalidateUsageQueryResources();
   await home?.dispose();
@@ -886,8 +888,9 @@ describe('Usage page batch', () => {
     }
   });
 
-  it('recovers a mounted Capacity quota after an HTTP failure on warm reopen without Refresh', async () => {
-    const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  it('reads Settings Limits only on open and recovers after an HTTP failure on reopen', async () => {
+    const { HubBuiltinWidgetSection } = await import('@/components/hub/HubBuiltinWidgetSection');
+    setReducedMotionPreferenceOverride(true);
     const nowMs = Date.UTC(2026, 10, 7, 12);
     vi.spyOn(Date, 'now').mockReturnValue(nowMs);
     const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'mounted-quota' };
@@ -930,30 +933,24 @@ describe('Usage page batch', () => {
       profile: AccountProfileSchema.parse({ id: 'account-a', connectedAccountsV4: [{ ref, status: 'connected', authenticationModeId: 'manual',
         revisionSemantics: 'revisioned', credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] }] }) });
     await getServerFeaturesSnapshot({ serverId: server.id, force: true });
-    let observed: UsageWidgetBodyModel | undefined;
-    function Capacity() {
-      const { model, query } = useUsageWidgetModel(scope, 'usage_capacity');
-      observed = model;
-      return model.slice && query ? <UsageCapacityWidget id="usage_capacity" model={model} slice={model.slice} query={query}
-        serverId={server.id} testID="quota-recovery" /> : null;
-    }
-    const page = (visible: boolean) => <InjectedAuthProvider credentials={credentials}>
-      <UsageWidgetBatchProvider clauses={clauses}>{visible ? <Capacity /> : null}</UsageWidgetBatchProvider>
-    </InjectedAuthProvider>;
-    const screen = await renderScreen(page(true));
+    const quotaReads = () => home!.requests.filter(request => request.path.startsWith('/v4/connect/qualified/provider-account-usage/'));
+    const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+      <HubBuiltinWidgetSection id="usage_capacity" testID="settings-limits" />
+    </InjectedAuthProvider>);
     try {
-      await expect.poll(() => recordReads > 0 && observed?.slice != null && observed.pending === false).toBe(true);
-      expect(observed?.slice?.quota?.some(read => read.current != null) ?? false).toBe(false);
-      expect(observed?.slice?.sources.some(state => (state.source === 'quota' || state.source.startsWith('quota:')) && state.status === 'error')).toBe(true);
-      await screen.update(page(false));
-      await flushHookEffects({ cycles: 4 });
-      const beforeRecovery = recordReads;
+      await flushHookEffects({ cycles: 8, turns: 8 });
+      expect(quotaReads()).toHaveLength(0);
+      await screen.pressByTestIdAsync('settings-limits.disclosure.header');
+      await expect.poll(() => recordReads).toBe(1);
+      await screen.pressByTestIdAsync('settings-limits.disclosure.header');
+      await expect.poll(() => screen.findByTestId('settings-limits.body')).toBeNull();
       unavailable = false;
-      await screen.update(page(true));
-      await expect.poll(() => observed?.slice?.quota?.[0]?.current).toEqual(record);
-      await expect.poll(() => observed?.pending).toBe(false);
-      expect(recordReads).toBeGreaterThan(beforeRecovery);
-      expect(screen.findHostByTestId('quota-recovery.capacity')).not.toBeNull();
+      await screen.pressByTestIdAsync('settings-limits.disclosure.header');
+      await expect.poll(() => screen.getTextContent()).toContain('60%');
+      expect(quotaReads().map(request => [request.method, request.path])).toEqual([
+        ['POST', PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH],
+        ['POST', PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH],
+      ]);
     } finally { await screen.unmount(); }
   });
 
