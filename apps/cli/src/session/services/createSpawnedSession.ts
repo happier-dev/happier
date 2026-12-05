@@ -48,10 +48,10 @@ import {
   getOrCreateSessionByTag,
   lookupSessionsByTags,
 } from '@/session/transport/http/sessionsHttp';
-import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { readSessionMetadataViews, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { callExactMachineRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
 import { updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
-import { summarizeSessionRecord, type SessionSummary } from '@/cli/output/session/sessionSummary';
+import { summarizeSessionRecord, summarizeSessionRowWithMetadata, type SessionSummary } from '@/cli/output/session/sessionSummary';
 import { openSessionEventSource } from '@/session/transport/socket/sessionSocketAgentState';
 import { logger } from '@/utils/logger';
 import { sendSessionMessage } from './sendSessionMessage';
@@ -1803,12 +1803,15 @@ export async function createSpawnedSession(
       { sessionId },
     );
   }
-  const ownerMetadata = accountEncryptionCurrentness && (params.sessionCreationCorrespondence || params.sourceContext)
-    ? tryDecryptSessionOwnerMetadataView({
-      credentials: params.credentials,
-      accountEncryptionMode: accountEncryptionCurrentness.mode,
-      rawSession,
-    })
+  const metadataViews = accountEncryptionCurrentness
+    ? readSessionMetadataViews({
+        credentials: params.credentials,
+        accountEncryptionMode: accountEncryptionCurrentness.mode,
+        rawSession,
+      })
+    : null;
+  const ownerMetadata = (params.sessionCreationCorrespondence || params.sourceContext)
+    ? metadataViews?.ownerMetadata ?? null
     : null;
   const attestedContext = SessionAttestedContextV1Schema.safeParse(ownerMetadata?.attestedContext);
   const candidateValidation = validateExistingSessionCreationCandidate({
@@ -1854,12 +1857,12 @@ export async function createSpawnedSession(
     organizationPlacement: sessionCreationOutcome.organizationPlacement,
     initialInput,
     ...(filesNotCopied ? { filesNotCopied } : {}),
-    ...(accountEncryptionCurrentness
+    ...(metadataViews
       ? {
-          session: summarizeSessionRecord({
+          session: summarizeSessionRowWithMetadata({
             credentials: params.credentials,
-            accountEncryptionMode: accountEncryptionCurrentness.mode,
-            session: rawSession,
+            row: rawSession,
+            metadata: metadataViews.presentation.metadata,
           }),
         }
       : {}),

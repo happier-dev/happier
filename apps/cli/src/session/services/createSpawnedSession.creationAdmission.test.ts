@@ -1,3 +1,4 @@
+import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createServer } from 'node:http';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -1527,6 +1528,33 @@ describe('canonical Session creation admission', () => {
     });
     expect(fetchSessionById).toHaveBeenCalledTimes(1);
     expect(socketBoundary.create).not.toHaveBeenCalled();
+  });
+
+  it('opens one owner envelope for committed Session verification and summary', async () => {
+    const secret = new Uint8Array(32).fill(13);
+    const credentials = { token: params.credentials.token, encryption: { type: 'legacy' as const, secret } };
+    const fields = buildSessionMetadataEnvelopeCreateFields({
+      credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
+      encryptionKey: secret, encryptionVariant: 'legacy', agentState: null,
+      metadata: { path: '/repo', host: 'host', sessionCreationCorrespondenceV1: params.sessionCreationCorrespondence },
+    });
+    if (fields.ownerMetadata.t !== 'encrypted') throw new Error('Expected encrypted owner metadata');
+    const ownerNonce = Buffer.from(fields.ownerMetadata.c, 'base64').subarray(2, 26);
+    fetchSessionById.mockResolvedValue(createCurrentSessionProjectionRecordFixture({
+      ...createSessionNotificationContextFixture('session-created'),
+      encryptionMode: 'e2ee', share: null, active: true, archivedAt: null, dataEncryptionKey: null,
+      metadataLayoutVersion: fields.metadataLayoutVersion, metadata: fields.sharedMetadata.ciphertext,
+      ownerMetadata: fields.ownerMetadata,
+    }));
+    fetchAccountEncryptionCurrentness.mockResolvedValue(createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }));
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json(FeaturesResponseSchema.parse({ features: {},
+      capabilities: { encryption: { storagePolicy: 'optional', allowAccountOptOut: true, defaultAccountMode: 'e2ee' } } }))));
+    const open = vi.spyOn(tweetnacl.secretbox, 'open');
+
+    await expect(createSpawnedSession({ ...params, credentials })).resolves.toMatchObject({
+      sessionId: 'session-created', disposition: 'created', session: { id: 'session-created', path: '/repo' },
+    });
+    expect(open.mock.calls.filter(([, nonce]) => ownerNonce.equals(nonce))).toHaveLength(1);
   });
 
   it('still refuses an unauthenticated rejoined Session after spawn settlement', async () => {
