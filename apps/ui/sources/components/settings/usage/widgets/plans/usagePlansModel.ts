@@ -1,4 +1,5 @@
 import { isQuotaReadingExpired, resolveQuotaReadingExpiry } from '@/sync/domains/connectedServices/accountUsage/quotaReadingExpiry';
+import { resolveConnectedServiceQuotaMeterLimitIdentity } from '@happier-dev/protocol/connect/connectedServiceQuotaLimitSelection';
 import { wasConnectedServiceQuotaObserved } from '@happier-dev/protocol/connect/quotaObservationTime';
 import type { ConnectedServiceQuotaGetResultV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { getProviderAccountUsageQuotaPageFactsV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
@@ -93,6 +94,18 @@ export type UsagePlanPool = Readonly<{
   /** The machine that supplied this pool's selector read; no consumer chooses a substitute. */
   selectorMachineId?: string;
 }>;
+
+type UsagePoolHeadlineSegment = Readonly<{ accountKey: string; window: UsagePlanWindow }>;
+
+export type UsagePoolHeadline =
+  | Readonly<{ kind: 'absent' }>
+  | Readonly<{
+    kind: 'available';
+    remainingFraction: number;
+    accountCount: number;
+    windowLabel: string;
+    segments: readonly UsagePoolHeadlineSegment[];
+  }>;
 
 export type UsagePlanEvent = Readonly<{
   key: string;
@@ -330,6 +343,72 @@ export function projectUsagePlans(
   return { accounts, readAccounts, unreadAccounts, readAccountCount: readAccounts.length, noPlansConnected,
     projectionReading: projectUsageProjectionReading(accounts),
     pools: qualifiedPools ?? [...pools.values()], tightest, events };
+}
+
+/**
+ * A single Limits headline from the pools admitted for presentation. Each account contributes at most
+ * once to a cohort, even if it belongs to multiple pools. A cap weights the same fraction shown in
+ * the account's window meter. Percent-only readings can't establish a weight.
+ */
+export function projectUsagePoolHeadline(
+  accounts: readonly UsagePlanAccount[],
+  pools: readonly UsagePlanPool[],
+): UsagePoolHeadline {
+  const members = new Set(pools.flatMap(pool => pool.accountKeys));
+  if (members.size < 2) return { kind: 'absent' };
+
+  const byAccount = new Map(accounts.map(account => [account.key, account]));
+  type Cohort = {
+    duration: number;
+    segments: Map<string, UsagePoolHeadlineSegment>;
+    remaining: number;
+    limit: number;
+  };
+  const cohorts = new Map<string, Cohort>();
+  for (const key of members) {
+    const account = byAccount.get(key);
+    const meters = account?.read?.current?.meters;
+    if (!account || !meters || account.observedAtMs === null) continue;
+    // The Plans projection retains one window for each snapshot meter, in the same order.
+    for (const [index, window] of account.windows.entries()) {
+      const meter = meters[index]!;
+      const { limit, unit, currency } = meter;
+      if (!window.comparable || window.remainingFraction === null || limit === null || limit <= 0 ||
+        (unit === 'unknown' && !currency)) continue;
+
+      const cohortKey = JSON.stringify([
+        serviceKey(account.service), resolveConnectedServiceQuotaMeterLimitIdentity(meter),
+        meter.scope ?? meter.details?.scope, meter.modelId ?? null, window.windowDurationMs, unit, currency,
+      ]);
+      const cohort: Cohort = cohorts.get(cohortKey) ?? {
+        duration: window.windowDurationMs ?? 0, segments: new Map(), remaining: 0, limit: 0,
+      };
+      if (cohort.segments.has(key)) continue;
+      cohort.segments.set(key, { accountKey: key, window });
+      cohort.remaining += window.remainingFraction * limit;
+      cohort.limit += limit;
+      cohorts.set(cohortKey, cohort);
+    }
+  }
+
+  // Cover as many distinct members as possible. On equal coverage, prefer the longer allowance
+  // window like the account headline does, then keep the pool's first observed cohort.
+  let best: Cohort | undefined;
+  for (const cohort of cohorts.values()) {
+    if (cohort.segments.size < 2) continue;
+    if (!best || cohort.segments.size > best.segments.size ||
+      (cohort.segments.size === best.segments.size && cohort.duration > best.duration)) best = cohort;
+  }
+  if (!best) return { kind: 'absent' };
+
+  const segments = [...best.segments.values()];
+  return {
+    kind: 'available',
+    remainingFraction: best.remaining / best.limit,
+    accountCount: segments.length,
+    windowLabel: segments[0]!.window.label,
+    segments,
+  };
 }
 
 export function readUsagePlanFitAccountInsight(account: UsagePlanAccount, insights: UsagePlanInsights | undefined) {

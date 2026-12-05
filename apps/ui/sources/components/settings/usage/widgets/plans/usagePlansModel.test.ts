@@ -9,6 +9,7 @@ import {
   adviseUsageBankedReset,
   projectUsagePastCycles,
   projectUsagePlans,
+  projectUsagePoolHeadline,
   resolveUsageResetStartBinding,
   summarizeUsagePlanFit,
 } from './usagePlansModel';
@@ -34,6 +35,8 @@ type MeterInput = Readonly<{
   meterId: string;
   label: string;
   usedPct: number | null;
+  used?: number;
+  limit?: number;
   resetAtMs?: number;
   windowDurationMs?: number;
   unit?: 'count' | 'tokens';
@@ -91,8 +94,8 @@ function quotaRead(
       meters: input.meters.map((meter) => ({
         meterId: meter.meterId,
         label: meter.label,
-        used: null,
-        limit: null,
+        used: meter.used ?? null,
+        limit: meter.limit ?? null,
         usedPct: meter.usedPct,
         utilizationPct: meter.usedPct,
         unit: meter.unit ?? 'count',
@@ -109,6 +112,53 @@ function quotaRead(
     waitingWork: { status: 'unavailable', reason: 'unsupported' },
   });
 }
+
+describe('Pooled Limits headline', () => {
+  const weekly = { meterId: 'weekly', label: 'Weekly', windowDurationMs: 7 * DAY };
+  const counted = { ...weekly, used: 0, limit: 20, usedPct: null };
+  const group = { service, groupId: 'pool' };
+  const pool = (memberAccountIds: string[]) => ({
+    group, memberAccountIds, activeAccountId: null, selection: { status: 'pending' as const },
+  });
+  const read = (accountId: string, ...meters: MeterInput[]) => quotaRead({ accountId, meters });
+
+  it('uses sum of remaining allowance / sum of total allowance across comparable pool members', () => {
+    const daily = { ...counted, meterId: 'daily', label: 'Daily', windowDurationMs: DAY };
+    const reads = [
+      read('small', daily, counted),
+      read('large', { ...counted, used: 60, limit: 80 }),
+      read('spent', { ...counted, used: 20 }),
+      read('tokens', { ...counted, unit: 'tokens' }),
+      read('daily', daily),
+      read('percent-only', { ...weekly, usedPct: 0 }),
+      read('unknown', { ...weekly, usedPct: null }),
+      read('outside', counted),
+    ];
+    const members = ['large', 'small', 'spent', 'tokens', 'daily', 'percent-only', 'unknown', 'unread'];
+    const plans = projectUsagePlans(reads, NOW, [pool(members), {
+      ...pool(['small']), group: { ...group, groupId: 'overlapping-pool' },
+    }]);
+    const headline = projectUsagePoolHeadline(plans.accounts, plans.pools);
+    expect(headline).toMatchObject({
+      kind: 'available', accountCount: 3, windowLabel: 'Weekly', remainingFraction: 40 / 120,
+    });
+    expect(headline.kind === 'available' && headline.segments.map(({ accountKey, window }) => [
+      plans.accounts.find(account => account.key === accountKey)?.accountId, window.remainingFraction,
+    ])).toEqual([['large', 0.25], ['small', 1], ['spent', 0]]);
+  });
+
+  it.each([
+    { reason: 'single member', reads: [read('first', counted)] },
+    { reason: 'mixed units', reads: [read('first', counted), read('second', { ...counted, unit: 'tokens' })] },
+    { reason: 'mixed windows', reads: [read('first', counted), read('second', { ...counted, windowDurationMs: DAY })] },
+    { reason: 'different limits in the same window', reads: [read('first', counted), read('second', { ...counted, meterId: 'weekly-model' })] },
+    { reason: 'no reported caps', reads: [read('first', { ...weekly, usedPct: 10 }), read('second', { ...weekly, usedPct: 20 })] },
+    { reason: 'no reading', reads: [] },
+  ])('has no headline when there is no comparable pair ($reason)', ({ reason, reads }) => {
+    const plans = projectUsagePlans(reads, NOW, [pool(reason === 'single member' ? ['first'] : ['first', 'second'])]);
+    expect(projectUsagePoolHeadline(plans.accounts, plans.pools)).toEqual({ kind: 'absent' });
+  });
+});
 
 describe('Plans projection of admitted allowance reads', () => {
   const day1 = Date.UTC(2026, 9, 3);

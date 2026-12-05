@@ -25,8 +25,10 @@ import { t } from '@/text';
 import { isUsageQuotaOwnershipUnproven } from '../usageBodyKit';
 import {
   projectUsagePlans,
+  projectUsagePoolHeadline,
   type UsagePlanAccount,
   type UsagePlansProjection,
+  type UsagePoolHeadline,
 } from './usagePlansModel';
 
 export type UsagePlanAccountName = Readonly<{
@@ -59,7 +61,7 @@ const NO_GROUPS: readonly QualifiedConnectedAccountGroupV4[] = [];
  * Nothing here ranks or weights accounts.
  */
 export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidgetBodyModel['refresh']): Readonly<{
-  projection: UsagePlansProjection;
+  projection: UsagePlansProjection & Readonly<{ pooledHeadline: UsagePoolHeadline }>;
   selectionPools: UsagePlansProjection['pools'];
   nameOf(account: UsagePlanAccount): UsagePlanAccountName;
   inUse: ReadonlySet<string>;
@@ -88,13 +90,17 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
   const labelsByKey = useConnectedMetadataCatalog(undefined, selectConnectedMetadataLabels, {
     enabled: admittedPools.length > 0,
   });
-  const projection = React.useMemo(() => ({ ...baseProjection, pools: admittedPools.map(pool => ({
+  const pooledHeadline = React.useMemo(
+    () => projectUsagePoolHeadline(baseProjection.accounts, admittedPools),
+    [baseProjection.accounts, admittedPools],
+  );
+  const projection = React.useMemo(() => ({ ...baseProjection, pooledHeadline, pools: admittedPools.map(pool => ({
     ...pool,
     name: presentQualifiedConnectedAccountTarget({ target: { kind: 'group', service: pool.service, groupId: pool.groupId },
       groups, accounts: [], labelsByKey,
       serviceTitle: resolveQualifiedConnectedServiceRegistryDisplayName(registry, pool.service, t, localizePluginText),
     }).primaryLabel,
-  })) }), [baseProjection, admittedPools, groups, labelsByKey, registry, localizePluginText]);
+  })) }), [baseProjection, pooledHeadline, admittedPools, groups, labelsByKey, registry, localizePluginText]);
   const serviceEntryOf = React.useCallback((account: UsagePlanAccount) =>
     resolveQualifiedConnectedServiceRegistryEntry(registry, account.service), [registry]);
   const { present } = useConnectedAccountIdentityPrivacy();
