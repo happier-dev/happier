@@ -48,7 +48,7 @@ export type UsageMeterRowProps = Readonly<{
     label: string;
     /** Remaining percentage on the caller's quota axis, or null when unknown/uncapped. */
     remainingPct: number | null;
-    /** Fully formatted value, including estimated or unavailable wording. */
+    /** Fully formatted value, or empty when the row only presents its reset-column text. */
     value: string;
     valueKnown: boolean;
     /** Amount values grow to fit; an uncapped amount draws no exhausted-looking bar. */
@@ -120,7 +120,7 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
                     <Text style={[styles.label, styles.stackedLabel]}>{props.label}</Text>
                     {props.loading
                         ? <View style={styles.valuePlaceholder} />
-                        : <Text tabularNumbers style={[valueStyle, styles.stackedValue]}>{value}</Text>}
+                        : value ? <Text tabularNumbers style={[valueStyle, styles.stackedValue]}>{value}</Text> : null}
                 </View>
                 {bar}
                 {resetAt ? (
@@ -151,6 +151,8 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
                 <View style={[styles.valueSlot, { marginRight: resetWidth + USAGE_METER_METRICS.gapPx }]}>
                     <View style={styles.valuePlaceholder} />
                 </View>
+            ) : !value ? (
+                resetAt ? <Text tabularNumbers style={[styles.reset, { width: resetWidth }]} numberOfLines={1}>{resetAt}</Text> : null
             ) : amountMode ? (
                 <>
                     <Text tabularNumbers style={[valueStyle, styles.amount]}>{value}</Text>

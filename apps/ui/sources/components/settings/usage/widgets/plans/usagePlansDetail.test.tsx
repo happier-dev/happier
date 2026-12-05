@@ -1170,9 +1170,9 @@ it('keeps the reported reset when pace has no window and labels a truly expired 
   expect.soft(screen.getTextContent()).toContain(t('connectedServicesCollection.meterResetsIn', { time: '' }).trim());
   expect.soft(screen.getTextContent()).not.toContain(t('usage.board.plans.paceUnknownWindow'));
   expect(screen.findAllByType(BurnUpChart)).toHaveLength(0);
-  expectProjectionRowReading(screen, 'proj.window.reset.weekly', 'caption', ['Weekly', '70% left', '23h']);
+  expectProjectionRowReading(screen, 'proj.window.reset.weekly', 'caption', ['Weekly', '23h']);
   expectProjectionRowReading(screen, 'proj.window.expired.weekly', 'freshness', [
-    'Weekly', '40% left', '23h', expiredText, t('usage.board.plans.cellStale', { time: formatMoment(now - 2 * HOUR, now) }),
+    'Weekly', '23h', expiredText, t('usage.board.plans.cellStale', { time: formatMoment(now - 2 * HOUR, now) }),
   ]);
 });
 
@@ -1197,14 +1197,14 @@ it('counts a used-up window by its value, even when its reading is past the read
   expect(screen.findByTestId('proj.window.spent.weekly')).toBeTruthy();
   expect(screen.findByTestId('proj.window.spent.weekly.freshness')).toBeTruthy();
   expectProjectionRowReading(screen, 'proj.window.spent.weekly', 'freshness', [
-    'Weekly', '0% left', t('usage.board.plans.cellUsedUp'), t('usage.board.plans.cellStale', { time: formatMoment(now - 2 * 60_000, now) }),
+    'Weekly', t('usage.board.plans.cellUsedUp'), t('usage.board.plans.cellStale', { time: formatMoment(now - 2 * 60_000, now) }),
   ]);
   expect(screen.findByTestId('proj.usedUp')).toBeFalsy();
   // Its reset has passed, so the old 0% says nothing about now: it stays listed with its age.
   expect(screen.findByTestId('proj.window.renewed.weekly')).toBeTruthy();
 });
 
-it('keeps the old value and reset after a retained comparison expires', async () => {
+it('keeps the reset and freshness after a retained comparison expires', async () => {
   const now = Date.now();
   const observedAt = now - 4 * 60_000;
   const resetAtMs = now + DAY;
@@ -1229,8 +1229,8 @@ it('keeps the old value and reset after a retained comparison expires', async ()
   // The one reading's age is said once under the list (82B B3).
   expect.soft(text).toContain(t('usage.board.plans.cellStale', { time: formatMoment(observedAt, now) }));
   expect.soft(text).toContain(t('connectedServicesCollection.meterResetsIn', { time: '' }).trim());
-  expect.soft(text).toContain('1%');
-  expect(text).toContain('99%');
+  expect.soft(text).not.toContain('1%');
+  expect(text).not.toContain('99%');
 });
 
 it.each([
@@ -1265,11 +1265,16 @@ it.each([
   // Too narrow for the projection beside the bar: the row stacks, so its words are never cut.
   expect(meter('weekly').props.layout).toBe('stacked');
   expectProjectionRowReading(screen, 'proj.window.work.daily', 'caption', [
-    'Daily', '90% left', '3h', t(causeKey),
+    'Daily', '3h', t(causeKey),
   ]);
   expectProjectionRowReading(screen, 'proj.window.work.weekly', 'caption', [
-    'Weekly', '70% left', t('usage.board.plans.projectionAtReset', { percent: '40%' }), '23h',
+    'Weekly', t('usage.board.plans.projectionAtReset', { percent: '40%' }), '23h',
   ]);
+  expect(screen.getTextContent()).not.toContain('70% left');
+  expect(screen.getTextContent()).not.toContain('90% left');
+  expect(screen.findHostByTestId('proj.window.work.weekly')!.props.accessibilityLabel).not.toContain('70% left');
+  const datum = screen.findAllByType(ChartDatum).find(node => node.props.testID === 'proj.window.work.weekly.datum');
+  expect(datum?.props.datum.value).toBe(t('usage.board.plans.projectionAtReset', { percent: '40%' }));
 });
 
 it.each([
@@ -1301,7 +1306,8 @@ it.each([
       : widgets);
     expect(screen.findHostByTestId('proj.window.work.weekly') !== null).toBe(observed);
     expect(screen.findHostByTestId('fit.plan.work') !== null).toBe(observed);
-    if (observed) expect(spokenPlanText(screen.findHostByTestId('proj.projections')!).join(' ')).toContain('70% left');
+    if (observed) expect(spokenPlanText(screen.findHostByTestId('proj.projections')!).join(' '))
+      .toContain(t('usage.board.plans.projectionAtReset', { percent: '40%' }));
     if (!observed) expect(screen.findHostByTestId('fit.once')).toBeTruthy();
     for (const [bodyId, promise, showsPromise] of [
       ['proj.projections', t('usage.board.plans.projectionsNoneConnected'), onUsagePage && !observed],

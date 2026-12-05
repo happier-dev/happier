@@ -58,6 +58,8 @@ export type UsageMeterRowProps = Readonly<{
      * row draws no bar at all rather than an empty one that would read as exhausted.
      */
     amount?: string | null;
+    /** The caller presents its own reading while retaining the current percentage as meter geometry. */
+    hideRemaining?: boolean;
     /** The provider estimated the value: it reads "~58% left". */
     estimated?: boolean;
     /**
@@ -85,7 +87,7 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
     const amountMode = props.amount !== undefined;
     const valueKnown = amountMode ? props.amount !== null : left !== null;
     const reported = amountMode ? props.amount ?? null : left;
-    const value = reported === null
+    const value = props.hideRemaining ? '' : reported === null
         ? t('common.unavailable')
         : props.estimated ? t('connectedServicesCollection.meterEstimated', { value: reported }) : reported;
     const viewed = useHostActivelyViewed();
@@ -116,11 +118,15 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
     }) : null;
     const baseAccessibilityLabel = props.loading
         ? props.label
+        : props.hideRemaining
+        ? [props.label, resetAt].filter(Boolean).join(', ')
         : !amountMode && remaining !== null && countdown
         ? [props.label, ACCOUNT_BLOCK_GAUGE_LABEL_FORMATTER.remainingWithReset({ percent: `${remaining}%`, reset: countdown }), props.resetText].filter(Boolean).join(', ')
         : `${props.label}, ${value}${resetAt ? `, ${resetAt}` : ''}`;
     const accessibilityLabel = paceLabel ? `${baseAccessibilityLabel}; ${paceLabel}` : baseAccessibilityLabel;
-    const wideAccessibilityLabel = !props.loading && (amountMode || remaining === null || !countdown)
+    const wideAccessibilityLabel = !props.loading && props.hideRemaining
+        ? [props.label, wideResetAt, paceLabel].filter(Boolean).join(', ')
+        : !props.loading && (amountMode || remaining === null || !countdown)
         ? `${props.label}, ${value}${wideResetAt ? `, ${wideResetAt}` : ''}${paceLabel ? `; ${paceLabel}` : ''}`
         : accessibilityLabel;
     const row = <PresentationUsageMeterRow theme={presentationTheme} label={props.label} remainingPct={remaining}

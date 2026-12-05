@@ -860,11 +860,12 @@ const ProjectionRow = React.memo(function ProjectionRow(
     props.staleAtMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(props.staleAtMs, nowMs) }) : null]
     .filter(Boolean).join(' · ');
   const projection = !expired && statement.kind === 'at_reset' ? statement.text : '';
-  const locale = getPreferredLanguage();
-  const exact = window.remainingFraction === null ? null : formatHappierDataExactShare(window.remainingFraction, locale);
-  const value = exact === null ? t('common.unavailable') : t('usage.board.plans.cellLeft', { percent: exact });
-  const reported = window.estimated && exact !== null ? t('connectedServicesCollection.meterEstimated', { value }) : value;
-  const captionReading = caption;
+  const pace = window.pace;
+  const detail = pace && statement.kind === 'at_reset'
+    ? t('usage.board.plans.projectionAtReset', {
+        percent: formatHappierDataExactShare(pace.projectedRemainingFraction, getPreferredLanguage()),
+      })
+    : statement.text;
   const visual = (
     <UsageMeterRow
       testID={props.testID}
@@ -877,22 +878,22 @@ const ProjectionRow = React.memo(function ProjectionRow(
       resetsAt={window.resetAtMs}
       tone={expired ? 'neutral' : window.tone}
       now={nowMs}
-      estimated={window.estimated}
+      hideRemaining
       size={props.stacked ? 'default' : 'wide'}
       layout={props.stacked ? 'stacked' : 'inline'}
       resetText={projection}
       pace={window.pace ?? undefined}
     />
   );
-  const row = exact === null || !window.pace && formatPlanPercent(window.remainingFraction!).includes(exact) ? visual
-    : <ChartDatum testID={`${props.testID}.datum`} datum={{ keyboard: false, label, value,
-      subtitle: [window.pace ? t('usage.board.plans.estimatedFrom', { count: window.pace.sampleCount }) : null,
-        window.pace ? `${t('usage.board.plans.projectionUsedAtReset')} · ${formatHappierDataExactShare(window.pace.projectedUsedFraction, locale)}` : null,
-        window.resetAtMs === null ? null : formatMoment(window.resetAtMs, nowMs), statusText].filter(Boolean).join(' · ') }}>
+  const row = pace && (statement.kind === 'at_reset' || statement.kind === 'depletes')
+    ? <ChartDatum testID={`${props.testID}.datum`} datum={{ keyboard: false, label, value: detail,
+      subtitle: [t('usage.board.plans.estimatedFrom', { count: pace.sampleCount }),
+        window.resetAtMs === null ? null : formatMoment(window.resetAtMs, nowMs)].filter(Boolean).join(' · ') }}>
       <View>{visual}</View>
-    </ChartDatum>;
+    </ChartDatum>
+    : visual;
   // The exact tooltip is pointer-only. Expose one reading for the meter and its caption in either row shape.
-  return <View accessible role="group" accessibilityLabel={[label, reported, statement.kind === 'depletes' ? statement.text : projection, captionReading].filter(Boolean).join(' · ')}>
+  return <View accessible role="group" accessibilityLabel={[label, statement.kind === 'depletes' ? statement.text : projection, caption].filter(Boolean).join(' · ')}>
     <View style={styles.windowRow} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
       {row}
       {caption ? <Text testID={props.staleAtMs !== null ? `${props.testID}.freshness` : `${props.testID}.caption`}
