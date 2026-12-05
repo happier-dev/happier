@@ -372,6 +372,7 @@ import type { AgentProviderCatalogObservationService } from '@/providers/probe/a
 
 import type { DaemonToServerEvents, ServerToDaemonEvents } from './machine/socketTypes';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { SessionPendingActivationCoalescedHintV1Schema } from '@happier-dev/protocol/sessions/board/changeHint';
 import { isMachineProjectionChangeKindV1, readAuthoritativeSessionDeletionChangeV1, readSessionTranscriptChangeHintV1, readSessionTranscriptRevisedV1, readSessionFollowSourceChangedV1, readSessionFollowReceiverAvailabilityChangedV1, readSessionMemoryInputsChangedV1, readSessionMemoryPushedFactsV1, TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import {
     registerMachineRpcHandlers,
@@ -700,7 +701,7 @@ function readSocketConnectErrorDiagnostic(error: unknown): Readonly<{
 }
 
 type SessionFollowSourceInvalidation = Readonly<{ full: boolean; workflowRunIds: readonly string[]; discussionIds?: readonly string[];
-    receiverSessionIds?: readonly string[]; continuityReset?: true }>;
+    receiverSessionIds?: readonly string[]; continuityReset?: true; replayedReceivers?: true; receiverContinuityLost?: true }>;
 
 function readMachineSocketRetirementReason(error: unknown): 'replaced' | 'revoked' | null {
     const record = asRecord(error);
@@ -4248,6 +4249,7 @@ export class ApiMachineClient {
             try {
                 await Promise.resolve(listener(hint));
             } catch (error) {
+                if (hint.source === 'changes') throw error;
                 logger.warn('[API MACHINE] Pending session activation listener failed; Pending custody retained', {
                     sessionId: hint.sessionId,
                     requestId: hint.requestId,
@@ -7506,7 +7508,7 @@ export class ApiMachineClient {
                 }
 
                 if (result.status === 'cursor-gone') {
-                    void this.notifySessionFollowRulesChanged({ full: true, workflowRunIds: [], continuityReset: true });
+                    await this.notifySessionFollowRulesChanged({ full: true, workflowRunIds: [], continuityReset: true, receiverContinuityLost: true });
                     publishSessionFollowWakeInvalidation();
                     this.applyResourceSessionAccessWitness({ accountId });
                     signal.throwIfAborted();
@@ -7558,6 +7560,9 @@ export class ApiMachineClient {
                     // On reconnect, fall back to a snapshot refresh.
                     const changesEndpointUnavailable = asRecord(result.error)?.status === 404;
                     if (changesEndpointUnavailable) {
+                        if (opts.reason !== 'live') {
+                            await this.notifySessionFollowRulesChanged({ full: false, workflowRunIds: [], receiverContinuityLost: true });
+                        }
                         this.applyResourceSessionAccessWitness({ accountId });
                         signal.throwIfAborted();
                         // Older Homes only have the snapshot route for these invalidations.
@@ -7617,18 +7622,19 @@ export class ApiMachineClient {
                     // the existing canonical reread behavior.
                     return hint?.changes.readState === true && hint.changes.resource !== true ? [] : [change.entityId];
                 });
-                // Reconnect replays retained demand hints, not pending work.
-                // The daemon's Account-scoped pending-receiver read owns that
-                // recovery. Keep the operation reason across every feed page;
-                // `reason` becomes live after the first page for projections.
-                const receiverSessionIds = opts.reason === 'live' ? changes.flatMap(change => {
+                // The manager notice owner consumes retained relation changes.
+                // Follow's reconnect Pending read still owns Follow work recovery.
+                const receiverSessionIds = changes.flatMap(change => {
                     const receiver = readSessionFollowReceiverChangeV1(change);
                     return receiver === null ? [] : [receiver];
-                }) : [];
+                });
                 if (followSourcesFull || workflowRunIds.length || discussionIds.length || receiverSessionIds.length)
                     await this.notifySessionFollowRulesChanged({ full: followSourcesFull, workflowRunIds, discussionIds,
                         ...(reason !== 'live' ? { continuityReset: true as const } : {}),
-                        ...(receiverSessionIds.length ? { receiverSessionIds } : {}) });
+                        ...(receiverSessionIds.length ? {
+                            receiverSessionIds,
+                            ...(opts.reason !== 'live' ? { replayedReceivers: true as const } : {}),
+                        } : {}) });
                 if (reason !== 'live' || pageFull) {
                     publishSessionFollowWakeInvalidation();
                 } else {
@@ -7747,15 +7753,19 @@ export class ApiMachineClient {
                 ));
                 const hasTeamCredentialMaterialChange = changes.some(change => change.kind === 'account'
                     && change.entityId === TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1);
+                const unavailableSessions = new Set((result.response.sessionAccessWitness?.entries ?? [])
+                    .filter(entry => entry.status === 'unavailable').map(entry => entry.sessionId));
                 const pendingActivationHints = changes.flatMap((change): PendingSessionActivationHintNotification[] => {
-                    if (change.kind !== 'session') return [];
+                    if (change.kind !== 'session' || unavailableSessions.has(change.entityId)
+                        || readAuthoritativeSessionDeletionChangeV1(change)) return [];
                     const hint = asRecord(change.hint);
                     if (!hint) return [];
-                    const requestId = typeof hint.pendingActivationRequestId === 'string'
-                        ? hint.pendingActivationRequestId.trim()
-                        : '';
+                    const retained = SessionPendingActivationCoalescedHintV1Schema.safeParse(hint.pendingActivationHint);
+                    if (retained.success && (retained.data.afterCursor <= after || retained.data.afterCursor > change.cursor)) return [];
+                    const requestId = retained.success ? retained.data.requestId.trim()
+                        : typeof hint.pendingActivationRequestId === 'string' ? hint.pendingActivationRequestId.trim() : '';
                     const sessionId = change.entityId.trim();
-                    const pendingVersion = hint.pendingVersion;
+                    const pendingVersion = retained.success ? retained.data.pendingVersion : hint.pendingVersion;
                     if (
                         !requestId
                         || !sessionId
@@ -7911,8 +7921,7 @@ export class ApiMachineClient {
                 }
                 const removedSessionIds = new Set([
                     ...deletedSessionChangeNotifications.map(change => change.sessionId),
-                    ...(result.response.sessionAccessWitness?.entries ?? [])
-                        .filter(entry => entry.status === 'unavailable').map(entry => entry.sessionId),
+                    ...unavailableSessions,
                 ]);
                 const sessionChanges = new Map<(typeof changes)[number], SessionChangeNotification>();
                 if (this.sessionChangePageListeners.size || this.sessionChangeListeners.size) {

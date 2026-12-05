@@ -52,6 +52,35 @@ describe("v2 session list publication privacy (SQLite integration)", () => {
         );
     }
 
+    it('pages only the Account owner’s waiting activation authorizations for reconnect recovery', async () => {
+        const [owner, other] = await Promise.all(['owner', 'other'].map(label => db.account.create({ data: {
+            publicKey: `pending-recovery-${label}-${crypto.randomUUID()}`, encryptionMode: 'plain',
+        } })));
+        const create = (accountId: string, label: string, time: number, waiting: boolean) => db.session.create({ data: {
+            accountId, tag: `pending-recovery-${label}`, encryptionMode: 'plain', metadataLayoutVersion: 1,
+            metadata: SHARED_METADATA, ownerMetadata: PLAIN_OWNER_METADATA, lastActiveAt: new Date(time),
+            meaningfulActivityAt: new Date(time),
+            ...(waiting ? { pendingActivationStatus: 'waiting', pendingActivationRequestId: label,
+                pendingActivationRequestedAt: new Date(time) } : {}),
+        } });
+        const first = await create(owner.id, 'first', 2_000, true);
+        const second = await create(owner.id, 'second', 1_000, true);
+        await create(owner.id, 'ordinary', 4_000, false);
+        await create(other.id, 'unowned', 3_000, true);
+        await withApp(async app => {
+            const headers = { 'x-test-user-id': owner.id, 'x-happier-account-stored-content-protocol': '4' };
+            const page = await app.inject({ method: 'GET', url: '/v2/sessions?pendingActivation=waiting&limit=1', headers });
+            expect(page.statusCode).toBe(200);
+            expect(page.json()).toMatchObject({ sessions: [{ id: first.id,
+                pendingActivationAuthorization: { status: 'waiting', requestId: 'first' } }], hasNext: true });
+            const cursor = page.json().nextCursor as string;
+            const later = await app.inject({ method: 'GET', headers,
+                url: `/v2/sessions?pendingActivation=waiting&limit=1&cursor=${encodeURIComponent(cursor)}` });
+            expect(later.statusCode).toBe(200);
+            expect(later.json()).toMatchObject({ sessions: [{ id: second.id }], hasNext: false });
+        });
+    });
+
     it('orders list and exact Session observations by the committed Account cursor', async () => {
         const owner = await db.account.create({ data: {
             publicKey: `snapshot-order-${crypto.randomUUID()}`, encryptionMode: 'plain', seq: 10,

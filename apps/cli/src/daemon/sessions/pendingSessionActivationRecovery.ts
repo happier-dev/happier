@@ -1,16 +1,14 @@
 import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
-import { fetchSessionsPage as fetchSessionsPageDefault } from '@/session/transport/http/sessionsHttp';
-import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
-import type { RawSessionListRow } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionById, fetchSessionListPage, type RawCompactSessionListRow } from '@/session/transport/http/sessionsHttp';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { reportPendingSessionActivationFailure } from '@/api/session/pendingActivationTransport';
 import type { AdmittedRequesterSessionBootstrap, RequesterSessionCredentialBinding, RequesterSessionRuntimeContext,
   ResolveRequesterSessionRuntimeContext, ReleaseRequesterSessionRuntimeContext, RequesterSessionRecoveryRefusal,
   RequesterPendingSessionBootstrapRecovery } from '../sessionEncryption/requesterSessionCredentials';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
-import { activatePendingInactiveSession, type PendingInactiveSessionActivationRejected, type PendingSessionResumePort } from './activatePendingInactiveSession';
+import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected, type PendingSessionResumePort } from './activatePendingInactiveSession';
 import { logger } from '@/utils/logger';
 
 export type PendingSessionActivationInput = Readonly<{
@@ -56,6 +54,7 @@ export async function activateRequesterPendingSession(params: Readonly<{
       onActivationRejected: params.onActivationRejected,
       spawnSessionForInternalResume: (options, pendingActivation) => params.spawnSessionForInternalResume({ ...options, requesterSessionBootstrap: bootstrap,
         requesterSessionRuntimeContext: context }, pendingActivation) });
+    if (hint?.source === 'changes') assertPendingActivationReceiptApplied(result);
     if (result.status === 'rejected') logger.warn('[DAEMON RUN] Requester Pending activation rejected; custody retained', {
       sessionId: current.sessionId, requestId: current.requestId, reason: result.reason, failureDetails: result.failureDetails,
     });
@@ -139,59 +138,56 @@ function isOwnedSessionForPendingActivation(
   return readSessionAccessProjectionRoleV1(session) === 'owner';
 }
 
+type ReadPendingActivationPage = (input: Parameters<typeof fetchSessionListPage>[0]) => Promise<Readonly<{
+  sessions: readonly (Pick<RawCompactSessionListRow,
+    'id' | 'effectiveAccess' | 'share' | 'pendingActivationAuthorization' | 'pendingVersion'>
+    & Partial<Pick<RawCompactSessionListRow, 'metadataLayoutVersion'>>)[];
+  nextCursor: string | null;
+  hasNext: boolean;
+}>>;
+
 export async function recoverPendingSessionActivations(params: Readonly<{
   token: string;
   activate: (input: PendingSessionActivationInput) => Promise<void>;
   warn: (message: string, input: PendingSessionActivationInput, error: unknown) => void;
-  fetchSessionsPage?: typeof fetchSessionsPageDefault;
-  visitOwnedSession?: (sessionId: string, session: RawSessionListRow) => Promise<void>;
-  visitOwnedSessions?: (sessions: readonly RawSessionListRow[]) => Promise<void>;
+  fetchSessionsPage?: ReadPendingActivationPage;
+  signal?: AbortSignal;
 }>): Promise<void> {
-  const fetchSessionsPage = params.fetchSessionsPage ?? fetchSessionsPageDefault;
+  const fetchPage = params.fetchSessionsPage ?? fetchSessionListPage;
   let cursor: string | undefined;
   const seenCursors = new Set<string>();
   const recoveries: Promise<void>[] = [];
-  const ownedSessions: RawSessionListRow[] = [];
-  const visitFailures: unknown[] = [];
   try {
     while (true) {
-      const page = await fetchSessionsPage({
+      params.signal?.throwIfAborted();
+      const page = await fetchPage({
         token: params.token,
         limit: 200,
+        pendingActivation: 'waiting',
         ...(cursor ? { cursor } : {}),
+        ...(params.signal ? { signal: params.signal } : {}),
       });
       for (const session of page.sessions) {
-        if (!isOwnedSessionForPendingActivation(session)) continue;
-        ownedSessions.push(session);
-        // Each Session retains its own Pending recovery and activation order;
-        // its startup must not hold discovery or recovery of another Session.
-        recoveries.push((async () => {
-          // Follow discovers its own Account work set in visitOwnedSessions;
-          // it does not require an authored Pending row on a dormant receiver.
-          await params.visitOwnedSession?.(session.id, session);
-          const authorization = session.pendingActivationAuthorization;
-          if (!authorization || authorization.status !== 'waiting') return;
-          const input: PendingSessionActivationInput = {
-            sessionId: session.id,
-            requestId: authorization.requestId,
-            pendingVersion: typeof session.pendingVersion === 'number' ? session.pendingVersion : 0,
-            source: 'scan',
-          };
-          await params.activate(input).catch((error) => {
-            params.warn('Pending session activation reconnect item failed; waiting custody retained', input, error);
-          });
-        })().catch(error => { visitFailures.push(error); }));
+        params.signal?.throwIfAborted();
+        const authorization = session.pendingActivationAuthorization;
+        if (authorization?.status !== 'waiting' || !isOwnedSessionForPendingActivation(session)) continue;
+        const input: PendingSessionActivationInput = {
+          sessionId: session.id,
+          requestId: authorization.requestId,
+          pendingVersion: session.pendingVersion ?? 0,
+          source: 'scan',
+        };
+        // One Session's startup does not hold discovery of another Session.
+        recoveries.push(params.activate(input).catch(error => {
+          params.warn('Pending session activation reconnect item failed; waiting custody retained', input, error);
+        }));
       }
       if (!page.hasNext || !page.nextCursor || seenCursors.has(page.nextCursor)) break;
       seenCursors.add(page.nextCursor);
       cursor = page.nextCursor;
     }
   } finally {
-    await Promise.all([
-      ...recoveries,
-      params.visitOwnedSessions?.(ownedSessions),
-    ]);
-    if (visitFailures.length > 0) throw visitFailures[0];
+    await Promise.all(recoveries);
   }
 }
 
@@ -199,9 +195,8 @@ export function createPendingSessionActivationRecovery(params: Readonly<{
   token: string;
   activate: (input: PendingSessionActivationInput, retryAfterEndpointPublication?: Promise<boolean>) => Promise<void>;
   warn: (message: string, input: PendingSessionActivationInput, error: unknown) => void;
-  fetchSessionsPage?: typeof fetchSessionsPageDefault;
-  visitOwnedSession?: (sessionId: string, session: RawSessionListRow) => Promise<void>;
-  visitOwnedSessions?: (sessions: readonly RawSessionListRow[]) => Promise<void>;
+  fetchSessionsPage?: ReadPendingActivationPage;
+  signal?: AbortSignal;
   /** Host composition discovers protected refs and admitted installation-sealed Pending birth. */
   recoverRequesterSessions?: (retryAfterEndpointPublication?: Promise<boolean>) => Promise<void>;
 }>): Readonly<{

@@ -5,7 +5,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createAccountEncryptionCurrentnessFixture, createCompactSessionListRowFixture, createSessionReadBatchResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
-import { createPendingSessionActivationRecovery } from '../../sessions/pendingSessionActivationRecovery';
+import { fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
 import { createInactiveUsageLimitRecoveryCheckOwner } from './inactiveUsageLimitRecoveryCheckOwner';
 
 const sessionId = 'c123456789012345678901234';
@@ -82,10 +82,10 @@ function fixture(options: Readonly<{ unrelatedRows?: number }> = {}) {
     }) }),
     runCheckNow: (currentSessionId: string) => machine.invokeLocal(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, { sessionId: currentSessionId }),
   });
-  const reconnect = createPendingSessionActivationRecovery({ token: 'fixture-token', activate: async () => {},
-    warn: (_message, _input, error) => { throw error; },
-    visitOwnedSessions: async sessions => await owner.restoreSessions({ ...restoreInput(), sessions }),
-  });
+  const reconnect = { recoverAfterConnect: async (signal?: AbortSignal) => {
+    const { sessions } = await fetchSessionsPage({ token: 'fixture-token' });
+    await owner.restoreSessions({ ...restoreInput(), sessions, signal });
+  } };
   return { owner, scheduler, reconnect, wakes: () => wakes,
     currentnessReads: () => currentnessReads, exactSessionReads: () => exactSessionReads,
     setNow: (next: number) => { nowMs = next; },
@@ -134,6 +134,21 @@ it('restores ordinary waiting recovery through the owner reconnect scan and regi
   } finally { f.scheduler.dispose(); }
 });
 
+it('preempts the startup scan independently of waits already restored', async () => {
+  const f = fixture();
+  try {
+    await f.reconnect.recoverAfterConnect(AbortSignal.abort());
+    expect(f.owner.hasRunner(sessionId)).toBe(false);
+    expect(f.currentnessReads()).toBe(0);
+    const attempt = new AbortController();
+    await f.reconnect.recoverAfterConnect(attempt.signal);
+    expect(f.owner.hasRunner(sessionId)).toBe(true);
+    attempt.abort();
+    await f.scheduler.wake({ sessionId, reason: 'check_now' });
+    expect(f.wakes()).toBe(1);
+  } finally { f.scheduler.dispose(); }
+});
+
 it('finishes a restored admitted wait after the feature is disabled', async () => {
   const f = fixture();
   try {
@@ -157,8 +172,11 @@ it('parks a failed admitted read without polling and resumes on reconnect availa
     expect(vi.getTimerCount()).toBe(0);
     f.available();
     f.setNow(10_000);
-    await f.reconnect.recoverAfterConnect();
+    const currentnessReads = f.currentnessReads();
+    await f.owner.retryParkedWaits(f.scheduler);
     expect(f.wakes()).toBe(1);
+    expect(f.currentnessReads() - currentnessReads).toBe(1);
+
   } finally { f.scheduler.dispose(); vi.useRealTimers(); }
 });
 

@@ -33,8 +33,15 @@ export function readSessionSystemRecordChangeV1(change: Readonly<{ kind: string;
 }
 
 const sequence = z.number().check(z.int(), z.minimum(0));
+// An already published Pending request survives coalescing on the same Account and Session.
+export const SessionPendingActivationCoalescedHintV1Schema = z.strictObject({
+  requestId: z.string().check(z.minLength(1)),
+  pendingVersion: sequence,
+  afterCursor: z.number().check(z.int(), z.minimum(1)),
+});
 // Publication and HTTP projection enrich known row facts without changing physical records.
 const rowHintFacts = {
+  pendingActivationHint: z.optional(SessionPendingActivationCoalescedHintV1Schema),
   pendingExecutionRunIds: z.optional(z.array(ExecutionRunIdSchema)),
   teamSharedResourcesAffect: z.optional(z.literal(false)),
   teamSharedResourcesUnchangedSinceCursor: z.optional(sequence),

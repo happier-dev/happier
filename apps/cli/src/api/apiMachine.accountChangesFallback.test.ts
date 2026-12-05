@@ -2,6 +2,7 @@ import '@/testkit/async/mockNodeTimers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { buildSessionFollowReceiverChangeEntityIdV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { emptyPromptLibraryRecordV1, readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import * as persistence from '@/persistence';
@@ -201,6 +202,106 @@ describe('ApiMachineClient Account changes fallbacks', () => {
             if (previous) setActiveAccountSettingsSnapshot(previous);
             if (previousFlag === undefined) delete process.env.HAPPY_ENABLE_V2_CHANGES;
             else process.env.HAPPY_ENABLE_V2_CHANGES = previousFlag;
+        }
+    });
+
+    it('replays exact receiver changes before acknowledging the Account page', async () => {
+        const previous = getActiveAccountSettingsSnapshot();
+        const accountId = 'receiver-replay-account';
+        const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
+        vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+        const acknowledge = vi.spyOn(persistence, 'writeAccountChangesCursor').mockResolvedValue(undefined);
+        clearActiveAccountSettingsSnapshot();
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+        const machine: Machine = { id: 'receiver-replay-machine', encryptionMode: 'plain', metadata: null,
+            metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+        bindApiSessionSocketMock(mockIo, createApiSessionSocketStub());
+        const receiver = 'updated-receiver';
+        axiosGet.mockImplementation(async (url: string) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+            if (path === '/v2/changes') return { status: 200, data: { nextCursor: 2, changes: [
+                { cursor: 1, kind: 'account', entityId: buildSessionFollowReceiverChangeEntityIdV1(receiver), changedAt: 1 },
+                { cursor: 2, kind: 'account', entityId: 'other-account-change', changedAt: 2 },
+            ] } };
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+                mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+            if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
+            return { status: 404, data: {} };
+        });
+        const client = new ApiMachineClient(credentials.token, machine, undefined, { loadMachine: async () => machine });
+        const seen: unknown[] = [];
+        let unavailable = true;
+        client.onConnectedServicesProjection(async () => {});
+        client.onSessionFollowRulesChanged(change => {
+            if (!change?.receiverSessionIds) return;
+            seen.push(change);
+            if (unavailable) throw new Error('recipient_temporarily_unavailable');
+        });
+        const sync = () => (client as unknown as { syncChangesOnConnect(options: { reason: 'reconnect' }): Promise<void> })
+            .syncChangesOnConnect({ reason: 'reconnect' });
+        try {
+            await expect(sync()).rejects.toThrow('recipient_temporarily_unavailable');
+            expect(acknowledge).not.toHaveBeenCalled();
+            unavailable = false;
+            await sync();
+            expect(seen).toEqual(Array(2).fill({ full: true, workflowRunIds: [], discussionIds: [],
+                continuityReset: true, receiverSessionIds: [receiver], replayedReceivers: true }));
+            expect(acknowledge).toHaveBeenCalledOnce();
+            expect(acknowledge).toHaveBeenCalledWith(accountId, 2);
+        } finally {
+            await client.shutdown();
+            clearActiveAccountSettingsSnapshot();
+            if (previous) setActiveAccountSettingsSnapshot(previous);
+        }
+    });
+
+    it('retries an unconsumed Pending receipt and skips it when the same Session moves again', async () => {
+        const previous = getActiveAccountSettingsSnapshot();
+        const accountId = 'pending-receipt-account';
+        const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
+        vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+        let cursor = 0;
+        vi.spyOn(persistence, 'readAccountChangesCursor').mockImplementation(async () => cursor);
+        const acknowledge = vi.spyOn(persistence, 'writeAccountChangesCursor').mockImplementation(async (_, next) => { cursor = next; });
+        clearActiveAccountSettingsSnapshot();
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 7,
+            loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) });
+        const machine: Machine = { id: 'pending-receipt-machine', encryptionMode: 'plain', metadata: null,
+            metadataVersion: 0, daemonState: null, daemonStateVersion: 0 };
+        bindApiSessionSocketMock(mockIo, createApiSessionSocketStub());
+        let nextCursor = 3;
+        axiosGet.mockImplementation(async (url: string) => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/profile') return { status: 200, data: { id: accountId } };
+            if (path === '/v2/changes') return { status: 200, data: { nextCursor, changes: [
+                { cursor: nextCursor, kind: 'session', entityId: 'activation-session', changedAt: 1,
+                    hint: { metadataVersion: nextCursor, pendingActivationHint: { requestId: 'request', pendingVersion: 7, afterCursor: 2 } } },
+            ] } };
+            return { status: 404, data: {} };
+        });
+        const client = new ApiMachineClient(credentials.token, machine);
+        const activate = vi.fn().mockRejectedValueOnce(new Error('Pending activation unavailable')).mockResolvedValue(undefined);
+        client.onPendingSessionActivationHint(activate);
+        const sync = () => (client as unknown as { syncChangesOnConnect(options: { reason: 'live' }): Promise<void> })
+            .syncChangesOnConnect({ reason: 'live' });
+        try {
+            await expect(sync()).rejects.toThrow('Pending activation unavailable');
+            expect(acknowledge).not.toHaveBeenCalled();
+            await sync();
+            expect(activate).toHaveBeenLastCalledWith({
+                sessionId: 'activation-session', requestId: 'request', pendingVersion: 7, source: 'changes',
+            });
+            expect(cursor).toBe(3);
+            nextCursor = 4;
+            await sync();
+            expect(activate).toHaveBeenCalledTimes(2);
+            expect(cursor).toBe(4);
+        } finally {
+            await client.shutdown();
+            clearActiveAccountSettingsSnapshot();
+            if (previous) setActiveAccountSettingsSnapshot(previous);
         }
     });
 

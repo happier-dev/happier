@@ -42,6 +42,13 @@ type PendingInactiveSessionActivationResult =
         | 'spawn-rejected';
     }>;
 
+export function assertPendingActivationReceiptApplied(result: PendingInactiveSessionActivationResult): void {
+  if (result.status === 'not-needed'
+    && (result.reason === 'snapshot-stale' || result.reason === 'spawn-retryable' || result.reason === 'spawn-ambiguous')) {
+    throw new Error(`pending_activation_${result.reason}`);
+  }
+}
+
 export type PendingInactiveSessionActivationRejected = Readonly<{
   sessionId: string;
   reason: Extract<PendingInactiveSessionActivationResult, { status: 'rejected' }>['reason'];

@@ -1326,6 +1326,7 @@ export async function fetchSessionListPage(params: Readonly<{
   limit?: number;
   activeOnly?: boolean;
   archivedOnly?: boolean;
+  pendingActivation?: 'waiting';
   signal?: AbortSignal;
   observeHttp?: SessionReadHttpObserver;
   requestOrigin?: RequestOriginDeclaration;
@@ -1350,12 +1351,17 @@ export async function fetchSessionListPage(params: Readonly<{
     throw new Error('Cannot combine activeOnly and archivedOnly');
   }
 
+  if (params.pendingActivation && (params.activeOnly || params.archivedOnly)) {
+    throw new Error('Pending activation requires ordinary Session pagination');
+  }
+
   const path = params.activeOnly ? '/v2/sessions/active' : params.archivedOnly ? '/v2/sessions/archived' : '/v2/sessions';
   const query = new URLSearchParams();
   if (params.activeOnly) {
     if (limit) query.set('limit', String(limit));
   } else {
     if (params.cursor) query.set('cursor', params.cursor);
+    if (params.pendingActivation) query.set('pendingActivation', params.pendingActivation);
     if (limit) query.set('limit', String(limit));
   }
   const queryString = query.toString();

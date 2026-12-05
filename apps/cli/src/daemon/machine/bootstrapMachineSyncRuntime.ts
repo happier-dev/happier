@@ -1,5 +1,8 @@
 import fs from 'fs/promises';
 import { reconcileSessionManagerNotice } from '../sessions/sessionManagerNotice';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
+import type { SessionLaunchActivity } from '../spawn/spawnRequestCoalescer';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { projectDeploymentReceiptInvalidationsForHost } from '@/deployments/receiptEventInvalidation';
 import { projectAccountEntitiesInvalidationForHost } from '@/daemon/events/accountEntityInvalidation';
@@ -9,6 +12,7 @@ import type { DaemonShutdownSource } from '../lifecycle/shutdown';
 import os from 'os';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 import { readLocalHostIdentity } from '@happier-dev/cli-common/process';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
@@ -59,7 +63,7 @@ import type { MachineTransferChannel } from '@/machines/transfer/serverRoutedTra
 import { ApiClient } from '@/api/api';
 import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
-import { activatePendingInactiveSession, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
+import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
 import { fetchInactiveSessionFollowObservations } from '@/session/transport/http/sessionFollowInactiveObservationsHttp';
 import { createDiscussionFollowInputIntake } from '@/agent/runtime/session/follow/discussionFollowInput';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -675,6 +679,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   connectedServiceQuotasLoopHandle: ConnectedServiceQuotasLoopHandle | null;
   publicProfileRefreshHandle?: import('../lifecycle/singleFlightIntervalLoop').SingleFlightIntervalLoopHandle | null;
   daemonServerWorkScheduler: DaemonServerWorkScheduler;
+  sessionLaunchActivity?: SessionLaunchActivity;
   retryTemporaryThrottleNow?: (input: Readonly<{ sessionId: string }>) => Promise<unknown> | unknown;
   readTemporaryThrottleRecovery?: (sessionId: string) => Readonly<{ issueFingerprint: string; armedAtMs: number }> | null;
   cancelTemporaryThrottleRecovery?: (input: Readonly<{ sessionId: string; issueFingerprint?: string; armedAtMs?: number }>) => Promise<unknown> | unknown;
@@ -1787,6 +1792,8 @@ export async function bootstrapMachineSyncRuntime(
       });
     }
 
+    let recoverFollowReceiversAfterConnect = async (): Promise<void> => {};
+    let recoverLegacySessionStateAfterStartup = (): void => {};
     let recoverPendingSessionActivationsAfterConnect = async (_retryAfterEndpointPublication?: Promise<boolean>): Promise<void> => {};
     if (storedCredentials) {
       const credentials = storedCredentials;
@@ -1798,13 +1805,12 @@ export async function bootstrapMachineSyncRuntime(
       const followLifetime = new AbortController();
       const reconcileManagerNoticeAtHome = async (sessionId: string, context?: RequesterSessionRuntimeContext): Promise<void> => {
         const home = context?.bootstrap.serverHttpBaseUrl ?? followHome.serverUrl;
-        await runWithServerHttpBaseUrl(home, () => reconcileSessionManagerNotice({
+        const result = await runWithServerHttpBaseUrl(home, () => reconcileSessionManagerNotice({
           credentials: context?.bootstrap.credentials ?? credentials, sessionId, machineId: params.machineId,
           signal: followLifetime.signal,
           machineAdmissionTransport: (request, options) => followMachine.enqueueSessionPendingByMachine(request, options),
-        })).catch(error => logger.warn('[DAEMON RUN] Manager notice remains unconfirmed', {
-          sessionId, error: serializeAxiosErrorForLog(error),
         }));
+        if (result === 'unavailable') throw new Error('manager_notice_unconfirmed');
       };
       const reconcileFollowReceiverAtHome = async (sessionId: string, context?: RequesterSessionRuntimeContext, sourceSessionId?: string): Promise<void> => {
         // The Account daemon owns resource material even when a restricted
@@ -1832,7 +1838,6 @@ export async function bootstrapMachineSyncRuntime(
             sourceSessionId, observations: [] });
           return;
         }
-        await reconcileManagerNoticeAtHome(sessionId, context);
         const installation = readInstallationIdentityIfExistsSync();
         if (!installation) return;
         const credentials = context?.bootstrap.credentials ?? storedCredentials;
@@ -1885,19 +1890,34 @@ export async function bootstrapMachineSyncRuntime(
               ...(sourceSessionId ? { sourceSessionId } : {}) });
           });
       };
-      const reconcileFollowReceiver = async (sessionId: string, sourceSessionId?: string): Promise<void> => {
+      const withFollowReceiverContext = async (
+        sessionId: string,
+        reconcile: (context?: RequesterSessionRuntimeContext) => Promise<void>,
+        requireCurrent: boolean,
+      ): Promise<void> => {
         const discovery = await params.readRequesterSessionCredentialBindings?.();
-        if (discovery && discovery.status !== 'ready') return;
+        if (discovery && discovery.status !== 'ready') {
+          if (requireCurrent) throw new Error('manager_notice_requester_bindings_unavailable');
+          return;
+        }
         const binding = discovery?.bindings.find(binding => binding.sessionId === sessionId);
-        if (!binding) return reconcileFollowReceiverAtHome(sessionId, undefined, sourceSessionId);
+        if (!binding) return reconcile();
         // A known requester never falls back to the Machine custodian's Account.
-        if (binding.attribution.machineId !== params.machineId || !params.resolveRequesterSessionRuntimeContext
-          || !params.releaseRequesterSessionRuntimeContext) return;
-        const context = await params.resolveRequesterSessionRuntimeContext(sessionId, binding.attribution);
-        if (!context) return;
-        try { await reconcileFollowReceiverAtHome(sessionId, context, sourceSessionId); }
-        finally { await params.releaseRequesterSessionRuntimeContext(context); }
+        if (binding.attribution.machineId !== params.machineId) return;
+        const context = await params.resolveRequesterSessionRuntimeContext?.(sessionId, binding.attribution);
+        if (!context || !params.releaseRequesterSessionRuntimeContext) {
+          if (requireCurrent) throw new Error('manager_notice_requester_context_unavailable');
+          return;
+        }
+        try {
+          if (await context.isCurrent()) await reconcile(context);
+          else if (requireCurrent) throw new Error('manager_notice_requester_context_retired');
+        } finally {
+          await params.releaseRequesterSessionRuntimeContext(context);
+        }
       };
+      const reconcileFollowReceiver = async (sessionId: string, sourceSessionId?: string): Promise<void> =>
+        await withFollowReceiverContext(sessionId, context => reconcileFollowReceiverAtHome(sessionId, context, sourceSessionId), false);
       const recoverFollowReceivers = async (context?: RequesterSessionRuntimeContext, receivers?: ReadonlySet<string>): Promise<void> => {
         const installation = readInstallationIdentityIfExistsSync();
         if (!installation || followLifetime.signal.aborted || params.isShuttingDown()
@@ -1911,6 +1931,111 @@ export async function bootstrapMachineSyncRuntime(
           },
         }));
       };
+      recoverFollowReceiversAfterConnect = recoverFollowReceivers;
+      const visitLegacyOwnedInventory = async (
+        visit: (sessions: Awaited<ReturnType<typeof fetchSessionsPage>>['sessions']) => Promise<void>,
+        options: Readonly<{ signal?: AbortSignal; cursor?: string; checkpoint?: (cursor: string) => void }> = {},
+      ): Promise<void> => {
+        const signal = options.signal ?? followLifetime.signal;
+        let cursor = options.cursor;
+        const seenCursors = new Set<string>();
+        do {
+          signal.throwIfAborted();
+          const page = await runWithServerHttpBaseUrl(followHome.serverUrl, () => fetchSessionsPage({
+            token: credentials.token, cursor, limit: 200, signal,
+          }));
+          signal.throwIfAborted();
+          await visit(page.sessions.filter(row => readSessionAccessProjectionRoleV1(row) === 'owner'));
+          signal.throwIfAborted();
+          if (!page.hasNext || !page.nextCursor || seenCursors.has(page.nextCursor)) return;
+          seenCursors.add(page.nextCursor);
+          cursor = page.nextCursor;
+          options.checkpoint?.(cursor);
+        } while (!params.isShuttingDown());
+      };
+      const readLegacyManagerCurrentness = (signal: AbortSignal) =>
+        runWithServerHttpBaseUrl(followHome.serverUrl,
+          () => fetchAccountEncryptionCurrentness({ credentials, token: credentials.token, signal }));
+      const reconcileLegacyManagerPage = async (
+        sessions: Awaited<ReturnType<typeof fetchSessionsPage>>['sessions'],
+        accountEncryptionCurrentness: Awaited<ReturnType<typeof readLegacyManagerCurrentness>>,
+        signal: AbortSignal,
+      ): Promise<void> => {
+        for (const rawSession of sessions) {
+          await setImmediate();
+          signal.throwIfAborted();
+          try {
+            await runWithServerHttpBaseUrl(followHome.serverUrl, () => reconcileSessionManagerNotice({
+              credentials, sessionId: rawSession.id, observation: { rawSession, accountEncryptionCurrentness },
+              machineId: params.machineId, signal,
+              machineAdmissionTransport: (request, options) => followMachine.enqueueSessionPendingByMachine(request, options),
+            }));
+          } catch (error) {
+            signal.throwIfAborted();
+            logger.warn('[DAEMON RUN] Legacy manager notice remains unconfirmed', {
+              sessionId: rawSession.id, error: serializeAxiosErrorForLog(error),
+            });
+          }
+        }
+      };
+      const recoverLegacyManagerNotices = async (): Promise<void> => {
+        const signal = followLifetime.signal;
+        const accountEncryptionCurrentness = await readLegacyManagerCurrentness(signal);
+        // Unknown past work has no exact receipt to apply. Keep the existing
+        // best-effort recovery for predecessor checkpoints and feed gaps.
+        await visitLegacyOwnedInventory(sessions => reconcileLegacyManagerPage(sessions, accountEncryptionCurrentness, signal));
+      };
+      let legacySessionRecoveryComplete = false;
+      let legacySessionRecoveryPaused = false;
+      let activeLegacySessionRecovery: AbortController | null = null;
+      let legacySessionCursor: string | undefined;
+      const launchActivity = params.sessionLaunchActivity;
+      recoverLegacySessionStateAfterStartup = () => {
+        if (activeLegacySessionRecovery || params.isShuttingDown()
+          || followLifetime.signal.aborted) return;
+        if (launchActivity?.hasInFlightRequests()) {
+          legacySessionRecoveryPaused = true;
+          return;
+        }
+        legacySessionRecoveryPaused = false;
+        // Predecessor clients may have skipped manager receipts or stored quota
+        // waits only in owner metadata. Startup recovery pauses for foreground launches.
+        const attempt = new AbortController();
+        const signal = AbortSignal.any([attempt.signal, followLifetime.signal]);
+        activeLegacySessionRecovery = attempt;
+        let managerCurrentness: Awaited<ReturnType<typeof readLegacyManagerCurrentness>> | undefined;
+        const recovery = legacySessionRecoveryComplete
+          ? runWithServerHttpBaseUrl(followHome.serverUrl,
+            () => inactiveUsageLimitRecoveryCheckOwner.retryParkedWaits(inactiveUsageLimitRecoveryScheduler, signal))
+          : visitLegacyOwnedInventory(async sessions => {
+              managerCurrentness ??= await readLegacyManagerCurrentness(signal);
+              await reconcileLegacyManagerPage(sessions, managerCurrentness, signal);
+              await runWithServerHttpBaseUrl(followHome.serverUrl, () => inactiveUsageLimitRecoveryCheckOwner.restoreSessions({
+                sessions, credentials, machineId: params.machineId, signal,
+                currentMachineHost: params.preferredHost ?? os.hostname(), currentMachineHomeDir: os.homedir(),
+                scheduler: inactiveUsageLimitRecoveryScheduler,
+                getServerFeaturesSnapshot: () => params.getServerFeaturesSnapshot?.(),
+                isCurrent: () => !followLifetime.signal.aborted && !params.isShuttingDown(),
+                runCheckNow: machineRpcLifecycleRegistration.probeInactiveUsageLimitRecovery,
+              }));
+              for (const session of sessions) {
+                signal.throwIfAborted();
+                if ((session.pendingCount ?? 0) > 0) await inactiveUsageLimitRecoveryScheduler.reconcilePendingResetStarts(session.id, signal);
+              }
+          }, { signal, cursor: legacySessionCursor, checkpoint: cursor => { legacySessionCursor = cursor; } });
+        void recovery.then(() => {
+          legacySessionRecoveryComplete = true;
+        }).catch(error => {
+          if (!signal.aborted) logger.warn('[DAEMON RUN] Legacy Session recovery remains pending', error);
+        }).finally(() => {
+          activeLegacySessionRecovery = null;
+          if (attempt.signal.aborted) recoverLegacySessionStateAfterStartup();
+        });
+      };
+      const stopLegacySessionPreemption = launchActivity?.subscribeChanges(() => {
+        if (launchActivity.hasInFlightRequests()) activeLegacySessionRecovery?.abort();
+        else if (legacySessionRecoveryPaused) recoverLegacySessionStateAfterStartup();
+      });
       // The same exact-Session feed callback and reconnect visitor own absent
       // receiver discovery. Pending acceptance, not launch, ACKs Discussion C1.
       const stopFollowSessionChanges = connectedApiMachine.onSessionChanged(async change => {
@@ -1935,7 +2060,14 @@ export async function bootstrapMachineSyncRuntime(
         if (!change || followLifetime.signal.aborted) return;
         // Follow's producer publishes exact receiver demand independently of
         // generic Session/Pending/metadata writes on the same Account feed.
-        for (const sessionId of change.receiverSessionIds ?? []) await reconcileFollowReceiver(sessionId);
+        if (change.receiverContinuityLost) {
+          await recoverLegacyManagerNotices();
+          await recoverFollowReceivers();
+        }
+        for (const sessionId of new Set(change.receiverSessionIds ?? [])) {
+          await withFollowReceiverContext(sessionId, context => reconcileManagerNoticeAtHome(sessionId, context), true);
+          if (!change.replayedReceivers) await reconcileFollowReceiver(sessionId);
+        }
         if (change.full || change.workflowRunIds.length || change.discussionIds?.length) {
           await params.dispatchSessionFollowOccurrence?.({ accountFollowSourcesChanged: change.full ? { configurationChanged: true } : {
             workflowRunIds: change.workflowRunIds, discussionIds: change.discussionIds } });
@@ -1946,6 +2078,7 @@ export async function bootstrapMachineSyncRuntime(
         followLifetime.abort();
         stopFollowSessionChanges();
         stopFollowAccountChanges();
+        stopLegacySessionPreemption?.();
         priorFollowLifetimeCleanup?.();
       };
       const readPendingRequesterBootstraps = async (sessionId?: string) => {
@@ -1997,6 +2130,7 @@ export async function bootstrapMachineSyncRuntime(
           spawnSessionForInternalResume: params.spawnSessionForInternalResume,
           onActivationRejected: params.onActivationRejected,
         });
+        if (hint.source === 'changes') assertPendingActivationReceiptApplied(result);
         if (result.status === 'rejected') {
           logger.warn('[DAEMON RUN] Exact inactive Pending activation was rejected; Pending custody retained', {
             sessionId: hint.sessionId,
@@ -2010,39 +2144,7 @@ export async function bootstrapMachineSyncRuntime(
       const pendingSessionActivationRecovery = createPendingSessionActivationRecovery({
         token: credentials.token,
         activate: activatePendingSession,
-        visitOwnedSessions: async sessions => {
-          if (sessions.length) {
-            try {
-              const accountEncryptionCurrentness = await fetchAccountEncryptionCurrentness({ credentials,
-                token: credentials.token, signal: followLifetime.signal });
-              await Promise.all(sessions.map(rawSession => reconcileSessionManagerNotice({ credentials,
-                sessionId: rawSession.id, observation: { rawSession, accountEncryptionCurrentness },
-                machineId: params.machineId, signal: followLifetime.signal,
-                machineAdmissionTransport: (request, options) => followMachine.enqueueSessionPendingByMachine(request, options),
-              }).catch(error => logger.warn('[DAEMON RUN] Reconnect manager notice remains unconfirmed', {
-                sessionId: rawSession.id, error: serializeAxiosErrorForLog(error),
-              }))));
-            } catch (error) {
-              logger.warn('[DAEMON RUN] Reconnect manager observation unavailable', serializeAxiosErrorForLog(error));
-            }
-          }
-          await recoverFollowReceivers();
-          await inactiveUsageLimitRecoveryCheckOwner.restoreSessions({
-            sessions,
-            credentials,
-            machineId: params.machineId,
-            currentMachineHost: params.preferredHost ?? os.hostname(),
-            currentMachineHomeDir: os.homedir(),
-            scheduler: inactiveUsageLimitRecoveryScheduler,
-            getServerFeaturesSnapshot: () => params.getServerFeaturesSnapshot?.(),
-            isCurrent: () => !params.isShuttingDown(),
-            runCheckNow: machineRpcLifecycleRegistration.probeInactiveUsageLimitRecovery,
-          }).catch(error => logger.warn('[DAEMON RUN] Usage-limit reconnect recovery remains pending', error));
-        },
-        visitOwnedSession: async (sessionId, session) => {
-          if ((session.pendingCount ?? 0) > 0) await inactiveUsageLimitRecoveryScheduler.reconcilePendingResetStarts(sessionId)
-            .catch(error => logger.warn('[DAEMON RUN] Pending reset reconnect demand remains held', error));
-        },
+        signal: followLifetime.signal,
         warn: (message, input, error) => logger.warn(`[DAEMON RUN] ${message}`, { input, error }),
         recoverRequesterSessions: async retryAfterEndpointPublication => {
           const [discovery, descriptors] = await Promise.all([
@@ -2108,9 +2210,14 @@ export async function bootstrapMachineSyncRuntime(
           await Promise.all([followRecovery, pendingRecovery]);
         },
       });
-      connectedApiMachine.onPendingSessionActivationHint(
-        pendingSessionActivationRecovery.activateHint,
-      );
+      const stopPendingHints = connectedApiMachine.onPendingSessionActivationHint(pendingSessionActivationRecovery.activateHint);
+      const stopPendingGapRecovery = connectedApiMachine.onSessionAccessReset(() => pendingSessionActivationRecovery.recoverAfterConnect());
+      const priorPendingCleanup = machineConnectionStateCleanup;
+      machineConnectionStateCleanup = () => {
+        stopPendingHints();
+        stopPendingGapRecovery();
+        priorPendingCleanup?.();
+      };
       recoverPendingSessionActivationsAfterConnect =
         pendingSessionActivationRecovery.recoverAfterConnect;
     }
@@ -2459,6 +2566,7 @@ export async function bootstrapMachineSyncRuntime(
       await Promise.all([
         endpointPublication,
         refreshMachineMetadataPublication(),
+        recoverFollowReceiversAfterConnect(),
         catchUpAutomationWorkAfterConnect(),
         refreshMachineConnectionPublications(),
       ]);
@@ -2493,6 +2601,7 @@ export async function bootstrapMachineSyncRuntime(
         catchUpAutomationWorkAfterConnect(),
         refreshMachineConnectionPublications(),
         pendingRecovery,
+        recoverFollowReceiversAfterConnect(),
         params.dispatchSessionFollowOccurrence?.({ accountFollowSourcesChanged: {} }).catch(error => {
           logger.warn('[DAEMON RUN] Personal Run Follow reconnect read remains pending', serializeAxiosErrorForLog(error));
         }),
@@ -2505,6 +2614,7 @@ export async function bootstrapMachineSyncRuntime(
           logger.warn('[DAEMON RUN] Workflow custody startup/reconnect recovery failed; pending custody retained', error);
         }),
       ]);
+      recoverLegacySessionStateAfterStartup();
     };
     connectedApiMachine.connect({
       takeover: params.takeoverRequested,

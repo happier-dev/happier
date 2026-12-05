@@ -1,4 +1,5 @@
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
@@ -18,20 +19,22 @@ export async function reconcileSessionManagerNotice(input: Readonly<{
   machineId: string;
   signal: AbortSignal;
   machineAdmissionTransport: NonNullable<Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport']>;
-}>): Promise<void> {
+}>): Promise<'settled' | 'unavailable'> {
   const { credentials, signal } = input;
   let observation = input.observation;
   if (!observation) {
     const resolved = await resolveSessionTransportContext({ credentials, idOrPrefix: input.sessionId,
       exact: true, reason: 'session-control', signal });
-    if (!resolved.ok) return;
+    if (!resolved.ok) return resolved.code === 'session_not_found' ? 'settled' : 'unavailable';
     observation = resolved;
   }
   const { rawSession, accountEncryptionCurrentness } = observation;
+  if (readSessionAccessProjectionRoleV1(rawSession) !== 'owner') return 'settled';
   const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession, accountEncryptionMode: accountEncryptionCurrentness.mode });
-  if (!metadata || readSessionOwnerLocality({ metadata, rawSession })?.machineId !== input.machineId) return;
+  if (!metadata) return 'unavailable';
+  if (readSessionOwnerLocality({ metadata, rawSession })?.machineId !== input.machineId) return 'settled';
   const managerSessionId = rawSession.manager?.sessionId ?? null;
-  if ((metadata.lastNotifiedManagerSessionId ?? null) === managerSessionId) return;
+  if ((metadata.lastNotifiedManagerSessionId ?? null) === managerSessionId) return 'settled';
   // Pending's existing idempotency handles duplicate observations of this
   // owner revision, including an acknowledgement lost before cursor publication.
   const localId = `manager-notice:${rawSession.id}:${rawSession.metadataVersion}:${managerSessionId ?? 'detached'}`;
@@ -46,10 +49,11 @@ export async function reconcileSessionManagerNotice(input: Readonly<{
     logger.warn('[DAEMON RUN] Manager notice admission unconfirmed; waiting for the next observation or reconnect', {
       sessionId: rawSession.id, admissionResult: sent.admissionResult, ...(!sent.ok ? { code: sent.code } : {}),
     });
-    return;
+    return 'unavailable';
   }
   await updateSessionMetadataWithRetry({ token: credentials.token, credentials, sessionId: rawSession.id, rawSession,
     accountEncryptionCurrentness, currentness: { signal },
     updater: current => ({ ...current, lastNotifiedManagerSessionId: managerSessionId }),
   });
+  return 'settled';
 }

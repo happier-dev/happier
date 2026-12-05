@@ -113,6 +113,30 @@ describe("Session and Account publication on PGlite", () => {
             ]);
     });
 
+    it("preserves the first eligible Pending work cursor through coalescing", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: randomUUID(), encryptionMode: "plain", metadata: "{}",
+        } });
+        const mark = (hint?: Record<string, unknown>) => inTx(tx => markAccountChanged(tx, {
+            accountId: account.id, kind: 'session', entityId: session.id, hint,
+        }));
+        await mark({ pendingActivationRequestId: 'original', pendingVersion: 4, pendingCount: 1 });
+        await mark();
+        await mark({ metadataVersion: 5 });
+        let change = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, entityId: session.id } });
+        expect(change.hint).toMatchObject({
+            metadataVersion: 5,
+            pendingActivationHint: { requestId: 'original', pendingVersion: 4, afterCursor: 1 },
+        });
+        expect(change.cursor).toBe(3);
+        await mark({ pendingActivationRequestId: 'newer', pendingVersion: 6, pendingCount: 1 });
+        change = await db.accountChange.findFirstOrThrow({ where: { accountId: account.id, entityId: session.id } });
+        expect(change.hint).toMatchObject({
+            pendingActivationHint: { requestId: 'newer', pendingVersion: 6, afterCursor: change.cursor },
+        });
+    });
+
     it("keeps ordinary Session row writes out of record invalidation in the wake and enriched changes read", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         const session = await db.session.create({ data: {

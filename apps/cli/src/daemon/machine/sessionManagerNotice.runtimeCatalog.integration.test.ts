@@ -13,6 +13,7 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
 import { readOrCreateInstallationIdentitySync } from '../identity/store';
+import { createSpawnRequestCoalescer } from '../spawn/spawnRequestCoalescer';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt, type BootstrapMachineSyncRuntimeParams } from './bootstrapMachineSyncRuntime';
 
 it.each(['plain', 'e2ee'] as const)('tells the child once for an observed attach, detach and offline manager change (%s)', async mode => {
@@ -44,7 +45,11 @@ it.each(['plain', 'e2ee'] as const)('tells the child once for an observed attach
     app.get('/v1/account/encryption/currentness', async () => ({ mode, version: 1, updatedAt: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null }));
     app.get('/v2/sessions/:sessionId', async () => V2SessionByIdResponseSchema.parse({ session: child }));
-    app.get('/v2/sessions', async () => ({ sessions: [createCompactSessionListRowFixture(child)], hasNext: false, nextCursor: null }));
+    let inventoryReads = 0;
+    app.get<{ Querystring: { pendingActivation?: string } }>('/v2/sessions', async request => {
+      if (!request.query.pendingActivation) inventoryReads++;
+      return { sessions: [createCompactSessionListRowFixture(child)], hasNext: false, nextCursor: null };
+    });
     app.post('/v2/sessions/read-batch', async request => createSessionReadBatchResponseFixture({ request: request.body, sessions: [child] }));
     app.post<{ Body: PendingQueueWriteBody }>('/v2/sessions/:sessionId/pending', async request => {
       pending.push({ ...request.body, sessionId });
@@ -72,6 +77,7 @@ it.each(['plain', 'e2ee'] as const)('tells the child once for an observed attach
       onSessionFollowRulesChanged: (listener: Parameters<ApiMachineClient['onSessionFollowRulesChanged']>[0]) => {
         listeners.add(listener); return () => { listeners.delete(listener); };
       },
+      listPendingRequesterSessionBootstraps: async () => [],
       enqueueSessionPendingByMachine: async (request: { localId: string }) => {
         pending.push(request); return { status: 'accepted' as const, localId: request.localId };
       },
@@ -83,15 +89,19 @@ it.each(['plain', 'e2ee'] as const)('tells the child once for an observed attach
       getPeerMediationMachineRpcHandlerManager: () => ({ invokeLocal: async () => ({ ok: true }) }),
     };
     let runtime: Awaited<ReturnType<typeof bootstrapMachineSyncRuntime>> | undefined;
-    const changed = async () => {
+    const sessionLaunchActivity = createSpawnRequestCoalescer();
+    const launch = Promise.withResolvers<void>();
+    const changed = async (replayed?: true) => {
       expect(listeners.size).toBeGreaterThan(0);
-      await Promise.all([...listeners].map(listener => listener({ full: false, workflowRunIds: [], receiverSessionIds: [sessionId] })));
+      await Promise.all([...listeners].map(listener => listener({
+        full: false, workflowRunIds: [], receiverSessionIds: [sessionId], ...(replayed ? { replayedReceivers: replayed } : {}),
+      })));
     };
     try {
       runtime = await bootstrapMachineSyncRuntime({ cliVersion: 'test', machineId, credentials,
         machine: { id: machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
         requesterServerId: serverId, preferredHost: 'host', happyHomeDir: homeDir, happyLibDir: homeDir,
-        filesystemAccessPolicy: { kind: 'osUser' }, takeoverRequested: false, isShuttingDown: () => false,
+        filesystemAccessPolicy: { kind: 'osUser' }, takeoverRequested: false, isShuttingDown: () => false, sessionLaunchActivity,
         createConnectedApiMachine: () => transport as unknown as NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>,
         attachTransferRuntimeStatePublisher: async () => {}, startAutomationWorkerForMachine: () => null,
         startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
@@ -123,12 +133,26 @@ it.each(['plain', 'e2ee'] as const)('tells the child once for an observed attach
       await changed();
       expect(pending).toHaveLength(3);
       child.manager = { sessionId: first };
+      const inFlight = sessionLaunchActivity.run({ kind: 'new', key: 'fresh-birth' }, async () => {
+        await launch.promise;
+        return { type: 'success', sessionId: 'fresh-birth' };
+      });
       await connectOptions?.onConnect?.();
-      expect(pending, 'reconnect discovers the current manager without a live hint').toHaveLength(4);
+      expect(pending).toHaveLength(3);
+      expect(inventoryReads, 'compatibility discovery never runs during launch').toBe(0);
+      await changed(true);
+      expect(pending, 'the exact retained relation triggers reconciliation').toHaveLength(4);
       expect(payload(3)).toMatchObject({ content: { text: expect.stringContaining(first) } });
       await changed();
       expect(pending).toHaveLength(4);
+      child.manager = undefined;
+      launch.resolve();
+      await inFlight;
+      await vi.waitFor(() => expect(pending, 'predecessor detach without a retained receipt').toHaveLength(5));
+      expect(payload(4)).toMatchObject({ content: { text: expect.stringContaining('detached') } });
+      expect(inventoryReads).toBe(1);
     } finally {
+      launch.resolve();
       if (runtime) await retireMachineSyncRuntimeAttempt(runtime);
       restoreHttp();
       await app.close();

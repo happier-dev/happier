@@ -109,6 +109,7 @@ type LegacySessionListSource = Readonly<{
     limit?: number;
     includeAttention?: boolean;
     includeActive?: boolean;
+    pendingActivation?: "waiting";
 }>;
 
 type FilteredSessionListSource = Readonly<{
@@ -180,6 +181,9 @@ async function listLegacySessionsForAccount(params: Readonly<{
                 ? createLegacyActiveSessionListWhere(now)
                 : createSessionListStorageWhere(source.storage),
             params.rowRepresentabilityWhere,
+            source.pendingActivation === "waiting"
+                ? { accountId: params.userId, pendingActivationStatus: "waiting" }
+                : undefined,
         );
         const needsAttentionWhere = source.storage === "active"
             && (source.includeAttention === true || source.attentionCursor !== undefined);

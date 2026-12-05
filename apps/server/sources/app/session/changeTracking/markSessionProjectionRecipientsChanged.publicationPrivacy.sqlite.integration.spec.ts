@@ -62,6 +62,30 @@ describe("markSessionProjectionRecipientsChanged publication privacy (SQLite int
         expect(Object.keys(hint ?? {}).filter(key => !SESSION_ROW_ONLY_HINT_KEYS.has(key))).toEqual([]);
     });
 
+    it('retains the exact Pending work cursor through a later Session projection write', async () => {
+        const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        const read = () => db.accountChange.findUniqueOrThrow({
+            where: { accountId_kind_entityId: { accountId: owner.id, kind: 'session', entityId: session.id } },
+            select: { hint: true, cursor: true },
+        });
+        await inTx(tx => markPendingStateChangedRecipients({
+            tx, sessionId: session.id, pendingVersion: 3, pendingCount: 2,
+            activationTarget: { accountId: owner.id, requestId: 'activation-one' },
+        }));
+        const activation = await read();
+        await inTx(tx => markAccountChanged(tx, {
+            accountId: owner.id, kind: 'session', entityId: session.id,
+            hint: { metadataVersion: 4 },
+        }));
+        const coalesced = await read();
+        expect(coalesced.cursor).toBeGreaterThan(activation.cursor);
+        expect(coalesced.hint).toMatchObject({
+            metadataVersion: 4,
+            pendingActivationHint: { requestId: 'activation-one', pendingVersion: 3, afterCursor: activation.cursor },
+        });
+    });
+
     it.each(['pending', 'metadata'] as const)('keeps a receiver Follow wake independent of unrelated Session changes and cursor acknowledgement (%s)', async kind => {
         const account = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
         const receiver = await db.session.create({ data: { accountId: account.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });

@@ -1,4 +1,5 @@
 import { readSessionFollowProjectionOnlySinceCursorV1, readSessionMemoryInputsProjectionOnlySinceCursorV1, readSessionMemoryLocalityProjectionOnlySinceCursorV1, readSessionTeamSharedResourcesUnchangedSinceCursorV1, readSessionUsageAccountingProjectionOnlySinceCursorV1, readSessionWorkflowOriginUnchangedSinceCursorV1, SessionDeletedChangeHintV1Schema } from '@happier-dev/protocol/changes';
+import { SessionPendingActivationCoalescedHintV1Schema } from '@happier-dev/protocol/sessions/board/changeHint';
 import type { Tx } from '@/storage/inTx';
 
 function readDeletionHint(hint: unknown) {
@@ -15,6 +16,7 @@ export function sessionChangeHint(hint: unknown): Record<string, unknown> {
     // Cursor-stamped facts are server-owned: only the coalescing merge below writes them.
     delete (result as Record<string, unknown>).followReceiverAvailabilityChangedAtCursor;
     delete (result as Record<string, unknown>).transcriptRevisedAtCursor;
+    delete (result as Record<string, unknown>).pendingActivationHint;
     delete (result as Record<string, unknown>).workflowOriginUnchangedSinceCursor;
     delete (result as Record<string, unknown>).teamSharedResourcesUnchangedSinceCursor;
     return result;
@@ -38,8 +40,15 @@ export function mergeSessionCoalescedHint(
     const workflowOriginSince = readSessionWorkflowOriginUnchangedSinceCursorV1(previous);
     const teamCountsSince = readSessionTeamSharedResourcesUnchangedSinceCursorV1(previous);
     const previousCursor = current?.cursor ?? 0;
+    const incomingActivation = SessionPendingActivationCoalescedHintV1Schema.safeParse({
+        requestId: next.pendingActivationRequestId, pendingVersion: next.pendingVersion, afterCursor: cursor,
+    });
+    const retainedActivation = SessionPendingActivationCoalescedHintV1Schema.safeParse(previous.pendingActivationHint
+        ?? { requestId: previous.pendingActivationRequestId, pendingVersion: previous.pendingVersion, afterCursor: previousCursor });
+    const activation = incomingActivation.success ? incomingActivation.data : retainedActivation.data;
     const merged = {
         ...next,
+        ...(activation === undefined ? {} : { pendingActivationHint: activation }),
         ...(revisedAt === undefined ? {} : { transcriptRevisedAtCursor: revisedAt }),
         ...(next.teamSharedResourcesAffect === false ? {
             teamSharedResourcesUnchangedSinceCursor: teamCountsSince !== null && teamCountsSince < previousCursor
@@ -84,13 +93,28 @@ export function sessionCoalescedHintSql(existing: string, next: string, cursor: 
                     AND ${existing}->'teamSharedResourcesUnchangedSinceCursor' < to_jsonb(${previousCursor})
                 THEN ${existing}->'teamSharedResourcesUnchangedSinceCursor'
                 ELSE to_jsonb(${previousCursor}) END)
-        ELSE '{}'::jsonb END) END`;
+        ELSE '{}'::jsonb END)
+        || (CASE
+            WHEN jsonb_typeof(${next}->'pendingActivationRequestId') = 'string'
+                AND jsonb_typeof(${next}->'pendingVersion') = 'number'
+            THEN jsonb_build_object('pendingActivationHint', jsonb_build_object(
+                'requestId', ${next}->'pendingActivationRequestId', 'pendingVersion', ${next}->'pendingVersion',
+                'afterCursor', ${cursor}))
+            WHEN jsonb_typeof(${existing}->'pendingActivationHint') = 'object'
+            THEN jsonb_build_object('pendingActivationHint', ${existing}->'pendingActivationHint')
+            WHEN jsonb_typeof(${existing}->'pendingActivationRequestId') = 'string'
+                AND jsonb_typeof(${existing}->'pendingVersion') = 'number'
+            THEN jsonb_build_object('pendingActivationHint', jsonb_build_object(
+                'requestId', ${existing}->'pendingActivationRequestId', 'pendingVersion', ${existing}->'pendingVersion',
+                'afterCursor', ${previousCursor}))
+            ELSE '{}'::jsonb END) END`;
 }
 
 /** A generic source invalidation must withdraw a retained projection-only fact. */
 export function retainSessionSourceChangeHint(hint: unknown): unknown {
     if (!hint || typeof hint !== 'object' || Array.isArray(hint)) return hint;
     const retained = { ...(hint as Record<string, unknown>) };
+    delete retained.pendingActivationRequestId;
     delete retained.followSourceChanged;
     delete retained.followSourceUnchangedSinceCursor;
     delete retained.usageAccountingChanged;

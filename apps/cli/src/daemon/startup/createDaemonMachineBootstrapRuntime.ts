@@ -437,6 +437,7 @@ export function createDaemonMachineBootstrapRuntime(
       ? { deviceLocalSecretStorage: params.deviceLocalSecretStorage }
       : {}),
     daemonServerWorkScheduler: params.daemonServerWorkScheduler,
+    ...(params.sessionLaunchActivity ? { sessionLaunchActivity: params.sessionLaunchActivity } : {}),
     setDaemonServerWorkOnline: params.setDaemonServerWorkOnline,
     onMachineConnectionOnline: params.onMachineConnectionOnline,
     orphanedDeadDaemonSessions: params.orphanedDeadDaemonSessions,

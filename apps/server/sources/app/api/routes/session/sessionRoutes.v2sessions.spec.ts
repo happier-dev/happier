@@ -329,6 +329,17 @@ describe("sessionRoutes v2 sessions snapshot", () => {
         })).toBe(false);
     });
 
+    it("applies the owned waiting-authorization filter before pagination", async () => {
+        const route = await createSessionRouteTestBuilder("GET", "/v2/sessions");
+        await route.invoke({ query: { pendingActivation: "waiting", limit: 1 } });
+
+        const queries = sessionFindMany.mock.calls.map(([query]) => flattenSessionWhereConjuncts(query.where));
+        expect(queries).not.toHaveLength(0);
+        for (const clauses of queries) {
+            expect(clauses).toEqual(expect.arrayContaining([{ accountId: "u1", pendingActivationStatus: "waiting" }]));
+        }
+    });
+
     it("projects a waiting activation authorization and keeps it through later publisher activity", async () => {
         sessionFindMany
             .mockResolvedValueOnce([

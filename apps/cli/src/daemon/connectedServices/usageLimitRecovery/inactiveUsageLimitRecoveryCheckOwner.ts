@@ -1,3 +1,5 @@
+import { setImmediate } from 'node:timers/promises';
+
 import type { AccountEncryptionCurrentnessResponse, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, SessionUsageLimitRecoveryV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -42,7 +44,10 @@ type RestoreSessionCommonInput = Readonly<{
 }>;
 
 type RestoreSessionInput = RestoreSessionCommonInput & Readonly<{ sessionId: string }>;
-type RestoreSessionsInput = RestoreSessionCommonInput & Readonly<{ sessions: readonly RawSessionListRow[] }>;
+type RestoreSessionsInput = RestoreSessionCommonInput & Readonly<{
+  sessions: readonly RawSessionListRow[];
+  signal?: AbortSignal;
+}>;
 
 async function readRestorableSessionRecord(
   input: RestoreSessionInput,
@@ -197,16 +202,36 @@ export function createInactiveUsageLimitRecoveryCheckOwner() {
       });
     },
     schedule,
-    /** Reconnect uses its canonical owner-only inventory and one Account witness. */
+    /** An availability edge may retry only admitted waits that have no timer. */
+    retryParkedWaits: async (scheduler: UsageLimitRecoveryScheduler, signal?: AbortSignal): Promise<void> => {
+      for (const [sessionId, runner] of runnersBySessionId) {
+        signal?.throwIfAborted();
+        const scheduled = scheduler.read(sessionId);
+        if (scheduled?.nextCheckAtMs === null && isPendingUsageLimitRecoveryStatus(scheduled.status)
+          && hasSameUsageLimitRecoveryIdentity(scheduled, runner)) {
+          await scheduler.checkNow({ sessionId });
+        }
+      }
+    },
+    /** Predecessor compatibility uses its canonical owner-only inventory and one Account witness per page. */
     restoreSessions: async (input: RestoreSessionsInput): Promise<void> => {
-      if (!input.isCurrent() || input.sessions.length === 0) return;
-      const accountEncryptionCurrentness = await fetchAccountEncryptionCurrentness({ credentials: input.credentials, token: input.credentials.token });
-      if (!input.isCurrent()) return;
-      for (const rawSession of input.sessions) {
-        if (!input.isCurrent()) return;
-        const sessionInput = { ...input, sessionId: rawSession.id };
-        const initial = await readRestorableSessionRecord(sessionInput, rawSession, accountEncryptionCurrentness);
-        if (initial.status === 'ready') await restoreReadySession(sessionInput, initial);
+      const { sessions, signal, ...recoveryContext } = input;
+      const canDiscover = () => !signal?.aborted && recoveryContext.isCurrent();
+      if (!canDiscover() || sessions.length === 0) return;
+      const accountEncryptionCurrentness = await fetchAccountEncryptionCurrentness({
+        credentials: input.credentials, token: input.credentials.token, signal,
+      });
+      for (const rawSession of sessions) {
+        if (!canDiscover()) return;
+        // A foreground launch may pause discovery. Restored runners retain only
+        // the longer-lived Account and Machine currentness witness.
+        if (signal) await setImmediate();
+        if (!canDiscover()) return;
+        const sessionInput = { ...recoveryContext, sessionId: rawSession.id };
+        const initial = await readRestorableSessionRecord(
+          { ...sessionInput, isCurrent: canDiscover }, rawSession, accountEncryptionCurrentness,
+        );
+        if (initial.status === 'ready' && canDiscover()) await restoreReadySession(sessionInput, initial);
       }
     },
     cancelSession: async (input: Readonly<{
