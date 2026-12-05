@@ -553,6 +553,7 @@ type ExecutionRunStartRequestRefinementValue = Pick<
   | 'resultContract'
   | 'structuredInput'
   | 'instructions'
+  | 'launchOrigin'
   | 'initialInput'
   | 'ioMode'
   | 'kind'
@@ -581,7 +582,18 @@ export function refineExecutionRunStartRequest(
       path: ['prompt'],
     });
   }
-  if ((value.intent === 'delegate' || value.intent === 'plan') && !value.instructions?.trim()) {
+  const origin = value.launchOrigin;
+  // A Session Run draft starts its recipient before Pending admits the first turn.
+  const awaitsComposerInput = value.intent === 'delegate'
+    && value.instructions === undefined
+    && value.sessionId !== null
+    && value.runClass === 'long_lived'
+    && value.retentionPolicy === 'resumable'
+    && value.ioMode === 'streaming'
+    && ((origin?.kind === 'session' && origin.draftCorrelationId !== undefined
+        && (value.sessionId === undefined || value.sessionId === origin.sessionId))
+      || (origin?.kind === 'discussion' && origin.draftCorrelationId !== undefined));
+  if ((value.intent === 'delegate' || value.intent === 'plan') && !value.instructions?.trim() && !awaitsComposerInput) {
     ctx.addIssue({
       code: "custom",
       message: 'Delegate and plan runs require non-empty instructions',

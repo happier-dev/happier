@@ -93,6 +93,32 @@ describe('executionRuns protocol', () => {
     },
   );
 
+  it.each([ExecutionRunStartInputSchema, ExecutionRunStartRequestSchema])(
+    'carries the exact model for a Session Run draft that sends its first turn through Pending',
+    schema => {
+      const modelSelection = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'gpt-6.1-luna' };
+      const start = {
+        sessionId: 'session-1', intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+        permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+        modelSelection,
+      };
+      const launchOrigin = { kind: 'session', sessionId: 'session-1', draftCorrelationId: 'draft-1' };
+      expect(schema.safeParse({ ...start, launchOrigin })).toMatchObject({ success: true, data: { modelSelection } });
+      for (const invalid of [
+        start,
+        { ...start, launchOrigin, sessionId: null },
+        { ...start, launchOrigin, sessionId: 'other-session' },
+        { ...start, launchOrigin, intent: 'plan' },
+        { ...start, launchOrigin, instructions: ' ' },
+        { ...start, launchOrigin, runClass: 'bounded' },
+      ]) {
+        const result = schema.safeParse(invalid);
+        expect(result.success ? 'empty instructions accepted' : result.error.issues.map(issue => issue.path))
+          .toContainEqual(['instructions']);
+      }
+    },
+  );
+
   it('preserves an explicit native model reset instead of treating it as omitted child input', () => {
     expect(ExecutionRunStartRequestSchema.safeParse({
       intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
