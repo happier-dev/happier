@@ -13790,6 +13790,7 @@ const providerSessionTranslations = { it: {
         unavailableTitle: 'Il provider non è più disponibile', unavailableBody: ({ provider, connection }: { provider: string; connection: string }) => `${provider} · ${connection} non è più disponibile per riprendere questa sessione.`,
         disabledTitle: 'Il provider è disattivato', disabledBody: ({ provider, connection }: { provider: string; connection: string }) => `Abilita ${provider} · ${connection} prima di riprendere questa sessione.`,
         incompatibleTitle: 'Il provider non è più compatibile', incompatibleBody: ({ provider, connection }: { provider: string; connection: string }) => `${provider} · ${connection} non è più compatibile con l’agente di questa sessione.`,
+        modelIncompatibleWithAgent: ({ agent }: { agent: string }) => `Questo modello non può essere usato con ${agent}`,
         restartAction: 'Riavvia sessione', chooseModelAction: 'Scegli modello',
     } } as const;
 

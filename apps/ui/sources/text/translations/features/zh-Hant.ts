@@ -13675,6 +13675,7 @@ const providerSessionTranslations = { zhHant: {
         unavailableTitle: '供應商已無法使用', unavailableBody: ({ provider, connection }: { provider: string; connection: string }) => `${provider} · ${connection} 已無法用於恢復此工作階段。`,
         disabledTitle: '供應商已關閉', disabledBody: ({ provider, connection }: { provider: string; connection: string }) => `請先啟用 ${provider} · ${connection}，再恢復此工作階段。`,
         incompatibleTitle: '供應商已不再相容', incompatibleBody: ({ provider, connection }: { provider: string; connection: string }) => `${provider} · ${connection} 已不再相容此工作階段的代理程式。`,
+        modelIncompatibleWithAgent: ({ agent }: { agent: string }) => `此模型無法與 ${agent} 一起使用`,
         restartAction: '重新啟動工作階段', chooseModelAction: '選擇模型',
     } } as const;
 

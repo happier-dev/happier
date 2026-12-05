@@ -13783,6 +13783,7 @@ const providerSessionTranslations = { ca: {
         unavailableTitle: 'El proveïdor ja no està disponible', unavailableBody: ({ provider, connection }: { provider: string; connection: string }) => `${provider} · ${connection} ja no està disponible per reprendre aquesta sessió.`,
         disabledTitle: 'El proveïdor està desactivat', disabledBody: ({ provider, connection }: { provider: string; connection: string }) => `Habilita ${provider} · ${connection} abans de reprendre aquesta sessió.`,
         incompatibleTitle: 'El proveïdor ja no és compatible', incompatibleBody: ({ provider, connection }: { provider: string; connection: string }) => `${provider} · ${connection} ja no és compatible amb l’agent d’aquesta sessió.`,
+        modelIncompatibleWithAgent: ({ agent }: { agent: string }) => `Aquest model no es pot utilitzar amb ${agent}`,
         restartAction: 'Reinicia la sessió', chooseModelAction: 'Tria un model',
     } } as const;
 

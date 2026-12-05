@@ -13735,6 +13735,7 @@ const providerSessionTranslations = { ja: {
         unavailableTitle: 'プロバイダーを利用できなくなりました', unavailableBody: ({ provider, connection }: { provider: string; connection: string }) => `${provider} · ${connection} では、このセッションを再開できません。`,
         disabledTitle: 'プロバイダーはオフです', disabledBody: ({ provider, connection }: { provider: string; connection: string }) => `このセッションを再開する前に ${provider} · ${connection} を有効にしてください。`,
         incompatibleTitle: 'プロバイダーは対応しなくなりました', incompatibleBody: ({ provider, connection }: { provider: string; connection: string }) => `${provider} · ${connection} は、このセッションのエージェントに対応していません。`,
+        modelIncompatibleWithAgent: ({ agent }: { agent: string }) => `このモデルは ${agent} では使用できません`,
         restartAction: 'セッションを再起動', chooseModelAction: 'モデルを選択',
     } } as const;
 

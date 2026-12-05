@@ -13818,6 +13818,7 @@ const providerSessionTranslations = { ru: {
         unavailableTitle: 'Провайдер больше недоступен', unavailableBody: ({ provider, connection }: { provider: string; connection: string }) => `${provider} · ${connection} больше недоступен для возобновления этой сессии.`,
         disabledTitle: 'Провайдер выключен', disabledBody: ({ provider, connection }: { provider: string; connection: string }) => `Включите ${provider} · ${connection} перед возобновлением этой сессии.`,
         incompatibleTitle: 'Провайдер больше не совместим', incompatibleBody: ({ provider, connection }: { provider: string; connection: string }) => `${provider} · ${connection} больше не совместим с агентом этой сессии.`,
+        modelIncompatibleWithAgent: ({ agent }: { agent: string }) => `Эту модель нельзя использовать с ${agent}`,
         restartAction: 'Перезапустить сессию', chooseModelAction: 'Выбрать модель',
     } } as const;
 

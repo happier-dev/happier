@@ -13675,6 +13675,7 @@ const providerSessionTranslations = { zhHans: {
         unavailableTitle: '提供商已不可用', unavailableBody: ({ provider, connection }: { provider: string; connection: string }) => `${provider} · ${connection} 已不可用于恢复此会话。`,
         disabledTitle: '提供商已关闭', disabledBody: ({ provider, connection }: { provider: string; connection: string }) => `请先启用 ${provider} · ${connection}，再恢复此会话。`,
         incompatibleTitle: '提供商已不再兼容', incompatibleBody: ({ provider, connection }: { provider: string; connection: string }) => `${provider} · ${connection} 已不再兼容此会话的智能体。`,
+        modelIncompatibleWithAgent: ({ agent }: { agent: string }) => `此模型无法与 ${agent} 一起使用`,
         restartAction: '重启会话', chooseModelAction: '选择模型',
     } } as const;
 

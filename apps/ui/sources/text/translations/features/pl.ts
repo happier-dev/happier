@@ -13815,6 +13815,7 @@ const providerSessionTranslations = { pl: {
         unavailableTitle: 'Dostawca nie jest już dostępny', unavailableBody: ({ provider, connection }: { provider: string; connection: string }) => `${provider} · ${connection} nie jest już dostępny do wznowienia tej sesji.`,
         disabledTitle: 'Dostawca jest wyłączony', disabledBody: ({ provider, connection }: { provider: string; connection: string }) => `Włącz ${provider} · ${connection} przed wznowieniem tej sesji.`,
         incompatibleTitle: 'Dostawca nie jest już zgodny', incompatibleBody: ({ provider, connection }: { provider: string; connection: string }) => `${provider} · ${connection} nie jest już zgodny z agentem tej sesji.`,
+        modelIncompatibleWithAgent: ({ agent }: { agent: string }) => `Tego modelu nie można używać z ${agent}`,
         restartAction: 'Uruchom sesję ponownie', chooseModelAction: 'Wybierz model',
     } } as const;
 

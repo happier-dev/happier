@@ -13682,6 +13682,7 @@ const providerSessionTranslations = { es: {
         disabledBody: ({ provider, connection }: { provider: string; connection: string }) => `Habilita ${provider} · ${connection} antes de reanudar esta sesión.`,
         incompatibleTitle: 'El proveedor ya no es compatible',
         incompatibleBody: ({ provider, connection }: { provider: string; connection: string }) => `${provider} · ${connection} ya no es compatible con el agente de esta sesión.`,
+        modelIncompatibleWithAgent: ({ agent }: { agent: string }) => `Este modelo no se puede usar con ${agent}`,
         restartAction: 'Reiniciar sesión', chooseModelAction: 'Elegir modelo',
     } } as const;
 
