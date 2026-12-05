@@ -7,11 +7,13 @@ import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 
 import { DeploymentContentV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { DatabaseEditsApplyInputV1Schema, DatabaseOperationResultV1Schema, DatabaseStatsOperationInputV1Schema } from '@happier-dev/plugin-sdk/database';
-import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATS_READ_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, type DatabaseActionIdV1 } from '@happier-dev/database-protocol';
+import { DatabaseEditsApplyInputV1Schema, DatabaseOperationResultV1Schema, DatabaseStatsOperationInputV1Schema, DatabaseWriteStatementInputV1Schema } from '@happier-dev/plugin-sdk/database';
+import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATS_READ_ACTION_ID_V1, DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1, type DatabaseActionIdV1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { AutomationEventActionHttpPathsV1 } from '@happier-dev/protocol/automations/event';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { PluginUiActionControlExecutionV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { EXTERNAL_ACTION_HTTP_BODY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
@@ -28,6 +30,7 @@ import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/a
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import {
   sealSavedSecretResourceRecipientEnvelopeV1,
   sealSavedSecretResourceStoredContentV1,
@@ -37,6 +40,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { createPluginSurfaceActionControls } from '../../../../apps/ui/sources/components/plugins/surfaces/pluginSurfaceActionControls';
 import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SETUP_LOCAL_ID } from '../../../plugins/database-workbench/src/insights/events';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { fetchJson } from '../../src/testkit/http';
@@ -386,6 +390,53 @@ it('P4 F9: an owner Workflow describes the selected native database', async () =
     const control = await invoke(DATABASE_STATS_READ_ACTION_ID_V1, stats);
     if (!control.ok) throw new Error(`F9 Environment owner Stats refused (${control.errorCode})`);
     expect(DatabaseOperationResultV1Schema.parse(control.result)).toMatchObject(expectedStats);
+
+    const consoleAction = { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1) };
+    const consoleAsPerson = (account: typeof owner, input: unknown) => account.withPersonActionClient(async execute => {
+      const lifetime = new AbortController();
+      const controls = createPluginSurfaceActionControls({
+        pluginId: DATABASE_PLUGIN_ID_V1, surfaceId: 'environment-console', hostAction: { execute },
+        environmentDatabaseTarget: { kind: 'deploymentEnvironment', ...target.environment, controllerMachineId: machine.target.machineId },
+        signal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted,
+        captureCurrentBinding: () => () => !lifetime.signal.aborted,
+      });
+      try {
+        const result = await controls.commit({ action: consoleAction,
+          prepare: () => ({ input: projectNativeJsonValueForTransport(input) }), onSettled: execution => execution }, undefined);
+        return PluginUiActionControlExecutionV1Schema.parse(result);
+      } finally {
+        lifetime.abort();
+      }
+    }, { confirmation: 'presented' });
+    const readConsole = { operation: 'statement.run', target, mode: 'read',
+      statement: { sql: 'SELECT note FROM public.dbw_f9 WHERE id = 1', parameters: [] } };
+    const expectConsoleRead = async (account: typeof owner) => {
+      const observed = await consoleAsPerson(account, readConsole);
+      if (!observed.ok) throw new Error(`Environment Console read refused (${observed.errorCode})`);
+      expect(DatabaseOperationResultV1Schema.parse(observed.result)).toMatchObject({ ok: true, operation: 'statement.run',
+        results: [{ rows: [{ cells: [{ type: 'text', value: 'before' }] }] }] });
+    };
+    await expectConsoleRead(owner);
+    const guest = await fixture.createAccount('f9-link-guest');
+    const guestId = readAccountIdFromToken(guest.credentials.token);
+    const link = DeploymentEnvironmentGetResultV1Schema.parse(await asPerson('deployments.environments.get', address));
+    const artifactId = link.ok && link.targetLinks.find(candidate => candidate.id === targetLinkId)?.contentArtifactId;
+    if (!guestId || !artifactId) throw new Error('Environment Console fixture omitted the Guest Account or Link Artifact');
+    const team = TeamSummaryV1Schema.parse(await reviewed('teams.create', {
+      v: 1, name: 'F9 Link guests', initialOwnerAccountId: ownerAccountId, requestKey: randomUUID(),
+    }));
+    await reviewed('teams.members.add', {
+      v: 1, teamId: team.id, accountId: guestId, role: 'member', historyAccess: 'all_existing',
+    });
+    await reviewed('artifact.access.grants.set', { artifactId, principal: { kind: 'account', accountId: guestId }, accessLevel: 'view' });
+    // The Guest has a grant only to this Link, with no Project or Machine grant.
+    await expectConsoleRead(guest);
+    const guestWrite = await consoleAsPerson(guest, DatabaseWriteStatementInputV1Schema.parse({
+      operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
+      statements: [{ sql: "UPDATE public.dbw_f9 SET note = 'must-not-write' WHERE id = 1", parameters: [] }],
+    }));
+    expect(guestWrite).toMatchObject({ ok: false, errorCode: 'database_not_an_editor' });
+    await expectConsoleRead(owner);
 
     const { machineId } = machine.target;
     const description = await invoke(DATABASE_DESCRIBE_ACTION_ID_V1, { operation: 'describe', target });
