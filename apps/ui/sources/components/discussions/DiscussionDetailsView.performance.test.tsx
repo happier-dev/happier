@@ -963,7 +963,7 @@ it('updates retained former rows from the current summary and exposes that autho
     ]);
 
     for (const counter of [...unrelatedCounters, ...bobCounters]) counter?.reset();
-    setParticipantAccounts([bobActor]);
+    setParticipantAccounts([...(roster.accountActors ?? []), bobActor]);
     setRoster({ ...roster, accountActors: [...(roster.accountActors ?? []), bobActor] });
     await act(async () => { publishMountedDiscussionChanges({ serverId, accountId: 'alice', changes: [
         { kind: 'discussion', entityId: 'committed-thread', cursor: 2, changedAt: 3, hint: null },
