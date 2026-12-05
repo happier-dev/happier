@@ -14,6 +14,7 @@ import {
 import { fileURLToPath } from "node:url";
 
 import { AsyncLock } from "@/utils/runtime/lock";
+import { recordWebLatencySqliteStatementAttempt } from "@/utils/webLatencyTrace";
 
 /**
  * The server's SQLite driver adapter for Prisma's query compiler, over the runtime's own
@@ -49,6 +50,7 @@ interface SqliteBindingStatement {
 
 interface SqliteBindingDatabase {
     exec(sql: string): void;
+    execScript(script: string): void;
     prepare(sql: string): SqliteBindingStatement;
     close(): void;
 }
@@ -85,6 +87,7 @@ async function openSqliteBinding(path: string): Promise<SqliteBindingDatabase> {
         const db = new Database(path, { safeIntegers: true });
         return {
             exec: (sql) => db.exec(sql),
+            execScript: (script) => db.exec(script),
             prepare: (sql) => {
                 const statement = db.prepare(sql);
                 return {
@@ -102,6 +105,7 @@ async function openSqliteBinding(path: string): Promise<SqliteBindingDatabase> {
     const db = new DatabaseSync(path, { readBigInts: true });
     return {
         exec: (sql) => db.exec(sql),
+        execScript: (script) => db.exec(script),
         prepare: (sql) => {
             const statement = db.prepare(sql);
             const columns = statement.columns();
@@ -440,6 +444,20 @@ class SqliteConnectionPool {
     }
 }
 
+function observeSqliteStatementAttempts(db: SqliteBindingDatabase): SqliteBindingDatabase {
+    return {
+        ...db,
+        exec(sql) {
+            recordWebLatencySqliteStatementAttempt();
+            db.exec(sql);
+        },
+        prepare(sql) {
+            recordWebLatencySqliteStatementAttempt();
+            return db.prepare(sql);
+        },
+    };
+}
+
 async function openSqliteConnection(options: SqliteConnectionOptions): Promise<SqliteConnection> {
     const db = await openSqliteBinding(options.path);
     try {
@@ -451,7 +469,8 @@ async function openSqliteConnection(options: SqliteConnectionOptions): Promise<S
         db.close();
         throw new DriverAdapterError(mapSqliteError(error));
     }
-    return new SqliteConnection(db, options.busyTimeoutMs);
+    const binding = process.env.HAPPIER_WEB_LATENCY_TRACE === '1' ? observeSqliteStatementAttempts(db) : db;
+    return new SqliteConnection(binding, options.busyTimeoutMs);
 }
 
 function queryRawStatement(query: SqlQuery): (db: SqliteBindingDatabase) => SqlResultSet {
@@ -533,7 +552,7 @@ class SqliteDriverAdapter implements SqlDriverAdapter {
     }
 
     executeScript(script: string): Promise<void> {
-        return this.pool.runStatement((db) => db.exec(script));
+        return this.pool.runStatement((db) => db.execScript(script));
     }
 
     async startTransaction(isolationLevel?: IsolationLevel): Promise<Transaction> {

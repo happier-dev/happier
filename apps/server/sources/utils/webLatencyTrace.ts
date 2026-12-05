@@ -6,7 +6,7 @@ import { readPrismaDriverErrorCause } from '@/storage/prismaErrors';
 const context = new AsyncLocalStorage<Readonly<{
     requestId?: string;
     sessionId?: string;
-    sequence: { next: number };
+    sequence: { next: number; sqliteStatementAttempts?: number };
     spanId?: number;
     parentSpanId?: number;
     attempt?: WebLatencyTransactionAttempt;
@@ -100,6 +100,14 @@ export function readWebLatencyRequestId(): string | undefined {
     return context.getStore()?.requestId;
 }
 
+/** Called by the enabled SQLite binding before each single-statement attempt. */
+export function recordWebLatencySqliteStatementAttempt(): void {
+    const current = context.getStore();
+    if (current?.requestId) {
+        current.sequence.sqliteStatementAttempts = (current.sequence.sqliteStatementAttempts ?? 0) + 1;
+    }
+}
+
 /** Only explicitly selected owners emit driver detail in an existing request trace. */
 export function withWebLatencyDriverStatements<T>(operation: () => T): T {
     const current = context.getStore();
@@ -132,7 +140,7 @@ export function withWebLatencyProducerTrace<T>(producer: string, operation: () =
     });
 }
 
-export async function timeWebLatencyPhase<T>(phase: string, operation: () => T | Promise<T>, transactionClass?: string,
+export async function timeWebLatencyPhase<T>(phase: string, operation: () => T | PromiseLike<T>, transactionClass?: string,
     attempt?: WebLatencyTransactionAttempt, describeResult?: (result: T) => WebLatencyPhaseDetails): Promise<T> {
     if (process.env.HAPPIER_WEB_LATENCY_TRACE !== '1') return await operation();
     const started = performance.now();
@@ -180,7 +188,9 @@ function emitWebLatencyPhase(phase: string, elapsedMs: number, transactionClass?
     const level = phase.startsWith('db.') && status !== 'failed' ? 'trace' : 'debug';
     try {
         if (!logger.isLevelEnabled(level)) return;
+        const sqliteStatementAttempts = phase.startsWith('http.') ? current?.sequence.sqliteStatementAttempts : undefined;
         log({ level, module: 'web-latency', phase, elapsedMs,
+        ...(sqliteStatementAttempts === undefined ? {} : { sqliteStatementAttempts }),
         ...details,
         ...(transactionClass ? { transactionClass } : {}),
         ...(status ? { status, ...outcome } : {}),

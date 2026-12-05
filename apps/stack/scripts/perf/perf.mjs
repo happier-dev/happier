@@ -217,6 +217,8 @@ async function journey(id, options, runtime = {}) {
       storeNotifications: telemetryMeasured ? storeTelemetry.events.find(event => event.name === 'sync.store.storage.notify')?.count ?? 0 : null,
       selectorEvaluations: telemetryMeasured ? storeTelemetry.events.filter(event => event.name.startsWith('sync.store.storage.selector.')).reduce((sum, event) => sum + event.count, 0) : null,
       databaseAttempts: server.http.length || server.db.attempts ? server.db.attempts : null,
+      sqliteStatementAttempts: server.db.sqliteStatementAttempts,
+      sqliteRequestsWithObservedAttempts: server.db.sqliteStatementAttempts === null ? null : server.db.sqliteRequestsWithObservedAttempts,
       databaseTransactionPhases: server.http.length || server.db.phaseRecords ? server.db.transactionPhaseRecords : null,
       databasePhaseRecords: server.http.length || server.db.phaseRecords ? server.db.phaseRecords : null,
       serverRequests: server.http.length || server.db.attempts ? server.http.length : null,

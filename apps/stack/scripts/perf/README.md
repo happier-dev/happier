@@ -337,6 +337,13 @@ comparison JSON/Markdown and CI summary. Absent buckets are zero only when the
 capture has `transfer.measured: 1`; unknown measurements remain `null`.
 These measurements are report-only until PERFCI calibration; this adds no gate.
 
+For SQLite Home with `HAPPIER_WEB_LATENCY_TRACE=1`, the completed HTTP trace
+reports `sqliteStatementAttempts` when the request reached SQLite. The count
+includes transaction framing and retries at the driver boundary. The capture
+also reports the number of HTTP requests with an observed count. The sum covers
+those requests and excludes startup pragmas, script batches, and activity outside
+a completed HTTP request. SQL and bind values are never captured.
+
 Pass `--profiling` (or set `"profiling": true` in the journey) to collect a
 full Chrome trace, Long Animation Frames, React Performance Track measures,
 sampling heap profile, root changed-key notifications and a physical socket

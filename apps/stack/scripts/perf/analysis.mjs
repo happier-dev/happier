@@ -202,7 +202,7 @@ export const frameKey = frame => JSON.stringify([frame.scriptId, frame.url, fram
 
 const logFields = new Set(['phase', 'module', 'elapsedMs', 'durationMs', 'responseTime', 'requestId', 'reqId', 'spanId',
   'parentSpanId', 'method', 'rpcMethod', 'route', 'statusCode', 'status', 'stage', 'actionId', 'code', 'url',
-  'transactionClass', 'sqlState']);
+  'transactionClass', 'sqlState', 'sqliteStatementAttempts']);
 
 const stripLogPrefix = raw => raw.replace(/\x1b\[[0-9;]*m/g, '').replace(/^\[server\]\s*\[[^\]]+\]\s*/, '');
 export const isLogRecordStart = raw => {
@@ -213,6 +213,7 @@ export const isLogRecordStart = raw => {
 
 const projectLogField = (key, value) => {
   if (!logFields.has(key) || !['string', 'number', 'boolean'].includes(typeof value)) return undefined;
+  if (key === 'sqliteStatementAttempts') return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
   if (typeof value === 'number') return Number.isFinite(value) ? value : undefined;
   if (key === 'url' || key === 'route') return typeof value === 'string' ? safeUrl(value) : undefined;
   return value;
@@ -508,10 +509,13 @@ export function summarizeLogs(input, { startMs, endMs, date } = {}) {
   }
   const http = records.filter(record => record.role !== 'daemon' && record.module === 'web-latency' && record.phase?.startsWith('http.'))
     .map(record => ({ ...record, ...(byRequest.get(record.requestId) ?? { dbAttempts: 0, transactionPhases: 0 }) }));
+  const sqlite = http.filter(request => Number.isSafeInteger(request.sqliteStatementAttempts));
+  const sqliteStatementAttempts = sqlite.length ? sqlite.reduce((total, request) => total + request.sqliteStatementAttempts, 0) : null;
   const journeyPhases = summarizeJourneyPhases(records);
   const journeyGaps = journeyPhases.flatMap(journey => journey.gaps.map(gap => formatJourneyGap(journey.kind, gap)));
   return { records, http, journeyPhases, journeyGaps, db: { phaseRecords: dbPhases.length, transactionPhaseRecords: transactions.length,
-    attempts: queries.length, correlated: queries.filter(query => Boolean(query.requestId)).length },
+    attempts: queries.length, correlated: queries.filter(query => Boolean(query.requestId)).length,
+    sqliteStatementAttempts, sqliteRequestsWithObservedAttempts: sqlite.length },
     daemon: records.filter(record => record.processRole !== 'home' && ['daemon-control', 'external-action-stage', 'event-loop-freeze'].includes(record.module)) };
 }
 

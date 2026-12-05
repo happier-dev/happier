@@ -46,6 +46,20 @@ test('server and daemon logs are windowed, query attempts correlate by request i
   assert.ok(!JSON.stringify(result).includes('secret'));
 });
 
+test('SQLite attempts survive request projection without guessing an unobserved count', () => {
+  const records = [
+    '{"time":1000,"module":"web-latency","phase":"http.GET./v1/sessions","sqliteStatementAttempts":4,"sql":"SELECT private_alias"}',
+    '[00:00:01.100] DEBUG: [web-latency] | [1100]\n    phase: "http.GET./v1/account"\n    sqliteStatementAttempts: 2',
+    '{"time":1200,"module":"web-latency","phase":"http.GET./v1/other","sqliteStatementAttempts":"secret"}',
+  ].join('\n');
+  const capture = summarizeLogs(records, { date: '1970-01-01', startMs: 1000, endMs: 1250 });
+  assert.deepEqual(capture.http.map(request => request.sqliteStatementAttempts), [4, 2, undefined]);
+  assert.equal(capture.db.sqliteStatementAttempts, 6);
+  assert.equal(capture.db.sqliteRequestsWithObservedAttempts, 2);
+  assert.equal(summarizeLogs([], { startMs: 1000, endMs: 1250 }).db.sqliteStatementAttempts, null);
+  assert.doesNotMatch(JSON.stringify(capture), /private_alias|secret/);
+});
+
 test('freeze diagnostics retain only the reporting process, operation and worst delay', () => {
   const result = summarizeLogs(
     '[00:00:01.002] [WARN] [Event loop] Freeze detected {"processRole":"session-host","operation":"agent_runtime_open","maxDelayMs":355,"body":"omit"} [session private-session]',
