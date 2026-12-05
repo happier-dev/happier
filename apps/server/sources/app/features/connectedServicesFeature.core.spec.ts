@@ -10,7 +10,7 @@ describe("resolveConnectedServicesFeature core contract", () => {
         const feature = resolveConnectedServicesFeature({ HAPPIER_GSC_OAUTH_WEB_CLIENT: JSON.stringify({
             clientId: 'home-google-web', clientSecret: 'home-only-secret',
         }) });
-        expect(feature.capabilities?.connectedServices.publicOAuthClients).toEqual([{ service: {
+        expect(feature.capabilities?.connectedServices?.publicOAuthClients).toEqual([{ service: {
             pluginId: 'happier.seo', localId: 'gsc' }, clientId: 'home-google-web',
             scopesByMode: { oauth: ['https://www.googleapis.com/auth/webmasters.readonly'] } }]);
         expect(JSON.stringify(feature)).not.toContain('home-only-secret');
@@ -20,7 +20,7 @@ describe("resolveConnectedServicesFeature core contract", () => {
             service: { pluginId: 'happier.seo', localId: 'gsc' }, clientId: 'public-only',
             scopesByMode: { oauth: ['https://www.googleapis.com/auth/webmasters.readonly'] },
         }]) });
-        expect(feature.capabilities?.connectedServices.publicOAuthClients).toBeUndefined();
+        expect(feature.capabilities?.connectedServices?.publicOAuthClients).toBeUndefined();
     });
     it("advertises operator-configured qualified OAuth clients for any plugin and drops malformed rows", () => {
         const external = {
