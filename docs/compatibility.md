@@ -11669,6 +11669,16 @@ schema. No predecessor data or published SDK epoch changes.
 
 ## SDK protocol evolution
 
+Unreleased 0.3 hosted Machine Preset content may declare private `funding` as
+`customerProviderAccount`, `operatorProviderAccount`, or `happierCredits` with
+`awakeSeconds` metering. Omission keeps the existing Saved Secret path. The
+Happier compute pool remains disabled while lease-backed provisioning is being
+completed; setting `HAPPIER_CLOUD_SANDBOX_POOL_ENABLED=true` alone cannot start
+an unfunded sandbox. A hosted plugin capability does not select funding.
+Matching 0.3 Protocol and Home builds are required for the new
+closed funding arm. The additive sandbox credit and lease tables do not change
+existing hosted monthly admission counters.
+
 In unreleased 0.3, a trusted plugin Session send can carry an exact turn
 and original input for guarded recovery. Home checks both through machine
 admission. An empty-reply continuation requires read-only permission and turns

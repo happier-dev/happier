@@ -3,6 +3,7 @@ import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/man
 import { isStoredOpaquePresetMachine, projectManagedMachineFull, projectManagedMachineOpaque } from './managedMachineProjection';
 import { ManagedAdmissionPresetContentV1Schema, resolveManagedAcquireReviewV1, managedWorkspaceAttachmentIdV1, type ManagedAdmissionInputV1, type ManagedAdmissionOutputV1, type ManagedAdmissionPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { sandboxCredentialSource } from '@/app/sandboxes/sandboxLedger';
 import { ManagedMachineFullV1Schema, type ManagedMachineV1, type ValidatedLaunchSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { createManagedConfigurationFactsV1Schema } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { createPluginJsonSchemaZodValueAdapter } from "@happier-dev/protocol/plugins/actions/json-schema-validation";
@@ -191,6 +192,9 @@ Promise<ManagedAcquireAdmissionResult> {
                 const hostedContent = params.hostedPreset && presetContent.content.t === 'plain'
                     ? ManagedMachinePresetStoredContentV1Schema.parse(presetContent.content) : undefined;
                 const hostedPresetFacts = hostedContent?.t === 'plain' ? hostedContent.v : undefined;
+                if (hostedPresetFacts?.funding && sandboxCredentialSource(hostedPresetFacts.funding) === 'happier_compute_pool') {
+                    throw new ManagedMachineError('acquisition_disabled');
+                }
                 const hostedProviderSecretRef = hostedPresetFacts?.hostedProviderSecretRef;
                 const presetContentOverride = request.input.presetContentOverride;
                 if (presetContentOverride && presetContentOverride.content.t !== presetContent.content.t) {

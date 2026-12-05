@@ -122,6 +122,12 @@ export function createManagedMachinePresetContentV1Schema<Choices extends z.core
     /** Opts a newly created isolation guest into the Credential broker role. */
     credentialBroker: z.optional(z.boolean()),
     hostedProviderSecretRef: z.optional(z.strictObject({ resourceId: id(), resourceRevision: z.int().check(z.gte(1)) })),
+    /** Hosted funding is explicit; a provider capability never chooses who pays. */
+    funding: z.optional(z.discriminatedUnion('kind', [
+      z.strictObject({ kind: z.literal('customerProviderAccount') }),
+      z.strictObject({ kind: z.literal('operatorProviderAccount') }),
+      z.strictObject({ kind: z.literal('happierCredits'), meter: z.literal('awakeSeconds') }),
+    ])),
     preparation: z.optional(ManagedMachinePresetPreparationV1Schema),
     /** Provider-owned build/artifact identity; never an author or per-acquire override. */
     prepared: z.optional(ManagedMachinePresetPreparedV1Schema),
@@ -143,6 +149,9 @@ export function createManagedMachinePresetContentV1Schema<Choices extends z.core
     resize: z.optional(MachineProvisionerSizeV1Schema),
   }).check(z.refine(content => content.launch !== undefined || content.setup !== undefined,
     { message: 'A Preset requires launch or setup content.' }))
+    .check(z.refine(content => content.hostedProviderSecretRef === undefined
+      || content.funding === undefined || content.funding.kind === 'customerProviderAccount',
+    { message: 'A customer Saved Secret cannot fund an operator pool.' }))
     .check(z.refine(content => content.authorEffectReview === undefined || content.launch !== undefined,
       { message: 'Author effect review requires the sealed source launch.' }))
     .check(z.refine(content => {

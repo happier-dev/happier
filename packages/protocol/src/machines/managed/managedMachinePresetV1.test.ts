@@ -92,6 +92,17 @@ describe('managed preset content and structural contracts', () => {
     expect(contentSchema.safeParse(stored).success).toBe(false);
   });
 
+  it('keeps pool funding separate from a customer Saved Secret', () => {
+    const schema = createManagedMachinePresetContentV1Schema(PluginJsonValueV2Schema);
+    const secret = { resourceId: 'saved-secret', resourceRevision: 2 };
+    expect(schema.safeParse({ v: 1, name: 'Hosted', launch,
+      funding: { kind: 'customerProviderAccount' }, hostedProviderSecretRef: secret }).success).toBe(true);
+    expect(schema.safeParse({ v: 1, name: 'Hosted', launch,
+      funding: { kind: 'happierCredits', meter: 'awakeSeconds' }, hostedProviderSecretRef: secret }).success).toBe(false);
+    expect(schema.safeParse({ v: 1, name: 'Hosted', launch,
+      funding: { kind: 'operatorProviderAccount' }, hostedProviderSecretRef: secret }).success).toBe(false);
+  });
+
   it('treats private bodies as opaque while enforcing only mode tags and outer structural constraints', () => {
     const controller = { machineId: 'controller', installationId: 'installation' };
     const setupOnly = preset({ controller, content: plainContent('Setup only', { launch: undefined, setup }) });

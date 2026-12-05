@@ -126,6 +126,8 @@ model Account {
 
     SupporterRecord        SupporterRecord?
     voicePackCreditEntries VoicePackCreditEntry[]
+    sandboxCreditEntries SandboxCreditEntry[]
+    hostedSandboxLeases HostedSandboxLease[]
     Session                Session[]
     responsibleSessions    Session[]                  @relation("SessionResponsibleAccount")
     AccountPushToken       AccountPushToken[]
@@ -1377,6 +1379,45 @@ model VoicePackCreditEntry {
 
     @@index([accountId])
     @@index([accountId, polarOrderId])
+}
+
+/// Integer standard-hour millicredits. Positive grants and signed reversals/debits are append-only.
+model SandboxCreditEntry {
+    key       String   @id
+    accountId String
+    account   Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    kind      String
+    bucket    String
+    credits   Int
+    createdAt DateTime @default(now())
+
+    @@index([accountId, bucket])
+}
+
+/// One fenced reservation for a provider sandbox; terminal states release unused credit.
+model HostedSandboxLease {
+    id                      String   @id @default(cuid())
+    accountId               String
+    account                 Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    managedMachineId        String   @unique
+    provider                String
+    resourceTier            String
+    providerResourceId      String?
+    resource                Json?
+    reservedCredits         Int
+    includedReservedCredits Int
+    settledCredits          Int      @default(0)
+    startedAt               DateTime?
+    hibernatedAt            DateTime?
+    endedAt                 DateTime?
+    expiresAt               DateTime
+    fenceToken              String
+    status                  String
+    createdAt               DateTime @default(now())
+    updatedAt               DateTime @updatedAt
+
+    @@index([accountId, status])
+    @@index([status, expiresAt])
 }
 
 /// Durable atomic monthly metering bucket shared across Always-On ingress events, probes,

@@ -253,9 +253,11 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
     }
 });
 
-it.each(['consented', 'edited-after-admission', 'unconsented', 'missing-ref'] as const)(
+it.each(['consented', 'edited-after-admission', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
     'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
         delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
+        if (scenario === 'pool-enabled-without-lease') process.env.HAPPIER_CLOUD_SANDBOX_POOL_ENABLED = 'true';
+        else delete process.env.HAPPIER_CLOUD_SANDBOX_POOL_ENABLED;
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const resourceId = randomUUID();
         const presetId = randomUUID();
@@ -280,7 +282,10 @@ it.each(['consented', 'edited-after-admission', 'unconsented', 'missing-ref'] as
                     homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
                     contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
                     wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'E2B sandbox',
-                        ...(scenario === 'missing-ref' ? {} : { hostedProviderSecretRef: { resourceId, resourceRevision: 1 } }),
+                        ...(scenario === 'missing-ref' || scenario === 'pool-disabled' || scenario === 'pool-enabled-without-lease'
+                            ? {} : { hostedProviderSecretRef: { resourceId, resourceRevision: 1 } }),
+                        ...(scenario === 'pool-disabled' || scenario === 'pool-enabled-without-lease'
+                            ? { funding: { kind: 'happierCredits', meter: 'awakeSeconds' } } : {}),
                         launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'sandbox' },
                             schemaVersion: 1, name: 'E2B sandbox', choices: { templateId: 'base', timeoutSeconds: 300 } },
                     } }, recipients: [],
@@ -357,9 +362,15 @@ it.each(['consented', 'edited-after-admission', 'unconsented', 'missing-ref'] as
         try {
             await worker.settled();
             if (scenario !== 'consented' && scenario !== 'edited-after-admission') {
-                expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'provider_unavailable' }));
+                expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+                    code: scenario === 'pool-disabled' || scenario === 'pool-enabled-without-lease'
+                        ? 'acquisition_disabled' : 'provider_unavailable',
+                }));
                 expect(calls).toHaveLength(0);
                 expect(await db.machine.count({ where: { accountId: account.id } })).toBe(0);
+                if (scenario === 'pool-disabled' || scenario === 'pool-enabled-without-lease') {
+                    expect(await db.managedMachine.count({ where: { presetId } })).toBe(0);
+                }
                 return;
             }
             const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
