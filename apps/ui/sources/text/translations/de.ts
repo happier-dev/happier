@@ -8634,9 +8634,9 @@ settingsSession: {
                 alwaysSubtitle: 'Zeitstempel immer unter den Transkript-Nachrichten zeigen.',
                 neverTitle: 'Nie',
                 neverSubtitle: 'Zeitstempel unter den Transkript-Nachrichten ausblenden.',
+            },
             hideSuggestedRepliesTitle: "Antwortvorschläge nach deiner Antwort ausblenden",
             hideSuggestedRepliesSubtitle: "Entfernt die Antwortknöpfe eines Agenten, sobald du danach eine Nachricht sendest. Deaktivieren, um alle sichtbar zu lassen.",
-            },
             messageActions: {
             groupTitle: 'Nachrichtenaktionen',
             groupFooter: 'Die Aktionen zum Auswählen und Weiterleiten von Nachrichten im Transkript einstellen.',
