@@ -5966,6 +5966,16 @@ arrays to empty arrays, drops unknown layout presentation fields, and uses
 unpersisted defaults for invalid layout content. Transport and ownership
 refusals remain errors. The retired
 0.3 `homeHubLayoutV1` Settings document has no reader, writer or migration.
+The 0.3 development UI keeps a device-local copy of the last verified Home
+layout and its Artifact revisions in `home-hub-layout-warm-cache-v1`. The cache
+key binds the Home and Account. Native uses the existing encrypted warm-cache
+store. Web uses IndexedDB for the serialized projection. The copy can paint
+the layout while Account and Artifact admission are pending. Editing and
+widget activation require their live owners. A verified layout replaces the
+preview in place. Sign-out, credential rejection, and revocation retire the
+affected Home cache, and switching Accounts retires the previous Account's
+record. Switching Homes withdraws the previous preview.
+
 Qualified instance refs identify placements, not access grants. Session Board
 content remains Session-owned, while direct Companion instances stay in existing
 device-local preferences. Viewer connection choices use Connect's existing
