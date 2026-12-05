@@ -1,12 +1,9 @@
 import type { TerminalHostAdapter, TerminalHostHandle } from '@/integrations/terminalHost/_types';
 import { resolveTerminalHostLaunchFailure, TerminalHostCreationError } from '@/integrations/terminalHost/errors';
+import { createTerminalHostLaunchSpec } from '@/integrations/terminalHost/launchSpec';
 import type { TerminalPromptSubmitVerificationPolicy } from '@/integrations/terminalHost/promptSubmitVerification';
 import { createTmuxTerminalHostAdapter, TmuxUtilities } from '@/integrations/tmux';
-import { resolveCliRuntimeAssetPath } from '@/runtime/assets/resolveCliRuntimeAssetPath';
-import { requireJavaScriptRuntimeExecutable } from '@/runtime/js/requireJavaScriptRuntimeExecutable';
 import { createTerminalAttachmentId } from '@/terminal/attachment/terminalAttachmentInfo';
-import { createUnreadTerminalArtifactsCleanup, TERMINAL_ENV_PASSTHROUGH_KEYS, writeTerminalLaunchSpec } from '@/terminal/runtime/terminalLaunchSpec';
-import { isBun } from '@/utils/runtime';
 
 import { buildShellExecLine, type AgentManagerClient } from './client';
 
@@ -49,21 +46,13 @@ export function createAgentManagerTerminalHostAdapter(params: Readonly<{
       } else {
         // agent-manager types a shell command. The private handoff supplies its environment.
         try {
-          const [command, ...args] = opts.spawnArgv;
-          if (!command) throw new Error('agent-manager terminal launch requires a command');
-          const runtime = await requireJavaScriptRuntimeExecutable({
-            isBunRuntime: isBun(),
-            targetLabel: 'agent-manager terminal launch',
-          });
-          const launchSpecPath = await writeTerminalLaunchSpec({
-            command,
-            args,
-            cwd: opts.workingDirectory,
-            env: opts.spawnEnv,
-            envPassthroughKeys: TERMINAL_ENV_PASSTHROUGH_KEYS,
-          });
-          discard = createUnreadTerminalArtifactsCleanup({ launchSpecPath });
-          runnerArgv = [runtime, resolveCliRuntimeAssetPath('scripts', 'terminal_launch_spec_runner.cjs'), launchSpecPath];
+          ({ argv: runnerArgv, discard } = await createTerminalHostLaunchSpec({
+            hostLabel: 'agent-manager',
+            workingDirectory: opts.workingDirectory,
+            spawnArgv: opts.spawnArgv,
+            spawnEnv: opts.spawnEnv,
+            hostEnvPassthroughKeys: [],
+          }));
         } catch (error) {
           throw new TerminalHostCreationError([error], {
             launchDisposition: 'not_started', cleanupIncomplete: error instanceof AggregateError,
