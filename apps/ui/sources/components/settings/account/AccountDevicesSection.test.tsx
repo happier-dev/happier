@@ -115,4 +115,27 @@ describe('Account → Devices', () => {
     const legacy = findTestInstanceByTypeWithProps(screen, Item, { testID: 'settings-account-legacy-sign-ins' });
     expect((legacy?.props.icon as React.ReactElement<{ name: string }>).props.name).toBe('clock-counter-clockwise');
   });
+  it('says how many devices are signed in beside the title, and an age once when signed in and last seen agree', async () => {
+    const sameSpan: AccountSignIn = { id: 'phone', kind: 'account', method: 'qr', label: 'iPhone',
+      createdAt: now - 6 * 3_600_000 - 20 * 60_000, lastSeenAt: now - 6 * 3_600_000 - 19 * 60_000, machineId: null, current: false };
+    const screen = await renderScreen(
+      <AccountDevicesSectionView
+        signIns={[...signIns, sameSpan]}
+        legacySignIns="none"
+        onSignOutLegacy={vi.fn(async () => {})}
+        onLogout={vi.fn()}
+        onSignOut={vi.fn(async () => {})}
+      />,
+    );
+    const group = screen.findAllByType(ItemGroup as never)[0]!;
+    // The quiet count beside the title says how many devices hold a sign-in.
+    expect((group.props.titleAccessory as React.ReactElement<{ count: number }>).props.count).toBe(3);
+    const phone = findTestInstanceByTypeWithProps(screen, Item, { testID: 'settings-account-device:phone' });
+    const age = t('time.hoursAgo', { count: 6 });
+    expect(phone?.props.subtitle).toContain(t('settingsAccount.deviceSignIns.lastSeen', { date: age }));
+    expect(phone?.props.subtitle).not.toContain(t('settingsAccount.deviceSignIns.signedInAt', { date: age }));
+    // A device seen after it signed in keeps both facts.
+    const here = findTestInstanceByTypeWithProps(screen, Item, { testID: 'settings-account-device:here' });
+    expect(here?.props.subtitle).toContain(t('settingsAccount.deviceSignIns.signedInAt', { date: t('time.hoursAgo', { count: 1 }) }));
+  });
 });

@@ -5,6 +5,7 @@ import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecu
 import type { AccountSignIn, LegacySignInsStatus } from '@happier-dev/protocol/auth/accountSignIns';
 
 import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
+import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -43,7 +44,8 @@ const AccountDeviceRow = React.memo(function AccountDeviceRow(props: Readonly<{
     const signedInAge = useRelativeTime(signIn.createdAt);
     const lastSeen = signIn.lastSeenAt === null ? t('settingsAccount.deviceSignIns.neverSeen')
         : t('settingsAccount.deviceSignIns.lastSeen', { date: lastSeenAge });
-    const signedIn = t('settingsAccount.deviceSignIns.signedInAt', { date: signedInAge });
+    // One age once: a device last seen in the span it signed in says only when it was last seen.
+    const signedIn = signIn.lastSeenAt !== null && signedInAge === lastSeenAge ? null : t('settingsAccount.deviceSignIns.signedInAt', { date: signedInAge });
     const [pending, actOnDevice] = useHappyAction(async () => {
         if (signIn.current) await props.onLogout();
         else await onSignOut(signIn.id, name);
@@ -114,6 +116,9 @@ export function AccountDevicesSectionView(props: AccountDevicesSectionViewProps)
     return (
         <ItemGroup
             title={t(ACCOUNT_SETTINGS.settings.devices.titleKey)}
+            // Glance: how many devices hold a sign-in, the quiet count every counted section uses.
+            titleAccessory={signIns && signIns.length > 0
+                ? <ManagedSectionCount count={signIns.length} testID="settings-account-devices.count" /> : undefined}
             description={t('settingsAccount.deviceSignIns.description')}
             action={props.addDevice}
         >

@@ -182,7 +182,8 @@ export function readActionApprovalConfirmLabel(actionId: string): string | null 
     if (parsed.data === 'scm.diffSummary.result.clear') return t('walkthroughSettings.clear');
     if (parsed.data === REGISTRY_SOURCE_DELETE_ACTION_ID_V1) return t('capabilities.registries.detail.remove');
     if (parsed.data === PROVIDER_CONNECTION_DELETE_ACTION_ID_V1) return t('common.remove');
-    if (parsed.data === ACCOUNT_SIGN_OUT_ACTION_ID_V1) return t('settingsAccount.deviceSignIns.logOut');
+    // The same verb as the Devices row and the review's title ("Sign out of …").
+    if (parsed.data === ACCOUNT_SIGN_OUT_ACTION_ID_V1) return t('settingsAccount.deviceSignIns.signOut');
     const verb = getActionSpec(parsed.data).confirmVerb;
     return verb === undefined ? null : resolveActionConfirmVerb(verb);
 }
