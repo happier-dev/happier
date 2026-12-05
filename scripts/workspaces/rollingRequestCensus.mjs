@@ -3,26 +3,39 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:f
 import { isAbsolute, join } from 'node:path';
 import { checkCensusBudgets, formatCensusBudgetBreach } from '../../apps/stack/scripts/perf/request-census.mjs';
 
+const byteMeasurements = { bodyWire: 'responseBodyWireBytes', encoded: 'encodedBytes', decoded: 'decodedBytes' };
+
 function endpointOrigins(base, head, { flow, metric }) {
-  const endpoint = metric.startsWith('routes:') ? metric.slice('routes:'.length)
-    : /^routeBytes:(.*):[^:]+$/u.exec(metric)?.[1];
+  const [, byteEndpoint, byteField] = /^routeBytes:(.*):([^:]+)$/u.exec(metric) ?? [];
+  const endpoint = metric.startsWith('routes:') ? metric.slice('routes:'.length) : byteEndpoint;
   if (!endpoint) return '';
+  const byteMeasurement = byteMeasurements[byteField];
   const labels = capture => {
-    const counts = new Map();
+    const values = new Map();
     for (const row of capture.flows[flow].attribution ?? []) {
       if (row.endpoint !== endpoint) continue;
       const label = [row.process, row.owner, row.purpose, row.callSite]
         .map(value => typeof value === 'string' && /^[a-z0-9._/#:-]{1,180}$/iu.test(value) ? value : 'unattributed').join(' / ');
-      counts.set(label, (counts.get(label) ?? 0) + row.count);
+      const measurement = row.measurements?.[byteMeasurement];
+      const value = byteMeasurement
+        ? measurement && measurement.count === row.count && Number.isFinite(measurement.total) ? measurement.total : null
+        : row.count;
+      const previous = values.get(label);
+      values.set(label, value === null || previous === null ? null : (previous ?? 0) + value);
     }
-    return counts;
+    return values;
   };
+  const hasCompleteBytes = (capture, values) => [...values.values()].every(value => value !== null) &&
+    [...values.values()].reduce((sum, value) => sum + value, 0) === (capture.flows[flow].routeBytes?.[endpoint]?.[byteField] ?? 0);
   const previous = labels(base);
   const current = labels(head);
-  const origins = [...current].map(([label, count]) => ({ label, delta: count - (previous.get(label) ?? 0) }));
+  if (byteMeasurement && (!hasCompleteBytes(base, previous) || !hasCompleteBytes(head, current))) {
+    return ` | origin: ${[...current.keys()].slice(0, 3).join(', ') || 'unattributed'} (byte attribution unavailable)`;
+  }
+  const origins = [...current].map(([label, value]) => ({ label, delta: value - (previous.get(label) ?? 0) }));
   const increased = origins.filter(row => row.delta > 0).sort((a, b) => b.delta - a.delta);
   const detail = increased.length
-    ? increased.map(({ label, delta }) => `${label} (+${delta} request${delta === 1 ? '' : 's'})`)
+    ? increased.map(({ label, delta }) => `${label} (+${delta} ${byteMeasurement ? 'B' : delta === 1 ? 'request' : 'requests'})`)
     : origins.map(({ label }) => label);
   return ` | origin: ${detail.slice(0, 3).join(', ') || 'unattributed'}`;
 }

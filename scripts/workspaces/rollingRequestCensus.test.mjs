@@ -98,8 +98,14 @@ test('a post-commit kick replays the newest landed revision and reports endpoint
     revision, fixture,
     flows: { birth: { status: 'ok', requests: count, routes: { [route]: count },
       bytes: { httpBodyWire: bytes }, routeBytes: { [route]: { bodyWire: bytes } },
-      attribution: [{ endpoint: route, process: 'daemon', owner: 'change-feed',
-        purpose: 'hydrate', callSite: 'sync.ts#read', count, bodyWire: bytes }] } },
+      attribution: [
+        { endpoint: route, process: 'daemon', owner: 'change-feed',
+          purpose: 'hydrate', callSite: 'sync.ts#read', count: 1,
+          measurements: { responseBodyWireBytes: { count: 1, total: bytes } } },
+        ...(count > 1 ? [{ endpoint: route, process: 'ui', owner: 'change-feed',
+          purpose: 'hydrate', callSite: 'client.ts#read', count: 1,
+          measurements: { responseBodyWireBytes: { count: 1, total: 0 } } }] : []),
+      ] } },
   });
   await mkdir(registration, { recursive: true });
   await mkdir(results, { recursive: true });
@@ -129,7 +135,9 @@ await writeFile(output, ${JSON.stringify(JSON.stringify(capture(head, 2, 100)))}
     const result = await published;
     assert.equal(result?.status, 'RED');
     assert.ok(result.lines.some(line => line.includes(`RED ${base}..${head} birth routes:${route}: 2 > 1 (+1)`)
-      && line.includes('daemon / change-feed / hydrate / sync.ts#read (+1 request)')), result.lines.join('\n'));
+      && line.includes('ui / change-feed / hydrate / client.ts#read (+1 request)')), result.lines.join('\n'));
+    assert.ok(result.lines.some(line => line.includes(`RED ${base}..${head} birth routeBytes:${route}:bodyWire: 100 > 80 (+20)`)
+      && line.endsWith('daemon / change-feed / hydrate / sync.ts#read (+20 B)')), result.lines.join('\n'));
     assert.equal(await readFile(attempts, 'utf8'), head + '\n');
     const pair = JSON.parse(await readFile(join(state, 'census', 'inbox', resultName), 'utf8'));
     assert.equal(pair.head.revision, head);
