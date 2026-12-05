@@ -113,7 +113,7 @@ export function HappierChoiceField<Value = string>(
     theme: HappierUiTheme;
     testID?: string;
     /** Trigger test ID for a field without a test ID prefix. */
-    controlTestID?: string;
+    triggerTestID?: string;
   }>,
 ) {
   const { theme } = props;
@@ -268,7 +268,7 @@ export function HappierChoiceField<Value = string>(
     <View style={{ gap: theme.spacing.small, alignSelf: 'stretch' }}>
       <HappierPressable
         testID={props.testID === undefined || props.onOpen
-          ? props.testID ?? props.controlTestID
+          ? props.testID ?? props.triggerTestID
           : `${props.testID}.trigger`}
         accessibilityRole="button"
         accessibilityLabel={`${props.label}: ${props.accessibilityReading ?? summary ?? placeholder}${props.fact ? ` · ${props.fact.text}` : ''}`}

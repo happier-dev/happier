@@ -66,7 +66,7 @@ export type HappierInputFieldProps<Value> = Readonly<{
   accessibilityReading?: string;
   /** Ref to the typed editor's focus target. */
   controlRef?: (instance: HappierFocusable | null) => void;
-  /** The control's test ID. Choice fields use their test ID prefix when supplied. */
+  /** Test ID for the text input, toggle or default dropdown trigger. */
   controlTestID?: string;
   testID?: string;
   /** The host's reading of the value: a picker-only field shows it in its trigger, and a choice field while its options cannot name it (still loading, or gone). */
@@ -190,7 +190,7 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
           activeLabel: theme.colors.text,
           focusRing: theme.colors.focus,
         }}
-        testID={props.testID === undefined ? props.controlTestID : `${props.testID}.segmented`}
+        {...(props.testID === undefined ? {} : { testID: `${props.testID}.segmented` })}
       />
     );
   } else if (emptyAction !== undefined) {
@@ -213,7 +213,6 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
         theme={theme}
         onOpen={() => { void open(); }}
         onChange={props.onChange}
-        controlTestID={props.controlTestID}
         {...(props.testID === undefined ? {} : { testID: `${props.testID}-picker` })}
       />
     )) : (
@@ -235,7 +234,7 @@ export function HappierInputField<Value>(props: HappierInputFieldProps<Value>): 
         } } : {})}
         {...(props.valueLabel === undefined ? {} : { reading: props.valueLabel })}
         {...(props.testID === undefined ? {} : { testID: props.testID })}
-        controlTestID={allowsCustomValue ? undefined : props.controlTestID}
+        triggerTestID={allowsCustomValue ? undefined : props.controlTestID}
         {...(props.openRequest === undefined ? {} : { openRequest: props.openRequest })}
         {...(props.renderChoiceControls === undefined ? {} : { renderControls: props.renderChoiceControls })}
         disabled={disabled || !allowsCustomValue && (!optionsSettled || noChoices)}
