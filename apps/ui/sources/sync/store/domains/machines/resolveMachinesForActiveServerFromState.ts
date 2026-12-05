@@ -66,7 +66,7 @@ function isVisibleMachine(machine: Machine): boolean {
     return !(typeof revokedAt === 'number' && Number.isFinite(revokedAt) && revokedAt > 0);
 }
 
-function sortVisibleMachines(a: Machine, b: Machine): number {
+export function compareVisibleMachineOrder(a: Machine, b: Machine): number {
     if (a.active !== b.active) return a.active ? -1 : 1;
     if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
     return a.id.localeCompare(b.id);
@@ -86,7 +86,7 @@ export function resolveVisibleMachinesForActiveServerFromState(state: MachineInv
     const machines = sourceMachines
         .filter((machine): machine is Machine => Boolean(machine && typeof machine === 'object' && typeof machine.id === 'string'))
         .filter(isMachineVisibleForSelection)
-        .sort(sortVisibleMachines);
+        .sort(compareVisibleMachineOrder);
     visibleRows.set(sourceMachines, machines);
     return machines;
 }

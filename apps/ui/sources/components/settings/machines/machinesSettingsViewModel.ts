@@ -52,9 +52,9 @@ export function useMachinesSettingsGroups() {
 
     const activeSelectionMachineGroups = useActiveSelectionMachineGroups({
         activeServerSnapshot,
-        allMachines,
+        visibleActiveMachines: allMachines,
         serverProfiles,
-        machineListByServerId,
+        visibleMachineListByServerId: machineListByServerId,
         machineListStatusByServerId,
         settings: {
             serverSelectionGroups,

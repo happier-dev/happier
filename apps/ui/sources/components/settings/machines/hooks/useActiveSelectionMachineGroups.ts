@@ -1,4 +1,3 @@
-import { selectVisibleMachineInventory } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import * as React from 'react';
 
 import type { ActiveServerSnapshot, ServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -28,9 +27,9 @@ export type ActiveSelectionMachineGroup = Readonly<{
 
 export function useActiveSelectionMachineGroups(params: Readonly<{
     activeServerSnapshot: ActiveServerSnapshot;
-    allMachines: ReadonlyArray<Machine>;
+    visibleActiveMachines: ReadonlyArray<Machine>;
     serverProfiles: ReadonlyArray<ServerProfile>;
-    machineListByServerId: Readonly<Record<string, Machine[] | null>>;
+    visibleMachineListByServerId: Readonly<Record<string, Machine[] | null>>;
     machineListStatusByServerId: Readonly<Record<string, MachineListStatus>>;
     settings: Readonly<{
         serverSelectionGroups: unknown;
@@ -76,24 +75,23 @@ export function useActiveSelectionMachineGroups(params: Readonly<{
             const inventory = resolveServerScopedMachineInventory({
                 serverId,
                 activeServerId: params.activeServerSnapshot.serverId,
-                activeMachines: params.allMachines,
-                machineListByServerId: params.machineListByServerId,
+                activeMachines: params.visibleActiveMachines,
+                machineListByServerId: params.visibleMachineListByServerId,
                 machineListStatusByServerId: params.machineListStatusByServerId,
             });
             const status = inventory.status ?? 'loading';
-            const visibleMachines = selectVisibleMachineInventory(inventory.machines ?? EMPTY_MACHINES);
             return {
                 serverId,
                 accountScope: binding?.isCurrent() ? binding.scope : null,
                 serverName: serverNameById.get(serverId) ?? resolveHomeDisplayLabel(null, serverId, params.activeServerSnapshot.serverId),
-                machines: visibleMachines,
+                machines: inventory.machines ?? EMPTY_MACHINES,
                 status,
             };
         });
     }, [
         params.activeServerSnapshot.serverId,
-        params.allMachines,
-        params.machineListByServerId,
+        params.visibleActiveMachines,
+        params.visibleMachineListByServerId,
         params.machineListStatusByServerId,
         params.serverProfiles,
         visibleMachineServerIds,

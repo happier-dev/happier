@@ -14,9 +14,13 @@ export type MachineResourceObservation = Readonly<{
     unsupported: boolean;
 }>;
 
-export function isMachineResourceStateStale(state: Pick<ReadState, 'snapshot'>, now: number): boolean {
+export function readMachineResourceStaleAt(state: Pick<ReadState, 'snapshot'>): number {
     const sample = state.snapshot?.sample;
-    return sample !== null && sample !== undefined && now - sample.sampledAt >= sample.intervalMs * 2;
+    return sample ? sample.sampledAt + sample.intervalMs * 2 : Infinity;
+}
+
+export function isMachineResourceStateStale(state: Pick<ReadState, 'snapshot'>, now: number): boolean {
+    return now >= readMachineResourceStaleAt(state);
 }
 
 export function readMachineResourceReadStatus(state: Pick<ReadState, 'status'>): 'slow' | 'error' | undefined {

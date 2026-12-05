@@ -89,7 +89,7 @@ describe('machine sentences (MPG-28)', () => {
     });
 
     it('names the machine and reason in the rail tooltip, or counts several that need you', () => {
-        expect(describeMachinesRailTooltip({ needsYouCount: 1, subject: fleet[1]!, guard: null, presence: null })).toBe('edge-1 is short on memory');
+        expect(describeMachinesRailTooltip({ needsYouCount: 1, subject: { name: fleet[1]!.name, reason: fleet[1]!.attention.reasons[0]! }, guard: null, presence: null })).toBe('edge-1 is short on memory');
         expect(describeMachinesRailTooltip({ needsYouCount: 2, subject: null, guard: null, presence: null })).toBe('2 machines need you');
         expect(describeMachinesRailTooltip({ needsYouCount: 0, subject: null, guard: null, presence: '6 online' })).toBe('6 online');
     });

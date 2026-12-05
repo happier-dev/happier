@@ -276,7 +276,7 @@ function AllMachinesIndexBody() {
     const poolProjections = useMachinePoolProjections(viewModel.visibleMachineGroups);
     const addOptions = useMachineAddOptions(viewModel.visibleMachineGroups, poolProjections);
     const thisComputerMachineId = useThisComputerMachineId();
-    const nowMs = Date.now();
+    const language = usePreferredLanguage();
     const [view, setView] = useMachinesIndexView();
     // The search survives opening a machine and coming back (phones push the page), like the list column's.
     const [query, setQuery] = React.useState(() => readLastVisitedMachine()?.query ?? '');
@@ -294,13 +294,9 @@ function AllMachinesIndexBody() {
     const attention = useMachineAttention(viewModel.visibleMachineGroups);
     const attentionSubjects = React.useMemo(() => selectAttentionSubjects(attention.entries), [attention.entries]);
     // Needs you lists what the fleet sentence counts: resource reasons and failing services (TH MB-2).
-    const lookSubjects = React.useMemo(() => selectFleetLookSubjects(attention.entries), [attention.entries]);
-    const needsYouSubjectKeys = useReconciledStableRows(lookSubjects.map(entry => entry.key), String);
+    const lookSubjects = React.useMemo(() => selectFleetLookSubjects(attention.entries, attentionSubjects), [attention.entries, attentionSubjects]);
+    const needsYouSubjectKeys = useReconciledStableRows(React.useMemo(() => lookSubjects.map(entry => entry.key), [lookSubjects]), String);
     const needsYouKeys = React.useMemo(() => new Set(needsYouSubjectKeys), [needsYouSubjectKeys]);
-    const fleetTitle = describeFleetTitle({ subjects: attention.entries, reportingCount: attention.reportingCount });
-    // With Needs you shown the title gives way, so the sentence carries its own lead (TH MB-2).
-    const fleetDescription = describeFleetDescription({ subjects: attention.entries, reportingCount: attention.reportingCount,
-        onlineCount: attention.onlineCount, nowMs, titleShown: needsYouKeys.size === 0 });
     const openAttention = React.useCallback((entry: MachineAttentionEntry, tab: MachinePageTabParams | null) => {
         const result = runGuardedNavigation(() => router.push(machinePageHref({ door, target: { machineId: entry.machineId, serverId: entry.serverId },
             ...(tab ? { tab } : {}) }) as never));
@@ -318,6 +314,17 @@ function AllMachinesIndexBody() {
     const [answered, setAnswered] = React.useState(false);
     if (!answerPending && !answered) setAnswered(true);
     const holding = answerPending && !answered;
+    // With Needs you shown the title gives way, so the description carries its own lead.
+    const { fleetTitle, fleetDescription } = React.useMemo(() => {
+        void language;
+        if (holding) return { fleetTitle: null, fleetDescription: null };
+        const sentenceInputs = { lookSubjects, reportingCount: attention.reportingCount };
+        const titleShown = lookSubjects.length === 0;
+        return {
+            fleetTitle: titleShown ? describeFleetTitle(sentenceInputs) : null,
+            fleetDescription: describeFleetDescription({ ...sentenceInputs, onlineCount: attention.onlineCount, nowMs: Date.now(), titleShown }),
+        };
+    }, [attention.onlineCount, attention.reportingCount, holding, language, lookSubjects]);
     const items = useMachineCollectionPresenceRows(holding ? NO_ITEMS : answeredItems);
     const presence = React.useMemo(() => partitionMachineCollectionRailRows(items, true), [items]);
     const fleetCount = holding ? 0 : collection.machineCount;
@@ -373,13 +380,11 @@ function AllMachinesIndexBody() {
     const summarySetting = useMachineSummarySettingValue();
     // Metric columns say something only while a listed machine reports; when none is online they would be columns of
     // "—", so the table says each machine's presence instead (the no-metrics layout).
-    const anyOnline = items.some(item => item.kind === 'machine' && item.online);
-    const shownMetrics = anyOnline ? summarySetting.metrics : NO_METRICS;
-    const anatomy = useMachineIndexAnatomy(view, summarySetting.style, shownMetrics, cardAttention, anyOnline);
-    // An open page keeps its online machines' summaries live (one batched demand for the whole fleet), owned by a
-    // leaf so a hide or a window blur withdraws it without redrawing the page.
     const demandKeys = React.useMemo(() => items.flatMap(item => item.online && item.kind === 'machine'
         ? [{ serverId: item.serverId, machineId: item.machineId }] : []), [items]);
+    const anyOnline = demandKeys.length > 0;
+    const shownMetrics = anyOnline ? summarySetting.metrics : NO_METRICS;
+    const anatomy = useMachineIndexAnatomy(view, summarySetting.style, shownMetrics, cardAttention, anyOnline);
     // The header says how current those summaries are; a page that shows none has nothing live to speak for.
     const freshnessKeys = holding || summarySetting.metrics.length === 0 ? NO_MACHINE_KEYS : demandKeys;
 
@@ -393,8 +398,8 @@ function AllMachinesIndexBody() {
     const header = (
         <>
             <AllMachinesHeader
-                sentence={holding || needsYouKeys.size > 0 ? null : fleetTitle}
-                description={holding ? null : fleetDescription}
+                sentence={fleetTitle}
+                description={fleetDescription}
                 machineCount={holding ? null : fleetCount}
                 scopeLabel={viewModel.visibleMachineGroups.map(group => group.serverName).join(' · ')}
                 freshnessKeys={freshnessKeys}
@@ -407,7 +412,7 @@ function AllMachinesIndexBody() {
                 phone={deviceType === 'phone'}
             />
             {/* The list names each reason here; the grid states it in each machine's existing status line. */}
-            {view === 'list' ? <MachinesNeedsYouList entries={holding ? NO_ATTENTION_ENTRIES : attention.entries} nowMs={nowMs} onOpen={openAttention} compact={deviceType === 'phone'} testID="machines.index.needs-you" /> : null}
+            {view === 'list' ? <MachinesNeedsYouList subjects={holding ? NO_ATTENTION_ENTRIES : lookSubjects} onOpen={openAttention} compact={deviceType === 'phone'} testID="machines.index.needs-you" /> : null}
         </>
     );
     // A Home that could not list its machines ends in that fact; an unread created-machine inventory is
@@ -427,19 +432,21 @@ function AllMachinesIndexBody() {
     // After the machines, outside their sheet (lab `rm` F leads with Needs you and the table): the person's own
     // dashboard (plan 60 AGW-19), a sheetless section whose cards keep the table's edges (lab `rw` D) and do not repeat
     // what Needs you says; a fleet with no machine has nothing to bind it to.
-    const fleetFirstOnline = presetMachineKey(items.find(item => item.kind === 'machine' && item.online));
-    const fleetFirst = presetMachineKey(items.find(item => item.kind === 'machine'));
-    const fleetOnline = items.flatMap(item => item.kind === 'machine' && item.online ? [presetMachineKey(item)!] : []).join('\n');
+    const fleetFirst = React.useMemo(() => presetMachineKey(items.find(item => item.kind === 'machine')), [items]);
+    const fleetOnline = React.useMemo(() => demandKeys.map(({ serverId, machineId }) => JSON.stringify([serverId, machineId])).join('\n'), [demandKeys]);
     const fleetPresenceLoaded = viewModel.visibleMachineGroups.every(group => group.status === 'idle');
-    const fleet = React.useMemo(() => ({ firstOnline: parsePresetMachineKey(fleetFirstOnline), first: parsePresetMachineKey(fleetFirst),
-        onlineKeys: fleetOnline ? fleetOnline.split('\n') : [], presenceLoaded: fleetPresenceLoaded }), [fleetFirst, fleetFirstOnline, fleetOnline, fleetPresenceLoaded]);
+    const fleet = React.useMemo(() => {
+        const onlineKeys = fleetOnline ? fleetOnline.split('\n') : [];
+        return { firstOnline: parsePresetMachineKey(onlineKeys[0] ?? null), first: parsePresetMachineKey(fleetFirst),
+            onlineKeys, presenceLoaded: fleetPresenceLoaded };
+    }, [fleetFirst, fleetOnline, fleetPresenceLoaded]);
     // Where no machine list stands beside the page (a phone), the collection's configuration (Defaults, the archive,
     // pools, presets) follows the machines it governs, before the person's widgets (lab m-defaults Ap).
     const after = (
         <>
             {besideList ? null : <MachineCollectionList variant="configuration" viewModel={viewModel} addOptions={addOptions} collection={collection} poolProjections={poolProjections} />}
             {items.length > 0 ? (
-                <MachineAttentionStatedAbove entries={view === 'list' ? attention.entries : cardAttentionEntries}>
+                <MachineAttentionStatedAbove entries={view === 'list' ? attentionSubjects : cardAttentionEntries}>
                     <ItemGroup header="none" surface="none" style={stylesheet.afterMachines}>
                         <MachinesDashboardArea fleet={fleet} attention={attention} />
                     </ItemGroup>

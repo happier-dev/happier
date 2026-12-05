@@ -24,7 +24,7 @@ import { PageHeader, type PageHeaderMetaFact } from '@/components/ui/layout/Page
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, type ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { resolveMachineSpawnReadiness } from '@/sync/domains/machines/identity/resolveMachineSpawnReadiness';
 import { resolveMachineSessionStart } from '@/components/sessions/new/modules/canCreateNewSession';
 import { describeMachineDestinationEligibility } from '@/components/sessions/new/components/machineSelection/buildMachineDestinationModel';
@@ -48,8 +48,7 @@ import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
 import type { MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
-import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
-import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
+import { useMachinePresenceRows } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { formatLastSeen, formatOSPlatform, readLastSeenRefreshAtMs } from '@/utils/sessions/sessionUtils';
 import { describeMachineRuntimePresence } from '@/utils/sessions/machinePresenceLine';
@@ -572,6 +571,11 @@ function isReplacementCandidate(candidate: Machine, machineId: string): boolean 
  * open: the closed header `⋯` needs just whether one exists, so other machines' publications and presence
  * clocks never redraw the page header.
  */
+type ReplacementRow = MachineReplacementPickerCandidate & Readonly<{ machine: Machine; serverId: string }>;
+const readReplacementMachine = (row: ReplacementRow) => row.machine;
+const readReplacementServer = (row: ReplacementRow) => row.serverId;
+const readReplacementId = (row: ReplacementRow) => row.id;
+
 function MachineReplacementPicker(props: CustomModalInjectedProps & Readonly<{
     serverId: string;
     machineId: string;
@@ -581,22 +585,22 @@ function MachineReplacementPicker(props: CustomModalInjectedProps & Readonly<{
     const { serverId, machineId, accountScope } = props;
     const machines = useMachineListForServer(serverId) ?? EMPTY_MACHINES;
     const eligible = React.useMemo(() => machines.filter((candidate) => isReplacementCandidate(candidate, machineId)), [machineId, machines]);
-    const reachabilityRevision = useMachineReachabilityRevision(accountScope != null, accountScope ?? undefined);
-    const nowMs = useMachinePresenceNowMs(eligible);
-    const candidates = React.useMemo<MachineReplacementPickerCandidate[]>(() => {
+    const language = usePreferredLanguage();
+    const rows = React.useMemo<readonly ReplacementRow[]>(() => {
         // Candidates are shown together, so same-named machines are told apart by the naming owner.
         const names = resolveMachineDisplayNames(eligible);
         return eligible.map((candidate) => {
             const label = names.get(candidate.id) ?? getMachineDisplayName(candidate);
-            const reachability = resolveMachineReachability(accountScope, candidate, nowMs);
-            return {
-                id: candidate.id,
-                label,
-                subtitle: replacementCandidateSubtitle(candidate, label),
-                online: reachability === 'unknown' ? null : reachability === 'reachable',
-            };
+            return { id: candidate.id, label, subtitle: replacementCandidateSubtitle(candidate, label),
+                online: null, machine: candidate, serverId };
         });
-    }, [accountScope, eligible, nowMs, reachabilityRevision]);
+    }, [eligible, language, serverId]);
+    const readPresence = React.useCallback((row: ReplacementRow, nowMs: number, resolveScopeId: ProfileScopeResolver): ReplacementRow => {
+        const reachability = resolveMachineReachability(accountScope, row.machine, nowMs, resolveScopeId);
+        const online = reachability === 'unknown' ? null : reachability === 'reachable';
+        return online === row.online ? row : { ...row, online };
+    }, [accountScope]);
+    const candidates = useMachinePresenceRows(rows, readReplacementMachine, readReplacementServer, readReplacementId, readPresence);
     return <MachineReplacementPickerModal onClose={props.onClose} candidates={candidates} onSelectCandidate={props.onSelectCandidate} />;
 }
 

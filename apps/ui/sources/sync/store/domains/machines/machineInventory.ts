@@ -50,7 +50,7 @@ export function mergeMachineInventory(
     currentById: Record<string, Machine>,
     incoming: Machine[],
     replace: boolean,
-): Readonly<{ machines: Machine[]; byId: Record<string, Machine> }> {
+): Readonly<{ machines: Machine[]; byId: Record<string, Machine>; sameMembership?: true }> {
     if (!replace && Array.isArray(current)) {
         if (incoming.length === 0) return { machines: current, byId: currentById };
         let anyNew = false;
@@ -70,7 +70,7 @@ export function mergeMachineInventory(
             for (const machine of incoming) byId[machine.id] = machine;
             const machines = current.map((machine) => byId[machine.id]!);
             carryControllerIds(current, machines, incoming, false);
-            return { machines, byId };
+            return { machines, byId, sameMembership: true };
         }
     }
     const mergedById = new Map<string, Machine>();

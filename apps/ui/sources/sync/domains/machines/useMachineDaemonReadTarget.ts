@@ -3,7 +3,7 @@ import * as React from 'react';
 import { resolveServerScopedMachine, serverScopedMachineSubscription } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useServerCredentialAccountScopeStates, type ServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { getServerProfilesGeneration, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { storage } from '@/sync/domains/state/storageStore';
 import { useMachinePresenceSummary, useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -52,19 +52,25 @@ export function useMachineDaemonRevisionObserver(
 }
 
 /** Mounted and one-shot reads use the same explicit-or-active Home placement. */
-export function resolveMachineDaemonReadServerId(serverId: string | null | undefined): string {
-    return resolveServerProfileScopeIdForIdentifier(serverId?.trim() || getActiveServerSnapshot().serverId);
+export function resolveMachineDaemonReadServerId(serverId: string | null | undefined, activeServerId?: string): string {
+    return resolveServerProfileScopeIdForIdentifier(serverId?.trim() || activeServerId || getActiveServerSnapshot().serverId);
 }
 
 /** Resolve the same credential-owned identities for a fleet spanning several Homes. */
 export function useMachineDaemonReadIdentities(inputs: readonly MachineDaemonReadTargetInput[]): readonly MachineDaemonReadIdentity[] {
-    const inputsKey = JSON.stringify(inputs.map(input => ({ machineId: input.machineId,
-        serverId: resolveMachineDaemonReadServerId(input.serverId),
-        expectedAccountId: input.expectedAccountId ?? null, enabled: input.enabled !== false })));
+    const activeServerId = getActiveServerSnapshot().serverId;
+    const profileGeneration = getServerProfilesGeneration();
+    const inputsKey = React.useMemo(() => {
+        void profileGeneration;
+        return JSON.stringify(inputs.map(input => ({ machineId: input.machineId,
+            serverId: resolveMachineDaemonReadServerId(input.serverId, activeServerId),
+            expectedAccountId: input.expectedAccountId ?? null, enabled: input.enabled !== false })));
+    }, [inputs, activeServerId, profileGeneration]);
     const targets = React.useMemo(() => JSON.parse(inputsKey) as Array<Readonly<{
         machineId: string; serverId: string; expectedAccountId: string | null; enabled: boolean;
     }>>, [inputsKey]);
-    const states = useServerCredentialAccountScopeStates(targets.map(input => input.serverId));
+    const serverIds = React.useMemo(() => [...new Set(targets.map(input => input.serverId))], [targets]);
+    const states = useServerCredentialAccountScopeStates(serverIds);
     const hostViewed = useHostActivelyViewed();
     const presented = useLayoutPresentationActive();
     const viewed = hostViewed && presented;

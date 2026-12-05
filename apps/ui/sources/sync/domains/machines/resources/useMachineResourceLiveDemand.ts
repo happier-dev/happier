@@ -9,6 +9,8 @@ import { machineResourceStore } from './machineResourceStore';
 import type { MachineResourceKey, MachineVitalsView } from './machineRpc';
 import { readMachineMonitoringMode } from './useMachineMonitoringMode';
 
+const NO_MACHINE_RESOURCE_KEYS: readonly MachineResourceKey[] = [];
+
 type Demand = Readonly<{ binding: NonNullable<ReturnType<typeof useMachineDaemonReadIdentities>[number]['accountBinding']>; release(): void }>;
 
 /**
@@ -16,10 +18,11 @@ type Demand = Readonly<{ binding: NonNullable<ReturnType<typeof useMachineDaemon
  * Off is never demanded: Off is the person's choice, so no surface asks it to read while it holds.
  */
 export function useMachineResourceLiveDemand(machineKeys: readonly MachineResourceKey[], options: Readonly<{ detail: MachineVitalsView; enabled?: boolean }>): void {
-    const off = useMachinesMonitoringOff(machineKeys);
-    const identities = useMachineDaemonReadIdentities(machineKeys.map((input, index) => ({ ...input, enabled: options.enabled !== false && !off[index] })));
+    const enabledKeys = options.enabled === false ? NO_MACHINE_RESOURCE_KEYS : machineKeys;
+    const off = useMachinesMonitoringOff(enabledKeys);
+    const identities = useMachineDaemonReadIdentities(enabledKeys.map((input, index) => ({ ...input, enabled: !off[index] })));
     const versionsKey = JSON.stringify(identities.map((target, index) => ({ ...target.key,
-        daemonStateVersion: machineKeys[index]?.daemonStateVersion })));
+        daemonStateVersion: enabledKeys[index]?.daemonStateVersion })));
     // One demand per machine. A machine that comes or goes changes only its own demand, so its neighbours
     // keep their held read and watch instead of releasing and re-reading with the whole fleet.
     const demands = React.useRef(new Map<string, Demand>());
@@ -76,7 +79,9 @@ export function MachineResourceLiveDemand(props: MachineResourceLiveDemandProps)
 
 function MeasuredMachineResourceLiveDemand(props: MachineResourceLiveDemandProps & Readonly<{ viewportRef: React.RefObject<unknown> }>) {
     const tracker = useOptionalPluginUiScrollActivityTracker();
-    const { near, measure } = useMeasuredNearViewport(tracker, props.viewportRef, true, JSON.stringify(props.machineKeys));
+    const activeTracker = props.enabled === false ? null : tracker;
+    const { near, measure } = useMeasuredNearViewport(activeTracker, props.viewportRef, true,
+        activeTracker ? JSON.stringify(props.machineKeys) : '');
     return React.createElement(React.Fragment, null,
         near && props.enabled !== false ? React.createElement(PresentedMachineResourceLiveDemand, props) : null,
         props.children?.(measure));

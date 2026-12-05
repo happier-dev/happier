@@ -104,6 +104,52 @@ describe('machine resource visibility and demand', () => {
         } finally { pending.resolve({ changed: false }); await screen.unmount(); }
     });
 
+    it('measures a retained meter mark only while demand is enabled and withdraws it when offscreen', async () => {
+        const { MachineResourceLiveDemand } = await import('./useMachineResourceLiveDemand');
+        const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
+        const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');
+        const { createNearViewportTracker } = await import('@/components/widgets/nearViewport');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        await publishMachineInventoryForTest({ serverId: homeA, accountId: 'owner' }, [
+            createMachineFixture({ id: 'machine-a', active: true, activeAt: Date.now(), daemonStateVersion: 1 }),
+        ]);
+        let shellReads = 0;
+        const root = { getBoundingClientRect: () => {
+            shellReads++;
+            return { left: 0, top: 0, width: 400, height: 500 };
+        } };
+        let markReads = 0;
+        const mark = { current: { getBoundingClientRect: () => {
+            markReads++;
+            return { left: 0, top: 0, width: 20, height: 20 };
+        } } };
+        const tracker = createNearViewportTracker({ quantum: 40, initialViewportHeight: 100, readContentNode: () => root });
+        const pending = createDeferred<unknown>();
+        let read: AbortSignal | undefined;
+        let onLayout = () => {};
+        boundary.rpc.mockImplementation(async input => {
+            if (input.method === 'machines.vitals.get') { read = input.signal; return pending.promise; }
+            return { state: 'reporting', sample: null, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
+        });
+        const body = (enabled: boolean) => <PluginUiScrollActivityProvider tracker={tracker}>
+            <MachineResourceLiveDemand machineKeys={[{ serverId: homeA, machineId: 'machine-a' }]} detail="summary" enabled={enabled} viewportRef={mark}>
+                {measure => { onLayout = measure; return 'retained mark'; }}
+            </MachineResourceLiveDemand>
+        </PluginUiScrollActivityProvider>;
+        const screen = await renderScreen(body(false));
+        try {
+            const attach = markReads;
+            await act(async () => { tracker.invalidateLayout(); await tracker.measureSpan(root); onLayout(); });
+            expect({ attach, layout: markReads - attach, shell: shellReads }).toEqual({ attach: 0, layout: 0, shell: 2 });
+            expect(boundary.rpc).not.toHaveBeenCalled();
+            await screen.update(body(true));
+            await waitForHomeGovernance(() => expect(read).toBeDefined());
+            expect(markReads).toBeGreaterThan(0);
+            await act(async () => tracker.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 480 } } } as never));
+            expect(read?.aborted).toBe(true);
+        } finally { pending.resolve({ changed: false }); await screen.unmount(); }
+    });
+
     it('remeasures a live meter when its row moves without changing the scroll extent', async () => {
         const { MachineResourceLiveDemand } = await import('./useMachineResourceLiveDemand');
         const { renderScreen } = await import('@/dev/testkit/render/renderScreen');

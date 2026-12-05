@@ -4,11 +4,17 @@ import { selectVisibleMachineInventory } from '@/sync/domains/machines/identity/
 import { resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { areMachineFactsEqual, areMachineLaunchInputsEqual } from './domains/areStoredMachinesEqual';
-import { resolveVisibleMachinesForActiveServerFromState } from './domains/machines/resolveMachinesForActiveServerFromState';
+import { readMachineInventoryListReplacement } from './domains/machines';
+import { compareVisibleMachineOrder, resolveMachinesForActiveServerFromState, resolveVisibleMachinesForActiveServerFromState } from './domains/machines/resolveMachinesForActiveServerFromState';
 import type { StorageState } from './types';
 
 type Purpose = 'facts' | 'launch';
 type Lists = Record<string, Machine[] | null>;
+type ProjectedInventory = Readonly<{
+    input: readonly Machine[];
+    value: Machine[];
+    indexById: ReadonlyMap<string, number>;
+}>;
 const areExactMachineFactsEqual = (previous: Machine, next: Machine): boolean => areMachineFactsEqual(previous, next, false);
 
 function retainPresentationRow(previous: Machine | null | undefined, next: Machine, equal: (previous: Machine, next: Machine) => boolean): Machine {
@@ -19,31 +25,51 @@ function retainPresentationRow(previous: Machine | null | undefined, next: Machi
 
 function createProjection(equal: (previous: Machine, next: Machine) => boolean) {
     const rows = new WeakMap<Machine, Machine>();
-    const lists = new WeakMap<Machine[], Machine[]>();
-    const homes = new Map<string, Machine[] | null>();
+    const lists = new WeakMap<readonly Machine[], ProjectedInventory>();
+    const homes = new Map<string, ProjectedInventory | null>();
     let all: { input: Lists; value: Lists } | undefined;
-    let active: Machine[] | undefined;
+    let active: ProjectedInventory | undefined;
 
-    const project = (input: Machine[], previous: Machine[] | null | undefined): Machine[] => {
-        const cached = lists.get(input);
+    const projectRow = (machine: Machine, previous: Machine | undefined) => {
+        const cached = rows.get(machine);
         if (cached) return cached;
-        const visible = selectVisibleMachineInventory(input);
-        const next = visible.map((machine, index) => {
-            const cached = rows.get(machine);
-            if (cached) return cached;
-            const value = retainPresentationRow(previous?.[index], machine, equal);
-            rows.set(machine, value);
-            return value;
-        });
-        const value = previous && previous.length === next.length && next.every((machine, index) => machine === previous[index])
-            ? previous : visible.length === input.length && next.every((machine, index) => machine === input[index]) ? input : next;
-        lists.set(input, value);
+        const value = retainPresentationRow(previous, machine, equal);
+        rows.set(machine, value);
         return value;
     };
+    const replace = (input: readonly Machine[], previous: ProjectedInventory | null | undefined, keepOrder = false): ProjectedInventory | undefined => {
+        if (!previous) return undefined;
+        if (input === previous.input) return previous;
+        const receipt = readMachineInventoryListReplacement(input, previous.input);
+        if (!receipt || (keepOrder && receipt.rows.some(({ previous, current }) => compareVisibleMachineOrder(previous, current) !== 0))) return undefined;
+        let value = previous.value;
+        for (const { current } of receipt.rows) {
+            const index = previous.indexById.get(current.id);
+            if (index === undefined) continue;
+            const row = projectRow(current, previous.value[index]);
+            if (row === previous.value[index]) continue;
+            if (value === previous.value) value = value.slice();
+            value[index] = row;
+        }
+        return { input, value, indexById: previous.indexById };
+    };
+    const project = (input: readonly Machine[], visible: readonly Machine[], previous?: ProjectedInventory | null): ProjectedInventory => {
+        const indexById = new Map<string, number>();
+        const next = visible.map((machine, index) => {
+            indexById.set(machine.id, index);
+            return projectRow(machine, previous?.value[index]);
+        });
+        const held = previous?.value;
+        const value = held && held.length === next.length && next.every((machine, index) => machine === held[index])
+            ? held : visible === input && next.every((machine, index) => machine === input[index]) ? input as Machine[] : next;
+        return { input, value, indexById };
+    };
     const home = (key: string, input: Machine[] | null): Machine[] | null => {
-        const value = input ? project(input, homes.get(key)) : null;
-        homes.set(key, value);
-        return value;
+        const previous = homes.get(key);
+        const next = input ? lists.get(input) ?? replace(input, previous) ?? project(input, selectVisibleMachineInventory(input), previous) : null;
+        if (input && next) lists.set(input, next);
+        homes.set(key, next);
+        return next?.value ?? null;
     };
     return {
         home,
@@ -58,9 +84,10 @@ function createProjection(equal: (previous: Machine, next: Machine) => boolean) 
             all = { input, value };
             return value;
         },
-        active(input: Machine[]): Machine[] {
-            active = project(input, active);
-            return active;
+        active(state: StorageState): Machine[] {
+            const input = resolveMachinesForActiveServerFromState(state);
+            active = replace(input, active, true) ?? project(input, resolveVisibleMachinesForActiveServerFromState(state), active);
+            return active.value;
         },
     };
 }
@@ -111,7 +138,7 @@ function createOwner() {
         },
         active(state: StorageState, purpose: Purpose): Machine[] {
             const selected = projection(state, purpose);
-            return selected.active(resolveVisibleMachinesForActiveServerFromState(state));
+            return selected.active(state);
         },
     };
 }

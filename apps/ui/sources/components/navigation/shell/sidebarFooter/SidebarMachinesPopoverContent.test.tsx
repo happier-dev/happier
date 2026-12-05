@@ -323,6 +323,61 @@ describe('SidebarMachinesPopoverContent', () => {
         expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)).toBeNull();
     });
 
+    it('keeps offline and zero-metric roster marks quiet while their row shells still measure', async () => {
+        const { MachineResourceLiveDemand } = await import('@/sync/domains/machines/resources/useMachineResourceLiveDemand');
+        const originalMetrics = storage.getState().localSettings.uiMachineSummaryMetrics;
+        const machines = [
+            machine('meter-online'), machine('meter-offline', { active: false, activeAt: 1 }),
+        ];
+        state.groups = [{ ...state.groups[0]!, machines }];
+        state.managed = {}; state.pools = [];
+        await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: [] }));
+        let shellProbes = 0;
+        let contentHeight = 640;
+        const marks = new Map<object, ReturnType<typeof vi.fn>>();
+        const content = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 360, height: contentHeight }) };
+        const screen = await renderPopover({ createNodeMock: element => {
+            const testID = element.props.testID;
+            if (testID === 'sidebar-machines-list') return { getInnerViewRef: () => content };
+            if (typeof testID === 'string' && testID.startsWith('sidebar-machines-row-window.')) {
+                return { getBoundingClientRect: () => { shellProbes++; return { left: 0, top: 0, width: 360, height: 60 }; } };
+            }
+            if (element.props.collapsable !== false) return null;
+            const probe = vi.fn(() => ({ left: 0, top: 16, width: 24, height: 24 }));
+            const node = { getBoundingClientRect: probe };
+            marks.set(node, probe);
+            return node;
+        } });
+        try {
+            const list = screen.findAll(node => node.props?.testID === 'sidebar-machines-list' && typeof node.props?.onLayout === 'function')[0]!;
+            const layout = () => act(async () => {
+                list.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 360, height: 300 } } });
+                list.props.onContentSizeChange?.(360, ++contentHeight);
+            });
+            await layout();
+            const row = (id: string) => screen.root.findAll(node => node.props?.testID === `sidebar-machines-row.${HOME}.${id}`)[0]!;
+            const anchor = () => row('meter-online').findByType(MachineResourceLiveDemand);
+            const markNode = anchor().props.viewportRef.current;
+            const measure = marks.get(markNode)!;
+            expect(measure).toBeDefined();
+            expect(shellProbes).toBeGreaterThan(0);
+            expect(measure).not.toHaveBeenCalled();
+            await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['cpu'] }));
+            expect(anchor().props.viewportRef.current).toBe(markNode);
+            expect(measure).toHaveBeenCalled();
+
+            await screen.pressByTestIdAsync('sidebar-machines-search');
+            await checkCollectionFilterValue(screen.root, 'sidebar-machines-filter-open', 'status', 'offline');
+            const offline = row('meter-offline').findByType(MachineResourceLiveDemand);
+            const offlineProbe = marks.get(offline.props.viewportRef.current)!;
+            expect(offlineProbe).toBeDefined();
+            const before = shellProbes;
+            await layout();
+            expect(shellProbes).toBeGreaterThan(before);
+            expect(offlineProbe).not.toHaveBeenCalled();
+        } finally { await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: originalMetrics })); }
+    });
+
     it('does no Session classification while search shows only an offline Machine', async () => {
         const activity = await import('@/activity/source/buildActivityOverviewFromSource');
         const walk = activity.forEachActivitySummaryCandidate;
@@ -518,6 +573,13 @@ describe('SidebarMachinesPopoverContent', () => {
     }
 
     it('holds the accessible fleet title across search edits on a 400-Machine roster', async () => {
+        const attention = await import('@/sync/domains/machines/resources/useMachineAttention');
+        const readAttention = attention.useMachineAttention;
+        let projection: ReturnType<typeof readAttention> | undefined;
+        const project = vi.spyOn(attention, 'useMachineAttention').mockImplementation(groups => {
+            projection = readAttention(groups);
+            return projection;
+        });
         const sentences = await import('@/components/machines/summary/machineResourceSentences');
         const fleetTitle = vi.spyOn(sentences, 'describeFleetTitle');
         const reachability = await import('@/sync/domains/machines/reachability/machineReachability');
@@ -568,11 +630,28 @@ describe('SidebarMachinesPopoverContent', () => {
             expect(fleetTitle).toHaveBeenCalledTimes(0);
             expect({ encodedTargets, encodedIds }).toEqual({ encodedTargets: 0, encodedIds: 0 });
 
-            const changed = { ...machines[0]!, daemonStateVersion: 2, daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+            const scope = { sourceServerId: HOME, sourceAccountId: SCOPE.accountId };
+            const original = storage.getState().machineRecordsByServerId[HOME]!['worker-0']!;
+            const initialProjection = projection!;
+            reachable.mockClear();
+            const metadata = { ...original, metadataVersion: original.metadataVersion + 1,
+                metadata: { ...original.metadata!, happyCliVersion: 'unrelated-worker-version' } };
+            await act(async () => storage.getState().applyMachines([metadata], false, scope));
+            const metadataVisits = reachable.mock.calls.map(([, row]) => row?.id);
+            expect(projection).toBe(initialProjection);
+            expect(readTitle()).toBe('machineAttention.fleet.count:40');
+
+            const changed = { ...metadata, daemonStateVersion: metadata.daemonStateVersion + 1, daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
                 host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } } } };
-            await act(async () => publishMachineInventoryForTest(SCOPE, [changed, ...machines.slice(1)]));
+            reachable.mockClear();
+            await act(async () => storage.getState().applyMachines([changed], false, scope));
+            const reasonVisits = reachable.mock.calls.map(([, row]) => row?.id);
+            const replaced = projection!.entries.filter((entry, index) => entry !== initialProjection.entries[index]).map(entry => entry.machineId);
             expect(readTitle()).toBe('machineAttention.fleet.count:39');
             expect(encodedTargets).toBe(0);
+            expect({ metadataVisits: metadataVisits.length, reasonVisits: reasonVisits.length, replaced })
+                .toEqual({ metadataVisits: 1, reasonVisits: 1, replaced: ['worker-0'] });
+            expect(new Set([...metadataVisits, ...reasonVisits])).toEqual(new Set(['worker-0']));
 
             const joined = machine('worker-399-new', { daemonState: machines[399]!.daemonState,
                 metadata: { ...machines[2]!.metadata!, displayName: 'worker-2' } });
@@ -596,6 +675,7 @@ describe('SidebarMachinesPopoverContent', () => {
             encode.mockRestore();
             fleetTitle.mockRestore();
             reachable.mockRestore();
+            project.mockRestore();
         }
     });
 

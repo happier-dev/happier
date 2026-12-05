@@ -6,6 +6,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { installMachinesSettingsCommonModuleMocks } from './machinesSettingsTestHelpers';
+import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { machineIsolationMetadataFieldV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
@@ -93,7 +94,11 @@ vi.mock('@/components/ui/icons/Icon', () => ({
 }));
 // The page's physical scroller is a boundary here. Like the real ItemList it supplies the page's scroll
 // tracker; its viewport holds the whole page unless a test narrows it.
-const pageViewport = vi.hoisted(() => ({ current: { top: 0, bottom: 1_000_000 }, useRealScroller: false }));
+const pageViewport = vi.hoisted(() => ({
+  current: { top: 0, bottom: 1_000_000 },
+  useRealScroller: false,
+  measure: (_node: unknown) => {},
+}));
 vi.mock('@/components/ui/lists/ItemList', async (importOriginal) => {
   const { ItemList: RealItemList } = await importOriginal<typeof import('@/components/ui/lists/ItemList')>();
   const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');
@@ -101,7 +106,7 @@ vi.mock('@/components/ui/lists/ItemList', async (importOriginal) => {
     onScroll() {}, onLayout() {}, onContentSizeChange() {}, invalidateLayout() {},
     getLayoutRevision: () => 0, subscribe: () => () => {},
     getWindow: () => pageViewport.current,
-    measureSpan: async () => ({ top: 0 }),
+    measureSpan: async (node: unknown) => { pageViewport.measure(node); return { top: 0 }; },
     scrollToOffset() {},
   };
   return {
@@ -235,9 +240,9 @@ async function primeFeatures() {
   }
 }
 
-async function renderPage() {
+async function renderPage(options?: Parameters<typeof renderScreen>[1]) {
   await primeFeatures();
-  const screen = await renderScreen(React.createElement(MachinesSettingsView));
+  const screen = await renderScreen(React.createElement(MachinesSettingsView), options);
   await waitForHomeGovernance(() => {
     for (const group of selectedGroups.filter(group => group.status !== 'signedOut')) {
       expect(home.requests.some(request => request.path === '/v1/machines/presets/list'
@@ -736,7 +741,12 @@ describe('All machines (the Settings door index)', () => {
       machine('machine-online', 'Online box', 'online.local'),
       { ...machine('machine-offline', 'Offline box', 'offline.local'), active: false },
     ] }]);
-    const tree = await renderPage();
+    const { MachineResourceLiveDemand } = await import('@/sync/domains/machines/resources/useMachineResourceLiveDemand');
+    const probes = vi.spyOn(pageViewport, 'measure');
+    onTestFinished(() => { probes.mockRestore(); });
+    const tree = await renderPage({
+      createNodeMock: element => element.props.collapsable === false ? {} : null,
+    });
     await act(async () => {
       const stage = tree.findAll(node => node.props?.testID === 'machines.index.collection:stage' && typeof node.props?.onLayout === 'function')[0]!;
       stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1440, height: 900 } } });
@@ -744,6 +754,19 @@ describe('All machines (the Settings door index)', () => {
     const row = tree.findAll(node => node.props?.testID === 'machines.index.row.machine:srv_a:machine-offline')[0]!;
     const marks = row.findAll(node => typeof node.type === 'string' && node.props?.children === '—');
     expect(marks).toHaveLength(3);
+    const anchor = row.findAllByType(MachineResourceLiveDemand)[0]!;
+    const meterNode = anchor.props.viewportRef.current;
+    expect(meterNode).toBeTruthy();
+    expect(probes.mock.calls.filter(([node]) => node === meterNode)).toHaveLength(0);
+    const layout = anchor.findAll(node => typeof node.type === 'string' && node.props?.collapsable === false
+      && typeof node.props?.onLayout === 'function')[0]!;
+    await act(async () => layout.props.onLayout());
+    expect(probes.mock.calls.filter(([node]) => node === meterNode)).toHaveLength(0);
+    await act(async () => storage.getState().applyMachineActivityUpdates([
+      { id: 'machine-offline', active: true, activeAt: Date.now() },
+    ], { sourceServerId: 'srv_a' }));
+    expect(anchor.props.viewportRef.current).toBe(meterNode);
+    expect(probes.mock.calls.some(([node]) => node === meterNode)).toBe(true);
   });
 
   it('drops the metric columns when no listed machine reports, and says each machine\'s presence instead', async () => {
@@ -879,6 +902,98 @@ describe('All machines (the Settings door index)', () => {
       ),
     );
     expect(routerPushSpy.mock.calls.at(-1)?.[0]).toContain('volumeId=v');
+  });
+
+  it('holds the ranked fleet sentence across three search edits of a 400-Machine index', async () => {
+    const sentences = await import('@/components/machines/summary/machineResourceSentences');
+    const rank = vi.spyOn(sentences, 'selectAttentionSubjects');
+    const look = vi.spyOn(sentences, 'selectFleetLookSubjects');
+    const title = vi.spyOn(sentences, 'describeFleetTitle');
+    const description = vi.spyOn(sentences, 'describeFleetDescription');
+    const { commitPreferredLanguage, getPreferredLanguage } = await import('@/text/preferredLanguage');
+    const originalLanguage = getPreferredLanguage();
+    const text = await import('@/text');
+    const translate = vi.spyOn(text, 't').mockImplementation((key: string, params?: unknown) => {
+      const values = params && typeof params === 'object' ? params as Readonly<Record<string, unknown>> : {};
+      if (key === 'machineAttention.fleet.sentenceOne') return `${key} ${values.phrase}`;
+      if (key.startsWith('machineAttention.fleet.')) return `${getPreferredLanguage()} ${key} ${values.count ?? ''}`;
+      if (key === 'machineAttention.words.servicesFailing') return `${key} ${values.count}`;
+      return key;
+    });
+    const rows = Array.from({ length: 400 }, (_, index) => ({
+      ...machine(`worker-${index}`, `Worker ${index}`, `worker-${index}.local`),
+      daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+        host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 },
+        attention: index < 40 ? { level: 'needs_you', reasons: [{ kind: 'memory_pressure', key: 'memory',
+          level: 'needs_you', metric: 'memory', pressure: 'critical', swapping: true, since: index + 1 }] }
+          : { level: 'calm', reasons: [] } } },
+    }));
+    try {
+      await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: rows }]);
+      const tree = await renderPage();
+      const header = () => tree.findAll(node => node.props?.testID === 'machines.index.header' && typeof node.props?.title === 'string')[0]!;
+      const initialDescription = header().props.description;
+      expect(initialDescription).toContain('machineAttention.fleet.sentenceOne');
+      await act(async () => tree.findAll(node => node.props?.testID === 'machines.index.search:toggle'
+        && typeof node.props?.onPress === 'function')[0]!.props.onPress());
+      rank.mockClear(); look.mockClear(); title.mockClear(); description.mockClear();
+      const stringify = vi.spyOn(JSON, 'stringify');
+      for (const query of ['w', 'worker', 'worker 399']) {
+        await act(async () => tree.findAll(node => node.props?.testID === 'machines.index.search')[0]!.props.onChangeText(query));
+      }
+      const hiddenDashboardKeys = stringify.mock.calls.filter(([value]) => Array.isArray(value)
+        && value[0] === 'srv_a' && value[1] === 'worker-200').length;
+      stringify.mockRestore();
+      expect(hiddenDashboardKeys).toBe(0);
+      expect(header().props.description).toBe(initialDescription);
+      expect(tree.findAll(node => node.props?.testID === 'machines.index.row.machine:srv_a:worker-399').length).toBeGreaterThan(0);
+      const counts = () => ({ ranks: rank.mock.calls.length, look: look.mock.calls.length,
+        titles: title.mock.calls.length, descriptions: description.mock.calls.length });
+      const reset = () => { rank.mockClear(); look.mockClear(); title.mockClear(); description.mockClear(); };
+      expect(counts()).toEqual({ ranks: 0, look: 0, titles: 0, descriptions: 0 });
+      const changeDaemon = async (id: string, update: (row: Machine) => Machine['daemonState']) => {
+        const row = storage.getState().machineRecordsByServerId.srv_a![id]!;
+        await act(async () => storage.getState().applyMachines([
+          { ...row, daemonStateVersion: row.daemonStateVersion + 1, daemonState: update(row) },
+        ], false, { sourceServerId: 'srv_a' }));
+      };
+      const needsRow = (id: string) => tree.findAll(node => node.props?.testID === `machines.needs-you.srv_a.${id}`);
+      expect(initialDescription).toContain('machineAttention.fleet.count 40');
+      expect(needsRow('worker-0').length).toBeGreaterThan(0);
+      reset();
+      await changeDaemon('worker-0', () => rows[399]!.daemonState);
+      expect(counts()).toEqual({ ranks: 1, look: 1, titles: 0, descriptions: 1 });
+      expect(header().props.description).toContain('machineAttention.fleet.count 39');
+      expect(needsRow('worker-0')).toHaveLength(0);
+
+      reset();
+      await changeDaemon('worker-399', row => ({ ...row.daemonState, managedServices: { running: 2, failing: 1 } }));
+      expect(counts()).toEqual({ ranks: 1, look: 1, titles: 0, descriptions: 1 });
+      expect(header().props.description).toContain('machineAttention.fleet.count 40');
+      expect(needsRow('worker-399').length).toBeGreaterThan(0);
+
+      reset();
+      const nextLanguage = originalLanguage === 'fr' ? 'de' : 'fr';
+      await act(async () => commitPreferredLanguage(nextLanguage));
+      expect(counts()).toEqual({ ranks: 1, look: 1, titles: 0, descriptions: 1 });
+      expect(header().props.description).toContain(`${nextLanguage} machineAttention.fleet.count 40`);
+      expect(needsRow('worker-399').length).toBeGreaterThan(0);
+
+      await act(async () => storage.getState().applyLocalSettings({ machinesIndexViewV1: 'grid' }));
+      expect(needsRow('worker-399')).toHaveLength(0);
+      const stage = tree.findAll(node => node.props?.testID === 'machines.index.collection:stage'
+        && typeof node.props?.onLayout === 'function')[0]!;
+      await act(async () => stage.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1440, height: 900 } } }));
+      const shelf = tree.findHostByTestId('machines.index.collection:shelf:needsYou');
+      expect(shelf?.props['aria-label']).toBe('machineAttention.groups.needsYou');
+      expect(shelf?.findAll(node => node.props?.testID === 'machines.index.row.machine:srv_a:worker-399').length).toBeGreaterThan(0);
+    } finally {
+      await act(async () => {
+        commitPreferredLanguage(originalLanguage);
+        storage.getState().applyLocalSettings({ machinesIndexViewV1: 'list' });
+      });
+      translate.mockRestore(); rank.mockRestore(); look.mockRestore(); title.mockRestore(); description.mockRestore();
+    }
   });
 
   it('counts the listed collection after an archived creation removes its Machine from display', async () => {
@@ -1073,6 +1188,33 @@ describe('All machines (the Settings door index)', () => {
           node.props?.testID === 'machines.index.row.machine:srv_a:old-3',
       ).length,
     ).toBeGreaterThan(0);
+  });
+
+  it('does not rescan visible Machine inventory when one resource publication leaves the roster unchanged', async () => {
+    const membership = await import('@/sync/domains/machines/identity/filterVisibleMachines');
+    const active = await import('@/sync/store/domains/machines/resolveMachinesForActiveServerFromState');
+    const visible = vi.spyOn(membership, 'selectVisibleMachineInventory');
+    const order = vi.spyOn(active, 'resolveVisibleMachinesForActiveServerFromState');
+    onTestFinished(() => { visible.mockRestore(); order.mockRestore(); });
+    const fleet = Array.from({ length: 400 }, (_, index) => machine(`facts-${index}`, `Box ${index}`, `box-${index}.local`));
+    await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: fleet }]);
+    const tree = await renderPage();
+    const row = () => tree.findHostByTestId('machines.index.row.machine:srv_a:facts-0');
+    const first = row();
+    expect(first).toBeTruthy();
+    visible.mockClear(); order.mockClear();
+    const current = storage.getState().machineRecordsByServerId.srv_a!['facts-399']!;
+    await act(async () => storage.getState().applyMachines([{
+      ...current, daemonStateVersion: current.daemonStateVersion + 1,
+      daemonState: { ...current.daemonState, resources: { v: 1, vitals: { state: 'reporting' },
+        host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } } },
+    }], false, { sourceServerId: 'srv_a' }));
+    expect(row()).toBe(first);
+    expect(storage.getState().machineRecordsByServerId.srv_a!['facts-399']).not.toBe(current);
+    expect(visible.mock.calls.filter(([rows]) => rows.length === 400)).toHaveLength(0);
+    // A caller can ask for active facts again. It must not rebuild the sort after the publication.
+    const lists = new Set(order.mock.results.filter(result => result.type === 'return').map(result => result.value));
+    expect([...lists].filter(rows => rows.some(row => row.id === current.id))).toHaveLength(0);
   });
 
   it('builds only the table rows near the page viewport for a census-sized fleet', async () => {

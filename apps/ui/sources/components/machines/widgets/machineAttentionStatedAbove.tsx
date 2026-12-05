@@ -1,6 +1,5 @@
 import * as React from 'react';
 
-import { selectAttentionSubjects } from '@/components/machines/summary/machineResourceSentences';
 import type { MachineAttentionEntry } from '@/components/machines/attention/collectMachineAttention';
 
 const NONE: ReadonlySet<string> = new Set();
@@ -16,7 +15,7 @@ const keyOf = (target: Readonly<{ serverId: string; machineId: string }>) => `${
  */
 export function MachineAttentionStatedAbove(props: Readonly<{ entries: readonly MachineAttentionEntry[]; children: React.ReactNode }>) {
   const stated = React.useMemo(
-    () => new Set(selectAttentionSubjects(props.entries).map(keyOf)),
+    () => new Set(props.entries.map(keyOf)),
     [props.entries],
   );
   return <StatedAboveContext.Provider value={stated}>{props.children}</StatedAboveContext.Provider>;

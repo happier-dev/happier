@@ -1,6 +1,8 @@
 import { collectMachineAttention, readMachineAttentionRowInputs, type MachineAttentionReport } from './collectMachineAttention';
 import type { ActiveSelectionMachineGroup } from '@/components/settings/machines/hooks/useActiveSelectionMachineGroups';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import type { PresenceInventoryReplacement } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { hasSameMachineDisplayNameSource, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 
 type MachineAttentionRow = Readonly<{
@@ -15,7 +17,10 @@ export function createMachineAttentionGroupReader(group: MachineAttentionGroup, 
     let machinesById = new Map<string, Machine>();
     let names: ReadonlyMap<string, string> | undefined;
     let snapshot = { rows, names };
-    return (nowMs: number, changed: ReadonlySet<Machine> | undefined, readRoster: () => readonly Machine[]) => {
+    return (nowMs: number, changed: ReadonlySet<Machine> | undefined, readRoster: () => readonly Machine[],
+        replacement?: PresenceInventoryReplacement<Machine>) => {
+        const replaced = replacement && areServerProfileIdentifiersEquivalent(replacement.serverId, group.serverId)
+            ? replacement.previousByRow : undefined;
         const updates: Array<{ machine: Machine; inputs: MachineAttentionRow['inputs'] }> = [];
         const roster = changed ? undefined : readRoster();
         let membershipChanged = roster !== undefined && machinesById.size !== roster.length;
@@ -29,7 +34,11 @@ export function createMachineAttentionGroupReader(group: MachineAttentionGroup, 
                 else if (named && previous !== machine && !hasSameMachineDisplayNameSource(previous, machine)) namesChanged = true;
             }
             // Presence supplies raw rows. Identical ids on other Homes have their own activity.
-            if (changed && previous !== machine) continue;
+            if (changed && previous !== machine) {
+                if (!previous || replaced?.get(machine) !== previous) continue;
+                machinesById.set(machine.id, machine);
+                if (named && !hasSameMachineDisplayNameSource(previous, machine)) namesChanged = true;
+            }
             const inputs = readMachineAttentionRowInputs(machine, group.accountScope, nowMs);
             const before = rows.get(machine.id)?.inputs;
             if (!before || before.length !== inputs.length || inputs.some((value, index) => value !== before[index])) {
@@ -38,7 +47,9 @@ export function createMachineAttentionGroupReader(group: MachineAttentionGroup, 
         }
         if (roster && nextMachines) {
             machinesById = nextMachines;
-            if (named && (membershipChanged || namesChanged || !names)) names = resolveMachineDisplayNames(roster);
+        }
+        if (named && (membershipChanged || namesChanged || !names)) {
+            names = resolveMachineDisplayNames(roster ?? [...machinesById.values()]);
         }
         if (updates.length || membershipChanged) {
             const nextRows = new Map(rows);

@@ -92,7 +92,7 @@ const { MachineVitalsWidget } = await import('./MachineVitalsWidget');
 const { useMachineWidgetVitalsView } = await import('./machineWidgetVitalsView');
 const { MachineAttentionStatedAbove } =
   await import('./machineAttentionStatedAbove');
-const { MachineFleetWidget, orderFleetMachines, resolveFleetPresentation } =
+const { MachineFleetWidget, orderFleetMachines, resolveFleetPresentation, useMachineFleetModel } =
   await import('./MachineFleetWidget');
 const { getActiveServerSnapshot } =
   await import('@/sync/domains/server/serverRuntime');
@@ -646,6 +646,33 @@ describe('Vitals widget (lab rw V, VS)', () => {
     }
   });
 
+  it('reads only the published summary for a freshness change across 400 held Machines', async () => {
+    const serverId = getActiveServerSnapshot().serverId;
+    const sampledAt = Date.now();
+    const machines = Array.from({ length: 400 }, (_, index) => createMachineFixture({
+      id: `fresh-${index}`, active: true, activeAt: sampledAt, daemonState: { resources },
+    }));
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, machines);
+    const keys = machines.map(({ id }) => ({ serverId, machineId: id }));
+    boundary.rpc.mockResolvedValue({
+      state: 'reporting', sample: sample(sampledAt),
+      series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },
+      attention: { level: 'calm', reasons: [] },
+    });
+    const read = vi.spyOn(machineResourceStore, 'getState');
+    const hook = await renderHook((_query: string) => useMachineSummaryFreshnessFacts(keys, 'page'), { initialProps: '' });
+    try {
+      expect(hook.getCurrent()).toEqual([]);
+      read.mockClear();
+      for (const query of ['f', 'fr', 'fresh']) await hook.rerender(query);
+      expect(read.mock.calls).toHaveLength(0);
+      const target = { ...keys[399]!, expectedAccountId: 'owner', view: 'summary' as const };
+      await act(async () => machineResourceStore.read(target));
+      expect(hook.getCurrent().map(fact => fact.testID)).toEqual(['page.live']);
+      expect(new Set(read.mock.calls.map(([key]) => key.machineId))).toEqual(new Set([target.machineId]));
+    } finally { read.mockRestore(); await hook.unmount(); }
+  });
+
   it('says a machine is slow to answer after one failed watch and stopped answering once it errors, keeping its values', async () => {
     const sampledAt = Date.now();
     seed(
@@ -1143,6 +1170,92 @@ describe('Machines widget presentation', () => {
       expect(screen.getTextContent()).not.toContain('machines.widgets.body.fleet.offlineGroup');
       await screen.unmount();
     }
+  });
+
+  it('holds alphabetical Fleet order when one of 400 Machines goes offline', async () => {
+    const serverId = getActiveServerSnapshot().serverId;
+    const accountId = 'owner';
+    const fleet = Array.from({ length: 400 }, (_, index) => {
+      const id = `order-${String(index).padStart(3, '0')}`;
+      return createMachineFixture({ id, active: true, activeAt: Date.now(), presenceProtocolVersion: 1,
+        metadata: { ...createMachineFixture().metadata!, displayName: id, host: id } });
+    });
+    await publishMachineInventoryForTest({ serverId, accountId }, fleet);
+    const hook = await renderHook(() => useMachineFleetModel(serverId));
+    const compares = vi.spyOn(String.prototype, 'localeCompare');
+    try {
+      expect(hook.getCurrent().fleet[0]?.name).toBe('order-000');
+      await act(async () => storage.getState().applyMachineActivityUpdates(
+        [{ id: 'order-000', active: false, activeAt: Date.now() + 1 }], { sourceServerId: serverId, sourceAccountId: accountId }));
+      expect(hook.getCurrent().fleet[0]?.name).toBe('order-001');
+      expect(hook.getCurrent().fleet.at(-1)?.name).toBe('order-000');
+      expect(compares.mock.calls.filter(([name]) => /^order-\d{3}$/.test(name))).toHaveLength(0);
+    } finally { compares.mockRestore(); await hook.unmount(); }
+  });
+
+  it('updates one Fleet row and deadline for a pushed presence change among 400 Machines', async () => {
+    const serverId = getActiveServerSnapshot().serverId;
+    const accountId = 'owner';
+    const fixture = Array.from({ length: 400 }, (_, index) => createMachineFixture({
+      id: `fleet-${index}`, active: true, activeAt: Date.now(), presenceProtocolVersion: 1, daemonState: { resources },
+    }));
+    await publishMachineInventoryForTest({ serverId, accountId }, fixture);
+    const reachability = await import('@/sync/domains/machines/reachability/machineReachability');
+    const machineUtils = await import('@/utils/sessions/machineUtils');
+    const facts = vi.spyOn(reachability, 'resolveMachineFleetPresence');
+    const deadlines = vi.spyOn(machineUtils, 'readMachineStatusNextRefreshAtMs');
+    const hook = await renderHook(() => useMachineFleetModel(serverId));
+    try {
+      const before = hook.getCurrent().fleet;
+      expect(before).toHaveLength(400);
+      facts.mockClear(); deadlines.mockClear();
+      await act(async () => storage.getState().applyMachineActivityUpdates(
+        [{ id: 'fleet-399', active: false, activeAt: Date.now() + 1 }], { sourceServerId: serverId, sourceAccountId: accountId }));
+      const after = hook.getCurrent().fleet;
+      const previous = new Map(before.map(row => [row.key, row]));
+      expect({
+        facts: facts.mock.calls.length,
+        changed: after.filter(row => row !== previous.get(row.key)).length,
+        deadlineRows: [...new Set(deadlines.mock.calls.map(([row]) => 'id' in row ? row.id : null))].sort().slice(0, 3),
+      }).toEqual({ facts: 1, changed: 1, deadlineRows: ['fleet-399'] });
+      expect(after.at(-1)).toMatchObject({ machine: { id: 'fleet-399' }, online: false });
+      facts.mockClear();
+      const different = { serverId, accountId, machineId: 'fleet-398' };
+      await act(async () => reachability.recordMachineRequestFailed({ ...different, observedAtMs: Date.now() + 1 }));
+      expect(facts.mock.calls.map(([, machine]) => machine.id)).toEqual([different.machineId]);
+      expect(hook.getCurrent().fleet.find(row => row.machine.id === different.machineId)?.online).toBe(false);
+      const beforeContent = hook.getCurrent().fleet;
+      facts.mockClear();
+      const current = storage.getState().machineRecordsByServerId[serverId]!['fleet-397']!;
+      await act(async () => storage.getState().applyMachines([{
+        ...current, daemonStateVersion: current.daemonStateVersion + 1, daemonState: { resources },
+      }], false, { sourceServerId: serverId }));
+      expect(hook.getCurrent().fleet).toBe(beforeContent);
+      expect(facts.mock.calls.map(([, machine]) => machine.id)).toEqual(['fleet-397']);
+    } finally { await hook.unmount(); facts.mockRestore(); deadlines.mockRestore(); }
+  });
+
+  it('does not resolve live demand for a 40-Machine Fleet with no metrics', async () => {
+    const serverId = getActiveServerSnapshot().serverId;
+    const machines = Array.from({ length: 40 }, (_, index) => createMachineFixture({
+      id: `no-metrics-${index}`, active: true, activeAt: Date.now(), daemonStateVersion: 1, daemonState: { resources },
+    }));
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, machines);
+    const targets = await import('@/sync/domains/machines/useMachineDaemonReadTarget');
+    const identities = vi.spyOn(targets, 'useMachineDaemonReadIdentities');
+    const widget = (metrics: readonly string[]) => <WidgetPresentationProvider value={{ size: 'medium', footprint: getWidgetSizeFootprintV1('home', 'medium')! }}>
+      <MachineFleetWidget input={{ metrics }} serverId={serverId} testID="fleet" />
+    </WidgetPresentationProvider>;
+    const screen = await renderScreen(widget([]));
+    const requested = () => Math.max(0, ...identities.mock.calls.map(([inputs]) =>
+      inputs.filter(input => input.machineId.startsWith('no-metrics-') && input.enabled !== undefined).length));
+    try {
+      expect(screen.findByTestId('fleet.machine.no-metrics-0')).not.toBeNull();
+      expect(requested()).toBe(0);
+      identities.mockClear();
+      await screen.update(widget(['cpu']));
+      expect(requested()).toBe(40);
+    } finally { identities.mockRestore(); await screen.unmount(); }
   });
 
   it.each([4, 40])('asks Vitals only of the machines whose row shows metrics, not all %i online machines', async (count) => {

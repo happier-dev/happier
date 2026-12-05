@@ -1,15 +1,18 @@
 import * as React from 'react';
-import type { MachineResourceAutomaticActionV1, MachineResourceReasonV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
+import type { MachineResourceAttentionV1, MachineResourceAutomaticActionV1, MachineResourceReasonV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import { storage } from '@/sync/domains/state/storageStore';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { resolveServerScopedMachines } from '@/sync/domains/machines/resolveServerScopedMachines';
-import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { useMachinePresenceSnapshot, type PresenceInventoryReplacement } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { selectHeadlineReason } from '@/components/machines/summary/machineResourceSentences';
 import { createMachineAttentionGroupReader } from '@/components/machines/attention/machineAttentionGroupReader';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import type { MachineResourceKey } from './machineRpc';
+
+const inventorySelection = { fromInventory: (machine: Machine): Machine => machine };
 
 export type MachineResourceFleetAttention = Readonly<{
     accountScope: ServerAccountScope | null;
@@ -34,7 +37,8 @@ export function useMachineResourceFleetAttention(): MachineResourceFleetAttentio
     }, [serverId]);
     const readDemandedInputs = React.useMemo(() => {
         const read = createMachineAttentionGroupReader({ serverId, accountScope: scope });
-        return (nowMs: number, changed: ReadonlySet<Machine> | undefined) => [read(nowMs, changed, readMachines)] as const;
+        return (nowMs: number, changed: ReadonlySet<Machine> | undefined, _previous: unknown, replacement?: PresenceInventoryReplacement<Machine>) =>
+            [read(nowMs, changed, readMachines, replacement)] as const;
     }, [readMachines, scope, serverId]);
     const readSnapshot = React.useCallback((_nowMs: number, _changed?: ReadonlySet<Machine>, inputs?: ReturnType<typeof readDemandedInputs>) => {
         const needsYou: MachineResourceKey[] = [];
@@ -43,6 +47,7 @@ export function useMachineResourceFleetAttention(): MachineResourceFleetAttentio
         const reportingMachineKeys: string[] = [];
         let lastAutomaticAction: MachineResourceFleetAttention['lastAutomaticAction'] = null;
         let headline: MachineResourceFleetAttention['headline'] = null;
+        let headlineAttention: MachineResourceAttentionV1 | undefined;
         for (const { report } of inputs?.[0].rows.values() ?? []) {
             if (!report) continue;
             const { entry, reporting } = report;
@@ -55,16 +60,20 @@ export function useMachineResourceFleetAttention(): MachineResourceFleetAttentio
             if (needsAttention) needsYou.push(machineKey);
             for (const reason of entry.attention.reasons) {
                 if (reason.level === 'look') look.push({ machineKey: entry.key, reasonKey: reason.key });
-                if (!headline || (headline.reason.level === 'look' && reason.level === 'needs_you')) headline = { machineKey, reason };
+                if (!headline || (headline.reason.level === 'look' && reason.level === 'needs_you')) {
+                    headline = { machineKey, reason };
+                    headlineAttention = entry.attention;
+                }
             }
             if (action && (!lastAutomaticAction || action.at > lastAutomaticAction.action.at)) {
                 lastAutomaticAction = { machineKey, action };
             }
         }
+        if (headline && headlineAttention) headline = { ...headline, reason: selectHeadlineReason(headlineAttention) ?? headline.reason };
         return { accountScope: scope, needsYou, look, failingServices, reportingMachineKeys, lastAutomaticAction, headline };
     }, [scope]);
     // Share presence's source-cached snapshot and expiry subscription. React's
     // consistency reads must not sample a new wall time before that source wakes.
     const targets = React.useMemo(() => [{ serverId }], [serverId]);
-    return useMachinePresenceSnapshot(readMachines, readSnapshot, targets, undefined, readDemandedInputs);
+    return useMachinePresenceSnapshot(readMachines, readSnapshot, targets, undefined, readDemandedInputs, undefined, inventorySelection);
 }

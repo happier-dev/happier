@@ -58,11 +58,13 @@ import { useAccountInventoryDemand, useIsMachineListSettled, useMachineListStatu
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import type { ProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { selectMachineCollectionMembership } from '@/components/settings/machines/collection/machineCollectionModel';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useMachinesCapabilitySnapshots } from '@/updates/machineCapabilitySnapshots';
 import { useMachineUpdateRuns } from '@/updates/machineUpdateRuns';
 import { buildRemoteMachineUpdateFacts } from '@/updates/remoteCliUpdateItems';
@@ -71,8 +73,7 @@ import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { describeMachineRuntimePresence, projectMachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { resolveMachineFleetPresence, partitionMachineFleetPresence, type MachineFleetPresence } from '@/sync/domains/machines/reachability/machineReachability';
-import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
-import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
+import { useMachinePresenceRows } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { formatLastSeen } from '@/utils/sessions/sessionUtils';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
@@ -86,6 +87,11 @@ import {
 
 /** Update states that ask the person to act (the Updates surface owns the action). */
 const EMPTY_FLEET: Machine[] = [];
+
+const UNKNOWN_FLEET_PRESENCE: MachineFleetPresence = { member: false, online: null, reachability: 'unknown' };
+const readFleetMachine = (row: FleetMachine) => row.machine;
+const readFleetServerId = (row: FleetMachine) => row.serverId;
+const readFleetKey = (row: FleetMachine) => row.key;
 
 const UPDATE_WAITING = new Set(['available', 'required']);
 
@@ -104,15 +110,19 @@ export type FleetMachine = Readonly<{
  * The fleet's calm order (lab `FL` "Order"): this computer first, then by name, offline last. Machines that need
  * the person lead above it (`useFleetRowOrder`), so calm rows never reorder by state while the person looks.
  */
-export function orderFleetMachines(
-  machines: readonly FleetMachine[],
-): readonly FleetMachine[] {
-  return [...machines].sort(
-    (left, right) =>
-      Number(right.online) - Number(left.online) ||
-      Number(right.thisComputer) - Number(left.thisComputer) ||
-      left.name.localeCompare(right.name),
-  );
+function compareFleetMachineNames(left: FleetMachine, right: FleetMachine): number {
+  return Number(right.thisComputer) - Number(left.thisComputer) || left.name.localeCompare(right.name);
+}
+
+function placeOnlineFleetFirst(machines: readonly FleetMachine[]): readonly FleetMachine[] {
+  const online: FleetMachine[] = [];
+  const rest: FleetMachine[] = [];
+  for (const machine of machines) (machine.online ? online : rest).push(machine);
+  return rest.length === 0 || online.length === 0 ? machines : online.concat(rest);
+}
+
+export function orderFleetMachines(machines: readonly FleetMachine[]): readonly FleetMachine[] {
+  return placeOnlineFleetFirst([...machines].sort(compareFleetMachineNames));
 }
 
 /** The widget's own style and metrics, defaulting to the device's Machine summary setting (R8). */
@@ -166,7 +176,7 @@ export function useMachineFleetModel(owningServerId?: string) {
   const homeLabel = useHomeDisplayLabel(getServerProfileById(serverId));
   const identity = useServerCredentialAccountScopeBinding(serverId);
   const accountScope = identity.resolution.kind === 'bound' ? identity.resolution.scope : null;
-  const reachabilityRevision = useMachineReachabilityRevision(accountScope !== null, accountScope ?? undefined);
+  const language = usePreferredLanguage();
   const allMachines = useMachineListForServer(serverId) ?? EMPTY_FLEET;
   // App data can arrive before this Home's machine list: until the list has been read, an empty fleet
   // means "still reading", never "no machines" (the same readiness owner as the Setup checklist).
@@ -187,22 +197,26 @@ export function useMachineFleetModel(owningServerId?: string) {
   const refresh = React.useCallback(() => {
     fireAndForget(sync.refreshMachines({ serverId }), { tag: 'MachineFleet.refresh' });
   }, [serverId]);
-  const nowMs = useMachinePresenceNowMs(enrolled);
   const thisComputerMachineId = useThisComputerMachineId();
-  const fleet = React.useMemo(() => {
-    const visible = enrolled.map(machine => ({ machine, fleetPresence: resolveMachineFleetPresence(accountScope, machine, nowMs) }));
-    const names = resolveMachineDisplayNames(visible.map(entry => entry.machine));
-    return orderFleetMachines(visible.map(({ machine, fleetPresence }) => {
-      const managedPresence = projectMachineManagedPresence(machine, membership?.managedByMachineId.get(machine.id));
-      const nativeWord = managedPresence && describeMachineRuntimePresence(
-        machine, nowMs, managedPresence, accountScope, fleetPresence.reachability,
-      ).nativeWord;
-      return { key: JSON.stringify([serverId, machine.id]), serverId, machine,
-        name: names.get(machine.id) ?? machine.id, fleetPresence, nativeWord, online: fleetPresence.online, thisComputer: machine.id === thisComputerMachineId };
-    }));
-  }, [accountScope, enrolled, membership, nowMs, reachabilityRevision, serverId, thisComputerMachineId]);
+  const rows = React.useMemo<readonly FleetMachine[]>(() => {
+    const names = resolveMachineDisplayNames(enrolled);
+    return orderFleetMachines(enrolled.map(machine => ({ key: JSON.stringify([serverId, machine.id]), serverId, machine,
+      name: names.get(machine.id) ?? machine.id, fleetPresence: UNKNOWN_FLEET_PRESENCE, online: null,
+      thisComputer: machine.id === thisComputerMachineId })));
+  }, [enrolled, language, serverId, thisComputerMachineId]);
+  const readPresence = React.useCallback((row: FleetMachine, nowMs: number, resolveScopeId: ProfileScopeResolver): FleetMachine => {
+    const fleetPresence = resolveMachineFleetPresence(accountScope, row.machine, nowMs, resolveScopeId);
+    const managedPresence = projectMachineManagedPresence(row.machine, membership?.managedByMachineId.get(row.machine.id));
+    const nativeWord = managedPresence && describeMachineRuntimePresence(
+      row.machine, nowMs, managedPresence, accountScope, fleetPresence.reachability,
+    ).nativeWord;
+    return row.fleetPresence.member === fleetPresence.member && row.fleetPresence.reachability === fleetPresence.reachability
+      && row.nativeWord === nativeWord ? row : { ...row, fleetPresence, online: fleetPresence.online, nativeWord };
+  }, [accountScope, membership]);
+  const presenceRows = useMachinePresenceRows(rows, readFleetMachine, readFleetServerId, readFleetKey, readPresence);
+  const fleet = React.useMemo(() => placeOnlineFleetFirst(presenceRows), [presenceRows]);
   const attentionGroups = React.useMemo(() => [{ serverId, accountScope, serverName: '', status,
-    machines: fleet.map((entry) => entry.machine) }], [accountScope, fleet, serverId, status]);
+    machines: enrolled }], [accountScope, enrolled, serverId, status]);
   const attention = useMachineAttention(attentionGroups);
   const needs = React.useMemo(() => selectAttentionSubjects(attention.entries), [attention.entries]);
   const needsByKey = React.useMemo(() => new Map(needs.map((entry) => [entry.key, entry])), [needs]);
@@ -226,9 +240,13 @@ function FleetBody(props: MachineWidgetBodyProps) {
   }, [fleet, order]);
   // Summaries are kept live (one batched demand) for the online machines whose rows show metrics:
   // Small rows are compact, Wide lists its two rows, and the larger sizes list every online machine.
-  const demand = React.useMemo(() => (size === 'small' ? [] : size === 'wide' ? selectListedFleetRows(ordered, needsByKey, needs.length) : fleet)
-    .filter((entry) => entry.online).map((entry) => ({ serverId, machineId: entry.machine.id })), [fleet, needs.length, needsByKey, ordered, serverId, size]);
-  useMachineResourceLiveDemand(demand, { detail: 'summary', enabled: metrics.length > 0 });
+  const showMetrics = metrics.length > 0 && size !== 'small';
+  const demand = React.useMemo(() => {
+    if (!showMetrics) return [];
+    const rows = size === 'wide' ? selectListedFleetRows(ordered, needsByKey, needs.length) : fleet;
+    return rows.filter((entry) => entry.online).map((entry) => ({ serverId, machineId: entry.machine.id }));
+  }, [fleet, needs.length, needsByKey, ordered, serverId, showMetrics, size]);
+  useMachineResourceLiveDemand(demand, { detail: 'summary' });
   const door = useMachinesDoor();
   const router = useRouter();
   const openMachine = React.useCallback((target: Readonly<{ serverId: string; machineId: string }>, tab?: MachinePageTabParams | null) => {
@@ -325,13 +343,15 @@ function selectListedFleetRows(ordered: readonly FleetMachine[], needsByKey: Rea
  * a machine that recovers keeps its place, and a new machine joins the end.
  */
 function useFleetRowOrder(fleet: readonly FleetMachine[], needs: readonly MachineAttentionEntry[]): readonly string[] {
-  const needKeys = needs.map((entry) => entry.key);
-  const needing = new Set(needKeys);
-  const fresh = fleet.filter((entry) => !needing.has(entry.key)).map((entry) => entry.key);
   const held = React.useRef<readonly string[]>([]);
-  const next = [...needKeys, ...mergeStableProcessOrder(held.current.filter((key) => !needing.has(key)), fresh)];
-  if (next.length !== held.current.length || next.some((key, index) => key !== held.current[index])) held.current = next;
-  return held.current;
+  return React.useMemo(() => {
+    const needKeys = needs.map((entry) => entry.key);
+    const needing = new Set(needKeys);
+    const fresh = fleet.filter((entry) => !needing.has(entry.key)).map((entry) => entry.key);
+    const next = [...needKeys, ...mergeStableProcessOrder(held.current.filter((key) => !needing.has(key)), fresh)];
+    if (next.length !== held.current.length || next.some((key, index) => key !== held.current[index])) held.current = next;
+    return held.current;
+  }, [fleet, needs]);
 }
 
 /** "4 others are calm · studio is offline": the machines a small size does not list, in one quiet line. */

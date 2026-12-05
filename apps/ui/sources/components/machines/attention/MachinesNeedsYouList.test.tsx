@@ -25,7 +25,7 @@ const colorsOf = (node: { props: { style?: unknown } }): unknown[] => [node.prop
 
 describe('Machines needing you', () => {
     it('draws the reason word in the one attention amber at both levels, never the failure rose', async () => {
-        const screen = await renderScreen(<MachinesNeedsYouList entries={[entry('needs_you'), entry('look')]} nowMs={Date.now()} onOpen={() => {}} />);
+        const screen = await renderScreen(<MachinesNeedsYouList subjects={[entry('needs_you'), entry('look')]} nowMs={Date.now()} onOpen={() => {}} />);
         const words = screen.findAllByType('Text').filter(node => /memory/i.test(String(node.props.children)) && colorsOf(node).length > 0);
         expect(words.length).toBeGreaterThanOrEqual(2);
         for (const word of words) {
@@ -37,7 +37,7 @@ describe('Machines needing you', () => {
     it('names a machine whose only problem is failing services, and opens its Services (TH MB-2)', async () => {
         const opened: unknown[] = [];
         const failing = { ...entry('look'), key: 'eadc', machineId: 'eadc', name: 'eadc', attention: { level: 'calm', reasons: [] }, failingServices: 8 } as MachineAttentionEntry;
-        const screen = await renderScreen(<MachinesNeedsYouList entries={[entry('needs_you'), failing]} nowMs={Date.now()} onOpen={(_entry, tab) => opened.push(tab)} />);
+        const screen = await renderScreen(<MachinesNeedsYouList subjects={[entry('needs_you'), failing]} nowMs={Date.now()} onOpen={(_entry, tab) => opened.push(tab)} />);
         expect(screen.findByTestId('machines.needs-you.home-a.eadc')).not.toBeNull();
         await screen.pressByTestIdAsync('machines.needs-you.home-a.eadc.action');
         expect(opened).toEqual([{ id: 'services' }]);
@@ -45,7 +45,7 @@ describe('Machines needing you', () => {
 
     it('says a machine\'s failing services beside its resource reason, so they are counted where it is listed (TH MB-2)', async () => {
         const both = { ...entry('look'), key: 'eadc', machineId: 'eadc', name: 'eadc', failingServices: 8 } as MachineAttentionEntry;
-        const screen = await renderScreen(<MachinesNeedsYouList entries={[both]} nowMs={Date.now()} onOpen={() => {}} />);
+        const screen = await renderScreen(<MachinesNeedsYouList subjects={[both]} nowMs={Date.now()} onOpen={() => {}} />);
         const row = screen.findByTestId('machines.needs-you.home-a.eadc');
         expect(row).not.toBeNull();
         expect(String(row!.props.accessibilityLabel)).toContain('machineAttention.words.servicesFailing');
@@ -53,7 +53,7 @@ describe('Machines needing you', () => {
 
     it('on a phone keeps each row light: the row opens its reason\'s tab and no bordered button stands under it', async () => {
         const opened: unknown[] = [];
-        const screen = await renderScreen(<MachinesNeedsYouList entries={[entry('needs_you'), entry('look')]} nowMs={Date.now()} compact
+        const screen = await renderScreen(<MachinesNeedsYouList subjects={[entry('needs_you'), entry('look')]} nowMs={Date.now()} compact
             onOpen={(_entry, tab) => opened.push(tab)} />);
         expect(screen.findByTestId('machines.needs-you.home-a.needs_you.action')).toBeNull();
         await screen.pressByTestIdAsync('machines.needs-you.home-a.needs_you');

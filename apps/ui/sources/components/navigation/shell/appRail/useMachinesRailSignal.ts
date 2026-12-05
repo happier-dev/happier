@@ -1,17 +1,12 @@
 import * as React from 'react';
 
 import { describeMachinePresenceCounts } from '@/components/machines/MachinePresenceCounts';
-import {
-    describeMachinesRailTooltip,
-    readMachinePublishedResources,
-    type MachineAttentionSubject,
-} from '@/components/machines/summary/machineResourceSentences';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { describeMachinesRailTooltip } from '@/components/machines/summary/machineResourceSentences';
+import { useServerScopedMachineLabel } from '@/sync/store/hooks';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useMachineResourceFleetAttention, type MachineResourceFleetAttention } from '@/sync/domains/machines/resources/useMachineResourceFleetAttention';
 import { useHomeMachineCollectionPresence } from '@/components/settings/machines/collection/useMachineCollection';
 import { useMachinesRailSeen } from '@/sync/domains/state/machineAdministrationUiState';
-import { storage } from '@/sync/domains/state/storageStore';
-import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 
 import { resolveAppRailBadgeTone, type AppRailBadgeSignal } from './AppRailBadge';
 
@@ -89,25 +84,17 @@ export function useMachinesRailSignal(): Readonly<{
     // The one machine the tooltip names: the headline (needs you or the look shown), or the guard's latest.
     const guard = level === 'guard' ? fleet.lastAutomaticAction : null;
     const namedKey = guard?.machineKey ?? (fleet.needsYou.length === 1 || level === 'look' ? fleet.headline?.machineKey : null);
-    const namedServerId = namedKey?.serverId;
-    const namedMachineId = namedKey?.machineId;
-    const namedJson = storage(React.useCallback((state: ReturnType<typeof storage.getState>) => {
-        if (!namedMachineId) return 'null';
-        const machine = resolveServerScopedMachine(state, namedServerId, namedMachineId);
-        if (!machine) return 'null';
-        const name = getMachineDisplayName(machine);
-        if (level === 'guard') return JSON.stringify({ name });
-        const published = readMachinePublishedResources(machine.daemonState);
-        return published ? JSON.stringify({ name, attention: published.attention }) : 'null';
-    }, [level, namedMachineId, namedServerId]));
+    const name = useServerScopedMachineLabel(namedKey?.serverId, namedKey?.machineId);
+    const reason = level !== 'guard' ? fleet.headline?.reason : undefined;
+    const language = usePreferredLanguage();
     const detail = React.useMemo(() => {
-        const named = JSON.parse(namedJson) as Readonly<{ name: string; attention?: MachineAttentionSubject['attention'] }> | null;
+        void language;
         return describeMachinesRailTooltip({
             needsYouCount: fleet.needsYou.length,
-            subject: level !== 'guard' && named?.attention ? { name: named.name, attention: named.attention } : null,
-            guard: guard && named ? { action: guard.action, machineName: named.name } : null,
+            subject: name && reason ? { name, reason } : null,
+            guard: guard && name ? { action: guard.action, machineName: name } : null,
             presence: describeMachinePresenceCounts(counts) || null,
         });
-    }, [counts, fleet.needsYou.length, guard, level, namedJson]);
+    }, [counts, fleet.needsYou.length, guard, language, name, reason]);
     return { signal, level, detail, fleet };
 }

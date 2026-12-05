@@ -184,18 +184,24 @@ export function selectFleetLookSubjects<T extends MachineAttentionSubject>(
     return [...attention, ...subjects.filter(subject => !named.has(subject) && (subject.failingServices ?? 0) > 0)];
 }
 
+type FleetLookSource =
+    | Readonly<{ lookSubjects: readonly MachineAttentionSubject[] }>
+    | Readonly<{ subjects: readonly MachineAttentionSubject[]; rankedAttention?: readonly MachineAttentionSubject[] }>;
+
+function readFleetLook(source: FleetLookSource): readonly MachineAttentionSubject[] {
+    return 'lookSubjects' in source ? source.lookSubjects : selectFleetLookSubjects(source.subjects, source.rankedAttention);
+}
+
 /**
  * The fleet in one title (All machines, the popover, the phone Settings row): "2 machines need a look",
  * "edge-1 is short on memory", "eadc has 8 failing services", "All calm". `null` while no machine reports
  * resources, so the surface keeps its plain title.
  */
-export function describeFleetTitle(input: Readonly<{
-    subjects: readonly MachineAttentionSubject[];
-    reportingCount: number;
-    rankedAttention?: readonly MachineAttentionSubject[];
-}>): string | null {
-    if (input.reportingCount === 0) return null;
-    const look = selectFleetLookSubjects(input.subjects, input.rankedAttention);
+export function describeFleetTitle(input: FleetLookSource & Readonly<{ reportingCount: number }>): string | null {
+    return input.reportingCount === 0 ? null : describeFleetLookTitle(readFleetLook(input));
+}
+
+function describeFleetLookTitle(look: readonly MachineAttentionSubject[]): string {
     if (look.length === 0) return t('machineAttention.fleet.calm');
     if (look.length === 1) {
         const subject = look[0]!;
@@ -210,17 +216,17 @@ export function describeFleetTitle(input: Readonly<{
  * The sentence under the fleet title: only how the others online are. The title counts or names the machines
  * that need a look and the Needs-you rows beneath name each with its reason, so the sentence never names them again.
  */
-export function describeFleetDescription(input: Readonly<{
-    subjects: readonly MachineAttentionSubject[]; reportingCount: number; onlineCount: number; nowMs: number;
+export function describeFleetDescription(input: FleetLookSource & Readonly<{
+    reportingCount: number; onlineCount: number; nowMs: number;
     /** `false` when the surface shows no title above the sentence (its Needs-you list does): the sentence then leads with it. */
     titleShown?: boolean;
 }>): string | null {
     if (input.reportingCount === 0) return null;
-    const look = selectFleetLookSubjects(input.subjects);
+    const look = readFleetLook(input);
     const calmOnline = Math.max(0, input.onlineCount - look.length);
     // Without a title, "the other" would have nothing to refer to: the fleet's own title leads (TH MB-2).
     const lead = input.titleShown === false && look.length > 0
-        ? t('machineAttention.fleet.sentenceOne', { phrase: describeFleetTitle(input)! }) : null;
+        ? t('machineAttention.fleet.sentenceOne', { phrase: describeFleetLookTitle(look) }) : null;
     const calm = calmOnline === 0 ? null : look.length === 0
         ? t('machineAttention.fleet.allOnlineCalm', { count: calmOnline })
         : t('machineAttention.fleet.otherOnlineCalm', { count: calmOnline });
@@ -248,15 +254,12 @@ export function describeMachinesRailTooltip(input: Readonly<{
     /** How many machines need you now. */
     needsYouCount: number;
     /** The one machine named: the one that needs you, or the one worth a look. */
-    subject: MachineAttentionSubject | null;
+    subject: Readonly<{ name: string; reason: MachineResourceReasonV1 }> | null;
     guard: Readonly<{ action: MachineResourceAutomaticActionV1; machineName: string }> | null;
     presence: string | null;
 }>): string | null {
     if (input.needsYouCount > 1) return t('machineAttention.rail.needYouCount', { count: input.needsYouCount });
-    if (input.subject) {
-        const reason = selectHeadlineReason(input.subject.attention);
-        if (reason) return describeMachineReasonPhrase(input.subject.name, reason);
-    }
+    if (input.subject) return describeMachineReasonPhrase(input.subject.name, input.subject.reason);
     if (input.guard) return describeAutomaticAction(input.guard.action, input.guard.machineName);
     return input.presence;
 }

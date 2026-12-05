@@ -1,16 +1,18 @@
 import * as React from 'react';
 
 import { createMachineAttentionGroupReader } from '@/components/machines/attention/machineAttentionGroupReader';
-import type { MachineAttentionCollection, MachineAttentionEntry } from '@/components/machines/attention/collectMachineAttention';
+import type { MachineAttentionCollection, MachineAttentionEntry, MachineAttentionReport } from '@/components/machines/attention/collectMachineAttention';
 import type { ActiveSelectionMachineGroup } from '@/components/settings/machines/hooks/useActiveSelectionMachineGroups';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { captureServerProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import type { MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
-import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { useMachinePresenceSnapshot, type PresenceInventoryReplacement } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveServerScopedMachines, selectMachineInventoryRowsById } from '@/sync/domains/machines/resolveServerScopedMachines';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { getStorage } from '@/sync/domains/state/storage';
+
+const inventorySelection = { fromInventory: (machine: Machine): Machine => machine };
 
 type AttentionGroupTarget = Readonly<{
     serverId: string;
@@ -45,10 +47,13 @@ export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup
         const readers = groupTargets.map(group => {
             const read = createMachineAttentionGroupReader(group, true);
             const readRoster = () => readGroup(group);
-            return (nowMs: number, changed: ReadonlySet<Machine> | undefined) => read(nowMs, changed, readRoster);
+            return (nowMs: number, changed: ReadonlySet<Machine> | undefined, replacement?: PresenceInventoryReplacement<Machine>) =>
+                read(nowMs, changed, readRoster, replacement);
         });
-        return (nowMs: number, changed: ReadonlySet<Machine> | undefined) => readers.map(read => read(nowMs, changed));
+        return (nowMs: number, changed: ReadonlySet<Machine> | undefined, _previous: unknown, replacement?: PresenceInventoryReplacement<Machine>) =>
+            readers.map(read => read(nowMs, changed, replacement));
     }, [groupTargets, language, readGroup]);
+    const namedReports = React.useMemo(() => new WeakMap<MachineAttentionReport, MachineAttentionEntry>(), []);
     const readSnapshot = React.useCallback((_nowMs: number, _changed?: ReadonlySet<Machine>,
         groups?: ReturnType<typeof readDemandedInputs>) => {
         const entries: MachineAttentionEntry[] = [];
@@ -59,11 +64,17 @@ export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup
                 if (online) onlineCount++;
                 if (!report) continue;
                 if (report.reporting) reportingMachineKeys.push(report.entry.key);
-                entries.push({ ...report.entry, name: names?.get(machineId) ?? machineId });
+                const name = names?.get(machineId) ?? machineId;
+                let entry = namedReports.get(report);
+                if (!entry || entry.name !== name) {
+                    entry = { ...report.entry, name };
+                    namedReports.set(report, entry);
+                }
+                entries.push(entry);
             }
         }
         return { entries, reportingCount: entries.length, onlineCount, reportingMachineKeys };
-    }, []);
+    }, [namedReports]);
     const targets = React.useMemo(() => groupTargets.map(group => ({ serverId: group.serverId, machineIds: group.machineIds })), [groupTargets]);
-    return useMachinePresenceSnapshot(readMachines, readSnapshot, targets, undefined, readDemandedInputs);
+    return useMachinePresenceSnapshot(readMachines, readSnapshot, targets, undefined, readDemandedInputs, undefined, inventorySelection);
 }

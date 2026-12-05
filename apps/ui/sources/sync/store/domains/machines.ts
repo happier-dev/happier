@@ -34,6 +34,7 @@ import { buildMachineActivityPlaceholder, publishMachineActivities, readMachineA
 
 import type { StoreGet, StoreSet } from './_shared';
 import { indexMachineInventory, mergeMachineInventory } from './machines/machineInventory';
+import { isMachineVisibleForLaunchSelection, isMachineVisibleForSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { readOrdinarySessionListRowsForServer } from './sessionListIndexFinalization';
 
 export { resolveMachineSessionListIndexImpact } from './machineSessionListIndexImpact';
@@ -64,6 +65,25 @@ export type ApplyMachinesOptions = Readonly<{
     /** Retained labels for unopened rows in the same admitted census. */
     warmDisplays?: readonly MachineDisplayRenderable[];
 }>;
+
+type ScopedMachineRecords = MachinesDomain['machineRecordsByServerId'];
+type MachineInventoryReplacement = Readonly<{
+    serverId: string;
+    machineIds: ReadonlySet<string>;
+    rows: readonly Readonly<{ previous: Machine; current: Machine }>[];
+}>;
+
+const inventoryReplacements = new WeakMap<ScopedMachineRecords, WeakMap<ScopedMachineRecords, MachineInventoryReplacement>>();
+const listReplacements = new WeakMap<readonly Machine[], WeakMap<readonly Machine[], MachineInventoryReplacement>>();
+
+export function readMachineInventoryListReplacement(next: readonly Machine[], previous: readonly Machine[]) {
+    return listReplacements.get(next)?.get(previous);
+}
+
+/** The receipt describes only the transition that published these indexed rows. */
+export function readMachineInventoryReplacement(next: ScopedMachineRecords, previous: ScopedMachineRecords) {
+    return inventoryReplacements.get(next)?.get(previous);
+}
 
 type MachineUpdateObserver = (serverId: string, machineIds: readonly string[], facts?: Readonly<{ workSummaryChanged: true }>) => void;
 const machineUpdateObservers = new Map<MachineUpdateObserver, Readonly<{ workSummary?: true }>>();
@@ -401,6 +421,22 @@ export function createMachinesDomain<S extends MachinesDomain & MachinesDomainDe
                     && nextInventory.byId !== state.machineRecordsByServerId[sourceServerId]
                     ? { ...state.machineRecordsByServerId, [sourceServerId]: nextInventory.byId }
                     : state.machineRecordsByServerId;
+                if (sourceServerId && nextInventory?.sameMembership && machineRecordsByServerId !== state.machineRecordsByServerId
+                    && state.machineRecordsByServerId[sourceServerId]
+                    && state.machineListStatusByServerId[sourceServerId] !== undefined
+                    && changedMachines.every(machine => {
+                        const previous = currentMachineById[machine.id]!;
+                        return isMachineVisibleForSelection(previous) === isMachineVisibleForSelection(machine)
+                            && isMachineVisibleForLaunchSelection(previous) === isMachineVisibleForLaunchSelection(machine);
+                    })) {
+                    const receipt = {
+                        serverId: sourceServerId,
+                        machineIds: new Set(changedMachineIds),
+                        rows: changedMachines.map(current => ({ previous: currentMachineById[current.id]!, current })),
+                    };
+                    inventoryReplacements.set(machineRecordsByServerId, new WeakMap([[state.machineRecordsByServerId, receipt]]));
+                    if (currentScopedMachines) listReplacements.set(nextInventory.machines, new WeakMap([[currentScopedMachines, receipt]]));
+                }
                 // Socket/exact rows and warm hydration are not a completed list.
                 // Only the list reader settles it; incremental rows preserve a
                 // completed read or its failure until that owner reports recovery.

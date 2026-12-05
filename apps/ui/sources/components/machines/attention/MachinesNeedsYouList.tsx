@@ -6,7 +6,6 @@ import {
     describeMachineAttentionWord,
     describeMachineLookDetail,
     resolveMachineReasonAction,
-    selectFleetLookSubjects,
     selectHeadlineReason,
 } from '@/components/machines/summary/machineResourceSentences';
 import { resolveMachineAttentionWordColor } from '@/components/machines/summary/machineSummaryStripModel';
@@ -19,6 +18,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
 import type { MachineAttentionEntry } from './collectMachineAttention';
 import type { MachinePageTabParams } from '@/components/machines/page/machinePageTabQuery';
@@ -29,8 +29,8 @@ import type { MachinePageTabParams } from '@/components/machines/page/machinePag
  * Absent when every machine is calm. The caller turns a target into the link of its own door.
  */
 export const MachinesNeedsYouList = React.memo(function MachinesNeedsYouList(props: Readonly<{
-    entries: readonly MachineAttentionEntry[];
-    nowMs: number;
+    subjects: readonly MachineAttentionEntry[];
+    nowMs?: number;
     /** Opens the machine (no tab) or the tab its reason leads to. */
     onOpen: (entry: MachineAttentionEntry, tab: MachinePageTabParams | null) => void;
     /** A phone: the row itself takes its reason to the tab it names, with a chevron, instead of a button under each row. */
@@ -38,14 +38,16 @@ export const MachinesNeedsYouList = React.memo(function MachinesNeedsYouList(pro
     testID?: string;
 }>) {
     // The same machines the fleet sentence counts, so a row's failing services are named here too (TH MB-2).
-    const subjects = React.useMemo(() => selectFleetLookSubjects(props.entries), [props.entries]);
+    const { subjects } = props;
+    usePreferredLanguage();
+    const nowMs = props.nowMs ?? Date.now();
     if (subjects.length === 0) return null;
     return (
         // A titled section with its count, then the table (lab mIdx): content lists lie flat with no card (owner 11-15
         // ~15:45Z), like the table's own sections and Monitoring's Needs you. The phone's list groups bring their own gap.
         <View testID={props.testID ?? 'machines.needs-you'} style={props.compact ? undefined : stylesheet.root}>
             <ItemGroup title={t('machineAttention.groups.needsYou')} titleAccessory={<ManagedSectionCount count={subjects.length} />} surface="none">
-                {subjects.map(entry => <MachineNeedsYouItem key={entry.key} entry={entry} nowMs={props.nowMs} onOpen={props.onOpen} compact={props.compact === true} />)}
+                {subjects.map(entry => <MachineNeedsYouItem key={entry.key} entry={entry} nowMs={nowMs} onOpen={props.onOpen} compact={props.compact === true} />)}
             </ItemGroup>
         </View>
     );
