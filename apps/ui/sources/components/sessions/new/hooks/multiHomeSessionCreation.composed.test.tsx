@@ -2362,13 +2362,14 @@ describe('multi-Home Session creation composition', () => {
         } finally { await hook.unmount(); }
     });
 
-    async function runTemporaryTeamModelJourney(journey: 'acquisition' | 'switch-agent' | 'remembered-control' | 'launch' | 'reopen' | 'resume' | 'refresh-selection' | 'run-refresh-selection' | 'empty-team-models' | 'incompatible-team-models' | 'managed-preset' | 'managed-preset-empty' | 'exact-projected-model') {
+    async function runTemporaryTeamModelJourney(journey: 'acquisition' | 'switch-agent' | 'remembered-control' | 'launch' | 'reopen' | 'resume' | 'refresh-selection' | 'run-refresh-selection' | 'empty-team-models' | 'incompatible-team-models' | 'managed-preset' | 'managed-preset-empty' | 'exact-projected-model' | 'retained-incompatible-direct') {
+        const incompatibleDirect = journey === 'retained-incompatible-direct';
         const exactProjectionCase = journey === 'exact-projected-model';
         const managedPresetCase = journey === 'managed-preset' || journey === 'managed-preset-empty';
         const noSelectableTeamModels = journey === 'empty-team-models' || journey === 'incompatible-team-models' || journey === 'managed-preset-empty';
         const sourceCase = journey !== 'acquisition';
-        const launchCase = journey === 'launch' || journey === 'reopen' || noSelectableTeamModels;
-        const retainedTeamSelection = journey === 'reopen' || !sourceCase || managedPresetCase;
+        const launchCase = journey === 'launch' || journey === 'reopen' || noSelectableTeamModels || incompatibleDirect;
+        const retainedTeamSelection = journey === 'reopen' || incompatibleDirect || !sourceCase || managedPresetCase;
         const resourceRevision = journey === 'resume' ? 0 : 7;
         if (launchCase || journey === 'resume') socketBoundary.nativeSignInStatus = 'signedOut';
         // The first genuine Home baseline owns this preference. Re-publishing
@@ -2426,7 +2427,7 @@ describe('multi-Home Session creation composition', () => {
         } });
         if (retainedTeamSelection) writeSessionDraftLocalSupplement({ scope, address: { kind: 'newSession', draftId },
             patch: { newSessionLocalState: { teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' },
-                teamId: 'runner-team', resourceId: 'runner-resource', expectedResourceRevision: 7, deliveryMode: 'brokered' }] } } });
+                teamId: 'runner-team', resourceId: 'runner-resource', expectedResourceRevision: 7, deliveryMode: incompatibleDirect ? 'direct' : 'brokered' }] } } });
         const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
         if (retainedTeamSelection) expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
             modelSelection: { ref: { modelId: 'gpt-5' } },
@@ -2456,6 +2457,15 @@ describe('multi-Home Session creation composition', () => {
                     { id: 'gpt-5', name: 'GPT-5' }),
                 sourceRevision: 'runner-source-7', availability: 'available' }], sourcePresentation: { kind: 'provider',
                 provider: { identity: { pluginId: 'happier.provider.openai', localId: 'openai' }, definitionRevision: 1 } } }] });
+        if (incompatibleDirect) {
+            const resource = entitled.resources[0]!;
+            resource.mayReceiveDirect = true;
+            resource.directMaterialState = 'current';
+            const row = resource.providerModels[0]!;
+            row.selection.deliveryMode = 'direct';
+            row.availability = 'policy_denied';
+            row.deliveryUnavailableReason = 'provider_incompatible_with_agent';
+        }
         if (noSelectableTeamModels) {
             if (journey === 'empty-team-models' || journey === 'managed-preset-empty') entitled.resources[0]!.providerModels = [];
             else {
@@ -2593,7 +2603,7 @@ describe('multi-Home Session creation composition', () => {
             return new Response('Unavailable publication', { status: 503 });
         });
         const hook = await renderProductionCreateCaller({ activeServerId: homeAScopeId, targetServerId: homeBScopeId,
-            draftId, mountTemporaryController: !sourceCase, hydratePlainMachine: managedPresetCase || exactProjectionCase });
+            draftId, mountTemporaryController: !sourceCase, hydratePlainMachine: managedPresetCase || exactProjectionCase || incompatibleDirect });
         let hookMounted = true;
         let sending: Promise<void> | undefined;
         const useLimaPreset = async () => {
@@ -2637,6 +2647,23 @@ describe('multi-Home Session creation composition', () => {
                 if (model.variant !== 'wizard') throw new Error('Expected the production Agent selector');
                 expect(model.wizardProps.agent.agentPickerSelectedOptionId).toBe('agent:happier.agent.codex/codex');
             });
+            if (incompatibleDirect) {
+                await vi.waitFor(() => {
+                    const model = hook.getCurrent();
+                    if (model.variant !== 'wizard') throw new Error('Expected composer');
+                    expect(model.wizardProps.footer.canCreate).toBe(false);
+                    expect(model.wizardProps.footer.connectionStatus?.text).toContain('session.providerBinding.modelIncompatibleWithAgent');
+                    expect(model.wizardProps.footer.connectionStatus?.action?.label).toBe('session.providerBinding.chooseModelAction');
+                });
+                const model = hook.getCurrent();
+                if (model.variant !== 'wizard') throw new Error('Expected composer');
+                await act(async () => { model.wizardProps.footer.connectionStatus?.action?.onPress(); });
+                const recovered = hook.getCurrent();
+                if (recovered.variant !== 'wizard') throw new Error('Expected composer');
+                expect(recovered.wizardProps.footer.composerPickerRequest?.kind).toBe('model');
+                expect(sessionSpawnCalls()).toHaveLength(0);
+                return;
+            }
             if (noSelectableTeamModels) {
                 if (managedPresetCase) await useLimaPreset();
                 await vi.waitFor(() => {
@@ -2886,6 +2913,10 @@ describe('multi-Home Session creation composition', () => {
             publicationFetch.mockRestore();
         }
     }
+
+    it('explains a hydrated incompatible Direct model and offers Choose model', async () => {
+        await runTemporaryTeamModelJourney('retained-incompatible-direct');
+    });
 
     it('captures the initiating target Account before temporary artifact acquisition can outlive its credential', async () => {
         await runTemporaryTeamModelJourney('acquisition');

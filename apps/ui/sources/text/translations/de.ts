@@ -8971,6 +8971,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             incompatibleTitle: 'Der Provider ist nicht mehr kompatibel',
             incompatibleBody: ({ provider, connection }: { provider: string; connection: string }) => `${provider} · ${connection} ist mit dem Agent dieser Session nicht mehr kompatibel.`,
             restartAction: 'Session neu starten',
+            modelIncompatibleWithAgent: ({ agent }: { agent: string }) => `Dieses Modell kann mit ${agent} nicht verwendet werden`,
             chooseModelAction: 'Modell wählen',
         },
         transcriptTurnEnd: {

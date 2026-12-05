@@ -1,5 +1,5 @@
 import { readTeamCredentialProviderModelSelection } from '@/sync/domains/teams/teamCredentialProviderModelSelection';
-import { resourceHasAvailableTeamCredentialProviderModel } from '@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness';
+import { findCurrentTeamCredentialProviderModel, resourceHasAvailableTeamCredentialProviderModel } from '@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness';
 import { projectTeamCredentialSelectionConsequence } from '@/components/sessions/teamCredentials/useTeamCredentialSelectionCoordinator';
 import { teamCredentialCatalogStatusLabel } from '@/components/settings/teams/credentials/catalogStatusPresentation';
 import { teamCredentialUnavailableReason } from '@/components/sessions/modelPicker/buildTeamCredentialModelPickerSections';
@@ -20,6 +20,7 @@ type TeamModelDraft = Readonly<{
 export type NewSessionTeamModelCatalog = Pick<HomeTeamCredentialModelCatalog, 'resources' | 'resourceStatusByKey' | 'condition'>;
 type TeamModelAccess = Readonly<{ primaryTeamId: string | null; access: SessionInitialAccessDraftV1 | null }>;
 export type NewSessionTeamModelRequirement = NewSessionCreateRequirement & Readonly<{
+    providerErrorCode?: import('@happier-dev/protocol/providers/errors').ProviderErrorCodeV1;
     visibilityConsent?: Readonly<{
         resource: TeamCredentialResourceCatalogEntryV1;
         selection: TeamCredentialProviderModelSelectionV1;
@@ -43,7 +44,9 @@ export function resolveNewSessionTeamModelRequirement(input: Readonly<{
     const resource = catalog.resources.find(row => row.teamId === selection.teamId && row.id === selection.resourceId);
     if (!resource) return { ready: false, reason: chooseTeamModel() };
     if (!resourceHasAvailableTeamCredentialProviderModel(resource, selection)) {
-        return { ready: false, reason: teamCredentialUnavailableReason(resource, selection.deliveryMode) ?? chooseTeamModel() };
+        return { ready: false, reason: teamCredentialUnavailableReason(resource, selection.deliveryMode) ?? chooseTeamModel(),
+            providerErrorCode: findCurrentTeamCredentialProviderModel(resource, selection)?.deliveryUnavailableReason
+                ?? resource.deliveryUnavailableReason };
     }
     const access = restoredAccess ?? inheritedAccess;
     if (access) {

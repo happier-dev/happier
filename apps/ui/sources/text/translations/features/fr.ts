@@ -13802,6 +13802,7 @@ const providerSessionTranslations = { fr: {
         incompatibleTitle: 'Provider plus compatible',
         incompatibleBody: ({ provider, connection }: { provider: string; connection: string }) => `${provider} · ${connection} n’est plus compatible avec l’agent de cette session.`,
         restartAction: 'Redémarrer la session',
+        modelIncompatibleWithAgent: ({ agent }: { agent: string }) => `Ce modèle ne peut pas être utilisé avec ${agent}`,
         chooseModelAction: 'Choisir un modèle',
     } } as const;
 

@@ -9860,6 +9860,7 @@ const enSession = {
     }) =>
       `${provider} · ${connection} is no longer compatible with this session's agent.`,
     restartAction: 'Restart session',
+    modelIncompatibleWithAgent: ({ agent }: { agent: string }) => `This model can’t be used with ${agent}`,
     chooseModelAction: 'Choose model',
   },
   transcriptTurnEnd: {

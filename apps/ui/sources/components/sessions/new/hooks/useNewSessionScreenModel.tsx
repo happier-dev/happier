@@ -4699,14 +4699,25 @@ export function useNewSessionScreenModel(input?: Readonly<{
         ? { owner: selectedMachine.access.custodian.displayName || null,
             machine: selectedMachineSentenceName ?? selectedMachine.id, signIn: 'full' as const, signInPurposes: requesterSignInPurposes }
         : undefined, [selectedMachine, selectedMachineSentenceName, targetAccountScopeResolution, requesterSignInPurposes]);
+    const [composerPickerRequest, setComposerPickerRequest] = React.useState<Readonly<{ kind: 'model' | 'folder' | 'machine'; key: string }>>();
+    React.useEffect(() => {
+        if (routeParams.openMachinePicker === '1') setComposerPickerRequest({ kind: 'machine', key: draftId });
+    }, [draftId, routeParams.openMachinePicker]);
+    const requestComposerPicker = React.useCallback((kind: 'model' | 'folder') => {
+        setComposerPickerRequest({ kind, key: randomUUID() });
+    }, []);
+    const teamModelBlockLine = teamCredentialModelRequirement.providerErrorCode === 'provider_incompatible_with_agent'
+        ? { text: t('session.providerBinding.modelIncompatibleWithAgent', { agent: agentLabel }),
+            action: { label: t('session.providerBinding.chooseModelAction'), onPress: () => requestComposerPicker('model') } }
+        : null;
     const credentialDefaultsBlockLine = !poolMaySupplyLaunchRoute && connectedAccountDefaultsStatus === 'unavailable'
         ? discoveredConnectedAccountDefaultsBlockLine : null;
     const launchStatus = React.useMemo(
         () => buildNewSessionLaunchStatus({ isCreating: isCreating || temporaryComputerLaunchActive, launchPresentation,
             disabledReason: createAdmission.disabledReason, translate: t,
-            agentStartBlock: credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready ? agentStartBlock : null),
+            agentStartBlock: teamModelBlockLine ?? credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready ? agentStartBlock : null),
             requesterDisclosure }),
-        [isCreating, temporaryComputerLaunchActive, launchPresentation, createAdmission.disabledReason, agentStartBlock, credentialDefaultsBlockLine, teamCredentialModelRequirement.ready, requesterDisclosure],
+        [isCreating, temporaryComputerLaunchActive, launchPresentation, createAdmission.disabledReason, agentStartBlock, credentialDefaultsBlockLine, teamCredentialModelRequirement.ready, teamCredentialModelRequirement.providerErrorCode, agentLabel, requestComposerPicker, requesterDisclosure],
     );
     // One cause, one line: the machine's own state leads (it is the cause of a blocked launch), then the
     // launch's blocker or progress, on the status line above the card where a session states its status.
@@ -4778,13 +4789,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     </> : input?.composerTopContent;
     const navigateToProjectOpen = useNavigateToProjectOpen();
 
-    const [composerPickerRequest, setComposerPickerRequest] = React.useState<Readonly<{ kind: 'model' | 'folder' | 'machine'; key: string }>>();
-    React.useEffect(() => {
-        if (routeParams.openMachinePicker === '1') setComposerPickerRequest({ kind: 'machine', key: draftId });
-    }, [draftId, routeParams.openMachinePicker]);
-    const requestComposerPicker = React.useCallback((kind: 'model' | 'folder') => {
-        setComposerPickerRequest({ kind, key: randomUUID() });
-    }, []);
     // A failed one-off's ways forward (owner ruling 2026-12-05): the machine picker, or its step two with the reviewed
     // values kept. Choosing either replaces the selection, so the next Send starts a fresh creation.
     const changeManagedMachine = React.useCallback(() => {
