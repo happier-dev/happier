@@ -994,13 +994,16 @@ it('does not declare all projections missing when a settled paced window is behi
   </WidgetPresentationProvider>));
   expect(screen.findByTestId('proj.showAll')).toBeTruthy();
   expect(screen.findByTestId('proj.window.paced.weekly')).toBeFalsy();
-  expect(screen.findByTestId('proj.legend')).toBeTruthy();
+  expect(screen.findByTestId('proj.legend')).toBeFalsy();
   // The eight windows without a projection share a cause: said once for the widget, as a partial statement,
   // never as "No projection yet" for the whole list nor beneath every row.
   const text = screen.getTextContent();
   expect(screen.findByTestId('proj.sharedReason')).toBeTruthy();
   expect(text).toContain(t('usage.board.plans.paceSharedReasonSome', { count: 8, reason: t('usage.board.plans.paceNotDerived') }));
   expect(text).not.toContain(t('usage.board.plans.paceSharedReason', { reason: '' }));
+  await screen.pressByTestIdAsync('proj.showAll.toggle');
+  expect(screen.findByTestId('proj.window.paced.weekly')).toBeTruthy();
+  expect(screen.findByTestId('proj.legend')).toBeTruthy();
 });
 
 it.each([false, true])('keeps the first Projections expiry and leaves surviving series alone (expiring window selected: %s)', async selectExpiring => {

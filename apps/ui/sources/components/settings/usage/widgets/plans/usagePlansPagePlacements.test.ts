@@ -24,10 +24,9 @@ describe('Plans placements on the Usage page (82 follow-up: one connect scene, n
 
   it('folds Projections into Limits when plans are read but no window has a pace, and keeps it once one does (82B B3)', () => {
     const now = Date.now();
-    const read = (pace: 'stale' | 'available') => {
+    const read = (pace: 'stale' | 'available', resetAtMs = now + 86_400_000) => {
       const recordKey = { providerId: 'anthropic', accountSubjectId: 'work', subjectKind: 'account', quotaScope: 'account' } as const;
       const recordId = buildProviderAccountUsageRecordId(recordKey);
-      const resetAtMs = now + 86_400_000;
       return ConnectedServiceQuotaGetResultV1Schema.parse({
         source: { ref: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'work' }, bindingKind: 'account' },
         current: { v: 1, recordId, recordKey, providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: 'work' },
@@ -43,6 +42,9 @@ describe('Plans placements on the Usage page (82 follow-up: one connect scene, n
     };
     expect(readUsagePagePlansFold([sliceWithQuota({ status: 'available', value: [read('stale')] })])).toBe('noProjection');
     expect(readUsagePagePlansFold([sliceWithQuota({ status: 'available', value: [read('available')] })])).toBe('keep');
+    // A cached read can still carry a pace after the window itself has ended.
+    expect(readUsagePagePlansFold([sliceWithQuota({ status: 'available', value: [read('available', now - 1)] })]))
+      .toBe('noProjection');
     const items: WidgetLayoutItemV1[] = [widget('limits', 'usage_capacity'), widget('projections', 'usage_projections'), widget('fit', 'usage_plan_fit')];
     expect(omitUsagePlanDependentPlacements(items, 'noProjection').map((item) => item.kind === 'widget' ? item.instance.id : item.id))
       .toEqual(['limits', 'fit']);

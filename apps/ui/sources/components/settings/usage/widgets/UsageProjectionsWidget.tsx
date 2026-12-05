@@ -440,7 +440,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
         {/* The run-out alert lands inside the body's remembered height; no line is held for one that may come. */}
         {depletingNote}
         {/* The legend explains pace marks; without any pace it explains nothing. */}
-        {live.some(row => row.window.pace) ? <UsagePlanLegend testID={`${props.testID}.legend`} parts={[t('usage.board.plans.legendEvenPace'), t('usage.board.plans.legendHatched')]} /> : null}
+        {lead.rows.some(row => row.statement.kind === 'at_reset' || row.statement.kind === 'depletes') ? <UsagePlanLegend testID={`${props.testID}.legend`} parts={[t('usage.board.plans.legendEvenPace'), t('usage.board.plans.legendHatched')]} /> : null}
         <UsagePlanAccountStates accounts={accounts} nameOf={nameOf} slice={props.slice} onRetry={props.model.refresh}
           replacesContent={!rows.length && !unreported.length && !depletingNote}
           promise={t('usage.board.plans.projectionsNoneConnected')}

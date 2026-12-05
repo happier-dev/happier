@@ -246,7 +246,12 @@ export function projectUsagePlans(
     const snapshot = read?.current;
     const expired = isQuotaReadingExpired(readUsagePlanReadingExpiry(snapshot), nowMs);
     const paceByMeter = expired ? null : new Map(
-      (read?.pace ?? []).map((entry) => [entry.meterId, entry.value]),
+      (read?.pace ?? []).map(({ meterId, value }) => [
+        meterId,
+        value.status === 'available' && value.window.resetAtMs <= nowMs
+          ? { status: 'unavailable', reason: 'outside_window' } as const
+          : value,
+      ] as const),
     );
     const stale = snapshot?.state !== 'loaded_data' || expired;
     const state: UsageQuerySourceState = states.get(key)?.state ?? { source: 'quota', status: !snapshot ? 'not_loaded' : stale ? 'stale' : 'available' };
@@ -355,7 +360,8 @@ export function projectUsageProjectionReading(accounts: readonly UsagePlanAccoun
       .map(window => [window.key, account.observedAtMs]),
   )) : {};
   const status = accounts.some(isUsagePlanAccountFirstReading) ? 'reading'
-    : selectUsagePacedWindows(accounts).length > 0 ? 'available' : 'unavailable';
+    : selectUsagePacedWindows(accounts).some(({ window }) => (window.remainingFraction ?? 0) > 0)
+      ? 'available' : 'unavailable';
   return { status, sharedObservedAtMs, staleByWindow };
 }
 

@@ -377,11 +377,14 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
       const dependency = dependencies.get(card.id);
       return dependency ? [{ card, reason: usagePageDependencyReason(dependency) }] : [];
     }),
+    ...(holdsLimits && plansFold === 'noProjection' ? instances.flatMap(card =>
+      card.definition.kind === 'builtin' && card.definition.id === 'usage_projections'
+        ? [{ card, reason: t('usage.board.plans.projectionsNoneConnected') }] : []) : []),
     ...absent.flatMap(({ card, reason: absence }) => {
       const reason = usagePagePlacementAbsenceReason(absence);
       return reason ? [{ card, reason }] : [];
     }),
-  ], [instances, dependencies, absent, allocationDetails]);
+  ], [instances, dependencies, absent, holdsLimits, plansFold, allocationDetails]);
   const { facts, agentIds: resultAgents } = pageRead;
   const outcomesOwnUnreachable = absent.some(({ reason }) => typeof reason !== 'string' && reason.kind === 'unreachable');
   const filterSlices = React.useMemo(() => pageRead.filterFallback ?? [], [pageRead.filterFallback]);
