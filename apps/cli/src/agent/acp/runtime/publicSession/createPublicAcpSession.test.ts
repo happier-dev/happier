@@ -249,8 +249,9 @@ function writePublicComposerAgent(dir: string): string {
         }
         if (scenario.startsWith('kimi-workflow-')) {
           if (result.protocolVersion) result.agentInfo = { name: 'kimi', version: scenario.slice('kimi-workflow-'.length) };
-          if (result.sessionId) result.modes = { currentModeId: 'yolo', availableModes: [
-            { id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }, { id: 'yolo', name: 'YOLO' },
+          if (result.sessionId) result.modes = { currentModeId: 'default', availableModes: [
+            { id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' },
+            ...(scenario.endsWith('unknown') ? [] : [{ id: 'yolo', name: 'YOLO' }, { id: 'auto', name: 'Auto' }]),
           ] };
         }
         if (result.sessionId && scenario === 'kimi-plan-review') result.modes = modeState();
@@ -1135,10 +1136,11 @@ function writePublicComposerAgent(dir: string): string {
               update(sessionId, JSON.stringify({ selectedMode }));
               ok(request.id, { stopReason: 'end_turn' });
             } else if (scenario.startsWith('kimi-workflow-')) {
-              updateRaw(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: 'yolo' });
               update(sessionId, JSON.stringify({ selectedMode }));
-              selectedMode = 'default';
-              updateRaw(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: 'default' });
+              if (selectedMode === 'plan') {
+                selectedMode = 'default';
+                updateRaw(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: 'default' });
+              }
               ok(request.id, { stopReason: 'end_turn' });
             } else if (
               scenario.startsWith('configuration-update')
@@ -2622,7 +2624,6 @@ describe('createPublicAcpSession', () => {
       const factory = await createKimiAgentRuntime({ plugin: { id: pluginId, version: '0.0.0' }, agent: { id: 'kimi' }, signal });
       const agent = PluginAgentContributionV2Schema.parse(KIMI_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'kimi'));
       let metadata = createTestMetadata({
-        sessionModeOverrideV1: { v: 1, modeId: 'plan', updatedAt: 10 },
         sessionModesV2: { v: 2, agentId: 'kimi', currentModeId: 'plan', updatedAt: 9,
           availableModes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }] },
       });
@@ -2646,35 +2647,48 @@ describe('createPublicAcpSession', () => {
           openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, dependencies),
         } },
       });
-      const configuration = { mode: { value: 'plan', updatedAtMs: 10 }, model: { value: null, updatedAtMs: 0 },
-        permissionIntent: { value: null, updatedAtMs: 0 }, options: {} };
+      const configuration = { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
+        permissionIntent: { value: 'safe-yolo' as const, updatedAtMs: 1 }, options: {} };
       try {
         const session = await factory.sessions!.open({ kind: 'create', sessionId, cwd: dir, configuration }, context.context);
         const events: AgentSessionRuntimeEvent[] = [];
         const subscription = session.watch(event => events.push(event));
         try {
           const supported = version === '2.9.0';
+          const safeApprovalMode = version === 'unknown' ? 'default' : 'yolo';
+          const sendAndObserveMode = async (id: string, selectedMode: string) => {
+            events.length = 0;
+            await session.send({ inputIds: [id], input: { text: 'Observe native mode' },
+              delivery: { kind: 'newTurn', turnId: id } });
+            await collectUntil(events, 'turn-complete');
+            expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta',
+              text: JSON.stringify({ selectedMode }),
+            }));
+          };
           await publisher.flush();
           expect(metadata.sessionModesV2).toMatchObject(supported
-            ? { currentModeId: 'plan', availableModes: [{ id: 'default' }, { id: 'plan' }] }
-            : { currentModeId: 'default', availableModes: [{ id: 'default' }] });
-          await session.send({ inputIds: ['workflow-input'], input: { text: 'Complete planning' },
-            delivery: { kind: 'newTurn', turnId: 'workflow-turn' } });
-          await collectUntil(events, 'turn-complete');
-          expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta',
-            text: JSON.stringify({ selectedMode: supported ? 'plan' : 'default' }),
-          }));
-          expect(readAcpSessionModeIntentFromMetadata(metadata)?.modeId).toBe(supported ? null : 'plan');
+            ? { currentModeId: safeApprovalMode, availableModes: [{ id: 'default' }, { id: 'plan' }] }
+            : { currentModeId: safeApprovalMode, availableModes: [{ id: 'default' }] });
+          await sendAndObserveMode('safe-approval', safeApprovalMode);
+          await expect(session.updateConfiguration({ ...configuration, mode: { value: 'auto', updatedAtMs: 2 } }))
+            .resolves.toMatchObject({ status: 'rejected' });
+          await session.updateConfiguration({ ...configuration, options: { mode: { value: 'auto', updatedAtMs: 3 } } });
+          await sendAndObserveMode('raw-config-cannot-elevate', safeApprovalMode);
           if (supported) {
-            expect(publications.modesSource.read().currentModeId).toBe('default');
-            await expect(session.updateConfiguration({ ...configuration, mode: { value: 'plan', updatedAtMs: 20 } }))
+            metadata = { ...metadata, sessionModeOverrideV1: { v: 1, modeId: 'plan', updatedAt: 10 } };
+            const plan = { ...configuration, mode: { value: 'plan', updatedAtMs: 10 } };
+            await expect(session.updateConfiguration(plan)).resolves.toMatchObject({ status: 'applied' });
+            const unattendedPlan = { ...plan, permissionIntent: { value: 'yolo' as const, updatedAtMs: 11 } };
+            await expect(session.updateConfiguration(unattendedPlan)).resolves.toMatchObject({ status: 'applied' });
+            await sendAndObserveMode('plan', 'plan');
+            expect(readAcpSessionModeIntentFromMetadata(metadata)?.modeId).toBeNull();
+            await sendAndObserveMode('restored-approval', 'auto');
+            await expect(session.updateConfiguration({ ...unattendedPlan, mode: { value: 'plan', updatedAtMs: 20 } }))
               .resolves.toMatchObject({ status: 'applied' });
             expect(publications.modesSource.read().currentModeId).toBe('plan');
-            await expect(session.updateConfiguration({ ...configuration, mode: { value: null, updatedAtMs: 21 } }))
+            await expect(session.updateConfiguration({ ...unattendedPlan, mode: { value: null, updatedAtMs: 21 } }))
               .resolves.toMatchObject({ status: 'applied' });
-            expect(publications.modesSource.read().currentModeId).toBe('default');
-            await expect(session.updateConfiguration({ ...configuration, mode: { value: 'yolo', updatedAtMs: 22 } }))
-              .resolves.toMatchObject({ status: 'rejected' });
+            await sendAndObserveMode('cleared-plan', 'auto');
           }
         } finally { subscription.dispose(); await session.dispose(); }
       } finally { await publisher.stopAndDrain(); publications.dispose(); await context.dispose(); }

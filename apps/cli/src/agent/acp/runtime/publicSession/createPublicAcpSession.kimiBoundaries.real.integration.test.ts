@@ -42,7 +42,7 @@ type Fixture = Setup & Readonly<{
   events: Event[];
   approvals: unknown[];
   readMode(): string | null | undefined;
-  send(): Promise<void>;
+  send(turnId?: string): Promise<void>;
   waitForTerminal(turnId: string, kind?: 'turn-complete' | 'turn-cancelled'): Promise<void>;
 }>;
 type Options = Readonly<{
@@ -50,7 +50,7 @@ type Options = Readonly<{
   approved?: boolean;
   persistApproval?: boolean;
   configuration?: AgentSessionConfigurationSnapshot;
-  answerApproval?(request: HostSessionApprovalRequest): HostSessionApprovalResult;
+  answerApproval?(request: HostSessionApprovalRequest, signal?: AbortSignal): HostSessionApprovalResult | Promise<HostSessionApprovalResult>;
   answerQuestions?(request: HostSessionQuestionsRequest): HostSessionQuestionsResult;
   mcpServers?(input: Setup): Promise<AgentSessionOpenRequest['mcpServers']>;
   prepare?(input: Setup): Promise<Readonly<{ executablePath: string; args?: string[] }> | void>;
@@ -76,7 +76,7 @@ async function withOfficialSession(options: Options, run: (fixture: Fixture) => 
           if (request.kind === 'questions' && options.answerQuestions) return options.answerQuestions(request);
           approvals.push({ request, permissionContext: input?.permissionContext });
           if (request.kind !== 'approval') throw new Error(`Unexpected ${request.kind} interaction`);
-          if (options.answerApproval) return options.answerApproval(request);
+          if (options.answerApproval) return options.answerApproval(request, input?.signal);
           return answerKimiFixtureApproval(request, options.approved !== false, options.persistApproval);
         }),
         media: { async registerSourceRoot() { throw new Error('Unexpected generated media'); } },
@@ -111,11 +111,12 @@ async function withOfficialSession(options: Options, run: (fixture: Fixture) => 
       await run({
         directory, model, runtime: session, events, approvals,
         readMode: () => modesSource?.read().currentModeId,
-        async send() {
+        async send(turnId = 'parent') {
           expect(await session.send({
-            inputIds: ['fixture-input'], input: { text: 'Run the isolated fixture.' },
-            delivery: { kind: 'newTurn', turnId: 'parent' },
-            causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+            inputIds: [`fixture-input-${turnId}`], input: { text: 'Run the isolated fixture.' },
+            delivery: { kind: 'newTurn', turnId },
+            causalPermissionAuthority: { kind: 'admittedSessionInputV1',
+              admittedPermissionCeiling: options.configuration?.permissionIntent.value ?? 'default' },
           })).toEqual({ status: 'admitted' });
         },
         async waitForTerminal(turnId, kind = 'turn-complete') {
@@ -236,7 +237,7 @@ describe.skipIf(!executable || process.platform === 'win32')('official Kimi publ
       model: { planReview: true },
       configuration: {
         mode: { value: 'plan', updatedAtMs: 1 }, model: { value: null, updatedAtMs: 0 },
-        permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
+        permissionIntent: { value: 'yolo', updatedAtMs: 1 }, options: {},
       },
       answerApproval: request => {
         if (request.subject.name !== 'ExitPlanMode') return answerKimiFixtureApproval(request, true);
@@ -253,11 +254,41 @@ describe.skipIf(!executable || process.platform === 'win32')('official Kimi publ
         nativeChoices: expect.objectContaining({ choices: expect.arrayContaining([
           expect.objectContaining({ id: choiceId, scope: 'once', decision: status === 'approved' ? 'approved' : 'denied' }),
         ]) }),
-      }) }));
+      }), permissionContext: expect.objectContaining({ requireExplicitApproval: 'provider' }) }));
       expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call', turnId: 'parent', toolName: 'ExitPlanMode',
         input: expect.objectContaining({ plan: expect.stringContaining('# Fixture plan') }),
       }));
       expect(readMode()).toBe(mode);
+      await send('after-review');
+      await waitForTerminal('after-review');
+      expect(readMode()).toBe(mode === 'plan' ? 'plan' : 'auto');
+    });
+  }, 60_000);
+
+  it('restores admitted Build permissions after cancelling and reloading a native Plan turn', async () => {
+    await withOfficialSession({
+      model: { planReview: true },
+      configuration: {
+        mode: { value: 'plan', updatedAtMs: 1 }, model: { value: null, updatedAtMs: 0 },
+        permissionIntent: { value: 'safe-yolo', updatedAtMs: 1 }, options: {},
+      },
+      answerApproval: (request, signal) => request.subject.name === 'ExitPlanMode'
+        ? new Promise(resolve => {
+          signal?.addEventListener('abort', () => resolve({
+            requestId: 'plan-review', kind: 'approval', status: 'userCancelled',
+          }), { once: true });
+        })
+        : answerKimiFixtureApproval(request, true),
+    }, async ({ send, waitForTerminal, readMode, approvals, runtime }) => {
+      await send();
+      await expect.poll(() => approvals).toContainEqual(expect.objectContaining({
+        request: expect.objectContaining({ subject: expect.objectContaining({ name: 'ExitPlanMode' }) }),
+      }));
+      await expect(runtime.cancel?.({ turnId: 'parent', reason: 'user' })).resolves.toMatchObject({ status: 'requested' });
+      await waitForTerminal('parent', 'turn-cancelled');
+      await send('after-cancel');
+      await waitForTerminal('after-cancel');
+      expect(readMode()).toBe('yolo');
     });
   }, 60_000);
 

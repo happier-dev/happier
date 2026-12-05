@@ -1,9 +1,9 @@
 import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { AGENT_DEFINITION } from '../definition.js';
+import { KIMI_BUILD_MODE_ID } from './permissionModes.js';
 import { isKimiAcpReleaseAtLeast } from './version.js';
 
 export const KIMI_ACP_COMMAND = Object.freeze({ toolId: 'kimi-cli', args: Object.freeze(['acp']) });
-export const KIMI_BUILD_MODE_ID = 'default';
 const KIMI_BUILD_MODE_IDS = [KIMI_BUILD_MODE_ID];
 const KIMI_WORKFLOW_MODE_IDS = [...KIMI_BUILD_MODE_IDS, ...AGENT_DEFINITION.sessionModeDescriptor.agentModeIds];
 

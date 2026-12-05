@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import type { AgentAcpRuntimeOptions, AgentRuntimeFactory, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
-import { KIMI_ACP_COMMAND, KIMI_BUILD_MODE_ID, resolveKimiSessionModeIds } from '../acp/preflight.js';
+import { KIMI_ACP_COMMAND, resolveKimiSessionModeIds } from '../acp/preflight.js';
+import { KIMI_BUILD_MODE_ID, KIMI_PERMISSION_MODE_MAPPING } from '../acp/permissionModes.js';
 import { createKimiWireSource } from '../acp/wireSource.js';
 import { KIMI_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
 export { kimiExternalSessionsContribution } from '../externalSessions/contribution.js';
@@ -15,6 +16,7 @@ const options: AgentAcpRuntimeOptions = {
   resolveSessionModeIds: resolveKimiSessionModeIds,
   providerTurnSource: createKimiWireSource(),
   definition: {
+    permissionModeMapping: KIMI_PERMISSION_MODE_MAPPING,
     permissions: {
       projectPlanReview({ toolCall, options }) {
         if (toolCall.title !== 'ExitPlanMode'

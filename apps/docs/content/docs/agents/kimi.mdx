@@ -42,8 +42,7 @@ show **Unknown** even though the login flow is available.
 Start a session with `happier kimi`. Happier projects the models advertised by
 Kimi's ACP server instead of keeping a separate model list. New sessions,
 resume, cancellation, and follow-up prompts use the shared ACP lifecycle.
-Happier starts Kimi with native manual approval and applies the Happier
-permission policy throughout the session. When a session ends, Happier releases
+When a session ends, Happier releases
 Kimi's own session through the shared lifecycle if that connection advertised
 session close.
 
@@ -64,19 +63,30 @@ Update an existing current installation with:
 kimi upgrade
 ```
 
+## Permissions
+
+In the development integration, **Permissions** controls native Kimi approvals.
+**Default** uses Kimi's manual approval. **Safe YOLO** uses Kimi's **YOLO** mode,
+which approves routine actions and asks about sensitive ones. **YOLO** uses
+Kimi's **Auto** mode for unattended work, subject to Kimi's own deny rules.
+If Kimi does not advertise the requested automatic mode, it uses manual
+approval. In either automatic mode, Happier presents the approval requests
+Kimi still sends. Happier applies its own policy to tools and effects it
+mediates.
+
 ## Planning and questions
 
 In the development integration, Kimi Code 2.9.0 or newer can expose **Plan** in the session mode picker. Choose **Plan** before asking Kimi to prepare a plan. When Kimi requests review, use its choices in the plan card. Choose **Revise** to continue planning, or approve an option or choose **Reject and Exit** to return to **Build**.
 
-Older Kimi versions continue to run with manual approval and omit the mode picker. When Kimi sends a structured question, Happier shows its choices in the session. You can select one or several answers as requested.
+Your permission selection takes effect on the next prompt in **Build**. Older Kimi versions omit the mode picker. When Kimi sends a structured question, Happier shows its choices in the session. You can select one or several answers as requested.
 
 ## Background continuations
 
 In the development integration, a continuation started by a background task
 makes the session active again. Happier displays its output and approvals,
-then returns to idle after publishing the result. The continuation retains the
-permission policy of the turn that started its task, even if a later turn uses
-a different policy.
+then returns to idle after publishing the result. Happier-handled requests
+retain the permission authority of the turn that started the task. Kimi
+applies its current native approval mode across the session.
 
 Cancelling a turn stops all pending background tasks and active continuations in
 the session, including tasks started by earlier turns. The same session remains

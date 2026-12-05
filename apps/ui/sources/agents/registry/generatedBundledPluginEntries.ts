@@ -499,6 +499,19 @@ const KIMI_CORE: AgentCoreConfig = {
     cli: buildCatalogAgentCliUiConfig('kimi'),
     permissions: {
         promptProtocol: 'codexDecision',
+        permissionModeMapping: {
+  "default": "default",
+  "plan": "default",
+  "read-only": "default",
+  "safe-yolo": [
+    "yolo",
+    "default"
+  ],
+  "yolo": [
+    "auto",
+    "default"
+  ]
+},
     },
     sessionModes: {
         kind: getAgentSessionModesKind('kimi'),

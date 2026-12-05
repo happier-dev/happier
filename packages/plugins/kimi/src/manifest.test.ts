@@ -18,7 +18,7 @@ describe('Kimi plugin manifest', () => {
     expect(PLUGIN_MANIFEST.contributes.agents).toEqual([
       expect.objectContaining({
         id: 'kimi',
-        runtime: { kind: 'custom' },
+        runtime: expect.objectContaining({ kind: 'custom' }),
         primary: 'sessions',
         capabilities: expect.objectContaining({
           surfaces: ['terminal', 'externalSessions'],
@@ -66,7 +66,14 @@ describe('Kimi plugin manifest', () => {
 
   it('declares the custom runtime entrypoint without legacy Python settings', () => {
     const agent = PLUGIN_MANIFEST.contributes.agents[0];
-    expect(agent.runtime).toEqual({ kind: 'custom' });
+    expect(agent.runtime).toMatchObject({
+      kind: 'custom',
+      permissionModeMapping: {
+        default: 'default',
+        'safe-yolo': ['yolo', 'default'],
+        yolo: ['auto', 'default'],
+      },
+    });
     expect(agent).not.toHaveProperty('cliSessionCommand');
     expect(PLUGIN_MANIFEST.contributes).not.toHaveProperty('hooks');
     expect(PLUGIN_MANIFEST.contributes.settings ?? []).toEqual([]);

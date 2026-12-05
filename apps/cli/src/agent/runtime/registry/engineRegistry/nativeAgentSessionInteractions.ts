@@ -206,8 +206,8 @@ async function presentBoundPermissionRequest(
 ): Promise<InteractionTransientResultV1> {
     const { request } = params;
     const permissionContext = params.permissionContext;
-    const requireExplicitApproval = permissionContext?.requireExplicitApproval === true;
-    if (requireExplicitApproval && (request.kind !== 'approval' || request.allowedPersistenceScopes?.includes('session'))) {
+    const requireExplicitApproval = permissionContext?.requireExplicitApproval;
+    if (requireExplicitApproval === true && (request.kind !== 'approval' || request.allowedPersistenceScopes?.includes('session'))) {
         return unavailable(request, request.requestId);
     }
     const hasCausalPermissionAuthority = permissionContext !== undefined
@@ -245,7 +245,7 @@ async function presentBoundPermissionRequest(
                 ...(hasCausalPermissionAuthority && permissionContext
                     ? { causalPermissionAuthority: permissionContext.causalPermissionAuthority }
                     : {}),
-                ...(requireExplicitApproval ? { requireExplicitApproval: true as const } : {}),
+                ...(requireExplicitApproval ? { requireExplicitApproval } : {}),
                 ...(permissionContext?.callerPermissionMode !== undefined
                     ? { callerPermissionMode: permissionContext.callerPermissionMode } : {}),
                 owner: permissionContext?.owner ?? {

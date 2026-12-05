@@ -19,7 +19,7 @@ type CatalogEvent = WithoutEnvelope<Extract<AgentSessionRuntimeEvent, { kind: 'c
 
 /** Native catalog observations share the public Session's existing publication lifetime. */
 export function createPublicAcpSessionCatalogs(params: Readonly<{
-  backend: Pick<AcpBackend, 'getSessionModelState' | 'getSessionModeState' | 'getSessionConfigOptionsState'>;
+  backend: Pick<AcpBackend, 'getSessionModelState' | 'getSessionWorkflowModeState' | 'getSessionConfigOptionsState'>;
   models: AgentSessionHostServices['models'];
   modes: AgentSessionHostServices['modes'];
   modelConfigOptionId?: string;
@@ -78,7 +78,7 @@ export function createPublicAcpSessionCatalogs(params: Readonly<{
     },
   });
   const publishModes = (catalogChanged = true): void => {
-    const state = params.backend.getSessionModeState();
+    const state = params.backend.getSessionWorkflowModeState();
     let modes = modeSnapshot.modes;
     if (catalogChanged || modes === null) {
       const previous = new Map((modes ?? []).map(mode => [mode.id, mode]));

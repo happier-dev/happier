@@ -40,6 +40,8 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
   resolveTurnId?(toolCallId: string): string | null;
   /** Returns only the current active turn's host-stamped admitted-input authority. */
   resolveCausalPermissionAuthority?(toolCallId: string): SessionInputCausalPermissionAuthorityV1 | null;
+  /** Whether native approvals are delegated to the provider's current mode. */
+  preservesProviderApproval?(): boolean;
 }>): AcpPermissionHandler {
   const pending = new Set<Readonly<{
     controller: AbortController;
@@ -61,7 +63,7 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
           origin?: AcpPermissionCallContext['origin'];
           turnId?: string;
           causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1 | null;
-          requireExplicitApproval?: true;
+          requireExplicitApproval?: AcpPermissionCallContext['requireExplicitApproval'];
         }>;
       }>
     | Readonly<{ ok: false; rationale: string }> => {
@@ -89,7 +91,7 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
     } catch {
       return { ok: false, rationale: 'ACP permission request causal authority is unavailable' };
     }
-    if (context?.requireExplicitApproval && turnId) {
+    if (context?.requireExplicitApproval === true && turnId) {
       return { ok: true, requestId, permissionContext: Object.freeze({
         ...(context.origin ? { origin: context.origin } : {}), turnId,
         causalPermissionAuthority: null, requireExplicitApproval: true,
@@ -101,11 +103,14 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
     if (hasCausalPermissionAuthorityResolver && !causalPermissionAuthority) {
       return { ok: false, rationale: 'ACP permission request causal authority is unavailable' };
     }
-    const permissionContext = context?.origin || causalPermissionAuthority || turnId
+    const asksExplicitly = context?.requireExplicitApproval === 'provider' || context?.nativePlanReview === true
+      || (context?.nativeChoices !== undefined && params.preservesProviderApproval?.() === true);
+    const permissionContext = context?.origin || causalPermissionAuthority || turnId || asksExplicitly
       ? Object.freeze({
           ...(context?.origin ? { origin: context.origin } : {}),
           ...(turnId ? { turnId } : {}),
           ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
+          ...(asksExplicitly ? { requireExplicitApproval: 'provider' as const } : {}),
         })
       : undefined;
 

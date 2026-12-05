@@ -139,15 +139,23 @@ and read errors fail the session; historical records are skipped on load.
 
 The shared ACP and [host turn owners](runtime-core.md) correlate exact task
 descendants to admitted parent tool calls. A continuation retains its original
-permission context across intervening foreground turns. New, loaded, and
-forked sessions are put in native `default` (manual approval) mode before
-exposure. For Kimi Code 2.9.0 and newer, the shared ACP runtime exposes **Build**
-and **Plan** when the initialized session advertises Plan. The same restriction
-applies to native mode reports and writes. The shared interaction owner binds
-each plan review choice to its live request and gives Kimi its exact option ID.
-Kimi's acknowledged return to Build completes the applied Plan override. Cancellation
-closes and reloads the native session to stop pending tasks as well as active
-continuations. A detached idle shell creates no second activity owner.
+permission context for host-mediated effects. Kimi applies its native approval
+mode session-wide. New, loaded, and forked sessions verify native `default`
+(manual approval) before applying the admitted Happier permission selection.
+The plugin declares the mapping once for catalog and runtime use. Safe YOLO
+selects advertised `yolo` and YOLO selects advertised `auto`, with manual
+approval as the fallback. Native approval requests in either delegated mode
+remain explicit.
+
+For Kimi Code 2.9.0 and newer, the shared ACP runtime exposes **Build** and
+**Plan** when the initialized session advertises Plan. The workflow picker and
+permission control share the native transport and admit distinct inputs. The
+shared interaction owner binds each plan review choice to its live request and
+gives Kimi its exact option ID. Kimi's acknowledgement on exit consumes the
+applied Plan override. The composer applies the current admitted Build approval
+mode before the next prompt. Cancellation closes and reloads the native session
+to stop pending tasks as well as active continuations. A detached idle shell
+creates no second activity owner.
 
 ## Structured questions (0.3 development)
 

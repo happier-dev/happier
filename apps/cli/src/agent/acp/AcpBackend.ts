@@ -354,6 +354,8 @@ export interface AcpBackendOptions {
   initialSessionModeId?: string;
   disableSessionModeUpdates?: boolean;
   resolveSessionModeIds?: (agentVersion: string | undefined) => readonly string[];
+  /** Additional mode ids that only the admitted permission control can select. */
+  permissionSessionModeIds?: readonly string[];
 
   /** Native ingress receipt, before transcript projection; the Session host owns liveness. */
 
@@ -507,6 +509,13 @@ export class AcpBackend implements CatalogAcpBackend {
 
   getSessionModeState(): SessionModeState | null {
     return this.sessionModeState;
+  }
+
+  getSessionWorkflowModeState(): SessionModeState | null {
+    const state = this.sessionModeState;
+    const workflowIds = this.options.resolveSessionModeIds?.(this.negotiatedAgentVersion);
+    if (!state || !workflowIds || !this.options.permissionSessionModeIds) return state;
+    return { ...state, availableModes: state.availableModes.filter(mode => workflowIds.includes(mode.id)) };
   }
 
   getSessionModelState(): SessionModelState | null {
@@ -2189,7 +2198,8 @@ export class AcpBackend implements CatalogAcpBackend {
 
   private seedSessionModesFromSessionResponse(sessionResponse: unknown): void {
     if (this.options.disableSessionModeUpdates) return;
-    const allowedModeIds = this.options.resolveSessionModeIds?.(this.negotiatedAgentVersion);
+    const workflowIds = this.options.resolveSessionModeIds?.(this.negotiatedAgentVersion);
+    const allowedModeIds = workflowIds && [...workflowIds, ...(this.options.permissionSessionModeIds ?? [])];
     const state = readSessionModeStateFromSessionResponse(sessionResponse, allowedModeIds);
     if (!state) return;
     if (allowedModeIds && !state.availableModes.some(mode => mode.id === state.currentModeId)) return;
@@ -2200,10 +2210,15 @@ export class AcpBackend implements CatalogAcpBackend {
   private publishRestrictedSessionMode(modeId: string, observed: boolean, emit = (message: AgentMessage) => this.emit(message)): void {
     const state = this.sessionModeState;
     if (!state || modeId === state.currentModeId || !state.availableModes.some(mode => mode.id === modeId)) return;
+    const workflowIds = this.options.resolveSessionModeIds?.(this.negotiatedAgentVersion);
+    const buildModeId = this.options.initialSessionModeId;
+    const completedWorkflow = observed && buildModeId !== undefined && state.currentModeId !== buildModeId
+      && workflowIds?.includes(state.currentModeId)
+      && (modeId === buildModeId || !workflowIds.includes(modeId));
     this.sessionModeState = { ...state, currentModeId: modeId };
     emit({ type: 'event', name: 'current_mode_update', payload: {
       currentModeId: modeId,
-      ...(observed && modeId === this.options.initialSessionModeId ? { completedModeId: state.currentModeId } : {}),
+      ...(completedWorkflow ? { completedModeId: state.currentModeId } : {}),
     } });
   }
 
@@ -2278,6 +2293,7 @@ export class AcpBackend implements CatalogAcpBackend {
     }
     const normalizedValueId = valueId;
     if (this.options.resolveSessionModeIds && normalizedConfigId === 'mode') {
+      if (this.options.permissionSessionModeIds) throw new Error('ACP mode is owned by session controls');
       await this.setSessionMode(normalizedSessionId, normalizedValueId);
       return;
     }
