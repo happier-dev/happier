@@ -1,7 +1,10 @@
 import * as React from 'react';
 import { buildWorkBoardItemKeyV1, type BoardItemRefV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { getInstalledPluginUiClientExecutableComposition } from '@/components/plugins/reactNative/clientExecutableContributions';
+import {
+    getInstalledPluginUiClientExecutableComposition,
+    resolvePluginUiClientWorkItemsRegistration,
+} from '@/components/plugins/reactNative/clientExecutableContributions';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/projection';
 import { subscribeBoardTaskItems, type BoardTaskItems, type BoardTaskSource } from './boardTaskItems';
@@ -24,6 +27,16 @@ export function useBoardTaskItems(serverId: string | null, refs: readonly BoardI
         || filtered !== undefined && Object.keys(sources).length > 0);
     const subscribe = React.useCallback((listener: () => void) => demanded ? composition.subscribe(listener) : () => {}, [composition, demanded]);
     const revision = React.useSyncExternalStore(subscribe, composition.revision, composition.revision);
+    // The registry revision moves for every plugin; this visit re-reads only when its own sources' registrations change.
+    const previousRegistrations = React.useRef<readonly unknown[]>([]);
+    const registrations = React.useMemo(() => {
+        void revision;
+        const next = Object.values(sources).map(source => resolvePluginUiClientWorkItemsRegistration({ source, platform })?.registration ?? null);
+        const previous = previousRegistrations.current;
+        if (next.length === previous.length && next.every((registration, index) => registration === previous[index])) return previous;
+        previousRegistrations.current = next;
+        return next;
+    }, [platform, revision, sources]);
     const selectionKey = JSON.stringify([refs.filter(ref => ref.kind === 'task').map(buildWorkBoardItemKeyV1),
         (filtered ?? []).filter(ref => ref.kind === 'session').map(buildWorkBoardItemKeyV1)]);
     const accountLifetime = projection.accountLifetime;
@@ -34,7 +47,7 @@ export function useBoardTaskItems(serverId: string | null, refs: readonly BoardI
             complete: false, settled: unavailable };
     }, [selectionKey, projection.interactionEnabled, accountLifetime]);
     const [state, setState] = React.useState<Readonly<{ selectionKey: string; serverId: string | null;
-        lifetime: typeof accountLifetime; sources: typeof sources; revision: number; value: BoardTaskItems }> | null>(null);
+        lifetime: typeof accountLifetime; sources: typeof sources; registrations: readonly unknown[]; value: BoardTaskItems }> | null>(null);
     React.useEffect(() => {
         if (!demanded || !serverId || !accountLifetime?.isCurrent() || !projection.interactionEnabled) return;
         const controller = new AbortController();
@@ -45,7 +58,7 @@ export function useBoardTaskItems(serverId: string | null, refs: readonly BoardI
         const subscription = subscribeBoardTaskItems({ serverId, refs, sessions, sources: Object.values(sources),
             platform, signal: controller.signal, accountLifetime }, value => {
             if (!controller.signal.aborted && accountLifetime.isCurrent()) setState({ selectionKey, serverId,
-                lifetime: accountLifetime, sources, revision, value });
+                lifetime: accountLifetime, sources, registrations, value });
         });
         refreshCurrent.current = subscription.refresh;
         return () => {
@@ -54,9 +67,9 @@ export function useBoardTaskItems(serverId: string | null, refs: readonly BoardI
             retirement.dispose();
             subscription.stop();
         };
-    }, [accountLifetime, demanded, projection.interactionEnabled, platform, revision, selectionKey, serverId, sources]);
+    }, [accountLifetime, demanded, projection.interactionEnabled, platform, registrations, selectionKey, serverId, sources]);
     const value = !demanded ? EMPTY : state?.selectionKey === selectionKey && state.serverId === serverId && state.lifetime === accountLifetime
-        && accountLifetime?.isCurrent() && state.sources === sources && state.revision === revision && projection.interactionEnabled
+        && accountLifetime?.isCurrent() && state.sources === sources && state.registrations === registrations && projection.interactionEnabled
         ? state.value : unanswered;
     return React.useMemo(() => demanded ? { ...value, refresh: refreshItems } : value, [demanded, refreshItems, value]);
 }

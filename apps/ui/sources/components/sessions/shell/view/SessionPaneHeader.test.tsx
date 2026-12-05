@@ -226,6 +226,10 @@ describe('SessionPaneHeader', () => {
         taskSession: Readonly<{ sessionId: string; scope: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope }>;
         setItem: ReturnType<typeof import('@/dev/testkit/fixtures/workItemsPlugin').createExternalWorkItemsPluginFixture>['setItem'];
         present: (header: React.ReactElement) => React.ReactElement;
+        /** Live link discoveries the source's own runtime answered. */
+        discoveries: () => number;
+        /** Another plugin's client executable commits beside this source's unchanged registration. */
+        registerUnrelatedPlugin: () => Promise<void>;
     }>;
 
     /** One Task linked to the presented Session and one linked elsewhere, through the installed Work Items owner. */
@@ -250,6 +254,7 @@ describe('SessionPaneHeader', () => {
                 page: { pageId: 'tasks', subPath: 'selected/other' } },
         });
         const { id: pluginId, version: pluginVersion } = fixture.plugin.manifest;
+        const findLinked = vi.spyOn(fixture.runtime, 'findLinked');
         const contributes = PluginContributesV2Schema.parse(fixture.plugin.manifest.contributes);
         const target = { ...fixture.client, platform: 'web' as const };
         const executionOrigin = { serverIdentityId: 'srv_header_work', materializationRef: { pluginId, machineId: 'machine', materializationId: 'current' } };
@@ -270,14 +275,27 @@ describe('SessionPaneHeader', () => {
         const identity = { pluginId, contributionId: 'work-items', artifactId: target.artifactId, platform: target.platform,
             artifactDigest: `sha256:${'a'.repeat(64)}` as const };
         cache.putInstalledArtifact({ identity, format: 'plainJs', bytes: new Uint8Array([0]) });
+        const activation = { pluginId, pluginVersion, contributes, target, executionOrigin, occurrenceId,
+            hostUiApiRange: '^1.0.0', authority: { serverId, machineId: 'machine' }, cache, identity,
+            moduleReference: { exportName: target.exportName }, accountLifetime, isCurrent: accountLifetime.isCurrent,
+            backend: { backendId: 'commonJs' as const, available: true, async loadInstalledBundle() { return fixture.activateClient; } },
+        };
+        const registerUnrelatedPlugin = async () => {
+            const other = createExternalWorkItemsPluginFixture({});
+            const otherManifest = { ...other.plugin.manifest, id: 'com.acme.other-work' };
+            const otherOrigin = { ...executionOrigin, materializationRef: { ...executionOrigin.materializationRef, pluginId: otherManifest.id } };
+            const otherIdentity = { ...identity, pluginId: otherManifest.id, artifactDigest: `sha256:${'b'.repeat(64)}` as const };
+            cache.putInstalledArtifact({ identity: otherIdentity, format: 'plainJs', bytes: new Uint8Array([0]) });
+            expect(await composition.reconcile([activation, { ...activation, pluginId: otherManifest.id,
+                executionOrigin: otherOrigin, identity: otherIdentity,
+                backend: { backendId: 'commonJs' as const, available: true, async loadInstalledBundle() { return other.activateClient; } },
+            }])).toMatchObject([{ result: { ok: true } }, { result: { ok: true } }]);
+        };
         try {
-            expect(await composition.reconcile([{ pluginId, pluginVersion, contributes, target, executionOrigin, occurrenceId,
-                hostUiApiRange: '^1.0.0', authority: { serverId, machineId: 'machine' }, cache, identity,
-                moduleReference: { exportName: target.exportName }, accountLifetime, isCurrent: accountLifetime.isCurrent,
-                backend: { backendId: 'commonJs', available: true, async loadInstalledBundle() { return fixture.activateClient; } },
-            }])).toMatchObject([{ result: { ok: true } }]);
+            expect(await composition.reconcile([activation])).toMatchObject([{ result: { ok: true } }]);
             await run({
-                sessionId, serverId, pluginId, setItem: fixture.setItem,
+                sessionId, serverId, pluginId, setItem: fixture.setItem, discoveries: () => findLinked.mock.calls.length,
+                registerUnrelatedPlugin,
                 key: buildWorkBoardItemKeyV1({ kind: 'task', pluginId, qualifiedId: { serverId, id: 'linked' } }),
                 taskSession: { sessionId, scope: accountLifetime.scope },
                 present: header => <SessionSurfacePresenceProvider sessionId={sessionId} focusedOverride visibleOverride
@@ -303,6 +321,25 @@ describe('SessionPaneHeader', () => {
                 expect(taskPagePush).toHaveBeenCalledWith(`/plugins/${pluginId}/tasks/selected/invoices`);
                 await act(async () => setItem('linked', { title: 'Reconcile invoices', category: 'started', linkedSessions: [] }));
                 await vi.waitFor(() => expect(screen.getTextContent()).not.toContain('Reconcile invoices'));
+            } finally { await screen.unmount(); }
+        });
+    });
+
+    it('keeps its one live link read when another plugin registers beside the unchanged source', async () => {
+        const { SessionViewLiveStatusPaneHeader } = await import('./SessionViewLiveStatusPaneHeader');
+        const { getInstalledPluginUiClientExecutableComposition } = await import('@/components/plugins/reactNative/clientExecutableContributions');
+        await withLinkedTaskFixture(async ({ taskSession, present, discoveries, registerUnrelatedPlugin }) => {
+            const screen = await renderScreen(present(
+                <SessionViewLiveStatusPaneHeader title="Investigate invoices" subtitle="~/work" taskSession={taskSession} />));
+            try {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain('Reconcile invoices'));
+                expect(discoveries()).toBe(1);
+                const revision = getInstalledPluginUiClientExecutableComposition().revision();
+                await act(async () => { await registerUnrelatedPlugin(); });
+                expect(getInstalledPluginUiClientExecutableComposition().revision()).toBeGreaterThan(revision);
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+                expect(screen.getTextContent()).toContain('Reconcile invoices');
+                expect(discoveries()).toBe(1);
             } finally { await screen.unmount(); }
         });
     });
