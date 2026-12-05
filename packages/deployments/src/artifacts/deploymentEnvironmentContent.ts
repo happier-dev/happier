@@ -10,7 +10,8 @@ import { deploymentStoredContentV1Schema } from './storedDeploymentContent.js';
 import { DeploymentEnvironmentTemplateProvenanceV1Schema } from '../templates/deploymentTemplateProvenance.js';
 import { DeploymentPreviewProvenanceV1Schema, DeploymentPreviewTemplateV1Schema } from '../projection/deploymentPreviewSchemas.js';
 import { DeploymentEnvironmentBackupV1Schema } from '../backups/deploymentBackupContracts.js';
-import { DeploymentTelemetryCapabilitiesV1Schema, DeploymentTelemetryCollectorPinV1Schema, DeploymentTelemetryFunnelV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { DeploymentEventsPublicKeyV1Schema, DeploymentTelemetryCapabilitiesV1Schema, DeploymentTelemetryCollectorPinV1Schema,
+    DeploymentTelemetryFunnelV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WorkflowRunIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -97,6 +98,7 @@ const environmentContentShape = {
     backup: z.optional(DeploymentEnvironmentBackupV1Schema),
     telemetry: z.optional(DeploymentTelemetryCapabilitiesV1Schema),
     telemetryFunnel: z.optional(DeploymentTelemetryFunnelV1Schema),
+    eventsPublicKey: z.optional(DeploymentEventsPublicKeyV1Schema),
     /** The selected collector's installation key, pinned by the telemetry writer so readers need not trust Home for it. */
     telemetryCollector: z.optional(DeploymentTelemetryCollectorPinV1Schema),
     template: z.optional(DeploymentEnvironmentTemplateProvenanceV1Schema),
@@ -200,7 +202,7 @@ export function isDeploymentEnvironmentBindingsOnlyUpdateV1(
     previous: DeploymentEnvironmentContentV1, candidate: DeploymentEnvironmentContentV1,
     writer: 'bindings' | 'telemetry' = 'bindings',
 ): boolean {
-    const telemetry = writer === 'telemetry' ? { telemetry: undefined, telemetryCollector: undefined } : {};
+    const telemetry = writer === 'telemetry' ? { telemetry: undefined, telemetryCollector: undefined, eventsPublicKey: undefined } : {};
     return sameStrictJsonValue({ ...previous, bindings: [], ...telemetry }, { ...candidate, bindings: [], ...telemetry });
 }
 export const DeploymentEnvironmentStoredContentV1Schema = deploymentStoredContentV1Schema(DeploymentEnvironmentContentStoredReadV1Schema);
