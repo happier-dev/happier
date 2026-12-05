@@ -8,6 +8,18 @@ function visible(rows: readonly ApprovalActionFieldRow[]) {
 }
 
 describe('Action arguments read by meaning', () => {
+  it('reads replacement, added and removed tag lists through the same tag reference owner', () => {
+    for (const key of ['tagIds', 'addTagIds', 'removeTagIds']) {
+      const { rows } = describeApprovalActionFields({ actionId: 'session.tags.set',
+        actionArgs: { sessionId: 'session-1', [key]: ['tag-review', 'tag-follow-up'] } });
+      const row = rows.find(row => row.kind === 'value' && row.path === key);
+      expect(row).toMatchObject({ entries: [
+        { reference: { kind: 'sessionTag', id: 'tag-review' } },
+        { reference: { kind: 'sessionTag', id: 'tag-follow-up' } },
+      ] });
+    }
+  });
+
   const createSession = describeApprovalActionFields({
     actionId: 'session.spawn_new',
     actionArgs: {

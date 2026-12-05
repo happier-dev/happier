@@ -15,6 +15,19 @@ const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/act
 beforeEach(async () => { standardCleanup(); resetProviderCatalogSnapshotsForTests(); await harness.reset(); });
 afterEach(standardCleanup);
 
+it('omits model identifiers when their display owner has no name', async () => {
+    const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://missing-model-reference.test', accountId: 'recipient' });
+    const account = await captureLazyActionAccountContext(home);
+    try {
+        for (const reference of [
+            { kind: 'agentModel', id: 'opaque-unregistered-model', agentTargetKey: 'agent:acme.agent/custom' },
+            { kind: 'providerModel', id: 'opaque-unregistered-model', connectionId: 'missing', agentTargetKey: 'agent:happier.agent.codex/codex' },
+        ] as const) {
+            expect(await readApprovalReferenceForConfirmation(reference, account)).toMatchObject({ text: '', named: false });
+        }
+    } finally { account.dispose(); }
+});
+
 it('confirms the exact personal connection and model among thousands without scanning unrelated rows, and observes its rename', async () => {
     const home = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://personal-provider-reference.test',
         accountId: 'recipient', serverIdentityId: 'srv_personal_provider' });

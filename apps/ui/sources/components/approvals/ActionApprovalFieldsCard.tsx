@@ -656,7 +656,7 @@ function formatApprovalTimestamp(value: string): string {
  * "Home". The exact value keeps its key in Technical details.
  */
 function nameApprovalReferenceLabel(label: string, reference: ApprovalReference | undefined): string {
-    const handle = /(\s+(id|key|target|selection))+$/i;
+    const handle = /(\s+(ids?|key|target|selection))+$/i;
     // The slot shows a name, a loading word or an em dash, never the handle itself, so the key is the thing's.
     if (!reference || reference.kind === 'setting' || !handle.test(label)) return label;
     const stem = label.replace(handle, '');

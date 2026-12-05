@@ -230,6 +230,7 @@ export type ApprovalActionFieldRow =
   | Readonly<{ kind: 'unrepresentable'; path: string; title: string; reason: ApprovalUnrepresentableReason }>;
 
 export type ApprovalActionReference =
+  | Readonly<{ kind: 'sessionTag'; id: string }>
   | Readonly<{
       kind: 'session';
       id: string;
@@ -315,12 +316,20 @@ function describeApprovalKeyReference(key: string | undefined, value: unknown): 
   if (key === 'serverId') return { kind: 'home', id: value.trim() };
   if (key === 'accountId') return { kind: 'account', id: value.trim() };
   if (key === 'discussionId') return { kind: 'discussion', id: value.trim() };
+  if (key === 'tagId' || key === 'tagIds' || key === 'addTagIds' || key === 'removeTagIds') return { kind: 'sessionTag', id: value.trim() };
   // A Team id names a Team wherever an Action carries it; its name reads instead of the id.
   if (key === 'teamId') return { kind: 'team', id: value.trim() };
   // A Project key names that Project wherever an Action carries it (`projectKey`, `target.projectKey`).
   // `self` is the grouping contract's "its own Project" choice, not a Project.
   if (key === 'projectKey' && value.trim() !== 'self') return { kind: 'project', id: value.trim() };
   return readApprovalSavedSecretReference('', key, value);
+}
+
+/** Lists of declared references use the same name reader as their scalar operands. */
+function describeApprovalKeyReferenceEntries(key: string | undefined, label: string, value: unknown, depth: number): ApprovalStructuredValueEntry[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const entries = value.map(id => ({ label, value: String(id), depth, reference: describeApprovalKeyReference(key, id) }));
+  return entries.every(entry => entry.reference !== undefined) ? entries : undefined;
 }
 
 /**
@@ -756,6 +765,7 @@ function isEmptyApprovalValue(value: unknown): boolean {
 }
 
 type ApprovalStructuredReferences = Readonly<{
+  formatFieldChoice?: ApprovalPresentationContext['formatFieldChoice'];
   path: string;
   fields: ReadonlyMap<string, ActionInputFieldHint | null>;
   input?: unknown;
@@ -800,6 +810,16 @@ function appendApprovalStructuredEntries(
   if (references?.homeSettingMapPaths?.includes(references.path) && isRecord(value)) {
     output.push({ label, value: null, depth });
     output.push(...describeHomeSettingsApprovalEntries(value).map(entry => ({ ...entry, depth: entry.depth + depth + 1 })));
+    return;
+  }
+  const choice = key ? references?.formatFieldChoice?.(key, value) : null;
+  if (choice) {
+    output.push({ label, value: choice, depth, selectedOptions: [{ label: choice }] });
+    return;
+  }
+  const referenceEntries = describeApprovalKeyReferenceEntries(key, label, value, depth);
+  if (referenceEntries) {
+    output.push(...referenceEntries);
     return;
   }
   if (references?.codePaths?.includes(references.path)) {
@@ -850,7 +870,7 @@ function appendApprovalStructuredEntries(
   }
   const stamped = !widgetStructure ? readApprovalStampedValue(value) : null;
   if (stamped) {
-    appendApprovalStructuredEntries(key, label, stamped.value, depth, output, widgetStructure);
+    appendApprovalStructuredEntries(key, label, stamped.value, depth, output, widgetStructure, references);
     return;
   }
   const kindValue = !widgetStructure ? readApprovalKindValue(value) : null;
@@ -887,7 +907,7 @@ function appendApprovalStructuredEntries(
   }
   output.push({ label, value: null, depth });
   appendApprovalStructuredMembers(value, depth + 1, output,
-    widgetStructure && !['bindings', 'context', 'inputSchema', 'inputs', 'network'].includes(key ?? ''));
+    widgetStructure && !['bindings', 'context', 'inputSchema', 'inputs', 'network'].includes(key ?? ''), references);
 }
 
 // Words only: a value with digits or separators-only shapes (ids, hashes, uuids) keeps its own row.
@@ -1487,7 +1507,8 @@ export function describeApprovalActionFields(input: Readonly<{
     const rulesAction = input.actionId === 'skills.rules.set' || input.actionId === 'mcp.rules.set';
     const reachPlace = rulesAction && field.path === 'change.write.place' || field.path === 'where.write.place';
     const place = reachPlace ? ReachPlaceV1Schema.safeParse(values[0]) : null;
-    const selectedOptions = readApprovalSelectedOptions(field, values);
+    const formattedChoice = values.length === 1 ? input.context?.formatFieldChoice?.(field.path.split('.').at(-1)!, values[0]) : null;
+    const selectedOptions = formattedChoice ? [{ label: formattedChoice }] : readApprovalSelectedOptions(field, values);
     const choices = selectedOptions?.map(option => option.label).join(', ');
     const value = place?.success && place.data.t === 'allMachines' ? 'Everywhere'
       : choices || literal;
@@ -1539,15 +1560,17 @@ export function describeApprovalActionFields(input: Readonly<{
         label: field.title, value: String(value), depth: 0,
         reference: describeApprovalReference(input.actionId, field, [value], presentationInput, referenceForField),
       }))
-      : field.widget === 'json' && !reference && !place?.success ? describeApprovalStructuredValue(
+      : (values.length === 1 ? describeApprovalKeyReferenceEntries(field.path.split('.').at(-1), field.title, values[0], 0) : undefined)
+      ?? (field.widget === 'json' && !reference && !place?.success ? describeApprovalStructuredValue(
         input.actionId === TEAM_POLICY_SET_ACTION_ID_V1 && field.path === 'managedDefaults' ? values.map(teamDefaultsForApprovalDetails) : values,
         input.actionId.startsWith('widgets.') && (['instance', 'group', 'fragment', 'definition'].includes(field.path)
           || ['surface', 'ref', 'to'].includes(field.path)
             && readWidgetActionSurfaceV1(input.actionArgs)?.owner.kind === 'pluginArea'),
         {
           path: field.path, fields: referenceFields, input: presentationInput, referenceForField, technicalPaths,
+          formatFieldChoice: input.context?.formatFieldChoice,
           clearPaths: review?.clearInputPaths, codePaths, homeSettingMapPaths: review?.homeSettingMapInputPaths,
-        }) : undefined;
+        }) : undefined);
     if (input.actionId === 'mcp.servers.tools.set' && field.path === 'tools') {
       const settings: Readonly<Record<string, string>> = { off: 'Off', ask: 'Ask', allow: 'Allow', inherit: 'Use server default' };
       entries = values.flatMap(value => isRecord(value) ? Object.entries(value).map(([name, setting]) => ({

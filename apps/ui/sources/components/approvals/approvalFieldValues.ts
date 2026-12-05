@@ -18,6 +18,20 @@ import { formatTriggerSummary } from '@/components/workflows/triggers/formatTrig
 import { getTranslationValue, t } from '@/text';
 import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
+import { getPermissionModeLabel } from '@/sync/domains/permissions/permissionModeOptions';
+import { isPermissionMode } from '@/sync/domains/permissions/permissionTypes';
+
+/** Review choices read exactly as the controls that author them, across every Action. */
+function formatFieldChoice(key: string, value: unknown): string | null {
+    if ((key === 'permissionMode' || key === 'permissionIntent' || key === 'permissionModeOverride') && isPermissionMode(value)) {
+        return getPermissionModeLabel(value);
+    }
+    if (key === 'transcriptStorage' || key === 'sessionStorageMode' || key === 'targetSessionStorageMode') {
+        if (value === 'persisted') return t('sessionsList.storagePersistedTab');
+        if (value === 'direct') return t('sessionsList.storageDirectTab');
+    }
+    return null;
+}
 
 function workflowTriggerLabels(environmentName?: string | null): WorkflowTriggerApprovalLabels {
     return {
@@ -68,6 +82,7 @@ export function presentTriggerUpdateAutomationName(
 /** All UI readings use the program's quantity formatter; Protocol still owns the fields. */
 export function describeApprovalActionFields(input: Parameters<typeof describeProtocolApprovalActionFields>[0]) {
     return describeProtocolApprovalActionFields({ ...input, context: { ...input.context,
+        formatFieldChoice,
         readSettingDeclaration: readVoiceSettingsDeclaration,
         formatDataBytes: formatHappierDataBytes, workflowTriggerLabels: workflowTriggerLabels() } });
 }
@@ -77,6 +92,7 @@ export function describeApprovalRequestFields(input: Parameters<typeof describeP
     environmentName?: string | null, automationName?: string | null,
     targetActionFieldPresentation?: ApprovalPresentationContext['targetActionFieldPresentation']) {
     const presentation = describeProtocolApprovalRequestFields(input, {
+        formatFieldChoice,
         resolvePluginConfirmationText, targetActionFieldPresentation,
         readSettingDeclaration: readVoiceSettingsDeclaration,
         formatDataBytes: formatHappierDataBytes, workflowTriggerLabels: workflowTriggerLabels(environmentName),
@@ -92,6 +108,7 @@ export function resolveApprovalRequestApproveAdmission(request: ApprovalRequest 
 export function resolveApprovalRequestApproveAdmission(request: ApprovalRequest | TargetActionApprovalRequestV1,
     targetActionFieldPresentation?: ApprovalPresentationContext['targetActionFieldPresentation']) {
     return resolveProtocolApprovalRequestApproveAdmission(request, {
+        formatFieldChoice,
         resolvePluginConfirmationText, targetActionFieldPresentation,
         readSettingDeclaration: readVoiceSettingsDeclaration, workflowTriggerLabels: workflowTriggerLabels() });
 }

@@ -59,6 +59,8 @@ export function formatGovernanceApprovalSummary(context: ApprovalPresentationCon
 
 /** What a presenting app knows that an approval summary may use; every field is optional. */
 export type ApprovalPresentationContext = Readonly<{
+  /** The host's existing choice-label owner; never changes the reviewed input. */
+  formatFieldChoice?: (key: string, value: unknown) => string | null;
   /** Resolve the localized copy authored for a plugin confirmation. */
   resolvePluginConfirmationText?: (text: import('../../plugins/actions/v2.js').PluginActionConfirmationInputFieldV2['title']) => string;
   /** Visible field hints and choice labels from an admitted target Action declaration. */

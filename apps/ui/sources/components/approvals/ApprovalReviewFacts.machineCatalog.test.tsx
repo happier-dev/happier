@@ -283,3 +283,36 @@ it.each(zeroDefectCases)('keeps $actionId free of technical operands and untrans
     }
     expect(defects).toEqual([]);
 });
+
+it('reads session creation tags and choices by their display owners', async () => {
+    const serverId = await harness.addHome({ name: 'Review Home', serverUrl: 'https://session-review-copy.test', accountId: 'reviewer', currentAccount: true });
+    storage.getState().activateProfileScope({ serverId, accountId: 'reviewer' });
+    const { buildSessionOrganizationServerKey } = await import('@/sync/domains/session/organization/keys');
+    const tagId = 'tag_c141-review';
+    storage.setState({ settingsScope: { serverId, accountId: 'reviewer' }, sessionOrganizationTagsByTagKey: {
+        [buildSessionOrganizationServerKey(serverId, tagId)]: { tagId, tagKey: 'review', sortKey: 'review',
+            display: { t: 'plain', v: { label: 'Needs review' } }, displayState: { status: 'available', value: { label: 'Needs review' } },
+            archivedAt: null, createdAt: 1, updatedAt: 1 },
+    } });
+    storage.getState().applyMachines([createMachineFixture({ id: machineId,
+        metadata: createMachineMetadataFixture({ displayName: 'Build runner' }) })], true, { sourceServerId: serverId });
+    const actionId = 'session.spawn_new';
+    const actionArgs = getActionSpec(actionId).inputSchema.parse({
+        executionTarget: { serverId, machineId }, directory: { kind: 'path', path: '/work/review' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        organizationPlacement: { sectionId: null, tagIds: [tagId, 'missing-tag'] }, permissionMode: 'default', transcriptStorage: 'persisted',
+    });
+    const { ActionConfirmationReviewFacts } = await import('./ActionConfirmationReview');
+    const screen = await renderScreen(<ActionConfirmationReviewFacts actionId={actionId} actionArgs={actionArgs}
+        preview={{}} serverId={serverId} testID="session-review" />);
+    try {
+        const text = screen.getTextContent();
+        expect(text).toContain('Build runner');
+        expect(text).toContain('Needs review');
+        expect(text).toContain(t('agentInput.permissionMode.default'));
+        expect(text).toContain(t('sessionsList.storagePersistedTab'));
+        expect(text).not.toContain(tagId);
+        expect(text).not.toContain('missing-tag');
+        expect(text).not.toContain('persisted');
+    } finally { await screen.unmount(); }
+});

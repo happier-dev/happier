@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { getStorage } from '@/sync/domains/state/storageStore';
+import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization/keys';
+import { readSessionOrganizationTagLabel } from '@/sync/domains/session/organization/tagLabels';
 import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
 import { core } from 'zod/mini';
 import { t } from '@/text';
@@ -113,6 +116,7 @@ export async function readApprovalReferenceForConfirmation(reference: ApprovalRe
     const state = storage.getState();
     const projects = readCurrentProjectAccountRows(state);
     const sources: ApprovalReferenceSources = {
+        sessionTagName: readSessionTagName(state, reference, account.serverId),
         serverId: reference.kind === 'session' ? reference.serverId ?? account.serverId : account.serverId,
         viewer: scope, ownHome: true, sessionReading: { name: null, machineId: '', status: 'unavailable' },
         // Account references carry no execution Machine from which to admit installed declarations.
@@ -383,6 +387,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
         reference?.kind === 'session' ? reference.id : '', undefined, options);
     const viewer = useAccountSettingsScope();
     const ownHome = areServerProfileIdentifiersEquivalent(viewer?.serverId, approvalServerId);
+    const sessionTagName = getStorage()(state => readSessionTagName(state, reference, ownHome ? approvalServerId : null));
     const artifact = useArtifact((reference?.kind === 'skill' || reference?.kind === 'artifact') && ownHome ? reference.id : '');
     // A Document this Account can open names itself on a cold page: the one exact demand Doc labels use opens it.
     const artifactRefs = React.useMemo(() => (reference?.kind === 'skill' || reference?.kind === 'artifact') && ownHome
@@ -484,7 +489,7 @@ export function useApprovalReferenceReading(reference: ApprovalReference | undef
     const workflowRun = useApprovalWorkflowRun(reference?.kind === 'workflowRun' && ownHome ? reference.id : null);
     const homeLayout = useApprovalHomeLayoutItemReading(reference?.kind === 'homeLayoutItem' ? approvalServerId : null, viewer?.serverId);
     const homeLayoutItemName = reference?.kind === 'homeLayoutItem' ? homeLayout.readName(reference.id) : null;
-    return resolveApprovalReferenceReading(reference, literal, approvalServerId, { serverId, sessionReading, viewer, ownHome, artifact, artifactResolving: artifactRefs.length > 0 && artifactTitles[0] === undefined, machine, machineInventory, connectedAccount, savedSecret,
+    return resolveApprovalReferenceReading(reference, literal, approvalServerId, { sessionTagName, serverId, sessionReading, viewer, ownHome, artifact, artifactResolving: artifactRefs.length > 0 && artifactTitles[0] === undefined, machine, machineInventory, connectedAccount, savedSecret,
         managedMachine, managedEnrolledMachine, managedMachineLoading, sessionMachine, mcp, registries, project, projectCensusComplete, agents,
         providerConnection, providerManualModel, providerCatalogLoading, declarations, localizePluginText,
         syncLink, workspace, discussionTitle: discussion.title, discussionTitleResolving: discussion.resolving,
@@ -645,6 +650,7 @@ export function useManagedMachineName(serverId: string | null, managedId: string
 const CONNECTED_ACCOUNT_KEY = 'connectedAccount';
 
 type ApprovalReferenceSources = {
+    sessionTagName?: string | null;
     artifactResolving?: boolean;
     serverId: string | null;
     principalName?: string | null;
@@ -702,8 +708,15 @@ type ApprovalReferenceSources = {
     workflowRunResolving?: boolean;
 };
 
+function readSessionTagName(state: ReturnType<typeof storage.getState>, reference: ApprovalReference | undefined, serverId: string | null): string | null {
+    if (reference?.kind !== 'sessionTag' || !serverId) return null;
+    const tag = state.sessionOrganizationTagsByTagKey[buildSessionOrganizationServerKey(serverId, reference.id)];
+    return tag && tag.archivedAt === null ? readSessionOrganizationTagLabel(tag) : null;
+}
+
 function resolveApprovalReferenceReading(reference: ApprovalReference | undefined, literal: string, approvalServerId: string | null, sources: ApprovalReferenceSources): ApprovalReferenceReading {
     const { serverId, sessionReading, viewer, ownHome, artifact, machine, sessionMachine, mcp, registries, agents, declarations } = sources;
+    if (reference?.kind === 'sessionTag') return { text: sources.sessionTagName ?? '', named: Boolean(sources.sessionTagName) };
     if (reference?.kind === 'homeLayoutItem') {
         const name = sources.homeLayoutItemName;
         return { text: name ?? t(sources.homeLayoutItemResolving ? 'common.loading' : 'common.unavailable'),
@@ -842,11 +855,11 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
     if (reference?.kind === 'agentModel') {
         // The Agent catalog's own title for its model ("GPT-6 Luna"), as every Session surface reads it.
         const title = resolveRunNativeModelLabel(reference.agentTargetKey)(reference.id);
-        return { text: title ?? reference.id, named: true };
+        return { text: title ?? '', named: Boolean(title) };
     }
     if (reference?.kind === 'providerModel') {
         const manual = sources.providerManualModel;
-        return { text: manual?.name || reference.id, named: true };
+        return { text: manual?.name ?? '', named: Boolean(manual?.name) };
     }
     if (reference?.kind === 'providerConnection') {
         const connection = sources.providerConnection;
