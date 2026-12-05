@@ -1,13 +1,14 @@
 import { ConversationProvidersContributionPointV1, ConversationProviderConnectionReadInputV1Schema } from '@happier-dev/channels-protocol/v1';
 import { assertEmailTransportContributionV1 } from '@happier-dev/email-transports-protocol/testing/v1';
-import { definePlugin, type JsonValue, type PluginInvocationContext, type PluginServices,  type TargetedContributionSnapshot } from '@happier-dev/plugin-sdk';
+import { definePlugin, type JsonValue, type PluginInvocationContext, type PluginServices, type TargetedContributionSnapshot } from '@happier-dev/plugin-sdk';
+import type { NotificationSendRequest } from '@happier-dev/plugin-sdk/notifications';
 import type { TargetedContributionPointRef } from '@happier-dev/plugin-sdk/contributions';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginActionHandlerUnavailableFixture } from '@happier-dev/plugin-sdk/testing';
 import { defineProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { emailPlugin } from '../src/plugin.js';
-import { channelsOperationOnlyTargetedContributionsFixture } from '../../channels/src/testkit/operationOnlyTargetedContributionsFixture.js';
+import { channelsOperationOnlyTargetedContributionsFixture, channelsProviderDescriptorFixture } from '../../channels/src/testkit/operationOnlyTargetedContributionsFixture.js';
 import { CHANNELS_PLUGIN } from '../../channels/src/manifest.js';
 import { CHANNEL_STATE_COLLECTION } from '../../channels/src/collections.js';
 import { MemoryCollection } from '../../channels/src/testkit/memoryCollection.js';
@@ -107,7 +108,8 @@ export async function createEmailTransportFixture(options: { findSent?: boolean;
     if (definition.id !== CHANNEL_STATE_COLLECTION.id) throw new Error('Unexpected readiness Collection');
     return state;
   } } } as unknown as PluginServices['storage'];
-  const coreFacts = await createPluginTestkit({ manifest: CHANNELS_PLUGIN.manifest, services: { storage },
+  const coreFacts = await createPluginTestkit({ manifest: CHANNELS_PLUGIN.manifest,
+    services: { storage, targetedContributions: channelsProviderDescriptorFixture(emailPlugin.manifest) },
     module: { activate(api) { return CHANNELS_PLUGIN.activate({ ...api, actions: { ...api.actions, register(id, run) {
       return api.actions.register(id, async (input: Parameters<typeof run>[0], context) => {
         if (id === 'provider/connection-read-v1') {
@@ -123,6 +125,7 @@ export async function createEmailTransportFixture(options: { findSent?: boolean;
       });
     } } }); } } });
   let email: PluginTestkit;
+  let lastEmailContext: PluginInvocationContext | undefined;
   // The testkit provides structural admission and real opaque Action handles,
   // but deliberately has no production catalog observer. Adapt that host boundary only.
   function withCatalog(context: PluginInvocationContext): PluginInvocationContext {
@@ -140,7 +143,10 @@ export async function createEmailTransportFixture(options: { findSent?: boolean;
     actionTargets: [coreFacts], resolveCurrentPluginMaterializationRef: () => materializationRef,
     module: { activate(api) {
       return emailPlugin.activate({ ...api, actions: { ...api.actions,
-        register: (id, run) => api.actions.register(id, (input: Parameters<typeof run>[0], context) => run(input, withCatalog(context))),
+        register: (id, run) => api.actions.register(id, (input: Parameters<typeof run>[0], context) => {
+          lastEmailContext = withCatalog(context);
+          return run(input, lastEmailContext);
+        }),
       } });
     } } });
   let channels: PluginTestkit;
@@ -210,6 +216,12 @@ export async function createEmailTransportFixture(options: { findSent?: boolean;
     retainCatalog() { retainedCatalog = email.readTargetedContributionFixture(emailPlugin.contributionPoints.transports); return retainedCatalog; },
     releaseCatalog() { retainedCatalog = undefined; },
     retireTransport: () => transport.dispose(),
+    notify: async (request: NotificationSendRequest) => {
+      if (!lastEmailContext) throw new Error('Invoke destination setup before the host notification fixture.');
+      const sender = email.registration('notificationChannels', 'alerts');
+      if (!sender) throw new Error('The Email host sender is not registered.');
+      return sender(request, { ...lastEmailContext, caller: undefined });
+    },
     invoke: (action: string, input: JsonValue) => channels.invokeAction('invoke', { action, input }),
     dispose: async () => { await channels.dispose(); await email.dispose(); await transport.dispose(); await coreFacts.dispose(); } };
 }
