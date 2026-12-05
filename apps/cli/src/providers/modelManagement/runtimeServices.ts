@@ -654,11 +654,11 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       const adapter = agentId ? readLeasedAgentProviderBindingAdapter({ lease, agentId }) : null;
       if (request.teamCredentialResources) {
         const resources = await Promise.all(request.teamCredentialResources.map(async resource => {
-          const qualified = await qualifySessionTeamCredentialProviderModels({ resource,
+          const providerModels = resource.providerModels.filter(model => model.selection.agentTargetKey === request.agentTargetKey);
+          const qualified = await qualifySessionTeamCredentialProviderModels({ resource: { ...resource, providerModels },
             lease, agentId: agentId!, signal: operationLifetime.signal });
           const byModel = new Map<string, typeof qualified.providerModels>();
           for (const model of qualified.providerModels) {
-            if (model.selection.agentTargetKey !== request.agentTargetKey) continue;
             const rows = byModel.get(model.selection.modelId) ?? [];
             rows.push(model);
             byModel.set(model.selection.modelId, rows);

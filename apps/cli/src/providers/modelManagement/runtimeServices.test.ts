@@ -72,6 +72,7 @@ import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSe
 import type { ProviderModelSettingsMutationIntent } from '@/providers/connections';
 import { setProviderExperimentalConfirmationV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { getProviderExperimentalConfirmationCatalogSourceKeyV1 } from '@happier-dev/protocol/providers/settings/v1';
+import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { createTeamCredentialNativeProviderSourceFixture } from '@/providers/broker/teamCredentialNativeProviderSource.testkit';
 import { createPurposeTargetResolver } from '@/daemon/connectedServices/purposeBindings/resolveTarget';
 import { PLUGIN_MANIFEST as boatManifest } from '../../../../../packages/plugins/machine-boat/src/manifest';
@@ -516,11 +517,18 @@ it.each(['machine', 'httpRoot', 'localRoot'] as const)(
 it('resolves an entire foreign Team picker batch once using custodian ordering and exact worker compatibility', async () => {
   const fixture = await registeredProviderProjectionFixture();
   const http = vi.spyOn(axios, 'get').mockRejectedValue(new Error('No Home or private catalog read for a worker batch'));
+  const qualifySource = vi.spyOn(ProviderModelBindingSourceV1Schema, 'safeParse');
   try {
     fixture.retireAmbientSnapshot();
     const brokered = fixture.teamCredentialModel;
     const direct = { ...brokered, selection: { ...brokered.selection, deliveryMode: 'direct' as const } };
-    const resource = { ...fixture.teamCredentialResource, providerModels: [brokered, direct] };
+    const otherTarget = 'agent:other';
+    const unrelated = {
+      ...brokered,
+      selection: { ...brokered.selection, agentTargetKey: otherTarget },
+      application: { ...brokered.application, agentTargetKey: otherTarget },
+    };
+    const resource = { ...fixture.teamCredentialResource, providerModels: [brokered, unrelated, direct] };
     await expect(fixture.rpc.invokeLocal(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION,
       { ...fixture.request, teamCredentialResources: [resource] }, fixture.carriers.machine))
       .resolves.toMatchObject({ status: 'success', groups: [], teamCredentialResources: [{
@@ -528,6 +536,7 @@ it('resolves an entire foreign Team picker batch once using custodian ordering a
       }] });
     expect(fixture.costs()).toEqual({ snapshotReads: 0, leaseRequests: 1 });
     expect(http).not.toHaveBeenCalled();
+    expect(qualifySource).toHaveBeenCalledTimes(2);
   } finally { await fixture.cleanup(); }
 });
 
