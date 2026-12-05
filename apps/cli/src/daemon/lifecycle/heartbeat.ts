@@ -3,7 +3,6 @@ import { readFileSync } from 'fs';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { DaemonLocallyPersistedState } from '@/persistence';
 import { readDaemonState, writeDaemonStateIfLockOwned } from '@/persistence';
-import { projectPath } from '@/projectPath';
 import { logger } from '@/ui/logger';
 import { gcExecutionRunMarkers } from '@/daemon/executionRunRegistry';
 import { findHappyProcessByPid } from '@/daemon/doctor';
@@ -326,14 +325,10 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
       await cleanupPidMapIfUntracked(spawnResourceCleanupByPid);
       await cleanupPidMapIfUntracked(sessionAttachCleanupByPid);
 
-      // Check if daemon needs update. resolveComparableCliVersion reports the version a
-      // relaunch from disk would load (the dist build-output stamp), so a self-restart
-      // fires only when the on-disk build genuinely differs from the one we are running.
-      // A source checkout has no such stamp and returns our own version, which avoids the
-      // restart loop that compared against the source package.json (issue #1125).
+      // Compare against the build that a replacement would actually launch.
       const projectVersion = resolveComparableCliVersion({
         fallbackVersion: currentCliVersion,
-        projectRootPath: projectPath(),
+
         readFileSyncImpl: readFileSync,
       });
 

@@ -1,94 +1,56 @@
-import type { readFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import cliDistBuildManifest from '@happier-dev/cli-common/cliDistBuildManifest';
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { withTempDir } from '@/testkit/fs/tempDir';
 
 import { resolveComparableCliVersion } from './resolveComparableCliVersion';
 
-const MANIFEST_SUFFIX = '/dist/.build-manifest.json';
-
-function normalizePath(pathLike: string): string {
-  return pathLike.replaceAll('\\', '/');
-}
-
 describe('resolveComparableCliVersion', () => {
-  it('falls back to the running CLI version when the dist build manifest is unavailable', () => {
-    // A source checkout whose dist is stale (or absent) has no authoritative
-    // on-disk build stamp, so the running version is the only truth. This is the
-    // case that previously looped forever (issue #1125).
-    expect(
-      resolveComparableCliVersion({
-        fallbackVersion: '1.2.3',
-        projectRootPath: '/repo/apps/cli',
-        readFileSyncImpl: (() => {
-          throw new Error('ENOENT');
-        }) as unknown as typeof readFileSync,
-      }),
-    ).toBe('1.2.3');
+  const originalEntrypoint = process.argv[1];
+
+  beforeEach(() => {
+    vi.stubEnv('HAPPIER_CLI_SUBPROCESS_PREFER_TSX', '0');
   });
 
-  it('prefers the dist build manifest buildVersion when it is recorded (shipped build)', () => {
-    expect(
-      resolveComparableCliVersion({
-        fallbackVersion: '1.2.3',
-        projectRootPath: '/repo/apps/cli',
-        readFileSyncImpl: ((path: string) => {
-          if (normalizePath(String(path)).endsWith(MANIFEST_SUFFIX)) {
-            return JSON.stringify({ fingerprint: 'abc', builtAt: 'now', fileCount: 1, toolVersion: '2', buildVersion: '2.0.0' });
-          }
-          throw new Error(`unexpected read: ${path}`);
-        }) as unknown as typeof readFileSync,
-      }),
-    ).toBe('2.0.0');
+  afterEach(() => {
+    process.argv[1] = originalEntrypoint;
+    vi.unstubAllEnvs();
   });
 
-  it('falls back to the running version when the manifest records no buildVersion (pre-stamp dist)', () => {
-    // A dist built before the build-output stamp existed carries no buildVersion,
-    // so there is no newer-build signal and the daemon must not self-restart.
-    expect(
-      resolveComparableCliVersion({
-        fallbackVersion: '1.2.3',
-        projectRootPath: '/repo/apps/cli',
-        readFileSyncImpl: ((path: string) => {
-          if (normalizePath(String(path)).endsWith(MANIFEST_SUFFIX)) {
-            return JSON.stringify({ fingerprint: 'abc', builtAt: 'now', fileCount: 1, toolVersion: '2' });
-          }
-          throw new Error(`unexpected read: ${path}`);
-        }) as unknown as typeof readFileSync,
-      }),
-    ).toBe('1.2.3');
+  it('compares against the selected package-dist runtime instead of a different dist build', async () => {
+    await withTempDir('happier-daemon-launch-version-', async (root) => {
+      const packagedEntrypoint = join(root, 'package-dist', 'index.mjs');
+      for (const [entrypoint, version] of [
+        [packagedEntrypoint, '1.2.3'],
+        [join(root, 'dist', 'index.mjs'), '2.0.0'],
+      ] as const) {
+        mkdirSync(dirname(entrypoint), { recursive: true });
+        writeFileSync(entrypoint, 'export {};\n');
+        cliDistBuildManifest.writeCliDistBuildManifest(entrypoint, { buildVersion: version });
+      }
+      process.argv[1] = packagedEntrypoint;
+      expect(resolveComparableCliVersion({ fallbackVersion: '1.0.0' })).toBe('1.2.3');
+    });
   });
 
-  it('falls back to the running version when the manifest buildVersion is malformed', () => {
-    expect(
-      resolveComparableCliVersion({
-        fallbackVersion: '1.2.3',
-        projectRootPath: '/repo/apps/cli',
-        readFileSyncImpl: ((path: string) => {
-          if (normalizePath(String(path)).endsWith(MANIFEST_SUFFIX)) {
-            return JSON.stringify({ buildVersion: 'not-a-semver' });
-          }
-          throw new Error(`unexpected read: ${path}`);
-        }) as unknown as typeof readFileSync,
-      }),
-    ).toBe('1.2.3');
-  });
-
-  it('does not consult the source package.json version', () => {
-    // The previous implementation compared against the source package.json, which
-    // drifts ahead of dist after a pull/rebase without a rebuild and caused the
-    // self-restart loop. Only the build-output stamp is authoritative now.
-    expect(
-      resolveComparableCliVersion({
-        fallbackVersion: '1.2.3',
-        projectRootPath: '/repo/apps/cli',
-        readFileSyncImpl: ((path: string) => {
-          const normalized = normalizePath(String(path));
-          if (normalized.endsWith('/package.json')) {
-            return JSON.stringify({ version: '9.9.9' });
-          }
-          throw new Error('ENOENT');
-        }) as unknown as typeof readFileSync,
-      }),
-    ).toBe('1.2.3');
+  it.each([
+    { label: 'missing', manifest: null },
+    { label: 'from an earlier build', manifest: {} },
+    { label: 'malformed', manifest: { buildVersion: 'not-a-semver' } },
+  ])('uses the running version when the manifest is $label, even if source metadata has changed', async ({ manifest }) => {
+    await withTempDir('happier-daemon-launch-version-', async (root) => {
+      process.argv[1] = join(root, 'dist', 'index.mjs');
+      mkdirSync(dirname(process.argv[1]));
+      writeFileSync(process.argv[1], 'export {};\n');
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ version: '9.9.9' }));
+      if (manifest !== null) {
+        writeFileSync(join(root, 'dist', cliDistBuildManifest.CLI_DIST_BUILD_MANIFEST), JSON.stringify(manifest));
+      }
+      expect(resolveComparableCliVersion({ fallbackVersion: '1.2.3' })).toBe('1.2.3');
+    });
   });
 });

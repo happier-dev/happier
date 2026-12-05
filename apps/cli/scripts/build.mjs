@@ -23,10 +23,10 @@ function resolveCliBuildVersion(env = process.env) {
   return normalizeCliBuildVersion(env?.HAPPIER_CLI_BUILD_VERSION);
 }
 
-function resolvePackageJsonBuildVersion(packageRoot) {
+function resolvePackageJsonBuildVersion(packageJsonPath) {
   try {
     return normalizeCliBuildVersion(
-      JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'))?.version,
+      JSON.parse(readFileSync(packageJsonPath, 'utf8'))?.version,
     );
   } catch {
     // An unreadable or malformed version leaves the manifest unstamped; the
@@ -187,13 +187,6 @@ async function buildCliDistUnlocked(options = {}) {
   if (buildVersion && !builderOwnsOutput) {
     throw new Error('[cli-build] HAPPIER_CLI_BUILD_VERSION requires the builder-owned immutable source generation');
   }
-  // Record the version this dist is actually built from so the daemon can tell
-  // whether relaunching would load a different build (issue #1125). An explicit
-  // release override rewrites the immutable source's version; every other build
-  // (source `yarn build`, npm `prepack`) compiles the on-disk package.json
-  // version as-is, so the effective built version is that override or, absent
-  // it, the current package.json version.
-  const effectiveBuildVersion = buildVersion || resolvePackageJsonBuildVersion(packageRoot);
   env.HAPPIER_CLI_BUILD_OUTPUT_DIR = outputDir;
   const expectedCurrentFingerprint = readCliDistBuildManifestFingerprint(join(packageRoot, 'dist'));
   const rmDistImpl = options.rmDistImpl ?? rmDist;
@@ -231,6 +224,7 @@ async function buildCliDistUnlocked(options = {}) {
       cwd: immutableSource.packageRoot,
       env,
     });
+    const effectiveBuildVersion = resolvePackageJsonBuildVersion(immutableSource.packageJsonPath);
     runPkgrollBuildImpl({
       packageJsonPath: immutableSource.packageJsonPath,
       outputDir,

@@ -334,11 +334,7 @@ describe('buildCliDist', () => {
     }
   });
 
-  it('stamps the on-disk package.json version into the build manifest without a release override (#1125)', async () => {
-    // Every build path (source `yarn build`, npm `prepack`) must record the version
-    // the dist was compiled from so the daemon can tell whether relaunching would
-    // load a different build; only the explicit HAPPIER_CLI_BUILD_VERSION override
-    // rewrites the version, and it is absent here.
+  it('stamps the version from the immutable compiler input without a release override', async () => {
     const packageRoot = createTempDirSync('happier-cli-build-stamp-version-');
     try {
       const packageJsonPath = join(packageRoot, 'package.json');
@@ -352,13 +348,24 @@ describe('buildCliDist', () => {
       writeFileSync(join(packageRoot, 'tsconfig.build.json'), '{}\n', 'utf8');
       writeFileSync(join(packageRoot, 'src', 'index.ts'), 'export const runtime = true;\n', 'utf8');
 
+      const snapshotRoot = join(packageRoot, 'snapshot');
+      mkdirSync(snapshotRoot);
+      const snapshotPackageJsonPath = join(snapshotRoot, 'package.json');
+      const livePackageJson = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
+      writeFileSync(snapshotPackageJsonPath, JSON.stringify({ ...livePackageJson, version: '0.2.28' }));
+
       let bundledVersion = '';
       let finalizedBuildVersion = '';
       await buildCliDist({
         packageRoot,
         repoRoot: packageRoot,
         skipLock: true,
-        env: { ...process.env },
+        env: { HAPPIER_CLI_BUILD_VERSION: undefined, HAPPIER_CLI_BUILD_OUTPUT_DIR: undefined },
+        createImmutableBuildSourceImpl: async () => ({
+          packageRoot: snapshotRoot,
+          packageJsonPath: snapshotPackageJsonPath,
+          async cleanup() {},
+        }),
         rmDistImpl: async () => {},
         resolveTypeScriptCliPathImpl: () => '/repo/node_modules/@typescript/native/bin/tsc',
         runTypecheckImpl: () => {},
@@ -371,10 +378,8 @@ describe('buildCliDist', () => {
         },
       });
 
-      // No override: the compiled version stays the package.json version, and the
-      // manifest stamps that same version.
-      expect(bundledVersion).toBe('0.2.27');
-      expect(finalizedBuildVersion).toBe('0.2.27');
+      expect(bundledVersion).toBe('0.2.28');
+      expect(finalizedBuildVersion).toBe(bundledVersion);
       expect(JSON.parse(readFileSync(packageJsonPath, 'utf8')).version).toBe('0.2.27');
     } finally {
       rmSync(packageRoot, { recursive: true, force: true });

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -37,9 +37,19 @@ import { spawnSleepyDetachedProcess } from '@/daemon/testkit/fakeDaemonLifecycle
 
 describe('startDaemonHeartbeatLoop daemon self-restart', () => {
   const originalHappyHomeDir = process.env.HAPPIER_HOME_DIR;
+  const originalEntrypoint = process.argv[1];
+  const entrypoint = join(tmpdir(), 'happier-heartbeat-fixture', 'dist', 'index.mjs');
+  const manifestPath = join(tmpdir(), 'happier-heartbeat-fixture', 'dist', '.build-manifest.json');
   let happyHomeDir: string | null = null;
 
+  beforeEach(() => {
+    process.argv[1] = entrypoint;
+    vi.stubEnv('HAPPIER_CLI_SUBPROCESS_PREFER_TSX', '0');
+  });
+
   afterEach(() => {
+    process.argv[1] = originalEntrypoint;
+    vi.unstubAllEnvs();
     delete process.env.HAPPIER_DAEMON_HEARTBEAT_INTERVAL;
     delete process.env.HAPPIER_DAEMON_RESTART_VERIFY_TIMEOUT_MS;
     delete process.env.HAPPIER_DAEMON_RESTART_VERIFY_POLL_MS;
@@ -142,11 +152,12 @@ describe('startDaemonHeartbeatLoop daemon self-restart', () => {
       return 1 as any;
     }) as any);
 
-    // Build manifest stamps the version the on-disk dist was built from (1.0.0),
-    // matching the running daemon, even though package.json has since drifted ahead.
-    vi.mocked(readFileSync).mockReturnValue(
-      JSON.stringify({ fingerprint: 'abc', builtAt: 'now', fileCount: 1, toolVersion: '2', buildVersion: '1.0.0' }) as any,
-    );
+    const actualFs = await vi.importActual<typeof import('fs')>('fs');
+    vi.mocked(readFileSync).mockImplementation((path, options) => {
+      if (path === manifestPath) return JSON.stringify({ buildVersion: '1.0.0' });
+      if (String(path).endsWith('package.json')) return JSON.stringify({ version: '2.0.0' });
+      return actualFs.readFileSync(path, options);
+    });
     vi.mocked(spawnDetachedDaemonStartSync).mockResolvedValue({ unref: vi.fn() } as any);
     vi.mocked(readDaemonState).mockResolvedValue({
       pid: process.pid,
