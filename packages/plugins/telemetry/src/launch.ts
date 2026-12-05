@@ -78,7 +78,6 @@ async function acquireReceiver(runtime: CaptureRuntime, context: LocalPartition,
 /** A consumes these prepared values; this function never composes an environment. */
 export async function bindLocalCapture(input: LocalPartition & {
  enabled: boolean; runtime: CaptureRuntime; urls: readonly CaptureUrlOffer[]; otlpPort?: number; signal: AbortSignal;
- onBindingStart?(): void;
  findingSubjects?: WorktreeFindingSubjects;
  onWorktreeTracesCommitted?: WorktreeFindingDelivery;
 }) {
@@ -92,7 +91,6 @@ export async function bindLocalCapture(input: LocalPartition & {
  function onAbort(){void release();}
  const unavailable=(name:string,error:unknown)=>failures.push({name,code:error!==null&&typeof error==='object'&&'code'in error&&typeof error.code==='string'?error.code:'action_failed'});
  if(input.enabled&&!input.signal.aborted){
-  if (input.urls.length || input.otlpPort !== undefined) input.onBindingStart?.();
   for(const offer of input.urls){try{
    const proxy=await acquireProxy(input.runtime,context,offer);proxies.push(proxy);
    replacements[offer.name]=offer.original.slice(0,offer.hostSpan.start)+`127.0.0.1:${proxy.port}`+offer.original.slice(offer.hostSpan.end);

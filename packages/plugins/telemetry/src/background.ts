@@ -1,4 +1,5 @@
 import { createCanonicalJsonSigningInput, PluginError } from '@happier-dev/plugin-sdk';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { BackgroundServiceContext, BackgroundServiceRunner } from '@happier-dev/plugin-sdk/background-services';
 import type { DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
@@ -14,7 +15,7 @@ import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from './analy
 import { readCapturePreference, type CaptureProjectScope } from './configuration.js';
 import { createDatabaseFindingPublisher, selectWorktreeFindingSubjects } from './telemetry/databaseFindings.js';
 
-export type LocalCaptureInput = Omit<Parameters<typeof bindLocalCapture>[0], 'runtime' | 'onBindingStart' | 'onWorktreeTracesCommitted'> & Readonly<{
+export type LocalCaptureInput = Omit<Parameters<typeof bindLocalCapture>[0], 'runtime' | 'onWorktreeTracesCommitted'> & Readonly<{
  projectScope: CaptureProjectScope; ownerAccountId: string;
  worktreeSource?: Extract<DatabaseCaptureSourceV1, { kind: 'worktree' }>;
 }>;
@@ -34,8 +35,9 @@ type CaptureRuntimeContext = {
   logger?: BackgroundServiceContext['services']['logger'];
  };
 };
+type CaptureRuntimeLease = { runtime: CaptureRuntime; release(): Promise<void> };
 type RunningCapture = {
- runtime: CaptureRuntime;
+ openRuntime: () => Promise<CaptureRuntimeLease>;
  signal: AbortSignal;
  accountStorage: PluginAccountStorageScope | undefined;
  publishWorktreeFindings?: (input: Parameters<ReturnType<typeof createDatabaseFindingPublisher>>[0]) => void;
@@ -94,7 +96,7 @@ export function createCaptureBackgroundOwner() {
   };
   return createSqliteAnalyticsStore(database, publishAnalytics);
  }
- async function acquireRuntime(context: CaptureRuntimeContext): Promise<{ runtime: CaptureRuntime; release(): Promise<void> }> {
+ async function acquireRuntime(context: CaptureRuntimeContext): Promise<CaptureRuntimeLease> {
   const binding: Binding = { daemon: context.services.storage.daemon, signal: context.signal, logger: context.services.logger };
   if (!shared) {
    const bindings = new Set([binding]);
@@ -156,25 +158,45 @@ export function createCaptureBackgroundOwner() {
   events: { host: HostEvents; plugin?: BackgroundServiceContext['services']['events']['plugin'] };
   logger?: BackgroundServiceContext['services']['logger'];
  } }): Promise<void> => {
-  const runtimeLease = await acquireRuntime(context);
-  if (context.signal.aborted) { await runtimeLease.release(); return; }
   const { plugin } = context.services.events;
   const { logger } = context.services;
-  const publisher = plugin && createDatabaseFindingPublisher(runtimeLease.runtime, {
-   signal: context.signal, services: { events: { plugin } },
-  });
+  let opening: Promise<CaptureRuntimeLease> | undefined;
   const state: RunningCapture = {
-   ...(publisher && logger && { publishWorktreeFindings(input) {
-    void publisher(input).catch(() => {
-     if (!context.signal.aborted) logger.warn('Database Capture finding delivery is unavailable');
+   openRuntime() {
+    opening ??= acquireRuntime(context).then(lease => {
+     if (plugin && logger) {
+      const publishFinding = createDatabaseFindingPublisher(lease.runtime, {
+       signal: context.signal, services: { events: { plugin } },
+      });
+      state.publishWorktreeFindings = input => {
+       void publishFinding(input).catch(() => {
+        if (!context.signal.aborted) logger.warn('Database Capture finding delivery is unavailable');
+       });
+      };
+     }
+     return lease;
+    }, error => {
+     opening = undefined;
+     throw error;
     });
-   } }),
-   runtime: runtimeLease.runtime,
+    return opening;
+   },
    signal: context.signal, accountStorage: context.services.storage.account, leases: new Map(), pending: new Map(),
   };
+  const releaseRuntime = async () => {
+   const lease = await opening?.catch(() => undefined);
+   await lease?.runtime.ingest.settled();
+   await lease?.release();
+  };
+  try { await state.openRuntime(); }
+  catch (error) {
+   // Startup below reserve leaves Workspaces active so the next reviewed launch can open the store.
+   if (!isPluginError(error) || error.code !== 'daemon_database_quota_exceeded') throw error;
+  }
+  if (context.signal.aborted) { await releaseRuntime(); return; }
   running = state;
   const removal = context.services.events.host.subscribe({ eventId: MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1, scope: { kind: 'machine' } },
-   ({ payload }) => state.runtime.removeWorktree(payload.physicalRoot));
+   async ({ payload }) => (await state.openRuntime()).runtime.removeWorktree(payload.physicalRoot));
   try {
    await new Promise<void>(resolve => {
     if (context.signal.aborted) resolve();
@@ -185,8 +207,7 @@ export function createCaptureBackgroundOwner() {
    running = null;
    await Promise.allSettled([...state.pending.keys()]);
    const releases = await Promise.allSettled([...state.leases.keys()].map(lease => lease.stopRecording()));
-   await state.runtime.ingest.settled();
-   await runtimeLease.release();
+   await releaseRuntime();
    const failures = releases.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
    if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'Local capture cleanup failed');
   }
@@ -251,17 +272,17 @@ export function createCaptureBackgroundOwner() {
   async acquireLocalCapture(input: LocalCaptureInput): Promise<LocalCaptureLease> {
    const state = running;
    if (!state || state.signal.aborted) throw new PluginError({ code: 'plugin_service_unavailable', message: 'Local database capture is not running' });
-   let bindingStarted = false;
    const { worktreeSource, partition } = input;
-   const publishFindings = state.publishWorktreeFindings;
-   const acquisition = bindLocalCapture({ ...input, runtime: state.runtime,
-    onBindingStart() { bindingStarted = true; },
-    ...(publishFindings && worktreeSource && { onWorktreeTracesCommitted(traceIds, subjects) {
-     const { serverId, machineId } = worktreeSource;
-     publishFindings({ source: worktreeSource, sourceScope: { serverId, machineId }, partition, traceIds,
-      selectSubjects: trace => selectWorktreeFindingSubjects(trace, subjects),
-     });
-    } }),
+   const acquisition = state.openRuntime().then(({ runtime }) => {
+    const publishFindings = state.publishWorktreeFindings;
+    return bindLocalCapture({ ...input, runtime,
+     ...(publishFindings && worktreeSource && { onWorktreeTracesCommitted(traceIds, subjects) {
+      const { serverId, machineId } = worktreeSource;
+      publishFindings({ source: worktreeSource, sourceScope: { serverId, machineId }, partition, traceIds,
+       selectSubjects: trace => selectWorktreeFindingSubjects(trace, subjects),
+      });
+     } }),
+    });
    }).then(bound => {
     const binding: LocalCaptureBinding = { ...input.projectScope, ownerAccountId: input.ownerAccountId, partition: input.partition };
     const lease: LocalCaptureLease = { ...bound, async release() {
@@ -272,7 +293,7 @@ export function createCaptureBackgroundOwner() {
     state.leases.set(lease, binding);
     return lease;
    });
-   if (bindingStarted) {
+   if (input.enabled && !input.signal.aborted && (input.urls.length > 0 || input.otlpPort !== undefined)) {
     state.pending.set(acquisition, { ...input.projectScope, ownerAccountId: input.ownerAccountId, partition: input.partition, signal: input.signal });
     const settled = () => state.pending.delete(acquisition);
     void acquisition.then(settled, settled);

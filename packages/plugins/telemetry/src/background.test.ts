@@ -2,12 +2,53 @@ import { DatabaseSync } from 'node:sqlite';
 import { connect, createServer, Server } from 'node:net';
 import { once } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { DaemonDatabase, DaemonDatabaseRow, DaemonDatabaseService, DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import { DATABASE_CAPTURE_PLUGIN } from './manifest.js';
 import { createCaptureSqliteFixture } from './testing/sqlite.js';
 
 describe('local capture background lifecycle', () => {
+ it('admits a new local recording after a cold store quota refusal without restarting its Workspaces role', async () => {
+  const { createCaptureBackgroundOwner } = await import('./background.js');
+  const owner = createCaptureBackgroundOwner();
+  const fixture = createCaptureSqliteFixture();
+  const lifetime = new AbortController();
+  const ready = Promise.withResolvers<void>();
+  const projectScope = { serverId: 'home', machineId: 'machine', projectId: 'selected' };
+  let headroom = false;
+  let initialized = false;
+  const running = owner.run({ signal: lifetime.signal, services: {
+   storage: { daemon: { async database(_name, options) {
+    if (!headroom) throw new PluginError({ code: 'daemon_database_quota_exceeded' });
+    if (!initialized) {
+     for (const migration of options.migrations ?? []) await migration.up(fixture.db);
+     initialized = true;
+    }
+    return fixture.db;
+   } } }, events: { host: { subscribe() { ready.resolve(); return { dispose() {} }; } } },
+  } });
+  const input = { enabled: true, projectScope, ownerAccountId: 'account', physicalRootIdentity: '/selected',
+   partition: 'selected', urls: [], signal: lifetime.signal, otlpPort: 0 };
+  let capture: Awaited<ReturnType<typeof owner.acquireLocalCapture>> | undefined;
+  try {
+   await Promise.race([ready.promise, running]);
+   await expect(owner.acquireLocalCapture(input)).rejects.toMatchObject({ code: 'daemon_database_quota_exceeded' });
+   headroom = true;
+   capture = await owner.acquireLocalCapture(input);
+   expect(capture.endpoint).toMatch(/^http:\/\/127\.0\.0\.1:/);
+   const response = await fetch(`${capture.endpoint}/v1/logs`, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ resourceLogs: [{ scopeLogs: [{ logRecords: [{ timeUnixNano: '1700000000000000000', body: { stringValue: 'recovered' } }] }] }] }) });
+   expect(response.status).toBe(200);
+   expect(await owner.readRuntime()!.store.list({ worktree: 'selected', kind: 'log', limit: 1 })).toHaveLength(1);
+  } finally {
+   await capture?.release();
+   lifetime.abort();
+   await running.catch(() => {});
+   fixture.close();
+  }
+ });
+
  it('drains the final live handle through a buffered SQLite write before releasing it', async () => {
   const { createCaptureBackgroundOwner } = await import('./background.js');
   const owner = createCaptureBackgroundOwner();
