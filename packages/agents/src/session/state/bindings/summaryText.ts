@@ -36,9 +36,9 @@ export const summaryTextBinding: SessionStateBinding<'display.title'> = {
     const structuredValue = typeof rawValue === 'object' && rawValue !== null && !Array.isArray(rawValue)
       ? rawValue as Extract<SessionStateFieldWriteValue<'display.title'>, object>
       : null;
-    // Canonical occupancy includes an explicit empty value; usable-title detection also covers legacy names.
+    // Preserve explicit blank values and all usable titles, including legacy names.
     if (structuredValue?.preserveExistingValue === true
-      && (current.value !== null || hasSessionTitleInMetadata(metadata))) return metadata;
+      && (current.value?.trim() === '' || hasSessionTitleInMetadata(metadata))) return metadata;
     const title = structuredValue ? structuredValue.title : rawValue;
     const candidate = {
       value: title,

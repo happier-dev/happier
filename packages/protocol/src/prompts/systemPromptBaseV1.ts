@@ -9,30 +9,19 @@ import {
   resolveCodingPromptBehaviorV1,
 } from './codingPromptBehaviorV1.js';
 
-export const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1 = trimIdent(`
-  # Session title
+import {
+  HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1,
+  HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1,
+  HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1,
+  HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1,
+} from './sessionTitleInstructionsV1.js';
 
-  Unless the user supplied an explicit title or name, at the start of the session (before you respond to the first user message), you MUST call the change_title tool once to set a short, descriptive session title based on the user's message.
-
-  Preserve any explicit title or name supplied by the user instead of replacing it automatically.
-
-  This title-change tool call is always allowed and does not require asking the user for permission.
-
-  The tool may be exposed under different names depending on the provider. Prefer "mcp__happier__change_title" when available; otherwise use an equivalent alias (for example: change_title).
-`);
-
-export const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1 = trimIdent(`
-  ${HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1}
-
-  Call the title tool again if the task changes significantly, while preserving an explicit title or name supplied by the user.
-`);
-
-export const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_V1 = HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1;
-
-// The moving 0.2 predecessor (f18aba940c) emits this earlier title policy.
-const HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1 = HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1
-  .replace('Unless the user supplied an explicit title or name, at', 'At')
-  .replace('\n\nPreserve any explicit title or name supplied by the user instead of replacing it automatically.', '');
+export {
+  HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1,
+  HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_ONGOING_V1,
+  HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_V1,
+  isHappierSessionTitleInstructionEchoV1,
+} from './sessionTitleInstructionsV1.js';
 
 const HAPPIER_BASE_SYSTEM_PROMPT_BOT_FIRST_MESSAGE_V1 = trimIdent(`
   # First message for this Bot
@@ -41,36 +30,6 @@ const HAPPIER_BASE_SYSTEM_PROMPT_BOT_FIRST_MESSAGE_V1 = trimIdent(`
 
   For later messages, resumed sessions and compaction, do not ask another creation focus question; continue the existing conversation normally.
 `);
-
-const HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1 = trimIdent(`
-  # Session title
-
-  At the start of the session, before you respond to the first user message, if this Bot is unnamed, use the change_title tool to choose a short persona name that reflects its remit. Preserve an explicit title or name supplied by the user. An empty title is automatic naming, and a generic "New bot" placeholder is not an explicit name.
-
-  This title-change tool call is allowed and does not require asking the user for permission.
-
-  The tool may be exposed under different names depending on the provider. Prefer "mcp__happier__change_title" when available; otherwise use an equivalent alias (for example: change_title).
-
-  Keep this persona name as tasks change; rename it only when the user asks.
-`);
-
-function normalizeSessionTitleInstruction(text: string): string {
-  return text.replace(/\s+/gu, ' ').trim().toLowerCase();
-}
-
-// Native titles and previews can contain just the beginning of a host-authored title block.
-const SESSION_TITLE_INSTRUCTION_PREFIXES_V1 = [
-  HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1,
-  HAPPIER_BASE_SYSTEM_PROMPT_BOT_TITLE_V1,
-  HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_PREDECESSOR_V1,
-].map(instruction => normalizeSessionTitleInstruction(instruction).match(/^.*?\bchange_title tool\b/u)?.[0])
-  .filter(prefix => prefix !== undefined);
-
-export function isHappierSessionTitleInstructionEchoV1(title: string): boolean {
-  const normalized = normalizeSessionTitleInstruction(title);
-  return SESSION_TITLE_INSTRUCTION_PREFIXES_V1.some(prefix =>
-    normalized.startsWith(prefix) && !/^\w/u.test(normalized.slice(prefix.length)));
-}
 
 export interface HappierSessionTitleGuidanceV1Options {
   settings?: Record<string, unknown> | null | undefined;

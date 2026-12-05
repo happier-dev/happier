@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SessionMetadata } from '@happier-dev/protocol';
+import { HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 
 import {
   createSummaryTextMetadataUpdater,
@@ -55,6 +56,15 @@ describe('summaryTextBinding', () => {
     expect(createSessionStateFieldMetadataUpdater('display.title', {
       title: 'Requested rename', updatedAt: 201,
     })(metadata)).toMatchObject({ summary: { text: 'Requested rename' } });
+  });
+
+  it('can seed a native title over an already stored Happier prompt echo', () => {
+    const text = HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1.replace(/\s+/gu, ' ').slice(0, 200);
+    const metadata = { summary: { text, updatedAt: 10 } };
+    const nativeTitle = createSessionStateFieldMetadataUpdater('display.title', {
+      title: 'Fresh Agent title', updatedAt: 20, staleBehavior: 'drop', preserveExistingValue: true,
+    });
+    expect(nativeTitle(metadata)).toEqual({ summary: { text: 'Fresh Agent title', updatedAt: 20 } });
   });
 
   describe.each(['binding', 'metadata updater'] as const)('zero-time title arbitration through %s', (entryPoint) => {

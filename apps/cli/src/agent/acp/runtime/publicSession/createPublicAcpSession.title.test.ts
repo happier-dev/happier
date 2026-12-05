@@ -2,6 +2,7 @@ import { createServer, type Socket } from 'node:net';
 import { expect, it } from 'vitest';
 import { applyDisplayTitleSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
+import { buildPromptPlanV1, renderSessionInputPromptPlanV1 } from '@happier-dev/protocol/prompts/promptPlanV1';
 
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
@@ -64,6 +65,12 @@ it('skips echoed host guidance before seeding a native title and preserves user 
     const created = createSessionMetadata({ flavor: 'fixture', machineId: 'machine', directory: cwd,
       launchControlMetadata: captureSessionLaunchControlMetadata({ processEnvironment: {} }) });
     expect(created.metadata.summary).toBeUndefined();
+    const framedPrompt = renderSessionInputPromptPlanV1(buildPromptPlanV1({ modality: 'coding', blocks: [
+      { id: 'coding.base', scope: 'session', text: HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1 },
+      { id: 'input', scope: 'user_prompt', text: 'Reply OK' },
+    ] }));
+    // Kimi Code 2.9.0 can cut the delivered title instruction inside "change_title tool".
+    const echoedTitle = framedPrompt.replace(/\s+/gu, ' ').slice(0, 200);
     const storage = createSessionClientWithMetadata({ initialMetadata: created.metadata });
     let publications = 0;
     let processedUpdates = 0;
@@ -98,7 +105,7 @@ it('skips echoed host guidance before seeding a native title and preserves user 
           if (request.method === 'session/new') {
             notify({ ...info, title: null });
             notify({ ...info, title: '  ' });
-            notify({ ...info, title: HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1.split('\n\n').slice(0, 2).join('\n\n') });
+            notify({ ...info, title: echoedTitle });
             notify(info);
           }
           send({ jsonrpc: '2.0', id: request.id, result: request.method === 'initialize'

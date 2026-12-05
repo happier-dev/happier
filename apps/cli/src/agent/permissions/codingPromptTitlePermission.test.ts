@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
+import { HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 
 import {
   createSessionAgentTitleWriteGuard,
@@ -104,8 +105,12 @@ describe('shouldDenyAgentSessionTitleToolCall', () => {
 });
 
 describe('Session-agent title writes', () => {
+  const echoedTitle = HAPPIER_BASE_SYSTEM_PROMPT_SESSION_TITLE_INITIAL_V1.replace(/\s+/gu, ' ').slice(0, 200);
+
   it.each([
     ['initial', { summary: { text: '  ' } }, true],
+    ['initial', { summary: { text: echoedTitle } }, true],
+    ['initial', { summary: { text: echoedTitle }, name: 'Retained title' }, false],
     ['initial', { name: 'Existing title' }, false],
     ['ongoing', { summary: { text: 'Existing title' } }, true],
     ['disabled', {}, false],
