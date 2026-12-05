@@ -196,8 +196,9 @@ export function useMachineFleetModel(owningServerId?: string) {
         name: names.get(machine.id) ?? machine.id, fleetPresence, nativeWord, online: fleetPresence.online, thisComputer: machine.id === thisComputerMachineId };
     }));
   }, [accountScope, enrolled, membership, nowMs, reachabilityRevision, serverId, thisComputerMachineId]);
-  const attention = useMachineAttention([{ serverId, accountScope, serverName: '', status,
-    machines: fleet.map((entry) => entry.machine) }]);
+  const attentionGroups = React.useMemo(() => [{ serverId, accountScope, serverName: '', status,
+    machines: fleet.map((entry) => entry.machine) }], [accountScope, fleet, serverId, status]);
+  const attention = useMachineAttention(attentionGroups);
   const needs = React.useMemo(() => selectAttentionSubjects(attention.entries), [attention.entries]);
   const needsByKey = React.useMemo(() => new Map(needs.map((entry) => [entry.key, entry])), [needs]);
   const presence = React.useMemo(() => partitionMachineFleetPresence(fleet, entry => entry.fleetPresence), [fleet]);

@@ -243,11 +243,12 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     // first carries the rule above it.
     const blocks: Array<Readonly<{ key: string; node: React.ReactNode }>> = [];
     if (latestGuardAction) blocks.push({ key: 'since', node: <MachinesSinceYouLastLooked latest={latestGuardAction} /> });
-    if (!searching && rankedAttention.length > 0) blocks.push({ key: 'needsYou', node: <MachinesNeedsYouGroup subjects={rankedAttention} nowMs={nowMs} onOpen={open} /> });
+    const attentionRowCount = searching ? 0 : rankedAttention.length;
+    if (attentionRowCount > 0) blocks.push({ key: 'needsYou', node: <MachinesNeedsYouGroup subjects={rankedAttention} nowMs={nowMs} onOpen={open} /> });
     shownSections.forEach((section, index) => blocks.push({ key: section.key, node: (
         <MachinesPopoverSection
             section={section}
-            firstRowIndex={shownSections.slice(0, index).reduce((count, previous) => count + previous.rows.length, 0)}
+            firstRowIndex={shownSections.slice(0, index).reduce((count, previous) => count + previous.rows.length, attentionRowCount)}
             metrics={summarySetting.metrics}
             count={searching ? t('allMachines.matchCount', { count: section.rows.length, total: sectionTotals.get(section.key) ?? section.rows.length }) : undefined}
             thisComputerMachineId={thisComputerMachineId}

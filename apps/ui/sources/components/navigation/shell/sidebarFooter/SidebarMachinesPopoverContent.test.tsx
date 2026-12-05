@@ -463,16 +463,30 @@ describe('SidebarMachinesPopoverContent', () => {
         }
     });
 
-    it('holds the accessible fleet title across search edits on a 400-Machine roster', async () => {
-        const sentences = await import('@/components/machines/summary/machineResourceSentences');
-        const fleetTitle = vi.spyOn(sentences, 'describeFleetTitle');
-        const machines = Array.from({ length: 400 }, (_, index) => machine(`worker-${index}`, {
+    function attentionFleet() {
+        return Array.from({ length: 400 }, (_, index) => machine(`worker-${index}`, {
             daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
                 host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 },
                 attention: index < 40 ? { level: 'needs_you', reasons: [{ kind: 'memory_pressure', key: 'memory',
                     level: 'needs_you', metric: 'memory', pressure: 'critical', swapping: true, since: index + 1 }] }
                     : { level: 'calm', reasons: [] } } },
         }));
+    }
+
+    it('holds the accessible fleet title across search edits on a 400-Machine roster', async () => {
+        const sentences = await import('@/components/machines/summary/machineResourceSentences');
+        const fleetTitle = vi.spyOn(sentences, 'describeFleetTitle');
+        const machines = attentionFleet();
+        const stringify = JSON.stringify;
+        let encodedTargets = 0;
+        let encodedIds = 0;
+        const encode = vi.spyOn(JSON, 'stringify').mockImplementation((value, ...args: unknown[]) => {
+            if (Array.isArray(value) && value.length === 1 && Array.isArray(value[0]?.machineIds) && 'accountScope' in value[0]) {
+                encodedTargets++;
+                encodedIds += value[0].machineIds.length;
+            }
+            return Reflect.apply(stringify, JSON, [value, ...args]);
+        });
         state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines }];
         state.source = source([]);
         try {
@@ -482,15 +496,37 @@ describe('SidebarMachinesPopoverContent', () => {
             expect(readTitle()).toBe('machineAttention.fleet.count:40');
             await screen.pressByTestIdAsync('sidebar-machines-search');
             fleetTitle.mockClear();
+            expect(encodedIds).toBeGreaterThanOrEqual(400);
+            encodedTargets = 0;
+            encodedIds = 0;
             for (const query of ['w', 'wo', 'worker-399']) await act(async () => typing(screen, 'sidebar-machines-search-header')(query));
             expect(readTitle()).toBe('machineAttention.fleet.count:40');
             expect(fleetTitle).toHaveBeenCalledTimes(0);
+            expect({ encodedTargets, encodedIds }).toEqual({ encodedTargets: 0, encodedIds: 0 });
 
             const changed = { ...machines[0]!, daemonStateVersion: 2, daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
                 host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } } } };
             await act(async () => publishMachineInventoryForTest(SCOPE, [changed, ...machines.slice(1)]));
             expect(readTitle()).toBe('machineAttention.fleet.count:39');
-        } finally { fleetTitle.mockRestore(); }
+            expect(encodedTargets).toBe(0);
+
+            const joined = machine('worker-399-new', { daemonState: machines[399]!.daemonState });
+            const next = [changed, ...machines.slice(2, 399), joined];
+            expect(screen.findByTestId(`sidebar-machines-row.${HOME}.worker-399`)).not.toBeNull();
+            await act(async () => {
+                await publishMachineInventoryForTest(SCOPE, next);
+                publishMachineActivityForTest(next);
+            });
+            state.groups = [{ ...state.groups[0]!, machines: next }];
+            const { SidebarMachinesPopoverContent } = await import('./SidebarMachinesPopoverContent');
+            await screen.update(<SidebarMachinesPopoverContent close={() => {}} maxHeight={520} />);
+            expect(readTitle()).toBe('machineAttention.fleet.count:38');
+            expect(screen.findByTestId(`sidebar-machines-row.${HOME}.worker-399`)).toBeNull();
+            expect(screen.findByTestId(`sidebar-machines-row.${HOME}.worker-399-new`)).not.toBeNull();
+        } finally {
+            encode.mockRestore();
+            fleetTitle.mockRestore();
+        }
     });
 
     it('selects one latest guard action across 400 entries and skips guard selection during search', async () => {
@@ -596,6 +632,49 @@ describe('SidebarMachinesPopoverContent', () => {
         await act(async () => { screen.findAll(node => node.props?.testID === header && typeof node.props?.onPress === 'function')[0]!.props.onPress(); });
         expect(readings()).not.toContain(`sidebar-machines-needs-you.${HOME}.${folded[0]}.readings`);
         expect(new Set(readings())).toEqual(opened);
+    });
+
+    it('windows 40 attention rows inside a 400-Machine roster and restores disclosure after scrolling', async () => {
+        const machines = attentionFleet();
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines }];
+        state.source = source([]);
+        const contentHeight = 400 * 64;
+        const viewportHeight = 400;
+        const content = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 360, height: contentHeight }) };
+        const screen = await renderPopover({ createNodeMock: (element: { props?: { testID?: unknown } }) => {
+            const testID = element.props?.testID;
+            if (testID === 'sidebar-machines-list') return { getInnerViewRef: () => content, scrollTo() {} };
+            if (typeof testID !== 'string' || !testID.startsWith('sidebar-machines-needs-you-window.')) return null;
+            const index = Number(/worker-(\d+)$/.exec(testID)?.[1]);
+            const top = index === 0 ? 32 : 32 + 160 + (index - 1) * 64;
+            return { getBoundingClientRect: () => ({ left: 0, top, width: 360, height: index === 0 ? 160 : 64 }) };
+        } });
+        const list = screen.findAll(node => node.props?.testID === 'sidebar-machines-list' && typeof node.props?.onLayout === 'function')[0]!;
+        await act(async () => {
+            list.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 360, height: viewportHeight } } });
+            list.props.onContentSizeChange?.(360, contentHeight);
+        });
+        const built = () => [...new Set(screen.findAll(node => typeof node.props?.testID === 'string'
+            && node.props.testID.startsWith(`sidebar-machines-needs-you.${HOME}.worker-`) && node.props.testID.endsWith('.header')
+            && typeof node.props?.onPress === 'function').map(node => node.props.testID as string))];
+        const scroll = (y: number) => act(async () => { list.props.onScroll({ nativeEvent: { contentOffset: { x: 0, y },
+            contentSize: { width: 360, height: contentHeight }, layoutMeasurement: { width: 360, height: viewportHeight } } }); });
+        const id = (index: number) => `sidebar-machines-needs-you.${HOME}.worker-${index}`;
+        expect(screen.getTextContent()).toContain('40');
+        const initial = built();
+        expect(initial).toHaveLength(12);
+        expect(initial.slice(0, 3)).toEqual([`${id(0)}.header`, `${id(1)}.header`, `${id(2)}.header`]);
+        expect(screen.findByTestId(`${id(0)}.readings`)).not.toBeNull();
+        const second = screen.findAll(node => node.props?.testID === `${id(1)}.header` && typeof node.props?.onPress === 'function')[0]!;
+        await act(async () => { second.props.onPress(); });
+        expect(screen.findByTestId(`${id(1)}.open`)).not.toBeNull();
+        await scroll(2_000);
+        expect(built()).toContain(`${id(39)}.header`);
+        expect(built()).not.toContain(`${id(1)}.header`);
+        expect(screen.findByTestId(`${id(1)}.readings`)).toBeNull();
+        await scroll(0);
+        expect(screen.findByTestId(`${id(1)}.open`)).not.toBeNull();
+        expect(screen.getTextContent()).toContain('40');
     });
 
     it('builds only the rows near its scrolled list for a census-sized fleet, and builds later rows as it scrolls', async () => {

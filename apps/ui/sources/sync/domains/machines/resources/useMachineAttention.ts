@@ -22,10 +22,10 @@ export function useMachineAttention(groups: readonly ActiveSelectionMachineGroup
     const store = getStorage();
     // Membership and scope configure the subscription; new full-row/container
     // identities do not replace this source's mounted snapshot lifetime.
-    const targetKey = JSON.stringify(groups.map(group => ({ serverId: group.serverId,
+    const targetKey = React.useMemo(() => JSON.stringify(groups.map(group => ({ serverId: group.serverId,
         accountScope: group.accountScope ? { serverId: group.accountScope.serverId, accountId: group.accountScope.accountId } : null,
         machineIds: group.machines.map(machine => machine.id),
-    })));
+    }))), [groups]);
     const groupTargets = React.useMemo(() => JSON.parse(targetKey) as AttentionGroupTarget[], [targetKey]);
     const readGroups = React.useCallback((): readonly ActiveSelectionMachineGroup[] => {
         const state = store.getState();

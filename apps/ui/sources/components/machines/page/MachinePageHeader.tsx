@@ -529,11 +529,12 @@ const MachineSentence = React.memo(function MachineSentence(props: Readonly<{
     fallback: string;
 }>) {
     const { theme } = useUnistyles();
-    const working = useMachineWorkingCount({ serverId: props.serverId, machineId: props.machineId });
     const presented = useLayoutPresentationActive();
     const hostViewed = useHostActivelyViewed();
     const online = props.online === true;
     const { attention, lastSeenAt, readOfflineLine } = props;
+    const working = useMachineWorkingCount({ serverId: props.serverId, machineId: props.machineId },
+        presented && online && attention !== null);
     const readNextRefreshAtMs = React.useCallback((nowMs: number) => {
         if (online) return describeMachineSentence({ attention, working: 0, nowMs })?.nextRefreshAtMs ?? null;
         return lastSeenAt === null ? null : readLastSeenRefreshAtMs(lastSeenAt, nowMs);

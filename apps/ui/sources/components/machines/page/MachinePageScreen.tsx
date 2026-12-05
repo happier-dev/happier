@@ -300,7 +300,7 @@ export function MachinePageScreen() {
     return (
         <MachinePagePluginScope pages={pluginPages} target={pluginCatalog.target}>
         <MachinePageStateContext.Provider value={pageState}>
-        <MachineWorkingCountsProvider enabled={!pushedOnPhone}>
+        <MachineWorkingCountsProvider>
             <Stack.Screen options={screenOptions} />
             {ownsScroll ? (
                 // The page draws its own page list (`VirtualizedItemList`) in the height the page has.

@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
+import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { MachineResourceAutomaticActionV1 } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import { HAPPIER_COLLECTION_LIST_METRICS, HappierPressable, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
@@ -48,23 +50,39 @@ export const MachinesNeedsYouGroup = React.memo(function MachinesNeedsYouGroup(p
         <View testID="sidebar-machines-needs-you" style={stylesheet.needsYou}>
             <CollectionListGroupLabel first title={t('machineAttention.groups.needsYou')} count={subjects.length} />
             {subjects.map((entry, index) => (
-                <MachineNeedsYouRow key={entry.key} entry={entry} first={index === 0} nowMs={props.nowMs} onOpen={props.onOpen} />
+                <MachineNeedsYouWindow key={entry.key} entry={entry} index={index} nowMs={props.nowMs} onOpen={props.onOpen} />
             ))}
         </View>
     );
 });
 
-const MachineNeedsYouRow = React.memo(function MachineNeedsYouRow(props: Readonly<{
+type MachineNeedsYouProps = Readonly<{
     entry: MachineAttentionEntry;
-    /** The worst one opens; the others fold to one line until pressed. */
-    first: boolean;
     nowMs: number;
     onOpen: (href: string, tag: string) => void;
+}>;
+
+/** The shell holds disclosure and measured height when the roster puts its row body away. */
+const MachineNeedsYouWindow = React.memo(function MachineNeedsYouWindow(props: MachineNeedsYouProps & Readonly<{ index: number }>) {
+    const { entry, index } = props;
+    const [expanded, setExpanded] = React.useState(index === 0);
+    const toggle = React.useCallback(() => setExpanded(value => !value), []);
+    return (
+        <NearViewportWindow id={entry.key} testID={`sidebar-machines-needs-you-window.${entry.serverId}.${entry.machineId}`}
+            pinned={false} overscan estimatedTop={index * PAGE_ROW_TOUCH_MIN_HEIGHT_PX} estimatedHeight={PAGE_ROW_TOUCH_MIN_HEIGHT_PX}>
+            <MachineNeedsYouRow entry={entry} first={index === 0} expanded={expanded} toggle={toggle} nowMs={props.nowMs} onOpen={props.onOpen} />
+        </NearViewportWindow>
+    );
+});
+
+const MachineNeedsYouRow = React.memo(function MachineNeedsYouRow(props: MachineNeedsYouProps & Readonly<{
+    first: boolean;
+    expanded: boolean;
+    toggle: () => void;
 }>) {
     const { theme } = useUnistyles();
     const styles = stylesheet;
-    const { entry, onOpen } = props;
-    const [expanded, setExpanded] = React.useState(props.first);
+    const { entry, expanded, onOpen } = props;
     const working = useMachineWorkingCount({ serverId: entry.serverId, machineId: entry.machineId });
     const reason = selectHeadlineReason(entry.attention)!;
     const toneColor = resolveMachineAttentionWordColor(theme.colors);
@@ -80,7 +98,7 @@ const MachineNeedsYouRow = React.memo(function MachineNeedsYouRow(props: Readonl
         <View testID={id} style={props.first ? styles.entry : [styles.entry, styles.entryAfter]}>
             <HappierPressable
                 testID={`${id}.header`}
-                onPress={() => setExpanded(value => !value)}
+                onPress={props.toggle}
                 accessibilityRole="button"
                 accessibilityLabel={`${entry.name}, ${word}`}
                 expanded={expanded}

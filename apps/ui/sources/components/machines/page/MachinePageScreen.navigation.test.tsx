@@ -96,7 +96,9 @@ it('refreshes the open Machine without fetching the rest of the fleet', async ()
 });
 
 /** Mounts the Machine page on its Overview for a stopped, plain Machine; machine RPCs never answer. */
-async function mountMachinePage(overrides?: Parameters<typeof createMachineFixture>[0]) {
+async function mountMachinePage(overrides?: Parameters<typeof createMachineFixture>[0],
+    beforeRender?: (serverId: string) => Promise<void>,
+) {
     const serverId = 'srv_machine_navigation';
     await prepareSessionDraftPersistenceStorage();
     const machine = createHydratedPlainMachineFixture({ id: 'navigation-machine', accountId: 'account-a',
@@ -118,6 +120,7 @@ async function mountMachinePage(overrides?: Parameters<typeof createMachineFixtu
     onTestFinished(() => connection.dispose());
     storage.setState({ isDataReady: true, isSessionDraftsReady: true });
     await publishMachineInventoryForTest({ serverId: connection.serverId, accountId: 'account-a' }, [machine]);
+    await beforeRender?.(connection.serverId);
     probe.rpc.mockImplementation(() => new Promise(() => {}));
     const screen = await renderScreen(<AuthProvider initialCredentials={connection.credentials}>
         <PresentedDetailNavigationProvider><MachinePageScreen /></PresentedDetailNavigationProvider>
@@ -126,29 +129,19 @@ async function mountMachinePage(overrides?: Parameters<typeof createMachineFixtu
     return { screen, serverId: connection.serverId };
 }
 
-it('projects one Activity summary for a Session transition and updates the header and Work here', async () => {
+async function prepareWorkingFixture() {
     const at = Date.now();
-    const machine = { id: 'navigation-machine', active: true, activeAt: at, updatedAt: at, daemonStateVersion: 2,
-        daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
-            host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } } } };
-    const { screen, serverId } = await mountMachinePage(machine);
     const activity = await import('@/activity/source/buildActivityOverviewFromSource');
     const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
-    const { t } = await import('@/text');
-    const fixture = createSessionFixture();
+    const serverId = 'srv_machine_navigation';
+    const metadata = createSessionFixture().metadata!;
     const sessions = Array.from({ length: 2_000 }, (_, index) => createSessionFixture({
         id: `working-${index}`, serverId, seq: 1, active: true, presence: 'online', thinking: true,
         thinkingAt: at, activeAt: at, updatedAt: at,
-        metadata: { ...fixture.metadata!, machineId: index % 400 === 0 ? machine.id : `worker-${index % 400}` },
+        metadata: { ...metadata, machineId: index % 400 === 0 ? 'navigation-machine' : `worker-${index % 400}` },
     }));
     const publish = (next: typeof sessions) => storage.getState().applyServerScopedSessionListRows(
         serverId, next.map(session => buildSessionListRenderableFromSession(session)), { source: 'ordinary', mode: 'append' });
-    await act(async () => publish(sessions));
-    const expectWorking = (count: number) => {
-        expect(screen.getTextContent()).toContain(t('machineAttention.machine.working', { count }));
-        expect(screen.getTextContent()).toContain(t('machineDetailPage.work.working', { count }));
-    };
-    await vi.waitFor(() => expectWorking(5));
     const walk = activity.forEachActivitySummaryCandidate;
     let candidateVisits = 0;
     const projection = vi.spyOn(activity, 'forEachActivitySummaryCandidate').mockImplementation((params, visit) => walk(params, candidate => {
@@ -156,9 +149,68 @@ it('projects one Activity summary for a Session transition and updates the heade
         visit(candidate);
     }));
     onTestFinished(() => { projection.mockRestore(); });
-    await act(async () => publish([{ ...sessions[0]!, seq: 2, thinking: false }]));
-    expectWorking(4);
-    expect(candidateVisits).toBe(2_000);
+    return {
+        at,
+        seed: async () => { await act(async () => publish(sessions)); },
+        settle: async (index: number) => { await act(async () => publish([{ ...sessions[index]!, seq: 2, thinking: false }])); },
+        takeVisits: () => { const visits = candidateVisits; candidateVisits = 0; return visits; },
+    };
+}
+
+it.each([
+    { tab: 'settings', online: true },
+    { tab: 'security', online: false },
+])('does no Activity summary work for a direct $tab entry with no working label', async ({ tab, online }) => {
+    const fixture = await prepareWorkingFixture();
+    onTestFinished(() => { router.setParams({ tab: 'overview' }); });
+    router.setParams({ tab });
+    const { screen } = await mountMachinePage({ active: online, activeAt: online ? fixture.at : fixture.at - 86_400_000 }, fixture.seed);
+    expect(screen.findByTestId(`machine-page-tab-body.${tab}`)).not.toBeNull();
+    const mountVisits = fixture.takeVisits();
+    await fixture.settle(0);
+    const idlePublicationVisits = fixture.takeVisits();
+    await act(async () => { router.setParams({ tab: 'overview' }); });
+    const { t } = await import('@/text');
+    expect(screen.getTextContent()).toContain(t('machineDetailPage.work.working', { count: 4 }));
+    fixture.takeVisits();
+    await fixture.settle(400);
+    expect(screen.getTextContent()).toContain(t('machineDetailPage.work.working', { count: 3 }));
+    const overviewPublicationVisits = fixture.takeVisits();
+    await act(async () => { router.setParams({ tab }); });
+    fixture.takeVisits();
+    await fixture.settle(800);
+    expect({ mountVisits, idlePublicationVisits, overviewPublicationVisits,
+        retainedOverviewVisits: fixture.takeVisits() }).toEqual({
+        mountVisits: 0, idlePublicationVisits: 0, overviewPublicationVisits: 2_000, retainedOverviewVisits: 0,
+    });
+});
+
+it('projects one Activity summary for a Session transition and updates the header and Work here', async () => {
+    const fixture = await prepareWorkingFixture();
+    const machine = { id: 'navigation-machine', active: true, activeAt: fixture.at, updatedAt: fixture.at, daemonStateVersion: 2,
+        daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
+            host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: 1 }, attention: { level: 'calm', reasons: [] } } } };
+    onTestFinished(() => { router.setParams({ tab: 'overview' }); });
+    router.setParams({ tab: 'settings' });
+    const { screen } = await mountMachinePage(machine, fixture.seed);
+    const { t } = await import('@/text');
+    expect(screen.findByTestId('machine-page-tab-body.settings')).not.toBeNull();
+    expect(screen.getTextContent()).toContain(t('machineAttention.machine.working', { count: 5 }));
+    expect(screen.findByTestId('machine-work-here')).toBeNull();
+    fixture.takeVisits();
+    await fixture.settle(0);
+    expect(screen.getTextContent()).toContain(t('machineAttention.machine.working', { count: 4 }));
+    expect(fixture.takeVisits()).toBe(2_000);
+    await act(async () => { router.setParams({ tab: 'overview' }); });
+    const expectWorking = (count: number) => {
+        expect(screen.getTextContent()).toContain(t('machineAttention.machine.working', { count }));
+        expect(screen.getTextContent()).toContain(t('machineDetailPage.work.working', { count }));
+    };
+    await vi.waitFor(() => expectWorking(4));
+    fixture.takeVisits();
+    await fixture.settle(400);
+    expectWorking(3);
+    expect(fixture.takeVisits()).toBe(2_000);
 });
 
 /** Selecting chrome on a stopped Machine never starts it, and the column Action goes away with the page. */
