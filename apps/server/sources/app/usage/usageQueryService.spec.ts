@@ -76,7 +76,8 @@ describe('captured usage query projection', () => {
             observedAt: new Date(at),
             createdAt: new Date(nowMs - 100),
         }));
-        const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [], priceCatalog: { fetchEnabled: false, stored: null } };
+        const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [],
+            priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined };
         const read = (input: Parameters<typeof normalizeUsageQuery>[0], now: number) =>
             projectUsageAnalytics(snapshot, usageQueryToAnalyticsRequest(normalizeUsageQuery(input), now)).totals.tokens.total;
         return {
@@ -90,7 +91,8 @@ describe('captured usage query projection', () => {
             ...row(String(index), index + 1, null), modelId: `model-${index % 8}`,
             costSource: 'provider_reported', reportedCostUsd: 0.125,
         }));
-        const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [], priceCatalog: { fetchEnabled: false, stored: null } };
+        const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [],
+            priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined };
         const rich = projectUsageAnalytics(snapshot, UsageAnalyticsQueryRequestSchema.parse({ includeModelTimeline: true }));
         const inspector = new InspectorSession();
         inspector.connect();

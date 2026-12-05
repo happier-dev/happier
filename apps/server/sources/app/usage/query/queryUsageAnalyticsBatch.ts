@@ -16,6 +16,16 @@ interface RunningUsageBatch {
 
 const runningBatches = new Map<string, RunningUsageBatch>();
 
+function createProgressDeferred() {
+    let resolve!: () => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<void>((onResolve, onReject) => {
+        resolve = onResolve;
+        reject = onReject;
+    });
+    return { promise, resolve, reject };
+}
+
 /** Share only running computation, after each caller's own authentication and admission. */
 export function startUsageAnalyticsBatch(accountId: string, body: UsageAnalyticsQueryBatchRequest,
     admittedQueries: readonly UsageAnalyticsQueryRequest[], isReaderClosed: () => boolean) {
@@ -39,7 +49,7 @@ export function startUsageAnalyticsBatch(accountId: string, body: UsageAnalytics
             return true;
         };
         let projected: UsageAnalyticsQueryBatchResponse | undefined;
-        let progress: PromiseWithResolvers<void> | null = Promise.withResolvers<void>();
+        let progress: ReturnType<typeof createProgressDeferred> | null = createProgressDeferred();
         const slices = async function* (): AsyncGenerator<UsageAnalyticsQueryBatchResponse, void> {
             let index = 0;
             while (true) {
@@ -72,7 +82,7 @@ export function startUsageAnalyticsBatch(accountId: string, body: UsageAnalytics
                 body.contributionQueries !== undefined, sharedTiming, body, allReadersClosed, batch => {
                     projected = batch;
                     progress?.resolve();
-                    progress = Promise.withResolvers<void>();
+                    progress = createProgressDeferred();
                 });
         })().finally(() => {
             remove();
