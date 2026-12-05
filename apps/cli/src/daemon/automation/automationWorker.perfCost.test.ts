@@ -80,29 +80,37 @@ describe('F14: automationWorker perf cost contracts', () => {
     const directory = await mkdtemp(join(tmpdir(), 'f14a-worker-'));
     const assignmentReads: string[] = [];
     const claimQueue: unknown[] = [DIRECT_CLAIM('direct-run-1')];
-    const scopedReads: string[] = [];
+    const scopedReads: string[][] = [];
+    const lifecycleReads: string[] = [];
     let nextClaimAt: number | null = null;
     let scheduledWakeClaims = 0;
 
     const server = createServer((req, res) => {
       res.setHeader('Content-Type', 'application/json');
       if (req.url?.startsWith('/v3/automations/worker/assignments')) {
-        const automationId = new URL(req.url, 'http://127.0.0.1').searchParams.get('automationId');
-        if (automationId !== null) {
-          scopedReads.push(automationId);
-          res.end(JSON.stringify({ assignments: [{
-            machineId: 'machine-f14a', automationId, nextClaimAt, executionRecipeVersion: 2,
-          }] }));
+        const query = new URL(req.url, 'http://127.0.0.1').searchParams;
+        const automationIds = [...query.getAll('automationId'), ...query.getAll('automationIds')];
+        const lifecycleProjection = query.get('includeRunLifecycleSources') === 'true' ? { runLifecycleSources: [] } : {};
+        if (automationIds.length > 0) {
+          scopedReads.push(automationIds);
+          res.end(JSON.stringify({
+            ...lifecycleProjection,
+            assignments: automationIds.map(automationId => ({
+              machineId: 'machine-f14a', automationId, nextClaimAt, executionRecipeVersion: 2,
+            })),
+          }));
           return;
         }
         assignmentReads.push(req.url);
         res.end(JSON.stringify({
+          ...lifecycleProjection,
           assignments: [],
           settings: { maxActiveRunsPerMachine: DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE },
         }));
         return;
       }
       if (req.url?.startsWith('/v3/automations/worker/run-lifecycle')) {
+        lifecycleReads.push(req.url);
         res.end(JSON.stringify({ sources: [] }));
         return;
       }
@@ -163,6 +171,11 @@ describe('F14: automationWorker perf cost contracts', () => {
       expect(assignmentReads.length - readsAtRunStart.get('auto-run-1')!).toBe(0);
       expect(scopedReads).toEqual([]);
 
+      const changedIds = ['edited-a', 'edited-b', 'edited-c'];
+      await worker.catchUp([], { automationIds: changedIds, definitionIds: ['edited-b'] });
+      expect(scopedReads).toEqual([changedIds]);
+      expect(lifecycleReads).toHaveLength(0);
+
       const scheduled = AUTOMATION_CLAIM('scheduled-run', 'scheduled-auto');
       const now = Date.now();
       claimQueue.push({ ...scheduled, run: { ...scheduled.run, triggerId: 'schedule-trigger',
@@ -170,8 +183,8 @@ describe('F14: automationWorker perf cost contracts', () => {
           occurrenceKey: createHash('sha256').update('scheduled-run').digest('base64url'), occurredAt: now, evidence: { scheduledFor: now } },
       } });
       await worker.catchUp(['scheduled-run']);
-      await waitFor(() => scopedReads.length > 0, 'exact schedule reconciliation');
-      expect(scopedReads[0]).toBe('scheduled-auto');
+      await waitFor(() => scopedReads.length > 1, 'exact schedule reconciliation');
+      expect(scopedReads[1]).toEqual(['scheduled-auto']);
       await waitFor(() => scheduledWakeClaims === 1, 'claim at the reconciled schedule deadline');
       expect(assignmentReads.length - readsAtRunStart.get('scheduled-run')!).toBe(0);
 

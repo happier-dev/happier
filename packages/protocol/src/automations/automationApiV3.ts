@@ -19,6 +19,7 @@ import {
 } from './automationReplyHandoffStateV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 
+import { AutomationExecutionRunLifecycleSourcesResponseSchema } from './automationRunLifecycle.js';
 import { AutomationRunStateV3Schema } from './automationRunStateV3.js';
 import { WorkflowRunStateV1Schema } from '../workflows/workflowRunStateV1.js';
 import { AutomationOccurrenceKeyV1Schema } from './automationOccurrenceV1.js';
@@ -690,13 +691,19 @@ export const AutomationV3WorkerAssignmentSchema = lazyZodSchema(() => z.strictOb
 }));
 export type AutomationV3WorkerAssignment = z.infer<typeof AutomationV3WorkerAssignmentSchema>;
 
-/** Exact reconciliation returns an empty list when the Automation has no Machine wake. */
-export const AutomationV3WorkerExactAssignmentsResponseSchema = lazyZodSchema(() => z.object({
+const workerAssignmentProjectionShape = () => ({
   assignments: z.array(AutomationV3WorkerAssignmentSchema),
-}));
+  // Opt-in Machine inventory. An explicit empty list withdraws prior source demands.
+  runLifecycleSources: z.optional(AutomationExecutionRunLifecycleSourcesResponseSchema.shape.sources),
+});
+
+/** Exact reconciliation omits Automations with no Machine wake. */
+export const AutomationV3WorkerExactAssignmentsResponseSchema = lazyZodSchema(() => z.object(
+  workerAssignmentProjectionShape(),
+));
 
 export const AutomationV3WorkerAssignmentsResponseSchema = lazyZodSchema(() => z.strictObject({
-  assignments: z.array(AutomationV3WorkerAssignmentSchema),
+  ...workerAssignmentProjectionShape(),
   /** Server-owned direct lease wake facts; older V3 omission means unknown, never a polling request. */
   directRunClaimDeadlines: z.optional(z.array(z.strictObject({
     runId: IDENTIFIER_SCHEMA,

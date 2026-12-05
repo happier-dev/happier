@@ -1268,7 +1268,7 @@ describe('automationWorker', () => {
       mockGet.mockClear().mockImplementation(async (url: string) => {
         if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
         if (url.endsWith('/worker/assignments')) {
-          return { data: { assignments: rows, directRunClaimDeadlines, settings: DEFAULT_WORKER_SETTINGS } };
+          return { data: { assignments: rows, directRunClaimDeadlines, settings: DEFAULT_WORKER_SETTINGS, runLifecycleSources: [] } };
         }
         throw createAxios404(url);
       });
@@ -1336,7 +1336,7 @@ describe('automationWorker', () => {
       const readsAfterPush = mockGet.mock.calls.length;
       await vi.advanceTimersByTimeAsync(180_000);
       expect(mockGet).toHaveBeenCalledTimes(readsAfterPush);
-      expect(mockLifecycleGet).toHaveBeenCalledTimes(lifecycleReadsBeforeIdle + 1);
+      expect(mockLifecycleGet).not.toHaveBeenCalled();
       expect(mockPost).not.toHaveBeenCalled();
       expect(vi.getTimerCount()).toBe(0);
 
@@ -1528,7 +1528,6 @@ describe('automationWorker', () => {
     process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-lifecycle-recovery-${now}`);
     reloadCapacityConfiguration();
     const sources = ['source-a', 'source-b'].map(runId => ({ kind: 'execution_run' as const, machineId: 'machine-1', runId }));
-    mockLifecycleGet.mockResolvedValue({ data: { sources } });
     let failNextAssignmentRead = false;
     mockGet.mockImplementation(async (url: string) => {
       if (url.endsWith('/worker/assignments') && failNextAssignmentRead) {
@@ -1541,7 +1540,7 @@ describe('automationWorker', () => {
         status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
       if (url.endsWith('/v1/machines/machine-1')) return { status: 200,
         data: { machine: { ...createAvailableSessionSpawnMachineSnapshot('machine-1'), storageMode: 'plain' } } };
-      return { data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } };
+      return { data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS, runLifecycleSources: sources } };
     });
     const waits: string[] = [];
     const rpcMethods: string[] = [];
@@ -1622,6 +1621,7 @@ describe('automationWorker', () => {
       expect(assignmentReadCount()).toBe(readWaitMs > 0 ? 3 : 2);
       expect(reportAttempts.filter(id => id === 'source-a')).toHaveLength(2);
       expect(reportAttempts.filter(id => id === 'source-b')).toHaveLength(readWaitMs > 0 ? 2 : 1);
+      expect(mockLifecycleGet).not.toHaveBeenCalled();
     } finally { worker.stop(); releaseSourceB(); }
   });
 

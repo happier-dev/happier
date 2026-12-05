@@ -52,8 +52,9 @@ const activeClaimExclusionStates = Object.values(StoredAutomationRunState).filte
 
 /** Read scoped-trigger and rule occupancy together. The claim transaction re-reads
  * after taking its existing Account publication lock, before changing a Run. */
-export function automationRunClaimExclusionsCte(accountId: string, automationId?: string): Prisma.Sql {
+export function automationRunClaimExclusionsCte(accountId: string, automationFilter?: string | readonly string[]): Prisma.Sql {
     const id = workflowRunSqlIdentifier;
+    const automationIds = typeof automationFilter === 'string' ? [automationFilter] : automationFilter;
     return prismaRuntime.sql`
         admitted AS (
             SELECT r.${id('automationId')} AS rule_id, r.${id('triggerId')} AS trigger_id,
@@ -62,7 +63,8 @@ export function automationRunClaimExclusionsCte(accountId: string, automationId?
                 r.${id('workflowCustodyState')} AS custody_state
             FROM ${id('AutomationRun')} r JOIN ${id('Automation')} a ON a.${id('id')} = r.${id('automationId')}
             WHERE r.${id('accountId')} = ${accountId}
-                ${automationId === undefined ? prismaRuntime.empty : prismaRuntime.sql`AND r.${id('automationId')} = ${automationId}`}
+                ${automationIds === undefined ? prismaRuntime.empty
+                    : prismaRuntime.sql`AND r.${id('automationId')} IN (${prismaRuntime.join([...automationIds])})`}
                 AND r.${id('state')} IN (${workflowRunSqlEnumList('AutomationRunState', activeClaimExclusionStates)})
                 AND (a.${id('maxConcurrentRuns')} IS NOT NULL
                     OR (a.${id('scopeSessionId')} IS NOT NULL AND r.${id('triggerId')} IS NOT NULL))
@@ -79,7 +81,7 @@ export function automationRunClaimExclusionsCte(accountId: string, automationId?
 
 export type AutomationRunClaimEligibilityParams = Readonly<{
     accountId: string;
-    automationId?: string;
+    automationId?: string | readonly string[];
     machineId: string;
     scope?: 'session_scoped' | 'workflow' | 'execution';
     recipeFeaturePolicy: AutomationRecipeFeaturePolicy;
