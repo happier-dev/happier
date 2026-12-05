@@ -468,7 +468,7 @@ export function createPluginSurfaceHostApi(
         if (request.method === 'presentActionFailure') {
             const parsed = PluginUiPresentActionFailureRequestV1Schema.safeParse(request.payload);
             if (!parsed.success) return createPluginSurfaceHostApiError('invalid_payload');
-            return import('@/sync/ops/actions/resolveActionExecutionFailureMessage')
+            return import('../../../sync/ops/actions/resolveActionExecutionFailureMessage')
                 .then(({ presentActionExecutionFailure }) => presentActionExecutionFailure(parsed.data));
         }
 

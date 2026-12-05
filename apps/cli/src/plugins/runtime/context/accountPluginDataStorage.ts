@@ -11,6 +11,7 @@ import {
     PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
     PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema,
     type PluginAvailabilityCollectionWritersClaimActionInputV1,
+    type PluginAvailabilityCollectionWritersClaimBatchOutputV1,
 } from '@happier-dev/protocol/plugins/availability/actions';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -1300,6 +1301,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             try {
                 if (publication) await waitForObservation(publication.transportReady, lifetimeSignal);
                 const credentials = await context.currentCredentials();
+                type Outcome = PluginAvailabilityCollectionWritersClaimBatchOutputV1['results'][number];
                 const send = async (
                     items: readonly PluginAvailabilityCollectionWritersClaimActionInputV1[],
                     encodedBody: string,
@@ -1317,14 +1319,14 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         },
                     }));
                     const expected = new Set(items.map(item => 'manifest' in item ? item.manifest.id : item.pluginId));
-                    const byPluginId = new Map(output.results.map(result => [result.pluginId, result]));
+                    const byPluginId = new Map<string, Outcome>();
+                    for (const result of output.results) byPluginId.set(result.pluginId, result);
                     if (output.results.length !== expected.size || byPluginId.size !== expected.size
                         || [...expected].some(pluginId => !byPluginId.has(pluginId))) {
                         throw dataError(COLLECTION_PROTOCOL_INVALID_CODE, 'Account Collection writer publication is incomplete');
                     }
                     return byPluginId;
                 };
-                type Outcome = ReturnType<typeof PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema.parse>['results'][number];
                 const settle = (claim: Claim, outcome: Outcome | undefined) => {
                     if (outcome && 'error' in outcome) {
                         claim.respond.reject(writerClaimRefusal(outcome.error, outcome.collectionId, outcome.retryable));

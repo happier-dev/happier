@@ -9,7 +9,7 @@ import {
     type SessionNewSessionSeedOutcome,
 } from '@happier-dev/protocol/plugins/ui';
 
-import type { openOrdinaryNewSessionSeed } from '@/components/sessions/new/newSessionSeedNavigation';
+import type { openOrdinaryNewSessionSeed } from '../../sessions/new/newSessionSeedNavigation';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
@@ -199,7 +199,7 @@ export function createPluginOpenNewSessionHandler(input: PluginOpenNewSessionBin
                     teamModelSeed = source.seed;
                 }
                 const openNewSession = input.openNewSession
-                    ?? (await import('@/components/sessions/new/newSessionSeedNavigation')).openOrdinaryNewSessionSeed;
+                    ?? (await import('../../sessions/new/newSessionSeedNavigation')).openOrdinaryNewSessionSeed;
                 return openNewSession({
                     seed,
                     ...(teamModelSeed === undefined ? {} : { teamModelSeed }),
@@ -228,7 +228,7 @@ export function createPluginOpenNewSessionHandler(input: PluginOpenNewSessionBin
                 // The finite result owner also joins immediate completions when
                 // the transport answered before its snapshot reached this client.
                 if (!operation && (signal?.aborted || !isCurrent()) && options?.targetedOperation) {
-                    const { observeActionOperationByRequestId } = await import('@/sync/domains/actionOperations/observeActionOperationByRequestId');
+                    const { observeActionOperationByRequestId } = await import('../../../sync/domains/actionOperations/observeActionOperationByRequestId');
                     operation = await observeActionOperationByRequestId({ ...scope,
                         machineId: input.executionTarget.machineId,
                         requestIdentity: { requestId: admittedRequestId,
