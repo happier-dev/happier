@@ -2182,14 +2182,18 @@ describe('executeSpawnSessionRequest', () => {
     expect(cleanupOnExit).toHaveBeenCalledOnce();
   });
 
-  it('removes a pending session-attach file when final Provider commit revalidation refuses the spawn', async () => {
+  it.each(['removed', 'left behind'] as const)('preserves the final Provider refusal when the pending session-attach file is %s', async (cleanup) => {
     const setup = await configureProviderBoundExistingSessionSpawn();
+    if (cleanup === 'left behind') {
+      setup.attachCleanup.mockRejectedValueOnce(new Error('session attach removal failed'));
+    }
+    const error = createProviderErrorV1('provider_authorization_changed', {
+      connectionId: setup.connectionId,
+      machineId: 'machine-a',
+    });
     setup.revalidateBeforeCommit.mockResolvedValueOnce({
       ok: false,
-      error: createProviderErrorV1('provider_authorization_changed', {
-        connectionId: setup.connectionId,
-        machineId: 'machine-a',
-      }),
+      error,
     });
     const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
     const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
@@ -2225,11 +2229,16 @@ describe('executeSpawnSessionRequest', () => {
       type: 'error',
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
       errorMessage: 'provider_authorization_changed',
+      errorDetail: { providerError: error },
     });
     expect(setup.attachCleanup).toHaveBeenCalledTimes(1);
     expect(setup.providerCleanupOnFailure).toHaveBeenCalledTimes(1);
     expect(setup.providerCleanupOnExit).not.toHaveBeenCalled();
     expect(setup.releaseRuntimeRegistryLease).toHaveBeenCalledTimes(1);
+    if (cleanup === 'left behind') {
+      const { logger } = await import('@/ui/logger');
+      expect(logger.warn).toHaveBeenCalledWith(expect.any(String), { error: 'session attach removal failed' });
+    }
   });
 
   it('retains launch resources when tmux cannot reconcile an untracked possibly-live child', async () => {
@@ -2290,6 +2299,7 @@ describe('executeSpawnSessionRequest', () => {
 
     const result = await executeSpawnSessionRequest({
       ...createParams(),
+      organizationPolicy: { status: 'absent' },
       resolveProvidersFeatureEnabled: async () => true,
       options: {
         ...createParams().options,
@@ -2342,6 +2352,7 @@ describe('executeSpawnSessionRequest', () => {
 
     const result = await executeSpawnSessionRequest({
       ...createParams(),
+      organizationPolicy: { status: 'absent' },
       resolveProvidersFeatureEnabled: async () => true,
       options: {
         ...createParams().options,

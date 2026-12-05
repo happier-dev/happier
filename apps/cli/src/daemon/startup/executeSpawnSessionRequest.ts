@@ -681,11 +681,29 @@ export async function executeSpawnSessionRequest(
                     throw new Error(incompleteRetirement);
                 }
             };
+            type SpawnRefusal = Extract<
+                SpawnSessionResult,
+                { type: 'error' | 'requestToApproveDirectoryCreation' }
+            >;
+            const retireRefusedSpawnResources = async (
+                result: SpawnRefusal,
+            ): Promise<SpawnRefusal> => {
+                const incompleteRetirement = await retireLaunchResources();
+                if (!incompleteRetirement) return result;
+
+                const detail = result.type === 'error' ? result.errorDetail : undefined;
+                if (detail?.kind === 'provider_error') return result;
+                if (detail?.kind === 'launch_error' && detail.failureCause?.phase === 'workspace') {
+                    return result;
+                }
+                return {
+                    type: 'error',
+                    errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+                    errorMessage: incompleteRetirement,
+                };
+            };
             const refuseSpawn = async (
-                result: Extract<
-                    SpawnSessionResult,
-                    { type: 'error' | 'requestToApproveDirectoryCreation' }
-                >,
+                result: SpawnRefusal,
             ): Promise<SpawnSessionResult> => {
                 const cause = result.type === 'error' && result.errorDetail?.kind === 'launch_error'
                     ? result.errorDetail.failureCause : undefined;
@@ -696,20 +714,7 @@ export async function executeSpawnSessionRequest(
                     });
                 }
                 await rollbackManagedAllocation();
-                const incompleteRetirement =
-                    await retireLaunchResources();
-                if (incompleteRetirement && cause?.phase === 'workspace') {
-                    logger.warn('[DAEMON RUN] Workspace refusal cleanup incomplete', { code: incompleteRetirement });
-                    return result;
-                }
-                return incompleteRetirement
-                    ? {
-                        type: 'error',
-                        errorCode:
-                            SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
-                        errorMessage: incompleteRetirement,
-                    }
-                    : result;
+                return retireRefusedSpawnResources(result);
             };
 
             const requestedSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
@@ -1895,7 +1900,6 @@ export async function executeSpawnSessionRequest(
                         ? await providerBindingAttempt.revalidateBeforeCommit()
                         : await revalidateManagedProvider?.(preparationSignal ?? params.signal);
                     if (providerCommitAuthorization?.ok === false) {
-                        await cleanupSpawnResources();
                         return buildProviderSpawnErrorResult(providerCommitAuthorization.error);
                     }
                     if (providerBindingAttempt && !providerCleanupTransferred) {
@@ -2019,16 +2023,7 @@ export async function executeSpawnSessionRequest(
             }
             if (spawnResult.type === 'error' && !retainResourcesForUntrackedHostedChild) {
                 if (isDefiniteSpawnPreAdmissionRejection(spawnResult.errorCode)) await rollbackManagedAllocation();
-                const incompleteRetirement =
-                    await retireLaunchResources();
-                if (incompleteRetirement) {
-                    spawnResult = {
-                        type: 'error',
-                        errorCode:
-                            SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
-                        errorMessage: incompleteRetirement,
-                    };
-                }
+                spawnResult = await retireRefusedSpawnResources(spawnResult);
             }
             if (!providerBindingAttempt && !retainResourcesForUntrackedHostedChild) {
                 await pluginRuntimeLease.release();
