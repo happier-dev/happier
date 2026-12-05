@@ -4501,7 +4501,11 @@ class Sync {
                 }
                 return result;
             };
-            const existingRead = this.sessionByIdHydrationInFlight.get(inFlightKey);
+            // An opened transcript's read carries every fact a lean read asks for:
+            // a lean demand for the same Session joins it instead of reading again.
+            const existingRead = this.sessionByIdHydrationInFlight.get(inFlightKey)
+                ?? (includeTurnsProjection ? undefined
+                    : this.sessionByIdHydrationInFlight.get(`${buildSessionByIdHydrationInFlightKey(normalized, preferredServerId)}:${authorityScopeKey}:true`));
             const existing = existingRead?.kind === 'full' ? existingRead : undefined;
             if (existing && options?.fresh === true) {
                 // Recovery owns a new read; a retired transport must not hold it.
@@ -4691,6 +4695,7 @@ class Sync {
                 kind: 'full' as const,
                 sessionId: normalized,
                 serverId: preferredServerId,
+                initialTranscript: initialTranscript === 'main',
                 get accountId() { return reader.accountId; },
                 get encryption() { return reader.encryption; },
                 isCurrent: isHydrationCurrent,
@@ -9340,8 +9345,9 @@ class Sync {
               if (!isCurrent()) return;
               const route = getRouteAnchorSessionAddress();
               if (!route) return;
+              // The route's own read: its destination joins this one and its first page.
               await this.ensureSessionVisibleForMessageRoute(route.sessionId, {
-                  serverId: route.serverId, hydrateMessages: false,
+                  serverId: route.serverId, includeTurnsProjection: true,
               });
           }, () => undefined).catch((error) => {
               // Foreground failure uses the existing error/retry projection;
@@ -11938,12 +11944,16 @@ class Sync {
         return await this.readSessionTranscriptWithAuthority(sessionId, async read => {
         if (!read.pageOptions.isCurrent()) return;
         let session: Session | null = initialSession;
-        if (session.encryptionMode !== 'plain' && !read.encryption?.getSessionEncryption(sessionId)) {
+        const awaitsReader = session.encryptionMode !== 'plain' && !read.encryption?.getSessionEncryption(sessionId);
+        // Another publication can show the Session while its route read is still in flight. That
+        // read carries the first page: this load takes it when it settles and never reads it again.
+        if (awaitsReader || storage.getState().sessionMessages[sessionId]?.isLoaded !== true) {
             const sessionServerId = session.serverId;
             const hydration = Array.from(this.sessionByIdHydrationInFlight.values()).find((entry) => (
                 entry.kind === 'full' && entry.sessionId === sessionId
                 && entry.encryption === read.encryption
                 && areServerProfileIdentifiersEquivalent(entry.serverId, sessionServerId)
+                && (awaitsReader || entry.initialTranscript)
                 && entry.isCurrent()
             ));
             if (hydration) {
@@ -11957,7 +11967,7 @@ class Sync {
                     || issue.errorCode === 'scoped_session_encryption_unavailable'
                 )) storage.getState().setSessionTranscriptLoadIssue(sessionId, null);
                 await hydration.promise;
-                if (!isCurrent() || !hydration.isCurrent()) return;
+                if (!isCurrent() || (awaitsReader && !hydration.isCurrent())) return;
                 session = storage.getState().sessions[sessionId] ?? null;
                 if (!session || !areServerProfileIdentifiersEquivalent(session.serverId, sessionServerId)) return;
             }

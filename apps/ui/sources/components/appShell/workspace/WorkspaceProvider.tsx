@@ -52,6 +52,7 @@ import { BROWSER_HISTORY_NAVIGATION_CHANGED } from '@/utils/navigation/browserHi
 import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { WorkspaceWindowTitle } from './WorkspaceWindowTitle';
 import { clearRouteAnchorSessionId, getSessionSurfaceVisibilityResetVersion, setRouteAnchorSessionId, subscribeSessionSurfaceVisibilityReset } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { createSessionRouteServerScope, listSessionRouteHomeServerIds } from '@/hooks/session/sessionRouteServerScope';
 
 function readBrowserHref(): string | null {
     return Platform.OS === 'web' && typeof window !== 'undefined'
@@ -161,15 +162,18 @@ export function WorkspaceProvider(props: Readonly<{
     const routeSessionId = routeDestination?.kind === 'session' || routeDestination?.kind === 'sessionDetails'
         ? routeDestination.params.id
         : routeMatch?.routeKey.startsWith('session/') ? routeMatch.params.id : undefined;
-    // Unqualified routes retain their existing membership/ambiguity resolution
-    // in the Session body; a focused Home cannot choose their exact-read target.
+    // An unqualified route's Home is decided by its route qualification, never by the focused Home.
     const routeServerId = routeDestination?.params.serverId || null;
     const visibilityResetVersion = React.useSyncExternalStore(subscribeSessionSurfaceVisibilityReset, getSessionSurfaceVisibilityResetVersion, getSessionSurfaceVisibilityResetVersion);
     // Publish demand before core readiness admits the retained body. Sync uses
     // this same route-priority owner for exact acquisition and list hydration.
     React.useLayoutEffect(() => {
         if (!routeSessionId) return;
-        setRouteAnchorSessionId(routeSessionId, routeServerId);
+        // An unqualified deep link starts its exact read with core restore when the route's Home
+        // decision already has one answer, read once here; an ambiguous one waits for its body.
+        setRouteAnchorSessionId(routeSessionId, routeServerId ?? createSessionRouteServerScope(
+            { id: routeSessionId }, readRegisteredStorageState(), { homeServerIds: listSessionRouteHomeServerIds() },
+        ).serverId);
         return () => clearRouteAnchorSessionId(routeSessionId);
     }, [routeServerId, routeSessionId, visibilityResetVersion]);
     // Deferred web admission precedes shell presentation during onboarding

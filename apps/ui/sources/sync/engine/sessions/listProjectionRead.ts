@@ -25,6 +25,8 @@ export type SessionReadInFlightEntry = Readonly<{
     invalidate(): void;
 } & (
     | { kind: 'full'; promise: Promise<EnsureSessionVisibleForRouteResult>;
+        /** This read's response carries the first main transcript page. */
+        initialTranscript: boolean;
         readSessionEncryption(): ReturnType<Encryption['getSessionEncryption']> }
     | { kind: 'list-projection'; promise: Promise<void> }
 )>;

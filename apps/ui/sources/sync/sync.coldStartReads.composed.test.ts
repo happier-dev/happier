@@ -148,3 +148,87 @@ it('hydrates Sessions over the connected Account socket through its admitted mod
     await hydrate('socket-bound-after-loss');
     expect(currentnessReads() - lost).toBeGreaterThanOrEqual(1);
 });
+
+it('starts a cold Session deep link\'s route read before core readiness and applies its first page once', async () => {
+    const accountId = 'cold-session-deep-link';
+    const sessionId = 'cold-deep-link-session';
+    const sessionReads: string[] = [];
+    const { profileDefaults } = await import('@/sync/domains/profiles/profile');
+    const { createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+    const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const { clearRouteAnchorSessionId, setRouteAnchorSessionId } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const profile = createDeferred<void>();
+    const page = { messages: [3, 2, 1].map(seq => ({
+        id: `message-${seq}`, seq, localId: null, sidechainId: null,
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `Turn ${seq}` } } },
+        createdAt: seq, updatedAt: seq,
+    })), hasMore: false, nextBeforeSeq: null, nextAfterSeq: null };
+    const restoring = restoreServerAccountForTest({ serverUrl: 'https://cold-session-deep-link.test', accountId,
+        configureSocket: configureConnectedServerSocketBoundary,
+        request: async (input, init) => {
+            const url = new URL(String(input));
+            const path = url.pathname;
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
+            if (path === '/v1/account/profile') {
+                await profile.promise;
+                return Response.json({ ...profileDefaults, id: accountId });
+            }
+            if (path === '/v2/cursor') {
+                // The workspace publishes the deep link's Session before core readiness admits its body.
+                setRouteAnchorSessionId(sessionId, getActiveServerSnapshot().serverId);
+                return Response.json({ cursor: 0, changesFloor: 0 });
+            }
+            if (path === '/v2/changes') return Response.json({ changes: [], nextCursor: 0 });
+            if (path === '/v2/sessions/read-batch') {
+                const batch = JSON.parse(String(init?.body));
+                if (batch.includeSnapshot && batch.sessionIds.length === 1 && batch.sessionIds[0] === sessionId) {
+                    const transcript = url.searchParams.get('initialTranscript') === 'main';
+                    sessionReads.push(`${batch.includeTurns ? 'snapshot with turns' : 'snapshot without turns'} and ${transcript ? 'main' : 'no transcript'}`);
+                    return Response.json({ results: [{
+                        sessionId,
+                        detail: { status: 200, body: { session: createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, seq: 3 }) } },
+                        ...(batch.includeTurns ? { turns: { status: 200, body: { v: 1, sessionId, updatedAt: 1, turns: [] } } } : {}),
+                        ...(transcript ? { messages: { status: 200, body: page } } : {}),
+                    }] });
+                }
+            }
+            if (path === `/v1/sessions/${sessionId}/messages`) {
+                sessionReads.push('standalone first page');
+                return Response.json(page);
+            }
+            return createEmptyAccountBootstrapHttpResponse(path, init);
+        },
+    });
+    try {
+        await waitForHomeGovernance(() => expect(sessionReads.length).toBeGreaterThan(0));
+        expect(sessionReads).toEqual(['snapshot with turns and main']);
+        await waitForHomeGovernance(() => expect(storage.getState().sessionMessages[sessionId]?.isLoaded).toBe(true));
+        // Core readiness still waits on the held Profile: the route read ran beside it.
+        expect(storage.getState().isDataReady).toBe(false);
+        profile.resolve();
+        const restored = await restoring;
+        disposeHome = restored.dispose;
+        const { sync } = await import('./syncEngine');
+        await sync.awaitBootstrapForegroundAcquisition();
+        await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
+        // The destination body's read and the view's visibility find the Session and its transcript in place.
+        await expect(sync.ensureSessionVisibleForMessageRoute(sessionId, {
+            serverId: restored.serverId, includeTurnsProjection: true,
+        })).resolves.toMatchObject({ kind: 'available' });
+        sync.onSessionVisible(sessionId);
+        await sync.awaitBootstrapForegroundAcquisition();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(sessionReads).toEqual(['snapshot with turns and main']);
+        expect(storage.getState().sessionMessages[sessionId]?.messageIdsOldestFirst).toHaveLength(3);
+    } finally {
+        profile.resolve();
+        clearRouteAnchorSessionId(sessionId);
+        disposeHome ??= (await restoring).dispose;
+    }
+});

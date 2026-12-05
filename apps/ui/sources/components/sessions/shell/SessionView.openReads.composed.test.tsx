@@ -80,6 +80,12 @@ const linkedOpenMetadata = {
 };
 const linkedOpenTranscripts: Array<string | null> = [];
 
+// A cold deep link: the route's exact read and the sidebar row's lean read demand the same Session.
+let racedOpenId = 'cold-open-raced-row-read';
+let racedRouteRead = createDeferred<void>();
+let racedRowRead = createDeferred<void>();
+const racedOpenRequests: string[] = [];
+
 const revisitId = 'turn-marker-revisit';
 const jumpId = 'turn-marker-jump';
 const failedId = 'turn-marker-failed';
@@ -170,6 +176,30 @@ const runtime = installSessionPaneRuntimeTestHarness({
                         })),
                         hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
                     } },
+                }] });
+            }
+        }
+        if (url.pathname === '/v2/sessions/read-batch') {
+            const batch = JSON.parse(String(init?.body));
+            if (batch.sessionIds.length === 1 && batch.sessionIds[0] === racedOpenId) {
+                const transcript = url.searchParams.get('initialTranscript') === 'main';
+                racedOpenRequests.push(`${batch.includeTurns ? 'snapshot with turns' : 'snapshot without turns'} and ${transcript ? 'main' : 'no transcript'}`);
+                await (transcript ? racedRouteRead : racedRowRead).promise;
+                return Response.json({ results: [{
+                    sessionId: racedOpenId,
+                    detail: { status: 200, body: { session: createPlainSessionWithDisplayRecordFixture({ id: racedOpenId, seq: 3 }) } },
+                    ...(batch.includeTurns ? { turns: { status: 200, body: buildSessionTurnsProjectionV1({ sessionId: racedOpenId, updatedAt: 4001, turns: [{
+                        turnId: 'settled', status: 'completed', startedAt: 1, updatedAt: 4001, terminalAt: 4001,
+                        transcriptAnchors: { startUserMessageSeq: 1, finalAssistantMessageSeq: 2 },
+                    }] }) } } : {}),
+                    ...(transcript ? { messages: { status: 200, body: {
+                        messages: [3, 2, 1].map(seq => ({
+                            id: `message-${seq}`, seq, localId: null, sidechainId: null,
+                            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `Turn ${seq}` } } },
+                            createdAt: seq, updatedAt: seq,
+                        })),
+                        hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+                    } } } : {}),
                 }] });
             }
         }
@@ -303,6 +333,61 @@ it.each([
         await screen?.unmount();
         legendViewport.renderAllRows = false;
     }
+});
+
+function prepareRacedColdOpen(id: string) {
+    racedOpenId = id;
+    racedRouteRead = createDeferred<void>();
+    racedRowRead = createDeferred<void>();
+    racedOpenRequests.length = 0;
+    storage.getState().applyServerScopedSessionListRows(runtime.serverId, [
+        createSessionListRenderableSessionFixture({ id: racedOpenId, serverId: runtime.serverId, seq: 3 }),
+    ], { source: 'rowOnly', mode: 'append' });
+    expect(storage.getState().sessions[racedOpenId]).toBeUndefined();
+    const before = reads.length;
+    return () => reads.slice(before).filter(path => path.startsWith(`/v1/sessions/${racedOpenId}/messages`));
+}
+
+it('serves a list row that demands a cold Session from the route read already in flight', async () => {
+    const id = 'cold-open-raced-row-demand';
+    const serverId = runtime.serverId;
+    const messageGets = prepareRacedColdOpen(id);
+
+    const route = sync.ensureSessionVisibleForMessageRoute(id, { serverId, includeTurnsProjection: true });
+    const row = sync.ensureSessionVisibleForMessageRoute(id, { serverId, hydrateMessages: false });
+    await flushHookEffects({ cycles: 2, turns: 2 });
+    racedRouteRead.resolve();
+    // A row read of its own would settle here too; none is expected.
+    racedRowRead.resolve();
+    await expect(route).resolves.toMatchObject({ kind: 'available' });
+    await expect(row).resolves.toMatchObject({ kind: 'available' });
+    await waitForHomeGovernance(() => expect(storage.getState().sessionMessages[id]?.isLoaded).toBe(true));
+
+    expect(racedOpenRequests).toEqual(['snapshot with turns and main']);
+    expect(messageGets()).toEqual([]);
+});
+
+it('applies the route read\'s first page once when the Session is shown before that read settles', async () => {
+    const id = 'cold-open-raced-early-view';
+    const serverId = runtime.serverId;
+    const messageGets = prepareRacedColdOpen(id);
+
+    // The row read started first, so the route read is its own request and carries the first page.
+    const row = sync.ensureSessionVisibleForMessageRoute(id, { serverId, hydrateMessages: false });
+    const route = sync.ensureSessionVisibleForMessageRoute(id, { serverId, includeTurnsProjection: true });
+    await flushHookEffects({ cycles: 2, turns: 2 });
+    racedRowRead.resolve();
+    await expect(row).resolves.toMatchObject({ kind: 'available' });
+    // The row read published the Session, so its view mounts while the route read is still in flight.
+    sync.onSessionVisible(id);
+    await flushHookEffects({ cycles: 3, turns: 3 });
+    racedRouteRead.resolve();
+    await expect(route).resolves.toMatchObject({ kind: 'available' });
+    await waitForHomeGovernance(() => expect(storage.getState().sessionMessages[id]?.isLoaded).toBe(true));
+
+    expect(racedOpenRequests).toEqual(['snapshot without turns and no transcript', 'snapshot with turns and main']);
+    expect(messageGets()).toEqual([]);
+    expect(storage.getState().sessionMessages[id]?.messageIdsOldestFirst).toHaveLength(3);
 });
 
 it('opens a cold linked list row with one Session snapshot and no hosted transcript prefetch', async () => {

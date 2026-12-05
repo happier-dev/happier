@@ -115,6 +115,41 @@ afterEach(async () => {
 });
 
 describe('workspace tabs production composition', () => {
+    it.each([
+        { homes: 'the one Home that lists it', peer: false },
+        { homes: 'no Home while two list it', peer: true },
+    ])('publishes an unqualified Session deep link as route demand on $homes', async ({ peer }) => {
+        restoreBrowserLocks = installBrowserStorageLockBoundary();
+        installDisconnectedServerSocketBoundary();
+        const homes = await serveActionHomes({ homes: [
+            { key: 'home', serverUrl: 'https://workspace-deep-link.test', accountId: 'alice', currentAccount: true, settings: {} },
+            { key: 'peer', serverUrl: 'https://workspace-deep-link-peer.test', accountId: 'alice' },
+        ], route: () => undefined });
+        disposeHome = homes.dispose;
+        disconnectHome = await homes.restoreActiveConnection();
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { createSessionListRenderableSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        // A returning browser restores the Session's list membership before its body mounts.
+        for (const serverId of [homes.homes.home!.id, ...(peer ? [homes.homes.peer!.id] : [])]) {
+            storage.getState().applyServerScopedSessionListRows(serverId, [
+                createSessionListRenderableSessionFixture({ id: 'deep-linked', serverId }),
+            ], { source: 'ordinary', mode: 'append' });
+        }
+        expect(Object.values(storage.getState().ordinarySessionListMembershipByServerId).filter(ids => ids?.includes('deep-linked')))
+            .toHaveLength(peer ? 2 : 1);
+        route.pathname = '/session/deep-linked';
+        route.params = { id: 'deep-linked' };
+        window.history.replaceState(null, '', route.pathname);
+        const [{ WorkspaceProvider }, , , , , , { AppPaneProvider }, , catalogModule] = production;
+        const catalog = catalogModule.resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
+        const { getRouteAnchorSessionAddress } = await import('@/sync/domains/session/sessionSurfaceVisibility');
+        const screen = await renderScreen(<AppPaneProvider><WorkspaceProvider enabled catalog={catalog}>{null}</WorkspaceProvider></AppPaneProvider>);
+        try {
+            // The route's Home decision has one answer only for a sole Home; focus never breaks a tie.
+            expect(getRouteAnchorSessionAddress()).toEqual(peer ? null : { serverId: homes.homes.home!.id, sessionId: 'deep-linked' });
+        } finally { await screen.unmount(); }
+    });
+
     it.each([false, true])('retains an external app sidebar in the Inspector binding family through Session Search A to B to A (peer establishing: %s)', async peerEstablishing => {
         const fixturePluginId = 'acme.sidebar-continuity';
         const serverIdentityId = 'srv_sidebar_fixture';
