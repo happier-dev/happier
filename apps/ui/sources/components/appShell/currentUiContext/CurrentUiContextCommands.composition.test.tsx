@@ -125,6 +125,60 @@ afterEach(async () => {
 });
 
 describe('mounted current-context descendant commands', () => {
+    it.each(['desktop', 'phone'] as const)('offers draft Revert to agents only from the active %s editor', async layout => {
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://draft-revert.test', accountId: 'account-a' }],
+            route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const [{ TokenStorage }, { createDefaultActionExecutor }, { createImageAnnotator }, { AnnotatorPalette }, { StageAnnotateActions }] = await Promise.all([
+            import('@/auth/storage/tokenStorage'), import('@/sync/ops/actions/defaultActionExecutor'),
+            import('@/components/ui/media/annotation/annotatorStore'), import('@/components/ui/media/annotation/AnnotatorPalette'),
+            import('@/components/ui/media/stage/MediaStageAnnotate'),
+        ]);
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        const executor = createDefaultActionExecutor();
+        const image = { width: 100, height: 100, scale: 1 };
+        const mark = { id: 'draft-mark', kind: 'step', at: { x: 10, y: 10 }, color: 'blue', size: 's' } as const;
+        const annotator = createImageAnnotator({ source: { uri: 'blob:draft', ...image }, initial: { v: 1, image, marks: [mark] } });
+        function Editor() {
+            const [capsule, setCapsule] = React.useState<React.ComponentProps<typeof StageAnnotateActions>['capsule']>('editing');
+            const anchorRef = React.useRef<View>(null);
+            return layout === 'phone' ? <AnnotatorPalette annotator={annotator} layout="phone" surface="glass" />
+                : <StageAnnotateActions annotator={annotator} capsule={capsule} onCapsule={setCapsule}
+                    done={{ busy: false, onPress: () => {}, anchorRef }} onDiscard={() => {}} phone={false} />;
+        }
+        const tree = (active: boolean) => <InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <Publication />
+                <PluginSurfaceFocusEligibilityProvider active={active} currentUiContextActive={active}><Editor /></PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>;
+        const screen = await renderScreen(tree(true));
+        const findRevert = () => reader!.readCurrentUiContext()!.commands.find(command => command.title === t('files.annotate.revert'));
+        const invoke = (commandId: string) => executor.execute('ui.current_context.command.invoke', { commandId }, { surface: 'agent' });
+        try {
+            expect(await executor.execute('ui.current_context.read', {}, { surface: 'agent' })).toMatchObject({ ok: true });
+            expect(screen.findHostByTestId(layout === 'phone' ? 'annotator-revert' : 'media-stage-annotate-revert')).toBeTruthy();
+            const command = findRevert();
+            expect(command).toBeDefined();
+            await screen.update(tree(false));
+            expect(findRevert()).toBeUndefined();
+            expect(await invoke(command!.id)).toMatchObject({ ok: false });
+            expect(annotator.store.getState().document.marks).toEqual([mark]);
+            await screen.update(tree(true));
+            await act(async () => { expect(await invoke(findRevert()!.id)).toMatchObject({ ok: true }); });
+            expect(annotator.store.getState().document.marks).toEqual([]);
+            expect(findRevert()).toBeUndefined();
+            await act(async () => {
+                if (layout === 'desktop') screen.pressByTestId('media-stage-annotate-undo-revert');
+                else annotator.undo();
+            });
+            expect(annotator.store.getState().document.marks).toEqual([mark]);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each(['home', 'session', 'header', 'info', 'cancel', 'unavailable', 'missing', 'leave', 'same-id-different-home'] as const)('chooses another scoped Session for an Ask command from %s and invokes only its mounted presenter', async origin => {
         const headerMetadata = createSessionMetadataHttpBoundary(() => getStorage().getState().sessions);
         const sessionReads = createSessionReadBatchHttpBoundary(request => {

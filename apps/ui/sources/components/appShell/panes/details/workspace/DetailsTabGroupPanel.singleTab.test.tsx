@@ -452,16 +452,20 @@ describe('DetailsTabGroupPanel with one tab (lab session-D)', () => {
 
     const withStrip = await render(true);
     expect(withStrip.findAllHostsByTestId('strip-tab-peek')).toHaveLength(1);
-    const [stripPanel] = hostsWithNativeId(withStrip, 'details-group_1-panel-peek');
+    const stripTab = withStrip.findHostByTestId('strip-tab-peek')!;
+    const tabId = stripTab.props.nativeID;
+    const panelId = stripTab.props['aria-controls'];
+    expect(tabId).toBeTruthy();
+    expect(panelId).toBeTruthy();
+    const [stripPanel] = hostsWithNativeId(withStrip, panelId);
     expect(stripPanel!.props.role).toBe('tabpanel');
-    expect(stripPanel!.props['aria-labelledby']).toBe('details-group_1-tab-peek');
-    expect(hostsWithNativeId(withStrip, 'details-group_1-tab-peek').length).toBeGreaterThan(0);
+    expect(stripPanel!.props['aria-labelledby']).toBe(tabId);
     await withStrip.unmount();
 
     const withoutStrip = await render(false);
     expect(withoutStrip.findAllHostsByTestId('strip-tab-peek')).toHaveLength(0);
-    expect(hostsWithNativeId(withoutStrip, 'details-group_1-tab-peek')).toHaveLength(0);
-    const [bare] = hostsWithNativeId(withoutStrip, 'details-group_1-panel-peek');
+    expect(hostsWithNativeId(withoutStrip, tabId)).toHaveLength(0);
+    const [bare] = hostsWithNativeId(withoutStrip, panelId);
     expect(bare).toBeDefined();
     expect(bare!.props.role).toBeUndefined();
     expect(bare!.props['aria-labelledby']).toBeUndefined();

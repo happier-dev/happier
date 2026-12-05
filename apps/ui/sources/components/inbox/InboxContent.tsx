@@ -4,7 +4,7 @@ import { useInboxEmptyFocusRequest } from '@/activity/source/pendingNavigationRu
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { MachineVitalsNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { happierPageTextMetrics, type HappierSceneId } from '@happier-dev/plugin-ui/presentation';
-import { Platform, Pressable, View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { InboxRowSelectionScope, InboxSelectionBar, useInboxSelection } from './InboxSelection';
 import { SelectionActionBarReserve } from '@/components/ui/selection/SelectionActionBar';
@@ -629,15 +629,15 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
 
                     {!page && updatesCount > 0 ? (
                         <View style={needsYouSections.length > 0 ? styles.moreLines : undefined}>
-                            <Pressable
+                            <HappierPressable
                                 testID="inbox.popover.updates"
                                 accessibilityRole="button"
-                                onPress={props.onOpenInbox}
+                                onPress={() => props.onOpenInbox?.()}
                                 style={({ pressed }) => [styles.moreLine, pressed ? styles.sectionActionPressed : null]}
                             >
                                 <Text style={styles.moreLabel}>{t('inbox.work.popover.updates', { count: updatesCount })}</Text>
                                 <Icon name="caret-right" size={14} color={theme.colors.text.tertiary} />
-                            </Pressable>
+                            </HappierPressable>
                         </View>
                     ) : null}
 

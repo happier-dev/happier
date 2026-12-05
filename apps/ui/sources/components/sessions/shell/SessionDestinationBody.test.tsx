@@ -369,7 +369,7 @@ describe('bare Session Details address', () => {
                 expect(state?.isOpen).toBe(true);
                 const selected = state?.tabs.find(tab => tab.key === state.activeTabKey);
                 expect(selected?.title).toBe('retained.txt');
-                const panelId = detailsTabPanelNativeId(state!.focusedGroupId!, selected!.key);
+                const panelId = detailsTabPanelNativeId(pane!.scopeId, state!.focusedGroupId!, selected!.key);
                 const container = warmScreen.findHostByTestId(phone ? 'session-details-screen' : 'multi-pane-details-docked');
                 // The phone puts the retained file's tab controls in its own header.
                 const visiblePanels = container?.findAll(node => typeof node.type === 'string'

@@ -28,7 +28,7 @@ import { readSessionChooserPage } from '@/components/sessions/selection/readSess
 import { SessionChooser } from '@/components/sessions/selection/SessionChooser';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 
-import { AnnotatorHistoryButtons } from '../annotation/AnnotatorPalette';
+import { AnnotatorHistoryButtons, useAnnotatorRevertCommand } from '../annotation/AnnotatorPalette';
 import type { ImageAnnotator } from '../annotation/annotatorStore';
 import { useImageAnnotator, useImageAnnotatorState } from '../annotation/useImageAnnotator';
 import type { StageAnnotationSession } from './useMediaStageAnnotation';
@@ -145,6 +145,7 @@ export function StageAnnotateActions(
     revertedAt.current = annotator.store.getState().revision;
     onCapsule('reverted');
   }, [annotator, onCapsule]);
+  const revertLabel = useAnnotatorRevertCommand(!props.phone && capsule === 'editing' && canRevert, revert);
   const undoRevert = React.useCallback(() => {
     revertedAt.current = null;
     annotator.undo();
@@ -193,7 +194,7 @@ export function StageAnnotateActions(
           ) : (
             <HappierPressable
               accessibilityRole="button"
-              accessibilityLabel={t('files.annotate.revert')}
+              accessibilityLabel={revertLabel}
               disabled={!canRevert}
               onPress={revert}
               testID="media-stage-annotate-revert"
@@ -201,7 +202,7 @@ export function StageAnnotateActions(
             >
               <Icon name="arrow-counter-clockwise" size={ENTRY_ICON_SIZE} color={theme.colors.text.secondary} />
               <Text variant="body" emphasis="medium" style={{ color: theme.colors.text.secondary }}>
-                {t('files.annotate.revert')}
+                {revertLabel}
               </Text>
             </HappierPressable>
           )}

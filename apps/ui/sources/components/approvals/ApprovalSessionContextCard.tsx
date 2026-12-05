@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierSkeletonBlock, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
@@ -19,7 +19,7 @@ import {
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { t } from '@/text';
 import { SessionContextChips } from '@/components/sessions/context/SessionContextChips';
-import { Icon } from '@/components/ui/icons/Icon';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { readApprovalSessionEndpointLabels } from './approvalEndpointLabels';
@@ -171,18 +171,19 @@ export const ApprovalSessionContextCard = React.memo(function ApprovalSessionCon
                 </View>
 
                 {!guard && props.session?.id ? (
-                    <Pressable
+                    <IconButton
                         testID="approvals.open-session"
-                        accessibilityRole="button"
                         accessibilityLabel={t('runs.openSession')}
+                        iconName="arrow-square-out"
+                        size={32}
+                        iconSize={16}
+                        surfaceRadius={10}
+                        tone="primary"
                         onPress={() => router.push(buildScopedSessionRouteHref({
                             sessionId: props.session!.id,
                             serverId: props.serverId,
                         }))}
-                        style={({ pressed }) => [styles.openButton, pressed && styles.openButtonPressed]}
-                    >
-                        <Icon name="arrow-square-out" size={16} color={theme.colors.text.primary} />
-                    </Pressable>
+                    />
                 ) : null}
             </View>
 
@@ -232,18 +233,5 @@ const styles = StyleSheet.create((theme) => ({
         fontSize: 13,
         color: theme.colors.text.secondary,
         lineHeight: 18,
-    },
-    openButton: {
-        width: 32,
-        height: 32,
-        borderRadius: 10,
-        alignItems: 'center',
-        justifyContent: 'center',
-        borderWidth: 1,
-        borderColor: theme.colors.border.default,
-        backgroundColor: theme.colors.surface.base,
-    },
-    openButtonPressed: {
-        backgroundColor: theme.colors.surface.pressedOverlay,
     },
 }));

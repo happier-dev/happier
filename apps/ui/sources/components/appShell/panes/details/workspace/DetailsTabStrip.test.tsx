@@ -280,11 +280,7 @@ describe('DetailsTabStrip chrome absorption for browser-view tabs', () => {
             accessibilityState: { selected: false },
             'aria-selected': false,
         });
-        expect(screen.findByTestId('tab-browser-view_bs_bv')?.props).toMatchObject({
-            tabIndex: 0,
-            nativeID: 'details-group_1-tab-browser-view_bs_bv',
-            'aria-controls': 'details-group_1-panel-browser-view_bs_bv',
-        });
+        expect(screen.findByTestId('tab-browser-view_bs_bv')?.props.tabIndex).toBe(0);
         expect(screen.findByTestId('tab-file_readme')?.props.tabIndex).toBe(-1);
     });
 

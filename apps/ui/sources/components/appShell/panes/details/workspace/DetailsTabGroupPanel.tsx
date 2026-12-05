@@ -75,6 +75,7 @@ const stylesheet = StyleSheet.create((theme) => ({
 }));
 
 const DetailsTabSurface = React.memo((props: Readonly<{
+    paneScopeId: string;
     groupId: string;
     tabKey: string;
     publishTitle: (key: string, title: string | null | undefined) => void;
@@ -95,16 +96,17 @@ const DetailsTabSurface = React.memo((props: Readonly<{
                 accessibilityElementsHidden: !props.isActive,
                 importantForAccessibility: props.isActive ? ('auto' as const) : ('no-hide-descendants' as const),
             };
+    const labelledBy = props.stripShown ? detailsTabNativeId(props.paneScopeId, props.groupId, props.tabKey) : undefined;
 
     return (
         <AccessibleTabPanelView
             entering={props.replacing ? REPLACED_TAB_ENTERING : undefined}
-            nativeID={detailsTabPanelNativeId(props.groupId, props.tabKey)}
+            nativeID={detailsTabPanelNativeId(props.paneScopeId, props.groupId, props.tabKey)}
             // A tab panel only where its strip draws the tab: without the strip (a phone, a folded one-tab
             // group) the reference would name nothing; the tab's own page header names it there (C77 F3).
             role={props.stripShown ? 'tabpanel' : undefined}
-            accessibilityLabelledBy={props.stripShown ? detailsTabNativeId(props.groupId, props.tabKey) : undefined}
-            aria-labelledby={props.stripShown ? detailsTabNativeId(props.groupId, props.tabKey) : undefined}
+            accessibilityLabelledBy={labelledBy}
+            aria-labelledby={labelledBy}
             {...(Platform.OS === 'web' && !props.isActive ? { inert: true } : {})}
             pointerEvents={props.isActive ? 'auto' : 'none'}
             // Every retained tab fills the group on its own layer; stacked as flex siblings they split
@@ -392,6 +394,7 @@ export const DetailsTabGroupPanel = React.memo((props: DetailsTabGroupPanelProps
                         return (
                             <DetailsTabSurface
                                 key={tab.key}
+                                paneScopeId={props.pane.scopeId}
                                 groupId={props.group.id}
                                 tabKey={tab.key}
                                 publishTitle={publishTitle}

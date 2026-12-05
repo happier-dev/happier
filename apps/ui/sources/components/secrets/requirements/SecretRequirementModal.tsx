@@ -416,43 +416,31 @@ export function SecretRequirementModal(props: SecretRequirementModalProps) {
                                 rowKind="item"
                                 popoverBoundaryRef={null}
                                 popoverPortalWebTarget="body"
-                                trigger={({ open, toggle }) => (
-                                    <View
-                                        style={[
-                                            open ? shadowLevelStyle(theme.colors.shadowLevels[4]) : null,
-                                            {
-                                                borderRadius: 12,
-                                                borderBottomLeftRadius: open ? 0 : 12,
-                                                borderBottomRightRadius: open ? 0 : 12,
-                                                backgroundColor: open
-                                                    ? (theme.dark ? theme.colors.surface.elevated : theme.colors.surface.inset)
-                                                    : theme.colors.surface.base,
-                                            },
-                                        ]}
-                                    >
-                                        <Item
-                                            selected={false}
-                                            title={activeEnvVarName}
-                                            icon={<Icon name="key" size={24} color={theme.colors.text.secondary} />}
-                                            rightElement={(
-                                                <Icon
-                                                    name={open ? 'caret-up' : 'caret-down'}
-                                                    size={20}
-                                                    color={theme.colors.text.secondary}
-                                                />
-                                            )}
-                                            showChevron={false}
-                                            showDivider={false}
-                                            onPress={toggle}
-                                            pressableStyle={{
-                                                borderRadius: 12,
-                                                borderBottomLeftRadius: open ? 0 : 12,
-                                                borderBottomRightRadius: open ? 0 : 12,
-                                                overflow: 'hidden',
-                                            }}
-                                        />
-                                    </View>
-                                )}
+                                triggerWrapperStyle={[
+                                    showEnvVarDropdown ? shadowLevelStyle(theme.colors.shadowLevels[4]) : null,
+                                    {
+                                        borderRadius: 12,
+                                        borderBottomLeftRadius: showEnvVarDropdown ? 0 : 12,
+                                        borderBottomRightRadius: showEnvVarDropdown ? 0 : 12,
+                                        backgroundColor: showEnvVarDropdown
+                                            ? (theme.dark ? theme.colors.surface.elevated : theme.colors.surface.inset)
+                                            : theme.colors.surface.base,
+                                    },
+                                ]}
+                                itemTrigger={{
+                                    title: activeEnvVarName,
+                                    icon: <Icon name="key" size={24} color={theme.colors.text.secondary} />,
+                                    showSelectedDetail: false,
+                                    itemProps: {
+                                        showDivider: false,
+                                        pressableStyle: {
+                                            borderRadius: 12,
+                                            borderBottomLeftRadius: showEnvVarDropdown ? 0 : 12,
+                                            borderBottomRightRadius: showEnvVarDropdown ? 0 : 12,
+                                            overflow: 'hidden',
+                                        },
+                                    },
+                                }}
                                 items={secretEnvVarNames.map((name) => ({
                                     id: name,
                                     title: name,

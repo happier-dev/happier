@@ -209,7 +209,7 @@ function PhonePalette(props: Readonly<{ annotator: ImageAnnotator }>) {
               ))}
             </View>
             <PaletteDivider />
-            <PhoneRevertButton annotator={annotator} />
+            <PhoneRevertButton annotator={annotator} visible={!keyboardUp} />
           </ScrollView>
           <ScrollEdgeFades color={theme.colors.surface.base} size={theme.space.s24} edges={fades.visibility} />
         </View>
@@ -246,19 +246,29 @@ function PhoneColorRow(props: Readonly<{ annotator: ImageAnnotator; visible: boo
   );
 }
 
+/** Publish the same draft operation as the visible button, through the mounted editor's command scope. */
+export function useAnnotatorRevertCommand(available: boolean, revert: () => void): string {
+  const title = t('files.annotate.revert');
+  useCurrentUiContextLocalCommands(available ? [{ key: 'revert', title, invoke: revert }] : [],
+    { contextKey: 'annotator-draft' });
+  return title;
+}
+
 /** Reopened marks have no undo history, so a phone keeps the way back to the original at the row's end. */
-function PhoneRevertButton(props: Readonly<{ annotator: ImageAnnotator }>) {
+function PhoneRevertButton(props: Readonly<{ annotator: ImageAnnotator; visible: boolean }>) {
   const { annotator } = props;
   const canRevert = useImageAnnotatorState(annotator, (state) => !isEmptyEdit(state.document));
+  const revert = () => { annotator.apply([{ kind: 'reset' }]); };
+  const label = useAnnotatorRevertCommand(canRevert && props.visible, revert);
   return (
     <IconButton
       variant="plain"
       size={PHONE_TOOL_SIZE}
       iconSize={PHONE_GLYPH_SIZE}
       iconName="arrow-counter-clockwise"
-      accessibilityLabel={t('files.annotate.revert')}
+      accessibilityLabel={label}
       disabled={!canRevert}
-      onPress={() => annotator.apply([{ kind: 'reset' }])}
+      onPress={revert}
       testID="annotator-revert"
     />
   );

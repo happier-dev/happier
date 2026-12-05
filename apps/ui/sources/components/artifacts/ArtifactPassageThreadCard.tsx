@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Pressable, View } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierThreadMessage } from '@happier-dev/plugin-ui/components';
 import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
@@ -23,7 +23,7 @@ import { ArtifactPassageThreadReply } from './ArtifactPassageThreadReply';
 import type { ArtifactActionsClient } from './artifactActionsClient';
 import { ArtifactEditProposal, type AdmittedDocRead } from './ArtifactEditProposal';
 import { readDocPassageThreadQuote, type DocPassageMarginThread } from './docPassageMargin';
-import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PRESS_FEEDBACK_V1, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { artifactViewRoute } from './artifactBrowserModel';
 import { docProposalSelections } from './docProposalSelection';
@@ -158,12 +158,12 @@ export function ArtifactPassageThreadCard(
       ]}
     >
       <View style={styles.quoteRow}>
-        <Pressable
+        <HappierPressable
           testID={`${testID}.focus`}
           accessibilityRole="button"
-          accessibilityState={{ selected: props.focused }}
+          selected={props.focused}
           onPress={props.onFocus}
-          style={styles.quotePress}
+          style={({ pressed }) => [styles.quotePress, pressed && { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle }]}
         >
           <Icon
             name="quotes"
@@ -183,7 +183,7 @@ export function ArtifactPassageThreadCard(
               {t('artifacts.browser.passage.changed')}
             </Text>
           ) : null}
-        </Pressable>
+        </HappierPressable>
         <HappierPressable
           testID={`${testID}.open`}
           accessibilityRole="link"
@@ -191,7 +191,7 @@ export function ArtifactPassageThreadCard(
           onPress={props.onOpen}
           style={({ pressed }) => [
             styles.open,
-            pressed ? { opacity: 0.6 } : null,
+            pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacity } : null,
           ]}
         >
           <Icon
@@ -209,7 +209,8 @@ export function ArtifactPassageThreadCard(
           })}
         </Text>
       ) : null}
-      <Pressable onPress={props.onFocus} accessible={false}>
+      <HappierPressable onPress={props.onFocus} tabIndex={-1}
+        style={({ pressed }) => pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null}>
       <HappierThreadMessage
         startsGroup
         space={theme.space}
@@ -235,12 +236,12 @@ export function ArtifactPassageThreadCard(
         <DiscussionMessageContent message={root} serverId={root.messageRef.discussion.serverId}
           resolveAccountLabel={resolveAccountLabel} resolveSessionLabel={resolveSessionLabel} textStyle={styles.text} />
       </HappierThreadMessage>
-      </Pressable>
+      </HappierPressable>
       {latestReply ? (
-        <Pressable
+        <HappierPressable
           testID={`${testID}.reply`}
           onPress={props.onOpen}
-          style={styles.replyRow}
+          style={({ pressed }) => [styles.replyRow, pressed && { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle }]}
         >
           <DiscussionSpeakerFace message={latestReply} serverId={serverId} viewerAccountId={props.viewerAccountId}
             agentId={readAgentId(latestReply)} size={16} markSize={ICON_SIZE.sm} testID={(kind) => `${testID}.reply.face-${kind}`} />
@@ -255,7 +256,7 @@ export function ArtifactPassageThreadCard(
             <DiscussionMessageContent message={latestReply} serverId={serverId}
               resolveAccountLabel={resolveAccountLabel} resolveSessionLabel={resolveSessionLabel} textStyle={styles.text} />
           </View>
-        </Pressable>
+        </HappierPressable>
       ) : null}
       {props.waitingApprovalId ? <DiscussionWaitingApprovalCard approvalId={props.waitingApprovalId} serverId={serverId}
         returnHref={artifactViewRoute(thread.passage.ref.artifactId)} /> : null}

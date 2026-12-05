@@ -35,12 +35,16 @@ export type DetailsTabStripProps = Readonly<{
     testIds?: DetailsTabStripTestIds;
 }>;
 
-export function detailsTabNativeId(groupId: string, tabKey: string): string {
-    return `details-${toTestIdSafeValue(groupId)}-tab-${toTestIdSafeValue(tabKey)}`;
+export function detailsTabNativeId(paneScopeId: string | undefined, groupId: string, tabKey: string): string {
+    return detailsAriaId('tab', paneScopeId, groupId, tabKey);
 }
 
-export function detailsTabPanelNativeId(groupId: string, tabKey: string): string {
-    return `details-${toTestIdSafeValue(groupId)}-panel-${toTestIdSafeValue(tabKey)}`;
+export function detailsTabPanelNativeId(paneScopeId: string | undefined, groupId: string, tabKey: string): string {
+    return detailsAriaId('panel', paneScopeId, groupId, tabKey);
+}
+
+function detailsAriaId(kind: 'tab' | 'panel', paneScopeId: string | undefined, groupId: string, tabKey: string): string {
+    return `details:${kind}:${encodeURIComponent(paneScopeId ?? '')}:${encodeURIComponent(groupId)}:${encodeURIComponent(tabKey)}`;
 }
 
 function detailsTabDestinationRef(tab: DetailsTabState, sessionId: string, serverId: string | null | undefined): DestinationRef {
@@ -136,8 +140,8 @@ export const DetailsTabStrip = React.memo((props: DetailsTabStripProps) => {
         resolveTabPresentation={props.resolveTabPresentation}
         unsavedTabKeys={props.unsavedTabKeys}
         testIds={props.testIds}
-        tabNativeId={(key) => detailsTabNativeId(props.group.id, key)}
-        panelNativeId={(key) => detailsTabPanelNativeId(props.group.id, key)}
+        tabNativeId={(key) => detailsTabNativeId(props.paneScopeId, props.group.id, key)}
+        panelNativeId={(key) => detailsTabPanelNativeId(props.paneScopeId, props.group.id, key)}
         renderLeadingIcon={renderLeadingIcon}
         wrapTab={wrapTab}
     />;
