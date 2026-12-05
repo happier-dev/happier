@@ -238,7 +238,7 @@ function UsagePageDocument(props: UsagePageDocumentProps) {
     : undefined, [admittedContext]);
   const inventoryQuery = props.sessionId === undefined ? admittedQuery : undefined;
   const readyItems = layout.state.status === 'ready' ? layout.state.items : null;
-  // Cards the shown view leaves out (Plans with no plan connected) are not part of the batch's cohort.
+  // Folded frames leave the visible cohort. The reads behind their fold can stay admitted.
   const [placementOmissions, setPlacementOmissions] = React.useState<Readonly<{
     items: typeof readyItems;
     omitted: readonly string[];
@@ -367,24 +367,26 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     const shownIds = new Set(flattenWidgetLayoutWidgetsV1(shownLayout.state.items).map(row => row.instance.id));
     return rows.filter(row => !shownIds.has(row.instance.id)).map(row => row.instance.id);
   }, [shownLayout, layout, rows]);
+  const foldedProjections = React.useMemo(() => holdsLimits && plansFold === 'noProjection'
+    ? instances.filter(card => card.definition.kind === 'builtin' && card.definition.id === 'usage_projections')
+    : [], [holdsLimits, plansFold, instances]);
   const { onOmittedWidgets } = props;
   React.useLayoutEffect(() => {
-    onOmittedWidgets(omittedIds, absent.map(entry => entry.card.id));
-  }, [onOmittedWidgets, omittedIds, absent]);
+    // Limits alone can show a pace from the current snapshot. Keep the history read that folded Projections.
+    onOmittedWidgets(omittedIds, [...absent.map(entry => entry.card.id), ...foldedProjections.map(card => card.id)]);
+  }, [onOmittedWidgets, omittedIds, absent, foldedProjections]);
   const dependencyReasons = React.useMemo((): readonly UsagePageDetailReason[] => [
     ...allocationDetails,
     ...instances.flatMap(card => {
       const dependency = dependencies.get(card.id);
       return dependency ? [{ card, reason: usagePageDependencyReason(dependency) }] : [];
     }),
-    ...(holdsLimits && plansFold === 'noProjection' ? instances.flatMap(card =>
-      card.definition.kind === 'builtin' && card.definition.id === 'usage_projections'
-        ? [{ card, reason: t('usage.board.plans.projectionsNoneConnected') }] : []) : []),
+    ...foldedProjections.map(card => ({ card, reason: t('usage.board.plans.projectionsNoneConnected') })),
     ...absent.flatMap(({ card, reason: absence }) => {
       const reason = usagePagePlacementAbsenceReason(absence);
       return reason ? [{ card, reason }] : [];
     }),
-  ], [instances, dependencies, absent, holdsLimits, plansFold, allocationDetails]);
+  ], [instances, dependencies, absent, foldedProjections, allocationDetails]);
   const { facts, agentIds: resultAgents } = pageRead;
   const outcomesOwnUnreachable = absent.some(({ reason }) => typeof reason !== 'string' && reason.kind === 'unreachable');
   const filterSlices = React.useMemo(() => pageRead.filterFallback ?? [], [pageRead.filterFallback]);
