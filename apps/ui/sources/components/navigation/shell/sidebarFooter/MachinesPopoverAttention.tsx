@@ -169,9 +169,9 @@ function MachineNeedsYouReadings(props: Readonly<{ entry: MachineAttentionEntry;
     );
 }
 
-/** The newest thing the guard did since this device last opened the popover, if any. */
 type LatestGuardAction = Readonly<{ entry: MachineAttentionEntry; action: MachineResourceAutomaticActionV1 }>;
 
+/** The newest thing the guard did since this device last opened the popover, if any. */
 export function selectLatestGuardAction(entries: readonly MachineAttentionEntry[], guardSeenAt: number): LatestGuardAction | null {
     let latestEntry: MachineAttentionEntry | undefined;
     let latestAction: MachineResourceAutomaticActionV1 | undefined;

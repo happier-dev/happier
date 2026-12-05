@@ -620,12 +620,12 @@ const MachinesOfflineFold = React.memo(function MachinesOfflineFold(props: Reado
     );
 });
 
-/** Search (round 3 a5): the search field takes the whole head row; closing it brings the counts back. */
 const PopoverRefreshIndicator = React.memo(function PopoverRefreshIndicator({ keys }: Readonly<{ keys: readonly MachineResourceKey[] }>) {
     const refreshing = useMachineResourceRefreshing(keys);
     return refreshing ? <ActivitySpinner testID="sidebar-machines-refreshing" size="small" /> : null;
 });
 
+/** Search (round 3 a5): the search field takes the whole head row; closing it brings the counts back. */
 function MachinesPopoverSearch(props: Readonly<{ value: string; onChangeText: (value: string) => void; onClose: () => void;
     filterButton: React.ReactNode }>) {
     const inputRef = React.useRef<TextInput>(null);
