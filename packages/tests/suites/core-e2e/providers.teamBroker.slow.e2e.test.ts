@@ -36,8 +36,11 @@ async function action(account: Account, actionId: ActionId, input: unknown) {
   return result.result;
 }
 
-it('answers through the custodian’s brokered custom Responses connection for a different Account', async () => {
-  const testDir = run.testDir('custom-responses');
+it.each([
+  { placement: 'machine', description: 'answers through the custodian’s brokered custom Responses connection for a different Account' },
+  { placement: 'pool', description: 'selects the highest-priority eligible Pool broker for the requester and refuses an outsider' },
+] as const)('$description', async ({ placement }) => {
+  const testDir = run.testDir(placement);
   const agentTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex } as const;
   const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
   const deliveryMode = 'brokered';
@@ -100,7 +103,24 @@ it('answers through the custodian’s brokered custom Responses connection for a
   const native = { env: { HAPPIER_CODEX_PATH: executable, HAPPIER_CODEX_APP_SERVER_BIN: executable,
     HAPPIER_CODEX_BACKEND_MODE: 'appServer' } };
   const primary = await fixture.enrollDaemon(owner, native);
-  const worker = await fixture.enrollDaemon(member, native);
+  const worker = await fixture.enrollDaemon(placement === 'pool' ? owner : member, native);
+  let brokerPlacement: { kind: 'machine'; machineId: string } | { kind: 'machine_pool'; poolId: string } =
+    { kind: 'machine', machineId: primary.target.machineId };
+  if (placement === 'pool') {
+    const poolId = randomUUID();
+    await action(owner, 'machines.pools.create', { poolId, name: 'Broker priority fixture',
+      audience: { kind: 'team', teamId: team.id }, members: [
+        { machineId: primary.target.machineId, priorityTier: 1, enabled: true },
+        { machineId: worker.target.machineId, priorityTier: 0, enabled: true },
+      ],
+    });
+    brokerPlacement = { kind: 'machine_pool', poolId };
+    const principal = { kind: 'team', teamId: team.id };
+    expect(await action(owner, 'machines.access.grant.set', { ...worker.target, principal, level: 'admin' }))
+      .toMatchObject({ kind: 'saved' });
+    const prepared = await owner.executeAsPerson('machines.access.prepareKeys', worker.target);
+    expect(prepared).toMatchObject({ ok: true, result: { kind: 'prepared' } });
+  }
 
   const { secretId } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(await action(owner, 'secrets.create', {
     name: 'Synthetic Team Provider credential', kind: 'apiKey', value: providerKey,
@@ -119,6 +139,10 @@ it('answers through the custodian’s brokered custom Responses connection for a
   });
   await configureProvider('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine',
     enabled: true, connectionId, machineId: primary.target.machineId });
+  if (placement === 'pool') {
+    await configureProvider('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine',
+      enabled: true, connectionId, machineId: worker.target.machineId });
+  }
   const described = DaemonProviderConnectionsDescribeResponseV1Schema.parse(await action(owner, 'providers.connections.describe', {
     connectionId, machineId: primary.target.machineId,
   }));
@@ -130,7 +154,7 @@ it('answers through the custodian’s brokered custom Responses connection for a
     source: { v: 1, kind: 'provider_connection', connectionId, connectionSecurityFingerprint: offer.connectionSecurityFingerprint,
       credentialSlotId: offer.credentialSlotId },
     deliveryPolicy: { preferredAllowedModes: [deliveryMode] },
-    brokerPlacement: { kind: 'machine', machineId: primary.target.machineId }, sessionUsePolicy: 'team_context_required',
+    brokerPlacement, sessionUsePolicy: 'team_context_required',
     requestPolicy: null, allMembersAllowedRoutes: [deliveryMode], groupGrants: [], memberGrants: [], usageLimits: [],
   }));
   const spawnOptions = { executionTarget: worker.target, directory: { kind: 'path', path: worker.workspaceDir },
@@ -177,14 +201,23 @@ it('answers through the custodian’s brokered custom Responses connection for a
   await waitForAssistantMessageContaining({ baseUrl, token, sessionId, secret: crypto.selectedSecret,
     encryptionVariant: crypto.selectedUsesDataKeyVariant ? 'dataKey' : 'legacy', requiredSubstring: expectedReply, timeoutMs: 45_000 });
   expect(upstreamRequests).toEqual([{ model: modelId, selectedPrompt: true }]);
-  await waitFor(async () => {
-    const usage = TeamCredentialUsageQueryResultV1Schema.parse(await action(owner, 'teams.credentials.usage.query', {
-      resourceId: resource.id, startMs, endMs: Date.now(), breakdown: 'broker_machine',
-    }));
-    if (usage.coverage.requestAdmissionCount === 0) return false;
-    expect(usage).toMatchObject({ coverage: { requestAdmissionCount: 1 }, breakdown: [{
-      key: primary.target.machineId, totals: { requestCount: 1 },
-    }] });
-    return true;
-  }, { context: 'Home attributes the request to the custodian broker', timeoutMs: 30_000 });
+  async function expectUsage(breakdown: 'broker_machine' | 'member', key: string) {
+    await waitFor(async () => {
+      const usage = TeamCredentialUsageQueryResultV1Schema.parse(await action(owner, 'teams.credentials.usage.query', {
+        resourceId: resource.id, startMs, endMs: Date.now(), breakdown,
+      }));
+      if (usage.coverage.requestAdmissionCount === 0) return false;
+      expect(usage).toMatchObject({ coverage: { requestAdmissionCount: 1 }, breakdown: [{ key, totals: { requestCount: 1 } }] });
+      return true;
+    }, { context: `Home attributes the request by ${breakdown}`, timeoutMs: 30_000 });
+  }
+  await expectUsage('broker_machine', (placement === 'pool' ? worker : primary).target.machineId);
+  if (placement === 'pool') {
+    await expectUsage('member', memberId);
+    const outsider = await fixture.createAccount('provider-outsider');
+    expect(await outsider.execute('teams.credentials.entitled.list', { teamId: team.id,
+      resourceId: resource.id, executionMachineId: worker.target.machineId, application }))
+      .toMatchObject({ ok: false, errorCode: 'not_found_or_not_visible' });
+    expect(upstreamRequests).toHaveLength(1);
+  }
 }, 0);
