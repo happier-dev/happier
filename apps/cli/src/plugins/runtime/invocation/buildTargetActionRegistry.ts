@@ -659,7 +659,6 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     }),
                 ),
                 value: input.input,
-                ...(input.requesterAccountId !== undefined ? { requesterAccountId: input.requesterAccountId } : {}),
                 ...(admittedPurposeTarget ? { admittedPurposeTarget } : {}),
                 ...(admittedTeamPrincipal ? { admittedTeamPrincipal } : {}),
                 ...(params.resolveOptionalAccess
@@ -703,7 +702,6 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     }),
                 ),
                 value: input.input,
-                ...(input.requesterAccountId !== undefined ? { requesterAccountId: input.requesterAccountId } : {}),
                 ...(input.admittedPurposeTarget ? { admittedPurposeTarget: input.admittedPurposeTarget } : {}),
                 ...(input.admittedTeamPrincipal ? { admittedTeamPrincipal: input.admittedTeamPrincipal } : {}),
                 ...(params.resolveOptionalAccess
