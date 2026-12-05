@@ -104,7 +104,7 @@ export function MachineOverview(props: MachinePageTabBodyProps) {
         <React.Activity mode={vitalsPresented ? 'visible' : 'hidden'}>
             <MachineVitalsOverview serverId={props.serverId} machine={machine} machineName={props.machineName} online={props.online}
                 onOpenProcesses={openProcesses}
-                nativePresenceWord={runtimePresence.nativeWord}
+                nativePresenceWord={runtimePresence.nativeWord} runtimePresence={runtimePresence}
                 offlineRetry={runtimePresence.nextAction === 'retry' && !managedRecoveryExplains ? offlineRetry : undefined}
                 offlineExplained={offlineExplained} />
         </React.Activity>
@@ -166,7 +166,7 @@ export function MachineOverview(props: MachinePageTabBodyProps) {
 
             {/* The page answers first; the agent is there when it is not enough: one line and its prompts (lab b1 `ask`). */}
             <MachineResourcesAskBlock serverId={props.serverId} machineId={props.machineId} machineName={props.machineName}
-                presentation="compact" />
+                presentation="compact" runtimePresence={runtimePresence} />
         </CheckoutReachabilityScope>
     );
 }

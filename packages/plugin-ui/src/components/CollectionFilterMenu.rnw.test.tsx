@@ -280,3 +280,31 @@ describe('every funnel, wherever its list stands (delta 29)', () => {
     await expect(fixture.getByRole('menuitemradio', { name: 'is not' })).resolves.toMatchObject({ state: expect.objectContaining({ disabled: true }) });
   });
 });
+
+// Both token producers share the same suffix-preserving value renderer.
+it.each([false, true])('keeps the distinguishing suffix in a separate text run (static: %s)', async (staticToken) => {
+  const name = 'NLDW3-5-36-33 · 58f6';
+  function Tokens() {
+    const labels = useCollectionConditionEditorLabels();
+    const field = { ...STATUS, id: 'machine', label: 'Machine', valueOptions: [{ value: 'm', label: name }] };
+    const filter: CollectionFilter = { labels, onChange: () => {}, model: {
+      availableFields: [field], rows: [{ id: 'machine:is', fieldId: 'machine', field, operator: 'is', values: ['m'], available: true }],
+    } };
+    return staticToken ? <CollectionConditionTokens testIDPrefix="suffix" tokens={[{
+      rowId: 'machine:is', fieldId: 'machine', field: 'Machine', operator: 'is', value: name,
+      operatorChoices: [], removable: true, whole: false, unknown: false,
+    }]} onRemove={() => {}} removeLabel={() => 'Remove machine'} />
+      : <CollectionConditionTokens testIDPrefix="suffix" filter={filter} />;
+  }
+  let fixture!: PluginUiTestkit;
+  await act(async () => { fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'suffix', mountNonce: 'suffix' }, authorPlugin: { id: 'happier.example', version: '0.0.0' },
+    surface: defineUiSurface(Tokens), surfaceContext: createSurfaceContextFixture(),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+  }); });
+  mounted.push(fixture);
+  const token = document.querySelector('[data-testid="suffix-token:machine"]')!;
+  const tail = [...token.querySelectorAll('*')].find(node => node.children.length === 0 && node.textContent === '\u00a0· 58f6');
+  expect(tail).toBeDefined();
+  expect(token.textContent).toContain('NLDW3-5-36-33');
+});

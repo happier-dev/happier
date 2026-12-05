@@ -64,6 +64,12 @@ describe('machine resource suggestions', () => {
         expect(suggestions.map((suggestion) => suggestion.reason)).toEqual(['', '', '']);
     });
 
+    it('keeps retained reports but offers no back-online notification for an unreachable Home path', () => {
+        expect(deriveMachineResourceSuggestions({ ...calm, online: false, unreachableFromHome: true,
+            hasLastReport: true, happierStorageBytes: 0 }).map(entry => entry.kind))
+            .toEqual(['lastReport', 'lastStorageReport']);
+    });
+
     it('asks to be told when an asleep machine wakes, not when it is back', () => {
         const [notify] = deriveMachineResourceSuggestions({ ...calm, online: false, asleep: true });
         expect(notify.kind).toBe('notifyWhenBack');

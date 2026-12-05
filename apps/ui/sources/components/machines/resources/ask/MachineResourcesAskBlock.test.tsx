@@ -485,7 +485,8 @@ it('mounts Ask with a real warmed summary and reads calm from canonical attentio
     // A target-unavailable transport result overrides the recent heartbeat through the real presence owner.
     await act(async () => recordMachineRequestFailed({ ...scope, machineId: machine.id }));
     const offlineList = screen.root.findAll(node => node.type === Reflect.get(HubComposerSuggestionList, 'type'))[0]!;
-    expect(offlineList.props.suggestions.map((entry: { kind: string }) => entry.kind)).toEqual(['lastReport', 'notifyWhenBack']);
+    // UISYS-MACHINE-BANNER-TITLE-1205: a failed Home request with live presence offers retained reports only.
+    expect(offlineList.props.suggestions.map((entry: { kind: string }) => entry.kind)).toEqual(['lastReport']);
     const lastReport = offlineList.props.suggestions.find((entry: { kind: string }) => entry.kind === 'lastReport');
     await screen.pressByTestIdAsync(`hub-composer.suggestion.${lastReport.id}`);
     const route = routePush.mock.lastCall![0] as { params: { draftId: string } };

@@ -210,7 +210,19 @@ it('uses the page Home credential scope rather than treating a reachable Machine
     expect(screen.findByTestId('machine-detail-unavailable')).toBeNull();
     expect(screen.findByTestId('machine-vitals-offline')).not.toBeNull();
     // One banner names the machine and the way back (lab b6): the daemon status check, then the update, as commands.
+    expect(screen.getTextContent()).toContain(t('settingsOverview.machineUnreachableFromHome'));
+    expect(screen.getTextContent()).not.toContain(t('machineDetailPage.offlineBannerTitle', { machine: 'Overview Machine' }));
+    expect(screen.getTextContent()).toContain(t('pluginSurfaces.originReason.home_unreachable'));
+    const suggestions = (await import('@/components/hub/composer/suggestions/HubComposerSuggestions')).HubComposerSuggestionList;
+    expect(screen.findAll(node => node.type === Reflect.get(suggestions, 'type')).flatMap(node => node.props.suggestions)
+        .some(entry => entry.kind === 'notifyWhenBack')).toBe(false);
+    const offlineMachine = { ...machine, active: false, activeAt: Date.now() - 60_000 };
+    await act(async () => { await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [offlineMachine]); });
+    await screen.update(frame({ ...state, target: { ...state.target, machine: offlineMachine } }, false));
     expect(screen.getTextContent()).toContain(t('machineDetailPage.offlineBannerTitle', { machine: 'Overview Machine' }));
+    expect(screen.getTextContent()).not.toContain(t('pluginSurfaces.originReason.home_unreachable'));
+    expect(screen.findAll(node => node.type === Reflect.get(suggestions, 'type')).flatMap(node => node.props.suggestions)
+        .some(entry => entry.kind === 'notifyWhenBack')).toBe(true);
     expect(screen.findByTestId('machine-vitals-offline.description.code.0')?.props.children).toBe('happier\u00a0daemon\u00a0status');
     expect(screen.findByTestId('machine-vitals-offline.description.code.1')?.props.children).toBe('happier\u00a0self\u00a0update');
     const vitalsOrder = () => screen.findAll(node => node.type === workType || node.type === vitalsType)

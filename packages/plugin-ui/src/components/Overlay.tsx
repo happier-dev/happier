@@ -392,9 +392,9 @@ function PopoverPresentation({
         {segmentTrigger ? (
           <>
             {triggerIcon === undefined ? null : <Icon name={triggerIcon} size="small" tone={triggerTextTone} />}
-            <HappierText accessible={false} variant={triggerTextVariant} tone={triggerTextTone} numberOfLines={1} style={statusWordsStyle}>
+            {triggerContent ?? <HappierText accessible={false} variant={triggerTextVariant} tone={triggerTextTone} numberOfLines={1} style={statusWordsStyle}>
               {trigger}
-            </HappierText>
+            </HappierText>}
           </>
         ) : fieldTrigger ? (state) => {
           // The field box shows the choice; the row title names the field.

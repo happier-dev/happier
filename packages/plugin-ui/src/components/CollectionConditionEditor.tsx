@@ -20,6 +20,7 @@ import { HappierPressable } from '../presentation/interaction/Pressable.js';
 import { happierFocusRingStyle } from '../presentation/interaction/focusVisible.js';
 import { resolveHappierUiPalette, useOptionalHappierUiPalette } from '../environment/context.js';
 import { HAPPIER_RADIUS_V1 } from '../environment/radius.js';
+import { HAPPIER_MIDDLE_ELLIPSIS_STYLE, splitForWebMiddleEllipsis } from '../presentation/text/middleEllipsis.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { Button } from './Button.js';
 import { LocalDateTimeField } from './Form.js';
@@ -290,13 +291,23 @@ export function CollectionConditionTokenRemoveProvider(props: Readonly<{
   return <TokenRemoveContext.Provider value={value}>{props.children}</TokenRemoveContext.Provider>;
 }
 
+/** Condition values keep their distinguishing end; the shared splitter owns where the middle gives way. */
+function ConditionWords(props: Readonly<{ words: string; tone: 'secondary' | 'muted' | 'neutral'; middle: boolean }>): ReactElement {
+  const split = props.middle && Platform.OS === 'web' ? splitForWebMiddleEllipsis(props.words) : null;
+  return <HappierText accessible={false} variant="meta" tone={props.tone} numberOfLines={split ? undefined : 1}
+    ellipsizeMode={props.middle ? 'middle' : 'tail'} style={[staticWordsStyle, split ? HAPPIER_MIDDLE_ELLIPSIS_STYLE.row : null]}>
+    {split ? <><HappierText variant="meta" tone={props.tone} numberOfLines={1} style={split.headStyle}>{split.head}</HappierText>
+      <HappierText variant="meta" tone={props.tone} numberOfLines={1} style={split.tailStyle}>{split.tail}</HappierText></> : props.words}
+  </HappierText>;
+}
+
 /** A segment's words with nothing to open (a token of the static line). */
-function StaticSegment(props: Readonly<{ words: string; tone: 'secondary' | 'muted' | 'neutral'; icon?: CollectionConditionToken['icon'] }>): ReactElement {
+function StaticSegment(props: Readonly<{ words: string; tone: 'secondary' | 'muted' | 'neutral'; icon?: CollectionConditionToken['icon']; middle?: boolean }>): ReactElement {
   const theme = usePluginTheme();
   return (
     <View style={[segmentStyle, staticSegmentStyle, { paddingHorizontal: theme.spacing.small }]}>
       {props.icon === undefined ? null : <Icon name={props.icon} size="small" tone={props.tone} />}
-      <HappierText variant="meta" tone={props.tone} numberOfLines={1} style={staticWordsStyle}>{props.words}</HappierText>
+      <ConditionWords words={props.words} tone={props.tone} middle={props.middle === true} />
     </View>
   );
 }
@@ -318,7 +329,7 @@ export function CollectionConditionTokenAdd(props: Readonly<{ testID: string }>)
 }
 
 /** A token's value (or property) segment: the same values its property opens in the menu, in place. */
-function TokenValues(props: Readonly<{ token: CollectionConditionToken; words: string; tone: 'secondary' | 'neutral'; withGlyph: boolean; testID: string }>): ReactElement {
+function TokenValues(props: Readonly<{ token: CollectionConditionToken; words: string; tone: 'secondary' | 'neutral'; withGlyph: boolean; middle?: boolean; testID: string }>): ReactElement {
   const filter = useTokenFilter();
   const { token } = props;
   const [open, setOpen] = useState(false);
@@ -345,7 +356,7 @@ function TokenValues(props: Readonly<{ token: CollectionConditionToken; words: s
     values: row.values, onChange: () => undefined, close: () => undefined,
   }) != null))) {
     return (
-      <Popover open={open} onOpenChange={change} trigger={props.words} triggerAppearance="segment" triggerTextTone={props.tone}
+      <Popover open={open} onOpenChange={change} trigger={props.words} triggerContent={props.middle ? <ConditionWords words={props.words} tone={props.tone} middle /> : undefined} triggerAppearance="segment" triggerTextTone={props.tone}
         {...glyph} triggerAccessibilityLabel={`${token.field}: ${token.value}`} placement="bottom" testID={props.testID}>
         {/* Closed, the token holds nothing: its values are drawn only while presented. */}
         {!open ? null : field.kind === 'time' ? renderTimeValues(field, row, () => change(false))
@@ -362,7 +373,7 @@ function TokenValues(props: Readonly<{ token: CollectionConditionToken; words: s
     rowId: token.rowId, ...(pinned.current === undefined ? {} : { checkedAtOpen: pinned.current }),
   })) : NO_ITEMS;
   return (
-    <Menu open={open} onOpenChange={change} trigger={props.words} triggerAppearance="segment" triggerTextTone={props.tone}
+    <Menu open={open} onOpenChange={change} trigger={props.words} triggerContent={props.middle ? <ConditionWords words={props.words} tone={props.tone} middle /> : undefined} triggerAppearance="segment" triggerTextTone={props.tone}
       {...glyph} triggerAccessibilityLabel={`${token.field}: ${token.value}`} placement="bottom" testID={props.testID}
       items={items} search={{ value: query, onValueChange: setQuery, when: 'always', placeholder: filter.labels.valueSearch(token.field) }}
       onSelect={(id) => {
@@ -415,7 +426,7 @@ function StaticToken(props: Readonly<{ token: CollectionConditionToken; testID: 
     <View testID={testID} style={[tokenStyle, { borderColor: palette.controlBorder, backgroundColor: palette.fieldBackground }]}>
       <StaticSegment words={token.field} tone="secondary" {...(token.icon === undefined ? {} : { icon: token.icon })} />
       {token.operator === '' ? null : <View style={divider}><StaticSegment words={token.operator} tone="muted" /></View>}
-      {token.value === '' ? null : <View style={[divider, valueSegmentStyle]}><StaticSegment words={token.value} tone="neutral" /></View>}
+      {token.value === '' ? null : <View style={[divider, valueSegmentStyle]}><StaticSegment words={token.value} tone="neutral" middle /></View>}
       {token.removable ? (
         <View style={[divider, keepSizeStyle]}>
           <RemoveSegment testID={`${testID}:remove`} label={statics.removeLabel(token.field)} onPress={() => statics.onRemove(token.rowId)} />
@@ -449,7 +460,7 @@ function EditableToken(props: Readonly<{ token: CollectionConditionToken; testID
       </View>}
       {token.whole ? null : <View style={[divider, keepSizeStyle]}><TokenOperator token={token} testID={`${testID}:operator`} /></View>}
       <View style={token.whole ? valueSegmentStyle : [divider, valueSegmentStyle]}>
-        <TokenValues token={token} words={token.whole ? token.field : token.value} tone="neutral" withGlyph={token.whole} testID={`${testID}:value`} />
+        <TokenValues token={token} words={token.whole ? token.field : token.value} tone="neutral" middle withGlyph={token.whole} testID={`${testID}:value`} />
       </View>
       {token.removable ? (
         <View style={[divider, keepSizeStyle]}>

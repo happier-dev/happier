@@ -32,6 +32,7 @@ import { useMachineProcesses } from '@/sync/domains/machines/processes/useMachin
 import { selectMachineProcessesLeftBehind } from '@/sync/domains/machines/processes/selectMachineProcessesLeftBehind';
 import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { Modal } from '@/modal';
+import { describeMachinePresenceSummary, type MachineRuntimePresence } from '@/utils/sessions/machinePresenceLine';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
@@ -54,10 +55,12 @@ export const MachineResourcesAskBlock = React.memo(
       /** The open tab's subject (Setup, Security); the resource tabs when absent. */
       subject?: MachineResourceSuggestionSubject;
       presentation?: 'composer' | 'compact';
+      runtimePresence?: MachineRuntimePresence;
     }>,
   ) {
     const presence = useMachinePresenceSummary(props.serverId, props.machineId);
-    const online = presence.reachability === 'reachable';
+    const runtimePresence = props.runtimePresence ?? describeMachinePresenceSummary(presence);
+    const online = runtimePresence.online;
     // Ask starts at the home intent of whoever the session runs as, never the daemon's absolute home:
     // on a separate-users Machine the member's folder comes from the New Session placement owner.
     const directory = appStorage(React.useCallback((state: ReturnType<typeof appStorage.getState>) => {
@@ -102,7 +105,7 @@ export const MachineResourcesAskBlock = React.memo(
             />
           ) : (
             <AskSuggestions {...props} online={online} directory={directory} onFill={fillGlobalComposer}
-              compact={compact} />
+              compact={compact} unreachableFromHome={runtimePresence.unreachableFromHome} />
           )}
         </View>
       </ItemGroup>
@@ -223,6 +226,7 @@ function AskLine(props: Readonly<{ machineName: string; onPress: () => void }>) 
 }
 
 type AskSuggestionsProps = Readonly<{
+  unreachableFromHome?: boolean;
   compact?: boolean;
   serverId: string;
   machineId: string;
@@ -280,6 +284,7 @@ function PresentedAskSuggestions(props: AskSuggestionsProps) {
             directory: directory ?? '',
           },
           online,
+          unreachableFromHome: props.unreachableFromHome,
           asleep,
           hasLastReport,
           calm: hasLastReport && calm,
@@ -303,6 +308,7 @@ function PresentedAskSuggestions(props: AskSuggestionsProps) {
       [
         language,
         props.compact,
+        props.unreachableFromHome,
         props.subject,
         automations.enabled,
         calm,

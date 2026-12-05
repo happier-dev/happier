@@ -42,6 +42,8 @@ export function projectMachineManagedPresence(
 
 /** One presentation of the selected presence and native lifecycle facts, with its one recovery. */
 export type MachineRuntimePresence = MachinePresenceLine & Readonly<{
+    /** Presence is still answered, but this Home cannot reach the machine. */
+    unreachableFromHome: boolean;
     nextAction: 'retry' | null;
     showStatus: boolean;
     /** Timestamp rendered as last seen in the selected label, if any. */
@@ -68,6 +70,7 @@ function presentMachinePresence(input: Readonly<{
     const resourceAbsent = presentation.state === 'resource_absent';
     return {
         online: online && !resourceAbsent,
+        unreachableFromHome: !input.managed && input.reachability === 'unreachable' && !showLastSeen,
         status: resourceAbsent ? 'offline' : input.reachability === 'unknown' ? 'unknown' : online ? 'online' : 'offline',
         label: presentation.word,
         nativeWord: input.managed?.word ?? null,
@@ -96,7 +99,7 @@ export function describeMachineRuntimePresence(
     scope?: MachineReachabilityScope | null,
     connection?: 'reachable' | 'unreachable' | 'unknown',
 ): MachineRuntimePresence {
-    if (machine.presence === null) return { online: false, status: 'unknown', label: '', nextAction: null, showStatus: false, nativeWord: null, lastSeenAt: null };
+    if (machine.presence === null) return { online: false, status: 'unknown', label: '', unreachableFromHome: false, nextAction: null, showStatus: false, nativeWord: null, lastSeenAt: null };
     const activity = readMachineActivity(machine);
     // Keep the admitted row identity so the activity owner's unanswered presence is preserved.
     const reachability = connection ?? (machine.id

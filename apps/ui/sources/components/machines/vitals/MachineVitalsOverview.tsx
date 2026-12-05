@@ -28,6 +28,7 @@ import { useMachineProcesses } from '@/sync/domains/machines/processes/useMachin
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { useMachineMonitoringMode } from '@/sync/domains/machines/resources/useMachineMonitoringMode';
 import { MachineUsingTheMost } from './MachineUsingTheMost';
+import type { MachineRuntimePresence } from '@/utils/sessions/machinePresenceLine';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -78,6 +79,7 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
     /** The page already says why it is offline (a created machine that is stopped); no second banner. */
     offlineExplained?: boolean;
     nativePresenceWord?: string | null;
+    runtimePresence?: MachineRuntimePresence;
   }>,
 ) {
   const machine = useServerScopedMachine(props.serverId, props.machine.id) ?? props.machine;
@@ -119,8 +121,11 @@ export const MachineVitalsOverview = React.memo(function MachineVitalsOverview(
     <MachineOfflineNotice
       testID="machine-vitals-offline"
       iconName="warning"
-      title={t('machineDetailPage.offlineBannerTitle', { machine: props.machineName })}
-      description={splitHappierBannerPoint(t('machineDetailPage.offlineBannerHelp', { machine: props.machineName }), MACHINE_OFFLINE_HELP_COMMANDS)}
+      title={props.runtimePresence?.unreachableFromHome ? props.runtimePresence.label
+        : t('machineDetailPage.offlineBannerTitle', { machine: props.machineName })}
+      description={splitHappierBannerPoint(
+        (props.runtimePresence?.unreachableFromHome ? `${t('pluginSurfaces.originReason.home_unreachable')} ` : '')
+          + t('machineDetailPage.offlineBannerHelp', { machine: props.machineName }), MACHINE_OFFLINE_HELP_COMMANDS)}
       retry={props.offlineRetry ? { ...props.offlineRetry, testID: 'machine-vitals-offline-retry' } : null}
     />
   ) : null;
