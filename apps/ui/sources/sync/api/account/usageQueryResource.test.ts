@@ -78,6 +78,7 @@ import { act } from 'react-test-renderer';
 import * as platformDigest from '@/platform/digest';
 import { projectUsagePlans } from '@/components/settings/usage/widgets/plans/usagePlansModel';
 import { usageCoverageSummary } from '@/components/settings/usage/widgets/usageBodyKit';
+import { t } from '@/text';
 import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded, withdrawMachinePresenceForScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { ConnectedServicePoolSelectionGetResponseV1Schema } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
@@ -3281,7 +3282,8 @@ describe('usage query captured Resource adapter', () => {
       expect(intervals.filter(interval => interval.pattern === 'hatched')).toHaveLength(2);
       expect(slice.howYouWork?.sessionCoverage).toEqual({ selected: 2, admitted: 2, notRead: 0 });
       expect(slice.coach?.sessionCoverage).toEqual({ selected: 2, admitted: 2, notRead: 2 });
-      expect(metric('batch-coach.summary.sessions')?.value).toBe(0);
+      const checks = screen.findAll(node => node.props?.testID === 'batch-coach.checks' && 'facts' in node.props)[0];
+      expect(checks?.props.facts).toContain(`${t('usage.board.coach.summarySessions')} 0`);
       for (const testID of ['batch-loop', 'batch-parallel', 'batch-coach']) {
         expect(screen.findHostByTestId(`${testID}.loading`)).toBeNull();
       }
@@ -9726,9 +9728,9 @@ describe('usage query captured Resource adapter', () => {
         const prior = affected.getSnapshot().value!;
         clock.mockReturnValue(window === 'rolling next day' ? afterMidnight : beforeMidnight + 20_000);
         failing = true;
-        if (advancingAccounting) {
-          // Age the recorded week while this view is closed so reopening
-          // acquires both the new Accounting and the refusal replacement once.
+        if (enclosing) {
+          // Drop the Account admission before reopening so the independent
+          // Coach preferences read runs alongside the held Activity replacement.
           stop();
           invalidateUsageQueryResources(captured.accountLifetime);
         }
@@ -9740,7 +9742,7 @@ describe('usage query captured Resource adapter', () => {
           publishHomeAccountChange(captured.accountLifetime.scope.serverId, [retiredId, otherId],
             { changeKinds: ['session'], usageQueryAffects: true });
         } else invalidateUsageQueryResources(captured.accountLifetime);
-        if (advancingAccounting) stop = affected.subscribe(() => {}, true);
+        if (enclosing) stop = affected.subscribe(() => {}, true);
         await expect.poll(() => replacements).toBe(1);
         await replacementEntered.promise;
         if (enclosing) {
@@ -9855,7 +9857,9 @@ describe('usage query captured Resource adapter', () => {
         replacing = true;
         clock.mockReturnValue(updated);
         publishHomeAccountChange(captured.accountLifetime.scope.serverId, [subject], { changeKinds: ['session'], usageQueryAffects: true });
-        const renewal = entry.refresh({ supersede: false });
+        // A manual Refresh reads both sources at a new instant. A joining
+        // read can keep the previously admitted Coach preferences.
+        const renewal = entry.refresh();
         await siblingEntered.promise;
         await vi.waitFor(() => {
           if (state === 'fresh Activity') {
@@ -12025,12 +12029,14 @@ describe('usage query Work composition', () => {
       const index = rows.findIndex(row => request.path === `/v2/sessions/${row.sessionId}`);
       if (index < 0) return undefined;
       return Response.json({ session: createPlainSessionCurrentProjectionRecordFixture({ id: rows[index]!.sessionId,
-        active: true, metadata: { ...(targetsReady || index < 14 ? { machineId } : {}), path: '/repo', host: 'test' },
+        active: true, metadataVersion: targetsReady && index >= 14 ? 2 : 1,
+        metadata: { ...(targetsReady || index < 14 ? { machineId } : {}), path: '/repo', host: 'test' },
       }) });
     });
     const scope = captured.accountLifetime.scope;
     const publishSessions = (selected: typeof rows) => storage.getState().applySessions(selected.map(row =>
       createSessionFixture({ id: row.sessionId, active: true, serverId: scope.serverId,
+        metadataVersion: targetsReady ? 2 : 1,
         metadata: { machineId, path: '/repo', host: 'test', homeDir: '/home/test' } })));
     publishSessions(rows.slice(0, 14));
     await publishMachineInventoryForTest(scope, [createHydratedPlainMachineFixture({

@@ -2480,7 +2480,6 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
     let coachSuppressionsInputs: object | undefined;
     let pendingCoachSuppressionsRead: Readonly<{ inputs: object; promise: Promise<void> }> | undefined;
     const workTargetCache = new Map<string, Readonly<{ target: UsageWorkSessionTarget; inputs: object }>>();
-    const pendingWorkTargets = new Map<string, Readonly<{ inputs: object; promise: Promise<UsageWorkSessionTarget> }>>();
     // Closed accounting views do not consume Session/private input changes.
     // Private views retain their own input identity and refresh when reopened.
     let sessionEvidenceInputs = resourceInputs;
@@ -2515,7 +2514,6 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         coachSuppressionsInputs = undefined;
         pendingCoachSuppressionsRead = undefined;
         workTargetCache.clear();
-        pendingWorkTargets.clear();
         retainedCurrentness.dispose();
         retainedCurrentness = captureAccountEncryptionCurrentness(lifetime.scope.serverId);
         replaceAccounting();
@@ -2800,43 +2798,26 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         async readWorkTargets(readContext, sessionIds, readSignal) {
             const inputs = sessionEvidenceInputs;
             const result = new Map<string, UsageWorkSessionTarget>();
-            const waitPromises: Array<readonly [string, Promise<UsageWorkSessionTarget>]> = [];
             const missing: string[] = [];
             for (const id of sessionIds) {
                 const cached = workTargetCache.get(id);
                 if (cached && cached.inputs === inputs && !('errorCode' in cached.target) && !workTargetNeedsAdmission(id, cached.target)) {
                     result.set(id, cached.target);
-                    continue;
+                } else {
+                    missing.push(id);
                 }
-                const inFlight = pendingWorkTargets.get(id);
-                if (inFlight && inFlight.inputs === inputs) {
-                    waitPromises.push([id, inFlight.promise]);
-                    continue;
-                }
-                missing.push(id);
             }
             if (missing.length) {
-                const batch = createUsageWorkTargetReader(readContext, readSignal)(missing);
-                for (const id of missing) {
-                    const targetPromise = batch.then(targets => {
-                        const target = targets.get(id)!;
-                        if (sessionEvidenceInputs === inputs && !('errorCode' in target)) {
-                            workTargetCache.set(id, { target, inputs });
-                        }
-                        return target;
-                    });
-                    const entry = { inputs, promise: targetPromise };
-                    pendingWorkTargets.set(id, entry);
-                    void targetPromise.finally(() => {
-                        if (pendingWorkTargets.get(id) === entry) pendingWorkTargets.delete(id);
-                    });
-                    waitPromises.push([id, targetPromise]);
-                }
-            }
-            if (waitPromises.length) {
-                const settled = await Promise.all(waitPromises.map(async ([id, promise]) => [id, await promise] as const));
+                // Session parts already coalesce physical reads and own each
+                // borrower's cancellation. Keep only the settled Work targets.
+                const targets = await createUsageWorkTargetReader(readContext, readSignal)(missing);
                 requireCurrent(readContext, readSignal);
-                for (const [id, target] of settled) result.set(id, target);
+                for (const [id, target] of targets) {
+                    if (sessionEvidenceInputs === inputs && !('errorCode' in target)) {
+                        workTargetCache.set(id, { target, inputs });
+                    }
+                    result.set(id, target);
+                }
             }
             return result;
         },
@@ -4144,7 +4125,6 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         owner.projectionDocuments.clear();
         slicesByQuery.clear();
         workTargetCache.clear();
-        pendingWorkTargets.clear();
         coachSuppressionsInputs = undefined;
         pendingCoachSuppressionsRead = undefined;
         allowance = undefined;
@@ -4169,7 +4149,6 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         owner.projectionDocuments.clear();
         slicesByQuery.clear();
         workTargetCache.clear();
-        pendingWorkTargets.clear();
         coachSuppressionsInputs = undefined;
         pendingCoachSuppressionsRead = undefined;
         allowance = undefined;
