@@ -782,7 +782,10 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     [connectionContributionKey, query.declarationContext]);
     const gateway = storedConnection && gatewayDeclarations && gatewayDeclarations.length > 0
         ? { saved: storedConnection, declarations: gatewayFamilies ?? gatewayDeclarations } : null;
-    const machineSectionVisible = gateway !== null || connection?.scope === 'machine' || (connection?.grants.enabledMachineIds.length ?? 0) > 0;
+    const machineSectionVisible = gateway !== null
+        || connection?.scope === 'machine'
+        || (connection?.grants.enabledMachineIds.length ?? 0) > 0
+        || Object.values(storedConnection?.endpointOverridesByMachineId ?? {}).some(overrides => overrides.length > 0);
     const gatewayFamilyFacts = React.useMemo(() => gatewayFamilies && connectionContributionKey
         ? presentProviderGatewayFamilyFacts({ contributionKey: connectionContributionKey, purposes: gatewayFamilies, localize: localizePluginText, catalogSnapshot: models.snapshot })
         : {}, [gatewayFamilies, connectionContributionKey, localizePluginText, models.snapshot]);

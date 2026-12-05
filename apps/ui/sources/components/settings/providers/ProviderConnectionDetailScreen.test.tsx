@@ -1037,6 +1037,36 @@ describe('ProviderConnectionDetailScreen', () => {
         expect(confirm).toHaveBeenCalledTimes(selectedMachineId ? 0 : 1);
     });
 
+    it('can restore the Machine grant for a saved Machine endpoint after all grants are off', async () => {
+        const template = buildCustomProviderTemplate({
+            ...createCustomProviderDraft('openai-chat'), name: 'Acme', baseUrl: 'https://acme.test/v1',
+            requiresApiKey: false, catalog: 'manual',
+        });
+        const saved = ProviderConnectionV1Schema.parse({
+            v: 1, id: 'pc_a', source: { kind: 'custom', template }, role: 'named',
+            displayName: 'Acme', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
+            endpointOverridesByMachineId: {
+                'machine-a': [{ endpointTemplateId: template.endpointTemplates[0]!.id, baseUrl: 'http://127.0.0.1:8080/v1' }],
+            },
+        });
+        state.connection = connection({ scope: 'account', revision: saved.revision,
+            grants: { accountEnabled: false, enabledMachineIds: [], accountState: 'absent',
+                machineState: 'absent', effectiveState: 'absent' } });
+        const stored = installDetailCatalog({ saved });
+        const screen = await renderReadyProviderDetail(<ProviderConnectionDetailScreen connectionId={saved.id} />);
+        await openAdvanced(screen);
+        const machineSwitch = () => screen.findAllByType(Item)
+            .find(item => item.props.title === 'Mac')?.props.rightElement?.props;
+        await waitForHomeGovernance(() => expect(machineSwitch()).toMatchObject({ value: false, disabled: false }));
+        await act(async () => { machineSwitch()?.onValueChange(true); });
+
+        await waitForHomeGovernance(() => expect(run).toHaveBeenCalledWith(expect.objectContaining({
+            action: 'setEnabled', scope: 'machine', connectionId: saved.id, machineId: 'machine-a', enabled: true,
+        }), 'machine:machine-a'));
+        expect(stored.catalog.accountGrants).toEqual([]);
+        expect(stored.writes).toBe(0);
+    });
+
     it.each(['none', 'offline'] as const)('edits gateway placement and helper pins through the Account writer with %s machine availability', async availability => {
         const saved = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_gateway',
             source: { kind: 'contribution', contributionKey: 'happier.provider.cliproxyapi/cliproxyapi' },
