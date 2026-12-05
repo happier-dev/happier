@@ -189,9 +189,11 @@ async function assertRetainedReplay(provider: Provider, db: Database): Promise<v
     const { readManagedAcquisitionIdentity, readManagedAdmissionState, sameManagedInput } = await import("../../sources/app/machines/managed/managedRows");
     const retained = (await readFinal(provider, db)).find((row) => row.id === "retained")!;
     const admitted = decodeJson(retained.admittedInput);
+    // Opaque preset replays compare the current structural request. The stored
+    // review facts are preserved and checked separately in assertRetainedData.
+    const { selection, controller, retention, wakeOnAcceptedMessage } = currentAdmission.computeInput;
     expect(sameManagedInput(readManagedAcquisitionIdentity(admitted), {
-        computeInput: { ...currentAdmission.computeInput,
-            reviewedFacts: { ...currentReviewedFacts, setup: projectedDefinition } }, continuation: null,
+        computeInput: { selection, controller, retention, wakeOnAcceptedMessage }, continuation: null,
     })).toBe(true);
     const setup = readManagedAdmissionState(admitted).machineSetup;
     expect(setup).toEqual({ requestEnvelopeDigest: "retained-setup-envelope" });
