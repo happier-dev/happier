@@ -20,7 +20,16 @@ import * as machineRpcBoundary from '@/sync/runtime/orchestration/serverScopedRp
 import { readMachineInventoryRowReadiness } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { getMachineContributionRegistryProjectionRevision } from '@/sync/ops/machineContributionRegistryProjection';
 import { useMountedTargetedContributions } from './mountedTargetedContributions';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import {
+    PluginAvailabilityActionHttpPathsV1,
+    PluginAvailabilityIntentsListActionOutputV1Schema,
+    PluginAvailabilityMaterializationsReadActionOutputV1Schema,
+    PluginMachineMaterializationV1Schema,
+} from '@happier-dev/protocol/plugins/availability';
+import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { isPluginSurfaceMachineBound, readPluginSurfaceMachineDemand, usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
@@ -122,6 +131,86 @@ describe('plugin surface execution requirement', () => {
         } finally {
             await hook.unmount();
             clearPluginAccountAvailabilityProjection();
+        }
+    });
+
+    it.each(['present', 'missing', 'undiscovered'] as const)('reconciles %s Machine inventory on surface Retry', async scenario => {
+        const accountId = `surface-retry-${scenario}`;
+        const serverIdentityId = `srv_surface_retry_${scenario}`;
+        const pluginId = 'acme.surface-retry';
+        const machineId = 'retry-candidate';
+        const hasCandidate = scenario !== 'undiscovered';
+        const candidate = createPlainMachineRowFixture({ id: machineId, accountId });
+        const otherRows = Array.from({ length: scenario === 'present' ? 685 : 1 }, (_, index) =>
+            createPlainMachineRowFixture({ id: `unrelated-${index}`, accountId }));
+        let rows = hasCandidate ? [candidate, ...otherRows] : otherRows;
+        const requests: Array<{ method: string; path: string; machineIds?: readonly string[] }> = [];
+        let availabilityReads = 0;
+        const materialization = PluginMachineMaterializationV1Schema.parse({
+            serverIdentityId, machineId, materializationId: 'retry-installation', pluginId,
+            version: '1.0.0', sourceClass: 'localPath', portableRelease: false, enabled: true,
+            trustState: 'trusted', observedAt: 1, uiArtifacts: [],
+        });
+        const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: `https://${accountId}.test`,
+            serverIdentityId, accountId, accountMode: 'plain' }], route: ({ method, path, body }) => {
+            if (path === '/v1/machines') {
+                requests.push({ method, path });
+                return Response.json(rows);
+            }
+            if (path === '/v1/machines/read-batch') {
+                requests.push({ method, path, machineIds: MachineReadBatchRequestV1Schema.parse(body).machineIds });
+                return createMachineReadBatchResponseFixture(body, id => rows.find(row => row.id === id) ?? null);
+            }
+            if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.materializations.read']) {
+                availabilityReads++;
+                return Response.json(PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse({ availabilityCursor: 1,
+                    snapshots: hasCandidate ? [{ serverIdentityId, machineId, materializations: [materialization] }] : [] }));
+            }
+            if (path === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+                return Response.json(PluginAvailabilityIntentsListActionOutputV1Schema.parse({
+                    availabilityCursor: 1, pluginIds: [], failedPluginIds: [],
+                    intentReads: [{ pluginId, response: {
+                        availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null,
+                        release: null, packageAssets: [], uiArtifacts: [],
+                    } }],
+                }));
+            }
+            return undefined;
+        } });
+        try {
+            const serverId = home.homes.home!.id;
+            const inventory = () => storage.getState().machineRecordsByServerId[serverId];
+            await waitForHomeGovernance(() => expect(inventory()?.[rows[0]!.id]).toBeDefined());
+            const { sync } = await import('@/sync/sync');
+            await sync.refreshPluginAccountAvailability();
+            const hook = await renderHook(() => usePluginSurfaceExecutionOrigin({
+                pluginId, projection: EMPTY_PLUGIN_UI_PROJECTION, enabled: true, includeMachineCandidates: false,
+            }));
+            try {
+                await flushHookEffects();
+                expect(hook.getCurrent().selection.candidates).toHaveLength(hasCandidate ? 1 : 0);
+                const retainedOther = inventory()?.['unrelated-0'];
+                const previousAvailabilityReads = availabilityReads;
+                requests.length = 0;
+                rows = scenario === 'missing' ? otherRows : [{ ...candidate, metadataVersion: 2 }, ...otherRows];
+                await act(async () => hook.getCurrent().retry());
+                expect(requests).toEqual([
+                    ...(hasCandidate ? [{ method: 'POST', path: '/v1/machines/read-batch', machineIds: [machineId] }] : []),
+                    ...(scenario !== 'present' ? [{ method: 'GET', path: '/v1/machines' }] : []),
+                ]);
+                expect(availabilityReads).toBeGreaterThan(previousAvailabilityReads);
+                expect(inventory()?.['unrelated-0']).toBe(retainedOther);
+                if (scenario === 'missing') {
+                    expect(inventory()?.[machineId]).toBeUndefined();
+                    expect(hook.getCurrent().selection.canExecute).toBe(false);
+                } else {
+                    expect(inventory()?.[machineId]?.metadataVersion).toBe(2);
+                }
+            } finally {
+                await hook.unmount();
+            }
+        } finally {
+            await home.dispose();
         }
     });
 

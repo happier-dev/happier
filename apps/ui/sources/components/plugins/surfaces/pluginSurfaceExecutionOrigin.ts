@@ -314,19 +314,28 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     const loading = selection.loading || projectionDemand.phase === 'loading' || awaitingCheckoutSupplier
         || (selection.state.kind === 'selected' && selectedSupply?.phase === 'establishing');
     const retry = React.useCallback(async () => {
-        const targets = [...new Map(selection.candidates.map(candidate => {
+        const machineIdsByHome = new Map<string, Set<string>>();
+        for (const candidate of selection.candidates) {
             const origin = getPluginExecutionOriginCandidateOrigin(candidate);
-            const target = { serverId: origin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(origin).machineId };
-            return [JSON.stringify([target.serverId, target.machineId]), target] as const;
-        })).values()];
+            const machineIds = machineIdsByHome.get(origin.serverIdentityId) ?? new Set<string>();
+            machineIds.add(getPluginMachineExecutionOriginRef(origin).machineId);
+            machineIdsByHome.set(origin.serverIdentityId, machineIds);
+        }
         const sync = getSyncSingleton();
-        // Ask the existing inventory and availability owners again. Registry
-        // invalidation alone cannot hydrate an online census row's missing data.
-        await Promise.allSettled([sync.refreshPluginAccountAvailability(), ...[...new Set(targets.map(target => target.serverId))]
-            .map(serverId => sync.refreshMachines({ serverId }))]);
+        const refreshes = [sync.refreshPluginAccountAvailability()];
+        for (const [serverId, machineIds] of machineIdsByHome) {
+            refreshes.push(sync.refreshMachines({ serverId, machineIds: [...machineIds], reconcileMissing: true }));
+        }
+        if (machineIdsByHome.size === 0 && accountLifetime?.isCurrent()) {
+            const serverId = selection.storedTarget?.serverIdentityId ?? contextualTarget?.serverIdentityId ?? accountLifetime.scope.serverId;
+            refreshes.push(sync.refreshMachines({ serverId }));
+        }
+        await Promise.allSettled(refreshes);
         if (!accountLifetime?.isCurrent()) return;
-        for (const target of targets) publishMachineContributionRegistryProjectionInvalidation(target, 'refresh');
-    }, [accountLifetime, selection.candidates]);
+        for (const [serverId, machineIds] of machineIdsByHome) {
+            for (const machineId of machineIds) publishMachineContributionRegistryProjectionInvalidation({ serverId, machineId }, 'refresh');
+        }
+    }, [accountLifetime, contextualTarget, selection.candidates, selection.storedTarget]);
     return { selection, selectedSupply, loading, unverified, retry, isExecutionOriginCurrent,
         machineProjection,
         machineActionsById: projectionDemand.phase === 'ready' ? projectionDemand.inputs?.pluginUiProjection?.actionsById ?? null : null };

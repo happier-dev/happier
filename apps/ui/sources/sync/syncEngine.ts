@@ -601,7 +601,7 @@ import {
     handleUpdateAccountSocketUpdate,
     schedulePushTokenReconciliation,
 } from './engine/account/syncAccount';
-import { buildUpdatedMachineFromSocketUpdate, fetchAndApplyMachines, type MachineDataKeyCacheEntry } from './engine/machines/syncMachines';
+import { buildUpdatedMachineFromSocketUpdate, fetchAndApplyMachines, type MachineDataKeyCacheEntry, type MachineInventorySelectionMode } from './engine/machines/syncMachines';
 import { retainOfflineMachineDaemonStateDemand } from './engine/machines/offlineMachineDaemonStateDemand';
 import { createCapturedServerReadTransport } from './runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { fetchAndApplyAutomationRuns, fetchAndApplyAutomations, type AutomationRefreshOptions } from './engine/automations/syncAutomations';
@@ -8851,21 +8851,28 @@ class Sync {
         return resolveServerScopedMachine(storage.getState(), params.serverId, params.machineId);
     }
 
-    private refreshAttachedMachineInventory = async (serverId?: string, machineIds?: readonly string[], signal?: AbortSignal): Promise<boolean> => {
+    private refreshAttachedMachineInventory = async (
+        serverId?: string,
+        machineIds?: readonly string[],
+        signal?: AbortSignal,
+        selectionMode: MachineInventorySelectionMode = true,
+    ): Promise<boolean> => {
         if (serverId && !areServerProfileIdentifiersEquivalent(serverId, this.getAppliedTransportTarget()?.serverId ?? '')) {
             const { refreshConcurrentMachineList } = await import('./runtime/orchestration/concurrentSessionCache');
-            return refreshConcurrentMachineList(serverId, machineIds, signal);
+            return refreshConcurrentMachineList(serverId, machineIds, signal, selectionMode);
         }
-        if (machineIds) await this.fetchMachinesOnce(machineIds, true, signal);
+        if (machineIds) await this.fetchMachinesOnce(machineIds, selectionMode, signal);
         else await this.fetchMachines();
         return true;
     }
 
     public refreshMachines = async (params?: Readonly<{ serverId?: string } & (
-        { machineId?: string; machineIds?: never } | { machineId?: never; machineIds: readonly string[] }
+        { machineId?: string; machineIds?: never; reconcileMissing?: never }
+        | { machineId?: never; machineIds: readonly string[]; reconcileMissing?: true }
     )>) => {
         const machineIds = params?.machineIds ?? (params?.machineId ? [params.machineId] : undefined);
-        if (!await this.refreshAttachedMachineInventory(params?.serverId, machineIds)) throw new Error('machine_inventory_unavailable');
+        const selectionMode = params?.reconcileMissing ? 'reconcileMissing' : true;
+        if (!await this.refreshAttachedMachineInventory(params?.serverId, machineIds, undefined, selectionMode)) throw new Error('machine_inventory_unavailable');
     }
 
     public retainOfflineMachineDaemonState = (lifetime: ServerAccountScopeLifetime): (() => void) =>
@@ -10978,7 +10985,7 @@ class Sync {
         return read;
     };
 
-    private fetchMachinesOnce = async (machineIds?: readonly string[], exactSelection?: true, signal?: AbortSignal) => {
+    private fetchMachinesOnce = async (machineIds?: readonly string[], selectionMode?: MachineInventorySelectionMode, signal?: AbortSignal) => {
         if (!await this.awaitBootstrapForegroundAcquisition()) return;
         if (!this.credentials) return;
         const credentials = this.credentials;
@@ -11002,7 +11009,7 @@ class Sync {
         await fetchAndApplyMachines({
             credentials,
             machineIds,
-            exactSelection,
+            exactSelection: selectionMode,
             daemonStateScope: 'active',
             signal,
             censusValidator: !machineIds && validator?.isCurrent()
@@ -11051,7 +11058,7 @@ class Sync {
             onListComplete: () => {
                 if (!shouldContinue()) return;
                 // Every completed full list read is the throttle's last read, whoever issued it.
-                if (!machineIds) this.lastMachinesRefreshAt = Date.now();
+                if (!machineIds || selectionMode === 'reconcileMissing') this.lastMachinesRefreshAt = Date.now();
                 storage.getState().markMachineListSettled(sourceServerId);
             },
             onListUnavailable: () => {

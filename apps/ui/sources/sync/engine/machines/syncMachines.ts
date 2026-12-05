@@ -349,12 +349,14 @@ function isMachineHydrationSnapshotCurrent(current: Machine | null, captured: Ma
     });
 }
 
+export type MachineInventorySelectionMode = true | 'reconcileMissing';
+
 export async function fetchAndApplyMachines(params: {
     credentials: AuthCredentials;
     /** A named push refreshes these rows through the existing captured exact reader. */
     machineIds?: readonly string[];
-    /** An exact consumer requires the selected rows, including an empty selection after refusal. */
-    exactSelection?: true;
+    /** Explicit selection reads named rows even when cold. Reconciliation can census on omission. */
+    exactSelection?: MachineInventorySelectionMode;
     daemonStateScope?: 'active';
     /** Persisted custodian Account mode for owner rows without an access projection. */
     expectedAccountMode?: 'plain' | 'e2ee';
@@ -419,7 +421,8 @@ export async function fetchAndApplyMachines(params: {
             isMachineReadSnapshotCurrent(machine, incumbentRows.get(id) ?? requestMachineSnapshot[id]));
 
     let machines: readonly FetchedMachineRow[];
-    let completeCensus = true;
+    let completeCensus = false;
+    const reportsListStatus = () => params.exactSelection === undefined || completeCensus;
     let expectedAccountMode = params.expectedAccountMode;
     let nextValidator: string | null = null;
     try {
@@ -439,7 +442,7 @@ export async function fetchAndApplyMachines(params: {
             : []);
         // Only a complete current census owns withdrawal by omission. Keep that
         // recovery for an absent/inaccessible row; ordinary named changes patch.
-        completeCensus = !params.exactSelection && (!selectedRows || selectedRows.length !== selected!.size);
+        completeCensus = params.exactSelection !== true && (!selectedRows || selectedRows.length !== selected!.size);
         if (completeCensus) {
             const census = await fetchMachineCensus({ credentials, request: params.request,
                 readTransport: params.readTransport, signal: params.signal, compactRevoked: true,
@@ -461,7 +464,7 @@ export async function fetchAndApplyMachines(params: {
     } catch (error) {
         // A retired prepared read says nothing about the current Home's availability.
         if (error instanceof StaleServerGenerationError) return;
-        if (!params.exactSelection && shouldContinue()) params.onListUnavailable?.(error);
+        if (reportsListStatus() && shouldContinue()) params.onListUnavailable?.(error);
         if (throwOnError) {
             throw error;
         }
@@ -1015,7 +1018,7 @@ export async function fetchAndApplyMachines(params: {
         const complete = () => {
             if (!shouldContinue()) return;
             if (replace) params.onCensusValidator?.(nextValidator);
-            if (!params.exactSelection) params.onListComplete?.();
+            if (reportsListStatus()) params.onListComplete?.();
         };
         hydratingPublishedRows = true;
 
@@ -1060,7 +1063,7 @@ export async function fetchAndApplyMachines(params: {
                 complete();
             }).catch((error) => {
                 console.error('[machinesSnapshot] Background hydration failed', error);
-                if (!params.exactSelection && shouldContinue()) params.onListUnavailable?.(error);
+                if (reportsListStatus() && shouldContinue()) params.onListUnavailable?.(error);
             });
         } else complete();
 
@@ -1079,7 +1082,7 @@ export async function fetchAndApplyMachines(params: {
     applyCurrentMachines(decryptedMachines, replace);
     if (shouldContinue()) {
         if (replace) params.onCensusValidator?.(nextValidator);
-        if (!params.exactSelection) params.onListComplete?.();
+        if (reportsListStatus()) params.onListComplete?.();
     }
     log.log(`🖥️ fetchMachines completed - processed ${decryptedMachines.length} machines`);
 }

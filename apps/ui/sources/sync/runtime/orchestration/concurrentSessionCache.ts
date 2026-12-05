@@ -16,7 +16,7 @@ import { Encryption, captureEncryptionGenerationCurrentness } from '@/sync/encry
 import { getActionOperation } from '@/sync/ops/actionOperations';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { AccountEncryptionMaterialUnavailableError } from '@/auth/encryption/createEncryptionFromAuthCredentials';
-import { fetchAndApplyMachines, type MachineDataKeyCacheEntry } from '@/sync/engine/machines/syncMachines';
+import { fetchAndApplyMachines, type MachineDataKeyCacheEntry, type MachineInventorySelectionMode } from '@/sync/engine/machines/syncMachines';
 import type { MachineActivityUpdate } from '@/sync/domains/machines/machineActivity';
 import { fetchAccountEncryptionMode } from '@/sync/api/account/apiAccountEncryptionMode';
 import { fetchAndApplySessions } from '@/sync/engine/sessions/sessionSnapshot';
@@ -762,16 +762,17 @@ async function refreshServerSnapshot(
     entry: ManagedConcurrentServer,
     signal: AbortSignal | undefined,
     intent: ConcurrentRefreshIntent,
-    exactMachineIds?: readonly string[],
+    requestedMachineIds?: readonly string[],
+    selectionMode?: MachineInventorySelectionMode,
 ): Promise<void> {
     const startedAt = Date.now();
     const capturedReadTransport = createCapturedServerReadTransport({ serverId: entry.id, profile: entry, credentials: entry.credentials,
         accountEncryptionObservation: entry.accountEncryptionObservation?.binding, superviseReachability: true });
     let responseBytes = 0;
     const encryption = await getOrCreateEncryption(entry);
-    const machineIds = exactMachineIds
+    const machineIds = requestedMachineIds
         ?? (intent === 'machines' && entry.machineRefreshIds !== null ? [...entry.machineRefreshIds] : undefined);
-    if (!exactMachineIds) entry.machineRefreshIds = new Set();
+    if (!requestedMachineIds) entry.machineRefreshIds = new Set();
     const observeResponse = (response: Response) => {
         const contentLength = Number(response.headers.get('content-length'));
         if (Number.isFinite(contentLength) && contentLength > 0) {
@@ -796,11 +797,13 @@ async function refreshServerSnapshot(
     );
     const refreshMachines = async (): Promise<void> => {
         const previousMachines = storage.getState().machineListByServerId[entry.id] ?? null;
+        let inventorySettled = !requestedMachineIds;
         await fetchAndApplyMachines({
             credentials: entry.credentials,
             daemonStateScope: 'active',
             machineIds,
-            exactSelection: exactMachineIds ? true : undefined,
+            exactSelection: selectionMode,
+            onListComplete: () => { inventorySettled = true; },
             readAccountMode: async () => (await fetchAccountEncryptionMode(entry.credentials, { request, usage: 'identity' })).mode,
             encryption,
             machineDataKeys: entry.machineDataKeys,
@@ -825,7 +828,7 @@ async function refreshServerSnapshot(
         }).catch((error: unknown) => {
             // Keep failed demand in the incumbent refresh lifecycle. The next
             // push/recovery includes it without a separate retry or fleet read.
-            if (!exactMachineIds && shouldContinue()) {
+            if (!requestedMachineIds && shouldContinue()) {
                 if (machineIds === undefined) entry.machineRefreshIds = null;
                 else if (entry.machineRefreshIds !== null) for (const id of machineIds) entry.machineRefreshIds.add(id);
             }
@@ -836,7 +839,7 @@ async function refreshServerSnapshot(
         updateConcurrentMachineListCache({
             serverId: entry.id,
             machines: ownedMachines,
-            status: exactMachineIds ? undefined : 'idle',
+            status: inventorySettled ? 'idle' : undefined,
             authoritative: true,
             inventoryChangedAtOwner: ownedMachines !== previousMachines,
         });
@@ -1014,12 +1017,17 @@ export async function refreshConcurrentOrdinarySessionList(serverIdRaw: string):
 }
 
 /** Manual inventory refresh uses this Home's incumbent Machine fetch/apply lifecycle. */
-export async function refreshConcurrentMachineList(serverIdRaw: string, machineIds?: readonly string[], signal?: AbortSignal): Promise<boolean> {
+export async function refreshConcurrentMachineList(
+    serverIdRaw: string,
+    machineIds?: readonly string[],
+    signal?: AbortSignal,
+    selectionMode: MachineInventorySelectionMode = true,
+): Promise<boolean> {
     const entry = getManagedServer(serverIdRaw);
     if (!entry?.snapshotDemanded) return false;
     if (machineIds) {
         if (entry.reachabilityState.phase !== 'online') return false;
-        await refreshServerSnapshot(entry, signal, 'machines', machineIds);
+        await refreshServerSnapshot(entry, signal, 'machines', machineIds, selectionMode);
     } else {
         entry.machineRefreshIds = null;
         await runRefresh(entry, 'other', 'machines');
