@@ -20,6 +20,7 @@ import {
 } from '@/sync/domains/session/external/serializeExternalSessionSourceForComparison';
 import type { SessionListRenderableMetadata } from './sessionListRenderable';
 import { readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { SessionTurnProgressV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/turnProgress';
 import { readSessionWorkspaceLocationFromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { isVoiceConversationCustodySessionMetadata } from '@happier-dev/protocol/voice/sessionBinding';
 
@@ -37,6 +38,7 @@ export type SessionListRenderableExternalSessionIdentity = Readonly<{
 
 export type SessionListRenderableMetadataComparison = Readonly<{
     work?: SessionListRenderableMetadata['work'];
+    sessionTurnProgressV1?: SessionListRenderableMetadata['sessionTurnProgressV1'];
     sessionUsageLimitRecoveryV1?: SessionListRenderableMetadata['sessionUsageLimitRecoveryV1'];
     lifecycleState?: string;
     lifecycleStateReason?: SessionLifecycleStateReason;
@@ -70,6 +72,7 @@ export type SessionListRenderableMetadataComparison = Readonly<{
 
 type SessionListRenderableMetadataComparisonSnapshot = Readonly<{
     work?: SessionListRenderableMetadata['work'];
+    sessionTurnProgressV1?: SessionListRenderableMetadata['sessionTurnProgressV1'];
     sessionUsageLimitRecoveryV1?: SessionListRenderableMetadata['sessionUsageLimitRecoveryV1'];
     lifecycleState?: string;
     lifecycleStateReason?: SessionLifecycleStateReason;
@@ -241,6 +244,7 @@ function isSessionListRenderableMetadataComparisonSnapshotEqual(
     return previous.lifecycleStateReason === snapshot.lifecycleStateReason
         && previous.lifecycleState === snapshot.lifecycleState
         && areAuthoredStatusValuesEqual(previous.work, snapshot.work)
+        && areSessionListTurnProgressValuesEqual(previous.sessionTurnProgressV1, snapshot.sessionTurnProgressV1)
         && JSON.stringify(previous.sessionUsageLimitRecoveryV1 ?? null) === JSON.stringify(snapshot.sessionUsageLimitRecoveryV1 ?? null)
         && previous.name === snapshot.name
         && (previous.projectId ?? null) === (snapshot.projectId ?? null)
@@ -324,6 +328,7 @@ export function normalizeSessionListRenderableMetadataComparison(
     const next: SessionListRenderableMetadataComparison = {
         ...(normalizedSnapshot.work ? { work: areAuthoredStatusValuesEqual(previous?.work, normalizedSnapshot.work)
             ? previous?.work : normalizedSnapshot.work } : {}),
+        ...(normalizedSnapshot.sessionTurnProgressV1 ? { sessionTurnProgressV1: normalizedSnapshot.sessionTurnProgressV1 } : {}),
         ...(normalizedSnapshot.sessionUsageLimitRecoveryV1 ? { sessionUsageLimitRecoveryV1: normalizedSnapshot.sessionUsageLimitRecoveryV1 } : {}),
         ...(normalizedSnapshot.lifecycleStateReason === undefined ? {} : { lifecycleStateReason: normalizedSnapshot.lifecycleStateReason }),
         ...(normalizedSnapshot.lifecycleState === undefined ? {} : { lifecycleState: normalizedSnapshot.lifecycleState }),
@@ -365,6 +370,8 @@ export function readSessionListRenderableMetadataComparison(
 
     return normalizeSessionListRenderableMetadataComparison({
         work: readSessionAuthoredDisplayV1(metadata.work),
+        sessionTurnProgressV1: metadata.sessionTurnProgressV1 === undefined
+            ? undefined : SessionTurnProgressV1Schema.safeParse(metadata.sessionTurnProgressV1).data,
         sessionUsageLimitRecoveryV1: readSessionUsageLimitRecoveryFromMetadata(metadata),
         lifecycleStateReason: metadata.lifecycleStateReason,
         lifecycleState: typeof metadata.lifecycleState === 'string' ? metadata.lifecycleState : undefined,
@@ -401,6 +408,7 @@ export function readSessionListRenderableMetadataComparisonFromDisplay(
     const owner = display.owner;
     return normalizeSessionListRenderableMetadataComparison({
         ...owner,
+        sessionTurnProgressV1: display.shared.sessionTurnProgressV1,
         lifecycleStateReason: display.shared.lifecycleStateReason,
         name: owner?.name ?? undefined,
         bot: display.shared.bot,
@@ -423,6 +431,7 @@ export function readSessionListRenderableMetadataComparisonFromRenderable(
 
     return normalizeSessionListRenderableMetadataComparison({
         work: metadata.work,
+        sessionTurnProgressV1: metadata.sessionTurnProgressV1,
         sessionUsageLimitRecoveryV1: metadata.sessionUsageLimitRecoveryV1,
         lifecycleStateReason: metadata.lifecycleStateReason,
         lifecycleState: metadata.lifecycleState,
@@ -471,6 +480,7 @@ export function areSessionListRenderableMetadataComparisonsEqual(
     return previous.lifecycleStateReason === next.lifecycleStateReason
         && previous.lifecycleState === next.lifecycleState
         && areAuthoredStatusValuesEqual(previous.work, next.work)
+        && areSessionListTurnProgressValuesEqual(previous.sessionTurnProgressV1, next.sessionTurnProgressV1)
         && JSON.stringify(previous.sessionUsageLimitRecoveryV1 ?? null) === JSON.stringify(next.sessionUsageLimitRecoveryV1 ?? null)
         && previous.name === next.name
         && (previous.projectId ?? null) === (next.projectId ?? null)
@@ -500,6 +510,15 @@ export function areSessionListRenderableMetadataComparisonsEqual(
         && (previous.readStateV1?.sessionSeq ?? null) === (next.readStateV1?.sessionSeq ?? null)
         && (previous.readStateV1?.pendingActivityAt ?? null) === (next.readStateV1?.pendingActivityAt ?? null)
         && (previous.readStateV1?.updatedAt ?? null) === (next.readStateV1?.updatedAt ?? null);
+}
+
+export function areSessionListTurnProgressValuesEqual(
+    previous: SessionListRenderableMetadata['sessionTurnProgressV1'],
+    next: SessionListRenderableMetadata['sessionTurnProgressV1'],
+): boolean {
+    return previous === next || Boolean(previous && next
+        && previous.turnId === next.turnId && previous.phase === next.phase
+        && previous.attempt === next.attempt && previous.reason === next.reason);
 }
 
 function areAuthoredStatusValuesEqual(previous: SessionListRenderableMetadata['work'], next: SessionListRenderableMetadata['work']): boolean {

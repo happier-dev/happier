@@ -132,7 +132,7 @@ export function createUiSessionAwarenessInput(
         content: readUiSessionContentAvailability(source ? readSessionListPresentationDisplay(source) : session),
         ...readSessionAuthoredDisplayV1(ownerWork),
         turnRetry: source ? source.metadata?.sessionTurnProgressV1 ?? source.metadataFallback?.sessionTurnProgressV1
-            : hydrated ? session.metadata?.sessionTurnProgressV1 : undefined,
+            : session.metadata?.sessionTurnProgressV1,
         viewerUnread: session.viewer?.attention.reasons.includes('unread'),
         work: options.includeWork === false ? null : source ? metadata ? source.metadataFromRow ? source.row.workDisplay
             : readSessionWorkStateV1FromMetadata(metadata) : null

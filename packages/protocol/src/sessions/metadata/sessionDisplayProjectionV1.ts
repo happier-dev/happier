@@ -25,6 +25,7 @@ export function projectSessionDisplayV1(input: Readonly<{
     ...(shared.externalSessionOperationPresentationV1 ? { externalSessionOperationPresentationV1: shared.externalSessionOperationPresentationV1 } : {}),
     ...(shared.lifecycleStateReason ? { lifecycleStateReason: shared.lifecycleStateReason } : {}),
     ...(shared.sessionGuardStateV1 ? { sessionGuardStateV1: shared.sessionGuardStateV1 } : {}),
+    ...(shared.sessionTurnProgressV1 ? { sessionTurnProgressV1: shared.sessionTurnProgressV1 } : {}),
   });
   const owner = input.ownerMetadata;
   return { shared: sharedDisplay, ...(owner ? { owner: projectSessionOwnerDisplayV1(owner) } : {}) };

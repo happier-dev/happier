@@ -12,6 +12,7 @@ import { createSessionTerminalControlServiceabilityV1Schema } from './terminalMe
 import { ExternalSessionsAgentIdSchema } from '../external/sourceCatalog.js';
 import { LinkedExternalSessionQualifiedIdentityV1Schema } from '../external/linkedSessionMetadata.js';
 import { SessionUsageLimitRecoveryDisplayV1Schema } from '../state/valueSchemas/usageLimitRecovery.js';
+import { SessionTurnProgressV1Schema } from '../state/valueSchemas/turnProgress.js';
 export { SessionUsageLimitRecoveryDisplayV1Schema, type SessionUsageLimitRecoveryDisplayV1 } from '../state/valueSchemas/usageLimitRecovery.js';
 import { SessionStatusProgressV1Schema, SessionWorkDisplayV1Schema } from '../work/state/sessionWorkStatePrimary.js';
 import { SessionAgentActivityEntryV1Schema } from '../work/agentActivity/agentActivityEntryV1.js';
@@ -58,6 +59,7 @@ export const SessionSharedDisplayV1Schema = lazyZodSchema(() => z.strictObject({
   externalSessionOperationPresentationV1: z.optional(ExternalSessionOperationSharedPresentationV1Schema),
   lifecycleStateReason: z.optional(SessionLifecycleStateReasonSchema),
   sessionGuardStateV1: z.optional(SessionGuardStateV1Schema),
+  sessionTurnProgressV1: z.optional(SessionTurnProgressV1Schema),
 }));
 export type SessionSharedDisplayV1 = z.infer<typeof SessionSharedDisplayV1Schema>;
 

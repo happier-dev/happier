@@ -77,6 +77,7 @@ describe('warmCachePersistence', () => {
     });
 
     it.each(['recovery', 'retained fork'] as const)('reloads proved sidecar %s display without full-document authority', (leaf) => {
+        const retry = { turnId: 'turn-1', phase: 'retrying', attempt: 2, reason: 'connection_failed' } as const;
         const ownerMetadata = SessionOwnerMetadataV1Schema.parse({ v: 1, workspace: { name: 'Sidecar title', path: '/repo' },
             ...(leaf === 'recovery' ? { runtime: { sessionUsageLimitRecoveryV1: {
                 v: 1, status: 'waiting', issueFingerprint: 'issue', armedAtMs: 2, resetAtMs: 20, nextCheckAtMs: 20,
@@ -85,7 +86,7 @@ describe('warmCachePersistence', () => {
             } } } : { history: { forkV1: { v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 1,
                 createdAtMs: 2, strategy: 'retained-provider-strategy', requestId: 'private-request' } } }),
         });
-        const semantic = projectSessionDisplayV1({ sharedMetadata: { v: 1 }, ownerMetadata });
+        const semantic = projectSessionDisplayV1({ sharedMetadata: { v: 1, sessionTurnProgressV1: retry }, ownerMetadata });
         const sealed = sealSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', display: semantic.owner! });
         if (!sealed.ok) throw new Error(sealed.reason);
         const opened = openSessionOwnerDisplayEnvelopeV1({ accountMode: 'plain', envelope: sealed.envelope });
@@ -109,6 +110,7 @@ describe('warmCachePersistence', () => {
         expect(loaded).toBeDefined();
         const restored = readSessionListWarmCacheDisplay(loaded, descriptor, { id: 'sidecar', metadataVersion: 3 });
         expect(restored?.metadata?.name).toBe('Sidecar title');
+        expect(restored?.metadata?.sessionTurnProgressV1).toEqual(retry);
         expect(restored?.metadata?.sessionUsageLimitRecoveryV1).toEqual(opened.display.sessionUsageLimitRecoveryV1);
         expect(restored?.forkV1).toEqual(opened.display.forkV1);
         expect(restored && hasCurrentSessionListDisplayMetadata(restored)).toBe(true);

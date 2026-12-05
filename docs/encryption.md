@@ -7386,6 +7386,11 @@ Only the existing owner-recipient decision may return owner display.
 Collaborator, public-link and Session-runtime projections omit that leaf
 structurally. Existing full-metadata socket updates need no duplicate sidecar
 delivery: readers derive the same semantic display from admitted full content.
+The shared leaf can carry `sessionTurnProgressV1` from shared metadata so a
+Session list can show a retry before opening the full Session. Awareness uses
+the current runtime status to decide whether to show the retry. Existing
+display leaves without the optional field remain readable. Use matching 0.3
+development writers and readers for the updated closed display shape.
 The owner leaf's optional `systemSessionKind: 'voice_custody'` is derived only
 from a hidden `systemSessionV1` with the current, legacy or retired Voice key.
 It keeps hidden actionable Voice sessions in Activity custody without carrying

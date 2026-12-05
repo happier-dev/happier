@@ -71,6 +71,7 @@ import { buildBackendTargetKeyV2, type BackendTargetKeyV2 } from '@happier-dev/p
 import {
     areSessionListRenderableExternalSessionIdentitiesEqual,
     areSessionListRenderableMetadataComparisonsEqual,
+    areSessionListTurnProgressValuesEqual,
     areSessionListWorkspaceLocationsEqual,
     readSessionListRenderableMetadataComparison,
     readSessionListRenderableMetadataComparisonFromRenderable,
@@ -99,6 +100,7 @@ export { derivePendingRequestFlagsFromAgentState } from '@/sync/domains/session/
 
 export interface SessionListRenderableMetadata {
     work?: import('@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1').SessionOwnerDisplayV1['work'];
+    sessionTurnProgressV1?: SessionSemanticDisplayV1['shared']['sessionTurnProgressV1'];
     sessionUsageLimitRecoveryV1?: SessionUsageLimitRecoveryV1 | SessionUsageLimitRecoveryDisplayV1 | null;
     /** Process lifecycle fact, retained for the shared status presenter. */
     lifecycleState?: string;
@@ -1387,6 +1389,7 @@ export function didSessionListRenderableWarmCacheFieldsChange(
     const nextMeta = next.metadata;
     if ((prevMeta?.name ?? null) !== (nextMeta?.name ?? null)) return true;
     if ((prevMeta?.summaryText ?? null) !== (nextMeta?.summaryText ?? null)) return true;
+    if (!areSessionListTurnProgressValuesEqual(prevMeta?.sessionTurnProgressV1, nextMeta?.sessionTurnProgressV1)) return true;
     if ((prevMeta?.bot?.kind ?? null) !== (nextMeta?.bot?.kind ?? null)) return true;
     if (!areSessionBotFacesEqual(prevMeta?.botFace, nextMeta?.botFace)) return true;
     if (String(prevMeta?.path ?? '') !== String(nextMeta?.path ?? '')) return true;

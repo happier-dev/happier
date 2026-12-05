@@ -24,7 +24,7 @@ import { SessionGuardNoticeStateV1Schema } from '@happier-dev/protocol/machines/
 import { SessionTerminalControlServiceabilityV1Schema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { ExternalAgentObservationSnapshotV1Schema } from '@happier-dev/protocol/sessions/external/externalAgentObservationV1';
 import { SessionUsageLimitRecoveryDisplayV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import { SessionOwnerDisplayV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
+import { SessionOwnerDisplayV1Schema, SessionSharedDisplayV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { PendingActivationAuthorizationV1Schema, PendingActivationFailureDetailsV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { PluginUiTargetedContributionsV1Schema, type PluginUiTargetedContributionsV1 } from '@happier-dev/protocol/plugins/ui';
 import { z } from 'zod/mini';
@@ -427,6 +427,7 @@ export const SessionListCacheEntryV1Schema = z.object({
     guardState: zMini.optional(zMini.nullable(SessionGuardNoticeStateV1Schema)),
     forkV1: SessionOwnerDisplayV1Schema.shape.forkV1,
     lifecycleState: z.optional(z.string()),
+    sessionTurnProgressV1: SessionSharedDisplayV1Schema.shape.sessionTurnProgressV1,
     sessionUsageLimitRecoveryV1: zMini.optional(zMini.nullable(SessionUsageLimitRecoveryDisplayV1Schema)),
     externalAgentObservationV1: zMini.optional(zMini.nullable(ExternalAgentObservationSnapshotV1Schema)),
     readStateV1: zMini.optional(zMini.nullable(SessionOwnerCompatibilityViewV1Schema.shape.readStateV1)),

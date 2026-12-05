@@ -10,6 +10,8 @@ import { createSessionItemRowViewModel } from './sessionItemRowViewModelTestFixt
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndex';
 import { treeRowId } from './drop-resolution/treeRowId';
+import { projectSessionDisplayV1 } from '@happier-dev/protocol/sessions';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -520,8 +522,17 @@ describe('SessionItem outer row accessible semantics', () => {
         }
     });
 
-    it('renders and speaks Trying again only while the working turn is retrying, clearing it when idle', async () => {
+    it.each(['hydrated', 'display only'] as const)('renders and speaks Trying again only while a %s Session is retrying', async (source) => {
         const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
+        const progress = { turnId: 'turn-1', phase: 'retrying', attempt: 2, reason: 'connection_failed' } as const;
+        const display = projectSessionDisplayV1({
+            sharedMetadata: { v: 1, sessionTurnProgressV1: progress },
+            ownerMetadata: { v: 1, workspace: { name: 'Retry row', path: '/Users/tester/project' } },
+        });
+        const buildRow = (session: Session) => source === 'hydrated'
+            ? session
+            : buildSessionListRenderableFromSession({ ...session, metadataLayoutVersion: 1, metadata: null, agentState: null },
+                undefined, undefined, undefined, display);
         const retryingSession = createRowSession({
             thinking: true,
             thinkingAt: NOW_MS,
@@ -531,17 +542,18 @@ describe('SessionItem outer row accessible semantics', () => {
                 host: 'tester.local',
                 homeDir: '/Users/tester',
                 machineId: 'machine-1',
-                sessionTurnProgressV1: { turnId: 'turn-1', phase: 'retrying', attempt: 2, reason: 'connection_failed' },
+                sessionTurnProgressV1: progress,
             } as Session['metadata'],
         }, 'row-trying-again');
-        const retryingStatus = getSessionStatus(retryingSession, NOW_MS);
+        const retryingRow = buildRow(retryingSession);
+        const retryingStatus = getSessionStatus(retryingRow, NOW_MS);
         expect(retryingStatus.statusText).toBe('Trying again');
         const retryingScreen = await renderScreen(
             <SessionItem
-                session={retryingSession}
+                session={retryingRow}
                 statusWords
                 rowViewModel={createSessionItemRowViewModel({
-                    session: retryingSession,
+                    session: retryingRow,
                     overrides: { sessionStatus: retryingStatus, secondaryLineMode: 'status' },
                 })}
             />,
@@ -558,16 +570,17 @@ describe('SessionItem outer row accessible semantics', () => {
                 host: 'tester.local',
                 homeDir: '/Users/tester',
                 machineId: 'machine-1',
-                sessionTurnProgressV1: { turnId: 'turn-1', phase: 'retrying', attempt: 2, reason: 'connection_failed' },
+                sessionTurnProgressV1: progress,
             } as Session['metadata'],
         }, 'row-trying-again-idle');
-        const idleStatus = getSessionStatus(idleSession, NOW_MS);
+        const idleRow = buildRow(idleSession);
+        const idleStatus = getSessionStatus(idleRow, NOW_MS);
         const idleScreen = await renderScreen(
             <SessionItem
-                session={idleSession}
+                session={idleRow}
                 statusWords
                 rowViewModel={createSessionItemRowViewModel({
-                    session: idleSession,
+                    session: idleRow,
                     overrides: { sessionStatus: idleStatus, secondaryLineMode: 'status' },
                 })}
             />,

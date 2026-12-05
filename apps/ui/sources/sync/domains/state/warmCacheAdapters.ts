@@ -10,6 +10,7 @@ import {
 } from '@/sync/domains/session/listing/sessionListRenderable';
 import {
     areSessionListRenderableExternalSessionIdentitiesEqual,
+    areSessionListTurnProgressValuesEqual,
     MANAGED_SESSION_DIRECTORY_MARKER,
 } from '@/sync/domains/session/listing/sessionListRenderableMetadataComparison';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
@@ -173,6 +174,7 @@ function areSessionListCacheEntriesEqual(
         && areCacheJsonValuesEqual(nextEntry.guardState, previousEntry.guardState)
         && areCacheJsonValuesEqual(nextEntry.forkV1, previousEntry.forkV1)
         && nextEntry.lifecycleState === previousEntry.lifecycleState
+        && areSessionListTurnProgressValuesEqual(nextEntry.sessionTurnProgressV1, previousEntry.sessionTurnProgressV1)
         && areCacheJsonValuesEqual(nextEntry.sessionUsageLimitRecoveryV1, previousEntry.sessionUsageLimitRecoveryV1)
         && areCacheJsonValuesEqual(nextEntry.externalAgentObservationV1, previousEntry.externalAgentObservationV1)
         && areCacheJsonValuesEqual(nextEntry.readStateV1, previousEntry.readStateV1)
@@ -249,6 +251,7 @@ export function buildSessionListRenderableFromCacheEntry(entry: SessionListCache
         agentStateVersion: entry.agentStateVersion,
         metadata: metadataUsable ? {
             ...(entry.lifecycleState !== undefined ? { lifecycleState: entry.lifecycleState } : {}),
+            ...(entry.sessionTurnProgressV1 ? { sessionTurnProgressV1: entry.sessionTurnProgressV1 } : {}),
             ...(entry.sessionUsageLimitRecoveryV1 !== undefined ? { sessionUsageLimitRecoveryV1: entry.sessionUsageLimitRecoveryV1 } : {}),
             externalAgentObservationV1: entry.externalAgentObservationV1,
             readStateV1: entry.readStateV1,
@@ -461,6 +464,7 @@ export function buildSessionListCacheEntryFromRenderable(
         guardState: preserveMetadata ? previousEntry.guardState : session.guardState,
         ...(fork ? { forkV1: sessionForkDisplayReadSchema.parse(fork) } : {}),
         ...(displayMetadata?.lifecycleState !== undefined ? { lifecycleState: displayMetadata.lifecycleState } : {}),
+        ...(displayMetadata?.sessionTurnProgressV1 ? { sessionTurnProgressV1: displayMetadata.sessionTurnProgressV1 } : {}),
         ...(displayMetadata?.sessionUsageLimitRecoveryV1 !== undefined ? {
             sessionUsageLimitRecoveryV1: projectSessionUsageLimitRecoveryDisplayV1(displayMetadata.sessionUsageLimitRecoveryV1),
         } : {}),
