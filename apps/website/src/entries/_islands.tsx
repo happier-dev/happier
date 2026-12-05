@@ -50,6 +50,11 @@ export const ISLANDS: IslandMap = {
     'supporter-code': lazyIsland(() => import('../r11/components/SupporterCodeIsland').then((m) => m.SupporterCodeIsland)),
     'r11-agents': lazyIsland(() => import('../r11/components/R11AgentsIsland').then((m) => m.R11AgentsIsland)),
     'agent-switch': lazyIsland(() => import('../r11/components/AgentSwitchIsland').then((m) => m.AgentSwitchIsland)),
+    // The /tools utilities: one island per page, each the whole tool.
+    'tool-llms-txt': lazyIsland(() => import('../r11/tools/LlmsTxtIsland').then((m) => m.LlmsTxtIsland)),
+    'tool-serp-preview': lazyIsland(() => import('../r11/tools/SerpPreviewIsland').then((m) => m.SerpPreviewIsland)),
+    'tool-schema-generator': lazyIsland(() => import('../r11/tools/SchemaGeneratorIsland').then((m) => m.SchemaGeneratorIsland)),
+    'tool-seo-geo-checklist': lazyIsland(() => import('../r11/tools/ChecklistIsland').then((m) => m.ChecklistIsland)),
     'install-command': InstallCommand,
     'handoff-to-computer': HandoffToComputer,
     'download-badges': DownloadBadges,

@@ -37,6 +37,8 @@ import { R11CodexRemotePage } from './pages/R11CodexRemotePage';
 import { R11UseCasePage } from './pages/R11UseCasePage';
 import { R11UseCasesIndexPage } from './pages/R11UseCasesIndexPage';
 import { USE_CASES } from './r11/useCases';
+import { TOOLS, toolFor } from './r11/tools/catalog';
+import { LlmsTxtPage, SchemaGeneratorPage, SeoGeoChecklistPage, SerpPreviewPage, ToolsIndexPage } from './r11/tools/ToolPages';
 import { SecurityPage } from './pages/SecurityPage';
 import { StorePage } from './pages/StorePage';
 import { SupportersPage } from './pages/SupportersPage';
@@ -805,6 +807,125 @@ const USE_CASE_ROUTES: ReadonlyArray<Route> = USE_CASES.map((uc) => ({
     render: () => <R11UseCasePage useCase={uc} />,
 }));
 
+/**
+ * /tools: free, client-only SEO and GEO utilities. English only, like the rest of the R11 pages. Each tool page carries
+ * a WebApplication node (free, runs in the browser) beside its WebPage; the index lists the tools.
+ */
+const TOOLS_INDEX: Route = {
+    path: '/tools',
+    locales: ['en'],
+    title: 'Free SEO & GEO tools for developers — Happier',
+    description:
+        'Free, no-login SEO and GEO tools that run in your browser: llms.txt and AI robots.txt generator, SERP preview, JSON-LD generator, launch checklist.',
+    ogTitle: 'Free SEO & GEO tools for developers',
+    ogDescription:
+        'llms.txt and AI crawler rules, SERP and social card previews, JSON-LD schema and a pre-launch checklist. No sign-up; everything runs in your browser.',
+    ogImage: '/images/og.png',
+    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    jsonLd: [
+        webPage('/tools', 'webpage', 'Free SEO & GEO tools for developers'),
+        {
+            '@context': 'https://schema.org',
+            '@type': 'ItemList',
+            '@id': `${SITE}/tools#tool-list`,
+            name: 'Free SEO and GEO tools',
+            numberOfItems: TOOLS.length,
+            itemListElement: TOOLS.map((tool, index) => ({
+                '@type': 'ListItem',
+                position: index + 1,
+                name: tool.name,
+                url: `${SITE}/tools/${tool.slug}`,
+            })),
+        },
+    ],
+    render: () => <ToolsIndexPage />,
+};
+
+function toolRoute(
+    slug: Parameters<typeof toolFor>[0],
+    meta: Pick<Route, 'title' | 'description' | 'ogTitle' | 'ogDescription'>,
+    render: () => ReactElement,
+): Route {
+    const tool = toolFor(slug);
+    const path = `/tools/${slug}`;
+    return {
+        path,
+        locales: ['en'],
+        ...meta,
+        ogImage: '/images/og.png',
+        ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+        jsonLd: [
+            webPage(path, 'webpage', tool.h1),
+            {
+                '@context': 'https://schema.org',
+                '@type': 'WebApplication',
+                '@id': `${SITE}${path}#tool`,
+                name: tool.h1,
+                url: `${SITE}${path}`,
+                description: tool.lede,
+                applicationCategory: 'DeveloperApplication',
+                operatingSystem: 'Any',
+                browserRequirements: 'Requires JavaScript.',
+                isAccessibleForFree: true,
+                offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+                publisher: { '@id': `${SITE}/#org` },
+            },
+        ],
+        render,
+    };
+}
+
+const TOOL_ROUTES: ReadonlyArray<Route> = [
+    toolRoute(
+        'llms-txt',
+        {
+            title: 'llms.txt & AI robots.txt generator (free) — Happier',
+            description:
+                'Generate an llms.txt and robots.txt rules for GPTBot, ClaudeBot, PerplexityBot, OAI-SearchBot and Google-Extended. Live preview, copy or download.',
+            ogTitle: 'llms.txt and AI robots.txt generator',
+            ogDescription:
+                'Write an llms.txt and choose which AI crawlers may read your site, bot by bot. Free, no sign-up, runs in your browser.',
+        },
+        () => <LlmsTxtPage />,
+    ),
+    toolRoute(
+        'serp-preview',
+        {
+            title: 'SERP & social card preview: Google, X, LinkedIn',
+            description:
+                'Preview your title and meta description in Google desktop and mobile, plus Open Graph, X, LinkedIn and Discord cards, with pixel-width counters.',
+            ogTitle: 'SERP and social card preview',
+            ogDescription:
+                'See a page in Google and as a shared link on X, LinkedIn and Discord. Titles measured in pixels, the way Google cuts them.',
+        },
+        () => <SerpPreviewPage />,
+    ),
+    toolRoute(
+        'schema-generator',
+        {
+            title: 'JSON-LD schema generator (free) — Happier',
+            description:
+                'Generate valid JSON-LD for SoftwareApplication, Organization, Article, FAQPage and BreadcrumbList. Fill a form, copy the script tag.',
+            ogTitle: 'JSON-LD schema generator',
+            ogDescription:
+                'Valid schema.org structured data for software, organizations, articles, FAQs and breadcrumbs, ready to paste. Free, runs in your browser.',
+        },
+        () => <SchemaGeneratorPage />,
+    ),
+    toolRoute(
+        'seo-geo-checklist',
+        {
+            title: 'SEO & GEO pre-launch checklist for developers',
+            description:
+                'An interactive pre-launch checklist for search engines and AI assistants. Progress saves in your browser; copy a prompt to fix the gaps in your repo.',
+            ogTitle: 'SEO and GEO launch checklist',
+            ogDescription:
+                'What search engines and AI assistants need from your site before launch, with a prompt that has a coding agent fix the rest.',
+        },
+        () => <SeoGeoChecklistPage />,
+    ),
+];
+
 export const ROUTES: ReadonlyArray<Route> = [
     HOME,
     WHY,
@@ -820,6 +941,8 @@ export const ROUTES: ReadonlyArray<Route> = [
     ...R11_FEATURE_ROUTES,
     USE_CASES_INDEX,
     ...USE_CASE_ROUTES,
+    TOOLS_INDEX,
+    ...TOOL_ROUTES,
     AGENTS_INDEX,
     ...AGENT_ROUTES,
     VS_REMOTE_CONTROL,

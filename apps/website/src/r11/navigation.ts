@@ -275,6 +275,7 @@ export const R11_FOOTER_COLUMNS = [
             { label: 'Changelog', href: '/changelog' },
             { label: 'Documentation', href: 'https://docs.happier.dev', external: true },
             { label: 'Guides', href: 'https://guides.happier.dev', external: true },
+            { label: 'Free SEO & GEO tools', href: '/tools' },
             { label: 'GitHub', href: 'https://github.com/happier-dev/happier', external: true },
             { label: 'Discord', href: DISCORD_INVITE_URL, external: true },
             { label: 'MIT License', href: 'https://github.com/happier-dev/happier/blob/main/LICENCE', external: true },
