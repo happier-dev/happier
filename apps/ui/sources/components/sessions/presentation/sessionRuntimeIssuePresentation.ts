@@ -484,7 +484,8 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const usageLimited = isUsageLimitedRuntimeIssue(issue);
     const summary = issue ? transitionTitle ?? localized ?? (usageLimited ? t('session.usageLimitRecovery.banner.title') : null)
         ?? t('errors.agentStoppedWithError') : null;
-    const raw = context?.failureText ?? issue?.sanitizedPreview ?? null;
+    const rawText = context?.failureText ?? issue?.sanitizedPreview;
+    const raw = rawText == null ? null : redactBugReportSensitiveText(rawText);
     const binding = context?.appliedProviderBinding;
     const providerFailure = binding && issue?.failureCause?.failureReason === 'authentication_required'
         && !presentSessionAgentAuthRequired(issue)
@@ -500,11 +501,13 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         unexplained: summary === t('errors.agentStoppedWithError'),
         cause: message,
         details: issue ? [raw !== summary ? raw : null, issue.code, issue.failureCause?.code, issue.failureCause?.providerErrorCode,
+            issue.failureCause?.phase,
             carrierFailure ? `${carrierFailure.closingSide}: ${carrierFailure.closingStage}` : null,
             requestId ? t('session.startFailure.requestId', { id: requestId }) : null].filter(value => value != null).join('\n') : null,
         technicalLines: issue ? [
             raw && raw !== summary ? { key: 'output', label: t('toolView.output'), value: raw } : null,
             { key: 'code', label: t('common.error'), value: issue.code },
+            issue.failureCause?.phase ? { key: 'phase', label: t('approvals.failureTechnicalLabels.phase'), value: issue.failureCause.phase } : null,
             issue.failureCause?.code ? { key: 'cause-code', label: t('approvals.failureTechnicalLabels.causeCode'), value: issue.failureCause.code } : null,
             issue.failureCause?.providerErrorCode ? { key: 'provider-code', label: t('approvals.failureTechnicalLabels.providerCode'),
                 value: issue.failureCause.providerErrorCode } : null,

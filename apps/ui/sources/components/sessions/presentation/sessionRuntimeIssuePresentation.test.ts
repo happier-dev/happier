@@ -86,6 +86,18 @@ async function useLanguage(language: string): Promise<void> {
 }
 
 describe('closed startup-failure recovery copy', () => {
+    it('retains the captured OpenCode turn cause and redacts its diagnostic text in both details projections', () => {
+        // QUEUE-REPLAY-14-1203/row19-signed-history-28d.jsonl: accepted input, provider 404.
+        const presented = presentSessionRuntimeIssue(issue({ code: 'opencode_provider_session_error',
+            source: 'agent_session_error', sanitizedPreview: 'Authorization: Bearer private-provider-token',
+            failureCause: { phase: 'turn', failureReason: 'unknown', providerErrorCode: 'model_not_found' } }));
+        expect(presented.details).toContain('opencode_provider_session_error');
+        expect(presented.details).toContain('model_not_found');
+        expect(presented.details).toContain('turn');
+        expect(presented.technicalLines).toContainEqual(expect.objectContaining({ key: 'phase', value: 'turn' }));
+        expect(presented.details).not.toContain('private-provider-token');
+        expect(JSON.stringify(presented.technicalLines)).not.toContain('private-provider-token');
+    });
     it('explains withdrawn Team model access on a retained runtime issue', async () => {
         await useLanguage('en');
         const code = 'session_team_credential_binding_rejected';
