@@ -1224,6 +1224,8 @@ Pending row with `session_input_target_unavailable` and publishes the changed
 Pending version and badge. It preserves the failed activation stamp. A row
 already claimed, uncertain, or terminal is not rewritten by a late refusal.
 
+In 0.3 development, when Home reports the target Machine offline during a direct CLI Send wake, Send awaits the same exact-input block before returning the admission receipt. Home retains the original input and exposes `session_input_target_unavailable` while it remains unclaimed.
+
 A failed direct UI wake, including **Send now** for an existing durable input,
 requests that same typed Pending block through the original Account lifetime.
 Home permits this mutation only while the exact main input is unclaimed and

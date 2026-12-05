@@ -5,6 +5,7 @@ import { isModelRefGrantedByConstraintsV1, type CallerInputConstraintsV1 } from 
 import { projectUsageSessionMessageTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
+import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { materializeActionRequestAttributionV1, readAuthenticatedActionRequesterAccountIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
@@ -2118,7 +2119,9 @@ export async function sendSessionMessage(
       const spawnRefused = resumeResult.spawnErrorCode !== undefined && !authorityRefused
         && resumeResult.code !== 'held_by_person' && resumeResult.code !== 'plugin_disabled' && resumeResult.code !== 'timeout';
       const refusedResume = !informationDelivery && spawnRefused;
-      if (refusedResume || authorityRefused) {
+      const machineOffline = !crossesStopHold && !params.signal?.aborted && resumeResult.effectAttempted !== true
+        && MachineAvailabilityDiagnosticV1Schema.safeParse(resumeResult.details).data?.reason === 'machine_offline';
+      if (refusedResume || authorityRefused || machineOffline) {
         await settlePendingQueueV2ResumeFailure({
           token: params.credentials.token, sessionId, localId, ...(params.signal ? { signal: params.signal } : {}),
           ...(refusedResume ? {

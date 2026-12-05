@@ -728,6 +728,33 @@ it.each([
   ]);
 });
 
+it('publishes the blocked status before returning accepted custody when Home reports the Machine offline', async () => {
+  const localId = 'offline-input';
+  const deliveryEvents: string[] = [];
+  http.post.mockImplementation(async (url: string, body: unknown) => {
+    if (url.endsWith('/pending')) {
+      deliveryEvents.push('queued');
+      return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } };
+    }
+    if (url.endsWith(`/pending/${localId}/delivery/block`)) {
+      expect(body).toEqual({ reason: 'session_input_target_unavailable' });
+      deliveryEvents.push('blocked');
+      return { status: 200, data: { ok: true } };
+    }
+    throw new Error(`Unexpected HTTP request: ${url}`);
+  });
+  const machineResumeTransport = async () => ({
+    ok: false, errorCode: 'target_unavailable', error: 'Machine offline', effectAttempted: false,
+    details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+  });
+
+  expect(await sendSessionMessage({
+    credentials: { token: 'account-token', encryption: null }, idOrPrefix: sessionId,
+    message: 'Keep this exact input', localId, wait: false, timeoutMs: 1000, machineResumeTransport,
+  })).toMatchObject({ admissionResult: { status: 'accepted', localId } });
+  expect(deliveryEvents).toEqual(['queued', 'blocked']);
+});
+
 it.each(['SESSION_DIRECTORY_MISSING', 'SPAWN_FAILED'])('settles the carried input when Machine resume is refused with %s', async (errorCode) => {
   const errorDetail = errorCode === 'SESSION_DIRECTORY_MISSING'
     ? { kind: 'launch_error', code: errorCode } : undefined;
