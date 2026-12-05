@@ -231,6 +231,28 @@ it('binds plugin installation to its semantic Machine at caller selection and ac
     .toMatchObject({ kind: 'rejected', execution: { errorCode: 'target_not_local' } });
 });
 
+it.each(['agent', 'mcp'] as const)('routes a %s Hook install proposal to the Session Machine before review', (surface) => {
+  const actionId = getActionSpec('plugins.sessionHooks.install').id;
+  const request = {
+    actionId,
+    rawInput: { agent: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    fallbackMachineId: 'session-machine',
+    context: { surface },
+  };
+  expect(resolveExternalActionMachineTarget(request)).toEqual({ kind: 'ready', machineId: 'session-machine' });
+  expect(resolveExternalActionMachineTarget({ ...request, rawInput: { ...request.rawInput, expectedPreviewId: 'foreign-preview' } }))
+    .toMatchObject({ kind: 'rejected', execution: { errorCode: 'invalid_parameters' } });
+});
+
+it('requires a preview id before a direct Hook install can select a Machine', () => {
+  expect(resolveExternalActionMachineTarget({
+    actionId: 'plugins.sessionHooks.install',
+    rawInput: { agent: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+    fallbackMachineId: 'local-machine',
+    context: { surface: 'rpc' },
+  })).toMatchObject({ kind: 'rejected', execution: { errorCode: 'invalid_parameters' } });
+});
+
 const input = {
   actionId: 'sessions.external.candidates.list' as const,
   rawInput: { machineId: 'addressed-machine', agentId: 'claude', source: { kind: 'claudeConfig', configDir: '/repo' } },

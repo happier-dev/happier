@@ -1,6 +1,7 @@
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
+import { callerInputSchema } from '@happier-dev/protocol/actions/executor/callerInput';
 import { isProjectFiniteActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { readLocalServiceControlActionRequest } from '@happier-dev/protocol/actions/specs/localServices';
 import { MANAGED_MACHINE_ACTION_IDS_V1, ManagedAcquireInputV1Schema, ManagedMachineActionInputSchemasV1, isManagedRetainedControlInvocation, resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -93,12 +94,19 @@ function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
     : null;
 }
 
-function parseActionTargetInput(actionId: ActionId, input: unknown) {
+function parseActionTargetInput({ actionId, rawInput, context }: Readonly<{
+  actionId: ActionId;
+  rawInput: unknown;
+  context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>;
+}>) {
   // Target selection precedes Session inheritance and creation admission. Read
   // the same strict authoring shape without resolving either launch choice here.
-  const schema = actionId === 'session.spawn_new'
-    ? SessionSpawnNewActionAgentAuthoringInputV2Schema : getActionSpec(actionId).inputSchema;
-  return schema.safeParse(input);
+  if (actionId === 'session.spawn_new') return SessionSpawnNewActionAgentAuthoringInputV2Schema.safeParse(rawInput);
+  const spec = getActionSpec(actionId);
+  // Session tool proposals reach placement before approval supplies effect operands.
+  const schema = context?.surface === 'agent' || context?.surface === 'mcp'
+    ? callerInputSchema(spec, context) : spec.inputSchema;
+  return schema.safeParse(rawInput);
 }
 
 function readSessionSelectorIds(
@@ -154,7 +162,7 @@ export function resolveSelectedExternalActionMachineTarget(input: Readonly<{
   fallbackMachineId?: string;
   context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>;
 }>): ReturnType<typeof resolveExternalActionMachineTarget> | null {
-  const parsed = parseActionTargetInput(input.actionId, input.rawInput);
+  const parsed = parseActionTargetInput(input);
   if (!parsed.success) return null;
   if (readMachineSelectorIds(input.actionId, asRecord(parsed.data) ?? {}).length === 0
     && !input.fallbackMachineId && !input.target) return null;
@@ -212,7 +220,7 @@ export function reconcileExternalActionTarget(input: Readonly<{
   context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>;
 }>): ExternalActionTargetReconciliation {
   const spec = getActionSpec(input.actionId);
-  const parsed = parseActionTargetInput(input.actionId, input.rawInput);
+  const parsed = parseActionTargetInput(input);
 
   // The canonical executor owns malformed Action input errors. Do not create a
   // second parser/error vocabulary at ingress; only route validated input.
@@ -346,7 +354,7 @@ export function resolveExternalActionMachineTarget(input: Readonly<{
       ? { ...execution, details: withExecutionRunStartFailureDetails(execution.details, 'noRunCreated') }
       : execution,
   });
-  const parsed = parseActionTargetInput(input.actionId, input.rawInput);
+  const parsed = parseActionTargetInput(input);
   if (!parsed.success) return reject(actionInputValidationFailure(parsed.error));
   const machineIds = readMachineSelectorIds(input.actionId, asRecord(parsed.data) ?? {});
   const explicitMachineId = input.target?.kind === 'machine' ? input.target.machineId : null;
