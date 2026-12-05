@@ -600,8 +600,10 @@ describe("Polar billing end to end on a real database", () => {
         const polar = createFakePolar();
         let lockVerifiedOutsideTx = false;
         let activeAccountIdForLockCheck: string | null = null;
-        const snapshotRead = Promise.withResolvers<void>();
-        const releaseSnapshot = Promise.withResolvers<void>();
+        let markSnapshotRead!: () => void;
+        const snapshotRead = new Promise<void>(resolve => { markSnapshotRead = resolve; });
+        let releaseSnapshot!: () => void;
+        const snapshotReleased = new Promise<void>(resolve => { releaseSnapshot = resolve; });
         let pauseNextSubscriptionRead = false;
         const wrappedFetch: typeof fetch = async (input, init) => {
             if (activeAccountIdForLockCheck && init?.method === "PATCH") {
@@ -617,8 +619,8 @@ describe("Polar billing end to end on a real database", () => {
             const response = await polar.fetchImpl(input, init);
             if (pauseNextSubscriptionRead && new URL(String(input)).pathname === "/v1/subscriptions/") {
                 pauseNextSubscriptionRead = false;
-                snapshotRead.resolve();
-                await releaseSnapshot.promise;
+                markSnapshotRead();
+                await snapshotReleased;
             }
             return response;
         };
@@ -670,7 +672,7 @@ describe("Polar billing end to end on a real database", () => {
             pauseNextSubscriptionRead = true;
             const staleDelivery = webhook();
             try {
-                await snapshotRead.promise;
+                await snapshotRead;
                 const reduced = await app.inject({
                     method: "POST", url: "/v1/billing/always-on/add-ons/set", headers,
                     payload: { addOn: "managedServers", units: 1 },
@@ -678,7 +680,7 @@ describe("Polar billing end to end on a real database", () => {
                 expect(reduced.json()).toEqual({ ok: true, kind: "updated", units: 1 });
                 expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(1);
             } finally {
-                releaseSnapshot.resolve();
+                releaseSnapshot();
                 await staleDelivery;
             }
             expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(1);
