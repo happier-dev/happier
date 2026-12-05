@@ -171,7 +171,8 @@ function findSilentSyncCatches(path, text) {
     if (ts.isThrowStatement(node)) return true;
     if (ts.isCallExpression(node)) {
       const callee = node.expression.getText(source);
-      if (['console.warn', 'console.error', 'reject', 'warnBrowserFollowCoverageFailure', 'warnDerivedCacheDropped'].includes(callee)) {
+      if (['console.warn', 'console.error', 'reject', 'warnBrowserFollowCoverageFailure',
+        'warnDerivedCacheDropped', 'reportHomeLayoutCacheDrop'].includes(callee)) {
         return true;
       }
     }
