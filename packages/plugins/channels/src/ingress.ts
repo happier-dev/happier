@@ -6884,10 +6884,11 @@ export async function runConversationCheckpointedPollForInvocation(input: Readon
     pollBindingRows = await readBindingsForConnection({ context, connectionId: input.connectionId });
     pollBindingRows = await Promise.all(pollBindingRows.map(async binding => {
       if (binding.value.payload.target.kind === 'session' && binding.value.payload.target.pullRequestWatch?.progress?.activeRound !== undefined) {
-        let current = await reconcileSessionPullRequestFixProgress(binding.value.id, context);
+        let current = await reconcileSessionPullRequestFixProgress({ row: binding.row, binding: binding.value.payload }, context);
         if (current?.unstartedPreparation !== undefined) {
           await resumeUnstartedAutoFixPreparation({ binding, original: current.unstartedPreparation,
             connectionAuthorityEpoch: connection.value.payload.authorityEpoch }, context);
+          // Preparation recovery can change the binding, so reconcile again from storage.
           current = await reconcileSessionPullRequestFixProgress(binding.value.id, context);
         }
         if (current !== null) {

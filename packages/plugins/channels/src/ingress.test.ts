@@ -6581,12 +6581,86 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     expect([...harness.rows.values()].filter(row => row.value['record-kind'] === 'ingress-obligation' && row.value.terminal !== true)).toHaveLength(0);
   });
 
+  it.each(['current', 'wrong PR', 'stale binding revision'] as const)('reconciles discovered active PR fixing rounds (%s)', async scenario => {
+    const activeBindings = [1, 2, 3].map(number => ({ bindingId: `binding-${number}`,
+      sessionId: `session-${number}`, localId: `input-${number}`, obligationId: `feedback-${number}`, number }));
+    const ids = new Set(activeBindings.map(binding => binding.bindingId));
+    const bindingGets: string[] = [];
+    const obligationGets: string[] = [];
+    const harness = createIngressHarness({
+      beforeCollectionGet: ({ rowId }) => {
+        if (ids.has(rowId)) bindingGets.push(rowId);
+        if (activeBindings.some(binding => binding.obligationId === rowId)) obligationGets.push(rowId);
+      },
+      execute: (action, input): JsonValue => {
+        if (action !== 'session.input.result.get') throw new Error(`Unexpected Action ${action}`);
+        const round = activeBindings.find(binding => binding.localId === record(input).localId);
+        if (round === undefined) throw new Error('Expected the retained input');
+        if (scenario === 'stale binding revision' && round.number === 1) reviseStateRow(harness.rows, round.bindingId);
+        return { ok: true, sessionId: round.sessionId, localId: round.localId,
+          acceptedTurnId: 'turn', turnStartWitnessId: 'turn', result: { kind: 'final_text', text: 'Done' } };
+      },
+    });
+    const initial = channelBinding();
+    for (const { bindingId, sessionId, localId, obligationId, number } of activeBindings) {
+      const pullRequest = { repository: 'acme/widgets', number };
+      const target = { ...initial.payload.target, sessionId, pullRequestLink: pullRequest, pullRequestWatch: {
+        policy: { mode: 'address', archiveAfterMerge: false },
+        progress: { roundsStarted: 0, continuationRounds: 0, activeRound: { obligationId, started: false } },
+      } };
+      const endpoint = { kind: 'githubPullRequest', audience: 'shared', id: `pr-${number}`, pullRequest };
+      harness.rows.set(bindingId, stateRow({ ...initial, id: bindingId, 'binding-id': bindingId, 'session-id': sessionId,
+        payload: { ...initial.payload, endpoint, target },
+      }, 7));
+      const prUpdate = SessionPullRequestUpdateV1Schema.parse({ v: 1, bindingId, sessionId,
+        pullRequest: scenario === 'wrong PR' && number === 1 ? { ...pullRequest, number: 42 } : pullRequest,
+        head: { sha: 'head', ref: 'fix/widgets' },
+        events: [{ kind: 'comment', id: obligationId, revision: '1', occurredAt: 1,
+          author: { kind: 'person', principalId: '99' }, body: 'Please fix this' }],
+      });
+      harness.rows.set(obligationId, stateRow({ id: obligationId, 'record-kind': 'ingress-obligation',
+        'connection-id': 'connection-1', 'binding-id': bindingId, terminal: true,
+        payload: { disposition: 'admitted', prUpdate, sessionInput: { sessionId, localId } },
+      }));
+    }
+
+    const result = await runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context);
+    if (scenario === 'current') {
+      expect(result.kind).toBe('committed');
+      expect(obligationGets.sort()).toEqual(activeBindings.map(binding => binding.obligationId));
+      for (const { bindingId } of activeBindings) {
+        const row = harness.rows.get(bindingId)!;
+        const progress = record(record(record(row.value.payload).target).pullRequestWatch).progress;
+        expect(row.revision).toBe(8);
+        expect(progress).toMatchObject({ roundsStarted: 1 });
+        expect(progress).not.toHaveProperty('activeRound');
+      }
+      expect(bindingGets).toEqual([]);
+    } else {
+      expect(result.kind).toBe('retry');
+      expect(harness.executeAdmittedTargetedOperationWithExecutionOrigin).not.toHaveBeenCalled();
+      expect(harness.rows.get('connection-1')?.value.payload).toMatchObject({
+        pollFailure: { evidence: { code: scenario === 'wrong PR' ? 'channels_pr_round_input_unavailable' : 'channels_pr_round_conflict' } },
+      });
+      const row = harness.rows.get('binding-1')!;
+      expect(row.revision).toBe(scenario === 'wrong PR' ? 7 : 8);
+      expect(row.value.payload).toMatchObject({
+        target: { pullRequestWatch: { progress: { roundsStarted: 0, activeRound: { obligationId: 'feedback-1', started: false } } } },
+      });
+      if (scenario === 'wrong PR') {
+        expect(harness.execute).not.toHaveBeenCalledWith('session.input.result.get', expect.objectContaining({ sessionId: 'session-1' }));
+      }
+    }
+  });
+
   it.each(['oneAdmission', 'callerStop', 'approval', 'staleHead', 'reservationRace', 'legacyBlocked', 'legacySamePolicyReconfirmed', 'legacyChangedMode'] as const)('recovers retained feedback at A after own head B and known-no-start preparation hold (%s)', async hold => {
     const endpoint = { kind: 'githubPullRequest' as const, audience: 'shared' as const, id: 'pr-preparation',
       pullRequest: { repository: 'acme/widgets', number: 5 } };
     let polls = 0;
     let pulls = 0;
     let reservationRaced = false;
+    let releasedLegacyRound = false;
+    let bindingReadsAfterRelease = 0;
     let attempting = false;
     let providerReadsInsideAttempt = 0;
     const caller = new AbortController();
@@ -6596,6 +6670,14 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
       readAdmittedProviderContributions: () => {
         if (attempting) providerReadsInsideAttempt += 1;
         return [admittedTelegramProviderContribution];
+      },
+      beforeCollectionGet: ({ rowId }) => {
+        if (releasedLegacyRound && polls === 2 && rowId === 'binding-1') bindingReadsAfterRelease += 1;
+      },
+      afterBatch: ({ operations }) => {
+        if (!hold.startsWith('legacy') || polls !== 2) return;
+        releasedLegacyRound ||= operations.some(operation => operation.kind === 'put' && operation.value.id === 'binding-1'
+          && record(record(record(record(operation.value.payload).target).pullRequestWatch).progress).activeRound === undefined);
       },
       beforeBatch: ({ rows, operations }) => {
         if (operations.some(operation => isIngressObligationPhase(operation, 'attempting'))) attempting = true;
@@ -6718,6 +6800,10 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
       expect(progress()).toMatchObject({ activeRound: { obligationId: original.rowId, started: false } });
       expect(record(record(harness.rows.get(original.rowId)!.value.payload).lifecycle).phase).toBe('blocked');
       return; // Address mode is not proof that the original input was Auto-fix/no-send.
+    }
+    if (hold.startsWith('legacy')) {
+      expect(releasedLegacyRound).toBe(true);
+      expect(bindingReadsAfterRelease).toBe(1);
     }
     const dueAt = record(record(harness.rows.get(original.rowId)!.value.payload).lifecycle).dueAt;
     if (typeof dueAt !== 'number') throw new Error('Preparation hold lost its original retry deadline');
