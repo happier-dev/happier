@@ -63,7 +63,7 @@ export async function setCurrentAccountPluginEnabled(input: AccountReadBinding &
     pluginId: string; enabled: boolean;
     managedResourceDispositions?: import('@happier-dev/protocol/machines/managed/managedDependencyV1').ManagedResourceDispositionV1[];
 }>) {
-    const { intent } = await readIntent(input);
+    const { intent } = await readIntent({ ...input, omitDeclarations: true });
     const body = PluginAvailabilityIntentSetActionInputV1Schema.parse({
         pluginId: input.pluginId, enabled: input.enabled,
         desiredVersion: intent?.desiredVersion ?? null,
