@@ -58,7 +58,7 @@ Bundled and externally installed plugins reach these Actions through the same `a
 **List API tokens** — List non-secret API-token summaries for the current Account.
 
 - Safety: `safe`; side effect: `read`.
-- Approval: `required` result; `blocking` flow.
+- Approval: `none` result; `deferred` flow.
 - Request admission: `account_automation` — subject to surface, access, grant and approval policy.
 - Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
 - Also surfaced on: `ui`, `agent`, `mcp`, `cli`.

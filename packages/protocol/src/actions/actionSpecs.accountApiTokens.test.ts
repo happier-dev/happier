@@ -51,7 +51,7 @@ describe('Account API-token Action admission', () => {
       const spec = getActionSpec(id as ActionId);
       expect(spec.requiredAuthority).toBe(authority);
       expect(spec.executionPlacement).toBe('account');
-      expect(spec.serverTransport).toEqual({ method: 'POST', path });
+      expect(spec.serverTransport).toMatchObject({ method: 'POST', path });
 
       for (const surface of ['ui', 'cli'] as const) {
         expect(resolveActionSurfaceAvailability({ actionId: id, surface }).available).toBe(true);

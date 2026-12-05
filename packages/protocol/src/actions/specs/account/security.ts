@@ -333,7 +333,7 @@ function createAccountSecurityActionSpecs() {
     },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'account.apiTokens.list', executionPlacement: 'account', approval: {result: 'required'},
+    id: 'account.apiTokens.list', executionPlacement: 'account', approval: {result: 'none'},
     bindings: { mcpToolName: 'account_api_tokens_list' },
     title: 'List API tokens',
     description: 'List non-secret API-token summaries for the current Account.',

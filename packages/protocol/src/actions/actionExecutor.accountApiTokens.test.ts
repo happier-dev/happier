@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ActionId } from './actionIds.js';
 import { createActionExecutor } from './actionExecutor.js';
+import { getActionSpec } from './actionSpecs.js';
 import type { ActionExecutorDeps } from './executor/types.js';
 import type { AccountApiTokenSummaryV1 } from '../auth/accountApiTokens.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
@@ -386,7 +387,12 @@ describe('createActionExecutor (account.apiTokens)', () => {
     expect(accountApiTokensCreateAction).not.toHaveBeenCalled();
   });
 
-  it('carries the one empty list input to its owner and requires boolean encryption metadata', async () => {
+  it('publishes the token inventory without required approval and rejects bearer material in the list output', async () => {
+    const listSpec = getActionSpec(LIST_ACTION_ID);
+    expect(listSpec.approval.result).toBe('none');
+    expect(listSpec.outputSchema?.safeParse({ tokens: [token] }).success).toBe(true);
+    expect(listSpec.outputSchema?.safeParse({ tokens: [{ ...token, token: 'test-bearer-material' }] }).success).toBe(false);
+
     const accountApiTokensListAction = vi.fn(async () => ({ tokens: [token] }));
     const deps = Object.assign(createDeps(), { accountApiTokensListAction });
     const executor = createActionExecutor(deps);
