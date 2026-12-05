@@ -567,11 +567,13 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         : path === '/v1/actions/projects.inspect' ? 'projects.inspect'
         : path === '/v1/actions/projects.execution.output.read' ? 'projects.execution.output.read'
         : path === '/v1/actions/projects.execution.output.copy' ? 'projects.execution.output.copy' : additionalActionId ?? actionId;
-      const originalStatus = requestedActionId === 'projects.worker.status' ? ExternalActionRequestEnvelopeV1Schema.safeParse(body) : null;
-      const request = originalStatus?.success ? (() => {
-        const envelope = originalStatus.data;
-        const authentication = { kind: options?.headers?.Authorization === `Bearer ${token}` ? 'terminal' : 'account', tokenEpoch: 1 };
-        const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'worker-status-home-root', binding: {
+      const originalEnvelope = requestedActionId === 'projects.worker.status' || requestedActionId === 'session.delete'
+        ? ExternalActionRequestEnvelopeV1Schema.safeParse(body) : null;
+      const request = originalEnvelope?.success ? (() => {
+        const envelope = originalEnvelope.data;
+        const authentication = { kind: options?.headers?.Authorization === `Bearer ${token}`
+          || options?.headers?.Authorization === `Bearer ${cliToken}` ? 'terminal' : 'account', tokenEpoch: 1 };
+        const executionAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: `${requestedActionId}-relay`, binding: {
           accountId: 'account', custodianAccountId: 'account', authentication, accountEncryptionMode: 'plain',
           serverIdentityId: homeId, machineId: target.machineId, installationId: installation.installationId,
           actionId: requestedActionId, requestId: envelope.requestId, target: envelope.target,
@@ -1539,13 +1541,15 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       } finally { await app.close(); }
     },
     async runPublicCli(input: unknown, requestedActionId: ActionId,
-      options?: Readonly<{ yes: true; beforeApproval?: () => void }>) {
+      options?: Readonly<{ yes: true; beforeApproval?: () => void; machineId?: string; requestId?: string }>) {
       writeDaemonState({ pid: process.pid, startedAt: Date.now(), startedWithCliVersion: 'test',
         httpPort: runtime.controlPort, controlToken: runtime.controlToken, machineId: target.machineId, accountId: 'account' });
       const output = captureConsoleJsonOutput();
       const previousExitCode = process.exitCode;
       try {
         await handleActionsCommand(['invoke', requestedActionId, '--input-json', JSON.stringify(input),
+          ...(options?.machineId ? ['--machine-id', options.machineId, '--server-id', homeId] : []),
+          ...(options?.requestId ? ['--request-id', options.requestId] : []),
           ...(options?.yes ? ['--yes'] : []), '--json'], {
           readCredentialsFn: async () => cliCredentials,
           readCredentialsForServerIdFn: async () => cliCredentials,

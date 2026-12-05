@@ -481,6 +481,11 @@ function createSessionStateActionSpecs() {
     title: 'Delete session',
     description: 'Permanently delete a session or stopped detached conversation history. Session deletion removes managed folders through the durable lifecycle; detached deletion removes Happier history and leaves provider history untouched.',
     safety: 'danger', sideEffectClass: 'danger', executionPlacement: 'account', placements: [],
+    executionPlacements: ['account', 'machine'],
+    // The app delivers detached deletes as a native RPC after its own admission.
+    // External invocations must enter the exact Machine before creating the Ask.
+    executionPlacementForInput: (input, _caller, surface) =>
+      'runId' in readRecord(input) && surface !== 'ui' && surface !== 'voice' ? 'machine' : 'account',
     bindings: { mcpToolName: 'session_delete', rpcMethod: SESSION_RPC_METHODS.SESSION_DELETE },
     surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true },
     serverTransport: { method: 'DELETE', path: '/v1/sessions/:sessionId' },
