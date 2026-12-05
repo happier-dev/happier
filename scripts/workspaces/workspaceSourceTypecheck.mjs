@@ -5,7 +5,7 @@ import { coerceHappyMonorepoRootFromPath } from '../../apps/stack/scripts/utils/
 import { writeJsonAtomic } from '../../apps/stack/scripts/utils/fs/json.mjs';
 import { packageNameOfSpecifier, readWorkspacePackages, SOURCE_CONDITION, workspaceSourceCompilerPaths } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
 import { typecheckCompilerOptions } from './resolveTypeScriptCliInvocation.mjs';
-import { resolvePackageDeclarationTarget } from './packageBuildOutputTargets.mjs';
+import { isPackageBuildDistOutputTarget, resolvePackageDeclarationTarget } from './packageBuildOutputTargets.mjs';
 import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 
 export function resolveTypecheckCacheDirectory(packageDir, cacheSuffix = '', purpose = 'tsc') {
@@ -140,6 +140,18 @@ export function sourceTypecheckCompilerOptions(options, configPath, sources, { d
   };
 }
 
+// A source-reference partition may retain a few published declaration
+// routes. Preparing one such route must not publish every source import.
+function publishedDeclarationPackages(sources, paths) {
+  const distRoutes = Object.entries(paths).flatMap(([specifier, targets]) => {
+    const name = packageNameOfSpecifier(specifier);
+    const root = sources.packageRoots.get(name);
+    return root && targets.some(target => isPackageBuildDistOutputTarget(relative(root, target).replaceAll('\\', '/')))
+      ? [name] : [];
+  });
+  return new Set(distRoutes);
+}
+
 /** Referenced source projects retain their compiler-owned declaration graph.
  * Other consumers use public package declarations prepared by the existing
  * publication owner. Authored identity remains available for diagnostics. */
@@ -147,6 +159,8 @@ export async function planWorkspaceSourceTypecheckProjects(projects, cwd) {
   const sources = await readWorkspaceTypecheckSources(cwd);
   if (!sources.repoRoot) return;
   const declarationImports = new Map();
+  const distOnlyPackages = publishedDeclarationPackages(sources, Object.fromEntries(
+    Object.entries(sources.declarationPaths).filter(([specifier]) => !Object.hasOwn(sources.paths, specifier))));
   const preparedProjects = new Map();
   const { readWorkspaceTypecheckProjectImports } = await import('./deriveTypecheckProjects.mjs');
   for (const project of projects) {
@@ -154,13 +168,16 @@ export async function planWorkspaceSourceTypecheckProjects(projects, cwd) {
     if (!options?.configFilePath) continue;
     const original = options.configFilePath;
     const useDeclarations = options.disableSourceOfProjectReferenceRedirect !== true;
-    if ((useDeclarations && Object.keys(sources.declarationPaths).length)
-      || Object.keys(workspaceDeclarationPaths(options, original, sources)).length) {
+    const compilerOptions = sourceTypecheckCompilerOptions(options, original, sources, { declarations: useDeclarations });
+    const publishedPackages = publishedDeclarationPackages(sources, compilerOptions.paths ?? {});
+    if (publishedPackages.size || distOnlyPackages.size || project.observedDistImports?.size) {
       const componentDir = dirname(resolve(cwd, project.authoredProject ?? original));
       const imports = declarationImports.get(componentDir)
         ?? { workspaceImports: new Set(), importsFromProjectRoots: new Set() };
-      const selection = project.workspaceImports ?? readWorkspaceTypecheckProjectImports(original, sources, options);
+      const observedDistImports = project.observedDistImports ?? new Set();
+      const selection = project.workspaceImports ?? readWorkspaceTypecheckProjectImports(original, sources, options, observedDistImports);
       for (const name of selection) {
+        if (!publishedPackages.has(name) && !distOnlyPackages.has(name) && !observedDistImports.has(name)) continue;
         imports.workspaceImports.add(name);
         if (!project.workspaceImports) imports.importsFromProjectRoots.add(name);
       }
@@ -174,7 +191,7 @@ export async function planWorkspaceSourceTypecheckProjects(projects, cwd) {
     const target = resolve(cache, `source-${basename(original)}`);
     preparedProjects.set(original, { project, target, config: {
       extends: original,
-      compilerOptions: sourceTypecheckCompilerOptions(options, original, sources, { declarations: useDeclarations }),
+      compilerOptions,
       // Project references are not inherited through extends.
       references: (project.references ?? authored.config.references ?? []).map(reference => ({ ...reference,
         path: resolve(dirname(original), reference.path) })),

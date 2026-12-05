@@ -111,6 +111,10 @@ test('compiler output parses located and global errors; a failed compile without
     'packages/sdk/src/host.ts:1497:TS2339', 'packages/protocol/src/a.ts:3:TS2322', '<global>:0:TS5083']);
   assert.deepEqual(packageTypecheckRows({ status: 0, signal: null, stdout: '', stderr: '' }, cwd, root), []);
   assert.equal(packageTypecheckRows({ status: 1, signal: null, stdout: '', stderr: '[typecheck-failure] spawn' }, cwd, root), null);
+  assert.equal(packageTypecheckRows({ status: 1, signal: null,
+    stdout: 'src/host.ts(1,1): error TS2339: Property is missing.',
+    stderr: '[typecheck-failure] compiler: exit=1 signal=none reason=partition-not-checked project=tsconfig.test.json',
+  }, cwd, root), null, 'earlier diagnostics cannot certify a partial compiler run');
   assert.equal(packageTypecheckRows({ status: null, signal: 'SIGKILL', stdout: '', stderr: '' }, cwd, root), null);
 });
 
@@ -922,6 +926,62 @@ test('a rolling UI range surfaces and attributes a real TS2304 while another sco
   assert.match(logs.join('\n'), new RegExp(`attributed commit=${culprit}.*TS2304.*isDemoRuntimeInstalled`, 'u'));
   assert.match(posts[0], /apps\/ui type errors.*attribution pending/u);
   assert.match(posts[1], new RegExp(`new type errors from ${culprit.slice(0, 11)}`, 'u'));
+});
+
+test('historical attribution pages only for diagnostics surviving the newest judged revision', async t => {
+  const { repo, commit } = await workspace(t);
+  const scope = 'apps/cli';
+  const file = 'apps/cli/src/index.ts';
+  const state = join(repo, '.git', 'typecheck-state');
+  const posts = [];
+  const options = { repo, scope, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state }, log: () => {},
+    post: entry => posts.push(entry), remote: null, bootstrap: () => {},
+    compile: worktree => ({
+      ms: 0,
+      rows: readFileSync(join(worktree, file), 'utf8').trimEnd().split('\n').flatMap((text, index) =>
+        text.startsWith('missing') ? [{ file, line: index + 1, column: 1, code: 2304, text }] : []),
+    }),
+  };
+  await commit(file, 'export {};\n');
+  await rollingHeadTypecheckPass(options);
+  const culprit = await commit(file, 'missingOne;\nmissingTwo;\n');
+  await rollingHeadTypecheckPass({ ...options, attribute: false });
+  // This verdict retains one diagnostic, moved by an inserted line.
+  const newer = await commit(file, '// additional context\n\nmissingTwo;\n');
+  await rollingHeadTypecheckPass({ ...options, attribute: false });
+  posts.length = 0;
+  const result = await attributeRollingRange(options);
+  assert.equal(result.completed, true);
+  assert.equal(result.attributions[0].commit, culprit);
+  assert.equal(result.attributions[0].rows.length, 2, 'historical evidence is kept');
+  assert.equal(posts.length, 1);
+  assert.match(posts[0], /missingTwo/u);
+  assert.doesNotMatch(posts[0], /missingOne/u);
+  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), new RegExp(`fixedAt=${newer}.*missingOne`, 'u'));
+});
+
+test('app freshness alerts once until the oldest unchecked commit is fresh again', async t => {
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git');
+  const scope = 'apps/cli';
+  const posts = [];
+  const { syncRollingFreshness } = await import('./commitPackageTypecheck.mjs');
+  const basis = await commit('doc-a', 'a');
+  const first = await commit('doc-b', 'b');
+  const next = await commit('doc-c', 'c');
+  const committedAt = Number(execFileSync('git', ['show', '-s', '--format=%ct', first], { cwd: repo })) * 1000;
+  const staleAt = committedAt + 2 * 60 * 60 * 1000;
+  const sample = (checkpoint, head, now) => syncRollingFreshness({
+    repo, state, scope, checkpoint, head, now, post: (...args) => posts.push(args),
+  });
+  assert.equal(sample(basis, first, staleAt - 1), 1);
+  sample(basis, first, staleAt);
+  sample(first, next, staleAt + 1000);
+  assert.equal(posts.length, 1, 'a moving checkpoint can remain in the same stale episode');
+  sample(next, next, staleAt + 1000);
+  const after = await commit('doc-d', 'd');
+  sample(next, after, staleAt + 5000);
+  assert.equal(posts.length, 2, 'catching up permits a later episode to alert');
 });
 
 test('a pending runtime attribution cannot hold the UI verdict for a newer HEAD', async t => {

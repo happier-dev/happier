@@ -77,6 +77,12 @@ function compilerProjects(args) {
   return projects.map((project) => ({ args: [...sharedArgs, '--project', project], project }));
 }
 
+function reportMeasuredPhase(phase, started, fields = {}) {
+  if (process.env.HAPPIER_TYPECHECK_REPORT_DIR) {
+    process.stderr.write(`[typecheck-timing] ${JSON.stringify({ phase, ...fields, ms: Math.round(performance.now() - started) })}\n`);
+  }
+}
+
 async function runCompiler(invocation, project, isCancelled, captureDiagnostics = false) {
   const options = { ownedProcessGroup: true, cwd: process.cwd(), stdio: 'inherit',
     env: { ...process.env, ...invocation.compilerThreadEnv } };
@@ -113,7 +119,10 @@ async function runCompiler(invocation, project, isCancelled, captureDiagnostics 
   // verdict, so an earlier partition's failure never reads as the run's last word.
   const projectName = project.authoredProject ?? project.project;
   process.stderr.write(`[typescript] starting ${JSON.stringify({ project: projectName, at: new Date().toISOString() })}\n`);
+  const started = performance.now();
   const publish = async result => {
+    reportMeasuredPhase('compiler', started, { project: projectName && basename(projectName),
+      compiler: basename(invocation.compilerPath), status: result.status });
     const checkFailure = typecheckPartitionFailure(result);
     if (result.error || result.signal || result.status !== 0) {
       const reason = result.error ? typecheckDiagnosticFailureIdentifier(result.error, 'spawn')
@@ -230,6 +239,7 @@ if (!projectBatchPath && process.platform !== 'win32'
   }
 
   async function prepareFiniteProjectBatch(projects) {
+    const started = performance.now();
     // TS5 graph traversal retains module-resolution and source ownership data.
     // Reap that process before starting the declaration publisher or compiler.
     // The parent keeps the project lock and uses the same resolved projections.
@@ -251,13 +261,18 @@ if (!projectBatchPath && process.platform !== 'win32'
       return deserialize(await readFile(path));
     } finally {
       await rm(directory, { recursive: true, force: true });
+      reportMeasuredPhase('project-graph', started);
     }
   }
 
   async function checkProjects({ projects, producers, orderedProjects, sourceTypecheck, components, sourcePlan }) {
     failureStep = 'declaration-preparation';
     if (!cancelled && sourceTypecheck) {
+      const started = performance.now();
       const failures = await publishWorkspaceSourceTypecheckProjects(sourcePlan);
+      reportMeasuredPhase('workspace-declarations', started, { workspaces: [...new Set(
+        [...sourcePlan?.declarationImports.values() ?? []].flatMap(({ workspaceImports }) => [...workspaceImports]),
+      )].sort() });
       for (const failure of failures) {
         process.stderr.write(`[typecheck-declaration-failure] ${JSON.stringify(failure)}\n`);
         result = { status: failure.status, signal: null };

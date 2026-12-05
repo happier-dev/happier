@@ -13,6 +13,39 @@ import { prepareCliTypecheckProjects } from '../../apps/cli/scripts/deriveTypech
 import { prepareReferencedTypecheckDeclarations, orderTypecheckProjects } from './prepareReferencedTypecheckDeclarations.mjs';
 import { createDistTypeScriptProjectConfig } from './buildTypeScriptPackageDist.mjs';
 
+test('source reference plans publish only selected explicit or dist-only declarations', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-source-reference-demand-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cli = join(root, 'apps/cli');
+  const project = join(cli, 'tsconfig.json');
+  const files = {
+    'pnpm-workspace.yaml': 'packages:\n  - apps/*\n  - packages/*\n',
+    'apps/cli/package.json': '{"name":"@fixture/cli"}',
+    'apps/ui/package.json': '{"name":"@fixture/ui"}',
+    'apps/server/package.json': '{"name":"@fixture/server"}',
+    'apps/cli/index.ts': 'export const value = true;',
+    'apps/cli/tsconfig.json': JSON.stringify({ compilerOptions: { noEmit: true,
+      disableSourceOfProjectReferenceRedirect: true, paths: { '@fixture/explicit': ['../../packages/explicit/dist/index.d.ts'] } },
+    files: ['index.ts'] }),
+  };
+  for (const name of ['source', 'explicit', 'dist-only']) {
+    files[`packages/${name}/package.json`] = JSON.stringify({ name: `@fixture/${name}`, exports: { '.': {
+      ...(name === 'dist-only' ? {} : { 'happier-source': './src/index.ts' }),
+      types: './dist/index.d.ts',
+    } } });
+  }
+  for (const [path, content] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
+  }
+  const { planWorkspaceSourceTypecheckProjects } = await import('./workspaceSourceTypecheck.mjs');
+  const workspaceImports = new Set(['@fixture/source', '@fixture/explicit', '@fixture/dist-only']);
+  const plan = await planWorkspaceSourceTypecheckProjects([{ project, args: ['--project', project], workspaceImports }], cli);
+  assert.deepEqual([...plan.declarationImports.get(cli).workspaceImports], ['@fixture/explicit', '@fixture/dist-only']);
+  const projection = plan.preparedProjects.get(project).config;
+  assert.deepEqual(projection.compilerOptions.paths['@fixture/source'], [join(root, 'packages/source/src/index.ts')]);
+});
+
 test('prepared consumers reference the producer with the same workspace source resolution', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-prepared-source-reference-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -408,7 +441,10 @@ test('CLI partitions keep nested JSX packages and cross-host alias testkits in t
     'apps/cli/src/daemon/firstConversation.testkit.ts': 'export { host } from "@/daemon/model";',
     'apps/cli/src/consumer.test.ts': 'import { result } from "../../../packages/plugin-sdk/fixtures/compiler-host/sources/service"; import { values } from "../../other/sources/service"; export const checked = values.map(value => value.toFixed()) + result;',
     [`${foreignDir}/tsconfig.json`]: JSON.stringify({ compilerOptions: { ...common, paths: { ...common.paths, '@/*': ['./sources/*'] } }, include: ['sources/**/*.ts'] }),
-    [`${foreignDir}/sources/service.ts`]: 'import { host } from "../../../../../apps/cli/src/daemon/firstConversation.testkit"; import { surface } from "@happier-dev/plugin-ui"; import { values } from "@happier-dev/shared"; import { nestedValue } from "../../../../../packages/shared/src/nestedOnly"; import { usingScript } from "../../../../../scripts/tooling.mjs"; export const result = usingScript(host + surface.kind + values.length + nestedValue);',
+    [`${foreignDir}/sources/independent.test.ts`]: 'import { unused } from "./unrelated"; declare global { var foreignTestGlobal: typeof unused; }',
+    [`${foreignDir}/sources/unrelated.ts`]: 'export const unused = true;',
+    [`${foreignDir}/sources/reached.test.ts`]: 'export const reached = 1; declare global { var foreignUsedGlobal: typeof reached; }',
+    [`${foreignDir}/sources/service.ts`]: 'import { reached } from "./reached.test"; import { host } from "../../../../../apps/cli/src/daemon/firstConversation.testkit"; import { surface } from "@happier-dev/plugin-ui"; import { values } from "@happier-dev/shared"; import { nestedValue } from "../../../../../packages/shared/src/nestedOnly"; import { usingScript } from "../../../../../scripts/tooling.mjs"; export const result = usingScript(host + surface.kind + values.length + nestedValue + reached + foreignUsedGlobal);',
     'apps/other/tsconfig.json': JSON.stringify({ compilerOptions: { ...common, paths: { '@/*': ['./sources/*'] } }, include: ['sources/**/*.ts'] }),
     'apps/other/sources/service.ts': 'export { surface } from "@happier-dev/plugin-ui"; export { values } from "@happier-dev/shared";',
     'scripts/tooling.d.mts': 'export declare function usingScript(value: string): string;',
@@ -438,6 +474,11 @@ test('CLI partitions keep nested JSX packages and cross-host alias testkits in t
   const projects = names.map(name => ({ project: join(cli, `tsconfig.${name}.json`),
     authoredProject: join(cli, `tsconfig.${name}.json`), args: ['--project', join(cli, `tsconfig.${name}.json`)] }));
   const inventory = await prepareCliTypecheckProjects(projects, cli);
+  const foreignHost = inventory.foreignProjects.find(project => project.configPath === join(root, foreignDir, 'tsconfig.json'));
+  assert.ok(foreignHost.files.includes(join(root, foreignDir, 'sources/reached.test.ts')));
+  assert.ok(!foreignHost.files.includes(join(root, foreignDir, 'sources/independent.test.ts')),
+    'an independent test global must not bring its UI test program into the declaration producer');
+  assert.ok(!foreignHost.files.includes(join(root, foreignDir, 'sources/unrelated.ts')));
   const producers = await prepareReferencedTypecheckDeclarations(projects, cli, inventory);
   const ordered = orderTypecheckProjects([...producers, ...projects], cli);
   await prepareWorkspaceSourceTypecheckProjects([...producers, ...projects], cli);
