@@ -9,7 +9,7 @@ it('keeps page and cell statement counts independent of SQLite secondary indexes
     try {
         db.exec(`CREATE TABLE parent (id INTEGER PRIMARY KEY);
             CREATE TABLE items (id INTEGER PRIMARY KEY, body TEXT, parent_id INTEGER REFERENCES parent(id));
-            INSERT INTO items (id, body) VALUES (7, 'hi'), (8, 'next');
+            INSERT INTO items (id, body) VALUES (7, 'a' || char(65279) || 'hi'), (8, 'next');
             CREATE INDEX items_body ON items(body);
             CREATE INDEX items_parent ON items(parent_id);
             CREATE INDEX items_lower_body ON items(lower(body)) WHERE body IS NOT NULL;`);
@@ -37,8 +37,8 @@ it('keeps page and cell statement counts independent of SQLite secondary indexes
         } });
         expect.soft(statements.splice(0)).toHaveLength(4);
         const cell = executeSqliteOperation({ operation: 'cell.read', target, relation, column: 'body',
-            key: [{ column: 'id', value: { type: 'integer', value: '7' } }], range: { unit: 'utf8_bytes', offset: 0, length: 2 } }, query);
-        expect(cell).toMatchObject({ ok: true, value: { type: 'text', value: 'hi' } });
+            key: [{ column: 'id', value: { type: 'integer', value: '7' } }], range: { unit: 'utf8_bytes', offset: 1, length: 5 } }, query);
+        expect(cell).toMatchObject({ ok: true, value: { type: 'partial', valueType: 'text', value: '\uFEFFhi', range: { offset: 1, length: 5 } } });
         expect.soft(statements.at(-1)?.match(/CAST\(/gu)).toHaveLength(1);
         expect(statements.splice(0)).toHaveLength(4);
 

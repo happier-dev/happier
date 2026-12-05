@@ -18,7 +18,7 @@ describe('PostgreSQL page and cell demand', () => {
                     JSON.stringify([['items_parent', 'public', 'parent', '["id"]', '["id"]', 'true']]), null,
                 ] : [])]];
             else if (text.startsWith('SELECT "id"')) rows = [['7'], ['8']];
-            else if (text.startsWith('SELECT substring')) rows = [['\\x6869', '2']];
+            else if (text.startsWith('SELECT substring')) rows = [['\\xefbbbf68', '5']];
             else throw new Error('Unexpected PostgreSQL statement');
             return { fields, rows, command: 'SELECT', rowCount: rows.length };
         };
@@ -33,8 +33,9 @@ describe('PostgreSQL page and cell demand', () => {
         } });
         expect.soft(queries.splice(0)).toHaveLength(2);
         const cell = await executePostgresqlOperation({ operation: 'cell.read', target, relation, column: 'body',
-            key: [{ column: 'id', value: { type: 'integer', value: '7' } }], range: { unit: 'utf8_bytes', offset: 0, length: 2 } }, query);
-        expect(cell).toMatchObject({ ok: true, value: { type: 'text', value: 'hi' }, completeness: { complete: true } });
+            key: [{ column: 'id', value: { type: 'integer', value: '7' } }], range: { unit: 'utf8_bytes', offset: 0, length: 4 } }, query);
+        expect(cell).toMatchObject({ ok: true, value: { type: 'partial', valueType: 'text', value: '\uFEFFh', range: { length: 4 } },
+            completeness: { complete: false, continuation: { range: { offset: 4 } } } });
         expect.soft(queries.splice(0)).toHaveLength(2);
         const applied = await executePostgresqlOperation({ operation: 'edits.apply', target, relation,
             changes: [{ kind: 'insert', values: [] }] }, async statement => {

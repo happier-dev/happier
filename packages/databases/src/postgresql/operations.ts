@@ -9,7 +9,6 @@ import type {
     DatabaseOperationInputV1,
     DatabaseOperationResultV1,
     DatabaseOrderV1,
-    DatabasePartialCellV1,
     DatabaseRelationStructureV1,
     DatabaseRelationV1,
     DatabaseRowsReadInputV1,
@@ -19,6 +18,7 @@ import type {
 } from '@happier-dev/plugin-sdk/database';
 import { admitPostgresqlWorkbenchStatement } from './statement.js';
 import { fitDatabaseOperationResult, fitDatabaseRowsRead, relationCatalogueContinuation } from '../resultEnvelope.js';
+import { projectDatabaseCellRange } from '../cellRange.js';
 import { databaseRowsBindingV1 } from '../rows.js';
 import { quotePostgresqlIdentifier } from './identifiers.js';
 import { POSTGRESQL_STATISTICS_ENABLE_SQL_V1 } from './setup.js';
@@ -335,41 +335,8 @@ async function readCell(query: PostgresqlQuery, input: DatabaseCellReadInputV1):
     if (!result.rows[0]) unavailable('row_missing');
     const raw = result.rows[0][0];
     if (raw === null) return { ok: true, operation: 'cell.read', value: { type: 'null' }, completeness: { complete: true } };
-    let retained = postgresqlBytea(scalar(result.rows[0], 0));
-    let value = '';
-    if (!binary) {
-        const decoder = new TextDecoder('utf-8', { fatal: true });
-        // A byte demand can end inside a UTF-8 scalar. Return the complete prefix and continue at its byte boundary.
-        for (;;) {
-            try { value = decoder.decode(retained); break; }
-            catch {
-                if (!retained.length || (retained[0]! & 0xc0) === 0x80) invalid('invalid_cell_range_boundary');
-                retained = retained.subarray(0, retained.length - 1);
-            }
-        }
-        if (!retained.length && Number(scalar(result.rows[0], 1)) > input.range.offset && input.range.length) invalid('cell_range_too_short_for_character');
-    }
-    const total = Number(scalar(result.rows[0], 1));
-    const complete = input.range.offset === 0 && retained.length === total;
-    if (complete) {
-        const native = binary ? { type: 'binary' as const, encoding: 'base64' as const, value: retained.toString('base64') }
-            : definition.semanticType === 'json' ? { type: 'json' as const, value } : { type: 'text' as const, value };
-        return { ok: true, operation: 'cell.read', value: native, completeness: { complete: true } };
-    }
-    const range = { offset: input.range.offset, length: retained.length, unit: input.range.unit, total };
-    const nextOffset = input.range.offset + retained.length;
-    const partial: DatabasePartialCellV1 = binary
-        ? { type: 'partial', valueType: 'binary', value: retained.toString('base64'), encoding: 'base64', range: { ...range, unit: 'bytes' } }
-        : definition.semanticType === 'json'
-            ? { type: 'partial', valueType: 'json', value, encoding: 'utf8', range: { ...range, unit: 'utf8_bytes' } }
-            : { type: 'partial', valueType: 'text', value, encoding: 'utf8', range: { ...range, unit: 'utf8_bytes' } };
-    return { ok: true, operation: 'cell.read',
-        value: partial,
-        completeness: { complete: false, reason: 'page', ...(nextOffset < total ? { continuation: { kind: 'cell',
-            input: { target: input.target, relation: input.relation, key: input.key, column: input.column,
-                ...(input.subscriptionId ? { subscriptionId: input.subscriptionId } : {}) },
-            range: { offset: nextOffset, length: input.range.length, unit: input.range.unit, total } } } : {}) },
-    };
+    return projectDatabaseCellRange(input, postgresqlBytea(scalar(result.rows[0], 0)), Number(scalar(result.rows[0], 1)),
+        binary ? 'binary' : definition.semanticType === 'json' ? 'json' : 'text', invalid);
 }
 
 function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metadata: Pick<DatabaseRelationStructureV1, 'columns' | 'primaryKey'>): PostgresqlCompiledStatement {

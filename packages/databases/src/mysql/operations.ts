@@ -18,6 +18,7 @@ import type {
 } from '@happier-dev/plugin-sdk/database';
 import { admitMysqlWorkbenchStatement } from './statement.js';
 import { fitDatabaseRowsRead, relationCatalogueContinuation } from '../resultEnvelope.js';
+import { projectDatabaseCellRange } from '../cellRange.js';
 import { databaseRowsBindingV1 } from '../rows.js';
 import { compileMysqlActivityStatsV1 } from './activity.js';
 import { compileMysqlStatsV1, decodeMysqlTableEstimates, mysqlSelectedTableEstimateHint, mysqlStatsVisibilityRestricted, mysqlTableEstimateColumns } from './stats.js';
@@ -318,29 +319,8 @@ async function readCell(query: MysqlQuery, input: DatabaseCellReadInputV1): Prom
     if (!row) unavailable('row_missing');
     if (row[0] === null) return { ok: true, operation: 'cell.read', value: { type: 'null' }, completeness: { complete: true } };
     if (!Buffer.isBuffer(row[0])) throw new Error('MySQL returned invalid byte-range data');
-    let retained = row[0]; let value = ''; const total = Number(scalar(row, 1));
-    if (!binary) {
-        const decoder = new TextDecoder('utf-8', { fatal: true });
-        for (;;) {
-            try { value = decoder.decode(retained); break; }
-            catch {
-                if (!retained.length || (retained[0]! & 0xc0) === 0x80) invalid('invalid_cell_range_boundary');
-                retained = retained.subarray(0, retained.length - 1);
-            }
-        }
-        if (!retained.length && total > input.range.offset && input.range.length) invalid('cell_range_too_short_for_character');
-    }
-    if (input.range.offset === 0 && retained.length === total) return { ok: true, operation: 'cell.read',
-        value: binary ? { type: 'binary', encoding: 'base64', value: retained.toString('base64') } : definition.semanticType === 'json' ? { type: 'json', value } : { type: 'text', value }, completeness: { complete: true } };
-    const next = input.range.offset + retained.length;
-    const range = { offset: input.range.offset, length: retained.length, total };
-    const partial = binary
-        ? { type: 'partial', valueType: 'binary', value: retained.toString('base64'), encoding: 'base64', range: { ...range, unit: 'bytes' } } as const
-        : definition.semanticType === 'json'
-            ? { type: 'partial', valueType: 'json', value, encoding: 'utf8', range: { ...range, unit: 'utf8_bytes' } } as const
-            : { type: 'partial', valueType: 'text', value, encoding: 'utf8', range: { ...range, unit: 'utf8_bytes' } } as const;
-    return { ok: true, operation: 'cell.read', value: partial,
-        completeness: { complete: false, reason: 'page', ...(next < total ? { continuation: { kind: 'cell', input: { target: input.target, relation: input.relation, key: input.key, column: input.column, ...(input.subscriptionId ? { subscriptionId: input.subscriptionId } : {}) }, range: { offset: next, length: input.range.length, unit: input.range.unit, total } } } : {}) } };
+    return projectDatabaseCellRange(input, row[0], Number(scalar(row, 1)),
+        binary ? 'binary' : definition.semanticType === 'json' ? 'json' : 'text', invalid);
 }
 
 const visibleSchema = (column: 'SCHEMA_NAME' | 'TABLE_SCHEMA') =>

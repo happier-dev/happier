@@ -1,6 +1,5 @@
 import type {
     DatabaseCellReadInputV1,
-    DatabaseCellV1,
     DatabaseEditV1,
     DatabaseFailureV1,
     DatabaseFilterV1,
@@ -21,6 +20,7 @@ import type { SqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { admitSqliteWorkbenchStatement, scanSqliteStatements, sqliteStatementBindings } from './statement.js';
 import { quoteSqliteIdentifier } from './identifiers.js';
 import { fitDatabaseRowsRead, relationCatalogueContinuation } from '../resultEnvelope.js';
+import { projectDatabaseCellRange } from '../cellRange.js';
 import { databaseRowsBindingV1 } from '../rows.js';
 import { compileSqliteStatsV1, type SqliteStatsCompilationV1 } from './stats.js';
 import { statsNativeRowsV1, statsOperationResultV1, type DatabaseStatsExecutionContextV1, type DatabaseStatsNativeRowV1 } from '../stats.js';
@@ -322,26 +322,8 @@ function readCell(query: SqliteQuery, input: DatabaseCellReadInputV1): DatabaseO
     const binary = row[2] === 'blob';
     if (input.range.unit !== (binary ? 'bytes' : 'utf8_bytes')) invalid('invalid_cell_range_unit');
     if (!(row[0] instanceof Uint8Array)) throw new Error('SQLite returned invalid binary data');
-    let retained = Buffer.from(row[0]); let value = '';
-    if (!binary) {
-        const decoder = new TextDecoder('utf-8', { fatal: true });
-        for (;;) {
-            try { value = decoder.decode(retained); break; }
-            catch { if (!retained.length || (retained[0]! & 0xc0) === 0x80) invalid('invalid_cell_range_boundary'); retained = retained.subarray(0, retained.length - 1); }
-        }
-        if (!retained.length && Number(row[1]) > input.range.offset && input.range.length) invalid('cell_range_too_short_for_character');
-    }
-    const total = Number(row[1]);
-    if (input.range.offset === 0 && retained.length === total) return { ok: true, operation: input.operation,
-        value: binary ? { type: 'binary', encoding: 'base64', value: retained.toString('base64') } : definition.semanticType === 'json' ? { type: 'json', value } : { type: 'text', value }, completeness: { complete: true } };
-    const nextOffset = input.range.offset + retained.length;
-    const range = { offset: input.range.offset, length: retained.length, total };
-    const partial: DatabaseCellV1 = binary
-        ? { type: 'partial', valueType: 'binary', encoding: 'base64', value: retained.toString('base64'), range: { ...range, unit: 'bytes' } }
-        : { type: 'partial', valueType: definition.semanticType === 'json' ? 'json' : 'text', encoding: 'utf8', value, range: { ...range, unit: 'utf8_bytes' } };
-    return { ok: true, operation: input.operation, value: partial,
-        completeness: { complete: false, reason: 'page', ...(nextOffset < total ? { continuation: { kind: 'cell', input: { target: input.target, relation: input.relation, key: input.key, column: input.column, ...(input.subscriptionId ? { subscriptionId: input.subscriptionId } : {}) },
-            range: { offset: nextOffset, length: input.range.length, unit: input.range.unit, total } } } : {}) } };
+    return projectDatabaseCellRange(input, Buffer.from(row[0]), Number(row[1]),
+        binary ? 'binary' : definition.semanticType === 'json' ? 'json' : 'text', invalid);
 }
 
 /** Pure dialect semantics; the transport owns the containing atomic transaction. */
