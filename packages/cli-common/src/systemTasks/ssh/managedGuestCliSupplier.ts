@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { GuestCliIdentityV1Schema, type GuestCliIdentityV1, type GuestCliPayloadV1 } from '@happier-dev/protocol/features';
 import type { ManagedGuestCliBuildInputV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationBuildInputV1';
@@ -293,7 +292,7 @@ export async function installManagedGuestCliViaRemoteDownload(input: Readonly<{
       // Own the stage name before sending the command so an aborted transport
       // can retire it even when the guest never returns its absolute path.
       const directStage = downloadInGuest
-        ? quoteRemotePathWithHomeExpansion(`${uploadRoot}/bootstrap-upload.${randomUUID()}`) : undefined;
+        ? quoteRemotePathWithHomeExpansion(`${uploadRoot}/bootstrap-upload.${globalThis.crypto.randomUUID()}`) : undefined;
       if (directStage) {
         cleanupUpload = `if [ -e ${directStage} ]; then ${buildRemoteFirstPartyStagingCleanupCommand(directStage)}; fi`;
       }
