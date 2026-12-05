@@ -37,6 +37,10 @@ async function command(executable, args, { stdin = 'ignore', env = process.env, 
 
 const writeJson = (path, data) => writeFile(path, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
 
+// Give the daemon and host's one-second freeze report, and tail's one-second
+// fallback poll, a chance to deliver evidence after the measured window.
+const FREEZE_LOG_DRAIN_MS = 2_000;
+
 export async function navigateToRestoreInput(browser, evaluate) {
   while (!await evaluate(`Boolean(document.querySelector('[data-testid="restore-manual-secret-input"]'))`)) {
     await browser(['wait', '--fn', `Boolean(document.querySelector('[data-testid="restore-manual-secret-input"]')) || [...document.querySelectorAll('[role="button"],button')].some(e => e.getClientRects().length && /^(Skip|Use canonical|Use a key)/.test(e.textContent.trim()))`]);
@@ -127,6 +131,8 @@ async function journey(id, options, runtime = {}) {
   const finalizeHost = async bracket => {
     if (!logObserver || observerCleanup) return;
     if (backendStarted && !backendProfiles) backendProfiles = await writeBackendProfileArtifacts(output, await logObserver.finishBackendProfiles());
+    const drainMs = bracket.endMs + FREEZE_LOG_DRAIN_MS - Date.now();
+    if (drainMs > 0) await delay(drainMs, undefined, { signal: abort.signal });
     [hostAfter, lanesAfter] = await Promise.all([host(bracket), laneLoad()]);
     observerCleanup = await logObserver.stop();
     const continuous = logObserver.records.filter(record => shouldIncludeLogRecord(record, bracket.startMs, bracket.endMs));

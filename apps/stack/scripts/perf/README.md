@@ -571,7 +571,10 @@ The phase tables show times, phase labels and observed freezes over 500 ms in
 each journey window. They omit correlation IDs, log paths and payloads. The
 command streams the files locally and makes no network requests. Supply logs
 from the same run and clock basis. An alert describes a process observation
-in the window.
+in the window. Live capture allows up to two seconds after its timing window
+for the existing freeze sampler and log tail to deliver an overlapping report.
+The browser timing window stays fixed. A process that stays blocked past
+collection may emit its report too late.
 
 An uncovered interval over 100 ms between observed phases marks the journey
 and the capture bundle incomplete. A journey is also incomplete if its start

@@ -5,7 +5,7 @@ import { createServer as createHttpServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createServer } from 'node:net';
@@ -261,12 +261,27 @@ test('the journey entrypoint bundles real backend and browser evidence together 
   const discovery = await (await fetch(`http://127.0.0.1:${endpoint.port}/json/list`)).json();
   const pageId = discovery.find(target => target.url === page.url()).id;
   const previousExitCode = process.exitCode;
+  let sampleStartedAtMs;
   try {
     await runPerformanceCli(['journey', 'backend-fixture', '--session=BACKPROF-fixture', '--cache=warm', '--ui-mode=export',
       '--capture-mode=timing', '--backend-profile=server,daemon', `--cdp=http://127.0.0.1:${endpoint.port}`,
       `--page-id=${pageId}`, `--url=${url}`, '--home-selector=[data-testid="session-list-view-options-trigger"]', `--out=${f.root}/journey`], {
       definition: { id: 'backend-fixture', intent: 'Real browser and backend bundle contract', steps: [{ op: 'idle', ms: 100 }] },
-      startHostObserver: f.startObserver,
+      runStep: async () => { sampleStartedAtMs = Date.now(); await delay(100); return true; },
+      startHostObserver: async () => {
+        const observer = await f.startObserver();
+        return { ...observer, finishBackendProfiles: async () => {
+          const result = await observer.finishBackendProfiles();
+          const report = delay(250).then(async () => {
+            const event = { time: Date.now(), processRole: 'daemon', operation: 'spawn_session',
+              maxDelayMs: 650, sampleStartedAtMs };
+            await appendFile(f.root + `/cli/logs/2026-10-22-pid-${f.daemon.pid}-daemon.log`,
+              `[${new Date(event.time).toISOString().slice(11, 23)}] [WARN] [Event loop] Freeze detected ${JSON.stringify(event)}\n`);
+          });
+          t.after(() => report);
+          return result;
+        } };
+      },
     });
   } finally { process.exitCode = previousExitCode; }
   const read = async name => JSON.parse(await readFile(`${f.root}/journey/${name}`, 'utf8'));
@@ -278,6 +293,10 @@ test('the journey entrypoint bundles real backend and browser evidence together 
   assert.equal((await read('backend-profiles.json')).roles.server.identity, 'server-fixture');
   assert.equal((await read('cleanup.json')).status, 'CLEANED');
   assert.equal((await read('host-observer.json')).status, 'CLOSED');
+  const freeze = (await read('server-daemon.json')).records.find(row => row.module === 'event-loop-freeze');
+  assert.equal(freeze?.operation, 'spawn_session');
+  assert.ok(freeze.atMs > bundle.endMs, 'the report was emitted after the browser window');
+  assert.ok(freeze.sampleStartedAtMs < bundle.endMs, 'the sample overlaps the measured window');
   for (const role of ['server', 'daemon']) {
     assert.ok((await read(`${role}.cpuprofile`)).samples.length > 0);
     assert.deepEqual(await f.inspect(f[role]), { inspectorClosed: true, monitors: 0 });

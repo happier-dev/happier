@@ -579,8 +579,8 @@ export async function startCapture(options) {
         }
         const pageUrl = await available('finish.page.attest', () => evaluate('location.href'));
         // Read rotating server evidence before potentially large source maps.
-        // This callback is outside the capture bracket/profile, not a wait for
-        // new work or a synthetic extension of the measured interval.
+        // This callback can drain delayed evidence outside the capture bracket
+        // and browser profile. It does not extend the measured interval.
         if (onWindowEnd) await available('finish.window-evidence', () => onWindowEnd({ startMs, endMs }));
         // Decode only the map bytes CDP tied to each loaded script. Mutable
         // external map URLs cannot establish pairing and remain unmapped.
