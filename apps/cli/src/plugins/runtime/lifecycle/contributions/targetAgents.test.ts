@@ -2378,8 +2378,11 @@ describe('target Agent runtime registry', () => {
         const externalSessionHooks = registry.get('assistant')?.externalSessionHooks;
         if (!externalSessionHooks) throw new Error('Expected hook lease');
 
+        const approvalContext = { surface: 'agent', runtimeAccountId: 'requester-account',
+            externalActionTarget: { kind: 'machine', machineId: 'installed-machine' } } as const;
         await externalSessionHooks.resolveInstallation(
             resolveInstallationRequest(new AbortController().signal),
+            approvalContext,
         );
 
         expect(receivedContext).toMatchObject({
@@ -2401,6 +2404,7 @@ describe('target Agent runtime registry', () => {
                 occurrenceId: registry.readPluginOccurrenceId('acme.agent.fixture'),
                 cwd: process.cwd(),
                 signal: receivedRequestSignal,
+                approvalContext,
                 isOccurrenceCurrent: expect.any(Function),
             }),
         );

@@ -17,7 +17,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { restoreFocusToBestTarget } from '@/keyboard/focusReturn';
 import type { PluginDiagnosticDataV1 } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
-import type { PluginSessionHookInstallPreviewV1 } from '@happier-dev/protocol/sessions/external/hookManagementV1';
+import { formatSessionHookInstallPreview as formatInstallPreview } from './formatSessionHookInstallPreview';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { HappyError } from '@/utils/errors/errors';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
@@ -154,17 +154,6 @@ function resolveActionOperation(
         case 'check_again':
             return operations.checkAgain;
     }
-}
-
-function formatInstallPreview(preview: PluginSessionHookInstallPreviewV1): string {
-    return preview.targets.map((target) => [
-        target.absolutePath,
-        ...target.changes.map((change) => [
-            `${change.nativeEventName} · ${change.collectionId}`,
-            change.entry.matcher ?? t('externalSessions.settingsIntegrationPreviewNoMatcher'),
-            change.entry.hooks[0].command,
-        ].join('\n')),
-    ].join('\n')).join('\n\n');
 }
 
 export const ExternalSessionsIntegrationSection = React.memo(function ExternalSessionsIntegrationSection(

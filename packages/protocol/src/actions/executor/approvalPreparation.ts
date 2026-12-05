@@ -9,6 +9,8 @@ import { resolveSessionIdFromInput, resolveServerIdForSession } from './sessionS
 import { isPresentUserHostInvocation, isSignedSessionSpawnWithoutRequesterTeam } from '../invocationAuthority.js';
 import { type ApprovalRequestV1 } from '../../approvals/approvalRequestV1.js';
 import { getActionSpec, type ActionSpec } from '../actionSpecs.js';
+import { PluginSessionHookInstallProposalInputV1Schema, PluginSessionHookStatusResponseV1Schema,
+  type PluginSessionHookInstallProposalInputV1 } from '../../sessions/external/hookManagementV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { WidgetLayoutFragmentActionIdV1Schema } from '../../widgets/fragmentActionIdsV1.js';
 import { readWidgetLayoutFragmentActionAccountV1, readWidgetLayoutFragmentApprovalNameV1 } from '../../widgets/fragmentActionsV1.js';
@@ -22,7 +24,7 @@ import type { PluginActionContributionV2 } from '../../plugins/actions/v2.js';
 import { isDatabaseActionIdV1 } from '../actionIdsDatabaseV1.js';
 import { databaseActionMetadata } from '../databaseActionMetadata.js';
 import { ComputerSelectedTargetResponseV1Schema, type ComputerApprovalDisplayV1 } from '../../computer/v1.js';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
+import { PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { DeploymentActionInputSchemasV1, DeploymentDeployInputV1Schema, DeploymentRollbackInputV1Schema, DeploymentEnvironmentCreateInputV1Schema,
   DeploymentEnvironmentCreationReviewV1Schema, DeploymentTeardownPreparedInputV1Schema, DeploymentPromoteInputV1Schema,
@@ -329,6 +331,25 @@ export function readDeploymentApprovalSemanticInput(actionId: ActionId, input: u
     : readDeploymentRolloutSemanticInput(actionId, input);
 }
 
+export async function prepareSessionHookInstallReview(input: PluginSessionHookInstallProposalInputV1,
+  context: ActionExecutorContext, read: ActionExecutorDeps['pluginSessionHookManagementAction']) {
+  if (!read) return { ok: false as const, errorCode: 'unsupported_action', error: 'unsupported_action' };
+  const raw = await read({ actionId: 'plugins.sessionHooks.status.get', input: { ...input, intent: 'install_preview' },
+    context, ...(context.serverId ? { serverId: context.serverId } : {}), ...(context.signal ? { signal: context.signal } : {}) });
+  if (context.signal?.aborted) return { ok: false as const, errorCode: 'cancelled', error: 'cancelled' };
+  const failure = readActionFailureEnvelope(raw);
+  if (failure) return failure;
+  const response = PluginSessionHookStatusResponseV1Schema.safeParse(raw).data;
+  if (response?.ok === false) return { ok: false as const, errorCode: response.diagnostic.code, error: response.diagnostic.code,
+    details: { diagnostic: response.diagnostic } };
+  const row = response?.rows[0];
+  if (response?.rows.length !== 1 || response.nextCursor !== null || !row || !sameStrictJsonValue(row.agent, input.agent)
+    || row.status.state !== 'not_installed' || !row.status.installPreview) {
+    return { ok: false as const, errorCode: 'operation_failed', error: 'operation_failed' };
+  }
+  return { actionArgs: { ...input, expectedPreviewId: row.status.installPreview.previewId }, installPreview: row.status.installPreview };
+}
+
 export async function prepareApprovalRequest(params: Readonly<{
   deps: ActionExecutorDeps;
   actionId: ActionId;
@@ -347,6 +368,15 @@ export async function prepareApprovalRequest(params: Readonly<{
   executeCanonicalAction?: ExecutePreparationAction;
 }>): Promise<Readonly<{ actionArgs: unknown; preview: unknown }> | ActionExecuteFailure | null> {
   const spec = getActionSpec(params.actionId);
+  if (params.actionId === PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1) {
+    const proposal = PluginSessionHookInstallProposalInputV1Schema.safeParse(params.input);
+    if (proposal.success) {
+      const review = await prepareSessionHookInstallReview(proposal.data, params.context, params.deps.pluginSessionHookManagementAction);
+      if ('ok' in review) return review;
+      return { actionArgs: { ...review.actionArgs, installPreview: review.installPreview },
+        preview: { actionId: params.actionId, summary: buildApprovalPreviewSummary(spec, proposal.data) } };
+    }
+  }
   if (params.actionId === LOCAL_HISTORY_ACTION.setCleanup || params.actionId === LOCAL_HISTORY_ACTION.setRetention) {
     const review = await prepareLocalHistoryApproval(params.actionId, params.input, params.context, params.deps.machineStorageAction);
     if (review) return review;

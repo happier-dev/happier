@@ -629,6 +629,8 @@ lifecycle.
 
 ## Optional session-hook facet
 
+In the 0.3 development build, Agents and MCP clients can request hook installation, enablement, disablement, and removal on a Machine they have Manage access to. These Actions default to Ask. An Agent or MCP installation proposal supplies the qualified Agent identity. The Machine prepares the configuration changes for the approval. Plugin invocations, human CLI calls, and direct RPC calls still supply the preview ID they obtained from hook status.
+
 An Agent with the six-method contribution may register one session-hook
 contribution on the same Agent aggregate. It declares a bounded immutable set
 of installation variants and exactly two callbacks:

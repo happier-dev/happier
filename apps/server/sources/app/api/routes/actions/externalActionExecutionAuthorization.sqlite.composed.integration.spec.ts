@@ -292,6 +292,8 @@ import { createDaemonSessionAccountActionExecutor } from '../../../../../../cli/
 import { createExternalActionAuthorizedRequestHeaders, prepareExternalActionRequesterAccountAuthorization, projectExternalActionRequesterHttpAuthorization, resolveExternalActionServerRequestHeaders } from '../../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { admitRequesterAccountActionContext, projectRequesterAccountActionAuthorization } from '../../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createCliApprovalsArtifactStore } from '../../../../../../cli/src/session/actions/approvals/artifactStore';
+import { createHookManagementComposition } from './sessionHookApproval.testkit';
+import { PluginSessionHookInstallPreparedInputV1Schema } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import { createAccountServerActionDeps } from '../../../../../../cli/src/api/accountServerActionDeps';
 import { fetchAccountProfile } from '../../../../../../cli/src/api/accountProfile';
 import { createSessionSubagentCustodyKeyV1 } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
@@ -478,6 +480,165 @@ describe("external Action execution authorization", () => {
                 .toMatchObject({ status: 200, binding: { machineId: target.machine.id,
                     custodianAccountId: target.account.id, admittedMachineRole: 'use' } });
         } finally { await app.close(); }
+    });
+
+    it('reviews and installs an Agent hook for the admitted Session requester on a foreign Machine', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const custodian = await db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        await db.machine.update({ where: { id: fixture.machine.id }, data: {
+            accountId: custodian.id, active: true, lastActiveAt: new Date(),
+        } });
+        const grant = { actorAccountId: custodian.id, machineId: fixture.machine.id,
+            principal: { kind: 'account', accountId: fixture.account.id } as const };
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...grant, level: 'view' })))
+            .toMatchObject({ kind: 'saved' });
+        const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(),
+            metadata: '{}', encryptionMode: 'plain', active: true, lastActiveAt: new Date() } });
+        await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
+            sessionId: session.id, data: 'opaque-requester-key' } });
+        const presence = createSessionPublisherPresence();
+        const publisher = { data: {} };
+        expect((await presence.registerPublisher({ socket: publisher,
+            binding: { accountId: fixture.account.id, machineId: fixture.machine.id, sessionId: session.id },
+            completeActivitySnapshot: { state: 'active', activeCount: 1 } })).status).toBe('registered');
+        const room = getAccountSessionSocketRoom(fixture.account.id, session.id);
+        const io = createSocketRoomDiscoveryHarness(async requested => requested === room ? [publisher] : []);
+        const resolvePublisher = (input: Readonly<{ accountId: string; sessionId: string }>) =>
+            resolveCurrentSessionMachineFromServer({ io, presence, ...input });
+        const { app } = await createApp(fixture.team.id, false, resolvePublisher, undefined, false, routes => {
+            artifactsRoutes(routes);
+            registerAutomationActionIndexRoutes(routes);
+            startSocket(routes);
+            routes.resolveCurrentSessionMachine = resolvePublisher;
+        });
+        const token = await auth.createToken(fixture.account.id, undefined,
+            { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const homeId = await getOrCreateServerIdentityId();
+        const actionId = 'plugins.sessionHooks.install';
+        const source = { machineId: fixture.machine.id, installationId: fixture.machine.installationId! };
+        const target = { kind: 'machine', machineId: source.machineId } as const;
+        const agent = { pluginId: 'author.example', localId: 'codex' } as const;
+        const input = { agent };
+        const mintHookProposal = () => {
+            const requestId = crypto.randomUUID();
+            const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, requestId, sourceTurnId: 'hook-proposal-turn',
+                callerPermissionMode: 'default', caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 } });
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input });
+            const installationProof = signMachineInstallationProof({ privateKey: fixture.keyPair.secretKey,
+                payload: { version: 1, accountId: fixture.account.id, ...source,
+                    externalActionOrigin: { homeId, actionId, requestId,
+                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), origin } } });
+            return app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1(actionId),
+                headers: { authorization: `Bearer ${token}` }, payload: { v: 1, machineId: source.machineId, envelope,
+                    installationProof, sessionActionOrigin: origin, sessionActionSource: source } });
+        };
+        const directory = await mkdtemp(join(tmpdir(), 'happier-session-hook-requester-'));
+        const settingsPath = join(directory, 'settings.json');
+        const originalSettings = '{"permissions":{"defaultMode":"ask"}}\n';
+        await writeFile(settingsPath, originalSettings);
+        try {
+            const useOnly = await mintHookProposal();
+            expect(useOnly.statusCode, useOnly.body).toBe(403);
+            expect(useOnly.json()).toMatchObject({ failureCause: { errorCode: 'machine_manage_required' } });
+            expect(await readFile(settingsPath, 'utf8')).toBe(originalSettings);
+            expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...grant, level: 'admin' })))
+                .toMatchObject({ kind: 'saved' });
+            const minted = await mintHookProposal();
+            expect(minted.statusCode, minted.body).toBe(200);
+            const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            expect(authorization.binding).toMatchObject({ accountId: fixture.account.id, custodianAccountId: custodian.id,
+                admittedMachineRole: 'manage', sessionActionSource: source });
+            expect(await verifyCurrentExternalActionPrincipal(authorization.binding)).toMatchObject({
+                accountId: fixture.account.id, authority: 'account_automation' });
+            const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+                const credentials = { token, encryption: null };
+                const serverId = 'session-hook-requester';
+                const makeCurrent = createDaemonApprovalExecutionOriginCurrentness({
+                    accountId: fixture.account.id, machineId: source.machineId, serverId,
+                    resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: source.machineId, serverIdentityId: homeId }),
+                    resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl }),
+                    isAccountCurrent: async () => (await fetchAccountProfile({ token })).id === fixture.account.id,
+                    listAccountApiTokens: async () => ({ tokens: [] }), externalActionMachinePublicKey: fixture.keyPair.publicKey,
+                    verifyExternalExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
+                        privateKey: fixture.keyPair.secretKey, installationId: source.installationId, serverHttpBaseUrl }),
+                    isSessionCallerCurrent: async ({ caller }) => caller.sessionId === session.id,
+                    resolveCurrentPermissionMode: async () => 'default',
+                    resolveCurrentSessionAgentSpawnPolicyV1: async (_origin, signal) =>
+                        (await resolveAvailableAccountSettings({ credentials, publication: 'invocation', signal }))?.sessionAgentSpawnPolicyV1 ?? null,
+                });
+                const artifacts = createCliApprovalsArtifactStore({ credentials, serverId });
+                const management = await createHookManagementComposition({ agent, machineId: source.machineId, directory, settingsPath });
+                const { actionAutomations } = createCliActionDeps({ token, credentials, sessionId: 'cli-global',
+                    mode: 'plain', ctx: null, serverId, serverIdentityId: homeId, serverHttpBaseUrl, runtimeActionMachineId: source.machineId });
+                try {
+                    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...artifacts,
+                        actionAutomations, isApprovalExecutionOriginCurrent: makeCurrent,
+                        prepareApprovalExecutionAuthorization: async ({ authorization: retained }) => {
+                            const requester = await admitRequesterAccountActionContext({ authorization: retained, credentials,
+                                serverId, serverIdentityId: homeId, serverHttpBaseUrl, isCurrent: async () => true });
+                            return requester ? { authorization: requester.authorization, dispose: requester.dispose } : null;
+                        },
+                        ...management.deps });
+                    const origin = 'sessionActionOrigin' in authorization.binding ? authorization.binding.sessionActionOrigin : undefined;
+                    if (!origin) throw new Error('Expected the signed Session origin');
+                    const ask = await executor.execute(actionId, input, { surface: 'agent', authority: 'account_automation',
+                        serverId, serverIdentityId: homeId, runtimeAccountId: fixture.account.id, defaultSessionId: session.id,
+                        actionCaller: origin.caller, actionRequestId: origin.requestId, callerPermissionMode: origin.callerPermissionMode,
+                        sessionInputSource: { sourceSessionId: session.id, sourceTurnId: origin.sourceTurnId, via: 'action' },
+                        defaultSessionMachineId: source.machineId, externalActionTarget: target, externalActionExecutionAuthorization: authorization,
+                        signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({ ...args,
+                            authorizationToken: args.authorization.token, privateKey: fixture.keyPair.secretKey }),
+                    });
+                    expect(ask, JSON.stringify(ask)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                    const pending = await artifacts.approvalsList({ serverId });
+                    const artifactId = pending.items[0]?.artifactId;
+                    if (!artifactId) throw new Error('Expected the requester’s installation approval');
+                    const request = ApprovalRequestV2Schema.parse(await artifacts.approvalsGet({ artifactId, serverId }));
+                    expect(request.executionOriginV1).toMatchObject({ accountId: fixture.account.id,
+                        externalActionExecutionAuthorization: { binding: { custodianAccountId: custodian.id } } });
+                    const prepared = PluginSessionHookInstallPreparedInputV1Schema.parse(request.actionArgs);
+                    expect(prepared.installPreview.targets).toMatchObject([{ absolutePath: settingsPath }]);
+                    expect(management.uses).toEqual([{ actionId: 'plugins.sessionHooks.status.get', accountId: fixture.account.id }]);
+                    expect(management.resolverAccounts).toEqual([fixture.account.id]);
+                    expect(await readFile(settingsPath, 'utf8')).toBe(originalSettings);
+                    const observed = await executor.execute('approval.request.get', { artifactId },
+                        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId,
+                            serverIdentityId: homeId, runtimeAccountId: fixture.account.id });
+                    expect(observed).toMatchObject({ ok: true, result: { request: { actionArgs: { agent } } } });
+                    expect(JSON.stringify(observed)).not.toContain(settingsPath);
+                    expect(JSON.stringify(observed)).not.toContain('--secret-file');
+                    const reasons: string[] = [];
+                    expect(await makeCurrent({ origin: request.executionOriginV1, request, reportStale: reason => reasons.push(reason) }),
+                        JSON.stringify(reasons)).toBe(true);
+                    const tampered = { ...request, actionArgs: { ...prepared, installPreview: { ...prepared.installPreview, targets: [] } } };
+                    expect(await makeCurrent({ origin: request.executionOriginV1, request: tampered })).toBe(false);
+                    expect(await readFile(settingsPath, 'utf8')).toBe(originalSettings);
+                    const decide = () => executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+                        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId,
+                            serverIdentityId: homeId, runtimeAccountId: fixture.account.id });
+                    const decision = await decide();
+                    const settled = ApprovalRequestV2Schema.parse(await artifacts.approvalsGet({ artifactId, serverId }));
+                    expect(decision, JSON.stringify({ result: decision, status: settled.status, execution: settled.execution,
+                        machineCalls: management.uses })).toMatchObject({ ok: true, result: { status: 'executed' } });
+                    const installed = await readFile(settingsPath, 'utf8');
+                    const reviewedEntry = prepared.installPreview.targets[0]?.changes[0]?.entry;
+                    if (!reviewedEntry) throw new Error('Expected the reviewed SessionStart hook');
+                    const { matcher, hooks } = reviewedEntry;
+                    expect(matcher).toBeNull();
+                    expect(JSON.parse(installed)).toStrictEqual({ permissions: { defaultMode: 'ask' },
+                        hooks: { SessionStart: [{ hooks }] } });
+                    expect(await decide()).toMatchObject({ ok: true, result: { status: 'executed' } });
+                    expect(await readFile(settingsPath, 'utf8')).toBe(installed);
+                    expect(management.uses).toEqual([{ actionId: 'plugins.sessionHooks.status.get', accountId: fixture.account.id },
+                        { actionId, accountId: fixture.account.id }]);
+                    expect(management.resolverAccounts).toEqual([fixture.account.id, fixture.account.id, fixture.account.id]);
+                } finally { await management.dispose(); }
+            });
+        } finally {
+            await app.close();
+            await rm(directory, { recursive: true, force: true });
+        }
     });
 
     it('admits the signed Artifact audience review query and refuses altered or undeclared query operands', async () => {

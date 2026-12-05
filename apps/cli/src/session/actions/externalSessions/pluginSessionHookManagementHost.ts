@@ -33,6 +33,7 @@ import {
 } from './hookInstallationConfiguration';
 import type {
     PluginSessionHookManagementHost,
+    PluginSessionHookManagementHostOptions,
 } from './pluginSessionHookManagementActionExecutor';
 import {
     projectPluginSessionHookStatusInventory,
@@ -431,6 +432,7 @@ async function resolveInstallation(
         current: CurrentRuntime;
         dependencies: PluginSessionHookManagementHostDependencies;
         custodyRecord?: ExternalSessionHookInstallationRecord;
+        context?: PluginSessionHookManagementHostOptions['context'];
         signal?: AbortSignal;
     }>,
 ): Promise<Resolution> {
@@ -513,7 +515,7 @@ async function resolveInstallation(
         return { ok: false, reason: 'operation_failed' };
     }
     const result = await input.current.lease.externalSessionHooks
-        .resolveInstallation(request);
+        .resolveInstallation(request, input.context);
     if (
         !input.current.lease.isCurrent()
         || input.current.lease.retirementSignal.aborted
@@ -1192,7 +1194,7 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
 
         async status(
             target: PluginSessionHookStatusInputV1,
-            options?: Readonly<{ signal?: AbortSignal }>,
+            options?: PluginSessionHookManagementHostOptions,
         ):
         Promise<PluginSessionHookStatusResponseV1> {
             const releaseOperation = admitOperation();
@@ -1607,6 +1609,7 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
                     current: runtime,
                     dependencies,
                     ...(fullRecord ? { custodyRecord: fullRecord } : {}),
+                    context: options?.context,
                     signal: operationSignal(options?.signal),
                 }).catch((): Resolution => ({
                     ok: false,
@@ -1740,7 +1743,7 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
 
         async install(
             target: PluginSessionHookInstallInputV1,
-            options?: Readonly<{ signal?: AbortSignal }>,
+            options?: PluginSessionHookManagementHostOptions,
         ):
         Promise<PluginSessionHookInstallResponseV1> {
             const releaseOperation = admitOperation();
@@ -1779,6 +1782,7 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
                     machineId: input.machineId,
                     current,
                     dependencies,
+                    context: options?.context,
                     signal: operationSignal(options?.signal),
                 });
                 if (!resolution.ok) {
@@ -2003,6 +2007,7 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
                             current,
                             dependencies,
                             custodyRecord: stagedRecord,
+                            context: options?.context,
                             signal: operationSignal(options?.signal),
                         });
                     } catch {
@@ -2148,7 +2153,7 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
 
         async disable(
             mutation: PluginSessionHookInstallationMutationInputV1,
-            options?: Readonly<{ signal?: AbortSignal }>,
+            options?: PluginSessionHookManagementHostOptions,
         ):
         Promise<PluginSessionHookToggleResponseV1> {
             const releaseOperation = admitOperation();
@@ -2201,7 +2206,7 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
 
         async enable(
             mutation: PluginSessionHookInstallationMutationInputV1,
-            options?: Readonly<{ signal?: AbortSignal }>,
+            options?: PluginSessionHookManagementHostOptions,
         ):
         Promise<PluginSessionHookToggleResponseV1> {
             const releaseOperation = admitOperation();
@@ -2258,6 +2263,7 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
                         current,
                         dependencies,
                         custodyRecord: record,
+                        context: options?.context,
                         signal: operationSignal(options?.signal),
                     });
                 } catch {
@@ -2411,7 +2417,7 @@ export function createPluginSessionHookManagementHost(input: Readonly<{
 
         async uninstall(
             mutation: PluginSessionHookInstallationMutationInputV1,
-            options?: Readonly<{ signal?: AbortSignal }>,
+            options?: PluginSessionHookManagementHostOptions,
         ):
         Promise<PluginSessionHookUninstallResponseV1> {
             const releaseOperation = admitOperation();

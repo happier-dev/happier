@@ -100,10 +100,10 @@ describe('createActionExecutor plugin caller policy', () => {
       ['plugins.install', 'account_automation'],
       ['plugins.uninstall', 'present_user'],
       ['plugins.sessionHooks.status.get', 'account_automation'],
-      ['plugins.sessionHooks.install', 'present_user'],
-      ['plugins.sessionHooks.disable', 'present_user'],
-      ['plugins.sessionHooks.enable', 'present_user'],
-      ['plugins.sessionHooks.uninstall', 'present_user'],
+      ['plugins.sessionHooks.install', 'account_automation'],
+      ['plugins.sessionHooks.disable', 'account_automation'],
+      ['plugins.sessionHooks.enable', 'account_automation'],
+      ['plugins.sessionHooks.uninstall', 'account_automation'],
     ] as const) {
       expect(getActionSpec(actionId).surfaces.plugin).toBe(true);
       expect(getActionSpec(actionId).requiredAuthority).toBe(requiredAuthority);

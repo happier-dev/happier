@@ -97,7 +97,7 @@ function createManagementVertical() {
 }
 
 describe('plugin invocation ActionsService session-hook management vertical', () => {
-    it('reads its own hook status with host-stamped identity and refuses background lifecycle mutations', async () => {
+    it('uses the host-stamped Agent identity for status and explicitly waived lifecycle mutations', async () => {
         const vertical = createManagementVertical();
         const retirement = new AbortController();
         const service = createPluginInvocationActionsService({
@@ -123,22 +123,27 @@ describe('plugin invocation ActionsService session-hook management vertical', ()
         await expect(service.execute('plugins.sessionHooks.install', {
             agent: { localId: callerAgent.localId },
             expectedPreviewId: previewId,
-        })).rejects.toMatchObject({ code: 'present_user_required' });
+        })).resolves.toMatchObject({ ok: true, status: { state: 'installed_enabled' } });
         await expect(service.execute('plugins.sessionHooks.disable', {
             agent: { localId: callerAgent.localId },
             installationId: 'installation-1',
-        })).rejects.toMatchObject({ code: 'present_user_required' });
+        })).resolves.toMatchObject({ ok: true, status: { state: 'installed_disabled' } });
         await expect(service.execute('plugins.sessionHooks.enable', {
             agent: { localId: callerAgent.localId },
             installationId: 'installation-1',
-        })).rejects.toMatchObject({ code: 'present_user_required' });
+        })).resolves.toMatchObject({ ok: true, status: { state: 'installed_enabled' } });
         await expect(service.execute('plugins.sessionHooks.uninstall', {
             agent: { localId: callerAgent.localId },
             installationId: 'installation-1',
-        })).rejects.toMatchObject({ code: 'present_user_required' });
+        })).resolves.toMatchObject({ ok: true, status: { state: 'not_installed' } });
 
         const effectCalls = vertical.calls.filter((call) => call.operation !== 'status');
-        expect(effectCalls).toEqual([]);
+        expect(effectCalls).toMatchObject([
+            { operation: 'install', input: { agent: callerAgent, expectedPreviewId: previewId } },
+            { operation: 'disable', input: { agent: callerAgent, installationId: 'installation-1' } },
+            { operation: 'enable', input: { agent: callerAgent, installationId: 'installation-1' } },
+            { operation: 'uninstall', input: { agent: callerAgent, installationId: 'installation-1' } },
+        ]);
         for (const call of vertical.calls) {
             expect(call.input).toMatchObject({
                 machineId: 'host-machine',

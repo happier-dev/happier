@@ -127,10 +127,6 @@ const PRESENT_USER_REQUIRED_ACTION_ID_VALUES = [
   'plugins.dev.submit',
   'plugins.dev.unregister',
   'plugins.dev.install',
-  'plugins.sessionHooks.install',
-  'plugins.sessionHooks.disable',
-  'plugins.sessionHooks.enable',
-  'plugins.sessionHooks.uninstall',
   'plugins.permissions.grants.grant',
   'plugins.permissions.grants.dismissRequest',
   ...PLUGIN_WEBHOOK_ACTION_IDS_V1.filter(

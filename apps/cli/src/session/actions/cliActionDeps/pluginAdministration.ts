@@ -203,6 +203,7 @@ pluginSessionHookManagementAction: async (args) => {
         args.input,
         {
           surface: 'action',
+          ...(args.context ? { context: args.context } : {}),
           ...(args.signal ? { signal: args.signal } : {}),
         },
       );

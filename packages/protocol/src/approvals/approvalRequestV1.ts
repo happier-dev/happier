@@ -5,6 +5,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 import { ApprovalAutomaticChecksV1Schema, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
 import { resolveApprovalExecutor } from './resolveApprovalExecutor.js';
+import { parseRetainedApprovalActionInput } from './approvalActionInput.js';
 import { ApprovalRequestStatusSchema, ApprovalRequestV2StatusSchema } from './approvalRequestStatus.js';
 export { ApprovalRequestStatusSchema, ApprovalRequestV2StatusSchema, isApprovalRequestV2InFlightStatus, isApprovalRequestV2TerminalStatus, type ApprovalRequestStatus } from './approvalRequestStatus.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -957,7 +958,7 @@ export function isHistoricalPublishApprovalRequestV2(request: ApprovalRequest): 
 export function resolveApprovalRequestAppExecutionPlacement(approval: ApprovalRequest): 'account' | 'client' | null {
   const actionId = ActionIdSchema.safeParse(approval.actionId);
   const spec = actionId.success ? getActionSpec(actionId.data) : null;
-  const input = spec?.inputSchema.safeParse(approval.actionArgs);
+  const input = spec ? parseRetainedApprovalActionInput(spec, approval.actionArgs) : null;
   // The admitted request owns its flow; authored specs may omit the default
   // or be routed as deferred proposals. A blocking show-once result belongs
   // to the original invocation, never the approving app or durable history.

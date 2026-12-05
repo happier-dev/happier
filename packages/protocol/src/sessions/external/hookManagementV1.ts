@@ -213,6 +213,16 @@ export type PluginSessionHookInstallActionInputV1 = z.infer<
   typeof PluginSessionHookInstallActionInputV1Schema
 >;
 
+/** The executing Machine, rather than the tool caller, prepares the review for this proposal. */
+export const PluginSessionHookInstallProposalInputV1Schema = lazyZodSchema(() => z.strictObject(PluginSessionHookSemanticTargetFieldsV1));
+export type PluginSessionHookInstallProposalInputV1 = z.infer<typeof PluginSessionHookInstallProposalInputV1Schema>;
+
+/** Retained in the signed approval request by the Machine that prepared the review. */
+export const PluginSessionHookInstallPreparedInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...PluginSessionHookInstallActionInputV1Schema.shape,
+  installPreview: PluginSessionHookInstallPreviewV1Schema,
+}).check(z.refine((value) => value.installPreview.previewId === value.expectedPreviewId)));
+
 export const PluginSessionHookInstallationMutationActionInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...PluginSessionHookSemanticTargetFieldsV1,
   installationId: BoundedIdSchema,

@@ -6,6 +6,7 @@ import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } fro
 import { readOfflineAutomationEventName } from '../automations/automationTriggerDefinition.js';
 import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerUpdateRequestV1Schema } from '../workflows/triggers/workflowTriggerActionsV1.js';
 import { ApprovalRequestGetResultV1Schema } from '../approvals/approvalRequestPublicRead.js';
+import { parseRetainedApprovalActionInput } from '../approvals/approvalActionInput.js';
 import { isDiscussionReplyActionIdV1 } from '../discussions/actionIds.js';
 import { readContributedActionReviewV1 } from './contributedActionReviewV1.js';
 import { NativePermissionChoiceAnswerV1Schema, NativePermissionChoiceV1Schema, NativePermissionChoicesV1Schema } from '../sessions/permissions/respondRpcParamsV1.js';
@@ -1997,7 +1998,7 @@ export function resolveApprovalRequestApproveAdmission(
     if (actionId.success) {
       const spec = getActionSpec(actionId.data);
       if (spec.projectObservationInput && spec.approvalInputCustody !== 'live_only') {
-        const admitted = spec.inputSchema.safeParse(request.actionArgs);
+        const admitted = parseRetainedApprovalActionInput(spec, request.actionArgs);
         if (!admitted.success) {
           const details = { path: admitted.error.issues[0]?.path.join('.') ?? '', reason: 'missing_required_context' as const };
           return { status: 'unavailable', reason: 'context_unavailable', details,

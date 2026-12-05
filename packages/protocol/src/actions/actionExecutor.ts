@@ -1,4 +1,4 @@
-import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 } from './actionIds.js';
+import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 } from './actionIds.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
 import { isModelRefGrantedByConstraintsV1 } from '../auth/apiTokenGrant.js';
 import { MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1 } from './actionIds.js';
@@ -93,9 +93,10 @@ import { resolveSessionControlTarget, resolveSessionIdFromInput, resolveExecutio
 import { projectApprovalInvocationResult, projectActionExecutionObservation, projectActionObservationInput, readUnavailableApprovalReplayOrigin, buildApprovalDecisionResult, buildActionExecuteResultFromRecordedApprovalExecution, projectApprovalRequestPluginCaller, classifyApprovalExecutionOriginCurrentness, hasDeferredApprovalSessionResult, projectSettledApprovalExecution, projectApprovalResultDeliveryV1, projectThrownApprovalResultDeliveryV1, withApprovalResultDeliveryV1 } from './executor/approvalResults.js';
 import { resolveBoundSessionSecretRequestTarget } from './executor/sessionSecretRequestTarget.js';
 import { isApprovalRequestV2TerminalStatus } from '../approvals/approvalRequestStatus.js';
+import { parseRetainedApprovalActionInput } from '../approvals/approvalActionInput.js';
 export { buildActionExecuteResultFromRecordedApprovalExecution, classifyApprovalExecutionOriginCurrentness } from './executor/approvalResults.js';
 import { ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE, AccountErasureReviewV1Schema } from '../auth/accountErasureReview.js';
-import { mapApprovalCreatedBySurface, buildApprovalSummary, buildApprovalPreviewSummary, projectPreparedActionOperation, resolveComputerActionSelection, readDeploymentPreparation, readDeploymentApprovalSemanticInput, readDeploymentRolloutSemanticInput, prepareApprovalRequest } from './executor/approvalPreparation.js';
+import { mapApprovalCreatedBySurface, buildApprovalSummary, buildApprovalPreviewSummary, projectPreparedActionOperation, resolveComputerActionSelection, readDeploymentPreparation, readDeploymentApprovalSemanticInput, readDeploymentRolloutSemanticInput, prepareApprovalRequest, prepareSessionHookInstallReview } from './executor/approvalPreparation.js';
 export { buildApprovalPreviewSummary, projectPreparedActionOperation } from './executor/approvalPreparation.js';
 import { resolveApprovalOriginForRequest, projectActionApprovalOrigin, projectActionObservationContext, resolveApprovalRequestingSessionId, projectApprovalExecutionOriginCaller, resolveApprovalExecutionOriginV1, isApprovalActionId, isApprovalRequestActionReplayAdmitted, isBlockingApprovalRequest } from './executor/approvalOrigins.js';
 import { isPresentUserApprovalDecisionForOrigin, resolveMachineServiceLogsApprovalLifetime } from './executor/approvalOrigins.js';
@@ -550,6 +551,7 @@ import { checkDeploySuggestionV1 } from '../deployments/suggestions/deploySugges
 import { isInternalActionId } from './pluginActionSurface.js';
 import {
   PluginSessionHookInstallActionInputV1Schema,
+  PluginSessionHookInstallProposalInputV1Schema,
   PluginSessionHookInstallationMutationActionInputV1Schema,
   PluginSessionHookStatusActionInputV1Schema,
 } from '../sessions/external/hookManagementV1.js';
@@ -767,6 +769,12 @@ function redactMemoryActionInput(actionId: string, input: unknown): unknown {
     ? { ...request, text: redactBugReportSensitiveText(request.text),
       ...(actionId === 'memory.decision.save' && typeof request.reason === 'string'
         ? { reason: redactBugReportSensitiveText(request.reason) } : {}) } : input;
+}
+
+function resolveBoundActionInputSchema(spec: ActionSpec, boundInputSchema: unknown) {
+  // Only install proposals have a bound input that the Machine replaces during approval preparation.
+  return spec.id === PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 && boundInputSchema === PluginSessionHookInstallProposalInputV1Schema
+    ? PluginSessionHookInstallProposalInputV1Schema : spec.inputSchema;
 }
 
 /** Removing a reference placement preserves its definition; groups have no single instance. */
@@ -3108,6 +3116,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // Resolve declared operands before exact domain schemas parse them. The
     // snapshot is also the sole selection used by preparation and replay.
     let admittedInput: unknown = bound.input ?? {};
+    if (actionId === PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1 && inputAlreadyBound && options?.approvalReplay) {
+      // The signed approval carries the exact review. The effect consumes its reviewed preview ID.
+      const prepared = parseRetainedApprovalActionInput(spec, admittedInput);
+      if (prepared.success) admittedInput = prepared.data;
+    }
     if (!existingAdmission && (isDeploymentActionIdV1(actionId) || isProjectFiniteActionIdV1(actionId))) {
       const home = admitDeploymentHomeInputV1(admittedInput, ctx, deps.resolveServerProfileScopeId);
       if ('errorCode' in home) return home;
@@ -3172,9 +3185,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         admittedInput = bound;
       }
     }
-    const inputParse = existingAdmission || bound.inputSchema === spec.inputSchema && admittedInput === bound.input
+    // Only the Agent/MCP binding can propose an install before the Machine
+    // supplies its reviewed ID. Direct callers and replay use the exact effect.
+    const semanticInputSchema = resolveBoundActionInputSchema(spec, bound.inputSchema);
+    const inputParse = existingAdmission || bound.inputSchema === semanticInputSchema && admittedInput === bound.input
       ? { success: true as const, data: admittedInput }
-      : spec.inputSchema.safeParse(admittedInput);
+      : semanticInputSchema.safeParse(admittedInput);
     const { paths: secretInputPaths, missingPaths: missingSecretPaths } = readConfidentialActionInputAdmission(
       actionId, admittedInput, deps.listContributedActionDefinitions);
     let parsed = !inputParse.success && isMissingActionSecretInputError(inputParse.error, admittedInput, missingSecretPaths)
@@ -5555,21 +5571,33 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(normalizeId(ctx.serverId) ? { serverId: normalizeId(ctx.serverId) } : {}),
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         };
+        if (actionId === PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1) {
+          const direct = PluginSessionHookInstallActionInputV1Schema.safeParse(parsed.data);
+          let installInput;
+          if (direct.success) {
+            installInput = direct.data;
+          } else {
+            // A saved waiver reaches this path without an Approval Artifact.
+            // It still binds the exact Machine preview before touching configuration.
+            const review = await prepareSessionHookInstallReview(PluginSessionHookInstallProposalInputV1Schema.parse(parsed.data),
+              ctx, deps.pluginSessionHookManagementAction);
+            if ('ok' in review) return review;
+            installInput = review.actionArgs;
+          }
+          const result = await deps.pluginSessionHookManagementAction({ actionId, input: installInput, context: ctx, ...common });
+          const failure = readActionFailureEnvelope(result);
+          return failure ?? { ok: true, result };
+        }
         const result = actionId === 'plugins.sessionHooks.status.get'
           ? await deps.pluginSessionHookManagementAction({
               actionId,
               input: (parsed.data as z.infer<typeof PluginSessionHookStatusActionInputV1Schema>),
               ...common,
             })
-          : actionId === 'plugins.sessionHooks.install'
-            ? await deps.pluginSessionHookManagementAction({
-                actionId,
-                input: (parsed.data as z.infer<typeof PluginSessionHookInstallActionInputV1Schema>),
-                ...common,
-              })
-            : await deps.pluginSessionHookManagementAction({
+          : await deps.pluginSessionHookManagementAction({
                 actionId,
                 input: (parsed.data as z.infer<typeof PluginSessionHookInstallationMutationActionInputV1Schema>),
+                context: ctx,
                 ...common,
               });
         const failure = readActionFailureEnvelope(result);
@@ -9312,9 +9340,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
 
     const bound = await bindCallerInput(spec, parsedTransformedInput.data, ctx, hostInternal, inputSchema);
     if (!bound.ok) return settlePrepareResult(actionId, classifyExecutionRunStartPreDispatchFailure(actionId, bound));
-    const parsedSemanticInput = bound.inputSchema === spec.inputSchema
+    const semanticInputSchema = resolveBoundActionInputSchema(spec, bound.inputSchema);
+    const parsedSemanticInput = bound.inputSchema === semanticInputSchema
       ? { success: true as const, data: bound.input }
-      : spec.inputSchema.safeParse(bound.input);
+      : semanticInputSchema.safeParse(bound.input);
     if (!parsedSemanticInput.success) {
       return settlePrepareResult(actionId, classifyExecutionRunStartPreDispatchFailure(
         actionId,
@@ -9329,7 +9358,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ctx,
       true,
       undefined,
-      { prepareOnly: true, hostInternal, dispatchImmediately, admittedInputSchema: spec.inputSchema,
+      { prepareOnly: true, hostInternal, dispatchImmediately, admittedInputSchema: semanticInputSchema,
         workflowSessionScope: inheritedWorkflowSessionScope,
         onAutomationAdmission: admitted => { settlementContext = admitted; }, onEffectDispatch,
         ...(preparationOptions?.reviewOnly ? { reviewOnly: true as const } : {}),

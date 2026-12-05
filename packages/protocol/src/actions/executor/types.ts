@@ -1941,12 +1941,14 @@ export type ActionExecutorDeps = Readonly<{
     | {
       actionId: 'plugins.sessionHooks.status.get';
       input: PluginSessionHookStatusActionInputV1;
+      context?: ActionExecutorContext;
       serverId?: string | null;
       signal?: AbortSignal;
     }
     | {
       actionId: 'plugins.sessionHooks.install';
       input: PluginSessionHookInstallActionInputV1;
+      context?: ActionExecutorContext;
       serverId?: string | null;
       signal?: AbortSignal;
     }
@@ -1956,6 +1958,7 @@ export type ActionExecutorDeps = Readonly<{
         | 'plugins.sessionHooks.enable'
         | 'plugins.sessionHooks.uninstall';
       input: PluginSessionHookInstallationMutationActionInputV1;
+      context?: ActionExecutorContext;
       serverId?: string | null;
       signal?: AbortSignal;
     }

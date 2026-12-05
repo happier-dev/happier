@@ -1,4 +1,5 @@
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
+import { parseRetainedApprovalActionInput } from './approvalActionInput.js';
 import { isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, type ApprovalRequest } from './approvalRequestV1.js';
 import type { TargetActionApprovalRequestV1 } from './targetActionApprovalRequestV1.js';
 import { ConfidentialActionInputReviewV1Schema } from './privateSecretContinuationV1.js';
@@ -75,7 +76,7 @@ export function resolveApprovalExecutor(request: ApprovalRequest | TargetActionA
       : appOrTerminalInvocation ? undefined : origin.machineId?.trim();
     return { kind: 'live_invocation', ...(daemonMachineId ? { daemonMachineId } : {}) };
   }
-  const input = spec.inputSchema.safeParse(request.actionArgs);
+  const input = parseRetainedApprovalActionInput(spec, request.actionArgs);
   if (!input.success) return { kind: 'unavailable', reason: 'invalid_input' };
   // Stop consumes its exact native handle. The original Account keeps its Ask;
   // the deciding app delivers a new signed Stop instead of moving the Artifact

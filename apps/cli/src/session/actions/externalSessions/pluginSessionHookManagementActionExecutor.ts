@@ -1,9 +1,13 @@
 import { PLUGIN_SESSION_HOOK_MANAGEMENT_FEATURE_ID, PluginSessionHookInstallInputV1Schema, PluginSessionHookInstallActionInputV1Schema, PluginSessionHookInstallResponseV1Schema, PluginSessionHookInstallationMutationInputV1Schema, PluginSessionHookInstallationMutationActionInputV1Schema, PluginSessionHookStatusActionInputV1Schema, PluginSessionHookStatusInputV1Schema, PluginSessionHookStatusResponseV1Schema, PluginSessionHookToggleResponseV1Schema, PluginSessionHookUninstallResponseV1Schema } from '@happier-dev/protocol/sessions/external/hookManagementV1';
-import type { ActionExecuteResult, FeatureDecision, PluginSessionHookInstallInputV1, PluginSessionHookInstallResponseV1, PluginSessionHookInstallationMutationInputV1, PluginSessionHookStatusInputV1, PluginSessionHookStatusResponseV1, PluginSessionHookToggleResponseV1, PluginSessionHookUninstallResponseV1 } from '@happier-dev/protocol';
+import type { ActionExecuteResult, ActionExecutorContext, FeatureDecision, PluginSessionHookInstallInputV1, PluginSessionHookInstallResponseV1, PluginSessionHookInstallationMutationInputV1, PluginSessionHookStatusInputV1, PluginSessionHookStatusResponseV1, PluginSessionHookToggleResponseV1, PluginSessionHookUninstallResponseV1 } from '@happier-dev/protocol';
 
-type PluginSessionHookManagementExecutionOptions = Readonly<{
-  surface?: 'rpc' | 'action';
+export type PluginSessionHookManagementHostOptions = Readonly<{
+  context?: ActionExecutorContext;
   signal?: AbortSignal;
+}>;
+
+type PluginSessionHookManagementExecutionOptions = PluginSessionHookManagementHostOptions & Readonly<{
+  surface?: 'rpc' | 'action';
 }>;
 
 export type PluginSessionHookManagementActionId =
@@ -16,23 +20,23 @@ export type PluginSessionHookManagementActionId =
 export type PluginSessionHookManagementHost = Readonly<{
   status(
     input: PluginSessionHookStatusInputV1,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: PluginSessionHookManagementHostOptions,
   ): Promise<PluginSessionHookStatusResponseV1>;
   install(
     input: PluginSessionHookInstallInputV1,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: PluginSessionHookManagementHostOptions,
   ): Promise<PluginSessionHookInstallResponseV1>;
   disable(
     input: PluginSessionHookInstallationMutationInputV1,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: PluginSessionHookManagementHostOptions,
   ): Promise<PluginSessionHookToggleResponseV1>;
   enable(
     input: PluginSessionHookInstallationMutationInputV1,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: PluginSessionHookManagementHostOptions,
   ): Promise<PluginSessionHookToggleResponseV1>;
   uninstall(
     input: PluginSessionHookInstallationMutationInputV1,
-    options?: Readonly<{ signal?: AbortSignal }>,
+    options?: PluginSessionHookManagementHostOptions,
   ): Promise<PluginSessionHookUninstallResponseV1>;
 }>;
 
@@ -106,18 +110,6 @@ export function createPluginSessionHookManagementActionExecutor(input: Readonly<
   readFeatureDecision(): FeatureDecision;
   host: PluginSessionHookManagementHost;
 }>): PluginSessionHookManagementActionExecutor {
-  const readStatus = async (
-    target: PluginSessionHookStatusInputV1,
-    signal?: AbortSignal,
-  ): Promise<PluginSessionHookStatusResponseV1> => {
-    if (signal?.aborted) throw signal.reason ?? new Error('action_canceled');
-    return PluginSessionHookStatusResponseV1Schema.parse(
-      await (signal
-        ? input.host.status(target, { signal })
-        : input.host.status(target)),
-    );
-  };
-
   return {
     async execute(actionId, rawInput, options = {}) {
       if (options.signal?.aborted) return canceled();
@@ -133,9 +125,11 @@ export function createPluginSessionHookManagementActionExecutor(input: Readonly<
       if (!featureEnabled) {
         return result(failure('feature_disabled', false));
       }
+      const { surface, ...hostOptions } = options;
+      const hostArgs = hostOptions.context || hostOptions.signal ? [hostOptions] as const : [] as const;
 
       if (actionId === 'plugins.sessionHooks.status.get') {
-        const parsedInput = options.surface === 'action'
+        const parsedInput = surface === 'action'
           ? PluginSessionHookStatusActionInputV1Schema.safeParse(rawInput)
           : PluginSessionHookStatusInputV1Schema.safeParse(rawInput);
         if (!parsedInput.success) {
@@ -145,10 +139,10 @@ export function createPluginSessionHookManagementActionExecutor(input: Readonly<
           return result(failure('permission_denied', false));
         }
         try {
-          const current = await readStatus({
+          const current = PluginSessionHookStatusResponseV1Schema.parse(await input.host.status({
             ...parsedInput.data,
             machineId: input.machineId,
-          }, options.signal);
+          }, ...hostArgs));
           if (options.signal?.aborted) return canceled();
           return result(current);
         } catch {
@@ -158,7 +152,7 @@ export function createPluginSessionHookManagementActionExecutor(input: Readonly<
       }
 
       if (actionId === 'plugins.sessionHooks.install') {
-        const parsedInput = options.surface === 'action'
+        const parsedInput = surface === 'action'
           ? PluginSessionHookInstallActionInputV1Schema.safeParse(rawInput)
           : PluginSessionHookInstallInputV1Schema.safeParse(rawInput);
         if (!parsedInput.success) {
@@ -170,9 +164,7 @@ export function createPluginSessionHookManagementActionExecutor(input: Readonly<
         try {
           const target = { ...parsedInput.data, machineId: input.machineId };
           return result(PluginSessionHookInstallResponseV1Schema.parse(
-            await (options.signal
-              ? input.host.install(target, { signal: options.signal })
-              : input.host.install(target)),
+            await input.host.install(target, ...hostArgs),
           ));
         } catch {
           if (options.signal?.aborted) return canceled();
@@ -180,7 +172,7 @@ export function createPluginSessionHookManagementActionExecutor(input: Readonly<
         }
       }
 
-      const parsedInput = options.surface === 'action'
+      const parsedInput = surface === 'action'
         ? PluginSessionHookInstallationMutationActionInputV1Schema.safeParse(rawInput)
         : PluginSessionHookInstallationMutationInputV1Schema.safeParse(rawInput);
       if (!parsedInput.success) {
@@ -194,9 +186,7 @@ export function createPluginSessionHookManagementActionExecutor(input: Readonly<
         const mutationInput = { ...parsedInput.data, machineId: input.machineId };
         if (actionId === 'plugins.sessionHooks.enable') {
           return result(PluginSessionHookToggleResponseV1Schema.parse(
-            await (options.signal
-              ? input.host.enable(mutationInput, { signal: options.signal })
-              : input.host.enable(mutationInput)),
+            await input.host.enable(mutationInput, ...hostArgs),
           ));
         }
         /**
@@ -212,16 +202,12 @@ export function createPluginSessionHookManagementActionExecutor(input: Readonly<
          */
         if (actionId === 'plugins.sessionHooks.disable') {
           return result(PluginSessionHookToggleResponseV1Schema.parse(
-            await (options.signal
-              ? input.host.disable(mutationInput, { signal: options.signal })
-              : input.host.disable(mutationInput)),
+            await input.host.disable(mutationInput, ...hostArgs),
           ));
         }
 
         return result(PluginSessionHookUninstallResponseV1Schema.parse(
-          await (options.signal
-            ? input.host.uninstall(mutationInput, { signal: options.signal })
-            : input.host.uninstall(mutationInput)),
+          await input.host.uninstall(mutationInput, ...hostArgs),
         ));
       } catch {
         if (options.signal?.aborted) return canceled();

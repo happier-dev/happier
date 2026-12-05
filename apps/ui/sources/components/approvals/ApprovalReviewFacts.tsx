@@ -4,7 +4,9 @@ import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRe
 import { MachineDeploymentReferencesResultV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { MachineServicesListResultV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { PluginSessionHookInstallPreparedInputV1Schema } from '@happier-dev/protocol/sessions/external/hookManagementV1';
+import { formatSessionHookInstallPreview } from '@/components/settings/externalSessions/formatSessionHookInstallPreview';
 import { WorkflowRepositoryRunReviewV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { BotTemplateReleaseV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { BotTemplatePreview } from '@/components/sessions/bots/templates/BotTemplatePreview';
@@ -108,6 +110,9 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
   }, [actionId, preview]);
   const request = React.useMemo(() => ({ actionId, actionArgs, preview, status: props.status, execution: props.execution }),
     [actionId, actionArgs, preview, props.status, props.execution]);
+  const sessionHookInstallReview = React.useMemo(() => actionId === PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1
+    ? PluginSessionHookInstallPreparedInputV1Schema.safeParse(actionArgs).data?.installPreview
+    : undefined, [actionId, actionArgs]);
   const deployment = React.useMemo(() => readDeploymentReviewApproval(request), [request]);
   // An Environment update has no host review: its own arguments are the exact change it makes.
   const environmentUpdate = React.useMemo(() => deployment ? null : readDeploymentEnvironmentUpdateApproval(request), [deployment, request]);
@@ -156,6 +161,9 @@ export function ApprovalReviewFacts(props: ApprovalReviewFactsInput & Readonly<{
       </React.Fragment>)}
     </ItemGroup> : null}
     <ApprovalPreviewFacts request={request} preview={preview} serverId={serverId} />
+    {sessionHookInstallReview ? <ItemGroup><SectionContentRow testID={`${testID}.session-hook-install`}>
+      <CodeBlockView code={formatSessionHookInstallPreview(sessionHookInstallReview)} wrap />
+    </SectionContentRow></ItemGroup> : null}
     {props.summaryPlacement !== 'host' && !deployment && !environmentUpdate && !previewCreate && !template && !computer && readApprovalPreviewSummary(preview, request) ? (
       <ItemGroup><SectionContentRow testID={`${testID}.preview`}>
         <ApprovalPreviewSummary preview={preview} request={request} serverId={serverId} />

@@ -46,7 +46,7 @@ import {
     type AgentExternalSessionTakeoverResolveLaunchResult,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import { ExternalAgentObservationLinkEvidenceBatchV1Schema, ExternalAgentObservationLinkKeyV1Schema, ExternalAgentObservationReconcileRequestV1Schema, ExternalAgentObservationReconcileResultV1Schema, ExternalAgentObservationResourceGroupingV1Schema, ExternalAgentObservationResourceKeyV1Schema } from '@happier-dev/protocol/sessions/external/externalAgentObservationV1';
-import type { PluginSourceCustodyV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext, PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import { declaresHostSynthesizedAgentResumeOnlyExternalSources } from '@happier-dev/protocol/plugins/contributions/agent-resume-only-sources';
 import { logExternalSessionsInternalError } from '@/session/actions/externalSessions/responseErrors';
 import { resolveNativeAgentLaunchEnvironment } from '@/agent/runtime/launchEnvironment';
@@ -121,6 +121,7 @@ type OccurrenceBoundExternalSessionHooks = Readonly<{
         request: Parameters<
             AgentExternalSessionHooksContribution['resolveInstallation']
         >[0],
+        approvalContext?: ActionExecutorContext,
     ): Promise<Awaited<ReturnType<
         AgentExternalSessionHooksContribution['resolveInstallation']
     >>>;
@@ -920,6 +921,7 @@ function createOccurrenceBoundExternalSessionHooks(params: Readonly<{
     contribution: AgentExternalSessionHooksContribution;
     createInvocationContext(
         signal: AbortSignal,
+        approvalContext?: ActionExecutorContext,
     ): Promise<PluginInvocationContext>;
     assertCurrent(): void;
     isOccurrenceCurrent(): boolean;
@@ -1048,6 +1050,7 @@ function createOccurrenceBoundExternalSessionHooks(params: Readonly<{
         installationVariants: params.contribution.installationVariants,
         resolveInstallation: async (
             request: AgentExternalSessionHookResolveInstallationRequest,
+            approvalContext?: ActionExecutorContext,
         ) => await invoke({
             callbackName: 'resolveInstallation',
             request,
@@ -1058,6 +1061,7 @@ function createOccurrenceBoundExternalSessionHooks(params: Readonly<{
                     boundedRequest,
                     await params.createInvocationContext(
                         boundedRequest.signal,
+                        approvalContext,
                     ),
                 ),
         }),
@@ -1265,6 +1269,7 @@ function createLease(params: Readonly<{
         signal: AbortSignal,
         cwd = process.cwd(),
         auxiliaryNativeOperation?: Parameters<CreateAgentInvocationServices>[0]['auxiliaryNativeOperation'],
+        approvalContext?: ActionExecutorContext,
     ) => (
         await params.createAgentInvocationServices?.({
             pluginId: params.pluginId,
@@ -1275,6 +1280,7 @@ function createLease(params: Readonly<{
             cwd,
             environment: resolveNativeAgentLaunchEnvironment({ processEnv: sessionProcessEnvironment() }).values,
             ...(auxiliaryNativeOperation ? { auxiliaryNativeOperation } : {}),
+            ...(approvalContext ? { approvalContext } : {}),
             providerBindingActive:
                 params.registration.providerBinding !== undefined,
             signal,
@@ -1286,6 +1292,7 @@ function createLease(params: Readonly<{
         signal: AbortSignal;
         cwd: string;
         happierSessionId?: string;
+        approvalContext?: ActionExecutorContext;
     }>): Promise<PluginInvocationContext> => {
         const invokedAtMs = Date.now();
         assertCurrent();
@@ -1305,7 +1312,7 @@ function createLease(params: Readonly<{
                 localId: params.localAgentId,
             }),
         });
-        const services = await createInvocationServices(input.signal, input.cwd);
+        const services = await createInvocationServices(input.signal, input.cwd, undefined, input.approvalContext);
         assertCurrent();
         return Object.freeze({
             plugin,
@@ -1470,10 +1477,11 @@ function createLease(params: Readonly<{
         ?? (params.registration.externalSessionHooks
             ? createOccurrenceBoundExternalSessionHooks({
                 contribution: params.registration.externalSessionHooks,
-                async createInvocationContext(signal) {
+                async createInvocationContext(signal, approvalContext) {
                     return await createInvocationContext({
                         signal,
                         cwd: process.cwd(),
+                        ...(approvalContext ? { approvalContext } : {}),
                     });
                 },
                 assertCurrent,

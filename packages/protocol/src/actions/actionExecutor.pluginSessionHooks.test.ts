@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
+import { getActionSpec } from './actionSpecs.js';
+import { resolveActionCatalogSurfaceProjection } from './actionCatalog.js';
+import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
 
 function createDeps() {
   return {
@@ -36,6 +39,45 @@ function createDeps() {
 }
 
 describe('createActionExecutor (plugin session hooks)', () => {
+  it.each(['agent', 'mcp'] as const)('presents the exact Machine hook preview for a %s install proposal', async surface => {
+    const actionId = 'plugins.sessionHooks.install';
+    const agent = { pluginId: 'author.example', localId: 'codex' };
+    const installPreview = {
+      previewId: `hook-install-preview:v1:${'a'.repeat(64)}`,
+      targets: [{ targetId: 'configuration', absolutePath: '/agents/config.json', changes: [{
+        kind: 'append_json_array_entry', collectionId: 'hooks', eventId: 'started', nativeEventName: 'SessionStart',
+        entry: { matcher: 'main', hooks: [{ type: 'command', command: 'happier hook --event started', timeout: 1 }] },
+      }] }],
+    };
+    const requests: ApprovalRequest[] = [];
+    const transport = vi.fn<NonNullable<ActionExecutorDeps['pluginSessionHookManagementAction']>>(async args => {
+      if (args.actionId !== 'plugins.sessionHooks.status.get') throw new Error('Hooks changed before approval');
+      return { ok: true, rows: [{ agent, status: { state: 'not_installed', installPreview } }],
+        nextCursor: null, diagnostics: [] };
+    });
+    const executor = createActionExecutor({ pluginSessionHookManagementAction: transport,
+      observeActionExecution: async () => {},
+      approvalsCreate: async ({ request }) => { requests.push(request); return { artifactId: 'hook-approval' }; },
+      approvalsGet: async () => requests[0] ?? null,
+      approvalsWaitForDecision: async ({ request }) => ({ decision: 'reject', request }),
+      approvalsUpdate: async () => ({ ok: true }),
+    });
+    const context = { surface, authority: 'account_automation', serverId: 'home', runtimeAccountId: 'requester',
+      externalActionTarget: { kind: 'machine', machineId: 'machine-one' } } as const;
+    await expect(executor.prepare(actionId, { agent }, context))
+      .resolves.toMatchObject({ kind: 'settled', result: { ok: true, result: { kind: 'approval_request_created' } } });
+    expect(requests).toMatchObject([{ actionArgs: { agent, expectedPreviewId: installPreview.previewId, installPreview } }]);
+    const observed = await executor.execute('approval.request.get', { artifactId: 'hook-approval' }, context);
+    expect(observed).toMatchObject({ ok: true, result: { request: { actionArgs: { agent, expectedPreviewId: installPreview.previewId } } } });
+    expect(JSON.stringify(observed)).not.toContain(installPreview.targets[0].absolutePath);
+    expect(transport).toHaveBeenCalledOnce();
+    const spec = getActionSpec(actionId);
+    expect(resolveActionCatalogSurfaceProjection(spec, surface).inputSchema.safeParse({ agent }).success).toBe(true);
+    expect(resolveActionCatalogSurfaceProjection(spec, 'ui').inputSchema.safeParse({ agent }).success).toBe(false);
+    expect(resolveActionCatalogSurfaceProjection(spec, surface).inputSchema.safeParse({ agent,
+      expectedPreviewId: installPreview.previewId, installPreview }).success).toBe(false);
+  });
+
   it.each(['install', 'disable', 'enable', 'uninstall'] as const)('admits UI %s through configurable shared approval', async operation => {
     const actionId = `plugins.sessionHooks.${operation}` as const;
     const transport = vi.fn(async () => ({ ok: true, status: operation === 'uninstall'
