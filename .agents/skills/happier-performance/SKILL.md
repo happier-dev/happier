@@ -35,7 +35,7 @@ A violation is a defect even when every correctness test passes.
    - Never add independent per-call-site caches, and never use a cache to hide a request that shouldn't exist. First ask whether the flow needs it at all; if not, refactor it away.
    - Origin (2026-12-05): a Session birth made 27–52 currentness reads, about 60 settings-history row reads and about 12 features/profile reads, because each helper re-read "to be safe" and each process re-established context on its own.
 
-## 2. Twenty-five patterns to check, with where each one bit us
+## 2. Patterns to check, with where each one bit us
 
 Use these as search prompts in the code you touch and its neighbours. A static hit is a lead. Confirm reachability before calling it a defect.
 
@@ -73,6 +73,21 @@ Use these as search prompts in the code you touch and its neighbours. A static h
 | 29 | Launching a helper to compute a value the caller discards or already has | 2026-12-04: `exec.ts` ran `git var GIT_COMMITTER_IDENT` to obtain an environment already available at launch. On 2026-12-01, `readOperations.ts` ran `git ls-files` even when blame succeeded. | Identify which output the caller consumes. Resolve the consumed value directly and preserve the probe at entry points that need its result. Count child launches at the process boundary. |
 
 Per-arrival anti-pattern: a generic "something changed" push or notification makes consumers re-derive facts or traverse state. Carry typed, producer-set facts about what changed so consumers can select only the work they need.
+
+### December 5 flow census patterns
+
+Use these numbers in `PATTERN-HIT` relays. The examples come from the Session birth and cross-flow censuses and the whole-app waste audit.
+
+| # | Pattern | Where it bit us | Search prompt |
+| --- | --- | --- | --- |
+| 1 | Re-read before action | Encryption currentness appeared in all 12 surveyed flows and repeated 27–52 times per birth. | Trace Account, feature, profile, settings and governance reads just before actions. Where is the fact already held or live authorization decided? |
+| 2 | Per-process re-establishment | The daemon and session host both loaded currentness and Account catalog context during birth. | Compare daemon, session-host, CLI and UI bootstrap reads. Which facts can the owner hand over with their invalidation signals? |
+| 3 | Side effects of shared helpers | A settings-history migration ran through shared reads and added 35–60 requests per birth. | Follow catalog and settings readers into migration, normalization and cleanup helpers. What explicitly triggers each write or sweep? |
+| 4 | Broad-signal rescans and decrypt-everything | Machine reconnect paged the full Session inventory. The populated birth trace counted 17,307 metadata decrypts across 4,247 Sessions. | Open reconnect, startup and Account-change handlers and their callees. Look for full lists, `visitOwnedSessions`, decrypt loops and catalog fan-out. Which changed keys or outstanding work justify each row? |
+| 5 | Per-item fan-out | The audit counted 478 Memory requests and 47 plugin claim requests in sampled flows. Usage issued separate reads across 12 Accounts. | Look inside loops and `Promise.all(ids.map(...))` for transport calls. Can the owning batch serve the demanded work set? |
+| 6 | Polling while push exists | Reply waits re-polled HTTP on streamed message events. | Look for intervals, self-rescheduling timeouts and wakes that call GET after push. Which typed event already carries the needed fact? |
+| 7 | Background work on the critical path | Automation definition and source-status work overlapped Session birth even with zero configured automations. | Trace readiness awaits and jobs started before ready, including Memory, notices, publications and cleanup. Which ones are prerequisites for this flow? |
+| 8 | Unused or over-broad reads | Settings routes made 11 transcript-body requests that the reminder runtime did not need. | Follow each payload to its first active consumer. Which bodies, rows or fields are actually read, and when? |
 
 ## 3. Landing checks for a perf-relevant change
 

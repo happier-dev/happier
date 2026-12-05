@@ -143,6 +143,8 @@ For ongoing multi-lane programs, run a boundary review roughly every 40 lanes or
 
 Scale review depth with reachability, user impact, reversibility, and silence of failure—not with the number of mechanisms or files. Dormant code receives one architecture/activation assessment; do not exhaustively harden it as if it were shipping. Live behavior, schema/data, security, compatibility, release, and user-visible gates retain independent risk-appropriate review.
 
+For any flow-affecting change, require a before/after request census delta on the same workload. Inspect changes by endpoint, origin and purpose, including added or removed requests and a measured zero delta where applicable. Hunt the [eight flow census patterns](../happier-performance/SKILL.md#december-5-flow-census-patterns) in the new code and its callees. Check for re-reads before actions, per-process re-establishment, migrations or cleanup inside reads, rescans on broad signals, per-item fan-out, polling with push available, background work on the critical path, and unused or over-broad reads. Flag handlers that decrypt or iterate all rows on change, startup or reconnect. Trace the producer's changed keys or scoped recovery work set before adjudicating the hit.
+
 For every candidate finding:
 
 1. reproduce or re-derive it from primary evidence;
