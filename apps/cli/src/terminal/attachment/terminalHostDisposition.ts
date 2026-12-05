@@ -129,6 +129,17 @@ export async function executeTerminalHostDisposition(input: Readonly<{
       if (input.intent.kind === 'release_borrowed_host' && current.version !== 3) {
         return { status: 'parked', reason: 'attachment_mismatch' };
       }
+      if (input.intent.kind === 'retire_confirmed_dead_attachment' && current.version === 2
+        && input.adapter?.kind === current.handle.kind && input.adapter.releaseEndedHost) {
+        // What the host keeps of the ended terminal is not worth holding the retirement for.
+        try {
+          await input.adapter.releaseEndedHost(current.handle);
+        } catch (error) {
+          logger.warn('[TERMINAL HOST] Could not drop the ended terminal from its host; retiring the attachment anyway', {
+            sessionId: input.sessionId, attachmentId: current.attachmentId, hostKind: current.handle.kind, error,
+          });
+        }
+      }
       if (current.version === 3 && current.nativeClientProcess) {
         try {
           await retireTerminalClientProcess(current.nativeClientProcess);
@@ -242,6 +253,8 @@ export async function executeConfirmedDeadTerminalAttachmentRetirement(input: Re
   happyHomeDir: string;
   sessionId: string;
   expectedAttachmentInfo: TerminalAttachmentInfo;
+  /** The attachment's host, so it can drop what it keeps of the ended terminal. */
+  adapter?: TerminalHostAdapter;
   readAttachmentInfo?: (input: Readonly<{
     happyHomeDir: string;
     sessionId: string;
@@ -265,6 +278,7 @@ export async function executeConfirmedDeadTerminalAttachmentRetirement(input: Re
       sessionId: input.sessionId,
       expectedAttachmentId: input.expectedAttachmentInfo.attachmentId,
       intent: { kind: 'retire_confirmed_dead_attachment', reason: 'positive_dead_recovery' },
+      ...(input.adapter ? { adapter: input.adapter } : {}),
       readAttachmentInfo: input.readAttachmentInfo,
       removeAttachmentInfo: input.removeAttachmentInfo,
       beforeDescriptorRetirement: input.beforeDescriptorRetirement,

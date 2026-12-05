@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import {
   readTerminalAttachmentInfo,
   readTerminalAttachmentState,
+  terminalMetadataMatchesHostHandle,
   removeTerminalAttachmentInfo,
   writeTerminalAttachmentInfo,
 } from './terminalAttachmentInfo';
@@ -80,6 +81,29 @@ describe('terminalAttachmentInfo', () => {
         happyHomeDir: dir.name, sessionId: 'sess_am', attachmentId: 'attachment-am', terminal,
         handle: { ...handle, paneId: '@8' },
       })).rejects.toThrow('does not match');
+    } finally {
+      dir.removeCallback();
+    }
+  });
+
+  it('persists a herdr-core attachment and rejects one whose handle names another terminal', async () => {
+    const dir = tmp.dirSync({ unsafeCleanup: true });
+    try {
+      const terminal = {
+        mode: 'herdr_core',
+        herdrCore: { sessionName: 'happier-claude-1', socketPath: '/run/user/1000/herdr-core/default.sock', terminalId: 't7' },
+      } as const;
+      const handle = {
+        kind: 'herdr_core', sessionName: 'happier-claude-1', socketPath: '/run/user/1000/herdr-core/default.sock',
+        terminalId: 't7', paneId: 't7',
+        attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', liveProbe: 'required' },
+      } as const;
+      await writeTerminalAttachmentInfo({
+        happyHomeDir: dir.name, sessionId: 'sess_hc', attachmentId: 'attachment-hc', terminal, handle,
+      });
+      await expect(readTerminalAttachmentInfo({ happyHomeDir: dir.name, sessionId: 'sess_hc' }))
+        .resolves.toMatchObject({ terminal, handle });
+      expect(terminalMetadataMatchesHostHandle(terminal, { ...handle, terminalId: 't8' })).toBe(false);
     } finally {
       dir.removeCallback();
     }

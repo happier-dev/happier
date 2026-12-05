@@ -165,7 +165,7 @@ export const ACCOUNT_RUNTIME_SETTING_DEFINITIONS = defineSettingDefinitions({
     sessionExtendedTerminalHostByMachineId: {
         schema: z.record(z.string(), z.string()).default({}),
         default: {},
-        description: 'Per-machine terminal hosts that released readers of sessionTerminalHostByMachineId cannot parse (agent-manager)',
+        description: 'Per-machine terminal hosts that released readers of sessionTerminalHostByMachineId cannot parse (herdr-core, agent-manager)',
         storageScope: 'account',
     },
     sessionReplaySummaryRunnerV1: {

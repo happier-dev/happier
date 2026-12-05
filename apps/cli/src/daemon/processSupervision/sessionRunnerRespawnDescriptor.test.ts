@@ -175,7 +175,7 @@ describe('sessionRunnerRespawnDescriptor', () => {
     expect(buildSpawnSessionOptionsFromRespawnDescriptorV1(descriptor!).terminal).toEqual(options.terminal);
   });
 
-  it.each(['zellij', 'agent_manager'] as const)('round-trips %s terminal placement through the same descriptor', (mode) => {
+  it.each(['zellij', 'herdr_core', 'agent_manager'] as const)('round-trips %s terminal placement through the same descriptor', (mode) => {
     const options = {
       directory: '/tmp/repo',
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' },

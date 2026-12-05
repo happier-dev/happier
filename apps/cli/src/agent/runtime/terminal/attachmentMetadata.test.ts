@@ -126,6 +126,33 @@ describe('buildTerminalAttachmentMetadataFromHostHandle', () => {
     expect(terminal && buildTerminalHostHandleFromAttachmentMetadata(terminal)).toEqual(handle);
   });
 
+  it('round-trips a herdr-core terminal by its core socket and address', () => {
+    const handle: TerminalHostHandle = {
+      kind: 'herdr_core',
+      sessionName: 'happier-claude-unified-1',
+      paneId: 't7',
+      terminalId: 't7',
+      socketPath: '/run/user/1000/herdr-core/default.sock',
+      attachMetadata: {
+        attachStrategy: 'terminal_host',
+        topology: 'shared',
+        locality: 'same_machine',
+        liveProbe: 'required',
+      },
+    };
+    const terminal = buildTerminalAttachmentMetadataFromHostHandle(handle);
+    expect(terminal).toEqual({
+      mode: 'herdr_core',
+      herdrCore: {
+        sessionName: 'happier-claude-unified-1',
+        socketPath: '/run/user/1000/herdr-core/default.sock',
+        terminalId: 't7',
+      },
+    });
+    expect(terminal && buildTerminalHostHandleFromAttachmentMetadata(terminal)).toMatchObject(handle);
+    expect(buildTerminalHostHandleFromAttachmentMetadata({ mode: 'herdr_core' })).toBeNull();
+  });
+
   it('reconstructs the versioned zellij socket root while accepting legacy markers', () => {
     expect(buildTerminalHostHandleFromAttachmentMetadata({
       mode: 'zellij',

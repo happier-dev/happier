@@ -10,6 +10,8 @@ import { createHerdrTerminalHostAdapter } from '@/integrations/herdr/adapter';
 import { resolveHerdrRuntimeBinary } from '@/integrations/herdr/runtimeBinary';
 import { createAgentManagerTerminalHostAdapter } from '@/integrations/agentManager/adapter';
 import { AGENT_MANAGER_INSTALLATION_REQUIRED, createAgentManagerClient, resolveAgentManagerRuntimeBinary } from '@/integrations/agentManager/client';
+import { createHerdrCoreTerminalHostAdapter } from '@/integrations/herdrCore/adapter';
+import { resolveHerdrCoreSocketPath } from '@/integrations/herdrCore/endpoint';
 import type { TerminalPromptSubmitVerificationPolicy } from './promptSubmitVerification';
 import type { TerminalHostAdapter, TerminalHostPreference } from './_types';
 
@@ -19,8 +21,9 @@ export function resolveDefaultTerminalHostStartupTimeoutMs(): number {
   return Math.max(configuration.claudeUnifiedTerminalHostActionTimeoutMs, DEFAULT_ZELLIJ_STARTUP_ACTION_TIMEOUT_MS);
 }
 
+/** Explicit hosts that need no other host's runtime skip probing tmux, zellij and Herdr binaries. */
 export function usesDefaultTerminalHostDiscovery(preference: TerminalHostPreference | undefined): boolean {
-  return preference !== 'agent_manager';
+  return preference !== 'agent_manager' && preference !== 'herdr_core';
 }
 
 export async function createDefaultTerminalHostRegistry(options: Readonly<{
@@ -87,5 +90,14 @@ export async function createDefaultTerminalHostRegistry(options: Readonly<{
         startupTimeoutMs: resolveDefaultTerminalHostStartupTimeoutMs(),
       })]
       : []),
+    // herdr-core is never started from here: with no running core the adapter fails closed at
+    // launch, and a recorded attachment is reached through the socket it carries.
+    ...(process.platform === 'win32'
+      ? []
+      : [createHerdrCoreTerminalHostAdapter({
+        socketPath: resolveHerdrCoreSocketPath(),
+        promptSubmitVerification: options.promptSubmitVerification,
+        actionTimeoutMs: configuration.claudeUnifiedTerminalHostActionTimeoutMs,
+      })]),
   ]);
 }
