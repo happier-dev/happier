@@ -11,7 +11,7 @@ export function readDeploymentTargetRetentionMachineIds(actionId: string, value:
     const parsed = DeploymentActionInputSchemasV1[actionId].safeParse(value);
     if (!parsed.success) return [];
     const input = parsed.data;
-    if ('mode' in input && input.mode === 'preview' || input.managedRetention === 'keep') return [];
+    if ('mode' in input && input.mode === 'preview' || 'managedRetention' in input && input.managedRetention === 'keep') return [];
     const machines = 'target' in input ? input.target.kind === 'new' ? [{ machineId: input.machineId }] : undefined
         : 'firstTargetLink' in input ? input.firstTargetLink?.machines
         : 'machines' in input && input.source?.kind !== 'plugin' ? input.machines : undefined;
