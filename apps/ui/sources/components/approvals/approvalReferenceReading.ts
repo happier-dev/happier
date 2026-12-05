@@ -897,7 +897,8 @@ function resolveApprovalReferenceReading(reference: ApprovalReference | undefine
     }
     if (reference?.kind === 'home') {
         const home = resolveApprovalHomeName(reference.id)
-            ?? (areServerProfileIdentifiersEquivalent(reference.id, approvalServerId) ? t('settingsAccount.thisHomeTitle') : null);
+            // Every reader puts this text inside a sentence (a title's subject, a summary), so the unnamed Home reads "this Home".
+            ?? (areServerProfileIdentifiersEquivalent(reference.id, approvalServerId) ? t('settingsAccount.thisHome') : null);
         return home === null
             ? { text: reference.unavailableWithoutName ? t('common.unavailable') : literal, named: false }
             : { text: home, named: true };

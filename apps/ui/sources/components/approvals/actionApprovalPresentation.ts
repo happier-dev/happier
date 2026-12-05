@@ -28,7 +28,7 @@ import { isDiscussionPostActionIdV1, type DiscussionExternalSourceV1 } from '@ha
 import { SettingsDeclarationActionInputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { getNewSessionDraftActionIdentity } from '@/components/sessions/new/hooks/useNewSessionDraftPresentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
 
@@ -361,7 +361,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         && readActionApprovalSubject(input) !== undefined;
     const logoutHomeId = spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 && input.kind === 'confirmation' ? readRecord(input.actionArgs).serverId : null;
     const title = typeof logoutHomeId === 'string'
-        ? t('settingsAccount.logoutHome', { home: resolveHomeDisplayLabel(getServerProfileById(logoutHomeId), logoutHomeId) })
+        ? t('settingsAccount.logoutHome', { home: resolveHomeSentenceLabel(getServerProfileById(logoutHomeId), logoutHomeId) })
         : t('actionPresentation.title', { actionId: spec.id, source: homeLayoutTitle ?? titleSource,
             subject: subjectInReview ? null : roleIdentity ? `${roleIdentity.name} · ${roleIdentity.kind}`
                 : subject ?? (confirmationDraftSubject ? null : draftSubject ?? null) });

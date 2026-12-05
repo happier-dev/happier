@@ -157,4 +157,13 @@ describe('resolveHomeDisplayLabel', () => {
         expect(resolveHomeDisplayLabel(null, 'home-a', 'home-a')).toBe('settingsAccount.thisHomeTitle');
         expect(resolveHomeDisplayLabel(null, 'home-b', 'home-a')).toBe('common.homeProductName');
     });
+
+    it('names the current unnamed Home in the sentence form inside a sentence ("Sign out of this Home")', async () => {
+        const { resolveHomeSentenceLabel } = await import('./homeDisplayName');
+        const current = profile({});
+        const peer = profile({ id: 'home-b', name: 'devbox.internal', serverUrl: 'https://devbox.internal/happier' });
+        expect([current, peer].map((home) => resolveHomeSentenceLabel(home, home.id, current.id)))
+            .toEqual(['settingsAccount.thisHome', 'https://devbox.internal/happier']);
+        expect(resolveHomeSentenceLabel(profile({ name: 'Studio' }), 'home-a', 'home-a')).toBe('Studio');
+    });
 });

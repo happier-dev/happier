@@ -63,12 +63,30 @@ export function resolveHomeDisplayLabel(
     fallbackId: string,
     currentServerId?: string,
 ): string {
+    return resolveHomeLabel(profile, fallbackId, currentServerId, 'title');
+}
+
+/** The same label inside a sentence ("Sign out of this Home"): only the current unnamed Home's words change case. */
+export function resolveHomeSentenceLabel(
+    profile: HomeDisplayProfile | null | undefined,
+    fallbackId: string,
+    currentServerId?: string,
+): string {
+    return resolveHomeLabel(profile, fallbackId, currentServerId, 'sentence');
+}
+
+function resolveHomeLabel(
+    profile: HomeDisplayProfile | null | undefined,
+    fallbackId: string,
+    currentServerId: string | undefined,
+    form: 'title' | 'sentence',
+): string {
     const name = resolveHomeDisplayName(profile);
     if (name) return name;
     const currentId = currentServerId ?? getActiveServerSnapshot().serverId;
     const homeId = profile ? resolveServerProfileScopeId(profile) : fallbackId;
     if (profile?.id === currentId || areServerProfileIdentifiersEquivalent(homeId, currentId)) {
-        return t('settingsAccount.thisHomeTitle');
+        return form === 'sentence' ? t('settingsAccount.thisHome') : t('settingsAccount.thisHomeTitle');
     }
     return (profile ? toServerUrlDisplay(profile.serverUrl) : '') || t('common.homeProductName');
 }
