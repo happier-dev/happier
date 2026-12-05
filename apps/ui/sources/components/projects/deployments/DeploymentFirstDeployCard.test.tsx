@@ -753,7 +753,7 @@ describe('Deploy an app hand-off card (R10)', () => {
     }
   });
 
-  it('live result card shows "Just now · took 2 min" in the Deployed fact cell and copy + Open with glyph (Fix 7, f-e14)', async () => {
+  it('live result card shows "Just now", then "Took 2 min" under it, in the Deployed fact cell and copy + Open with glyph (Fix 7, f-e14, BAG Q8)', async () => {
     const now = Date.now();
     const baseDetail = createDeploymentEnvironmentDetailV1();
     const linkId = baseDetail.environment.runtimeTargetLinkId!;
@@ -811,7 +811,8 @@ describe('Deploy an app hand-off card (R10)', () => {
       const deployedTexts = deployedCell!
         .findAll(node => typeof node.props?.children === 'string')
         .map(node => node.props.children as string);
-      expect(deployedTexts.some(text => text.includes('Just now') && text.includes('took 2 min'))).toBe(true);
+      // The time stays whole as the value and how long it took is the cell's second line, so a narrow cell never cuts it.
+      expect(deployedTexts).toEqual(expect.arrayContaining(['Just now', 'Took 2 min']));
     } finally {
       await screen.unmount();
       controller.retire();

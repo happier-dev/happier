@@ -11,6 +11,7 @@ import {
 } from '@happier-dev/plugin-ui/presentation';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
@@ -390,7 +391,9 @@ export const DeploymentServingReceipt = React.memo(
                 {/* A phone wraps the line rather than cutting the builder's name (R10 D12: "Built on NLDW6-…"). */}
                 {built.text ? <Text variant="meta" numberOfLines={props.phone ? 2 : 1} style={styles.receiptText}>
                   {/* The separator keeps to the last word (a no-break space), so a wrapped phone line never ends on a lone "·". */}
-                  {built.railpack || hasLog ? `${built.text}\u00A0·` : built.text}
+                  {built.image ? <>{`${built.text} · `}<Text variant="meta" style={styles.receiptIdentifier}>
+                    {built.railpack || hasLog ? `${built.image}\u00A0·` : built.image}</Text></>
+                    : built.railpack || hasLog ? `${built.text}\u00A0·` : built.text}
                 </Text> : null}
                 {built.railpack || hasLog ? <TextLinkButton testID="project-deployments.environment.serving.log" tone="quiet" size="meta"
                   label={t(built.railpack ? 'projects.deployments.preparation.railpack.buildPlan' : 'projects.deployments.deployLog')}
@@ -477,8 +480,10 @@ function receiptLine(receipt: DeploymentServingReceiptValue, builtOn: string | n
     .filter((image) => (image.registryReference !== undefined) === pulled).map((image) => image.service))].join(', ');
   const builtServices = services(false);
   const pulledServices = services(true);
+  // A Railpack build says what built it, then the image it made (lab siaR3 `r3-rcpt`: "image 3f9c…0e21"); the build's
+  // manifest digest is the image's (the receipt owner requires them equal), shortened the way an id is.
   const parts = railpack ? [
-    `Railpack ${railpack.railpackVersion}`, railpack.framework, railpack.manifestDigest.replace(/^sha256:/u, '').slice(0, 12),
+    t('projects.deployments.overviewStatus.builtWithRailpack', { version: railpack.railpackVersion }), railpack.framework,
   ].filter(Boolean) : [
     caption,
     builtServices ? t('projects.deployments.overviewStatus.builtServices', { services: builtServices }) : builtOn,
@@ -487,10 +492,19 @@ function receiptLine(receipt: DeploymentServingReceiptValue, builtOn: string | n
   const passed = steps.length > 0 && steps.every((step) => step.state === 'succeeded');
   return {
     text: parts.length > 0 ? parts.join(' · ') : null,
+    image: railpack ? t('projects.deployments.overviewStatus.imageDigest', { digest: shortDigest(railpack.manifestDigest) }) : null,
     glyph: passed ? deploymentStepWorkStatus(steps[steps.length - 1]!) : null,
     railpack: railpack !== undefined,
   };
 }
+
+/** An image digest the way an id is read at a glance: its first and last four characters. */
+function shortDigest(digest: string) {
+  const hex = digest.replace(/^sha256:/u, '');
+  return hex.length > 8 ? `${hex.slice(0, 4)}…${hex.slice(-4)}` : hex;
+}
+
+const capitalize = (text: string) => text.length > 0 ? `${text[0]!.toUpperCase()}${text.slice(1)}` : text;
 
 /** The cells every serving receipt has (Version, Deployed), pending as the facts strip's pending cells are. */
 function pendingServingCells(): HappierFactStripFact[] {
@@ -544,15 +558,15 @@ function servingCells(
       value: `#${pullRequest}`,
     });
   const duration = deploymentDurationMs(deployment);
-  const rawRelative = formatRelativeTime(settledAt);
-  const relative = rawRelative.length > 0 ? `${rawRelative[0]!.toUpperCase()}${rawRelative.slice(1)}` : rawRelative;
+  const relative = capitalize(formatRelativeTime(settledAt));
   cells.push({
     key: 'deployed',
     testID: 'project-deployments.environment.serving.cells.deployed',
     label: t('projects.deployments.overviewStatus.cellDeployed'),
-    value: duration !== null
-      ? `${relative} · ${t('projects.deployments.took', { duration: formatElapsedDuration(duration) })}`
-      : relative,
+    // When it went live is the value; how long it took is the cell's second line, as Version's kept one is, so a
+    // narrow column never cuts "22 minutes ago · to…" (BAG Q8).
+    value: relative,
+    ...(duration !== null ? { detail: capitalize(t('projects.deployments.took', { duration: formatElapsedDuration(duration) })) } : {}),
   });
   return cells;
 }
@@ -663,6 +677,7 @@ const styles = StyleSheet.create((theme) => ({
     borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.subtle,
   },
   receiptText: { color: theme.colors.text.secondary, flexShrink: 1 },
+  receiptIdentifier: { ...Typography.mono(), color: theme.colors.text.secondary },
   // Held places of what a queued deploy has not recorded yet: measured, never seen.
   reserved: { opacity: 0 },
   factDetail: { color: theme.colors.text.secondary },

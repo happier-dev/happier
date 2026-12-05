@@ -4331,6 +4331,44 @@ describe('Deployment receipt step logs', () => {
     } finally { await act(async () => { controller.retire(); }); }
   });
 
+  it('says what built a Railpack deploy and the image it made on the receipt line, and when it went live whole (BAG Q8)', async () => {
+    const { t } = await import('@/text');
+    const running = withStepLogs('running');
+    const fixture = createDeploymentReceiptDetailV1();
+    const digest = `sha256:3f9c${'0'.repeat(56)}0e21`;
+    const receipt = createDeploymentReceiptDetailV1({ ...running,
+      deployment: createOpenedReceiptHeaderV1({ ...running.deployment, state: 'succeeded', startedAtMs: 1_000, settledAtMs: 61_000 }),
+      content: { ...running.content, steps: running.content.steps.map(step => ({ ...step, state: 'succeeded' as const })),
+        ownServer: { ...(running.content.ownServer ?? fixture.content.ownServer ?? { rollout: 'recreate' as const }), railpackBuilds: [{
+          service: 'web', platform: 'linux/amd64', root: 'apps/web', framework: 'node', start: 'npm start', port: 3000,
+          railpackVersion: '0.44.0', frontend: 'ghcr.io/railwayapp/railpack-frontend:v0.44.0', manifestDigest: digest,
+          plan: { steps: [{ name: 'install', secretNames: [] }], secretNames: [] } }] } },
+    });
+    const base = environmentDetailForHome();
+    const detail = { ...base, targetLinks: base.targetLinks.map(row => ({ ...row,
+      targetLink: { ...row.targetLink, activeDeploymentId: receipt.deployment.id } })) };
+    const { controller } = controllerFor({ detail, receipt, history: [receipt] });
+    try {
+      const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller}
+        environmentId={detail.environment.id} demand={shown} accountId={scope.accountId} serverId={scope.serverId}
+        phone={false} deploy={null} review={noReview} onOpenReceipt={() => {}} />);
+      await waitForContent(screen, 'project-deployments.environment.serving.built');
+      const line = screen.findByTestId('project-deployments.environment.serving.built')!;
+      const textOf = (value: unknown): string => typeof value === 'string' ? value : Array.isArray(value) ? value.map(textOf).join('')
+        : React.isValidElement<{ children?: unknown }>(value) ? textOf(value.props.children) : '';
+      const words = line.findAll(node => node.props?.variant === 'meta').map(node => textOf(node.props.children)).join(' ');
+      // The digest says what it is (the image Railpack made), shortened as an id is: never twelve bare hex characters.
+      expect(words).toContain(t('projects.deployments.overviewStatus.builtWithRailpack', { version: '0.44.0' }));
+      expect(words).toContain(t('projects.deployments.overviewStatus.imageDigest', { digest: '3f9c…0e21' }));
+      expect(words).not.toContain('3f9c00000000');
+      // When it went live is the Deployed value; how long it took is the cell's second line, so neither is cut.
+      const deployed = screen.findByTestId('project-deployments.environment.serving.cells.deployed')!;
+      const texts = deployed.findAll(node => typeof node.props?.children === 'string').map(node => node.props.children as string);
+      expect(texts.some(text => text.includes(t('projects.deployments.took', { duration: '1 min' }).slice(1)))).toBe(true);
+      expect(texts.some(text => text.includes('·'))).toBe(false);
+    } finally { await act(async () => { controller.retire(); }); }
+  });
+
   it('reads no log on an Overview whose latest deploy settled: the card folds its log into the receipt line', async () => {
     const running = withStepLogs('running');
     const receipt = createDeploymentReceiptDetailV1({ ...running,
