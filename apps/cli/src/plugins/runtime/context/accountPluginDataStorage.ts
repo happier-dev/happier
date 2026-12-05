@@ -1339,7 +1339,6 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     ? await readCurrentMachineInstallation() : null;
                 await context.assertCurrentAccount(credentials);
 
-                const claimsWithHeldDigest = new Set<Claim>();
                 const toPublish: Claim[] = [];
                 for (const claim of claims) {
                     if (claim.isPrioritized()) continue;
@@ -1362,9 +1361,6 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         settle(claim, undefined);
                         continue;
                     }
-                    if (holders.length > 0 || (read?.currentDeclaration && declaresDigest(read.currentDeclaration))) {
-                        claimsWithHeldDigest.add(claim);
-                    }
                     toPublish.push(claim);
                 }
                 type QueuedClaim = Readonly<{
@@ -1372,7 +1368,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     input: PluginAvailabilityCollectionWritersClaimActionInputV1;
                     encoded: string;
                 }>;
-                const sendChunks = async (queued: readonly Claim[], useHeldDigests: boolean): Promise<Claim[]> => {
+                const sendChunks = async (queued: readonly Claim[], includeManifest: boolean): Promise<Claim[]> => {
                     const misses: Claim[] = [];
                     let chunk: QueuedClaim[] = [];
                     let bytes = CLAIM_BATCH_ENVELOPE_BYTES;
@@ -1396,8 +1392,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     };
                     for (const claim of queued) {
                         if (claim.isPrioritized()) continue;
-                        const input = useHeldDigests && claimsWithHeldDigest.has(claim)
-                            ? claim.digestClaim : { manifest: claim.manifest };
+                        const input = includeManifest ? { manifest: claim.manifest } : claim.digestClaim;
                         const encoded = serializeRequestBody(input);
                         if (encoded === null) {
                             throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection request cannot be serialized by this runtime');
@@ -1415,8 +1410,10 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     await flush();
                     return misses;
                 };
-                const misses = await sendChunks(toPublish, true);
-                if (misses.length > 0) await sendChunks(misses, false);
+                // The startup census can settle an exact receipt, but only Home
+                // can say whether it holds this digest when the claim arrives.
+                const misses = await sendChunks(toPublish, false);
+                if (misses.length > 0) await sendChunks(misses, true);
             } catch (error) {
                 for (const { respond } of claims) respond.reject(error);
             }

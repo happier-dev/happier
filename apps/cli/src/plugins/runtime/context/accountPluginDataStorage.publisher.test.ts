@@ -148,7 +148,7 @@ describe('release-less declaration installation publisher', () => {
         expect(claimed.manifest.contributes.providers[0]).not.toHaveProperty('managedRuntime');
     });
 
-    it('publishes the startup set in one request and sends only a raced miss again', async () => {
+    it('probes the startup set in one request and sends bodies only for missing digests', async () => {
         const manifests = new Map(Array.from({ length: 3 }, (_, index) => {
             const manifest = PluginManifestV2Schema.parse({ schemaVersion: 2, id: 'example.batch-' + index,
                 version: '1.0.0', displayName: 'Batch declaration ' + index,
@@ -167,6 +167,7 @@ describe('release-less declaration installation publisher', () => {
             occurrenceId: 'bulk-publication', signal: new AbortController().signal, isOccurrenceCurrent: () => true }));
         const heldIdentity = identity(held);
         const racedIdentity = identity(raced);
+        const unseenIdentity = identity(unseen);
         storedDigests.add(heldIdentity.manifestDigestSha256);
         const known = census(new Map([heldIdentity, racedIdentity].map(entry => [entry.pluginId, {
             intent: null, currentDeclaration: { declarationDigestSha256: entry.manifestDigestSha256 },
@@ -174,9 +175,9 @@ describe('release-less declaration installation publisher', () => {
         const results = await host.claimReleaseLessDeclarations(bindings, known);
         expect(results.map(result => result.status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled']);
         expect(requests.map(({ body, path, publisher }) => ({ body, path, publisher }))).toEqual([
-            { body: { claims: [heldIdentity, racedIdentity, { manifest: JSON.parse(JSON.stringify(unseen)) }] },
+            { body: { claims: [heldIdentity, racedIdentity, unseenIdentity] },
                 path: PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1, publisher: expect.any(String) },
-            { body: { claims: [{ manifest: JSON.parse(JSON.stringify(raced)) }] },
+            { body: { claims: [{ manifest: JSON.parse(JSON.stringify(raced)) }, { manifest: JSON.parse(JSON.stringify(unseen)) }] },
                 path: PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1, publisher: expect.any(String) },
         ]);
         await host.claimReleaseLessDeclarations(bindings, known);
@@ -206,13 +207,13 @@ describe('release-less declaration installation publisher', () => {
             expect(proof.bodySha256Base64Url).toBe(createHash('sha256')
                 .update(stringifyPluginInstallationManifestCanonicalJsonV1(body)).digest('base64url'));
             const claims = PluginAvailabilityCollectionWritersClaimBatchInputV1Schema.parse(body).claims;
-            return claims.map(claim => 'manifest' in claim ? claim.manifest.id : claim.pluginId);
+            return claims.flatMap(claim => 'manifest' in claim ? [claim.manifest.id] : []);
         });
         expect(chunks).toEqual([
-            ['example.chunk-0', 'example.chunk-1'], ['example.chunk-2'], ['example.chunk-3'],
+            [], ['example.chunk-0', 'example.chunk-1'], ['example.chunk-2'], ['example.chunk-3'],
         ]);
         await host.claimReleaseLessDeclarations(bindings);
-        expect(requests).toHaveLength(3);
+        expect(requests).toHaveLength(4);
     });
 
     it('reuses the exact installation receipt after restart and publishes missing writer coverage', async () => {
@@ -235,7 +236,7 @@ describe('release-less declaration installation publisher', () => {
             isCurrentAccount: () => true, resolveAccountScopeKey: () => resolveAccountSettingsScopeKey(credentials),
             resolveBaseUrl: () => baseUrl, resolveReleaseLessDeclaration: () => manifest });
         expect(await makeHost().claimReleaseLessDeclarations([binding])).toEqual([{ status: 'fulfilled', value: undefined }]);
-        expect(requests).toHaveLength(1);
+        expect(requests).toHaveLength(2);
         const publisher = PluginInstallationManifestPublisherHeaderV1Schema.parse(
             JSON.parse(Buffer.from(requests[0]!.publisher!, 'base64url').toString('utf8')),
         ).proof;
@@ -249,7 +250,7 @@ describe('release-less declaration installation publisher', () => {
         const restarted = makeHost();
         expect(await restarted.claimReleaseLessDeclarations([binding], known)).toEqual([{ status: 'fulfilled', value: undefined }]);
         await restarted.claimReleaseLessDeclaration(binding);
-        expect(requests).toHaveLength(1);
+        expect(requests).toHaveLength(2);
 
         // A digest held by another installation, or this installation with
         // unresolved writer coverage, is only a body-reuse hint.
@@ -259,13 +260,13 @@ describe('release-less declaration installation publisher', () => {
         await makeHost().claimReleaseLessDeclarations([binding], census(new Map([[pluginId, {
             ...read, intent: { ...read.intent, writableCollections: [] },
         }]])));
-        expect(requests.slice(1).map(request => request.body)).toEqual([
+        expect(requests.slice(2).map(request => request.body)).toEqual([
             { claims: [{ pluginId, manifestDigestSha256: digest }] },
             { claims: [{ pluginId, manifestDigestSha256: digest }] },
         ]);
     });
 
-    it('sends zero manifest bytes for the 30-plugin census after an unchanged restart', async () => {
+    it('sends zero manifest bytes after an unchanged 30-plugin restart without a census', async () => {
         const manifests = new Map(Array.from({ length: 30 }, (_, index) => {
             const manifest = PluginManifestV2Schema.parse({ schemaVersion: 2, id: 'example.restart-' + index,
                 version: '1.0.0', displayName: 'Restart declaration ' + index,
@@ -276,23 +277,27 @@ describe('release-less declaration installation publisher', () => {
             readCredentials: async () => ({ token: 'synthetic-declaration-account', encryption: null }),
             isCurrentAccount: () => true, resolveAccountScopeKey: () => 'restart-census-account',
             resolveBaseUrl: () => baseUrl, resolveReleaseLessDeclaration: id => manifests.get(id) ?? null });
-        const publish = async (host: ReturnType<typeof makeHost>) => {
-            for (const pluginId of manifests.keys()) await host.claimReleaseLessDeclaration({ pluginId,
-                occurrenceId: 'restart-census', signal: new AbortController().signal, isOccurrenceCurrent: () => true });
-        };
+        const publish = async (host: ReturnType<typeof makeHost>) => expect(await host.claimReleaseLessDeclarations(
+            [...manifests.keys()].map(pluginId => ({ pluginId, occurrenceId: 'restart',
+                signal: new AbortController().signal, isOccurrenceCurrent: () => true })),
+        )).toEqual([...manifests.keys()].map(() => ({ status: 'fulfilled', value: undefined })));
+        const readClaims = (request: (typeof requests)[number]) =>
+            PluginAvailabilityCollectionWritersClaimBatchInputV1Schema.parse(request.body).claims;
         await publish(makeHost());
-        expect(requests.filter(request => Object.hasOwn(request.body as object, 'manifest'))).toHaveLength(30);
+        expect(requests.flatMap(readClaims).filter(claim => 'manifest' in claim)).toHaveLength(30);
         const beforeRestart = requests.length;
         await publish(makeHost());
         const restarted = requests.slice(beforeRestart);
-        expect(restarted).toHaveLength(30);
-        expect(restarted.filter(request => Object.hasOwn(request.body as object, 'manifest'))).toHaveLength(0);
+        expect(restarted).toHaveLength(1);
+        expect(readClaims(restarted[0]!).filter(claim => 'manifest' in claim)).toHaveLength(0);
+        expect(readClaims(restarted[0]!)).toHaveLength(30);
         // A real declaration edit still reaches the full declaration path once.
         const changed = manifests.values().next().value!;
         manifests.set(changed.id, PluginManifestV2Schema.parse({ ...changed, displayName: 'Edited after restart' }));
         const beforeChange = requests.length;
         await publish(makeHost());
-        expect(requests.slice(beforeChange).filter(request => Object.hasOwn(request.body as object, 'manifest'))).toHaveLength(1);
+        expect(requests.slice(beforeChange).flatMap(readClaims).filter(claim => 'manifest' in claim))
+            .toEqual([{ manifest: manifests.get(changed.id) }]);
     });
 
     it('authenticates real claim HTTP bodies with the persisted installation and republishes same-version edits', async () => {
