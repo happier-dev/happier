@@ -8,7 +8,7 @@ import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { registerBackupVaultRoutes } from './routes';
 import { deleteAccountForErasure } from '@/app/plugins/data/accountDataErase';
-import { eraseExpiredBackupVaults, markBackupVaultAttached } from './lifecycle';
+import { eraseExpiredBackupVaultForAccount, eraseExpiredBackupVaults, markBackupVaultAttached } from './lifecycle';
 import { reconcileBillingForRef } from '@/app/billing/reconcileBilling';
 import type { PolarClient } from '@/app/billing/polarClient';
 
@@ -417,9 +417,25 @@ describe('Backup Vault B2 admission', () => {
         await expect(reconcileBillingForRef(accountId, { env: process.env, polar }))
             .rejects.toThrow('backup_vault_b2_cancellation_cleanup_pending');
         expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.b2-attached.v1:${accountId}` } })).not.toBeNull();
+        expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.deleting.v1:${accountId}` } })).toBeNull();
         available = true;
         await reconcileBillingForRef(accountId, { env: process.env, polar });
         expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.b2-attached.v1:${accountId}` } })).toBeNull();
+    });
+
+    it('allows a paid renewal after expired Vault cleanup fails', async () => {
+        await markBackupVaultAttached(accountId);
+        await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`,
+            value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
+        const unavailableEnv = { ...process.env, HAPPIER_BACKUP_VAULT__B2: '' };
+        expect(await eraseExpiredBackupVaultForAccount(accountId, unavailableEnv)).toBe(false);
+        expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.b2-attached.v1:${accountId}` } })).not.toBeNull();
+        const polar: PolarClient = { listSubscriptionsForRef: async () => [{ id: 'renewed-vault', product_id: productId,
+            status: 'active', recurring_interval: 'month', units: 1 }], listOrdersForRef: async () => [] };
+        await reconcileBillingForRef(accountId, { env: process.env, polar });
+        expect(await db.simpleCache.findUnique({ where: { key: `billing.polar-backup-vault.v1:${accountId}` } })).not.toBeNull();
+        expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.lapsed-at.v1:${accountId}` } })).toBeNull();
+        expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.deleting.v1:${accountId}` } })).toBeNull();
     });
 
     it('does not strand a newly minted key when cancellation finishes during issuance', async () => {

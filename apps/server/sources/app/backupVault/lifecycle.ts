@@ -85,7 +85,14 @@ export async function eraseExpiredBackupVaultForAccount(accountId: string, env: 
         await tx.simpleCache.upsert({ where: { key }, create: { key, value: '1' }, update: {} });
         return true;
     }, { isolationLevel: 'Serializable' });
-    return claimed ? eraseBackupVaultForAccount(accountId, env) : null;
+    if (!claimed) return null;
+    let erased = false;
+    try {
+        erased = await eraseBackupVaultForAccount(accountId, env);
+        return erased;
+    } finally {
+        if (!erased) await inTx(tx => tx.simpleCache.deleteMany({ where: { key: deletingKey(accountId) } }));
+    }
 }
 
 /** Withdraw previously issued write credentials when a paid Vault lapses. */
