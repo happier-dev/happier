@@ -93,8 +93,10 @@ it('uses the same Crew day basis for each member and the period, with coverage i
   await screen.update(<Placement mixed />);
   expect(screen.getTextContent()).toContain(caption);
   expect(screen.getTextContent()).not.toContain(`${caption} · ${partial}`);
-  expect(screen.getTextContent()).toContain(rowCaveat);
-  expect(screen.getTextContent()).toContain(t('usage.board.charts.coverageMeasured'));
+  // Rows that differ keep their short word on one line; the long reason is the share's press detail (82E N4).
+  expect(screen.getTextContent()).not.toContain(rowCaveat);
+  expect(screen.getTextContent()).toContain(partial);
+  expect(screen.getTextContent()).toContain(t('usage.board.charts.coverageMeasuredShort'));
 });
 
 describe('Usage chart bodies while activity is still being read', () => {
