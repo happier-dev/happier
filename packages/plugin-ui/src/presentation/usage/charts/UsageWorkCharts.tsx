@@ -245,8 +245,24 @@ export type UsageRunLengthLabels = Readonly<{
   caption: string;
   values: UsageChartValuesLabels & Readonly<{ agentColumn: string; medianColumn: string; p90Column: string; samplesColumn: string; formatCount: (count: number) => string }>;
 }>;
-const RUN_MIN_MS = 20_000;
-const RUN_MAX_MS = 4 * 3_600_000;
+/**
+ * The axis runs from the shortest plotted duration to the longest, on a log scale, so every median, p90 and dot sits
+ * where it is (82F F2: a fixed 20 s floor pinned 14 of 15 real medians to the axis start). Its ends snap outward to the
+ * nearest of these rules when one is in reach; a sub-second start or a run past four hours opens the axis at the value itself.
+ */
+function runLengthScale(values: readonly number[], rules: readonly (readonly [number, string])[]) {
+  const positive = values.filter(value => value > 0);
+  const first = rules[0]![0];
+  const smallest = positive.length ? Math.min(...positive) : first;
+  const largest = positive.length ? Math.max(...positive) : first;
+  let lo = [...rules].reverse().find(([ms]) => ms <= smallest)?.[0] ?? smallest;
+  let hi = rules.find(([ms]) => ms >= largest)?.[0] ?? largest;
+  // One measured duration (or several equal ones) still needs a span: the next rule out, or a decade.
+  if (hi <= lo) hi = rules.find(([ms]) => ms > lo)?.[0] ?? lo * 10;
+  if (lo >= hi) lo = hi / 10;
+  return { lo, hi, ticks: rules.filter(([ms]) => ms >= lo && ms <= hi) };
+}
+const RUN_SECOND_MS = 1_000;
 /** Dots sit in columns of this width; a busier column stacks its dots outward from the row's centre line. */
 const RUN_COLUMN_PX = 4.2;
 /** A row shows its distribution as this many equal-share dots (the lab's 1 in 40); fewer turns show one dot each. */
@@ -329,15 +345,22 @@ export function UsageRunLength(props: UsageRunLengthProps) {
         color={colour} label={props.label} testID={props.testID ? `${props.testID}-spiral` : undefined} renderPlanet={props.renderPlanet} />
         : (() => {
         const plot = width - label - right;
-        const lo = Math.log(RUN_MIN_MS), hi = Math.log(RUN_MAX_MS);
-        const x = (ms: number) => label + ((Math.log(Math.max(RUN_MIN_MS, Math.min(RUN_MAX_MS, ms))) - lo) / (hi - lo)) * plot;
-        const ticks = [[60_000, props.labels.ticks.minute], [600_000, props.labels.ticks.tenMinutes], [3_600_000, props.labels.ticks.hour], [RUN_MAX_MS, props.labels.ticks.fourHours]] as const;
+        const rules = [[RUN_SECOND_MS, props.labels.duration(RUN_SECOND_MS)], [10 * RUN_SECOND_MS, props.labels.duration(10 * RUN_SECOND_MS)],
+          [60_000, props.labels.ticks.minute], [600_000, props.labels.ticks.tenMinutes], [3_600_000, props.labels.ticks.hour],
+          [4 * 3_600_000, props.labels.ticks.fourHours]] as const;
+        const scale = runLengthScale([...quantiles.flat(), ...rows.flatMap(row => [row.medianMs, row.p90Ms])], rules);
+        const lo = Math.log(scale.lo), hi = Math.log(scale.hi);
+        // A measured 0 ms sits at the axis start with the shortest turns; log space has no place for it.
+        const x = (ms: number) => label + ((Math.log(Math.max(scale.lo, Math.min(scale.hi, ms))) - lo) / (hi - lo)) * plot;
+        const ticks = scale.ticks;
+        // The rule at the axis end aligns its words to the end, so they never run past the plot.
+        const atEnd = (ms: number) => ms === scale.hi;
         // A tick label that would print into a kept one keeps its rule and leaves its words: on a phone "1 h" and "4 h" sit
         // 27 px apart and read "1 h4 h" (USAGE-ACCEPT 1121 #17). Both outer ticks keep theirs where they fit, so a narrow axis
         // still reads from its shortest run to its longest (r227 #77); the middle ones fill in where they fit.
         const tickSpan = (ms: number, text: string) => {
           const reach = textWidth(text, svgText.fontSize);
-          return ms === RUN_MAX_MS ? [x(ms) - reach, x(ms)] : [x(ms) - reach / 2, x(ms) + reach / 2];
+          return atEnd(ms) ? [x(ms) - reach, x(ms)] : ms === scale.lo ? [x(ms), x(ms) + reach] : [x(ms) - reach / 2, x(ms) + reach / 2];
         };
         const spans = ticks.map(([ms, text]) => tickSpan(ms, text));
         const last = ticks.length - 1;
@@ -354,7 +377,7 @@ export function UsageRunLength(props: UsageRunLengthProps) {
         return <><Svg width={width} height={height}>
           {ticks.map(([ms, text], at) => <G key={ms}>
             <Path d={`M${r1(x(ms))},4V${height - 20}`} stroke={ink.grid} strokeWidth={1} />
-            {labelled[at] ? svgText.draw({ x: x(ms), y: height - 4, anchor: ms === RUN_MAX_MS ? 'end' : 'middle', text }) : null}
+            {labelled[at] ? svgText.draw({ x: x(ms), y: height - 4, anchor: atEnd(ms) ? 'end' : ms === scale.lo ? 'start' : 'middle', text }) : null}
           </G>)}
           {rows.map((row, index) => {
             const cy = index * rowHeight + rowHeight / 2 + 2;

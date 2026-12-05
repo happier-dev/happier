@@ -377,6 +377,14 @@ describe('neutral series dataset', () => {
       expect(['rain-scale-0', 'rain-scale-1', 'rain-scale-2'].map((id) => find(mount.container, id).textContent)).toEqual(['0', '50', '100']);
     } finally { mount.unmount(); }
   });
+  it('reads round values on the scale, not the exact peak (82F N8: "$15.31 · $30.62")', () => {
+    const input = [{ id: 'cost', label: 'Cost', points: [30.62, 4, 0, 12].map((y, x) => ({ id: String(x), x, y })) }];
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Cost" series={input} width={240} viewportHeight={100}
+      variant="bar" size="full" testID="cost" showScaleValues scaleGutter={44} valueFormatter={(value) => `$${value.toFixed(2)}`} />);
+    try {
+      expect(['cost-scale-0', 'cost-scale-1', 'cost-scale-2'].map((id) => find(mount.container, id).textContent)).toEqual(['$0.00', '$15.00', '$30.00']);
+    } finally { mount.unmount(); }
+  });
   it('never prints the same scale value twice: a middle value that rounds to an end is left out (USAGE-DESIGN-PASS-57 #22)', () => {
     const input = [{ id: 'cost', label: 'Cost', points: [0.00012, 0, 0.00005].map((y, x) => ({ id: String(x), x, y })) }];
     const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Cost" series={input} width={240} viewportHeight={100}

@@ -255,6 +255,16 @@ function StackRise(props: Readonly<{ rise: Readonly<{ durationMs: number; delayM
 
 type AxisTick = Readonly<{ label: string; bucket: number }>;
 
+/** Round mantissas for a scale step: the step is the largest of these × a power of ten that is at most half the top. */
+const ROUND_SCALE_MANTISSAS = [8, 7.5, 6, 5, 4, 3, 2.5, 2, 1.5, 1] as const;
+function roundScaleStep(max: number): number {
+  const half = max / 2;
+  const power = 10 ** Math.floor(Math.log10(half));
+  // A step that is exactly half the top (a top of 100) stays whole despite floating-point division.
+  const mantissa = ROUND_SCALE_MANTISSAS.find(candidate => candidate * power <= half * (1 + 1e-9)) ?? 1;
+  return mantissa * power;
+}
+
 /** The one tick rule: every axis label belongs to a bucket, and the plot places it there. */
 function resolveAxisTicks(ticks: StackedSeriesChartProps['axisTicks'], buckets: readonly HappierSeriesBucket[], pointLabels: boolean): readonly AxisTick[] {
   const last = buckets.length - 1;
@@ -441,8 +451,12 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     ? geometry.yAt(reference.value) : null;
   const scaleLabelClearance = (text.caption.lineHeight ?? props.theme.typography.caption.lineHeight) * 1.5;
   // Only labels clear of the reference compete for a place on the scale.
+  // A scale from zero reads round values at their own heights ("$15 · $30"), never the exact peak and its half
+  // ("$15.31 · $30.62", 82F N8); the peak's own figure is the bar's to say.
+  const roundStep = !props.mirrored && geometry.min === 0 && geometry.max > 0 ? roundScaleStep(geometry.max) : null;
   const scaleLabels = showScaleValues
-    ? (props.mirrored ? [geometry.max, 0, geometry.min] : [geometry.min, geometry.min / 2 + geometry.max / 2, geometry.max]).map(value => {
+    ? (props.mirrored ? [geometry.max, 0, geometry.min] : roundStep !== null ? [0, roundStep, Math.min(geometry.max, 2 * roundStep)]
+      : [geometry.min, geometry.min / 2 + geometry.max / 2, geometry.max]).map(value => {
       const y = geometry.yAt(value);
       return referenceLabelY !== null && Math.abs(y - referenceLabelY) < scaleLabelClearance ? null : { y, label: format(value) };
     })
@@ -916,7 +930,10 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     {props.showAnnotations ? geometry.buckets.filter((bucket) => bucket.annotation).map((bucket) => <HappierText key={bucket.id} style={{ ...text.caption, marginBottom: 6 }}>{bucket.label}{` · ${bucket.annotation}`}</HappierText>) : null}
     <View style={{ position: 'relative' }}>
       {showGrid && !props.pending ? <View pointerEvents="none" style={{ position: 'absolute', left: leadingGutter, right: props.scaleGutter ?? 0, top: peakInset, height }}>
-        {(props.scaleTicks ? props.scaleTicks.map((tick) => inset + geometry.yAt(tick.value)) : [0, 0.5, 1].map((fraction) => fraction * (height - 1)))
+        {(props.scaleTicks ? props.scaleTicks.map((tick) => inset + geometry.yAt(tick.value))
+          // Printed round values keep their rules under them (82F N8).
+          : showScaleValues && roundStep !== null ? [0, roundStep, Math.min(geometry.max, 2 * roundStep)].map((value) => Math.min(height - 1, inset + geometry.yAt(value)))
+          : [0, 0.5, 1].map((fraction) => fraction * (height - 1)))
           .map((top, index) => <View key={index} style={{ position: 'absolute', left: 0, right: 0, top, borderTopWidth: 1, borderTopColor: props.theme.colors.divider, opacity: 0.55 }} />)}
       </View> : null}
       {leadingGutter > 0

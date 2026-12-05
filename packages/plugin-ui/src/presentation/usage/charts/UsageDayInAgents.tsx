@@ -160,7 +160,8 @@ function DayLanes(props: DayDrawProps & Readonly<{ phone: boolean }>) {
           <Path d="M0,0V4" stroke={ink.text} strokeOpacity={0.55} strokeWidth={1.6} />
         </Pattern>
       </Defs>
-      {[2, 4, 6, 8].filter((count) => count <= scale).map((count) => <G key={`g${count}`}>
+      {/* The scale's half and top only: four rules in the curve's 44 px printed "8 6 4 2" into each other (82F carried polish). */}
+      {[scale / 2, scale].map((count) => <G key={`g${count}`}>
         <Path d={`M${label},${r1(cy(count))}H${r1(label + plot)}`} stroke={ink.grid} strokeWidth={1} />
         {svgText.draw(phone ? { x: width, y: cy(count) - 3, anchor: 'end', text: String(count) } : { x: label - 6, y: cy(count) + 3, anchor: 'end', text: String(count) })}
       </G>)}

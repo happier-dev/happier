@@ -281,10 +281,15 @@ export function UsageCrew(props: AgentsProps & Readonly<{ model: readonly UsageA
         {!compact && entry.share !== null ? <View style={{ width: 100, height: 4, borderRadius: 2, backgroundColor: ink.track, overflow: 'hidden' }}>
           <View style={{ width: `${Math.round(Math.sqrt(entry.share) * 100)}%`, height: 4, borderRadius: 2, backgroundColor: agent?.color ?? ink.neutral }} />
         </View> : null}
-        {entry.share !== null ? <ChartDatum datum={{ label: `${props.label} · ${fullName(props.agents, entry.agentId, props.labels.unknownAgent)}`, value: exactPercent(entry.share),
-          subtitle: entry.coverage?.long, color: agent?.color ?? ink.neutral }} testID={`${props.testID}.agent.${entry.agentId}`}>
-          <HappierText tabularNumbers style={{ ...text.strong, minWidth: 40, textAlign: 'right' }}>{props.labels.percent(entry.share)}</HappierText>
-        </ChartDatum> : null}
+        {/* A datum's trigger fills its parent's cross axis; in this row that is the row's height, which put the share on the
+            name's line, above its bar and days, whenever a coverage word made the row two lines (82F N4). Its own column keeps
+            it the share's height, centred with the bar. */}
+        {entry.share !== null ? <View>
+          <ChartDatum datum={{ label: `${props.label} · ${fullName(props.agents, entry.agentId, props.labels.unknownAgent)}`, value: exactPercent(entry.share),
+            subtitle: entry.coverage?.long, color: agent?.color ?? ink.neutral }} testID={`${props.testID}.agent.${entry.agentId}`}>
+            <HappierText tabularNumbers style={{ ...text.strong, minWidth: 40, textAlign: 'right' }}>{props.labels.percent(entry.share)}</HappierText>
+          </ChartDatum>
+        </View> : null}
         {entry.activeDays != null ? <HappierText tabularNumbers style={{ ...text.body, color: props.theme.colors.mutedText, minWidth: compact ? 56 : 88, textAlign: 'right' }}>
           {props.labels.days(entry.activeDays)}</HappierText> : null}
       </View>;

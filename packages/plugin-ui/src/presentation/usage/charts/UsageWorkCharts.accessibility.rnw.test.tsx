@@ -135,8 +135,9 @@ it('keeps a phone Run length readable: long names cut to their column, crowded t
     const drawn = [...chart.container.querySelectorAll('svg text')].map(node => node.textContent);
     expect(drawn).not.toContain('Custom ACP Agent');
     expect(drawn.some(text => text?.startsWith('Custom') && text.endsWith('…'))).toBe(true);
-    expect(drawn).toContain('4 h');
-    expect(drawn).not.toContain('1 h');
+    // The axis ends at the rule past the longest turn (82F F2), and that end keeps its words.
+    expect(drawn).toContain('10 min');
+    expect(drawn).not.toContain('4 h');
     const stop = [...chart.container.querySelectorAll<HTMLElement>('button,[role="button"]')].find(button => button.tabIndex === 0)!;
     act(() => stop.click());
     expect(chart.container.querySelector('[role="table"]')?.textContent).toContain('Custom ACP Agent');
@@ -155,9 +156,36 @@ it('keeps both outer Run length labels where they fit and drops the first when t
     try { return [...chart.container.querySelectorAll('svg text')].map(node => node.textContent); } finally { chart.unmount(); }
   };
   const roomy = draw(358);
-  expect(roomy).toContain('1 min');
-  expect(roomy).toContain('4 h');
+  expect(roomy).toContain('10 s');
+  expect(roomy).toContain('10 min');
   const tight = draw(140);
-  expect(tight).toContain('4 h');
-  expect(tight).not.toContain('1 min');
+  expect(tight).toContain('10 min');
+  expect(tight).not.toContain('10 s');
+});
+
+it('places every Run length median where it is: short turns spread along the axis instead of piling at its start (82F F2)', () => {
+  const chart = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={renderDatum}>
+    <UsageRunLength {...common} width={520} agents={[{ id: 'a', name: 'Qwen', color: '#888' }, { id: 'b', name: 'Claude', color: '#f80' }, { id: 'c', name: 'Muse', color: '#08f' }]}
+      label="Run-length" model={{ openCount: 0, croppedCount: 0, rows: [
+        { agentId: 'a', samples: 3, medianMs: 4000, p90Ms: 6000, durationsMs: [3000, 4000, 6000] },
+        { agentId: 'b', samples: 3, medianMs: 7000, p90Ms: 40000, durationsMs: [2000, 7000, 40000] },
+        { agentId: 'c', samples: 3, medianMs: 22000, p90Ms: 90000, durationsMs: [900, 22000, 90000] },
+      ] }}
+      labels={{ duration: ms => `${ms / 1000} s`, unknownAgent: 'Unknown', detail: (ms, n) => `p90 ${ms} · ${n}`,
+        ticks: { minute: '1 min', tenMinutes: '10 min', hour: '1 h', fourHours: '4 h' }, caption: 'Closed turns',
+        values: { show: 'Exact values', hide: 'Hide values', agentColumn: 'Agent', medianColumn: 'Median', p90Column: 'p90', samplesColumn: 'Samples', formatCount: String } }} />
+  </ChartInteractionProvider>);
+  try {
+    const medians = [...chart.container.querySelectorAll('svg path')].filter(path => path.getAttribute('stroke-width') === '2')
+      .map(path => Number(/^M([\d.]+),/.exec(path.getAttribute('d') ?? '')?.[1]));
+    expect(medians).toHaveLength(3);
+    expect(medians[0]).toBeLessThan(medians[1]!);
+    expect(medians[1]).toBeLessThan(medians[2]!);
+    const dots = [...chart.container.querySelectorAll('svg circle')].map(dot => Number(dot.getAttribute('cx')));
+    // The shortest turn (0.9 s) opens the axis, so nothing is drawn left of it and nothing is drawn at one place for two durations.
+    expect(new Set(dots).size).toBe(dots.length);
+    const drawn = [...chart.container.querySelectorAll('svg text')].map(node => node.textContent);
+    expect(drawn).toContain('1 s');
+    expect(drawn).not.toContain('4 h');
+  } finally { chart.unmount(); }
 });
