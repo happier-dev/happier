@@ -305,7 +305,8 @@ function redeployNote(text: PluginTranslate, pullRequest: PullRequestPreviewSect
 function previewRows<Failure, Child extends PullRequestPreviewChild<Failure>>({
   child, grouped, headSha, serverId, closed, open, text, describeFailure, renderPublication, pullRequest,
 }: ChildPresentation<Failure, Child>): React.ReactElement | null {
-  const readyChild = child.kind === 'preview' && child.state === 'ready' ? child : null;
+  const previewChild: PullRequestPreviewChild<Failure> = child;
+  const readyChild = previewChild.kind === 'preview' && previewChild.state === 'ready' ? previewChild : null;
   const url = readyChild ? readyChild.targetUrl : null;
   const cleanup = needsCleanup(child, closed);
   const phase = childPhase(child);

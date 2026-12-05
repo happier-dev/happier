@@ -29,7 +29,8 @@ type Receipt = Extract<DeploymentsActionResultById['deployments.receipts.get'], 
 type PreviewDeployment = (Refusal | Readonly<{ kind: 'deployment'; environment: Environment['environment'];
   deployment: Receipt['deployment']; provenance: NonNullable<Receipt['previewStatus']>;
   servingSha: string; targetUrl: string | null;
-  state: ReturnType<typeof projectDeploymentPreviewStateV1> }>) & Pick<Environment, 'controller'>;
+  state: ReturnType<typeof projectDeploymentPreviewStateV1>;
+  machineId?: string; health?: 'healthy' | 'unhealthy'; services?: readonly string[]; }>) & Pick<Environment, 'controller'>;
 
 export function readGithubPreviewPublicationStatus(preview: Extract<PreviewDeployment, { kind: 'deployment' }>): Request['status'] | null {
   return projectDeploymentPreviewPublicationStatusV1(preview.deployment, preview.targetUrl, preview.provenance.domainless);
