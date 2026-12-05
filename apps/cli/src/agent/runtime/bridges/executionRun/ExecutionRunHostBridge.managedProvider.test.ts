@@ -55,14 +55,21 @@ it('admits a Voice Run once and forwards two spoken turns without reevaluating b
         let body = '';
         for await (const chunk of request) body += String(chunk);
         providerRequests.push(body);
-        response.setHeader('content-type', 'application/json');
-        response.end(JSON.stringify({ output_text: 'Managed Voice reply' }));
+        const text = 'Managed Voice reply';
+        const events = [
+            { type: 'response.output_text.delta', delta: text },
+            { type: 'response.completed', response: {
+                output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] }],
+            } },
+        ];
+        response.setHeader('content-type', 'text/event-stream');
+        response.end(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
     });
     await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
     const address = upstream.address();
     if (!address || typeof address === 'string') throw new Error('Expected Provider HTTP address');
     const fixture = await createManagedRunLaunchFixture({ directory, controller: pluginReloadController, physicalGateway: true,
-        upstreamUrl: `http://127.0.0.1:${address.port}`, readUpstreamAnswer: true }).catch(async error => {
+        upstreamUrl: `http://127.0.0.1:${address.port}` }).catch(async error => {
         await new Promise<void>((resolve, reject) => upstream.close(closeError => closeError ? reject(closeError) : resolve()));
         throw error;
     });
@@ -158,7 +165,9 @@ it('admits a Voice Run once and forwards two spoken turns without reevaluating b
                         executionRunOccurrenceId: request.controllerOccurrenceId, signal,
                         isCurrent: () => !signal.aborted && manager?.get(request.runId)?.status === 'running' });
                 },
-                isCurrent: () => manager?.get(request.runId)?.status === 'running' }),
+                readCurrentnessRefusal: async () => manager?.get(request.runId)?.status === 'running'
+                    ? null
+                    : 'run_snapshot_retired' }),
         });
         const credentials = await readStoredCredentials();
         if (!credentials) throw new Error('Expected authored fixture credentials');
