@@ -7,6 +7,7 @@ import { FollowPolicyV1Schema } from '@happier-dev/protocol/sessions/follow/sess
 import { resolveEffectiveSessionAccess, resolveEffectiveSessionAccessForSessionsInTx, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import { evaluateCurrentSessionContextPairInTx, mayInjectSessionContextInTx, mayInjectSessionContextForDestinationsInTx } from '@/app/session/access/sessionContextInjection';
 import { acquireSessionManagerHomeFenceInTx } from './sessionManagerFence';
+import { publishPendingManagerNoticesInTx } from './sessionManagerNotice';
 import { acquireSessionAccountCursorLocksInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { invalidateSessionRelationProjectionsInTx } from '../relations/sessionRelationChanges';
 import { readCurrentSourceSessionFollowFrontier, SESSION_FOLLOW_SOURCE_FRONTIER_SELECT,
@@ -210,6 +211,7 @@ async function mutateSessionManagerInTx(tx: Tx, input: SessionManagerSetInput, c
             update: { destinationSessionId: input.managerSessionId, attachedAt: changedAt, policyJson, ...seedCurrentState(child) },
         });
     }
+    await publishPendingManagerNoticesInTx(tx, [input.sessionId]);
     await invalidateSessionRelationProjectionsInTx(tx, [input.sessionId,
         ...(existing ? [existing.destinationSessionId] : []), ...(input.managerSessionId ? [input.managerSessionId] : [])]);
     return input.managerSessionId === null
@@ -232,13 +234,19 @@ export async function removeUnsafeSessionManagerEdgesForAccessChangeInTx(tx: Tx,
     const edges = await tx.sessionFollowEdge.findMany({ where: { relation: 'manager', OR: [{ sourceSessionId: input.sessionId }, { destinationSessionId: input.sessionId }] },
         select: { sourceSessionId: true, destinationSessionId: true } });
     let removed = 0;
+    const detachedChildren: string[] = [];
     const affected = new Set<string>();
     for (const edge of edges.filter(hasSessionFollowSessionSource)) {
         if ((await evaluateCurrentSessionContextPairInTx(tx, edge)).ok) continue;
         const deleted = await tx.sessionFollowEdge.deleteMany({ where: { ...edge, relation: 'manager' } });
         removed += deleted.count;
-        if (deleted.count > 0) { affected.add(edge.sourceSessionId); affected.add(edge.destinationSessionId); }
+        if (deleted.count > 0) {
+            detachedChildren.push(edge.sourceSessionId);
+            affected.add(edge.sourceSessionId);
+            affected.add(edge.destinationSessionId);
+        }
     }
+    await publishPendingManagerNoticesInTx(tx, detachedChildren);
     await invalidateSessionRelationProjectionsInTx(tx, affected);
     return removed;
 }
@@ -263,5 +271,8 @@ export async function applySessionArchiveTransitionToManagerInTx(tx: Tx, input: 
 export async function invalidateSessionManagerForSessionDeleteInTx(tx: Tx, input: Readonly<{ sessionId: string }>): Promise<void> {
     const edges = await tx.sessionFollowEdge.findMany({ where: { relation: 'manager', OR: [{ sourceSessionId: input.sessionId }, { destinationSessionId: input.sessionId }] },
         select: { sourceSessionId: true, destinationSessionId: true } });
+    await publishPendingManagerNoticesInTx(tx, edges.filter(hasSessionFollowSessionSource)
+        .filter(edge => edge.destinationSessionId === input.sessionId && edge.sourceSessionId !== input.sessionId)
+        .map(edge => edge.sourceSessionId));
     await invalidateSessionRelationProjectionsInTx(tx, edges.filter(hasSessionFollowSessionSource).flatMap((edge) => [edge.sourceSessionId, edge.destinationSessionId]).filter((id) => id !== input.sessionId));
 }

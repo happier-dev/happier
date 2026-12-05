@@ -10,12 +10,14 @@ import { resolveSessionTransportContext } from '@/session/services/resolveSessio
 import { sendSessionMessage } from '@/session/services/sendSessionMessage';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { logger } from '@/ui/logger';
+import { acknowledgePendingManagerNotice } from '@/session/transport/http/sessionManagerNoticeHttp';
 
 /** A committed manager projection is information for this child, never execution authority. */
 export async function reconcileSessionManagerNotice(input: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
   observation?: Readonly<{ rawSession: RawSessionRecord; accountEncryptionCurrentness: AccountEncryptionCurrentnessResponse }>;
+  revision?: number;
   machineId: string;
   signal: AbortSignal;
   machineAdmissionTransport: NonNullable<Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport']>;
@@ -33,11 +35,19 @@ export async function reconcileSessionManagerNotice(input: Readonly<{
   const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession, accountEncryptionMode: accountEncryptionCurrentness.mode });
   if (!metadata) return 'unavailable';
   if (readSessionOwnerLocality({ metadata, rawSession })?.machineId !== input.machineId) return 'settled';
+  const acknowledge = async () => {
+    if (input.revision === undefined) return;
+    await acknowledgePendingManagerNotice({ token: credentials.token, sessionId: rawSession.id, revision: input.revision, signal });
+  };
   const managerSessionId = rawSession.manager?.sessionId ?? null;
-  if ((metadata.lastNotifiedManagerSessionId ?? null) === managerSessionId) return 'settled';
+  if ((metadata.lastNotifiedManagerSessionId ?? null) === managerSessionId) {
+    await acknowledge();
+    return 'settled';
+  }
   // Pending's existing idempotency handles duplicate observations of this
   // owner revision, including an acknowledgement lost before cursor publication.
-  const localId = `manager-notice:${rawSession.id}:${rawSession.metadataVersion}:${managerSessionId ?? 'detached'}`;
+  const version = input.revision === undefined ? rawSession.metadataVersion : `relation-${input.revision}`;
+  const localId = `manager-notice:${rawSession.id}:${version}:${managerSessionId ?? 'detached'}`;
   const message = managerSessionId
     ? `Your immediate manager is Session ${managerSessionId}. Report to that Session through the existing Session messaging route (${SESSION_MESSAGE_SEND_ACTION_ID_V1}). Your role, permissions and mode are unchanged.`
     : `You were detached from immediate manager Session ${metadata.lastNotifiedManagerSessionId}. You no longer report to that Session. Your role, permissions and mode are unchanged.`;
@@ -55,5 +65,6 @@ export async function reconcileSessionManagerNotice(input: Readonly<{
     accountEncryptionCurrentness, currentness: { signal },
     updater: current => ({ ...current, lastNotifiedManagerSessionId: managerSessionId }),
   });
+  await acknowledge();
   return 'settled';
 }

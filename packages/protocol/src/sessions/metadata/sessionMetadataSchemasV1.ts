@@ -1,3 +1,4 @@
+import { SessionUsageLimitWaitStateV1Schema } from '../state/valueSchemas/usageLimitRecovery.js';
 import { SessionForkV1Schema } from './sessionForkV1.js';
 import { SessionLifecycleStateReasonSchema } from './sessionDisplaySchemasV1.js';
 export { SessionLifecycleStateReasonSchema, type SessionLifecycleStateReason } from './sessionDisplaySchemasV1.js';
@@ -281,6 +282,7 @@ export type SessionMetadataPublisherPreconditionV1 = z.infer<
 
 export const SessionMetadataOwnerPatchV1Schema = lazyZodSchema(() => z.strictObject({
   mode: z.literal('owner'),
+  usageLimitWaitV1: z.optional(SessionUsageLimitWaitStateV1Schema),
   usageTimingV1: z.optional(UsageSessionTimingV1Schema),
   displayProjectionV1: z.optional(z.nullable(SessionDisplayProjectionV1Schema)),
   /** Accepted Project identity; `null` publishes that the owner classified this Session as in no Project. */
@@ -305,6 +307,7 @@ export type SessionMetadataOwnerPatchV1 = z.infer<
 
 export const SessionMetadataInactiveModelIntentOwnerPatchV1Schema =
   lazyZodSchema(() => z.extend(z.omit(SessionMetadataOwnerPatchV1Schema, {
+    usageLimitWaitV1: true,
     projectKey: true,
     botPausedAt: true,
     publisherPrecondition: true,

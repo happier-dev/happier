@@ -158,6 +158,14 @@ export class UsageLimitRecoveryScheduler {
     this.pendingReset = new PendingResetReconciliation({ nowMs: deps.nowMs, ports: deps.pendingResetStarts, scheduler: this.scheduler });
   }
 
+  scheduleProjectedWait(input: Parameters<DurableBackoffRecoveryScheduler<UsageLimitRecoveryIntent>['scheduleDemand']>[0]): void {
+    this.scheduler.scheduleDemand(input);
+  }
+
+  clearProjectedWait(key: object): void {
+    this.scheduler.clearDemand(key);
+  }
+
   read(sessionId: string): UsageLimitRecoveryIntent | null {
     return this.scheduler.read(sessionId);
   }

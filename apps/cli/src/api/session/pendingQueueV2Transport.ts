@@ -1,3 +1,4 @@
+import { configuration } from '@/configuration';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
@@ -32,7 +33,7 @@ import { SessionMessageContentSchema, type SessionMessageContent } from '../type
 import { readKnownPendingQueueState, type KnownPendingQueueState } from './pendingQueueState';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { PendingMessageWithdrawOutcomeV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
-import { PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema, type PendingResetStartsReadInputV1, type PendingResetStartsReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PENDING_RESET_START_RECEIVERS_PATH_V1, PendingResetStartReceiversV1Schema, PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema, type PendingResetStartsReadInputV1, type PendingResetStartsReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 
 export type PendingMaterializationDeliveryTiming = 'after_foreground_ready' | 'after_runtime_idle';
 
@@ -41,6 +42,16 @@ function pendingMessageHttpPath(params: Readonly<{ sessionId: string; localId: s
         ? `/v2/sessions/${encodeURIComponent(params.sessionId)}/execution-runs/${encodeURIComponent(params.targetExecutionRunId)}/pending`
         : `/v2/sessions/${encodeURIComponent(params.sessionId)}/pending`;
     return `${owner}/${encodeURIComponent(params.localId)}`;
+}
+
+export async function readOwnedPendingResetStartReceivers(params: Readonly<{ token: string; signal?: AbortSignal }>) {
+    const response = await axios.get<unknown>(`${resolveServerHttpBaseUrl()}${PENDING_RESET_START_RECEIVERS_PATH_V1}`, {
+        timeout: configuration.sessionControlHttpTimeoutMs,
+        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.token}` },
+        ...(params.signal ? { signal: params.signal } : {}),
+        validateStatus: status => status === 200 || status === 404,
+    });
+    return response.status === 404 ? [] : PendingResetStartReceiversV1Schema.parse(response.data).sessionIds;
 }
 
 /** Source-filtered metadata from the existing Pending owner; signed reads never borrow a daemon bearer. */

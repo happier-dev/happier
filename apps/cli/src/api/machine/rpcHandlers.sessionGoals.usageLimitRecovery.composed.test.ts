@@ -112,8 +112,10 @@ it.each(['freshly armed', 'restored'])('settles %s inactive Machine checks throu
     const features = FeaturesResponseSchema.parse({
       features: { sessions: { enabled: true, usageLimitRecovery: { enabled: true } } }, capabilities: {},
     });
-    await owner.restoreSessions({
-      credentials, machineId, scheduler, sessions: [createSessionRow()],
+    await owner.observeProjectedWait({
+      credentials, machineId, scheduler, signal: new AbortController().signal,
+      watch: { sessionId, intentRevision: 7, status: 'armed', dueAtMs: null },
+      runInAccount: run => run(), readWait: async () => undefined,
       currentMachineHost: metadata.host, currentMachineHomeDir: metadata.homeDir ?? tmpdir(),
       isCurrent: () => true, getServerFeaturesSnapshot: () => ({ status: 'ready', features }),
       runCheckNow: probeInactiveUsageLimitRecovery,

@@ -528,6 +528,16 @@ export function readSessionFollowReceiverAvailabilityChangedV1(
   return !Number.isSafeInteger(afterCursor) || afterCursor < at;
 }
 
+/** Only a usage-wait marker committed after the caller's checkpoint can wake recovery. */
+export function readSessionUsageLimitWaitChangedV1(
+  change: Readonly<{ kind: string; cursor: number; hint?: unknown }>, afterCursor: number,
+): boolean {
+  if (change.kind !== 'session' || !change.hint || typeof change.hint !== 'object'
+    || !('usageLimitWaitChangedAtCursor' in change.hint)) return false;
+  const at = change.hint.usageLimitWaitChangedAtCursor;
+  return typeof at === 'number' && Number.isSafeInteger(at) && at > 0 && at <= change.cursor && afterCursor < at;
+}
+
 /** Append and revision hints share the existing Session transcript carrier. */
 export function readSessionTranscriptChangeHintV1(
   change: Readonly<{ kind: string; hint?: unknown }>,

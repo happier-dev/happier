@@ -5,8 +5,8 @@ import { fetchSessionRecordsBatch } from '@/session/transport/http/sessionsHttp'
 import {
     getExternalSessionFollowInventory,
     readOptedInExternalSessionLink,
+    subscribeExternalSessionFollowInventoryBootstrap,
 } from '@/api/session/external/backgroundFollow/externalSessionFollowInventory';
-import { startDaemonExternalSessionIdentityBackfill } from '@/daemon/startup/externalSessionIdentityBackfill';
 import {
     tryDecryptSessionOwnerMetadataView,
 } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -84,18 +84,7 @@ export async function listCurrentExternalSessionPassivePolicies(params: Readonly
 
     const candidates = params.readFollowedSessionIds
         ? await params.readFollowedSessionIds(credentials)
-        : await (async () => {
-            const inventory = getExternalSessionFollowInventory(credentials, params.machineId);
-            if (!inventory.isBootstrapComplete()) {
-                await startDaemonExternalSessionIdentityBackfill({
-                    credentials,
-                    machineId: params.machineId,
-                    reloadController: pluginReloadController,
-                    signal: params.signal,
-                });
-            }
-            return inventory.capture();
-        })();
+        : getExternalSessionFollowInventory(credentials, params.machineId).capture();
     if (params.signal.aborted || candidates.sessionIds.length === 0) return [];
 
     const fetchExact = params.fetchExact ?? fetchSessionRecordsBatch;
@@ -1263,6 +1252,19 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
             });
         }) ?? (() => {});
 
+    const unsubscribeLegacyFollowBootstrap = subscribeExternalSessionFollowInventoryBootstrap((path, sessionIds) => {
+        if (disposed || !online || !isRestoreEnabled()) return;
+        const scope = observedAccountScopeKey;
+        void readStoredCredentials().then(async credentials => {
+            if (!credentials || disposed || !online || !isRestoreEnabled() || scope !== observedAccountScopeKey
+                || getExternalSessionFollowInventory(credentials, params.machineId).path !== path) return;
+            for (const sessionId of sessionIds) {
+                if (disposed || !online || !isRestoreEnabled() || scope !== observedAccountScopeKey) break;
+                await reconcileSession(sessionId);
+            }
+        }).catch(error => logExternalSessionsInternalError('external_session.passive_inventory_bootstrap', error));
+    });
+
     const ready = params.startPaused === true ? Promise.resolve() : resume();
 
     return {
@@ -1281,6 +1283,7 @@ export function startExternalSessionPassiveObservation(params: Readonly<{
             disposed = true;
             unsubscribeRestoreEnabled();
             unsubscribeRuntimeReload();
+            unsubscribeLegacyFollowBootstrap();
             unsubscribeConnectedAccountInvalidations();
             generation += 1;
             activeController?.abort();

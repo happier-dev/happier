@@ -15,6 +15,7 @@ import {
     enqueuePendingMessage,
     enqueuePendingTemplateOnboarding,
     listPendingMessages,
+    listOwnedPendingResetStartReceivers,
     listPendingResetStarts,
     listPendingResetStartsForSource,
     blockPendingDelivery,
@@ -47,7 +48,7 @@ import { SessionStoredMessageContentSchema, StrictSessionStoredMessageContentEnv
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { PendingActivationFailureQueryV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
-import { PENDING_RESET_STARTS_READ_BATCH_PATH, PendingResetStartsReadBatchInputV1Schema, PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PENDING_RESET_START_RECEIVERS_PATH_V1, PendingResetStartReceiversV1Schema, PENDING_RESET_STARTS_READ_BATCH_PATH, PendingResetStartsReadBatchInputV1Schema, PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import {
     emitPendingChanged,
 } from "@/app/session/pending/publishPendingMutation";
@@ -205,6 +206,11 @@ export function sessionPendingRoutes(app: Fastify) {
         return result.ok ? reply.send({ state: result.state, observedRevision: result.observedRevision })
             : reply.code(result.error === 'not-found' ? 404 : result.error === 'forbidden' ? 403 : 409).send({ error: result.error });
     });
+    app.get(PENDING_RESET_START_RECEIVERS_PATH_V1, {
+        preHandler: app.authenticate,
+        schema: { response: { 200: PendingResetStartReceiversV1Schema } },
+        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'session.pending') },
+    }, async request => listOwnedPendingResetStartReceivers(request.userId));
     app.post('/v2/pending/reset-starts/read', {
         preHandler: app.authenticate,
         schema: { body: PendingResetStartsReadInputV1Schema, response: { 200: PendingResetStartsReadResultV1Schema } },

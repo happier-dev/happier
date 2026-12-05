@@ -5,24 +5,41 @@ import { V2SessionRecordSchema } from '@happier-dev/protocol';
 import { encodeBase64, encrypt } from '@/api/encryption';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { runExternalSessionIdentityBackfill } from '../linking/externalSessionIdentityBackfill';
-import { resetExternalSessionIdentityBackfillMemoForTests } from '../linking/externalSessionIdentity';
 import { createExternalSessionFollowInventory } from './externalSessionFollowInventory';
 
 const home = vi.hoisted(() => ({
     fetchSessionsPage: vi.fn(),
-    completedIdentity: null as unknown,
+    peek: vi.fn(),
+    batch: vi.fn(),
+    rows: new Map<string, { value: unknown; version: number }>(),
 }));
 
 vi.mock('@/session/transport/http/sessionsHttp', async (load) => ({
     ...await load<typeof import('@/session/transport/http/sessionsHttp')>(),
     fetchSessionsPage: home.fetchSessionsPage,
+    fetchSessionRecordsBatch: home.batch,
+}));
+vi.mock('@/session/transport/http/sessionLegacyStateHttp', () => ({
+    fetchOwnedSessionLegacyStateIds: home.peek,
 }));
 vi.mock('@/api/client/accountKvJsonTransport', () => ({
-    createCliAccountKvJsonTransport: () => ({
-        read: async () => ({ value: home.completedIdentity, version: 0 }),
+    createCliAccountKvJsonTransport: ({ key }: { key: string }) => ({
+        read: async () => home.rows.get(key) ?? { value: null, version: -1 },
         compareAndSet: async (value: unknown) => {
-            home.completedIdentity = value;
-            return { success: true, value, version: 1 };
+            home.rows.set(key, { value, version: (home.rows.get(key)?.version ?? -1) + 1 });
+            return { success: true, version: home.rows.get(key)!.version };
+        },
+    }),
+    createCliAccountKvJsonCollectionTransport: () => ({
+        read: async (key: string) => home.rows.get(key) ?? { value: null, version: -1 },
+        list: async (prefix: string) => [...home.rows].filter(([key]) => key.startsWith(prefix)).map(([key, row]) => ({ key, ...row })),
+        mutate: async (writes: readonly { key: string; value: unknown; version: number }[]) => {
+            const conflict = writes.find(({ key, version }) => (home.rows.get(key)?.version ?? -1) !== version);
+            if (conflict) return { success: false, errors: [{ key: conflict.key, ...home.rows.get(conflict.key) }] };
+            return { success: true, results: writes.map(({ key, value, version }) => {
+                home.rows.set(key, { value, version: version + 1 });
+                return { key, version: version + 1 };
+            }) };
         },
     }),
 }));
@@ -64,22 +81,21 @@ function predecessorSession(id: string, machineId: string, enabled: boolean) {
 }
 
 beforeEach(() => {
-    home.fetchSessionsPage.mockReset();
-    home.completedIdentity = null;
-    resetExternalSessionIdentityBackfillMemoForTests();
+    home.fetchSessionsPage.mockReset().mockRejectedValue(new Error('Unscoped account inventory requested'));
+    home.rows.clear();
+    home.peek.mockReset();
+    home.batch.mockReset();
 });
 
-it.each([false, true])('bootstraps encrypted 0.2 opted-in ids once when identity completion already exists = %s', async (identityComplete) => {
-    if (identityComplete) home.completedIdentity = { v: 1, completedAtMs: 1 };
-    home.fetchSessionsPage.mockImplementation(async ({ archivedOnly }: { archivedOnly: boolean }) => ({
-        sessions: archivedOnly ? [] : [
-            predecessorSession('legacy-follow', 'my-machine', true),
-            predecessorSession('legacy-disabled', 'my-machine', false),
-            predecessorSession('legacy-other-machine', 'other-machine', true),
-        ],
-        hasNext: false,
-        nextCursor: null,
-    }));
+it('discovers legacy rows once for the Account and restores each Machine’s own Follow IDs', async () => {
+    const rows = new Map([
+        ['legacy-follow', predecessorSession('legacy-follow', 'my-machine', true)],
+        ['legacy-disabled', predecessorSession('legacy-disabled', 'my-machine', false)],
+        ['legacy-other-machine', predecessorSession('legacy-other-machine', 'other-machine', true)],
+    ]);
+    home.peek.mockResolvedValue({ sessionIds: [...rows.keys()].sort(), nextCursor: null });
+    home.batch.mockImplementation(async ({ sessionIds }: { sessionIds: string[] }) =>
+        new Map(sessionIds.map(id => [id, rows.get(id)])));
     const deps = {
         resolveSourceKeyOwner: async () => null,
         resolveHostedIdentityTag: async () => null,
@@ -89,12 +105,13 @@ it.each([false, true])('bootstraps encrypted 0.2 opted-in ids once when identity
         await runExternalSessionIdentityBackfill({
             credentials, machineId: 'my-machine', followInventory: createExternalSessionFollowInventory(path),
         }, deps);
-        const reopened = createExternalSessionFollowInventory(path);
-        expect(reopened.capture().sessionIds).toEqual(['legacy-follow']);
-        await expect(runExternalSessionIdentityBackfill({
-            credentials, machineId: 'my-machine', followInventory: reopened,
-        }, deps)).resolves.toEqual({ status: 'already_complete' });
-        expect(home.fetchSessionsPage).toHaveBeenCalledTimes(2);
+        expect(createExternalSessionFollowInventory(path).capture().sessionIds).toEqual(['legacy-follow']);
+        const other = createExternalSessionFollowInventory(join(directory, 'other.json'));
+        await runExternalSessionIdentityBackfill({ credentials, machineId: 'other-machine', followInventory: other }, deps);
+        expect(other.capture().sessionIds).toEqual(['legacy-other-machine']);
+        expect(home.peek).toHaveBeenCalledTimes(1);
+        expect(home.batch.mock.calls.at(-1)?.[0].sessionIds).toEqual(['legacy-other-machine']);
+        expect(home.fetchSessionsPage).not.toHaveBeenCalled();
     });
 });
 

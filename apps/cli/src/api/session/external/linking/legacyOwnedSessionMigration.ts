@@ -1,0 +1,132 @@
+import { setImmediate } from 'node:timers/promises';
+import { z } from 'zod';
+
+import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
+import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+
+import { createCliAccountKvJsonCollectionTransport } from '@/api/client/accountKvJsonTransport';
+import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import type { StoredCredentials } from '@/persistence';
+import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { backfillOwnedSessionLegacyState, fetchOwnedSessionLegacyStateIds } from '@/session/transport/http/sessionLegacyStateHttp';
+import { fetchSessionRecordsBatch, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
+import { projectUsageLimitWait } from '@/session/usageLimitRecoveryControls/projectUsageLimitWait';
+
+const stateKey = 'session-legacy-state:v1';
+const pagePrefix = `${stateKey}:page:`;
+const checkpoint = z.object({ v: z.literal(1), after: z.string().nullable(), complete: z.boolean() });
+const candidate = z.object({ sessionId: z.string(), machineId: z.string(), identity: z.boolean(), follow: z.boolean() });
+const candidatePage = z.array(candidate);
+type Candidate = z.infer<typeof candidate>;
+
+type OwnerContext = Readonly<{ credentials: StoredCredentials; signal?: AbortSignal }>;
+
+function store(input: OwnerContext) {
+    return createCliAccountKvJsonCollectionTransport({
+        credentials: input.credentials, signal: input.signal,
+        resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${input.credentials.token}` }),
+    });
+}
+
+type LegacyOwnedSessionRow = Readonly<{
+    raw: RawSessionRecord;
+    metadata: Readonly<Record<string, unknown>>;
+}>;
+
+async function readLegacyRow(
+    raw: RawSessionRecord, input: OwnerContext, mode: AccountEncryptionCurrentnessResponse['mode'],
+): Promise<LegacyOwnedSessionRow | null> {
+    await setImmediate(undefined, { signal: input.signal });
+    input.signal?.throwIfAborted();
+    if (readSessionAccessProjectionRoleV1(raw) !== 'owner') return null;
+    const metadata = tryDecryptSessionOwnerMetadataView({ credentials: input.credentials, rawSession: raw, accountEncryptionMode: mode });
+    if (!metadata) throw new Error('Legacy Session owner metadata is unavailable');
+    return { raw, metadata };
+}
+
+async function applyMissingLegacyState(
+    initial: RawSessionRecord, input: OwnerContext, mode: AccountEncryptionCurrentnessResponse['mode'],
+): Promise<LegacyOwnedSessionRow | null> {
+    let raw: RawSessionRecord | null = initial;
+    while (raw) {
+        const row = await readLegacyRow(raw, input, mode);
+        if (!row) return null;
+        const managerChanged = (row.metadata.lastNotifiedManagerSessionId ?? null) !== (raw.manager?.sessionId ?? null);
+        const wait = projectUsageLimitWait(row.metadata[SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]);
+        const usageLimitWait = raw.archivedAt == null && wait?.status === 'armed' ? wait : undefined;
+        if (!managerChanged && !usageLimitWait) return row;
+        const { credentials, signal } = input;
+        const settled = await backfillOwnedSessionLegacyState({
+            token: credentials.token, sessionId: raw.id, signal,
+            observation: { observedMetadataVersion: raw.metadataVersion,
+                ...(managerChanged ? { managerChanged: true } : {}),
+                ...(usageLimitWait ? { usageLimitWait } : {}) },
+        });
+        if (settled === 'settled') return row;
+        const latest = await fetchSessionRecordsBatch({ token: credentials.token, sessionIds: [raw.id], signal });
+        const current = latest.get(raw.id) ?? null;
+        if (current?.metadataVersion === raw.metadataVersion) {
+            throw new Error('Legacy Session metadata is unavailable at its current revision');
+        }
+        raw = current;
+    }
+    return null;
+}
+
+export async function readLegacyExternalSessionCandidates(input: OwnerContext & Readonly<{ machineId: string }>) {
+    const kv = store(input);
+    const version = await kv.read(stateKey);
+    if (version.value === null || !checkpoint.parse(version.value).complete) return null;
+    const pages = await kv.list(pagePrefix);
+    return pages.flatMap(row => candidatePage.parse(row.value)).filter(row => row.machineId === input.machineId);
+}
+
+/** One durable Account inventory. Per-Machine completion uses only the protected candidate IDs. */
+export async function discoverLegacyOwnedSessions(
+    input: OwnerContext & Readonly<{ machineId: string }>,
+    classify: (row: LegacyOwnedSessionRow) => Omit<Candidate, 'sessionId'> | null,
+): Promise<Readonly<{ discoveredRows: number; candidates: readonly Candidate[] }> | null> {
+    const kv = store(input);
+    let discoveredRows = 0;
+    let mode: AccountEncryptionCurrentnessResponse['mode'] | undefined;
+    while (!input.signal?.aborted) {
+        const version = await kv.read(stateKey);
+        const progress = version.value === null
+            ? { v: 1 as const, after: null, complete: false }
+            : checkpoint.parse(version.value);
+        if (progress.complete) {
+            const pages = await kv.list(pagePrefix);
+            return { discoveredRows, candidates: pages.flatMap(row => candidatePage.parse(row.value)).filter(row => row.machineId === input.machineId) };
+        }
+
+        const { credentials, signal } = input;
+        const page = await fetchOwnedSessionLegacyStateIds({ token: credentials.token, cursor: progress.after, signal });
+        if (!page) return null;
+        if (progress.after !== null && page.nextCursor === progress.after) throw new Error('Legacy Session cursor did not advance');
+        const rows = await fetchSessionRecordsBatch({ token: credentials.token, sessionIds: page.sessionIds, signal });
+        mode ??= (await fetchAccountEncryptionCurrentness({ credentials, token: credentials.token, signal })).mode;
+        const candidates: Candidate[] = [];
+        for (const [sessionId, raw] of rows) {
+            if (!raw) continue;
+            const row = await applyMissingLegacyState(raw, input, mode);
+            if (!row) continue;
+            const result = classify(row);
+            if (result) candidates.push({ sessionId, ...result });
+        }
+        signal?.throwIfAborted();
+        const writes = [
+            { key: stateKey, value: { v: 1, after: page.nextCursor, complete: page.nextCursor === null }, version: version.version },
+            ...(page.sessionIds.length ? [{
+                key: `${pagePrefix}${version.version + 1}`,
+                value: candidates, version: -1,
+            }] : []),
+        ];
+        // Only the Account CAS winner advances, in the same mutation that
+        // preserves any exact IDs discovered for sleeping Machines.
+        const committed = await kv.mutate(writes);
+        if (committed.success) discoveredRows += rows.size;
+    }
+    input.signal?.throwIfAborted();
+    return null;
+}

@@ -191,6 +191,19 @@ describe('Pending reset start custody (real SQLite)', () => {
         expect(await listPendingResetStartsForSource(read)).toEqual({ entries: [] });
     });
 
+    it('selects only owner Sessions with a held reset start for reconnect recovery', async () => {
+        const f = await fixture();
+        const ordinary = await fixture(true, f.params.actorUserId);
+        const foreign = await fixture();
+        expect(await updatePendingRequestedAction({ ...f.params, requestedAction: held })).toMatchObject({ ok: true });
+        expect(await updatePendingRequestedAction({ ...foreign.params, requestedAction: held })).toMatchObject({ ok: true });
+        const { listOwnedPendingResetStartReceivers } = await import('./pendingMessageService');
+        expect(await listOwnedPendingResetStartReceivers(f.params.actorUserId)).toEqual({ sessionIds: [f.session.id] });
+        expect(await deletePendingMessage({ ...f.params, withdraw: true })).toMatchObject({ outcome: 'removed' });
+        expect(await listOwnedPendingResetStartReceivers(f.params.actorUserId)).toEqual({ sessionIds: [] });
+        expect(ordinary.session.id).not.toBe(f.session.id);
+    });
+
     it('lists owned unbound Pending across Sessions without exposing message content or consumed input', async () => {
         const f = await fixture();
         const anotherOwned = await fixture(true, f.params.actorUserId);

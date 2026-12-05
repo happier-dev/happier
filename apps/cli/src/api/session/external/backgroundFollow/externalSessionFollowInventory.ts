@@ -38,6 +38,13 @@ function readInventory(path: string): InventoryV1 {
     }
 }
 
+const bootstrapListeners = new Set<(path: string, sessionIds: readonly string[]) => void>();
+
+export function subscribeExternalSessionFollowInventoryBootstrap(listener: (path: string, sessionIds: readonly string[]) => void) {
+    bootstrapListeners.add(listener);
+    return () => { bootstrapListeners.delete(listener); };
+}
+
 export function createExternalSessionFollowInventory(path: string) {
     let state: InventoryV1 | undefined;
     const read = () => state ??= readInventory(path);
@@ -58,6 +65,7 @@ export function createExternalSessionFollowInventory(path: string) {
     };
 
     return {
+        path,
         isBootstrapComplete: () => read().bootstrapComplete,
         completeBootstrap(sessionIds: readonly string[]) {
             const current = read();
@@ -67,6 +75,8 @@ export function createExternalSessionFollowInventory(path: string) {
                 bootstrapComplete: true,
                 sessionIds: [...new Set([...current.sessionIds, ...sessionIds])],
             });
+            const restored = sessionIds.filter(id => !current.sessionIds.includes(id));
+            if (restored.length) for (const listener of bootstrapListeners) listener(path, restored);
         },
         capture() {
             const snapshot = read();

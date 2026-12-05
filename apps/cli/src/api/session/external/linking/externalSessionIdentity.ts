@@ -224,7 +224,7 @@ export async function recordHostedExternalSessionIdentity(params: Readonly<{
 
 /** Per-Account KV record naming the Machines whose released rows are indexed. */
 export function externalSessionIdentityBackfillKvKey(machineId: string): string {
-  return `external-session-identity-backfill:v1:${machineId}`;
+  return `external-session-identity-backfill:v2:${machineId}`;
 }
 
 type BackfillMarkerV1 = Readonly<{ v: 1; completedAtMs: number }>;
@@ -242,28 +242,13 @@ function createBackfillMarkerTransport(credentials: StoredCredentials, machineId
   });
 }
 
-/**
- * "Done" is monotonic: once a Machine's backfill has completed, its released
- * rows stay indexed and every later writer claims at write time. Only that
- * positive fact is remembered in-process; a negative is re-read.
- */
-const completedBackfills = new Set<string>();
-
-function completionKey(credentials: StoredCredentials, machineId: string): string {
-  return JSON.stringify([credentials.token, machineId]);
-}
-
 export async function isExternalSessionIdentityBackfillComplete(params: Readonly<{
   credentials: StoredCredentials;
   machineId: string;
   signal?: AbortSignal;
 }>): Promise<boolean> {
-  const key = completionKey(params.credentials, params.machineId);
-  if (completedBackfills.has(key)) return true;
   const read = await createBackfillMarkerTransport(params.credentials, params.machineId, params.signal).read();
-  if (!isBackfillMarker(read.value)) return false;
-  completedBackfills.add(key);
-  return true;
+  return isBackfillMarker(read.value);
 }
 
 export async function markExternalSessionIdentityBackfillComplete(params: Readonly<{
@@ -282,9 +267,4 @@ export async function markExternalSessionIdentityBackfillComplete(params: Readon
       throw new Error('External-session identity backfill marker write conflicted');
     }
   }
-  completedBackfills.add(completionKey(params.credentials, params.machineId));
-}
-
-export function resetExternalSessionIdentityBackfillMemoForTests(): void {
-  completedBackfills.clear();
 }

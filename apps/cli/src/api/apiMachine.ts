@@ -374,7 +374,7 @@ import type { AgentProviderCatalogObservationService } from '@/providers/probe/a
 import type { DaemonToServerEvents, ServerToDaemonEvents } from './machine/socketTypes';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { SessionPendingActivationCoalescedHintV1Schema } from '@happier-dev/protocol/sessions/board/changeHint';
-import { isMachineProjectionChangeKindV1, readAuthoritativeSessionDeletionChangeV1, readSessionTranscriptChangeHintV1, readSessionTranscriptRevisedV1, readSessionFollowSourceChangedV1, readSessionFollowReceiverAvailabilityChangedV1, readSessionMemoryInputsChangedV1, readSessionMemoryPushedFactsV1, TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { isMachineProjectionChangeKindV1, readAuthoritativeSessionDeletionChangeV1, readSessionTranscriptChangeHintV1, readSessionTranscriptRevisedV1, readSessionFollowSourceChangedV1, readSessionFollowReceiverAvailabilityChangedV1, readSessionUsageLimitWaitChangedV1, readSessionMemoryInputsChangedV1, readSessionMemoryPushedFactsV1, TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import {
     registerMachineRpcHandlers,
     type MachineRpcHandlerDeps,
@@ -527,6 +527,7 @@ export type SessionChangeNotification = Readonly<{
     followSourceChanged?: false;
     /** Absent on older servers; false excludes unrelated receiver publications. */
     followReceiverAvailabilityChanged?: boolean;
+    usageLimitWaitChanged?: true;
     /** The consumed Account range proves daemon Memory inputs unchanged (activity/presence/ready only). */
     memoryInputsChanged?: false;
     /** Memory facts the change row carries (`readSessionMemoryPushedFactsV1`). */
@@ -7480,6 +7481,9 @@ export class ApiMachineClient {
             if (this.isActiveTransportGeneration(transportGeneration)) {
                 this.accountChangesObserverTransportGeneration = null;
             }
+            if (opts.reason === 'reconnect') {
+                await this.notifySessionFollowRulesChanged({ full: false, workflowRunIds: [], receiverContinuityLost: true });
+            }
             if (opts.reason !== 'live') {
                 await this.notifyAccountProjectRowsChanged({ source: opts.reason, signal });
                 await this.refreshAllDemandedAccountCatalogs({ token: this.token, signal, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl });
@@ -7952,6 +7956,7 @@ export class ApiMachineClient {
                             ...(removedSessionIds.has(sessionId) ? { removed: true as const }
                                 : {
                                     ...(readSessionFollowSourceChangedV1(change, after) ? {} : { followSourceChanged: false as const }),
+                                    ...(readSessionUsageLimitWaitChangedV1(change, after) ? { usageLimitWaitChanged: true as const } : {}),
                                     ...(readSessionMemoryInputsChangedV1(change, after) ? { pushed: readSessionMemoryPushedFactsV1(change, after) }
                                         : { memoryInputsChanged: false as const }),
                                 }) });

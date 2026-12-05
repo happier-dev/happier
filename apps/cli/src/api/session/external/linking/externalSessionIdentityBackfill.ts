@@ -1,3 +1,6 @@
+import { setImmediate } from 'node:timers/promises';
+
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import {
   resolveAgentIdFromSessionMetadata,
   resolveVendorResumeIdFromSessionMetadata,
@@ -18,10 +21,11 @@ import {
 import type { ExternalSessionSourceKeyOwner } from '@/plugins/projection/registry/externalSessionSources';
 import { logger } from '@/utils/logger';
 
-import {
-  readExternalSessionAccountRows,
-  type ExternalSessionAccountScanRow,
-} from './externalSessionAccountScan';
+import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
+import { fetchSessionRecordsBatch } from '@/session/transport/http/sessionsHttp';
+
+import { discoverLegacyOwnedSessions } from './legacyOwnedSessionMigration';
+import type { ExternalSessionAccountScanRow } from './externalSessionAccountScan';
 import {
   claimExternalSessionIdentity,
   isExternalSessionIdentityBackfillComplete,
@@ -44,7 +48,7 @@ export type ExternalSessionIdentityBackfillDeps = Readonly<{
 }>;
 
 export type ExternalSessionIdentityBackfillResult =
-  | Readonly<{ status: 'already_complete' }>
+  | Readonly<{ status: 'already_complete' | 'unsupported' }>
   | Readonly<{
       status: 'completed';
       rows: number;
@@ -142,17 +146,9 @@ async function deriveRowIdentity(
 }
 
 /**
- * One-time, per-Machine backfill of the server's external-identity index.
- *
- * Released rows identify their external conversation only inside encrypted
- * metadata (0.2 handoff targets, legacy-layout links, hosted Sessions that
- * recorded a native resume id). Only a key-holding daemon of the same Machine
- * can read them, so this reads every Account page once, claims each provable
- * identity through the one claim owner (first claimant in listing order wins,
- * as the Account scan's first match did), then records the Machine as done in
- * the per-Account KV. An interrupted run records nothing and reruns at the
- * next admitted External read; `link.ensure` keeps its scan fallback
- * until then.
+ * Account discovery checkpoints once, then each Machine applies exact candidates
+ * using its own current source proof. Protected candidates contain Session IDs,
+ * never external resume IDs or tags.
  */
 export async function runExternalSessionIdentityBackfill(params: Readonly<{
   credentials: StoredCredentials;
@@ -162,59 +158,69 @@ export async function runExternalSessionIdentityBackfill(params: Readonly<{
   followInventory?: ReturnType<typeof createExternalSessionFollowInventory>;
 }>, deps: ExternalSessionIdentityBackfillDeps): Promise<ExternalSessionIdentityBackfillResult> {
   const identitiesComplete = await isExternalSessionIdentityBackfillComplete({
-    credentials: params.credentials,
-    machineId: params.machineId,
-    ...(params.signal ? { signal: params.signal } : {}),
+    credentials: params.credentials, machineId: params.machineId, signal: params.signal,
   });
   const pendingInventory = params.followInventory?.isBootstrapComplete() === false
     ? params.followInventory : undefined;
-  if (identitiesComplete && !pendingInventory) {
-    return { status: 'already_complete' };
-  }
-  const currentness = await fetchAccountEncryptionCurrentness({
-    credentials: params.credentials,
-    token: params.credentials.token,
-    ...(params.signal ? { signal: params.signal } : {}),
+  if (identitiesComplete && !pendingInventory) return { status: 'already_complete' };
+  const discovery = await discoverLegacyOwnedSessions(params, ({ raw, metadata }) => {
+    const follow = readOptedInExternalSessionLink(metadata);
+    const machineId = typeof metadata.machineId === 'string' ? metadata.machineId : null;
+    if (!machineId) return null;
+    const history = resolveExternalHistoryImportV1FromMetadata(metadata, 'stored');
+    const linked = readNonAuthoritativeLinkedExternalSessionV1FromMetadata(metadata);
+    const agentId = !linked && history.state === 'absent' ? resolveAgentIdFromSessionMetadata(metadata) : null;
+    const remoteSessionId = agentId ? resolveVendorResumeIdFromSessionMetadata(agentId, metadata) : null;
+    const hosted = agentId && remoteSessionId && resolveHostedExternalSessionIdentityProof({
+      metadata, currentStorageState: raw.currentStorageState,
+      currentStorageStateWasOmitted: !Object.hasOwn(raw, 'currentStorageState'),
+      expected: { machineId, agentId, remoteSessionId },
+    }).state === 'matched';
+    const identity = history.state === 'valid' || linked !== null || Boolean(hosted);
+    const optedIn = follow?.machineId === machineId;
+    return identity || optedIn ? { machineId, identity, follow: optedIn } : null;
   });
-  const counts = { rows: 0, claimed: 0, alreadyClaimed: 0, conflicts: 0, unresolved: 0 };
-  const followedSessionIds: string[] = [];
-  for await (const row of readExternalSessionAccountRows({
-    credentials: params.credentials,
-    accountEncryptionMode: currentness.mode,
-    ...(params.signal ? { signal: params.signal } : {}),
-  })) {
-    counts.rows += 1;
-    if (pendingInventory && readOptedInExternalSessionLink(row.metadata)?.machineId === params.machineId) {
-      followedSessionIds.push(row.sessionId);
-    }
-    if (identitiesComplete) continue;
-    const identity = await deriveRowIdentity(row, params.machineId, deps, params.signal);
-    if (!identity) continue;
-    if (identity.kind === 'unresolved') {
-      counts.unresolved += 1;
-      continue;
-    }
-    const claimed = await claimExternalSessionIdentity({
-      credentials: params.credentials,
-      sessionId: row.sessionId,
-      externalIdentityTag: identity.tag,
-      writer: 'backfill',
-      ...(params.signal ? { signal: params.signal } : {}),
+  if (!discovery) return { status: 'unsupported' };
+
+  const work = discovery.candidates;
+  const counts = { rows: discovery.discoveredRows, claimed: 0, alreadyClaimed: 0, conflicts: 0, unresolved: 0 };
+  const expectedIdentities = work.filter(row => row.identity && !identitiesComplete);
+  if (expectedIdentities.length) {
+    const credentials = params.credentials;
+    const signal = params.signal;
+    const currentness = await fetchAccountEncryptionCurrentness({ credentials, token: credentials.token, signal });
+    const records = await fetchSessionRecordsBatch({
+      token: credentials.token, sessionIds: expectedIdentities.map(row => row.sessionId), signal,
     });
-    if (claimed === 'claimed') counts.claimed += 1;
-    else if (claimed === 'already_claimed') counts.alreadyClaimed += 1;
-    else counts.conflicts += 1;
+    for (const [sessionId, rawSession] of records) {
+      await setImmediate(undefined, { signal });
+      if (!rawSession || readSessionAccessProjectionRoleV1(rawSession) !== 'owner') continue;
+      const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession, accountEncryptionMode: currentness.mode });
+      if (!metadata) throw new Error('Legacy external Session metadata is unavailable');
+      const identity = await deriveRowIdentity({
+        sessionId, metadata, currentStorageState: rawSession.currentStorageState,
+        currentStorageStateWasOmitted: !Object.hasOwn(rawSession, 'currentStorageState'),
+      }, params.machineId, deps, signal);
+      if (!identity) continue;
+      if (identity.kind === 'unresolved') {
+        counts.unresolved += 1;
+        continue;
+      }
+      const result = await claimExternalSessionIdentity({
+        credentials, sessionId, externalIdentityTag: identity.tag, writer: 'backfill', signal,
+      });
+      if (result === 'claimed') counts.claimed += 1;
+      else if (result === 'already_claimed') counts.alreadyClaimed += 1;
+      else counts.conflicts += 1;
+    }
   }
   params.signal?.throwIfAborted();
-  pendingInventory?.completeBootstrap(followedSessionIds);
-  if (!identitiesComplete) {
+  pendingInventory?.completeBootstrap(work.filter(row => row.follow).map(row => row.sessionId));
+  if (!identitiesComplete && counts.unresolved === 0) {
     await markExternalSessionIdentityBackfillComplete({
-      credentials: params.credentials,
-      machineId: params.machineId,
-      nowMs: (params.nowMs ?? Date.now)(),
-      ...(params.signal ? { signal: params.signal } : {}),
+      credentials: params.credentials, machineId: params.machineId, nowMs: (params.nowMs ?? Date.now)(), signal: params.signal,
     });
   }
-  logger.debug('[externalSessions.identity] backfill completed', counts);
+  logger.debug('[externalSessions.identity] compatibility migration settled', counts);
   return { status: 'completed', ...counts };
 }

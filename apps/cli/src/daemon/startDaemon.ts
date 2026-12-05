@@ -2289,31 +2289,36 @@ export async function startDaemon(
       void pluginRuntimeInitialization.then(() => pluginRuntimeOwner.refreshMachineRoleAdmission())
         .catch(error => logger.warn('[DAEMON RUN] Machine role plugin admission refresh failed', error));
     });
-    // External reads and capture share the legacy Machine repair on demand. A
-    // failed pass leaves custody with the caller until its next ordinary retry.
+    // The connected Account lifecycle starts migration. Native capture can
+    // observe that work without starting an inventory on a Session event.
     let externalSessionIdentityBackfill: { machineId: string; readiness: Promise<boolean> } | undefined;
-    const waitForExternalSessionIdentityBackfill = (): Promise<boolean> => {
+    const migrateLegacySessionState = (requestedSignal: AbortSignal): Promise<boolean> => {
       const binding = machineId;
-      if (externalSessionIdentityBackfill?.machineId === binding) return externalSessionIdentityBackfill.readiness;
-      const readiness = pluginRuntimeInitialization.then(async pluginRuntime => {
-        if (pluginRuntime.status !== 'ready' || !binding || homeTransportCancellation.signal.aborted) return false;
+      const signal = AbortSignal.any([requestedSignal, homeTransportCancellation.signal]);
+      if (signal.aborted) return Promise.resolve(false);
+      const retained = externalSessionIdentityBackfill;
+      if (retained && retained.machineId === binding) return retained.readiness;
+      const readiness = (async () => {
+        if (!binding || signal.aborted) return false;
+        let applied = false;
         const settled = await settleDaemonOptionalCapability(
           'external_session_identity_backfill',
           startDaemonExternalSessionIdentityBackfill({
-            credentials,
-            machineId: binding,
-            reloadController: pluginReloadController,
-            signal: homeTransportCancellation.signal,
-          }),
-          reportOptionalCapabilityUnavailable,
+            credentials, machineId: binding, reloadController: pluginReloadController, signal,
+          }).then(ready => { applied = ready; }),
+          failure => { if (!signal.aborted) reportOptionalCapabilityUnavailable(failure); },
         );
-        return settled.status === 'ready' && binding === machineId;
-      }).then(ready => {
+        return settled.status === 'ready' && applied && binding === machineId;
+      })().then(ready => {
         if (!ready && externalSessionIdentityBackfill?.readiness === readiness) externalSessionIdentityBackfill = undefined;
         return ready;
       });
       externalSessionIdentityBackfill = { machineId: binding, readiness };
       return readiness;
+    };
+    const waitForExternalSessionIdentityBackfill = () => {
+      const retained = externalSessionIdentityBackfill;
+      return retained && retained.machineId === machineId ? retained.readiness : Promise.resolve(false);
     };
     await accountCatalogReadiness;
     const registryUpdateCheck = createCliRegistryUpdateCheck({ credentials, secretSources: daemonSecretSources, signal: homeTransportCancellation.signal });
@@ -4097,6 +4102,7 @@ export async function startDaemon(
         daemonSessionMutationCustody,
         deviceLocalSecretStorage,
         waitForExternalSessionIdentityBackfill,
+        migrateLegacySessionState,
         ...(openRunAccountConnectionSource ? { openAccountConnectionManagedConsumerSource: openRunAccountConnectionSource } : {}),
         ...(openTeamCredentialProviderBinding
           ? { prepareRunTeamCredentialProviderBinding: createDetachedRunTeamCredentialProviderBindingPreparer(

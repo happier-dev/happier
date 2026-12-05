@@ -17,6 +17,7 @@ export function sessionChangeHint(hint: unknown): Record<string, unknown> {
     delete (result as Record<string, unknown>).followReceiverAvailabilityChangedAtCursor;
     delete (result as Record<string, unknown>).transcriptRevisedAtCursor;
     delete (result as Record<string, unknown>).pendingActivationHint;
+    delete (result as Record<string, unknown>).usageLimitWaitChangedAtCursor;
     delete (result as Record<string, unknown>).workflowOriginUnchangedSinceCursor;
     delete (result as Record<string, unknown>).teamSharedResourcesUnchangedSinceCursor;
     return result;
@@ -46,8 +47,11 @@ export function mergeSessionCoalescedHint(
     const retainedActivation = SessionPendingActivationCoalescedHintV1Schema.safeParse(previous.pendingActivationHint
         ?? { requestId: previous.pendingActivationRequestId, pendingVersion: previous.pendingVersion, afterCursor: previousCursor });
     const activation = incomingActivation.success ? incomingActivation.data : retainedActivation.data;
+    const usageLimitWaitChangedAt = next.usageLimitWaitChanged === true ? cursor
+        : isCursor(previous.usageLimitWaitChangedAtCursor) ? previous.usageLimitWaitChangedAtCursor : undefined;
     const merged = {
         ...next,
+        ...(usageLimitWaitChangedAt === undefined ? {} : { usageLimitWaitChangedAtCursor: usageLimitWaitChangedAt }),
         ...(activation === undefined ? {} : { pendingActivationHint: activation }),
         ...(revisedAt === undefined ? {} : { transcriptRevisedAtCursor: revisedAt }),
         ...(next.teamSharedResourcesAffect === false ? {
@@ -107,6 +111,12 @@ export function sessionCoalescedHintSql(existing: string, next: string, cursor: 
             THEN jsonb_build_object('pendingActivationHint', jsonb_build_object(
                 'requestId', ${existing}->'pendingActivationRequestId', 'pendingVersion', ${existing}->'pendingVersion',
                 'afterCursor', ${previousCursor}))
+            ELSE '{}'::jsonb END)
+        || (CASE
+            WHEN ${next}->'usageLimitWaitChanged' = 'true'::jsonb
+            THEN jsonb_build_object('usageLimitWaitChangedAtCursor', ${cursor})
+            WHEN jsonb_typeof(${existing}->'usageLimitWaitChangedAtCursor') = 'number'
+            THEN jsonb_build_object('usageLimitWaitChangedAtCursor', ${existing}->'usageLimitWaitChangedAtCursor')
             ELSE '{}'::jsonb END) END`;
 }
 
@@ -115,6 +125,7 @@ export function retainSessionSourceChangeHint(hint: unknown): unknown {
     if (!hint || typeof hint !== 'object' || Array.isArray(hint)) return hint;
     const retained = { ...(hint as Record<string, unknown>) };
     delete retained.pendingActivationRequestId;
+    delete retained.usageLimitWaitChanged;
     delete retained.followSourceChanged;
     delete retained.followSourceUnchangedSinceCursor;
     delete retained.usageAccountingChanged;

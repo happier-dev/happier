@@ -3929,6 +3929,12 @@ restored after machine-control registration and wake through fresh session
 resolution. Native quota and credential failures without a Connected Account selection do not enter
 Connected Account authentication recovery.
 
+Home projects an owner-only wait marker when an owner metadata write arms or clears ordinary recovery. It holds the Session ID, intent revision, state and due time. Reconnect recovers armed markers, and the existing scheduler wakes at the due time and verifies the exact current revision, access and locality before opening owner metadata. A change to an unrelated Session does not drive wait discovery.
+
+The relation transaction publishes an owner-only manager notice for the child Session. Pending admission and the child metadata update precede acknowledgement of the exact relation revision. Reconnect or a proven receiver-feed gap reads the pending notices. A detached child remains discoverable until it acknowledges the notice.
+
+For older Sessions without these projections, one checkpointed Account migration seeds missing notices and waits at the observed metadata revision. It uses authenticated owner reads and runs in the background. The same migration identifies legacy external Sessions and adds claims through the existing protected identity index using current Machine source proof. Follow gets only its legacy opted-in candidates. The migration yields when foreground launch has work.
+
 The daemon's [runtime-auth recovery scheduler](../apps/cli/src/daemon/connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler.ts)
 owns a wait for the exact failed turn and selected Connected Account. A reported
 reset or an early check that confirms provider headroom can admit the configured

@@ -1,3 +1,4 @@
+import { publishSessionUsageLimitWaitInTx } from './metadata/sessionUsageLimitWait';
 import { createHash } from 'node:crypto';
 import { eventRouter } from '@/app/events/eventRouter';
 import { randomKeyNaked } from '@/utils/keys/randomKeyNaked';
@@ -5137,6 +5138,13 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         }
     }
 
+    if (params.mode === 'owner' && params.usageLimitWaitV1) {
+        await publishSessionUsageLimitWaitInTx(tx, {
+            sessionId: params.sessionId, accountId: access.sessionOwnerId,
+            intentRevision: nextMetadataVersion, wait: params.usageLimitWaitV1,
+        });
+    }
+
     if (params.mode === 'owner') await publishCommittedSessionRequestOccurrencesInTx(tx, {
         sessionId: params.sessionId, ownerAccountId: access.sessionOwnerId, source: current,
         sourceSession: { ...access.sessionState, id: params.sessionId }, recipientAccountIds: access.recipientAccountIds,
@@ -5147,7 +5155,11 @@ async function updateSessionMetadataEnvelopeTupleAfterCursorFenceInTx(
         tx,
         sessionId: params.sessionId,
         recipientAccountIds: access.recipientAccountIds,
-        hint: { sharedMetadataVersion: nextMetadataVersion },
+        hintForRecipient: accountId => ({
+            sharedMetadataVersion: nextMetadataVersion,
+            ...(accountId === access.sessionOwnerId && params.mode === 'owner' && params.usageLimitWaitV1
+                ? { usageLimitWaitChanged: true } : {}),
+        }),
         ...(publication?.publishCurrentView ? { currentViewPublication: { kind: 'envelope_tuple_v1', sessionOwnerId: access.sessionOwnerId } } as const : {}),
         followSourceChanged: agentStateChanged,
         usageAccountingChanged: false,

@@ -1,3 +1,4 @@
+import { projectUsageLimitWaitChange } from '@/session/usageLimitRecoveryControls/projectUsageLimitWait';
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -733,6 +734,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
       );
     }
     let accountEncryptionCurrentness = owner?.accountEncryptionCurrentness;
+    let usageLimitWaitV1: SessionMetadataOwnerPatchV1['usageLimitWaitV1'];
     let activitySummaryV1: SessionMetadataOwnerPatchV1['activitySummaryV1'];
     let sharedActionConfirmationSummaryV1: SessionMetadataOwnerPatchV1['sharedActionConfirmationSummaryV1'];
     let teamCredentialBindings = params.teamCredentialBindings;
@@ -762,6 +764,7 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
           ...mutation,
           update: async (previous: Metadata, metadataRevision?: number) => {
             const next = await mutation.update(previous, { acceptedTeamCredentialBinding, metadataRevision });
+            usageLimitWaitV1 = owner ? projectUsageLimitWaitChange(previous, next) : undefined;
             // Recompute on each tuple CAS attempt, from the transition that
             // actually won. Active and inactive model owners share this writer.
             teamCredentialBindings = params.teamCredentialBindings;
@@ -866,6 +869,9 @@ export async function updateSessionMetadataEnvelopeTupleWithRetry(
             ...(params.teamVisibilityGrantConsent ? { teamVisibilityGrantConsent: params.teamVisibilityGrantConsent } : {}),
             ...(params.sessionExpectation ? { sessionExpectation: params.sessionExpectation } : {}),
           };
+        }
+        if (usageLimitWaitV1 && transportPatch.mode === 'owner') {
+          transportPatch = { ...transportPatch, usageLimitWaitV1 };
         }
         if (activitySummaryV1 && transportPatch.mode === 'owner') {
           transportPatch = { ...transportPatch, activitySummaryV1 };

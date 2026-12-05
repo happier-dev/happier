@@ -1,9 +1,9 @@
+import { fetchSessionUsageLimitWaits } from '@/session/transport/http/sessionUsageLimitWaitsHttp';
+import type { SessionUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import fs from 'fs/promises';
 import { reconcileSessionManagerNotice } from '../sessions/sessionManagerNotice';
-import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
 import type { SessionLaunchActivity } from '../spawn/spawnRequestCoalescer';
-import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { fetchPendingManagerNotices } from '@/session/transport/http/sessionManagerNoticeHttp';
 import { projectDeploymentReceiptInvalidationsForHost } from '@/deployments/receiptEventInvalidation';
 import { projectAccountEntitiesInvalidationForHost } from '@/daemon/events/accountEntityInvalidation';
 import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
@@ -18,6 +18,7 @@ import { readLocalHostIdentity } from '@happier-dev/cli-common/process';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 
+import { readOwnedPendingResetStartReceivers } from '@/api/session/pendingQueueV2Transport';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import { rotateMachineIdForActiveServer } from '@/api/machine/ensureMachineRegistered';
 import type { MachineRpcHandlerDeps } from '@/api/machine/rpcHandlers';
@@ -622,6 +623,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   isPublicationQuiescing?: () => boolean;
   deviceLocalSecretStorage?: DeviceLocalSecretStorage;
   waitForExternalSessionIdentityBackfill?(): Promise<boolean>;
+  migrateLegacySessionState?(signal: AbortSignal): Promise<boolean>;
   preferredHost: string;
   happyHomeDir: string;
   happyLibDir: string;
@@ -1017,6 +1019,7 @@ export async function bootstrapMachineSyncRuntime(
       : null);
   const quotaStartupReadiness = params.connectedServiceQuotasLoopHandle?.readiness;
   let pendingResetStartReady = quotaStartupReadiness === undefined;
+  let recoverPendingResetStartsAfterConnect = async (): Promise<void> => {};
   let usageLimitRecoveryDisposed = false;
   const pendingResetStartPorts = storedCredentials && connectedApiMachine && params.connectedServiceQuotasLoopHandle
     ? createPendingResetStartRecoveryPorts({
@@ -1548,6 +1551,7 @@ export async function bootstrapMachineSyncRuntime(
         if (!ready || usageLimitRecoveryDisposed || params.isShuttingDown()) return;
         pendingResetStartReady = true;
         await connectedApiMachine.setSessionPendingResetStartInstalled(true);
+        await recoverPendingResetStartsAfterConnect();
       }).catch(error => logger.warn('[DAEMON RUN] Pending reset start advertisement deferred', error));
     }
     externalSessionPluginAdmissionOwner =
@@ -1793,6 +1797,8 @@ export async function bootstrapMachineSyncRuntime(
     }
 
     let recoverFollowReceiversAfterConnect = async (): Promise<void> => {};
+    let recoverManagerNoticesAfterConnect = async (): Promise<void> => {};
+    let recoverUsageLimitWaitsAfterConnect = async (): Promise<void> => {};
     let recoverLegacySessionStateAfterStartup = (): void => {};
     let recoverPendingSessionActivationsAfterConnect = async (_retryAfterEndpointPublication?: Promise<boolean>): Promise<void> => {};
     if (storedCredentials) {
@@ -1803,14 +1809,29 @@ export async function bootstrapMachineSyncRuntime(
         get serverUrl() { return readFollowHomeServerUrl(); } };
       const followAccountId = readAccountIdFromToken(credentials.token);
       const followLifetime = new AbortController();
-      const reconcileManagerNoticeAtHome = async (sessionId: string, context?: RequesterSessionRuntimeContext): Promise<void> => {
+      const reconcileManagerNoticeAtHome = async (
+        sessionId: string, context?: RequesterSessionRuntimeContext, listedRevision?: number,
+      ): Promise<void> => {
+        if (followLifetime.signal.aborted || params.isShuttingDown() || context && !await context.isCurrent()) return;
         const home = context?.bootstrap.serverHttpBaseUrl ?? followHome.serverUrl;
-        const result = await runWithServerHttpBaseUrl(home, () => reconcileSessionManagerNotice({
-          credentials: context?.bootstrap.credentials ?? credentials, sessionId, machineId: params.machineId,
-          signal: followLifetime.signal,
-          machineAdmissionTransport: (request, options) => followMachine.enqueueSessionPendingByMachine(request, options),
-        }));
-        if (result === 'unavailable') throw new Error('manager_notice_unconfirmed');
+        const noticeCredentials = context?.bootstrap.credentials ?? credentials;
+        await runWithServerHttpBaseUrl(home, async () => {
+          let revision = listedRevision;
+          if (revision === undefined) {
+            const page = await fetchPendingManagerNotices({ token: noticeCredentials.token, sessionId, signal: followLifetime.signal });
+            if (page) {
+              revision = page.notices.find(notice => notice.sessionId === sessionId)?.revision;
+              if (revision === undefined) return;
+            }
+            // Predecessor Homes can still deliver a real exact relation hint.
+          }
+          const result = await reconcileSessionManagerNotice({
+            credentials: noticeCredentials, sessionId, machineId: params.machineId, revision,
+            signal: followLifetime.signal,
+            machineAdmissionTransport: (request, options) => followMachine.enqueueSessionPendingByMachine(request, options),
+          });
+          if (result === 'unavailable') throw new Error('manager_notice_unconfirmed');
+        });
       };
       const reconcileFollowReceiverAtHome = async (sessionId: string, context?: RequesterSessionRuntimeContext, sourceSessionId?: string): Promise<void> => {
         // The Account daemon owns resource material even when a restricted
@@ -1932,101 +1953,118 @@ export async function bootstrapMachineSyncRuntime(
         }));
       };
       recoverFollowReceiversAfterConnect = recoverFollowReceivers;
-      const visitLegacyOwnedInventory = async (
-        visit: (sessions: Awaited<ReturnType<typeof fetchSessionsPage>>['sessions']) => Promise<void>,
-        options: Readonly<{ signal?: AbortSignal; cursor?: string; checkpoint?: (cursor: string) => void }> = {},
-      ): Promise<void> => {
-        const signal = options.signal ?? followLifetime.signal;
-        let cursor = options.cursor;
-        const seenCursors = new Set<string>();
+      const recoverManagerNotices = async (context?: RequesterSessionRuntimeContext, receivers?: ReadonlySet<string>): Promise<void> => {
+        if (followLifetime.signal.aborted || params.isShuttingDown() || context && !await context.isCurrent()) return;
+        const home = context?.bootstrap.serverHttpBaseUrl ?? followHome.serverUrl;
+        const token = (context?.bootstrap.credentials ?? credentials).token;
+        const signal = followLifetime.signal;
+        let cursor: string | undefined;
         do {
-          signal.throwIfAborted();
-          const page = await runWithServerHttpBaseUrl(followHome.serverUrl, () => fetchSessionsPage({
-            token: credentials.token, cursor, limit: 200, signal,
-          }));
-          signal.throwIfAborted();
-          await visit(page.sessions.filter(row => readSessionAccessProjectionRoleV1(row) === 'owner'));
-          signal.throwIfAborted();
-          if (!page.hasNext || !page.nextCursor || seenCursors.has(page.nextCursor)) return;
-          seenCursors.add(page.nextCursor);
+          const page = await runWithServerHttpBaseUrl(home, () => fetchPendingManagerNotices({ token, signal, cursor }));
+          if (!page) return;
+          for (const notice of page.notices) {
+            signal.throwIfAborted();
+            if (receivers && !receivers.has(notice.sessionId)) continue;
+            try {
+              await withFollowReceiverContext(notice.sessionId, current => {
+                const expected = context?.bootstrap.attribution;
+                const actual = current?.bootstrap.attribution;
+                const accountId = expected?.accountId ?? followAccountId;
+                const serverId = expected?.serverId ?? followHome.serverId;
+                if ((actual?.accountId ?? followAccountId) !== accountId
+                  || (actual?.serverId ?? followHome.serverId) !== serverId) return Promise.resolve();
+                return reconcileManagerNoticeAtHome(notice.sessionId, current, notice.revision);
+              }, true);
+            } catch (error) {
+              signal.throwIfAborted();
+              logger.warn('[DAEMON RUN] Manager notice remains pending', {
+                sessionId: notice.sessionId, error: serializeAxiosErrorForLog(error),
+              });
+            }
+          }
+          if (!page.nextCursor) return;
+          if (page.nextCursor === cursor) throw new Error('manager_notice_cursor_did_not_advance');
           cursor = page.nextCursor;
-          options.checkpoint?.(cursor);
         } while (!params.isShuttingDown());
       };
-      const readLegacyManagerCurrentness = (signal: AbortSignal) =>
-        runWithServerHttpBaseUrl(followHome.serverUrl,
-          () => fetchAccountEncryptionCurrentness({ credentials, token: credentials.token, signal }));
-      const reconcileLegacyManagerPage = async (
-        sessions: Awaited<ReturnType<typeof fetchSessionsPage>>['sessions'],
-        accountEncryptionCurrentness: Awaited<ReturnType<typeof readLegacyManagerCurrentness>>,
-        signal: AbortSignal,
-      ): Promise<void> => {
-        for (const rawSession of sessions) {
-          await setImmediate();
-          signal.throwIfAborted();
-          try {
-            await runWithServerHttpBaseUrl(followHome.serverUrl, () => reconcileSessionManagerNotice({
-              credentials, sessionId: rawSession.id, observation: { rawSession, accountEncryptionCurrentness },
-              machineId: params.machineId, signal,
-              machineAdmissionTransport: (request, options) => followMachine.enqueueSessionPendingByMachine(request, options),
-            }));
-          } catch (error) {
-            signal.throwIfAborted();
-            logger.warn('[DAEMON RUN] Legacy manager notice remains unconfirmed', {
-              sessionId: rawSession.id, error: serializeAxiosErrorForLog(error),
-            });
-          }
+      recoverManagerNoticesAfterConnect = async () => {
+        try { await recoverManagerNotices(); }
+        catch (error) {
+          if (!followLifetime.signal.aborted) logger.warn('[DAEMON RUN] Manager notice recovery unavailable', serializeAxiosErrorForLog(error));
         }
       };
-      const recoverLegacyManagerNotices = async (): Promise<void> => {
+      const readUsageLimitWaits = (query: { sessionId?: string; cursor?: string }) =>
+        runWithServerHttpBaseUrl(followHome.serverUrl, () => fetchSessionUsageLimitWaits({
+          token: credentials.token, signal: followLifetime.signal, ...query,
+        }));
+      const readExactUsageLimitWait = async (sessionId: string) =>
+        (await readUsageLimitWaits({ sessionId }))?.waits.find(wait => wait.sessionId === sessionId);
+      const observeUsageLimitWait = (watch: SessionUsageLimitWaitV1) =>
+        inactiveUsageLimitRecoveryCheckOwner.observeProjectedWait({
+          watch, credentials, machineId: params.machineId, signal: followLifetime.signal,
+          currentMachineHost: params.preferredHost ?? os.hostname(), currentMachineHomeDir: os.homedir(),
+          scheduler: inactiveUsageLimitRecoveryScheduler,
+          getServerFeaturesSnapshot: () => params.getServerFeaturesSnapshot?.(),
+          isCurrent: () => !followLifetime.signal.aborted && !params.isShuttingDown(),
+          readWait: readExactUsageLimitWait,
+          runInAccount: run => runWithServerHttpBaseUrl(followHome.serverUrl, run),
+          runCheckNow: machineRpcLifecycleRegistration.probeInactiveUsageLimitRecovery,
+        });
+      const recoverUsageLimitWaits = async (): Promise<void> => {
+        let cursor: string | undefined;
+        do {
+          const page = await readUsageLimitWaits({ cursor });
+          if (!page) return;
+          for (const wait of page.waits) await observeUsageLimitWait(wait);
+          if (!page.nextCursor) break;
+          if (page.nextCursor === cursor) throw new Error('usage_limit_wait_cursor_did_not_advance');
+          cursor = page.nextCursor;
+        } while (!followLifetime.signal.aborted && !params.isShuttingDown());
+        await runWithServerHttpBaseUrl(followHome.serverUrl,
+          () => inactiveUsageLimitRecoveryCheckOwner.retryParkedWaits(inactiveUsageLimitRecoveryScheduler, followLifetime.signal));
+      };
+      recoverUsageLimitWaitsAfterConnect = async () => {
+        try { await recoverUsageLimitWaits(); }
+        catch (error) {
+          if (!followLifetime.signal.aborted) logger.warn('[DAEMON RUN] Usage-limit wait recovery unavailable', serializeAxiosErrorForLog(error));
+        }
+      };
+      const recoverPendingResetStarts = async () => {
+        if (!pendingResetStartPorts || !pendingResetStartReady || followLifetime.signal.aborted || params.isShuttingDown()) return;
         const signal = followLifetime.signal;
-        const accountEncryptionCurrentness = await readLegacyManagerCurrentness(signal);
-        // Unknown past work has no exact receipt to apply. Keep the existing
-        // best-effort recovery for predecessor checkpoints and feed gaps.
-        await visitLegacyOwnedInventory(sessions => reconcileLegacyManagerPage(sessions, accountEncryptionCurrentness, signal));
+        await runWithServerHttpBaseUrl(followHome.serverUrl, async () => {
+          const sessionIds = await readOwnedPendingResetStartReceivers({ token: credentials.token, signal });
+          for (const id of sessionIds) {
+            signal.throwIfAborted();
+            await inactiveUsageLimitRecoveryScheduler.reconcilePendingResetStarts(id, signal);
+          }
+        });
+      };
+      recoverPendingResetStartsAfterConnect = async () => {
+        try { await recoverPendingResetStarts(); }
+        catch (error) {
+          if (!followLifetime.signal.aborted) logger.warn('[DAEMON RUN] Pending reset recovery remains held', serializeAxiosErrorForLog(error));
+        }
       };
       let legacySessionRecoveryComplete = false;
       let legacySessionRecoveryPaused = false;
       let activeLegacySessionRecovery: AbortController | null = null;
-      let legacySessionCursor: string | undefined;
       const launchActivity = params.sessionLaunchActivity;
       recoverLegacySessionStateAfterStartup = () => {
-        if (activeLegacySessionRecovery || params.isShuttingDown()
-          || followLifetime.signal.aborted) return;
+        if (!params.migrateLegacySessionState || legacySessionRecoveryComplete
+          || activeLegacySessionRecovery || params.isShuttingDown() || followLifetime.signal.aborted) return;
         if (launchActivity?.hasInFlightRequests()) {
           legacySessionRecoveryPaused = true;
           return;
         }
         legacySessionRecoveryPaused = false;
-        // Predecessor clients may have skipped manager receipts or stored quota
-        // waits only in owner metadata. Startup recovery pauses for foreground launches.
         const attempt = new AbortController();
         const signal = AbortSignal.any([attempt.signal, followLifetime.signal]);
         activeLegacySessionRecovery = attempt;
-        let managerCurrentness: Awaited<ReturnType<typeof readLegacyManagerCurrentness>> | undefined;
-        const recovery = legacySessionRecoveryComplete
-          ? runWithServerHttpBaseUrl(followHome.serverUrl,
-            () => inactiveUsageLimitRecoveryCheckOwner.retryParkedWaits(inactiveUsageLimitRecoveryScheduler, signal))
-          : visitLegacyOwnedInventory(async sessions => {
-              managerCurrentness ??= await readLegacyManagerCurrentness(signal);
-              await reconcileLegacyManagerPage(sessions, managerCurrentness, signal);
-              await runWithServerHttpBaseUrl(followHome.serverUrl, () => inactiveUsageLimitRecoveryCheckOwner.restoreSessions({
-                sessions, credentials, machineId: params.machineId, signal,
-                currentMachineHost: params.preferredHost ?? os.hostname(), currentMachineHomeDir: os.homedir(),
-                scheduler: inactiveUsageLimitRecoveryScheduler,
-                getServerFeaturesSnapshot: () => params.getServerFeaturesSnapshot?.(),
-                isCurrent: () => !followLifetime.signal.aborted && !params.isShuttingDown(),
-                runCheckNow: machineRpcLifecycleRegistration.probeInactiveUsageLimitRecovery,
-              }));
-              for (const session of sessions) {
-                signal.throwIfAborted();
-                if ((session.pendingCount ?? 0) > 0) await inactiveUsageLimitRecoveryScheduler.reconcilePendingResetStarts(session.id, signal);
-              }
-          }, { signal, cursor: legacySessionCursor, checkpoint: cursor => { legacySessionCursor = cursor; } });
-        void recovery.then(() => {
-          legacySessionRecoveryComplete = true;
+        void runWithServerHttpBaseUrl(followHome.serverUrl, async () => {
+          legacySessionRecoveryComplete = await params.migrateLegacySessionState?.(signal) === true;
         }).catch(error => {
-          if (!signal.aborted) logger.warn('[DAEMON RUN] Legacy Session recovery remains pending', error);
+          if (!signal.aborted) logger.warn('[DAEMON RUN] Legacy Session migration remains pending', error);
         }).finally(() => {
           activeLegacySessionRecovery = null;
           if (attempt.signal.aborted) recoverLegacySessionStateAfterStartup();
@@ -2039,6 +2077,12 @@ export async function bootstrapMachineSyncRuntime(
       // The same exact-Session feed callback and reconnect visitor own absent
       // receiver discovery. Pending acceptance, not launch, ACKs Discussion C1.
       const stopFollowSessionChanges = connectedApiMachine.onSessionChanged(async change => {
+        if (change.removed) {
+          inactiveUsageLimitRecoveryCheckOwner.clearProjectedWait(change.sessionId, inactiveUsageLimitRecoveryScheduler);
+        } else if (change.usageLimitWaitChanged && !followLifetime.signal.aborted) {
+          const wait = await readExactUsageLimitWait(change.sessionId);
+          if (wait) await observeUsageLimitWait(wait);
+        }
         if (!params.isShuttingDown() && !change.removed && change.followReceiverAvailabilityChanged === true) {
           params.wakeRuntimeAuthRecoveryPresentation?.(change.sessionId);
         }
@@ -2061,8 +2105,7 @@ export async function bootstrapMachineSyncRuntime(
         // Follow's producer publishes exact receiver demand independently of
         // generic Session/Pending/metadata writes on the same Account feed.
         if (change.receiverContinuityLost) {
-          await recoverLegacyManagerNotices();
-          await recoverFollowReceivers();
+          await Promise.all([recoverManagerNotices(), recoverFollowReceivers(), recoverUsageLimitWaits(), recoverPendingResetStarts()]);
         }
         for (const sessionId of new Set(change.receiverSessionIds ?? [])) {
           await withFollowReceiverContext(sessionId, context => reconcileManagerNoticeAtHome(sessionId, context), true);
@@ -2185,20 +2228,15 @@ export async function bootstrapMachineSyncRuntime(
               if (binding.attribution.machineId !== params.machineId) continue;
               const context = await params.resolveRequesterSessionRuntimeContext(binding.sessionId, binding.attribution);
               if (!context) continue;
-              try { await recoverFollowReceivers(context, new Set(bindings.map(binding => binding.sessionId))); }
+              try {
+                const receivers = new Set(bindings.map(binding => binding.sessionId));
+                await Promise.all([recoverFollowReceivers(context, receivers), recoverManagerNotices(context, receivers)]);
+              }
               finally { await params.releaseRequesterSessionRuntimeContext(context); }
               return;
             }
           })).catch(error => logger.warn('[DAEMON RUN] Requester Follow recovery remains pending', serializeAxiosErrorForLog(error)));
           const pendingRecovery = Promise.all([...bindings.values()].map(async binding => {
-            if (binding.attribution.machineId === params.machineId && params.resolveRequesterSessionRuntimeContext
-              && params.releaseRequesterSessionRuntimeContext) {
-              const context = await params.resolveRequesterSessionRuntimeContext(binding.sessionId, binding.attribution);
-              if (context) {
-                try { await reconcileManagerNoticeAtHome(binding.sessionId, context); }
-                finally { await params.releaseRequesterSessionRuntimeContext(context); }
-              }
-            }
             await connectedApiMachine.requestSessionMessageReplyRecoveryForSession(binding.sessionId, { retryFailedPublications: true })
               .catch(error => logger.warn('[DAEMON RUN] Requester reply recovery remains in original custody', error));
             await inactiveUsageLimitRecoveryScheduler.reconcilePendingResetStarts(binding.sessionId)
@@ -2569,6 +2607,9 @@ export async function bootstrapMachineSyncRuntime(
         endpointPublication,
         refreshMachineMetadataPublication(),
         recoverFollowReceiversAfterConnect(),
+        recoverManagerNoticesAfterConnect(),
+        recoverUsageLimitWaitsAfterConnect(),
+        recoverPendingResetStartsAfterConnect(),
         catchUpAutomationWorkAfterConnect(),
         refreshMachineConnectionPublications(),
       ]);
@@ -2582,6 +2623,7 @@ export async function bootstrapMachineSyncRuntime(
           logger.warn('[DAEMON RUN] Workflow custody resume recovery failed; pending custody retained', error);
         }),
       ]);
+      recoverLegacySessionStateAfterStartup();
     };
     const handleMachineConnected = async (): Promise<void> => {
       // Broker admission needs this connected Machine's endpoint. Enqueue it
@@ -2604,6 +2646,9 @@ export async function bootstrapMachineSyncRuntime(
         refreshMachineConnectionPublications(),
         pendingRecovery,
         recoverFollowReceiversAfterConnect(),
+        recoverManagerNoticesAfterConnect(),
+        recoverUsageLimitWaitsAfterConnect(),
+        recoverPendingResetStartsAfterConnect(),
         params.dispatchSessionFollowOccurrence?.({ accountFollowSourcesChanged: {} }).catch(error => {
           logger.warn('[DAEMON RUN] Personal Run Follow reconnect read remains pending', serializeAxiosErrorForLog(error));
         }),

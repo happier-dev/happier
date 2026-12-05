@@ -230,6 +230,8 @@ export function createDaemonMachineBootstrapRuntime(
     directTransferRegistryHost: BootstrapRuntime['directTransferRegistryHost'];
     daemonServerWorkScheduler: BootstrapRuntime['daemonServerWorkScheduler'];
     sessionLaunchActivity?: SessionLaunchActivity;
+    waitForExternalSessionIdentityBackfill?: BootstrapRuntime['waitForExternalSessionIdentityBackfill'];
+    migrateLegacySessionState?: BootstrapRuntime['migrateLegacySessionState'];
     publicProfileRefreshHandle?: BootstrapRuntime['publicProfileRefreshHandle'];
     cancelConnectedServiceRuntimeAuthRecovery?: BootstrapRuntime['cancelConnectedServiceRuntimeAuthRecovery'];
     checkRuntimeAuthUsageLimitRecovery?: BootstrapRuntime['checkRuntimeAuthUsageLimitRecovery'];
@@ -438,6 +440,8 @@ export function createDaemonMachineBootstrapRuntime(
       : {}),
     daemonServerWorkScheduler: params.daemonServerWorkScheduler,
     ...(params.sessionLaunchActivity ? { sessionLaunchActivity: params.sessionLaunchActivity } : {}),
+    ...(params.waitForExternalSessionIdentityBackfill ? { waitForExternalSessionIdentityBackfill: params.waitForExternalSessionIdentityBackfill } : {}),
+    ...(params.migrateLegacySessionState ? { migrateLegacySessionState: params.migrateLegacySessionState } : {}),
     setDaemonServerWorkOnline: params.setDaemonServerWorkOnline,
     onMachineConnectionOnline: params.onMachineConnectionOnline,
     orphanedDeadDaemonSessions: params.orphanedDeadDaemonSessions,

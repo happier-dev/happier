@@ -20,6 +20,7 @@ import { registerSessionSubagentCustodyRoutes } from "./registerSessionSubagentC
 import { registerSessionFollowRoutes } from "./registerSessionFollowRoutes";
 import { registerSessionFollowSourceRoutes } from "./registerSessionFollowSourceRoutes";
 import { registerSessionManagerRoutes } from "./registerSessionManagerRoutes";
+import { registerSessionLegacyStateRoutes } from "./registerSessionLegacyStateRoutes";
 import { registerSessionBoardRoutes } from "./registerSessionBoardRoutes";
 
 export function sessionRoutes(app: Fastify) {
@@ -28,6 +29,7 @@ export function sessionRoutes(app: Fastify) {
     registerSessionFollowRoutes(app);
     registerSessionFollowSourceRoutes(app);
     registerSessionManagerRoutes(app);
+    registerSessionLegacyStateRoutes(app);
     registerSessionListingRoutes(app);
     registerSessionLeavingRoutes(app);
     registerSessionReadBatchRoute(app);

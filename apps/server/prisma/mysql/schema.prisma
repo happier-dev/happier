@@ -1766,6 +1766,8 @@ model Session {
     accountReadStates             AccountSessionReadState[]
     sessionTagAssignments         SessionTagAssignment[]
     systemRecords    SessionSystemRecord[]
+    managerNotice    SessionManagerNotice?
+    usageLimitWait                   SessionUsageLimitWait?
     subagentCustodyRecords SessionSubagentCustody[]
     subagentCustodyReceipts SessionSubagentCustodyReceipt[]
     accountChanges    AccountChange[]    @relation("AccountChangeSession")
@@ -2073,6 +2075,27 @@ model SessionOrganizationCheckpoint {
     account Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
 
     @@index([accountId, version])
+}
+
+model SessionUsageLimitWait {
+    sessionId      String  @id
+    accountId      String
+    armed          Boolean
+    intentRevision Int
+    dueAtMs        BigInt?
+    session        Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+    @@index([accountId, armed, sessionId], map: "SessionUsageLimitWait_account_armed_idx")
+}
+
+model SessionManagerNotice {
+    sessionId    String  @id
+    accountId    String
+    revision     Int     @default(1)
+    acknowledged Boolean @default(false)
+    session      Session @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+    @@index([accountId, acknowledged, sessionId], map: "SessionManagerNotice_account_pending_idx")
 }
 
 model SessionSystemRecord {

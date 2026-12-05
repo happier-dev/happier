@@ -196,6 +196,21 @@ async function readCurrentPendingResetStartTargetsInTx(tx: Tx, inputs: readonly 
     return targets.map(target => target && current.get(target) === true ? target : null);
 }
 
+/** Session reconnect needs only IDs whose own Pending queue contains an unreleased reset. */
+export async function listOwnedPendingResetStartReceivers(accountId: string): Promise<{ sessionIds: string[] }> {
+    const rows = await db.sessionPendingMessage.findMany({
+        where: { status: 'queued', deliveryState: null, targetExecutionRunId: null,
+            session: { accountId, archivedAt: null } },
+        select: { sessionId: true, requestedAction: true },
+    });
+    const waiting = new Set<string>();
+    for (const row of rows) {
+        const action = PendingRequestedActionV1StoredSchema.safeParse(row.requestedAction);
+        if (action.success && action.data.kind === 'reset_start') waiting.add(row.sessionId);
+    }
+    return { sessionIds: [...waiting].sort() };
+}
+
 /** Reads Pending metadata, Session access and target authority from one coherent read-only view. */
 export async function listPendingResetStartsForSource(params: Readonly<{
     actorUserId: string; authentication: SessionAccessAuthentication; source: PendingResetStartsReadInputV1['source'];

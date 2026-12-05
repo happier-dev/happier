@@ -940,14 +940,12 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
   const serverUrl = resolveServerHttpBaseUrl();
   const encodedSessionId = encodeSessionIdPathSegment(params.sessionId);
   const path = `/v2/sessions/${encodedSessionId}`;
-  const authorizationHeaders = params.resolveAuthorizationHeaders?.({
-    method: 'PATCH', path, body: params.patch,
-  }) ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
-  if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
-  const response = await axios.patch(
-    `${serverUrl}${path}`,
-    params.patch,
-    {
+  const send = async (patch: typeof params.patch) => {
+    const authorizationHeaders = params.resolveAuthorizationHeaders?.({
+      method: 'PATCH', path, body: patch,
+    }) ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
+    if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
+    return await axios.patch(`${serverUrl}${path}`, patch, {
       headers: {
         ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
         ...authorizationHeaders,
@@ -956,8 +954,16 @@ export async function patchSessionMetadataEnvelopeTuple(params: Readonly<{
       timeout: 0,
       ...(params.signal ? { signal: params.signal } : {}),
       validateStatus: () => true,
-    },
-  );
+    });
+  };
+  let response = await send(params.patch);
+  if (response.status === 400 && response.data?.error === 'Invalid parameters'
+    && params.patch.mode === 'owner' && params.patch.usageLimitWaitV1) {
+    // Older layout-1 Homes reject the additional closed-schema field before
+    // touching the tuple. Preserve their existing owner-metadata write.
+    const { usageLimitWaitV1: _unsupportedProjection, ...predecessorPatch } = params.patch;
+    response = await send(predecessorPatch);
+  }
 
   if (isAuthenticationStatus(response.status)) {
     throwAuthenticationStatusError(response.status, response.data);

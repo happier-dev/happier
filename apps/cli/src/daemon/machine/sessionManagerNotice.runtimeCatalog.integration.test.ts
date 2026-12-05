@@ -34,6 +34,12 @@ it.each(['plain', 'e2ee'] as const)('tells the child once for an observed attach
       metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
       dataEncryptionKey: null, active: true, archivedAt: null, manager: undefined }) };
     V2SessionByIdResponseSchema.parse({ session: child });
+    let noticeRevision = 0;
+    let acknowledgedRevision = 0;
+    const setManager = (manager: typeof child.manager) => {
+      child.manager = manager;
+      noticeRevision++;
+    };
     const pending: unknown[] = [];
     const payload = (index: number) => {
       const request = pending[index] as { content: Parameters<typeof openSessionMessageContent>[0]['content'] };
@@ -45,7 +51,19 @@ it.each(['plain', 'e2ee'] as const)('tells the child once for an observed attach
     app.get('/v1/account/encryption/currentness', async () => ({ mode, version: 1, updatedAt: 1,
       signingKeyFingerprint: null, contentKeyFingerprint: null }));
     app.get('/v2/sessions/:sessionId', async () => V2SessionByIdResponseSchema.parse({ session: child }));
+    app.get<{ Querystring: { sessionId?: string } }>('/v1/sessions/manager-notices', async request => ({
+      notices: noticeRevision > acknowledgedRevision && (!request.query.sessionId || request.query.sessionId === sessionId)
+        ? [{ sessionId, revision: noticeRevision, state: 'pending' }] : [],
+      nextCursor: null,
+    }));
+    app.post<{ Params: { sessionId: string }; Body: { revision: number } }>('/v1/sessions/:sessionId/manager-notices/ack', async (request, reply) => {
+      expect(request.params.sessionId).toBe(sessionId);
+      if (request.body.revision !== noticeRevision) return reply.code(409).send();
+      acknowledgedRevision = request.body.revision;
+      return reply.code(204).send();
+    });
     let inventoryReads = 0;
+    let legacyMigrations = 0;
     app.get<{ Querystring: { pendingActivation?: string } }>('/v2/sessions', async request => {
       if (!request.query.pendingActivation) inventoryReads++;
       return { sessions: [createCompactSessionListRowFixture(child)], hasNext: false, nextCursor: null };
@@ -103,6 +121,7 @@ it.each(['plain', 'e2ee'] as const)('tells the child once for an observed attach
         machine: { id: machineId, encryptionMode: 'plain', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 },
         requesterServerId: serverId, preferredHost: 'host', happyHomeDir: homeDir, happyLibDir: homeDir,
         filesystemAccessPolicy: { kind: 'osUser' }, takeoverRequested: false, isShuttingDown: () => false, sessionLaunchActivity,
+        migrateLegacySessionState: async () => { legacyMigrations++; return true; },
         createConnectedApiMachine: () => transport as unknown as NonNullable<Awaited<ReturnType<BootstrapMachineSyncRuntimeParams['createConnectedApiMachine']>>>,
         attachTransferRuntimeStatePublisher: async () => {}, startAutomationWorkerForMachine: () => null,
         startMemoryWorkerForMachine: async () => null, startVoiceInferenceWorkerForMachine: async () => null,
@@ -116,24 +135,24 @@ it.each(['plain', 'e2ee'] as const)('tells the child once for an observed attach
       });
       await changed();
       expect(pending).toHaveLength(0);
-      child.manager = { sessionId: first };
+      setManager({ sessionId: first });
       await changed();
       expect(pending, 'committed attach must enqueue one input in the child').toHaveLength(1);
       expect(pending[0]).toMatchObject({ sessionId, requestedAction: { v: 1, kind: 'enqueue' } });
       expect(payload(0)).toMatchObject({ content: { text: expect.stringContaining(first) } });
+      expect(acknowledgedRevision, 'the committed relation revision is acknowledged').toBe(1);
       await changed();
       expect(pending, 'same-manager/no-op hints must not enqueue another notice').toHaveLength(1);
-      child.manager = { sessionId: second };
+      setManager({ sessionId: second });
       await changed();
       expect(pending, 'a new immediate manager must produce one new notice').toHaveLength(2);
       expect(payload(1)).toMatchObject({ content: { text: expect.stringContaining(second) } });
-      child.manager = undefined;
+      setManager(undefined);
       await changed();
       expect(pending).toHaveLength(3);
       expect(payload(2)).toMatchObject({ content: { text: expect.stringContaining('detached') } });
       await changed();
       expect(pending).toHaveLength(3);
-      child.manager = { sessionId: first };
       const runBirth = async () => {
         await sessionLaunchActivity.run({ kind: 'new', key: 'fresh-birth' }, async () => {
           await launch.promise;
@@ -144,24 +163,30 @@ it.each(['plain', 'e2ee'] as const)('tells the child once for an observed attach
       const inFlight = sessionLaunchActivity.runWithRequesterSettlement(runBirth);
       await connectOptions?.onConnect?.();
       expect(pending).toHaveLength(3);
-      expect(inventoryReads, 'compatibility discovery never runs during launch').toBe(0);
+      expect(legacyMigrations, 'compatibility discovery never runs during launch').toBe(0);
+      setManager({ sessionId: first });
       await changed(true);
       expect(pending, 'the exact retained relation triggers reconciliation').toHaveLength(4);
       expect(payload(3)).toMatchObject({ content: { text: expect.stringContaining(first) } });
       await changed();
       expect(pending).toHaveLength(4);
-      child.manager = undefined;
+      setManager(undefined);
       const physicalLaunch = Promise.all(sessionLaunchActivity.readInFlightRequests());
       launch.resolve();
       await physicalLaunch;
       expect(sessionLaunchActivity.hasInFlightRequests(), 'requester settlement still holds foreground activity').toBe(true);
       await new Promise<void>(resolve => setImmediate(resolve));
-      expect(inventoryReads, 'compatibility discovery stays paused until requester settlement').toBe(0);
+      expect(legacyMigrations, 'compatibility discovery stays paused until requester settlement').toBe(0);
       requesterSettlement.resolve();
       await inFlight;
-      await vi.waitFor(() => expect(pending, 'predecessor detach without a retained receipt').toHaveLength(5));
+      await connectOptions?.onConnect?.();
+      await vi.waitFor(() => expect(pending, 'the persisted detach survives a lost relation event').toHaveLength(5));
+      expect(acknowledgedRevision).toBe(noticeRevision);
       expect(payload(4)).toMatchObject({ content: { text: expect.stringContaining('detached') } });
-      expect(inventoryReads).toBe(1);
+      await vi.waitFor(() => expect(legacyMigrations).toBe(1));
+      await connectOptions?.onConnect?.();
+      expect(legacyMigrations).toBe(1);
+      expect(inventoryReads).toBe(0);
     } finally {
       launch.resolve();
       requesterSettlement.resolve();

@@ -3,10 +3,15 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, type SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { createAccountEncryptionCurrentnessFixture, createCompactSessionListRowFixture, createSessionReadBatchResponseFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
-import { fetchSessionsPage } from '@/session/transport/http/sessionsHttp';
 import { createInactiveUsageLimitRecoveryCheckOwner } from './inactiveUsageLimitRecoveryCheckOwner';
+
+vi.mock('node:timers', async load => ({
+  ...await load<typeof import('node:timers')>(),
+  setTimeout: (...args: Parameters<typeof globalThis.setTimeout>) => globalThis.setTimeout(...args),
+  clearTimeout: (...args: Parameters<typeof globalThis.clearTimeout>) => globalThis.clearTimeout(...args),
+}));
 
 const sessionId = 'c123456789012345678901234';
 const pending = (): SessionUsageLimitRecoveryV1 => ({ v: 1, status: 'waiting', issueFingerprint: 'limit', armedAtMs: 100,
@@ -15,7 +20,7 @@ const pending = (): SessionUsageLimitRecoveryV1 => ({ v: 1, status: 'waiting', i
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-function fixture(options: Readonly<{ unrelatedRows?: number }> = {}) {
+function fixture() {
   let intent = pending();
   let active = false;
   let latestTurnStatus: 'failed' | 'completed' = 'failed';
@@ -30,15 +35,8 @@ function fixture(options: Readonly<{ unrelatedRows?: number }> = {}) {
   const row = () => createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', active, latestTurnStatus,
     ...(ownerAccess ? {} : { share: { accessLevel: 'edit' as const, canApprovePermissions: false } }),
     metadata: JSON.stringify({ machineId: 'machine-1', [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: intent }) });
-  const rows = () => [row(),
-    ...Array.from({ length: options.unrelatedRows ?? 0 }, (_, index) => createSessionRecordFixture({
-      id: `c${String(index).padStart(24, '0')}`, encryptionMode: 'plain', active: false, latestTurnStatus: 'completed',
-      metadata: JSON.stringify({ machineId: 'machine-1' }),
-    })),
-    createSessionRecordFixture({ ...row(), id: 'shared-editor-session', share: { accessLevel: 'edit', canApprovePermissions: false } }),
-  ];
-  // The Home HTTP transport is external. Real selectors, envelope readers,
-  // locality, reconnect scan, scheduler and registered local RPC remain live.
+  // The Home HTTP transport is external. Sessions, envelopes, locality and the
+  // registered timer all use the real production admission paths.
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
     if (unavailable) throw new Error('Home temporarily unavailable');
@@ -51,19 +49,10 @@ function fixture(options: Readonly<{ unrelatedRows?: number }> = {}) {
       exactSessionReads += 1;
       const id = decodeURIComponent(path.slice('/v2/sessions/'.length));
       if (id === sessionId) return { status: 200, data: { session: row() } };
-      if (id.startsWith('c00000000000000000000')) return { status: 200, data: { session: createSessionRecordFixture({
-        id, encryptionMode: 'plain', active: false, latestTurnStatus: 'completed', metadata: JSON.stringify({ machineId: 'machine-1' }),
-      }) } };
     }
-    if (path === '/v2/sessions') return { status: 200, data: {
-      sessions: rows().map(createCompactSessionListRowFixture), nextCursor: null, hasNext: false,
-    } };
     throw new Error(`Unexpected Home read: ${path}`);
   });
-  vi.spyOn(axios, 'post').mockImplementation(async (url, request: unknown) => {
-    if (new URL(String(url)).pathname !== '/v2/sessions/read-batch') throw new Error('Unexpected Home write');
-    return { status: 200, data: createSessionReadBatchResponseFixture({ request, sessions: rows() }) };
-  });
+  vi.spyOn(axios, 'post').mockRejectedValue(new Error('Unexpected Home write'));
   installAxiosRequestMethodAdapter();
   const machine = new RpcHandlerManager({ scopePrefix: 'machine-1', encryptionMode: 'plain', logger: () => {} });
   // The registered runtime control represents the running agent process boundary.
@@ -82,11 +71,14 @@ function fixture(options: Readonly<{ unrelatedRows?: number }> = {}) {
     }) }),
     runCheckNow: (currentSessionId: string) => machine.invokeLocal(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, { sessionId: currentSessionId }),
   });
-  const reconnect = { recoverAfterConnect: async (signal?: AbortSignal) => {
-    const { sessions } = await fetchSessionsPage({ token: 'fixture-token' });
-    await owner.restoreSessions({ ...restoreInput(), sessions, signal });
+  const lifetime = new AbortController();
+  const reconnect = { recoverAfterConnect: async (signal = new AbortController().signal) => {
+    await owner.observeProjectedWait({
+      ...restoreInput(), signal, lifetimeSignal: lifetime.signal, watch: { sessionId, intentRevision: 7, status: 'armed', dueAtMs: null },
+      runInAccount: run => run(), readWait: async () => undefined,
+    });
   } };
-  return { owner, scheduler, reconnect, wakes: () => wakes,
+  return { owner, scheduler, reconnect, restoreInput, wakes: () => wakes,
     currentnessReads: () => currentnessReads, exactSessionReads: () => exactSessionReads,
     setNow: (next: number) => { nowMs = next; },
     setActive: () => { active = true; }, setCompleted: () => { latestTurnStatus = 'completed'; },
@@ -96,31 +88,18 @@ function fixture(options: Readonly<{ unrelatedRows?: number }> = {}) {
     unavailable: () => { unavailable = true; }, available: () => { unavailable = false; } };
 }
 
-it('restores one eligible recovery from an Account-scale inventory with bounded Home reads', async () => {
-  const f = fixture({ unrelatedRows: 1_000 });
-  try {
-    await f.reconnect.recoverAfterConnect();
-    expect(f.owner.hasRunner(sessionId)).toBe(true);
-    expect(f.currentnessReads()).toBe(1);
-    expect(f.exactSessionReads()).toBe(0);
-    await f.reconnect.recoverAfterConnect();
-    expect(f.currentnessReads()).toBe(2);
-    expect(f.exactSessionReads()).toBe(0);
-  } finally { f.scheduler.dispose(); }
-});
-
-it('refuses the recovery inventory when its Account lifetime becomes stale', async () => {
-  const f = fixture({ unrelatedRows: 1_000 });
+it('refuses exact recovery when its Account lifetime becomes stale', async () => {
+  const f = fixture();
   try {
     f.staleAfterCurrentness();
     await f.reconnect.recoverAfterConnect();
     expect(f.owner.hasRunner(sessionId)).toBe(false);
     expect(f.currentnessReads()).toBe(1);
-    expect(f.exactSessionReads()).toBe(0);
+    expect(f.exactSessionReads()).toBeLessThanOrEqual(1);
   } finally { f.scheduler.dispose(); }
 });
 
-it('restores ordinary waiting recovery through the owner reconnect scan and registered machine control', async () => {
+it('restores ordinary waiting recovery through the owner wait marker and registered machine control', async () => {
   const f = fixture();
   try {
     await f.reconnect.recoverAfterConnect();
@@ -134,7 +113,7 @@ it('restores ordinary waiting recovery through the owner reconnect scan and regi
   } finally { f.scheduler.dispose(); }
 });
 
-it('preempts the startup scan independently of waits already restored', async () => {
+it('cancels the exact observation independently of waits already restored', async () => {
   const f = fixture();
   try {
     await f.reconnect.recoverAfterConnect(AbortSignal.abort());
@@ -221,4 +200,46 @@ it('retains a restored wait when a fresh Home read fails and retries after avail
     await f.owner.run(sessionId);
     expect(f.wakes()).toBe(1);
   } finally { f.scheduler.dispose(); }
+});
+
+it('uses the owner wait due time without opening a Session until its current revision is due', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_000);
+  const f = fixture();
+  const controller = new AbortController();
+  const watch: import('@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery').SessionUsageLimitWaitV1 =
+    { sessionId, intentRevision: 7, status: 'armed', dueAtMs: 5_000 };
+  let current = watch;
+  const markerReads: string[] = [];
+  const observe = (marker: import('@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery').SessionUsageLimitWaitV1) =>
+    f.owner.observeProjectedWait({
+      ...f.restoreInput(), watch: marker, signal: controller.signal,
+      runInAccount: run => run(),
+      readWait: async id => { markerReads.push(id); return id === sessionId ? current : undefined; },
+    });
+  try {
+    await observe(watch);
+    expect(f.exactSessionReads()).toBe(0);
+    f.setNow(4_999);
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(f.exactSessionReads()).toBe(0);
+    current = { ...watch, intentRevision: 8, dueAtMs: 6_000 };
+    f.setIntent({ ...pending(), nextCheckAtMs: 6_000 });
+    f.setNow(5_000);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.exactSessionReads()).toBe(0);
+
+    expect(markerReads).toEqual([sessionId]);
+    await observe(current);
+    expect(f.exactSessionReads()).toBe(0);
+    f.setNow(6_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(markerReads).toEqual([sessionId, sessionId]);
+    await vi.waitFor(() => expect(f.owner.hasRunner(sessionId)).toBe(true));
+    expect(f.exactSessionReads()).toBeGreaterThan(0);
+  } finally {
+    controller.abort();
+    f.scheduler.dispose();
+    vi.useRealTimers();
+  }
 });

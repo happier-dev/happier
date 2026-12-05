@@ -11,7 +11,7 @@ import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtim
 import { logger } from '@/ui/logger';
 
 /**
- * Index this Machine's released external-session identities on demand
+ * Apply this Machine's exact candidates from the one-time Account discovery
  * (see `runExternalSessionIdentityBackfill`). Source keys come from the current
  * Agent projection; a hosted Session's source is the configured source that
  * holds its native id, resolved by the current global External Sessions owner.
@@ -25,10 +25,10 @@ type BackfillInput = Readonly<{
 
 const pendingBackfills = new WeakMap<
   ReturnType<typeof getExternalSessionFollowInventory>,
-  Readonly<{ signal: AbortSignal; work: Promise<void> }>
+  Readonly<{ signal: AbortSignal; work: Promise<boolean> }>
 >();
 
-export async function startDaemonExternalSessionIdentityBackfill(input: BackfillInput): Promise<void> {
+export async function startDaemonExternalSessionIdentityBackfill(input: BackfillInput): Promise<boolean> {
   input.signal.throwIfAborted();
   const followInventory = getExternalSessionFollowInventory(input.credentials, input.machineId);
   const pending = pendingBackfills.get(followInventory);
@@ -36,7 +36,7 @@ export async function startDaemonExternalSessionIdentityBackfill(input: Backfill
   const work = backfill(input, followInventory);
   pendingBackfills.set(followInventory, { signal: input.signal, work });
   try {
-    await raceWithAbort(work, input.signal);
+    return await raceWithAbort(work, input.signal);
   } finally {
     if (pendingBackfills.get(followInventory)?.work === work) pendingBackfills.delete(followInventory);
   }
@@ -45,7 +45,7 @@ export async function startDaemonExternalSessionIdentityBackfill(input: Backfill
 async function backfill(
   input: BackfillInput,
   followInventory: ReturnType<typeof getExternalSessionFollowInventory>,
-): Promise<void> {
+): Promise<boolean> {
   const resolveSourceKeyOwner = async (agentId: ExternalSessionsAgentId, source: ExternalSessionsSource) => {
     const lease = await acquireAuthoritativePluginRuntimeRegistryLease({ controller: input.reloadController });
     try {
@@ -77,4 +77,5 @@ async function backfill(
     },
   });
   logger.debug('[DAEMON RUN] External-session identity backfill settled', result);
+  return result.status === 'already_complete' || result.status === 'completed' && result.unresolved === 0;
 }
