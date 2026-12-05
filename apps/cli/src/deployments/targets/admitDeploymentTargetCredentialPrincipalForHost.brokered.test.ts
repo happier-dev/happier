@@ -368,6 +368,254 @@ describe('brokered Team credential principal admission and handoff', () => {
             brokeredGrant,
         });
         expect(forgedPurpose).toMatchObject({ status: 'failed', code: 'deployment_access_denied' });
+
+        // Unlinked initial inspect still rejects mismatched consumer localId (no targetLinkId provenance).
+        const unlinkedMismatchedAction = await registry.invoke({
+            ...identity,
+            input: {
+                ...validInput,
+                credentialPrincipal: {
+                    ...brokeredPrincipal,
+                    purpose: {
+                        consumer: { pluginId: 'happier.deploy.railway', localId: 'service-create' },
+                        purpose: 'railway-manage',
+                    },
+                },
+            },
+            surface: 'cli',
+            exactPurposeBindingSubjectId: 'broker-lease-1',
+            brokeredGrant,
+        });
+        expect(unlinkedMismatchedAction).toMatchObject({ status: 'failed', code: 'deployment_access_denied' });
         expect(handler).toHaveBeenCalledTimes(1);
+    });
+
+    it('custodian brokeredGrant admits linked deploy and log roles carrying TargetLink creation provenance while refusing cross-plugin, cross-purpose, or cross-Team principals', async () => {
+        const occurrenceId = 'occ-linked-1' as PluginRuntimeOccurrenceId;
+        const readHost = vi.fn(async () => {
+            throw new Error('Custodian broker execution must not read initiator Environment host');
+        });
+        const deployHandler = vi.fn(async () => ({ v: 1, state: 'queued', observedAtMs: 1 }));
+        const buildLogsHandler = vi.fn(async () => ({ lines: [], truncated: false }));
+        const runtimeLogsHandler = vi.fn(async () => ({ lines: [], truncated: false }));
+        const teardownHandler = vi.fn(async () => ({ v: 1, state: 'succeeded', observedAtMs: 2 }));
+
+        const makeActionEntry = (localId: string, role: 'deploy' | 'logs.build' | 'logs.runtime' | 'teardown', readOnly: boolean) => [
+            `happier.deploy.railway/${localId}`,
+            {
+                pluginId: 'happier.deploy.railway',
+                identity: { pluginId: 'happier.deploy.railway', localId },
+                definition: {
+                    id: localId,
+                    dangerLevel: readOnly ? ('safe' as const) : ('writesRemote' as const),
+                    readOnly,
+                    scopes: ['global' as const],
+                    surfaces: ['plugin' as const, 'cli' as const],
+                    connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'railway-manage' }],
+                },
+                admittedTarget: {
+                    surfaces: ['plugin' as const, 'cli' as const],
+                    declaration: {
+                        id: localId,
+                        dangerLevel: readOnly ? ('safe' as const) : ('writesRemote' as const),
+                        readOnly,
+                        scopes: ['global' as const],
+                        surfaces: ['plugin' as const, 'cli' as const],
+                        execution: { target: 'account' as const },
+                        hostAccess: ['railway-manage'],
+                        connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'railway-manage' }],
+                    },
+                    deploymentTargetRoles: [{ targetLocalId: 'railway', targetKind: 'railway', role }],
+                    historyGapSources: [],
+                    hostAccessRequests: [{
+                        required: true,
+                        request: {
+                            id: 'railway-manage',
+                            capability: 'connectedAccounts',
+                            reason: 'Manage Railway deployments',
+                            scope: { operations: ['use'], serviceRefs: [railwayService] },
+                        },
+                    }],
+                },
+            },
+        ] as const;
+
+        const contributes = {
+            activationTargets: [],
+            occurrenceIdsByPluginId: { 'happier.deploy.railway': occurrenceId },
+            inputTypes: [],
+            resources: [],
+            actionsById: new Map([
+                makeActionEntry('deploy', 'deploy', false),
+                makeActionEntry('build-logs-read', 'logs.build', true),
+                makeActionEntry('runtime-logs-read', 'logs.runtime', true),
+                makeActionEntry('teardown', 'teardown', false),
+            ]),
+        } as unknown as ResolvedContributionRegistry;
+
+        const sourceCustody = createManagedPluginSourceCustody('railway-generation-linked');
+        const registry = buildTargetActionInvocationRegistry({
+            contributes,
+            targetRegistrations: [
+                { pluginId: 'happier.deploy.railway', occurrenceId, registration: { family: 'actions', localId: 'deploy', value: deployHandler } as never },
+                { pluginId: 'happier.deploy.railway', occurrenceId, registration: { family: 'actions', localId: 'build-logs-read', value: buildLogsHandler } as never },
+                { pluginId: 'happier.deploy.railway', occurrenceId, registration: { family: 'actions', localId: 'runtime-logs-read', value: runtimeLogsHandler } as never },
+                { pluginId: 'happier.deploy.railway', occurrenceId, registration: { family: 'actions', localId: 'teardown', value: teardownHandler } as never },
+            ],
+            targetActivationFacts: [{
+                pluginId: 'happier.deploy.railway',
+                pluginVersion: '1.0.0',
+                occurrenceId,
+                status: 'active',
+                required: [
+                    { family: 'actions', localId: 'deploy' },
+                    { family: 'actions', localId: 'build-logs-read' },
+                    { family: 'actions', localId: 'runtime-logs-read' },
+                    { family: 'actions', localId: 'teardown' },
+                ],
+                bound: [
+                    { family: 'actions', localId: 'deploy' },
+                    { family: 'actions', localId: 'build-logs-read' },
+                    { family: 'actions', localId: 'runtime-logs-read' },
+                    { family: 'actions', localId: 'teardown' },
+                ],
+                sourceCustody,
+            } as never],
+            readCurrentPluginOccurrenceId: () => occurrenceId,
+            readCurrentPluginSourceCustody: () => sourceCustody,
+            resolveAuthorizationFacts: action => ({
+                generation: {
+                    targetGeneration: action.occurrenceId,
+                    desiredGeneration: action.occurrenceId,
+                    appliedGeneration: action.occurrenceId,
+                },
+                resourceSelections: [],
+                scopedGrants: [],
+                operatingSystemAuthorization: [],
+            }),
+            resolveHostBinding: createTargetActionHostBindingResolver(),
+            resolveHostPolicy: () => ({ status: 'allowed' as const }) as never,
+            createServices: createUnavailablePluginServicesFactory(),
+            readDeploymentTargetRoleAdmissionHost: readHost,
+            readRuntimeRegistry: () => ({ contributes }) as never,
+        });
+
+        // TargetLink was provisioned by service-create under requester-1 while custodian owns custodian-acct.
+        const storedLinkPrincipal = {
+            kind: 'team' as const,
+            teamId: 'team-1',
+            purpose: {
+                consumer: { pluginId: 'happier.deploy.railway', localId: 'service-create' },
+                purpose: 'railway-manage',
+            },
+            selection: {
+                source: 'team_resource' as const,
+                resourceId: 'res-railway-brokered',
+                deliveryMode: 'brokered' as const,
+            },
+        };
+        const linkedBaseInput = {
+            v: 1,
+            serverId: 'srv-1',
+            environmentId: 'env-1',
+            expectedRevision: 3,
+            targetLinkId: 'link-1',
+            expectedTargetLinkRevision: 1,
+            deploymentId: 'dep-1',
+            expectedDeploymentRevision: 1,
+            actionOperationId: 'op-1',
+            credentialRef: brokeredCredentialRef,
+            credentialPrincipal: storedLinkPrincipal,
+            providerIdentity: {
+                providerAccountId: 'proj-1',
+                providerResourceId: 'svc-1',
+                providerEnvironment: 'env-prod',
+            },
+            providerEnvironment: {
+                kind: 'native',
+                selection: { projectId: 'proj-1', environmentId: 'env-prod', serviceId: 'svc-1' },
+            },
+        };
+        const deployInput = {
+            ...linkedBaseInput,
+            sourceMethod: 'gitIntegration',
+            sourceIntent: {
+                kind: 'repository',
+                projectSourceId: 'src-1',
+                sourceRevision: 1,
+                sha: 'a'.repeat(40),
+            },
+        };
+        const grantFor = (localId: string) => ({
+            teamId: 'team-1',
+            resourceId: 'res-railway-brokered',
+            purpose: {
+                consumer: { pluginId: 'happier.deploy.railway', localId },
+                purpose: 'railway-manage',
+            },
+            source: {
+                kind: 'connected_account' as const,
+                target: { kind: 'account' as const, account: { service: railwayService, accountId: 'custodian-acct' } },
+            },
+        });
+
+        const deployResult = await registry.invoke({
+            ...createPluginContributionIdentity({ pluginId: 'happier.deploy.railway', localId: 'deploy' }),
+            input: deployInput,
+            surface: 'plugin',
+            exactPurposeBindingSubjectId: 'broker-lease-deploy',
+            brokeredGrant: grantFor('deploy'),
+        });
+        expect(deployResult).toMatchObject({ status: 'executed', value: { v: 1, state: 'queued' } });
+
+        const buildLogsResult = await registry.invoke({
+            ...createPluginContributionIdentity({ pluginId: 'happier.deploy.railway', localId: 'build-logs-read' }),
+            input: linkedBaseInput,
+            surface: 'plugin',
+            exactPurposeBindingSubjectId: 'broker-lease-build-logs',
+            brokeredGrant: grantFor('build-logs-read'),
+        });
+        expect(buildLogsResult).toMatchObject({ status: 'executed', value: { lines: [], truncated: false } });
+
+        const runtimeLogsResult = await registry.invoke({
+            ...createPluginContributionIdentity({ pluginId: 'happier.deploy.railway', localId: 'runtime-logs-read' }),
+            input: linkedBaseInput,
+            surface: 'plugin',
+            exactPurposeBindingSubjectId: 'broker-lease-runtime-logs',
+            brokeredGrant: grantFor('runtime-logs-read'),
+        });
+        expect(runtimeLogsResult).toMatchObject({ status: 'executed', value: { lines: [], truncated: false } });
+
+        const teardownResult = await registry.invoke({
+            ...createPluginContributionIdentity({ pluginId: 'happier.deploy.railway', localId: 'teardown' }),
+            input: linkedBaseInput,
+            surface: 'plugin',
+            exactPurposeBindingSubjectId: 'broker-lease-teardown',
+            brokeredGrant: grantFor('teardown'),
+        });
+        expect(teardownResult).toMatchObject({ status: 'executed', value: { v: 1, state: 'succeeded' } });
+        expect(deployHandler).toHaveBeenCalledTimes(1);
+        expect(buildLogsHandler).toHaveBeenCalledTimes(1);
+        expect(runtimeLogsHandler).toHaveBeenCalledTimes(1);
+        expect(teardownHandler).toHaveBeenCalledTimes(1);
+        expect(readHost).not.toHaveBeenCalled();
+
+        // Cross-purpose, cross-plugin, and cross-Team principals are still refused on linked deploy.
+        for (const mutatedPrincipal of [
+            { ...storedLinkPrincipal, purpose: { ...storedLinkPrincipal.purpose, purpose: 'other-purpose' } },
+            { ...storedLinkPrincipal, purpose: { consumer: { pluginId: 'happier.deploy.vercel', localId: 'service-create' }, purpose: 'railway-manage' } },
+            { ...storedLinkPrincipal, teamId: 'team-other-account' },
+            { ...storedLinkPrincipal, selection: { ...storedLinkPrincipal.selection, resourceId: 'res-other' } },
+        ]) {
+            const refused = await registry.invoke({
+                ...createPluginContributionIdentity({ pluginId: 'happier.deploy.railway', localId: 'deploy' }),
+                input: { ...deployInput, credentialPrincipal: mutatedPrincipal },
+                surface: 'plugin',
+                exactPurposeBindingSubjectId: 'broker-lease-deploy-refused',
+                brokeredGrant: grantFor('deploy'),
+            });
+            expect(refused).toMatchObject({ status: 'failed', code: 'deployment_access_denied' });
+        }
+        expect(deployHandler).toHaveBeenCalledTimes(1);
     });
 });

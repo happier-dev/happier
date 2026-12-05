@@ -484,11 +484,22 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                         credentialPrincipal: principal.data,
                         credentialRef: credentialRef.data,
                     }, '');
+                    const targetLinkId = readInputPath(input.input, 'targetLinkId');
+                    // Linked role actions (deploy, observe, logs, teardown, variables, domains, etc.)
+                    // carry the stored TargetLink's creation/inspection provenance in credentialPrincipal.purpose,
+                    // while Home signed brokeredGrant.purpose for the currently invoked role action.
+                    // Mirror admitDeploymentTargetRoleForHost: require exact consumer+purpose match on unlinked
+                    // initial intents, and same plugin + same connected-account purpose on linked target roles.
+                    const hasLinkedTarget = Boolean(roles?.length) && typeof targetLinkId === 'string' && targetLinkId.length > 0;
+                    const purposeMatches = hasLinkedTarget
+                        ? admitted.purpose.consumer.pluginId === input.brokeredGrant.purpose.consumer.pluginId
+                            && admitted.purpose.purpose === input.brokeredGrant.purpose.purpose
+                        : sameStrictJsonValue(admitted.purpose, input.brokeredGrant.purpose);
                     if (admitted.kind !== 'team'
                         || admitted.teamId !== input.brokeredGrant.teamId
                         || admitted.selection.deliveryMode !== 'brokered'
                         || admitted.selection.resourceId !== input.brokeredGrant.resourceId
-                        || !sameStrictJsonValue(admitted.purpose, input.brokeredGrant.purpose)) {
+                        || !purposeMatches) {
                         throw new PluginError({
                             code: 'deployment_access_denied',
                             message: 'Brokered credential principal does not match admitted Team grant',
