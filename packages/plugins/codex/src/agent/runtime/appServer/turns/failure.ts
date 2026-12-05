@@ -38,7 +38,7 @@ import {
   type CodexConnectedServiceRuntimeFailureClassification,
 } from '../../../auth/services/runtime/auth/failure.js';
 import { readRecord, trimStringValue } from '../wire/fields.js';
-import { readCodexAppServerErrorPayload, type CodexAppServerErrorPayload } from './errorPayload.js';
+import { readCodexAppServerErrorPayload, readCodexUpstreamDiagnosticCode, type CodexAppServerErrorPayload } from './errorPayload.js';
 import { readCodexAppServerPrimaryFailure } from '../startupFailure.js';
 export { readCodexAppServerPrimaryFailure } from '../startupFailure.js';
 
@@ -174,6 +174,7 @@ class CodexAppServerTurnFailure extends Error {
       retryable?: boolean;
       providerErrorCode?: string | number;
       httpStatus?: number;
+      providerFailureReason?: CodexTurnFailureReason;
     }>,
   ) {
     super(message);
@@ -205,9 +206,7 @@ class CodexAppServerTurnFailure extends Error {
             ? 'authentication_required'
             : (CODEX_APP_SERVER_RUNTIME_AUTH_KIND_VALUES.find(
                 (kind) => kind === classification?.kind,
-              ) ?? (this.failurePhase === 'turn' && options.httpStatus === 403
-                ? 'permission_denied'
-                : 'unclassified_provider_error'));
+              ) ?? options.providerFailureReason ?? 'unclassified_provider_error');
     if (options.providerErrorCode !== undefined)
       this.providerErrorCode = options.providerErrorCode;
     if (this.providerError)
@@ -256,23 +255,23 @@ function projectCodexAppServerFailureCause(
   applicationRejection: JsonRpcApplicationRejectionDetails | null,
   startupDetails: AgentStartupFailureDetails | null,
   completedTurnMessage?: string | null,
+  structuredTurnResponse = false,
 ): CodexFailureCause {
-  const forbiddenTurnResponse = cause.phase === 'turn' && cause.httpStatus === 403;
-  if (!isCodexAppServerStartupPhase(cause.phase) && !applicationRejection && !startupDetails && !forbiddenTurnResponse) {
+  const httpTurnResponse = cause.phase === 'turn' && cause.httpStatus !== undefined;
+  if (!isCodexAppServerStartupPhase(cause.phase) && !applicationRejection && !startupDetails && !httpTurnResponse && !structuredTurnResponse) {
     const preview = completedTurnMessage
       ? redactBugReportSensitiveText(completedTurnMessage).trim().slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH)
       : undefined;
     return preview ? { ...cause, providerErrorMessage: preview } : cause;
   }
-  // Startup, correlated RPC refusals and HTTP 403 responses can carry private
-  // details even in a retained cause. Render previews from typed evidence alone.
-  const { providerErrorMessage: _message, requestId: _requestId, providerErrorCode, ...facts } = cause;
+  // Structured responses and startup/RPC refusals render only typed evidence.
+  const { providerErrorMessage: _message, requestId, providerErrorCode, ...facts } = cause;
   const reportedCode = applicationRejection?.providerErrorCode ?? providerErrorCode;
   const safeCode =
     typeof reportedCode === 'number' ||
     (typeof reportedCode === 'string' && (
       CODEX_APP_SERVER_DIAGNOSTIC_ERROR_CODES.has(reportedCode) ||
-      reportedCode === 'model_not_found' ||
+      readCodexUpstreamDiagnosticCode(reportedCode) !== undefined ||
       readAgentStartupFailureCode(reportedCode) ||
       readSessionPreparationFailureCode(reportedCode) ||
       ProviderErrorCodeV1Schema.safeParse(reportedCode).success
@@ -285,6 +284,8 @@ function projectCodexAppServerFailureCause(
       : undefined;
   return {
     ...facts,
+    ...(structuredTurnResponse && !httpTurnResponse && !applicationRejection && !startupDetails && requestId
+      ? { requestId } : {}),
     ...(safeCode === undefined ? {} : { providerErrorCode: safeCode }),
     ...(preview ? { providerErrorMessage: preview } : {}),
   };
@@ -654,6 +655,23 @@ export function readCodexAppServerRefusedModelId(
     : null;
 }
 
+function readCodexCompletedTurnProviderFailureReason(
+  evidence: Readonly<{ code?: string; type?: string; httpStatus?: number }>,
+  modelUnavailable: boolean,
+): CodexTurnFailureReason | undefined {
+  if (modelUnavailable) return 'model_selection_required';
+  const classification = classifyProviderLimitEvidence(evidence);
+  if (classification.provenance.kind === 'structured') {
+    switch (classification.category) {
+      case 'usage_limit': return 'usage_limit';
+      case 'rate_limit': return 'rate_limit';
+      case 'capacity': return 'capacity';
+      case 'plan_invalid': return 'plan';
+    }
+  }
+  return evidence.httpStatus === 403 ? 'permission_denied' : undefined;
+}
+
 export function createCodexAppServerTurnFailure(
   params: Readonly<{
     value: unknown;
@@ -704,6 +722,15 @@ export function createCodexAppServerTurnFailure(
     };
   }
   const payload = readCodexAppServerErrorPayload(params.value);
+  const upstreamEvidence = {
+    code: readCodexUpstreamDiagnosticCode(payload?.upstreamErrorCode),
+    type: payload?.hasStructuredProviderError
+      ? readCodexUpstreamDiagnosticCode(payload.upstreamErrorType)
+      : undefined,
+    httpStatus: payload?.httpStatus,
+  };
+  const upstreamDiagnosticCode = upstreamEvidence.code ?? upstreamEvidence.type;
+  const modelUnavailable = upstreamDiagnosticCode === 'model_not_found';
   const rawCode = readRecord(params.value)?.code;
   const providerCode = ProviderErrorCodeV1Schema.safeParse(rawCode);
   const authContext = params.authContext ?? {
@@ -735,8 +762,11 @@ export function createCodexAppServerTurnFailure(
   );
   const runtimeAuthClassification =
     retainedRuntimeAuth ??
-    (payload && !payload.providerErrorCode && !providerCode.success
+    (payload && !modelUnavailable && !providerCode.success
       ? (classifyAuthFailure(params.value) ??
+        (upstreamEvidence.code || upstreamEvidence.type ? classifyAuthFailure({ error: {
+          code: upstreamEvidence.code, type: upstreamEvidence.type,
+        } }) : null) ??
         // The app-server's structured HTTP status is authoritative even
         // when its private message contains no recognized auth marker.
         (payload.httpStatus === 401
@@ -744,7 +774,7 @@ export function createCodexAppServerTurnFailure(
           : null))
       : // A precise model refusal is pool evidence only when it proves this
         // account cannot serve the named model; other prose stays unclassified.
-        payload?.providerErrorCode === 'model_not_found'
+        modelUnavailable
         ? readModelEntitlementClassification(classifyAuthFailure(params.value))
         : null);
   // The same structured native HTTP evidence targets the admitted model source.
@@ -752,7 +782,7 @@ export function createCodexAppServerTurnFailure(
   const providerError = params.providerConnectionId
     ? payload?.httpStatus === 401
       ? createProviderErrorV1('provider_endpoint_unauthorized', { connectionId: params.providerConnectionId })
-      : payload?.transportFailureWithoutResponse && !payload.providerErrorCode && !providerCode.success
+      : payload?.transportFailureWithoutResponse && !modelUnavailable && !providerCode.success
         ? createProviderErrorV1('provider_endpoint_unreachable', { connectionId: params.providerConnectionId })
         : null
     : null;
@@ -767,7 +797,7 @@ export function createCodexAppServerTurnFailure(
     sanitizeCodexAppServerRuntimeAuthClassification(runtimeAuthClassification);
   const applicationRejection = readJsonRpcApplicationRejection(params.value);
   const providerErrorCode =
-    payload?.providerErrorCode ??
+    upstreamDiagnosticCode ??
     [...CODEX_APP_SERVER_DIAGNOSTIC_ERROR_CODES].find(
       (code) =>
         normalizeCodexErrorInfo(code) ===
@@ -784,10 +814,14 @@ export function createCodexAppServerTurnFailure(
       : null);
   const retainedCause = readRetainedFailureCause(params.value, params.phase ?? 'turn');
   const phase = retainedCause?.phase ?? params.phase ?? 'turn';
+  const providerFailureReason = phase === 'turn'
+    ? readCodexCompletedTurnProviderFailureReason(upstreamEvidence, modelUnavailable)
+    : undefined;
+  const structuredTurnResponse = phase === 'turn' && payload?.hasStructuredProviderError === true;
   const nativeStartup = isCodexAppServerStartupPhase(phase);
   const completedTurnMessage =
     phase === 'turn' && payload?.codexErrorInfo && (providerErrorCode !== undefined || payload.httpStatus !== undefined)
-      ? payload.diagnosticMessage : undefined;
+      ? payload.message : undefined;
   const daemonPreparationCause = RunnerDaemonPluginServicesPreparationCauseV1Schema.safeParse(
     readRecord(readRecord(params.value)?.details)?.cause,
   );
@@ -825,6 +859,7 @@ export function createCodexAppServerTurnFailure(
         : false),
       nativeAuthenticationRequired,
       providerError,
+      providerFailureReason,
       startRejection,
       isAuthAccountChanged: payload
         ? isCodexAppServerAuthAccountChangedPayload(payload)
@@ -867,7 +902,7 @@ export function createCodexAppServerTurnFailure(
         ...retainedCause,
         ...(payload?.requestId ? { requestId: payload.requestId } : {}),
         ...(preparationCause ? { preparationCause } : {}),
-      }, applicationRejection, startupDetails, completedTurnMessage),
+      }, applicationRejection, startupDetails, completedTurnMessage, structuredTurnResponse),
       ...(providerError ? { providerError } : {}),
     },
   });

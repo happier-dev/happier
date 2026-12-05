@@ -1329,6 +1329,32 @@ describe('Codex app-server temporary recoverable turn failures', () => {
     } finally { await runtime.dispose(); }
   });
 
+  it('settles a native HTTP 404 containing a structured model refusal as Choose model', async () => {
+    const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const runtime = createRuntime({ ctx: { logger } });
+    const events: CodexAppServerEvent[] = [];
+    runtime.events.subscribe(event => events.push(event));
+    try {
+      await runtime.send({ v: 1, text: 'prompt' }, { turnId: 'host-turn-model-refusal' });
+      const error = {
+        message: 'unexpected status 404 Not Found: {"error":{"type":"invalid_request_error","code":"model_not_found"}}, url: http://127.0.0.1:42481/PRIVATE_ENDPOINT/responses',
+        codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 404 } },
+      };
+      emitNotification('error', { threadId: 'thread-1', turnId: 'turn-1', willRetry: false, error });
+      emitNotification('turn/completed', { threadId: 'thread-1', turn: { id: 'turn-1', status: 'failed', error } });
+      await expect(waitForCodexAppServerRuntimeTurnCompletion(runtime)).rejects.toThrow();
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-failed', issue: expect.objectContaining({
+        code: 'provider_model_not_found',
+        failureCause: { code: 'provider_model_not_found', phase: 'turn', failureReason: 'model_selection_required',
+          providerErrorCode: 'model_not_found', httpStatus: 404, retryable: false },
+      }) }));
+      expect(logger.warn).toHaveBeenCalledWith('Codex app-server turn failed', expect.objectContaining({
+        failureReason: 'model_selection_required', providerErrorCode: 'model_not_found', httpStatus: 404,
+      }));
+      expect(JSON.stringify({ events, diagnostics: [...logger.debug.mock.calls, ...logger.warn.mock.calls] })).not.toContain('PRIVATE_ENDPOINT');
+    } finally { await runtime.dispose(); }
+  });
+
   it('reports the safe cause of a workspace routing 401 in the issue and daemon log', async () => {
     const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
     const runtime = createRuntime({ ctx: { logger } });

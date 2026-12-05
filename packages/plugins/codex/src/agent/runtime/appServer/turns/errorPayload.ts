@@ -1,17 +1,26 @@
+import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
+import { readProviderErrorDiagnosticFacts } from '@happier-dev/plugin-sdk/sessions';
 import { readRecord, trimStringValue } from '../wire/fields.js';
 
 export type CodexAppServerErrorPayload = Readonly<{
   message: string | null;
-  diagnosticMessage: string | null;
+  hasStructuredProviderError: boolean;
   additionalDetails: string | null;
   codexErrorInfo: string | null;
   upstreamErrorCode?: string;
   upstreamErrorType?: string;
   transportFailureWithoutResponse: boolean;
   httpStatus?: number;
-  providerErrorCode?: 'model_not_found';
   requestId?: string;
 }>;
+
+/** Project only closed model and recognized vendor identifiers into turn diagnostics. */
+export function readCodexUpstreamDiagnosticCode(value: unknown): string | undefined {
+  const { code } = readProviderErrorDiagnosticFacts({ code: value });
+  if (code === 'model_not_found') return code;
+  const evidence = classifyProviderLimitEvidence({ code }).provenance;
+  return evidence.kind === 'structured' ? evidence.providerCode : undefined;
+}
 
 function readCodexUpstreamIdentifierCandidate(value: unknown): string | undefined {
   if (typeof value === 'number' && Number.isInteger(value)) return String(value);
@@ -68,40 +77,33 @@ export function readCodexAppServerErrorPayload(
   const httpFailure = readRecord(transportError?.[1]);
   const httpStatus =
     httpFailure?.httpStatusCode ?? httpFailure?.http_status_code;
-  // Codex 0.162.1 flattens an upstream 400 JSON error into message and labels
-  // it `other`. Read the envelope's stable code; never classify its prose.
+  // Codex 0.162.1 can embed the upstream JSON in a native diagnostic string.
+  // Decode the envelope when it survives native formatting.
   const message = trimStringValue(error.message) ?? (value instanceof Error ? value.message : null);
-  let diagnosticMessage = message;
-  let upstreamError = error;
-  if (message) {
+  let upstreamEnvelope = readRecord(error.error);
+  if (!upstreamEnvelope && message) {
     const start = message.indexOf('{');
     const end = message.lastIndexOf('}');
     if (start >= 0 && end > start) {
       try {
-        const envelope = readRecord(readRecord(JSON.parse(message.slice(start, end + 1)))?.error);
-        if (envelope) {
-          if (error.code !== 'model_not_found') upstreamError = envelope;
-          // The response body is evidence for classification, not diagnostic text.
-          diagnosticMessage = trimStringValue(message.slice(0, start));
-        }
+        upstreamEnvelope = readRecord(readRecord(JSON.parse(message.slice(start, end + 1)))?.error);
       } catch {
         /* Malformed provider text supplies no structured evidence. */
       }
     }
   }
 
+  const upstreamError = upstreamEnvelope ?? error;
   const requestId = trimStringValue(error.requestId ?? error.request_id);
   const upstreamErrorCode = readCodexUpstreamIdentifierCandidate(
     upstreamError.code ?? upstreamError.errorCode ?? upstreamError.providerErrorCode,
   );
-  const upstreamErrorType = readCodexUpstreamIdentifierCandidate(
-    upstreamError.type ?? upstreamError.errorType ??
-      (typeof errorInfo === 'string' ? errorInfo : undefined),
-  );
+  const upstreamType = readCodexUpstreamIdentifierCandidate(upstreamError.type ?? upstreamError.errorType);
+  const upstreamErrorType = upstreamType ?? (typeof errorInfo === 'string' ? errorInfo : undefined);
   return {
     ...(requestId ? { requestId } : {}),
     message,
-    diagnosticMessage,
+    hasStructuredProviderError: upstreamEnvelope !== null || upstreamErrorCode !== undefined || upstreamType !== undefined,
     additionalDetails: trimStringValue(
       error.additionalDetails ?? error.additional_details,
     ),
@@ -115,9 +117,6 @@ export function readCodexAppServerErrorPayload(
     transportFailureWithoutResponse: httpFailure !== null &&
       (httpStatus === null || httpStatus === undefined) &&
       transportError?.[0] !== 'ResponseTooManyFailedAttempts',
-    ...(upstreamError.code === 'model_not_found'
-      ? { providerErrorCode: 'model_not_found' as const }
-      : {}),
     ...(typeof httpStatus === 'number' &&
     Number.isInteger(httpStatus) &&
     httpStatus >= 100 &&

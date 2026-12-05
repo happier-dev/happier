@@ -98,16 +98,46 @@ describe('createCodexAppServerTurnFailure', () => {
     expect(JSON.stringify(issue)).not.toContain('private-turn-token');
   });
 
-  it('retains a native HTTP refusal without a provider connection binding', () => {
+  it('retains a native HTTP throttle without publishing its response text', () => {
     const failure = createCodexAppServerTurnFailure({ value: { turn: { error: {
       message: 'exceeded retry limit, last status: 429 Too Many Requests; Bearer private-turn-token',
       codexErrorInfo: { response_too_many_failed_attempts: { http_status_code: 429 } },
     } } } });
     expect(readCodexAppServerFailureCause(failure)).toMatchObject({
       httpStatus: 429,
-      providerErrorMessage: 'exceeded retry limit, last status: 429 Too Many Requests; Bearer [REDACTED]',
+      failureReason: 'rate_limit',
     });
+    expect(readCodexAppServerFailureCause(failure)).not.toHaveProperty('providerErrorMessage');
     expect(JSON.stringify(failure)).not.toContain('private-turn-token');
+  });
+
+  it('classifies a structured provider code carried inside a native refusal', () => {
+    const failure = createCodexAppServerTurnFailure({
+      value: { turn: { error: {
+        message: 'unexpected status 429 Too Many Requests: {"error":{"type":"insufficient_quota","code":"insufficient_quota"}}, url: http://127.0.0.1/PRIVATE_ENDPOINT',
+        codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 429 } },
+      } } },
+    });
+    expect(readCodexAppServerFailureCause(failure)).toMatchObject({
+      failureReason: 'usage_limit', providerErrorCode: 'insufficient_quota', httpStatus: 429,
+    });
+    expect(readCodexAppServerFailureCause(failure)).not.toHaveProperty('providerErrorMessage');
+    expect(JSON.stringify(failure)).not.toContain('PRIVATE_ENDPOINT');
+  });
+
+  it('keeps an opaque HTTP 404 as status evidence alone', () => {
+    const failure = createCodexAppServerTurnFailure({
+      providerConnectionId: 'pc_fixture',
+      value: { turn: { error: {
+        message: 'unexpected status 404 Not Found: PRIVATE_PROVIDER_PROSE, url: http://127.0.0.1/PRIVATE_ENDPOINT',
+        codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 404 } },
+      } } },
+    });
+    expect(readCodexAppServerFailureCause(failure)).toEqual({
+      phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: 'HttpConnectionFailed',
+      httpStatus: 404, retryable: false,
+    });
+    expect(JSON.stringify(failure)).not.toContain('PRIVATE_');
   });
 
   it('keeps native process stderr private while retaining the closed startup category', () => {
@@ -367,19 +397,19 @@ describe('createCodexAppServerTurnFailure', () => {
   );
 
   it.each([
-    'The selected model is not supported.',
-    'HTTP 400: {"error":{"code":"model_not_found"}',
-    'HTTP 400: {"error":{"code":"invalid_request_error","message":"model_not_found"}}',
+    ['The selected model is not supported.', 'Other'],
+    ['HTTP 400: {"error":{"code":"model_not_found"}', 'Other'],
+    ['HTTP 400: {"error":{"code":"invalid_request_error","message":"model_not_found"}}', 'invalid_request_error'],
   ])(
     'does not infer a model refusal from prose or malformed envelopes: %s',
-    (message) => {
+    (message, code) => {
       const failure = createCodexAppServerTurnFailure({
         value: { error: { message, codexErrorInfo: 'other' } },
       });
       expect(failure).not.toHaveProperty('code');
       expect(
         readCodexAppServerTurnFailureDiagnostic(failure).providerErrorCode,
-      ).toBe('Other');
+      ).toBe(code);
     },
   );
 
