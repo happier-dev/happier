@@ -218,12 +218,14 @@ export function useComposerScopePluginPresentation(
     }, [canonicalComposer, exactSessionAddress, params.accountLifetime]);
     const physicalTargetKey = physicalTargetSessionId !== null ? `session:${physicalTargetSessionId}` : 'app';
     const resourceContextKey = React.useMemo(() => JSON.stringify(params.resourceContext), [params.resourceContext]);
+    // Deferred sections can expand this generation's plugin map. Only the
+    // admitted physical catalog carries surface renderer and custody changes.
     const scopeAbort = React.useMemo(() => new AbortController(), [
         params.accountLifetime,
         params.contributorPluginId,
         params.machineId,
         physicalTargetKey,
-        params.projectionInputs?.pluginProjectionById,
+        params.projectionInputs?.composerSurfaceCatalog,
         params.projectionInputs?.pluginProjectionV2?.generation,
         params.projectionPhase,
         resourceContextKey,

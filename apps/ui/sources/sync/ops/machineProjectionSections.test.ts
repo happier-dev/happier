@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { PluginProjectionV2Schema, buildDeferredDaemonProjectionSections, DAEMON_PROJECTION_SECTION_FRAME_BYTES, DaemonProjectionSectionBodyResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { countTransportRequests } from '@/dev/testkit/performance/counts';
 import { InvalidDaemonProjectionSection, packSectionReadIncludeDigests, readDeferredProjection } from './machineProjectionSections';
+import 'fake-indexeddb/auto';
+import { openDaemonProjectionSectionStore } from './machineProjectionSectionStore';
+import { COMPOSER_HOST_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 
 // Count probes at the hashing engines; both keep their real behaviour.
 const hashing = vi.hoisted(() => ({ noble: 0, platform: 0, scramble: false }));
@@ -26,6 +29,27 @@ vi.mock('@/platform/digest', async importOriginal => {
 const READS_FOR_COLD_CATALOGUE = 31;
 
 describe('deferred Machine projection demand', () => {
+    it('restores the same Composer families from the device store as from a cold read', async () => {
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 7,
+            installedPackagesById: { 'happier.triage': { id: 'happier.triage', displayName: 'Triage', enabled: true,
+                source: { kind: 'local', locator: '/plugins/triage' } } },
+            familiesById: { composerControls: { family: 'composerControls', entriesById: {
+                'happier.triage/entries': { id: 'happier.triage/entries', pluginId: 'happier.triage',
+                    identity: { pluginId: 'happier.triage', localId: 'entries' }, occurrenceId: 'triage:7',
+                    definition: { id: 'entries', label: 'PRs & Issues', icon: 'preview', interaction: { kind: 'action', action: 'entries' } } },
+            } } },
+        });
+        const built = buildDeferredDaemonProjectionSections({ protocolVersion: 1, projectionDigest: 'a'.repeat(64), projection }, { bindingOverlay: true });
+        const store = openDaemonProjectionSectionStore({ serverId: 'composer-reload', accountId: 'account' }, 'machine')!;
+        const cold = await readDeferredProjection({ manifest: built.describe(COMPOSER_HOST_PROJECTION_SECTIONS), sections: COMPOSER_HOST_PROJECTION_SECTIONS,
+            held: new Map(), store, read: async (digest, offset, peers) => built.read(digest, offset, peers) });
+        expect(cold.projection.familiesById.composerControls).toEqual(projection.familiesById.composerControls);
+        const read = vi.fn(async (digest: string, offset: number, peers: readonly string[]) => built.read(digest, offset, peers));
+        const warm = await readDeferredProjection({ manifest: built.manifest, sections: COMPOSER_HOST_PROJECTION_SECTIONS,
+            held: new Map(), store, read });
+        expect(warm.projection.familiesById).toEqual(cold.projection.familiesById);
+        expect(read).not.toHaveBeenCalled();
+    });
     it('reassembles browser sections on separate idle turns without publishing a partial answer', async () => {
         const projection = PluginProjectionV2Schema.parse({
             v: 2, generation: 7, installedPackagesById: {

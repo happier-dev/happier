@@ -267,7 +267,7 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
     });
 
     it('reloads the Account\'s unchanged catalogue sections from the device and forgets them on Account switch and sign-out', async () => {
-        const { loadDaemonMergedProjectionCacheEntry } = await import('./loadDaemonMergedProjectionInputs');
+        const { loadDaemonMergedProjectionCacheEntry, readCachedDaemonMergedProjectionCacheEntry } = await import('./loadDaemonMergedProjectionInputs');
         const { forgetPluginAccountAvailabilityArtifacts } = await import('@/sync/domains/plugins/availability/projection');
         // The browser's IndexedDB is the device boundary; this page has one.
         const { IDBFactory } = await import('fake-indexeddb');
@@ -292,14 +292,24 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
                             placementBindings: [], execution: { target: 'daemon' }, dangerLevel: 'safe', available: true }];
                     }))),
                     agentsById: { codex: { id: 'codex', title: codexTitle }, claude: { id: 'claude', title: 'Claude' } },
+                    familiesById: { composerControls: { family: 'composerControls', entriesById: {
+                        'qa.catalogue-0/entries': { id: 'qa.catalogue-0/entries', pluginId: 'qa.catalogue-0',
+                            identity: { pluginId: 'qa.catalogue-0', localId: 'entries' }, occurrenceId: 'qa.catalogue-0:1',
+                            definition: { id: 'entries', label: 'PRs & Issues', icon: 'preview', interaction: { kind: 'action', action: 'action-0' } } },
+                    } } },
                 } }));
         let current = snapshot(1, 'Codex 1');
         const bodyReads: string[] = [];
         let manifests = 0;
         network.setRpcAckResponder(async request => {
-            const section = (request.payload as Readonly<{ sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] } }>).sectionRead;
+            const payload = request.payload as Readonly<{ knownProjectionDigest?: string; sectionDemand?: readonly string[];
+                sectionRead?: { digest: string; offset: number; includeDigests?: readonly string[] } }>;
+            const section = payload.sectionRead;
             if (section) bodyReads.push(section.digest); else manifests += 1;
-            return { ok: true, result: section ? current.read(section.digest, section.offset, section.includeDigests) : current.manifest };
+            return { ok: true, result: section ? current.read(section.digest, section.offset, section.includeDigests)
+                : payload.knownProjectionDigest === current.manifest.projectionDigest
+                    ? { protocolVersion: 1, unchanged: true, projectionDigest: current.manifest.projectionDigest }
+                    : current.describe(payload.sectionDemand) };
         });
         const reload = async (lifetime: ActiveServerAccountScopeLifetime) => {
             // A page reload drops every in-memory answer and section pool.
@@ -317,6 +327,25 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         expect(await reload(accountA.lifetime)).toMatchObject({ kind: 'ready',
             inputs: { pluginProjectionV2: { agentsById: { codex: { title: 'Codex 1' } } } } });
         expect({ manifests, bodyReads: bodyReads.length }).toEqual({ manifests: 1, bodyReads: 0 });
+        const composer = await loadDaemonMergedProjectionCacheEntry({ ...projectionScope, accountLifetime: accountA.lifetime,
+            sections: (await import('@/sync/domains/plugins/ui/projectionSections')).COMPOSER_HOST_PROJECTION_SECTIONS,
+            reuseFreshReady: true });
+        expect(composer).toMatchObject({ kind: 'ready', inputs: { pluginUiProjection: { composerControlsById: {
+            'qa.catalogue-0/entries': expect.anything(),
+        } } } });
+        clearDaemonMergedProjectionCacheForTests();
+        const { COMPOSER_HOST_PROJECTION_SECTIONS, PLUGIN_UI_SECTIONS, pluginSliceSections } = await import('@/sync/domains/plugins/ui/projectionSections');
+        await loadDaemonMergedProjectionCacheEntry({ ...projectionScope, accountLifetime: accountA.lifetime,
+            sections: ['familiesById.providers', 'familiesById.connectedAccounts'], reuseFreshReady: true });
+        await Promise.all([PLUGIN_UI_SECTIONS, COMPOSER_HOST_PROJECTION_SECTIONS, ['familiesById.providers', 'familiesById.connectedAccounts']].map(sections =>
+            loadDaemonMergedProjectionCacheEntry({ ...projectionScope, accountLifetime: accountA.lifetime, sections, reuseFreshReady: true })));
+        await loadDaemonMergedProjectionCacheEntry({ ...projectionScope, accountLifetime: accountA.lifetime,
+            sections: pluginSliceSections('qa.catalogue-1'), reuseFreshReady: true });
+        const restoredComposer = readCachedDaemonMergedProjectionCacheEntry({ ...projectionScope,
+            sections: COMPOSER_HOST_PROJECTION_SECTIONS });
+        expect(restoredComposer).toMatchObject({ kind: 'ready', inputs: { pluginUiProjection: { composerControlsById: {
+            'qa.catalogue-0/entries': expect.anything(),
+        } } } });
 
         // One changed section: only the reads its new digests need.
         current = snapshot(2, 'Codex 2');

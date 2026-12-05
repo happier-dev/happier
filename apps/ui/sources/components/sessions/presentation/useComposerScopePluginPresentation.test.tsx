@@ -554,7 +554,7 @@ describe('useComposerScopePluginPresentation', () => {
         const {
             PluginSurfaceDestinationNavigationBindingProvider,
         } = await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
-        const openSurface = vi.fn(async () => ({ ok: true as const }));
+        const openSurface = vi.fn<PluginSurfaceOpenHandler>(async () => ({ ok: true as const }));
         const binding = Object.freeze({
             targetKind: 'session' as const,
             openSurface,
@@ -591,9 +591,11 @@ describe('useComposerScopePluginPresentation', () => {
         await renderScreen(<>{hook.getCurrent().beforeComposer}</>);
 
         const hostProps = pluginSurfaceHostSpy.mock.calls.at(-1)?.[0] as Readonly<{
-            composerMount?: Readonly<{ binding?: Readonly<{ openSurface?: unknown }> }>;
+            composerMount?: Readonly<{ binding?: Readonly<{ openSurface?: PluginSurfaceOpenHandler }> }>;
         }>;
-        expect(hostProps.composerMount?.binding?.openSurface).toBe(openSurface);
+        const request = { destination: region.identity, input: { originComposer: { kind: 'session', sessionId: 'session-1' } } };
+        expect(await hostProps.composerMount?.binding?.openSurface?.(request)).toEqual({ ok: true });
+        expect(openSurface.mock.calls[0]?.[0]).toEqual(request);
 
         await hook.unmount();
     });
@@ -784,15 +786,19 @@ describe('useComposerScopePluginPresentation', () => {
         await hook.unmount();
     });
 
-    it.each(['attachment', 'custody'] as const)('keeps Composer presentation ownership only for an unchanged physical catalog (%s)', async updateKind => {
+    it.each(['attachment', 'custody', 'growth', 'generation', 'removal'] as const)('keeps Composer presentation ownership only for an unchanged physical catalog (%s)', async updateKind => {
         const projection = createProjection();
         const initialInputs = publishDaemonMergedProjectionInputs({ projection, composerSurfaceCatalog: [createCatalogEntry()] });
         const updatedProjection = PluginProjectionV2Schema.parse({ ...projection,
+            generation: updateKind === 'generation' ? projection.generation + 1 : projection.generation,
+            ...(updateKind === 'growth' ? { installedPackagesById: { ...projection.installedPackagesById,
+                'qa.deferred': { id: 'qa.deferred', displayName: 'Deferred', enabled: true, source: { kind: 'local', locator: '/plugins/deferred' } },
+            } } : {}),
             familiesById: { ...projection.familiesById, composerAttachments: { family: 'composerAttachments', entriesById: {
                 'acme.compose/issue': { id: 'acme.compose/issue', pluginId: 'acme.compose',
                     identity: { pluginId: 'acme.compose', localId: 'issue' }, occurrenceId: 'generation-1',
                     definition: { id: 'issue', title: 'Issue', icon: 'file', cardinality: 'many', valueSchema: { type: 'object' } } },
-            } } },
+            } }, ...(updateKind === 'removal' ? { composerRegions: undefined, composerControls: undefined } : {}) },
         });
         const catalogEntry = createCatalogEntry();
         const updatedCatalogEntry = updateKind === 'custody' ? DaemonPluginUiComposerSurfaceCatalogEntryV1Schema.parse({
@@ -802,7 +808,7 @@ describe('useComposerScopePluginPresentation', () => {
             },
         }) : catalogEntry;
         const updatedInputs = publishDaemonMergedProjectionInputs({ projection: updatedProjection,
-            composerSurfaceCatalog: [updatedCatalogEntry] }, initialInputs);
+            composerSurfaceCatalog: updateKind === 'removal' ? [] : [updatedCatalogEntry] }, initialInputs);
         let scopeCurrent = true;
         const isScopeCurrent = () => scopeCurrent;
         const hook = await renderHook((projectionInputs: typeof initialInputs) => useComposerScopePluginPresentation({
@@ -822,12 +828,22 @@ describe('useComposerScopePluginPresentation', () => {
             const initialSignal = asSessionActionAdapterPresentation(hook.getCurrent()).scopeSignal;
             const initialAction = asSessionActionAdapterPresentation(hook.getCurrent()).getCurrentActionSnapshot();
             const before = readMount(hook.getCurrent());
+            const retired = vi.fn();
+            const retirement = before.parentLifetime.onRetire(retired);
             const current = await hook.rerender(updatedInputs);
-            const after = readMount(current);
-            expect(asSessionActionAdapterPresentation(current).scopeSignal).toBe(initialSignal);
+            const scopeRetired = updateKind === 'generation' || updateKind === 'custody' || updateKind === 'removal';
+            if (scopeRetired) expect(initialSignal.aborted).toBe(true);
+            else expect(asSessionActionAdapterPresentation(current).scopeSignal).toBe(initialSignal);
+            expect(retired).toHaveBeenCalledTimes(scopeRetired ? 1 : 0);
+            retirement.dispose();
             expect(initialAction?.host.isCurrent?.()).toBe(false);
-            expect(before.parentLifetime.isCurrent()).toBe(updateKind === 'attachment');
-            if (updateKind === 'attachment') expect(after.parentLifetime).toBe(before.parentLifetime);
+            expect(before.parentLifetime.isCurrent()).toBe(updateKind === 'attachment' || updateKind === 'growth');
+            if (updateKind === 'removal') {
+                expect(current.composerRegions).toEqual([]);
+                return;
+            }
+            const after = readMount(current);
+            if (updateKind === 'attachment' || updateKind === 'growth') expect(after.parentLifetime).toBe(before.parentLifetime);
             else expect(after.parentLifetime).not.toBe(before.parentLifetime);
             expect(after.transactionApplier).toBe(before.transactionApplier);
             expect(after.transactionApplier.resolveAttachmentIdentity({ attachmentLocalId: 'issue',
@@ -886,6 +902,7 @@ describe('useComposerScopePluginPresentation', () => {
     });
 
     it('keeps the existing-Session action adapter on the shared current scope', async () => {
+        registerMountedComposer({ kind: 'session', sessionId: 'session-1' });
         const projection = createProjection();
         const pluginProjectionById = createPluginProjectionById();
         const { pluginUiProjection, composerSurfaceCatalog, composerSurfaceActionInputSelectionFacts } = publishDaemonMergedProjectionInputs({ projection, composerSurfaceCatalog: [createCatalogEntry()] });
