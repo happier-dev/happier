@@ -35,12 +35,12 @@ export async function createLocalServicePublicPeopleServer() {
             target: { scheme: 'http', host: '127.0.0.1', port: 42515 }, initialPath: { pathname: '/', search: '' },
             display: { title: 'Web', addressLabel: '127.0.0.1:42515' }, originMode: 'host' };
         const privateRuntime = createLocalServicePreviewRuntime({ tokenSecret: 'fixture-private-preview',
-            publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.example.test' });
+            publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.other.test' });
         const registered = privateRuntime.registerPreview({ resource: preview, accountId: owner.id });
         if (!registered.ok) throw new Error(registered.reasonCode);
         const resolvePreview = privateRuntime.resolvePreview;
         const runtime = createLocalServicePublicRuntime({ publicBaseUrl: 'https://home.example.test',
-            hostOriginBaseDomain: 'preview.example.test', tokenSecret: 'fixture-public-preview', resolvePreview,
+            hostOriginBaseDomain: 'preview.other.test', tokenSecret: 'fixture-public-preview', resolvePreview,
             policy: { enabled: true, allowedModes: ['people', 'secret_link'], maxTtlMs: 600_000,
                 dnsTlsRequired: false, auditRequired: true, rateLimitProfileIds: ['default'] },
             // Audit storage and ingress rate limiting are external host ports;

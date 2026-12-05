@@ -78,7 +78,7 @@ function publicPreviewEnv(): NodeJS.ProcessEnv {
         ...peerMediationGrantSigningEnv(),
         NODE_ENV: "test",
         HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-        HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+        HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
         HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "300000",
@@ -260,7 +260,7 @@ describe("public local-service exposure data plane (composed Fastify)", () => {
             const origin = new URL(body.exposure.publicUrl).origin;
 
             expect(origin).not.toBe("https://app.example.test");
-            expect(origin).toMatch(/^https:\/\/[a-z0-9-]+\.preview\.example\.test$/u);
+            expect(origin).toMatch(/^https:\/\/[a-z0-9-]+\.preview\.other\.test$/u);
             expect(origin).toContain(
                 body.exposure.exposureId.toLowerCase().replace(/[^a-z0-9-]+/gu, "-").slice(0, 63),
             );

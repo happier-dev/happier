@@ -74,7 +74,7 @@ describe('people Service preview share through real routes (SQLite)', () => {
     const upstreamHits: string[] = [];
     const runtime = createLocalServicePublicRuntime({
       publicBaseUrl: 'https://home.example.test',
-      hostOriginBaseDomain: 'preview.example.test',
+      hostOriginBaseDomain: 'preview.other.test',
       tokenSecret: 'fixture-key',
       policy: {
         enabled: true,
@@ -166,7 +166,7 @@ describe('people Service preview share through real routes (SQLite)', () => {
             url: '/v1/local-services/public-admission/people-1',
             ...(headers ? { headers } : {}),
           });
-        const host = 'people-1.preview.example.test';
+        const host = 'people-1.preview.other.test';
         const dataPlane = (cookie?: string) =>
           app.inject({
             method: 'GET',

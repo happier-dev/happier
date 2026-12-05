@@ -1,3 +1,4 @@
+import { getDomain } from 'tldts';
 import type { LocalServicePreviewInitialPathV1, LocalServicePreviewOriginModeV1 } from '@happier-dev/protocol/local/services/preview/v1';
 
 export function readLocalServiceRequestHostname(headers: Record<string, unknown> | undefined): string | null {
@@ -124,13 +125,23 @@ export function resolveLocalServiceHostOriginConfiguration(input: Readonly<{
     if (!baseDomain) {
         return { ok: false, reasonCode: "host_origin_unavailable" };
     }
-    if (!isSecurePreviewUrl(publicBase)) {
+    const homeLoopback = isLocalServicePreviewLocalhostHostname(publicBase.hostname) || publicBase.hostname === "127.0.0.1";
+    if (!isSecurePreviewUrl(publicBase) && !homeLoopback) {
         return { ok: false, reasonCode: "https_required" };
     }
     const previewBase = new URL(publicBase.origin);
     previewBase.hostname = baseDomain;
     if (!isSecurePreviewUrl(previewBase)) {
         return { ok: false, reasonCode: "https_required" };
+    }
+    const previewLoopback = isLocalServicePreviewLocalhostHostname(previewBase.hostname);
+    if (!homeLoopback || !previewLoopback) {
+        const options = { allowPrivateDomains: true };
+        const previewDomain = getDomain(previewBase.hostname, options);
+        const homeDomain = getDomain(publicBase.hostname, options);
+        if (!homeDomain || !previewDomain || previewLoopback || homeDomain === previewDomain) {
+            return { ok: false, reasonCode: "host_origin_unavailable" };
+        }
     }
     return { ok: true, previewBase, publicOrigin: publicBase.origin };
 }

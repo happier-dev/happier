@@ -159,7 +159,7 @@ describe("local services server feature resolver", () => {
     it("carries the same unmet signing prerequisite onto the public exposure node", () => {
         const payload = resolveServerFeaturePayload({
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "300000",
@@ -184,7 +184,7 @@ describe("local services server feature resolver", () => {
         expect(readServerEnabledBit(noHost, 'localServices.publicPreview')).toBe(false);
         expect(readServerEnabledBit(noHost, 'localServices.temporaryPreview')).toBe(true);
         expect(readServerEnabledBit(noHost, 'localServices.temporaryPreview.quickTunnel')).toBe(true);
-        const withHost = resolveServerFeaturePayload({ ...env, HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.example.test' }, serverFeatureRegistry);
+        const withHost = resolveServerFeaturePayload({ ...env, HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.other.test' }, serverFeatureRegistry);
         expect(readServerEnabledBit(withHost, 'localServices.temporaryPreview')).toBe(true);
         expect(readServerEnabledBit(withHost, 'localServices.temporaryPreview.quickTunnel')).toBe(false);
         const optedOut = resolveServerFeaturePayload({ ...env, HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: '0' }, serverFeatureRegistry);
@@ -192,7 +192,7 @@ describe("local services server feature resolver", () => {
     });
 
     it.each([
-        { publicBaseUrl: "https://app.example.test", domain: "preview.example.test" },
+        { publicBaseUrl: "https://app.example.test", domain: "preview.other.test" },
         { publicBaseUrl: "http://home.localhost:8181", domain: "localhost" },
         { publicBaseUrl: "http://preview.localhost:8181", domain: "localhost" },
     ])("enables configured public exposure on an admitted origin ($publicBaseUrl)", ({ publicBaseUrl, domain }) => {
@@ -227,7 +227,7 @@ describe("local services server feature resolver", () => {
     it("does not enable public exposure without configured deployment dependencies", () => {
         const payload = resolveServerFeaturePayload({
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "300000",
@@ -277,7 +277,7 @@ describe("local services server feature resolver", () => {
         const payload = resolveServerFeaturePayload({
             NODE_ENV: "production",
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "300000",
@@ -329,7 +329,7 @@ describe("local services server feature resolver", () => {
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "300000",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__HOST_ORIGIN_BASE_DOMAIN: "preview.example.test",
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__HOST_ORIGIN_BASE_DOMAIN: "preview.other.test",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__AUDIT_SINK: "jsonl_file",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__AUDIT_LOG_PATH: "/var/log/happier/public-preview-audit.jsonl",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_PROFILE_IDS: "default",
@@ -414,7 +414,7 @@ describe("local services server feature resolver", () => {
             ...grantSigningEnv(),
             NODE_ENV: "production",
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "300000",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__AUDIT_SINK: "jsonl_file",
@@ -458,7 +458,7 @@ describe("local services server feature resolver", () => {
         const payload = resolveServerFeaturePayload({
             NODE_ENV: "production",
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "300000",
@@ -480,7 +480,7 @@ describe("local services server feature resolver", () => {
             ...grantSigningEnv(),
             HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
             // S-3: an isolated exposure origin is a hard prerequisite for enabling public preview.
-            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
             HAPPIER_PUBLIC_SERVER_URL: "https://app.example.test",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
             HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",

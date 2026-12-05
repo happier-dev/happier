@@ -333,7 +333,9 @@ For an HTTPS Home at `home.example.com`, set the preview base to a domain such
 as `preview.example.net`. Point wildcard DNS for `*.preview.example.net` to
 your reverse proxy and serve a TLS certificate that covers that wildcard. Preserve
 the original `Host` header and forward WebSocket upgrades to the Home server.
-Keep the server-routed machine tunnel enabled as described above.
+Keep the server-routed machine tunnel enabled as described above. For local
+development, an HTTP Home on `localhost` or `127.0.0.1` may use `localhost`
+as the preview base. Preview hostnames still receive a resource-specific prefix.
 
 After setup, open a preview and verify its generated hostname resolves, presents
 a trusted certificate, and loads the service. If the service uses WebSockets,

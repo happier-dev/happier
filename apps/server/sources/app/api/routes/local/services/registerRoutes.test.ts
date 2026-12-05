@@ -56,7 +56,7 @@ const ROUTE_WEBSOCKET_KEY = "client-key";
 const VALID_ROUTE_WEBSOCKET_ACCEPT = "3JXE6q0TVDdbiIJlVyvPfGkLkho=";
 
 function createRegisteredPreviewRuntime() {
-    const runtime = createLocalServicePreviewRuntime({ tokenSecret: 'test-secret', publicBaseUrl: 'https://app.happier.test', hostOriginBaseDomain: 'preview.happier.test' });
+    const runtime = createLocalServicePreviewRuntime({ tokenSecret: 'test-secret', publicBaseUrl: 'https://app.happier.test', hostOriginBaseDomain: 'preview.other.test' });
     const registered = runtime.registerPreview({ resource: preview, accountId: 'user_1' });
     if (!registered.ok) throw new Error(registered.reasonCode);
     return runtime;
@@ -421,7 +421,7 @@ describe("local service API route composition", () => {
         mod.registerLocalServiceRoutes(app as never, {
             env: {
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
                 HAPPIER_PUBLIC_SERVER_URL: "https://app.happier.test",
                 HANDY_MASTER_SECRET: "master-secret",
             } as NodeJS.ProcessEnv,
@@ -441,12 +441,12 @@ describe("local service API route composition", () => {
         }));
         expect(reply.send).toHaveBeenCalledWith(expect.objectContaining({
             resource: { ...preview, originMode: "host" },
-            accessUrl: expect.stringContaining("https://preview-1.preview.example.test/?previewToken="),
+            accessUrl: expect.stringContaining("https://preview-1.preview.other.test/?previewToken="),
         }));
     });
 
     it.each([
-        { publicServerUrl: "https://app.happier.test:8443", domain: "preview.example.test" },
+        { publicServerUrl: "https://app.happier.test:8443", domain: "preview.other.test" },
         { publicServerUrl: "http://home.localhost:8181", domain: "localhost" },
         { publicServerUrl: "http://preview.localhost:8181", domain: "localhost" },
     ])("revokes public exposures through the composed shared runtime ($publicServerUrl)", async ({ publicServerUrl, domain }) => {
@@ -558,7 +558,7 @@ describe("local service API route composition", () => {
             env: {
                 ...peerMediationGrantSigningEnv(),
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link,authenticated",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "60000",
@@ -642,7 +642,7 @@ describe("local service API route composition", () => {
             env: {
                 ...peerMediationGrantSigningEnv(),
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "60000",
@@ -723,7 +723,7 @@ describe("local service API route composition", () => {
                 NODE_ENV: "production",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "60000",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__DNS_TLS_REQUIRED: "0",
@@ -785,7 +785,7 @@ describe("local service API route composition", () => {
                 env: {
                     ...peerMediationGrantSigningEnv(),
                     HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-                    HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+                    HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
                     HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
                     HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
                     HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "60000",
@@ -842,7 +842,7 @@ describe("local service API route composition", () => {
                 ? new URL(exposureResponse.exposure.publicUrl).searchParams.get("publicToken")
                 : null;
             expect(exposureId).toBeTypeOf("string");
-            expect(exposureResponse?.exposure?.publicUrl).toMatch(/^https:\/\/[a-z0-9-]+\.preview\.example\.test\//u);
+            expect(exposureResponse?.exposure?.publicUrl).toMatch(/^https:\/\/[a-z0-9-]+\.preview\.other\.test\//u);
             expect(publicToken).toBeTypeOf("string");
 
             const apiHostReply = createReplyStub();
@@ -932,7 +932,7 @@ describe("local service API route composition", () => {
                     ...peerMediationGrantSigningEnv(),
                     NODE_ENV: "production",
                     HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-                    HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+                    HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
                     HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
                     HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
                     HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "60000",
@@ -999,7 +999,7 @@ describe("local service API route composition", () => {
             env: {
                 ...peerMediationGrantSigningEnv(),
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ENABLED: "1",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOWED_MODES: "secret_link",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__MAX_TTL_MS: "60000",
@@ -1095,7 +1095,7 @@ describe("local service API route composition", () => {
         mod.registerLocalServiceRoutes(app as never, {
             env: {
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
                 HAPPIER_PUBLIC_SERVER_URL: "https://app.happier.test",
                 HANDY_MASTER_SECRET: "master-secret",
             } as NodeJS.ProcessEnv,
@@ -1116,7 +1116,7 @@ describe("local service API route composition", () => {
             app,
             previewToken: previewToken!,
             path: "index.html",
-            previewHost: "preview-1.preview.example.test",
+            previewHost: "preview-1.preview.other.test",
         });
 
         const dataReply = createReplyStub();
@@ -1124,7 +1124,7 @@ describe("local service API route composition", () => {
             method: "GET",
             params: { "*": "index.html" },
             query: { vite: "1" },
-            headers: { host: "preview-1.preview.example.test", cookie: previewCookie },
+            headers: { host: "preview-1.preview.other.test", cookie: previewCookie },
         }, dataReply);
 
         expect(openTunnel).toHaveBeenCalledWith({
@@ -1163,7 +1163,7 @@ describe("local service API route composition", () => {
         mod.registerLocalServiceRoutes(app as never, {
             env: {
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
                 HAPPIER_PUBLIC_SERVER_URL: "https://app.happier.test",
                 HANDY_MASTER_SECRET: "master-secret",
             } as NodeJS.ProcessEnv,
@@ -1183,7 +1183,7 @@ describe("local service API route composition", () => {
             app,
             previewToken: previewToken!,
             path: "index.html",
-            previewHost: "preview-1.preview.example.test",
+            previewHost: "preview-1.preview.other.test",
         });
 
         const dataReply = createReplyStub();
@@ -1191,7 +1191,7 @@ describe("local service API route composition", () => {
             method: "GET",
             params: { "*": "index.html" },
             query: { vite: "1" },
-            headers: { host: "preview-1.preview.example.test", cookie: previewCookie },
+            headers: { host: "preview-1.preview.other.test", cookie: previewCookie },
         }, dataReply);
 
         expect(emitted.map((event) => event.kind)).toEqual([
@@ -1234,7 +1234,7 @@ describe("local service API route composition", () => {
         mod.registerLocalServiceRoutes(app as never, {
             env: {
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.happier.test",
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
                 HAPPIER_PUBLIC_SERVER_URL: "https://app.happier.test",
                 HANDY_MASTER_SECRET: "master-secret",
             } as NodeJS.ProcessEnv,
@@ -1308,7 +1308,7 @@ describe("local service API route composition", () => {
         mod.registerLocalServiceRoutes(app as never, {
             env: {
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.example.test",
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
                 HAPPIER_PUBLIC_SERVER_URL: "https://app.happier.test",
                 HANDY_MASTER_SECRET: "master-secret",
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: "true",
@@ -1333,7 +1333,7 @@ describe("local service API route composition", () => {
             app,
             previewToken: previewToken!,
             path: "index.html",
-            previewHost: "preview-1.preview.example.test",
+            previewHost: "preview-1.preview.other.test",
         });
 
         const dataReply = createReplyStub();
@@ -1341,7 +1341,7 @@ describe("local service API route composition", () => {
             method: "GET",
             params: { "*": "index.html" },
             query: {},
-            headers: { host: "preview-1.preview.example.test", cookie: previewCookie },
+            headers: { host: "preview-1.preview.other.test", cookie: previewCookie },
         }, dataReply);
 
         expect(relay.createRelayTransport).toHaveBeenCalledWith({ accountId: "user_1" });
@@ -1378,7 +1378,7 @@ describe("local service API route composition", () => {
         mod.registerLocalServiceRoutes(app as never, {
             env: {
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
-                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.happier.test",
+                HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
                 HAPPIER_PUBLIC_SERVER_URL: "https://app.happier.test",
                 HANDY_MASTER_SECRET: "master-secret",
                 [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: "true",
@@ -1451,9 +1451,9 @@ describe("local service API route composition", () => {
 
     // Loopback DNS names retain the same Secure/Partitioned cookie contract as HTTPS.
     it.each([
-        { name: "https deployment", publicServerUrl: "https://app.happier.test:8443", domain: "preview.example.test", expectedOrigin: "https://preview-1.preview.example.test:8443" },
+        { name: "https deployment", publicServerUrl: "https://app.happier.test:8443", domain: "preview.other.test", expectedOrigin: "https://preview-1.preview.other.test:8443" },
         { name: "loopback HTTP deployment", publicServerUrl: "http://home.localhost:8181", domain: "preview.localhost", expectedOrigin: "http://preview-1.preview.localhost:8181" },
-        { name: "remote HTTP deployment", publicServerUrl: "http://app.happier.test", domain: "preview.example.test", expectedOrigin: null },
+        { name: "remote HTTP deployment", publicServerUrl: "http://app.happier.test", domain: "preview.other.test", expectedOrigin: null },
     ])("requires an isolated secure preview origin on an $name", async ({ publicServerUrl, domain, expectedOrigin }) => {
         const mod = await loadLocalServiceRoutesModule();
         expect(mod?.registerLocalServiceRoutes).toBeTypeOf("function");

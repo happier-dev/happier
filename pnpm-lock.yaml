@@ -1261,6 +1261,9 @@ importers:
       socket.io-client:
         specifier: ^4.8.1
         version: 4.8.3(supports-color@8.1.1)
+      tldts:
+        specifier: 6.1.86
+        version: 6.1.86
       tmp:
         specifier: ^0.2.6
         version: 0.2.7

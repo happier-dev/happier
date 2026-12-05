@@ -28,7 +28,7 @@ describe("local service public exposure runtime", () => {
     it('recreates an individual people share after individual and Team revocations', () => {
         let exposureIndex = 0;
         const runtime = createLocalServicePublicRuntime({
-            publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.example.test',
+            publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.other.test',
             tokenSecret: 'fixture-key',
             policy: { enabled: true, allowedModes: ['people'], maxTtlMs: 600_000,
                 maxConcurrentExposures: 1, dnsTlsRequired: false, auditRequired: true,
@@ -64,7 +64,7 @@ describe("local service public exposure runtime", () => {
         // The publisher is the socket transport boundary; exposure lifecycle remains real.
         const onExposureChanged = vi.fn();
         const runtime = createLocalServicePublicRuntime({
-            publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.example.test',
+            publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.other.test',
             tokenSecret: 'fixture-key',
             policy: { enabled: true, allowedModes: ['secret_link'], maxTtlMs: 60_000,
                 dnsTlsRequired: false, auditRequired: true, rateLimitProfileIds: ['default'] },
@@ -89,7 +89,7 @@ describe("local service public exposure runtime", () => {
     it('creates the minimum positive TTL from one issuance timestamp when the clock advances', () => {
         let now = 1_000;
         const runtime = createLocalServicePublicRuntime({
-            publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.example.test',
+            publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.other.test',
             tokenSecret: 'fixture-key',
             policy: { enabled: true, allowedModes: ['secret_link'], maxTtlMs: 60_000,
                 dnsTlsRequired: false, auditRequired: true, rateLimitProfileIds: ['default'] },
@@ -110,7 +110,7 @@ describe("local service public exposure runtime", () => {
             const closed: string[] = [];
             let closedBeforeAudit = false;
             const runtime = createLocalServicePublicRuntime({
-                publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.example.test',
+                publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.other.test',
                 policy: { enabled: true, allowedModes: ['public'], maxTtlMs: ttlMs,
                     dnsTlsRequired: false, auditRequired: true, rateLimitProfileIds: ['default'] },
                 allowTestDevAuditSink: true, checkRateLimit: () => true,
@@ -152,7 +152,7 @@ describe("local service public exposure runtime", () => {
         const serviceTarget = { kind: 'managed_service' as const, machineId: preview.machineId, managedServiceId: 'actual-instance', cwd: '/workspace/app',
             declaration: { workspaceRefId: 'workspace_1', selection: { kind: 'manifest' as const, name: 'web' } } };
         const native = { ...preview, sessionId: undefined, owner: { kind: 'user' as const, id: 'starter' }, serviceTarget };
-        const runtime = createLocalServicePublicRuntime({ publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.example.test',
+        const runtime = createLocalServicePublicRuntime({ publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.other.test',
             tokenSecret: 'public-secret', policy: { enabled: true, allowedModes: ['secret_link'], maxTtlMs: 60_000,
                 dnsTlsRequired: false, auditRequired: true, rateLimitProfileIds: ['default'] }, nowMs: () => 1_000,
             generateExposureId: () => 'actual-public', allowTestDevAuditSink: true,
@@ -172,7 +172,7 @@ describe("local service public exposure runtime", () => {
             declaration: { workspaceRefId: 'workspace_1', selection: { kind: 'manifest' as const, name: 'web' } } };
         const native = { ...preview, sessionId: undefined, owner: { kind: 'user' as const, id: 'starter' }, serviceTarget };
         let exposureIndex = 0;
-        const runtime = createLocalServicePublicRuntime({ publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.example.test',
+        const runtime = createLocalServicePublicRuntime({ publicBaseUrl: 'https://home.example.test', hostOriginBaseDomain: 'preview.other.test',
             tokenSecret: 'public-secret', policy: { enabled: true, allowedModes: ['secret_link', 'public'], maxTtlMs: 60_000, maxConcurrentExposures: 2,
                 dnsTlsRequired: false, auditRequired: true, rateLimitProfileIds: ['default'] }, nowMs: () => 1_000,
             generateExposureId: () => `public_${++exposureIndex}`, allowTestDevAuditSink: true,
@@ -210,7 +210,7 @@ describe("local service public exposure runtime", () => {
 
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -248,7 +248,7 @@ describe("local service public exposure runtime", () => {
                 machineId: "machine_1",
                 mode: "secret_link",
                 state: "active",
-                publicUrl: "https://public-preview-1.preview.example.test/v1/local-services/public/public_preview_1?publicToken=secret_token_1",
+                publicUrl: "https://public-preview-1.preview.other.test/v1/local-services/public/public_preview_1?publicToken=secret_token_1",
                 issuedAt: 1_000,
                 expiresAt: 61_000,
                 auditEventIds: ["audit_create_1"],
@@ -275,7 +275,7 @@ describe("local service public exposure runtime", () => {
         let tokenIndex = 0;
         return createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: { enabled: true, allowedModes: ["people"], maxTtlMs: 60_000, dnsTlsRequired: false,
                 auditRequired: true, rateLimitProfileIds: ["default"] },
@@ -304,7 +304,7 @@ describe("local service public exposure runtime", () => {
         if (!created.ok) throw new Error(created.reasonCode);
         expect(created.exposure).toMatchObject({ mode: "people", audience: [{ kind: "account", accountId: "viewer_b" }],
             publicUrl: "https://app.happier.test/preview-link/public_preview_1" });
-        expect(runtime.resolveExposureByHost("public-preview-1.preview.example.test")?.exposureId).toBe("public_preview_1");
+        expect(runtime.resolveExposureByHost("public-preview-1.preview.other.test")?.exposureId).toBe("public_preview_1");
         expect(runtime.resolveExposureByHost("app.happier.test")).toBeNull();
 
         // Without an admission there is no cookie the data plane accepts.
@@ -314,7 +314,7 @@ describe("local service public exposure runtime", () => {
         const admitted = await runtime.admitViewer({ exposureId: "public_preview_1", viewerAccountId: "viewer_b" });
         if (!admitted.ok) throw new Error(admitted.reasonCode);
         const admissionUrl = new URL(admitted.admissionUrl);
-        expect(admissionUrl.origin).toBe("https://public-preview-1.preview.example.test");
+        expect(admissionUrl.origin).toBe("https://public-preview-1.preview.other.test");
         const admissionToken = admissionUrl.searchParams.get("publicToken");
         expect(runtime.validateAccess({ exposureId: "public_preview_1", rawToken: admissionToken, clientKey: "b" }))
             .toEqual({ ok: false, reasonCode: "admission_required" });
@@ -371,7 +371,7 @@ describe("local service public exposure runtime", () => {
         let exposureIndex = 0;
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -439,7 +439,7 @@ describe("local service public exposure runtime", () => {
                 expect.objectContaining({
                     exposureId: "public_preview_1",
                     previewId: "preview_1",
-                    publicUrl: "https://public-preview-1.preview.example.test/v1/local-services/public/public_preview_1?publicToken=secret_token_1",
+                    publicUrl: "https://public-preview-1.preview.other.test/v1/local-services/public/public_preview_1?publicToken=secret_token_1",
                 }),
             ],
             diagnostics: [],
@@ -454,7 +454,7 @@ describe("local service public exposure runtime", () => {
 
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             policy: {},
             nowMs: () => 1_000,
             checkRateLimit: () => true,
@@ -481,7 +481,7 @@ describe("local service public exposure runtime", () => {
 
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -515,7 +515,7 @@ describe("local service public exposure runtime", () => {
 
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -550,7 +550,7 @@ describe("local service public exposure runtime", () => {
 
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -590,7 +590,7 @@ describe("local service public exposure runtime", () => {
         let auditWrites = 0;
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -645,7 +645,7 @@ describe("local service public exposure runtime", () => {
         let auditWrites = 0;
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -701,7 +701,7 @@ describe("local service public exposure runtime", () => {
 
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -753,7 +753,7 @@ describe("local service public exposure runtime", () => {
         const auditIds = ["audit_create_1", "audit_denied_1", "audit_rate_limit_1", "audit_denied_2"];
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -833,7 +833,7 @@ describe("local service public exposure runtime", () => {
         let rateLimitChecks = 0;
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -902,7 +902,7 @@ describe("local service public exposure runtime", () => {
 
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -956,7 +956,7 @@ describe("local service public exposure runtime", () => {
         let exposureIndex = 0;
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -1012,7 +1012,7 @@ describe("local service public exposure runtime", () => {
         const auditIds = ["audit_create_1", "audit_revoke_1", "audit_denied_1"];
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -1071,7 +1071,7 @@ describe("local service public exposure runtime", () => {
         const auditIds = ["audit_create_1", "audit_access_1", "audit_denied_1"];
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -1140,7 +1140,7 @@ describe("local service public exposure runtime", () => {
         let resolvedPreview: LocalServicePreviewResourceV1 | null = preview;
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -1215,7 +1215,7 @@ describe("local service public exposure runtime", () => {
         const auditIds = ["audit_create_1", "audit_expire_1", "audit_denied_1", "audit_denied_2"];
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -1285,7 +1285,7 @@ describe("local service public exposure runtime", () => {
         let nowMs = 1_000;
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -1362,7 +1362,7 @@ describe("local service public exposure runtime", () => {
         const auditEvents: unknown[] = [];
         const runtime = mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -1417,7 +1417,7 @@ describe("local service public exposure runtime", () => {
     ) {
         return mod.createLocalServicePublicRuntime({
             publicBaseUrl: "https://preview.happier.test",
-            hostOriginBaseDomain: "preview.example.test",
+            hostOriginBaseDomain: "preview.other.test",
             tokenSecret: "public-secret",
             policy: {
                 enabled: true,
@@ -1457,7 +1457,7 @@ describe("local service public exposure runtime", () => {
         expect(isolated.ok).toBe(true);
         if (!isolated.ok) return;
         const exposureOrigin = new URL(isolated.exposure.publicUrl).origin;
-        expect(exposureOrigin).toBe("https://public-preview-1.preview.example.test");
+        expect(exposureOrigin).toBe("https://public-preview-1.preview.other.test");
         expect(exposureOrigin).not.toBe(new URL("https://preview.happier.test").origin);
 
         for (const overrides of [
