@@ -10,7 +10,8 @@ import { listCurrentAccountMachines } from '@/api/machine/resolveCurrentAccountM
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
-import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { createDaemonMachineIrohRuntime } from '@/daemon/peer/iroh/daemonMachineIrohRuntime';
 import { awaitMachineCarrierTunnelOpen, machineCarrierUnavailableError } from '@/daemon/peer/iroh/machineCarrier';
 import { verifyDirectRouteGrantV2 } from '@/daemon/peer/mediation/verifyDirectRouteGrant';
@@ -44,14 +45,20 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
   serverId: string;
   serverIdentityId?: string;
   serverApiUrl: string;
+  accountId?: string;
+  serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
   executeAction: (actionId: FilesystemTransferActionId | 'daemon.filesystem.copy' | 'action.operations.get', input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
   signal?: AbortSignal;
   deploymentArchive?: DeploymentArchiveTransferAuthorityForHost;
 }>) {
   const serverIdentityId = input.serverIdentityId ?? await resolveServerProfileHomeIdentityId(input.serverId);
-  const [profile, features] = await runWithServerHttpBaseUrl(input.serverApiUrl, () => Promise.all([
-    fetchAccountProfile({ token: input.credentials.token, projection: 'self', ...(input.signal ? { signal: input.signal } : {}) }),
-    fetchServerFeaturesSnapshot({ serverUrl: input.serverApiUrl, token: input.credentials.token, ...(input.signal ? { signal: input.signal } : {}) }),
+  const held = input.serverFeaturesSnapshot;
+  const [accountId, features] = await runWithServerHttpBaseUrl(input.serverApiUrl, () => Promise.all([
+    input.accountId ?? readAccountIdFromToken(input.credentials.token)
+      ?? fetchAccountProfile({ token: input.credentials.token, projection: 'self', signal: input.signal }).then(profile => profile.id),
+    held?.status === 'ready' && held.provenance === 'authenticated'
+      && serverIdentityId && readServerIdentityIdFromFeaturesSnapshot(held) === serverIdentityId
+      ? held : fetchServerFeaturesSnapshot({ serverUrl: input.serverApiUrl, token: input.credentials.token, signal: input.signal }),
   ]));
   if (features.status !== 'ready' || features.provenance !== 'authenticated') throw new Error('Authenticated finite transfer trust is unavailable');
   const trustRoots = features.features.capabilities.machines.peerMediation.grantSigningKeys;
@@ -82,7 +89,7 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
         signal?.throwIfAborted();
       };
       await assertCurrent();
-      const minted = await mintFiniteAccountClientTransferHandshake({ accountId: profile.id, machineId: request.targetMachineId,
+      const minted = await mintFiniteAccountClientTransferHandshake({ accountId, machineId: request.targetMachineId,
         randomBytes: length => new Uint8Array(randomBytes(length)), signal,
         resolveInitiatorEndpointId: async () => runtime.endpoint.endpointId,
         readTargetEndpoint: async () => {
@@ -129,7 +136,7 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
       });
       const handshake = minted.handshake;
       const verified = verifyDirectRouteGrantV2({ grant: handshake.grant, proof: handshake.proof, trustRoots, nowMs: Date.now(),
-        expected: { accountId: profile.id, machineId: request.targetMachineId, flowKind: 'bounded_transfer', routeKind: 'iroh_peer',
+        expected: { accountId, machineId: request.targetMachineId, flowKind: 'bounded_transfer', routeKind: 'iroh_peer',
           endpointFingerprint: minted.endpoint.endpointId, iroh: { initiator: handshake.initiator, target: handshake.target, operationKind: 'finite_transfer' } } });
       if (!verified.valid) throw new Error(verified.reasonCode);
       await assertCurrent();

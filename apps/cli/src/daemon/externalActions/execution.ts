@@ -707,6 +707,7 @@ resolveServerFeaturesSnapshot?: () =>
           // requester's source projection, never the controller's Account keys.
           credentials: params.credentials,
           credentialProfileId: params.serverId,
+          resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
           resolveRequesterIdentity: async context => apiMachineForSessions
             ? await apiMachineForSessions.resolveDeploymentSourceRequesterIdentity(context)
             : { kind: 'unknown', reason: 'requester_authority_unavailable' },

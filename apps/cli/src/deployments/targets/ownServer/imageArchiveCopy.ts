@@ -28,6 +28,9 @@ const refuse = (code: string, cause?: ActionExecuteFailure): never => { throw Ob
  * Profile identity is a proved transport adapter; archive provenance stays Home-scoped. */
 export function createDeploymentImageArchiveCopyForHost(host: Readonly<{
     credentials: StoredCredentials; credentialProfileId: string; serverId: string;
+    finiteTransferAccountId?: string;
+    resolveServerFeaturesSnapshot?: () => Promise<import('@/features/serverFeaturesClient').CliServerFeaturesSnapshot | undefined>
+        | import('@/features/serverFeaturesClient').CliServerFeaturesSnapshot | undefined;
     serverHttpBaseUrl: string; machineId: string; installationId: string; deploymentRoot: string;
 }>): (request: DeploymentImageArchiveCopyRequest) => Promise<ReceivedNativeComposeImageArchive> {
     return async request => {
@@ -73,7 +76,9 @@ export function createDeploymentImageArchiveCopyForHost(host: Readonly<{
             sha256: request.archive.sha256, destination: request.destination, signal: request.signal, assertCurrent });
         const executor = createCliActionExecutorFromCredentials({ credentials: host.credentials, readCredentials: async () => host.credentials,
             serverId: target.fixedServer.serverId, serverIdentityId: host.serverId, serverApiUrl: target.fixedServer.serverApiUrl,
-            machineId: host.machineId, externalActionMachineInstallationId: identity.installationId,
+            machineId: host.machineId, finiteTransferAccountId: host.finiteTransferAccountId,
+            resolveServerFeaturesSnapshot: host.resolveServerFeaturesSnapshot,
+            externalActionMachineInstallationId: identity.installationId,
             externalActionMachineRequestPrivateKey: identity.privateKey });
         const result = await executor.executeDeploymentChildFilesystemAction({ actionId: 'daemon.filesystem.copy',
             input: { kind: 'target_copy', source: { serverId: target.fixedServer.serverId,

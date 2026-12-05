@@ -29,6 +29,8 @@ export function registerDaemonDeploymentChildRpcHandler(registrar: RpcHandlerReg
     resolveRequesterRuntime(ingress: RpcHandlerContext): Promise<AdmittedRequesterAccountReadRuntime | null>;
     resolveProjectRuntime?: (ingress: RpcHandlerContext) => Promise<import('@/workspaces/projectSetup/projectFiniteAction').ProjectFiniteActionRuntime | null>;
     resolveInstalledRuntime(signal: AbortSignal, accountId: string): Promise<InstalledRuntime | null>;
+    resolveServerFeaturesSnapshot?: () => Promise<import('@/features/serverFeaturesClient').CliServerFeaturesSnapshot | undefined>
+        | import('@/features/serverFeaturesClient').CliServerFeaturesSnapshot | undefined;
     acquirePluginRuntimeRegistryLease(): Promise<PluginRuntimeRegistryLease>;
     acquireServiceExportForward?: import('./targets/ownServer/ownServerDeploymentHostRuntime').OwnServerDeploymentRuntimeHostInput['acquireServiceExportForward'];
     ensureServiceObservations?: import('@/plugins/runtime/invocation/services/environmentServiceRecovery').EnsureEnvironmentServices;
@@ -150,7 +152,8 @@ export function registerDaemonDeploymentChildRpcHandler(registrar: RpcHandlerReg
                 ensureServiceObservations: host.ensureServiceObservations,
                 acquireServiceExportForward: host.acquireServiceExportForward,
                 resolveRequesterIdentity: host.resolveRequesterIdentity,
-                credentialProfileId: installed.serverId,
+                credentialProfileId: installed.serverId, finiteTransferAccountId: installed.accountId,
+                resolveServerFeaturesSnapshot: host.resolveServerFeaturesSnapshot,
                 serverId: job.input.serverId, serverHttpBaseUrl: installed.serverHttpBaseUrl, machineId: host.machineId,
                 acquirePluginRuntimeRegistryLease: host.acquirePluginRuntimeRegistryLease, assertInstalledCurrent,
                 ...(host.signal ? { signal: host.signal } : {}) }) });

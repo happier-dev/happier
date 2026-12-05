@@ -26,6 +26,7 @@ import { EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER, EXTERNAL_ACTION_EXEC
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
 import { createDeploymentChildRequesterHarness } from '@/testkit/backends/deploymentChildRequesterHarness';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 // Transform the real, lazily imported API graph during collection, not inside
 // the transport contract's test deadline. No API owner is replaced.
 import '@/api/api';
@@ -106,10 +107,13 @@ describe('credentialed deployment archive byte transport', () => {
                 requestId: fixture.root.binding.requestId, method, path, body, deploymentChildExecution: decoded ?? undefined,
                 signature: String(headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER] ?? ''), publicKey: fixture.receiver.publicKey })).toBe(true);
         };
+        const homeReads = { profile: 0, features: 0 };
         vi.spyOn(axios, 'get').mockImplementation(async (url: string, options) => {
             const path = new URL(url).pathname;
-            if (path === '/v1/account/profile') return { status: 200, data: {
-                id: options?.headers?.Authorization === `Bearer ${fixture.ann.token}` ? 'ann' : 'bob' } };
+            if (path === '/v1/account/profile') {
+                homeReads.profile++;
+                return { status: 200, data: { id: options?.headers?.Authorization === `Bearer ${fixture.ann.token}` ? 'ann' : 'bob' } };
+            }
             if (path === '/v2/account/settings') return { status: 200, data: { content: fixture.settingsContent, version: 1 } };
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: fixture.currentness };
             if (path === '/v1/machines' || path === '/v1/machines/holder' || path === `/v1/machines/${fixture.job.machineId}`) {
@@ -130,8 +134,12 @@ describe('credentialed deployment archive byte transport', () => {
         const nativeFetch = globalThis.fetch;
         vi.stubGlobal('fetch', vi.fn(async (...args: Parameters<typeof fetch>) => {
             const [url, init] = args;
-            if (new URL(String(url)).pathname.startsWith('/v1/features')) return Response.json({ features: {}, capabilities: {
-                machines: { peerMediation: { grantSigningKeys: [trustRoot] } } } });
+            if (new URL(String(url)).pathname.startsWith('/v1/features')) {
+                homeReads.features++;
+                return Response.json({ features: {}, capabilities: {
+                    serverIdentity: { serverIdentityId: fixture.homeIdentityId },
+                    machines: { peerMediation: { grantSigningKeys: [trustRoot] } } } });
+            }
             return nativeFetch(url, init);
         }));
         vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
@@ -139,6 +147,7 @@ describe('credentialed deployment archive byte transport', () => {
             paths.push(path);
             expect(path).toBe('/v1/machines/peer/mediation/route-grants');
             proof(options?.headers ?? {}, 'POST', path, body);
+            if (!current) return { status: 403, data: { error: 'action_forbidden' } };
             const request = DirectRouteGrantRequestV2Schema.parse(body);
             const now = Date.now();
             const payload = { v: 2, grantId: 'finite-archive-grant', accountId: 'ann', machineId: request.machineId,
@@ -264,7 +273,10 @@ describe('credentialed deployment archive byte transport', () => {
                 resolveOwnServerDeploymentEnvironmentInstanceIdForHost(fixture.homeIdentityId, fixture.job.input.environmentId),
                 'image-archives', fixture.job.deploymentId);
             const receivingPath = join(receivingArchiveRoot, `${transport.sha256}.tar`);
-            const hostCopy = createDeploymentImageArchiveCopyForHost({ credentials: { ...fixture.ann, credentialProvenance },
+            const features = createServerUrlServerFeaturesSnapshotStore({ serverUrl: fixture.serverHttpBaseUrl, token: fixture.ann.token });
+            await features.refresh();
+            const heldHome = { finiteTransferAccountId: 'ann', resolveServerFeaturesSnapshot: features.getSnapshot };
+            const hostCopy = createDeploymentImageArchiveCopyForHost({ ...heldHome, credentials: { ...fixture.ann, credentialProvenance },
                 credentialProfileId: fixture.profileId, serverId: fixture.homeIdentityId,
                 serverHttpBaseUrl: fixture.serverHttpBaseUrl, machineId: fixture.job.machineId,
                 installationId: fixture.installed.installationId, deploymentRoot: receivingRoot });
@@ -275,10 +287,12 @@ describe('credentialed deployment archive byte transport', () => {
                     rootPath: sourceRoot, path: archivePath } },
                 destination: { rootPath: receivingArchiveRoot, path: receivingPath }, context,
                 signal: context.signal, async assertCurrent() {} } satisfies Parameters<typeof hostCopy>[0];
+            const beforeArchive = { ...homeReads };
             const received = await hostCopy(archiveCopyRequest);
-            expect(received).toEqual({ path: receivingPath, ...transport });
+            expect(received).toMatchObject({ path: receivingPath, ...transport });
             expect(await readFile(receivingPath)).toEqual(bytes);
             expect(boundaryErrors).toEqual([]);
+            expect(homeReads).toEqual(beforeArchive);
             const unadmitted = createCliActionExecutorFromCredentials({ credentials: { ...fixture.ann, credentialProvenance: 'api_token' } });
             expect(await unadmitted.execute('daemon.filesystem.copy', { kind: 'target_copy',
                 source: { serverId: fixture.profileId, machineId: 'holder', rootPath: sourceRoot, path: archivePath },

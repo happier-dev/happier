@@ -3641,6 +3641,7 @@ export class ApiMachineClient {
         executeManagedSnapshot?: import('@/deployments/daemonDeploymentNativeSnapshot').ExecuteManagedNativeSnapshot): void {
         registerDaemonDeploymentChildRpcHandler(this.rpcHandlerManager, {
             machineId: this.machine.id, signal: daemonWorkSignal,
+            resolveServerFeaturesSnapshot: () => this.readObservedServerFeaturesSnapshot(),
             ...(executeManagedSnapshot ? { executeManagedSnapshot } : {}),
             acquireServiceExportForward: this.lifecycleDependencies.acquireServiceExportForward,
             ensureServiceObservations: scope => this.ensureEnvironmentServices(scope),

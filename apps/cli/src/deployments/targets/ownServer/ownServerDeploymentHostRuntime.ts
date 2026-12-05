@@ -80,6 +80,9 @@ export type OwnServerDeploymentRuntimeHostInput = Readonly<{
     resolveRequesterIdentity: import('@/deployments/readDeploymentSourceIntentForHost').DeploymentSourceRequesterIdentityResolver;
     /** Installed daemon profile identity; never inferred from the stable Server id. */
     credentialProfileId?: string;
+    finiteTransferAccountId?: string;
+    resolveServerFeaturesSnapshot?: () => Promise<import('@/features/serverFeaturesClient').CliServerFeaturesSnapshot | undefined>
+        | import('@/features/serverFeaturesClient').CliServerFeaturesSnapshot | undefined;
     serverId: string;
     serverHttpBaseUrl: string;
     machineId: string;
@@ -501,7 +504,8 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                             environmentInstanceId, deploymentId: materializationId,
                             ...(restorationForDeploymentId === undefined ? {} : { restorationForDeploymentId }) }, archive.sha256);
                         return await createDeploymentImageArchiveCopyForHost({ credentials: host.credentials,
-                            deploymentRoot,
+                            deploymentRoot, finiteTransferAccountId: host.finiteTransferAccountId,
+                            resolveServerFeaturesSnapshot: host.resolveServerFeaturesSnapshot,
                             credentialProfileId: host.credentialProfileId, serverId: homeServerIdentityId,
                             serverHttpBaseUrl: host.serverHttpBaseUrl, machineId: host.machineId, installationId: identity.installationId })({
                             archive, destination, context: request.context, signal: copySignal, assertCurrent: assertCopyCurrent });

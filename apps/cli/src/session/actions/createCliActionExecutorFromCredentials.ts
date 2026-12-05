@@ -1036,6 +1036,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   externalActionMachineInstallationId?: string;
   /** Cryptographic identity observed from this exact Home endpoint. */
   serverIdentityId?: string;
+  /** Installed Account for the exact credential, including opaque API credentials. */
+  finiteTransferAccountId?: string;
   /** Exact Action Home's existing feature snapshot source; never probes from a detail read. */
   resolveServerFeaturesSnapshot?: () =>
     | CliServerFeaturesSnapshot
@@ -3052,18 +3054,30 @@ export function createCliActionExecutorFromCredentials(params: Parameters<typeof
               if (!receipt.success || receipt.status !== 'accepted') return admission;
               preparedAdmission = receipt;
             }
+            const createTransferTransport = async (home: typeof sourceHome, executeAction: Parameters<typeof createCredentialedFilesystemTransferClient>[0]['executeAction']) => {
+              const exactHome = params.serverApiUrl !== undefined
+                && normalizeServerHttpBaseUrl(params.serverApiUrl) === normalizeServerHttpBaseUrl(home.serverApiUrl);
+              const exactCredential = params.credentials?.token === home.credentials.token;
+              return await createCredentialedFilesystemTransferClient({ ...home, executeAction,
+                ...(exactCredential ? { accountId: params.finiteTransferAccountId } : {}),
+                ...(exactHome && exactCredential ? { serverFeaturesSnapshot: await params.resolveServerFeaturesSnapshot?.() } : {}),
+                ...(deploymentArchive ? { deploymentArchive } : {}), ...(signal ? { signal } : {}) });
+            };
             const client = createPreparedFilesystemTransferClient({
               openMachineTunnel: async request => {
                 await assertCurrent();
                 let transport: typeof sourceTransport;
                 if (matchesCapturedHome(sourceHome, request.serverId) && request.targetMachineId === parsed.source.machineId) {
-                  sourceTransport ??= await createCredentialedFilesystemTransferClient({ ...sourceHome, executeAction: executeSource,
-                    ...(deploymentArchive ? { deploymentArchive } : {}), ...(signal ? { signal } : {}) });
+                  sourceTransport ??= await createTransferTransport(sourceHome, executeSource);
                   transport = sourceTransport;
                 } else if (matchesCapturedHome(destinationHome, request.serverId) && request.targetMachineId === parsed.destination.machineId) {
-                  destinationTransport ??= await createCredentialedFilesystemTransferClient({ ...destinationHome, executeAction: executeDestination,
-                    ...(deploymentArchive ? { deploymentArchive } : {}), ...(signal ? { signal } : {}) });
-                  transport = destinationTransport;
+                  if (destinationHome === sourceHome) {
+                    sourceTransport ??= await createTransferTransport(sourceHome, executeSource);
+                    transport = sourceTransport;
+                  } else {
+                    destinationTransport ??= await createTransferTransport(destinationHome, executeDestination);
+                    transport = destinationTransport;
+                  }
                 } else throw new Error('Copy endpoint is outside the captured operation');
                 await assertCurrent();
                 const tunnel = await transport.openMachineTunnel(request);
