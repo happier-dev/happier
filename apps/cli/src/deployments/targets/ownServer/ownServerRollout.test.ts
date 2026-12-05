@@ -439,13 +439,19 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retain
     const hosts = new Map<string, OwnServerDeploymentTargetHostInput>();
     const saveCountsBeforeBuild = new Map<string, number>();
     const buildRequests: string[] = [];
-    let retentionTail = Promise.resolve();
+    let remoteMachineTail = Promise.resolve();
     const noticeBoundary = createSettlementNoticeHttpBoundary('https://rollout-home.test');
     const { credentials, read: readSettlementNotice } = noticeBoundary;
     const onMachine = async <T>(machineId: string, run: () => Promise<T>) => {
         selectedMachine = machineId;
         vi.stubEnv('PATH', `${join(root, machineId, 'tools')}${delimiter}${process.env.PATH ?? ''}`);
         return await run();
+    };
+    // Concurrent receivers have separate OS state in production. Serialize the fixture's shared PATH and identity.
+    const onRemoteMachine = <T>(machineId: string, run: () => Promise<T>) => {
+        const completed = remoteMachineTail.then(() => onMachine(machineId, run));
+        remoteMachineTail = completed.then(() => {}, () => {});
+        return completed;
     };
     // Each machine is a separate OS in production. Substitute its filesystem,
     // identity and Home HTTP boundaries, retaining installed runtime acquisition,
@@ -526,12 +532,11 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retain
                     if (!built.ok) dispatchErrors.push(`build:${built.errorCode}`);
                     return built;
                 },
-                async reviewMember(input) { return onMachine(input.machineId, () => targets.get(input.machineId)!.reviewMember(input)); },
+                async reviewMember(input) {
+                    return onRemoteMachine(input.machineId, () => targets.get(input.machineId)!.reviewMember(input));
+                },
                 async dispatchRetention(input) {
-                    // The fake Machines share process-global PATH and configuration.
-                    const completed = retentionTail.then(() => onMachine(input.machineId, () => targets.get(input.machineId)!.retain(input)));
-                    retentionTail = completed.then(() => {}, () => {});
-                    const result = await completed;
+                    const result = await onRemoteMachine(input.machineId, () => targets.get(input.machineId)!.retain(input));
                     if (!result.ok) dispatchErrors.push(`retention:${input.machineId}:${result.errorCode}`);
                     return result;
                 },
@@ -546,7 +551,7 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retain
                         await rm(join(releases, input.request.receipt.deploymentId), { recursive: true, force: true });
                         await symlink(outside, join(releases, input.request.receipt.deploymentId), 'dir');
                     }
-                    const result = await onMachine(input.machineId, () => targets.get(input.machineId)!.executeMember(input));
+                    const result = await onRemoteMachine(input.machineId, () => targets.get(input.machineId)!.executeMember(input));
                     if (activationFailure && input.phase === 'activate' && !result.ok) activationFailures.push(result);
                     if (input.request.receipt.deploymentId === 'bindings-edited' && input.phase === 'activate'
                         && input.machineId === 'machine-b' && !result.ok && result.errorCode === 'native_failed') {
