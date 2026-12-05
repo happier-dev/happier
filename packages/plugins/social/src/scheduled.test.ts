@@ -195,6 +195,9 @@ describe('Social scheduled publication', () => {
         fixture.markCloudRunActive();
         await expect(social.actions[SOCIAL_ACTIONS.scheduledCancel].run({ scheduledPostId }, fixture.context(1000)))
             .resolves.toEqual({ scheduledPostId, cancelled: true });
+        expect(fixture.trigger).toHaveBeenCalledWith('workflow.trigger.update', expect.objectContaining({
+            automationId, patch: { enabled: false },
+        }), expect.anything());
         expect(fixture.automations.get(automationId)?.enabled).toBe(false);
         expect(fixture.cloudPosts.get(scheduledPostId)?.value.outcome).toEqual({ status: 'cancelled' });
     });

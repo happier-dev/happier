@@ -1621,7 +1621,11 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           };
         }
       }
-      const selectedProject = nextProject ?? (usesInvocationPlacement ? undefined : project(row, current.context));
+      // Cloud Growth schedules retain no Machine assignment. A disable-only
+      // update does not need a project; the Automation owner preserves its
+      // sealed target and invalidates queued occurrences in the same write.
+      const selectedProject = nextProject ?? (usesInvocationPlacement || (row.assignments.length === 0 && enabled === false)
+        ? undefined : project(row, current.context));
       const targetProject = scope || !selectedProject ? selectedProject : resolveWorkflowProjectTargetMachineV1(selectedProject);
       const { machineId: _machineId, ...workspace } = targetProject ?? {};
       const { inlineDefinition: _inlineDefinition, ...previous } = current.context;

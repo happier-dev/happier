@@ -12,6 +12,9 @@ import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsResponseSchema,
+    createWorkflowTriggerActions, WorkflowDefinitionV1Schema } from '@happier-dev/protocol';
+import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
 import { reconcileAutomationDefinition } from './automationCrudService';
 
 describe('Cloud Automation occurrence', () => {
@@ -35,6 +38,70 @@ describe('Cloud Automation occurrence', () => {
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it('disables a queued Cloud Social occurrence through the partial Workflow update without losing its target', async () => {
+        const now = new Date();
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const siteId = randomUUID();
+        const scheduledPostId = randomUUID();
+        await createHostedGrowthStore(account.id).createPlacement(siteId, { kind: 'cloud' });
+        const workflowContext = { workspace: { directory: '/repo' }, executionTarget: { kind: 'detached_run' },
+            inlineDefinition: WorkflowDefinitionV1Schema.parse({ version: 1, blocks: [{ kind: 'action', id: 'notice',
+                actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Social post' } } }] }) } as const;
+        const definition = JSON.stringify(AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
+            v: 2, templateVersion: 1, triggerEvidence: null,
+            workflow: { t: 'plain', v: workflowContext },
+        }));
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: 'Cloud social post', description: null,
+            templateCiphertext: definition, templateVersion: 1,
+            cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: new Date(now.getTime() - 1_000), nextRunAt: new Date(now.getTime() - 1_000) } },
+        } });
+        await runAutomationScheduleWorkerPass({ now });
+
+        await withAuthenticatedTestApp(registerAutomationV3Routes, async (app) => {
+            const headers = { 'x-test-user-id': account.id };
+            const read = async () => {
+                const response = await app.inject({ method: 'GET', url: `/v3/automations/${automation.id}`, headers });
+                expect(response.statusCode, response.body).toBe(200);
+                return AutomationDefinitionDetailSchema.parse(response.json());
+            };
+            const unexpected = (): never => { throw new Error('Unexpected Automation operation'); };
+            const actions = createWorkflowTriggerActions({
+                automations: {
+                    get: read,
+                    list: async () => ({ automations: [await read()], nextCursor: null }),
+                    listDetails: async input => {
+                        const response = await app.inject({ method: 'POST', url: '/v3/automations/query', headers,
+                            payload: { ...input, details: true } });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return AutomationDefinitionDetailsResponseSchema.parse(response.json());
+                    },
+                    reconcile: async (id, input) => {
+                        const response = await app.inject({ method: 'PUT', url: `/v3/automations/${id}`, headers, payload: input });
+                        expect(response.statusCode, response.body).toBe(200);
+                        return AutomationDefinitionDetailSchema.parse(response.json());
+                    },
+                    create: unexpected, delete: unexpected,
+                },
+                newId: unexpected, openContext: async () => workflowContext,
+                sealContext: unexpected, resolveWorkflow: unexpected,
+            });
+            const listed = await actions.list({ automationId: automation.id });
+            expect(listed.sets).toHaveLength(1);
+            await actions.update({ automationId: automation.id, expectedRevision: listed.sets[0]!.revision,
+                patch: { enabled: false } });
+        });
+
+        expect(await db.automation.findUniqueOrThrow({ where: { id: automation.id }, select: {
+            enabled: true, cloudSiteId: true, cloudScheduledPostId: true,
+        } })).toEqual({ enabled: false, cloudSiteId: siteId, cloudScheduledPostId: scheduledPostId });
+        expect(await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, select: { state: true } }))
+            .toEqual({ state: 'failed' });
+        expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
     });
 
     it('admits a due Cloud site with zero Machines and freezes the exact job target on the Run', async () => {

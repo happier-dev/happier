@@ -5844,9 +5844,6 @@ export async function reconcileAutomationDefinition(params: Readonly<{
             item.trigger ?? existingTriggersById.get(item.triggerId)!));
         const cloudGrowth = params.input.cloudGrowth;
         const storedCloudMediaHandoffs: StoredCloudMediaHandoff[] = [];
-        if (existing.cloudSiteId !== null && !cloudGrowth) {
-            throw new AutomationValidationError('Cloud Growth target replacement is required');
-        }
         if (cloudGrowth) {
             const placement = await readGrowthPlacementForAdmissionInTx(tx, params.accountId, cloudGrowth.siteId);
             if (placement?.placement.kind !== 'cloud') {
@@ -5897,6 +5894,11 @@ export async function reconcileAutomationDefinition(params: Readonly<{
             && params.input.triggers.every(item => item.kind === "existing"
                 && (automationTriggerPatchMatches(existing, existingTriggersById.get(item.triggerId)!, item)
                     || automationTriggerPatchOnlyDisables(item)));
+        // Disabling an existing Cloud schedule retains its sealed target. Other
+        // edits still provide a replacement so a stale post cannot be re-armed.
+        if (existing.cloudSiteId !== null && !cloudGrowth && !cleanupOnly) {
+            throw new AutomationValidationError('Cloud Growth target replacement is required');
+        }
 
         const currentDefinition = params.input.executionRecipe || params.input.observationOnly
             ? await normalizeCurrentAutomationDefinitionWriteTx({
@@ -5953,7 +5955,7 @@ export async function reconcileAutomationDefinition(params: Readonly<{
             existingAssignments: existing.assignments,
             assignments: params.input.assignments,
             consentOnly,
-            cloudTarget: cloudGrowth !== undefined,
+            cloudTarget: cloudGrowth !== undefined || (existing.cloudSiteId !== null && cleanupOnly),
             templateCiphertext: effectiveAutomation.templateCiphertext,
         });
         await validateExistingSessionAutomationTargetTx({
