@@ -79,6 +79,18 @@ describe('agent-manager terminal host', () => {
     });
   });
 
+  it('keeps Agent Manager identity when the control port uses tmux transport', async () => {
+    const { client, commands } = fakeClient();
+    const adapter = createAgentManagerTerminalHostAdapter({ client });
+    const handle = await adapter.createOrAttachHost(launch);
+    const spec = specPathFrom(commands[0] ?? '');
+    try {
+      expect(adapter.createControlPort?.(handle)?.hostKind).toBe('agent_manager');
+    } finally {
+      await rm(spec, { force: true });
+    }
+  });
+
   it.skipIf(process.platform === 'win32')('submits the prepared native handoff once and preserves its environment', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-am-prepared-'));
     const output = join(directory, 'env.json');
