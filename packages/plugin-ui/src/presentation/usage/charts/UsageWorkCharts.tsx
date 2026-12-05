@@ -137,9 +137,12 @@ export function UsageSteeringTide(props: UsageChartBaseProps & Readonly<{ agents
   const hasRate = rows.some(row => row.perBusyHour !== null);
   const hasPhoneAnswers = rows.some(row => row.phoneAnswers !== null);
   const hasPhoneValues = hasPhoneAnswers || props.model.rows.some(row => row.phoneAnswersByHour.some(value => value !== null));
-  const hasFigures = hasRate || hasPhoneAnswers || rows.some(row => row.steers !== null);
-  const figuresWidth = phone || !hasFigures ? 0 : 300;
+  const figuresWidth = phone || (!hasRate && !hasPhoneAnswers) ? 0 : 300;
   const name = (id: string | null) => agentOf(props.agents, id)?.shortName ?? agentOf(props.agents, id)?.name ?? (id ?? props.labels.unknownAgent);
+  const laneName = (row: UsageSteeringTideModel['rows'][number]) => {
+    const agent = name(row.agentId);
+    return row.perBusyHour === null && row.steers !== null ? `${agent} · ${props.labels.detail(row.steers, null)}` : agent;
+  };
   const colour = (id: string | null) => agentOf(props.agents, id)?.color ?? ink.neutral;
   const max = Math.max(1, ...rows.flatMap((row) => row.steersByHour.filter((value): value is number => value !== null)));
   const chartWidth = width === null ? 0 : figuresWidth > 0 ? width - figuresWidth - 24 : width;
@@ -165,8 +168,8 @@ export function UsageSteeringTide(props: UsageChartBaseProps & Readonly<{ agents
               <Path d={`M${axis},${base}H${axis + plot}`} stroke={ink.base} strokeWidth={1} />
               {row.phoneAnswersByHour.flatMap((answers, hour) => Array.from({ length: answers === null ? 0 : Math.min(4, Math.round(answers / 2)) }, (_, j) =>
                 <Circle key={`${hour}-${j}`} cx={r1(points[hour]![0])} cy={r1(points[hour]![1] - 5 - j * 4.4)} r={1.6} fill={ink.text} fillOpacity={0.7} />))}
-              {phone ? svgText.draw({ x: 4, y: base - amplitude + 6, text: name(row.agentId), tone: 'strong', size: 'body', halo: props.paint.paper })
-                : svgText.draw({ x: 0, y: base - 6, text: name(row.agentId), tone: 'strong', size: 'body' })}
+              {phone ? svgText.draw({ x: 4, y: base - amplitude + 6, text: laneName(row), tone: 'strong', size: 'body', halo: props.paint.paper })
+                : svgText.draw({ x: 0, y: base - 6, text: laneName(row), tone: 'strong', size: 'body' })}
             </G>;
           })}
           {[0, 6, 12, 18].map((hour) => svgText.draw({ x: axis + (hour / 24) * plot, y: height - 3, text: props.labels.clock(hour) }, `t${hour}`))}
@@ -194,10 +197,10 @@ export function UsageSteeringTide(props: UsageChartBaseProps & Readonly<{ agents
         </View>
         {rows.map((row) => <View key={row.agentId ?? 'unknown'} style={{ height: rowHeight, flexDirection: 'row', alignItems: 'center', gap: 10, borderTopWidth: 1, borderColor: ink.grid }}>
           {row.perBusyHour !== null ? <HappierText tabularNumbers style={{ ...text.strong, width: 32 }}>{props.labels.rate(row.perBusyHour)}</HappierText> : null}
-          {row.perBusyHour !== null || row.steers !== null ? <View style={{ flex: 1, gap: 4 }}>
-            {row.perBusyHour !== null ? <View style={{ height: 4, borderRadius: 2, backgroundColor: ink.track, overflow: 'hidden' }}>
+          {row.perBusyHour !== null ? <View style={{ flex: 1, gap: 4 }}>
+            <View style={{ height: 4, borderRadius: 2, backgroundColor: ink.track, overflow: 'hidden' }}>
               <View style={{ width: `${Math.round(Math.min(1, row.perBusyHour / maxRate) * 100)}%`, height: 4, borderRadius: 2, backgroundColor: colour(row.agentId) }} />
-            </View> : null}
+            </View>
             {row.steers !== null ? <HappierText style={text.caption} numberOfLines={1}>{props.labels.detail(row.steers, row.busyMs)}</HappierText> : null}
           </View> : null}
           {row.phoneAnswers !== null ? <View style={{ alignItems: 'flex-end', minWidth: 52 }}>
@@ -207,13 +210,13 @@ export function UsageSteeringTide(props: UsageChartBaseProps & Readonly<{ agents
         </View>)}
       </View> : null}
     </View>
-    {phone ? <View>{rows.map((row) => <View key={row.agentId ?? 'unknown'} style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8, paddingVertical: 6, borderTopWidth: 1, borderColor: ink.grid }}>
-      <HappierText style={{ ...text.body, flex: 1 }}>{name(row.agentId)}</HappierText>
-      {row.perBusyHour !== null ? <>
+    {phone && hasRate ? <View>{rows.flatMap(row => row.perBusyHour === null ? [] : [
+      <View key={row.agentId ?? 'unknown'} style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8, paddingVertical: 6, borderTopWidth: 1, borderColor: ink.grid }}>
+        <HappierText style={{ ...text.body, flex: 1 }}>{name(row.agentId)}</HappierText>
         <HappierText tabularNumbers style={text.strong}>{props.labels.rate(row.perBusyHour)}</HappierText>
         <HappierText style={text.caption}>{props.labels.perBusyHourUnit}</HappierText>
-      </> : null}
-    </View>)}</View> : null}
+      </View>,
+    ])}</View> : null}
     {folded.length ? <HappierText style={text.caption} testID={props.testID ? `${props.testID}-unsteered` : undefined}>
       {props.labels.unsteered(folded.map((row) => name(row.agentId)))}</HappierText> : null}
     <UsageChartValues reading={props.labels.caption} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}

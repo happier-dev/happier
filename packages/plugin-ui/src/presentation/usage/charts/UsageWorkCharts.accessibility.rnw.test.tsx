@@ -80,6 +80,11 @@ it.each([390, 1200])('omits slots for unwitnessed Human loop figures at %i', wid
       values: { show: 'Exact values', hide: 'Hide values', agentColumn: 'Agent and hour', steersColumn: 'Steers' } }} />);
   try {
     expect(chart.container.textContent).not.toMatch(/From phone|answers|steers \/ busy hour|—/);
+    const laneLabels = [...chart.container.querySelectorAll('svg text')].map(label => label.textContent);
+    expect(laneLabels).toContain('Agent not reported · 24 steers');
+    const outsidePlot = chart.container.cloneNode(true) as HTMLElement;
+    outsidePlot.querySelector('svg')?.remove();
+    expect(outsidePlot.textContent).not.toMatch(/Agent not reported|24 steers/);
     const values = chart.container.querySelector<HTMLElement>('button,[role="button"]')!;
     act(() => values.click());
     expect(chart.container.querySelector('[role="table"]')?.textContent).not.toContain('From phone');

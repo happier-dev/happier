@@ -260,12 +260,10 @@ export type UsageCrewLabels = Pick<UsageChartValuesLabels, 'unknownLabel'> & Rea
 /** Crew (Breakdowns · Style Crew): every Agent with its share, how it is measured and (when shared) its active days. */
 export function UsageCrew(props: AgentsProps & Readonly<{ model: readonly UsageAgentShare[]; labels: UsageCrewLabels }>) {
   const [width, onLayout] = useUsageChartWidth(props.width);
-  const unknown = formatHappierDataValue(null, undefined, props.labels.unknownLabel);
   const ink = resolveUsageChartInk(props.theme, props.paint);
   const svgText = useUsageChartSvgText(props.theme);
   const text = svgText.styles;
   const compact = width !== null && width < 380;
-  const showDays = props.model.some((entry) => entry.activeDays !== undefined);
   return <View testID={props.testID} onLayout={onLayout} accessibilityLabel={props.label} style={{ minWidth: 0 }}>
     {props.model.map((entry, index) => {
       const agent = agentOf(props.agents, entry.agentId);
@@ -278,17 +276,17 @@ export function UsageCrew(props: AgentsProps & Readonly<{ model: readonly UsageA
         <View style={{ flex: 1, minWidth: 0 }}>
           <HappierText style={text.strong} numberOfLines={1}>{compact ? shortName(props.agents, entry.agentId, props.labels.unknownAgent) : fullName(props.agents, entry.agentId, props.labels.unknownAgent)}</HappierText>
           {/* The short word at rest keeps the row one line and its share level with its bar; the long reason is the share's press detail (82E N4). */}
-          {entry.coverage ? <HappierText style={text.caption} numberOfLines={1} testID={props.testID ? `${props.testID}.coverage.${entry.agentId}` : undefined}>{entry.coverage.short}</HappierText> : null}
+          {entry.share !== null && entry.coverage ? <HappierText style={text.caption} numberOfLines={1} testID={props.testID ? `${props.testID}.coverage.${entry.agentId}` : undefined}>{entry.coverage.short}</HappierText> : null}
         </View>
-        {!compact ? <View style={{ width: 100, height: 4, borderRadius: 2, backgroundColor: ink.track, overflow: 'hidden' }}>
-          {entry.share !== null ? <View style={{ width: `${Math.round(Math.sqrt(entry.share) * 100)}%`, height: 4, borderRadius: 2, backgroundColor: agent?.color ?? ink.neutral }} /> : null}
+        {!compact && entry.share !== null ? <View style={{ width: 100, height: 4, borderRadius: 2, backgroundColor: ink.track, overflow: 'hidden' }}>
+          <View style={{ width: `${Math.round(Math.sqrt(entry.share) * 100)}%`, height: 4, borderRadius: 2, backgroundColor: agent?.color ?? ink.neutral }} />
         </View> : null}
-        <ChartDatum datum={{ label: `${props.label} · ${fullName(props.agents, entry.agentId, props.labels.unknownAgent)}`, value: entry.share === null ? unknown : exactPercent(entry.share),
+        {entry.share !== null ? <ChartDatum datum={{ label: `${props.label} · ${fullName(props.agents, entry.agentId, props.labels.unknownAgent)}`, value: exactPercent(entry.share),
           subtitle: entry.coverage?.long, color: agent?.color ?? ink.neutral }} testID={`${props.testID}.agent.${entry.agentId}`}>
-          <HappierText tabularNumbers style={{ ...text.strong, minWidth: 40, textAlign: 'right' }}>{entry.share === null ? unknown : props.labels.percent(entry.share)}</HappierText>
-        </ChartDatum>
-        {showDays ? <HappierText tabularNumbers style={{ ...text.body, color: props.theme.colors.mutedText, minWidth: compact ? 56 : 88, textAlign: 'right' }}>
-          {entry.activeDays === null || entry.activeDays === undefined ? unknown : props.labels.days(entry.activeDays)}</HappierText> : null}
+          <HappierText tabularNumbers style={{ ...text.strong, minWidth: 40, textAlign: 'right' }}>{props.labels.percent(entry.share)}</HappierText>
+        </ChartDatum> : null}
+        {entry.activeDays != null ? <HappierText tabularNumbers style={{ ...text.body, color: props.theme.colors.mutedText, minWidth: compact ? 56 : 88, textAlign: 'right' }}>
+          {props.labels.days(entry.activeDays)}</HappierText> : null}
       </View>;
     })}
   </View>;

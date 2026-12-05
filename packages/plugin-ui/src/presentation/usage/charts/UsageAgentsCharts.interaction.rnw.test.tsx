@@ -375,14 +375,15 @@ describe('Agent chart exact data targets', () => {
     }
   });
 
-  it('discloses unreported Crew shares and days while retaining measured zero', () => {
+  it('keeps known days without an unknown share slot and retains a measured zero share', () => {
     const chart = mount(<UsageCrew {...common} model={[
-      { agentId: 'claude', share: 0, activeDays: 0 }, { agentId: 'codex', share: null, activeDays: null },
+      { agentId: 'claude', share: 0, activeDays: 0 }, { agentId: 'codex', share: null, activeDays: 2 },
     ]} labels={{ percent, days: count => `${count} days`, unknownAgent: 'Unknown', unknownLabel: 'Not measured by source' }} />);
     try {
       target(chart.container, 'Claude Code: 0%');
-      target(chart.container, 'Codex: Not measured by source');
+      expect(chart.container.textContent).not.toContain('Not measured by source');
       expect(chart.container.textContent).toContain('0 days');
+      expect(chart.container.textContent).toContain('2 days');
       expect(chart.container.textContent).not.toContain('—');
     } finally { chart.unmount(); }
   });
@@ -395,16 +396,6 @@ describe('Agent chart exact data targets', () => {
       const word = chart.container.querySelector('[data-testid="crew.coverage.claude"]')!;
       expect(word.textContent).toBe('Partial');
       expect(chart.container.textContent).not.toContain('some of its sources are incomplete');
-    } finally { chart.unmount(); }
-  });
-
-  it('uses the host missing-value label for Crew shares and days', () => {
-    const chart = mount(<UsageCrew {...common} model={[{ agentId: 'codex', share: null, activeDays: null }]}
-      labels={{ percent, days: String, unknownAgent: 'Unknown', unknownLabel: 'Not reported by source' }} />);
-    try {
-      target(chart.container, 'Codex: Not reported by source');
-      expect(chart.container.textContent).toContain('Not reported by source');
-      expect(chart.container.textContent).not.toContain('—');
     } finally { chart.unmount(); }
   });
 

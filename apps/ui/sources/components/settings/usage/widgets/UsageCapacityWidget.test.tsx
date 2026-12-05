@@ -644,7 +644,9 @@ it.each([['loaded_data', true], ['loaded_empty', false], ['not_loaded', false]] 
   // An observed empty result keeps its segment and says so; a never-read placeholder is no segment at all,
   // only the one collapsed "not read yet" line (R1), never an epoch date or a silent dash.
   if (observed) {
-    expect(screen.findHostByTestId('capacity.cell.mail')).not.toBeNull();
+    const cell = screen.findHostByTestId('capacity.cell.mail');
+    expect(cell?.props.accessibilityLabel).toContain(t('usage.board.plans.cellNoAllowance'));
+    expect(cell?.props.accessibilityLabel).not.toContain(t('usage.board.plans.cellUnknown'));
     expect(screen.getTextContent()).toContain(t('usage.board.plans.cellNoAllowance'));
     expect(screen.findHostByTestId('capacity.unread')).toBeNull();
   } else {
@@ -678,9 +680,11 @@ it.each([null, 0, 10, 'full'] as const)('shows the reported spend allowance in t
       pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
     });
   };
+  const spend = { meterId: 'on-demand', label: 'On-demand spend', unit: 'unknown', used, limit,
+    remaining: limit === null ? limit : limit - used, utilizationPct: limit === 10 ? used * 10 : null,
+    resetsAt: null, status: 'ok', limitScope: 'account' };
   const quota = [
-    read('billing', [{ meterId: 'on-demand', label: 'On-demand spend', unit: 'unknown', used, limit,
-      remaining: limit === null ? limit : limit - used, utilizationPct: limit === 10 ? used * 10 : null, resetsAt: null, status: 'ok', limitScope: 'account' }]),
+    read('billing', limit === 0 ? [spend, { ...spend, meterId: 'included', label: 'Monthly included' }] : [spend]),
     read('second', [{ meterId: 'weekly', label: 'Weekly', unit: 'count', used: null, limit: null,
       utilizationPct: 20, resetsAt: null, status: 'ok' }]),
   ];
@@ -694,6 +698,12 @@ it.each([null, 0, 10, 'full'] as const)('shows the reported spend allowance in t
   const amount = limit === null ? `0 · ${t('usage.board.plans.cellNoAllowance')}` : limit === 0 ? t('settingsProvidersCollection.usage.amountNoAllowance')
     : t('settingsProvidersCollection.usage.amountLeftOfLimit', { amount: String(limit - used), limit: String(limit) });
   expect(cell?.props.accessibilityLabel).toContain(amount);
+  if (cap === 0) {
+    expect((cell?.props.accessibilityLabel as string).split(amount)).toHaveLength(2);
+    expect(screen.getTextContent()).not.toContain('Monthly included');
+    await screen.pressByTestIdAsync('capacity.values');
+    expect(screen.getTextContent()).toContain('Monthly included');
+  }
   if (cap === 'full') expect(screen.getTextContent()).not.toContain(amount);
   else expect(screen.getTextContent()).toContain(amount);
 });

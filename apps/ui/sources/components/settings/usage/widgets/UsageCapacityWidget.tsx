@@ -632,8 +632,9 @@ function CapacityExactValues(props: Readonly<{
     columns={[{ label: t('usage.widgets.usage_capacity') }, { label: t('usage.board.charts.showValues') }]}
     rows={props.accounts.flatMap(account => account.windows.map(window => [
       `${props.nameOf(account).title} · ${window.label}`,
-      [window.remainingFraction === null ? t('usage.board.plans.cellUnknown')
-        : t('usage.board.plans.cellLeft', { percent: formatHappierDataExactShare(window.remainingFraction, getPreferredLanguage()) }),
+      [formatConnectedServiceQuotaAllowance(window.reportedAmount)
+        ?? (window.remainingFraction === null ? t('usage.board.plans.cellUnknown')
+          : t('usage.board.plans.cellLeft', { percent: formatHappierDataExactShare(window.remainingFraction, getPreferredLanguage()) })),
         window.resetAtMs === null ? null : formatPlanResetPhrase(window.resetAtMs, props.nowMs)].filter(Boolean).join(' · '),
     ]))} />;
 }
@@ -733,9 +734,10 @@ function CapacityCell(
     return amount == null ? [] : [{ window: entry, amount }];
   });
   const figure = window ? amountWindows.find((entry) => entry.window === window) : amountWindows[0];
-  const secondaryAmounts = amountWindows
+  // An amount-only tile has one figure. The values disclosure keeps its other reported windows.
+  const secondaryAmounts = window ? amountWindows
     .filter((entry) => entry !== figure || props.lone)
-    .map((entry) => `${entry.window.label} · ${entry.amount}`);
+    .map((entry) => `${entry.window.label} · ${entry.amount}`) : [];
   const otherWindows = cell.account.windows.filter((other) => other !== window
     && !amountWindows.some((entry) => entry.window === other));
   const remaining = window?.remainingFraction ?? null;
@@ -756,7 +758,7 @@ function CapacityCell(
     ? `${t('usage.board.plans.cellUsedUp')} · ${countdown}`
     : null;
   // An account that answered with no comparable window (a mailbox, a service without an allowance) says
-  // so; a read still in flight, not yet read or failed keeps the quiet dash.
+  // so; an unwitnessed amount has no figure.
   // A `not_loaded` placeholder is not an answer: only an observed empty result gets the negative caption.
   const current = cell.account.read?.current;
   const noAllowance = remaining === null && !figure && current != null && wasConnectedServiceQuotaObserved(current);
@@ -768,11 +770,13 @@ function CapacityCell(
   const detail = [statusDetail, ...secondaryAmounts].filter(Boolean).join(' · ') || null;
   // A percent-only reading (a percentage and a reset, no absolute used or limit) says what it is: "92% left".
   const percentLeft = remaining === null ? null : t('usage.board.plans.cellLeft', { percent: formatPlanPercent(remaining) });
-  const value = figure?.amount ?? percentLeft ?? t('usage.board.plans.cellUnknown');
+  const value = figure?.amount ?? percentLeft;
   // A figure beside a caption that names another window names its own the same way ("Weekly · 64 of 100 left"):
   // a bare figure over "5-hour · 38 of 100 left" reads as the 5-hour's.
-  const shownValue = figure && !props.lone && secondaryAmounts.length > 0 ? `${figure.window.label} · ${value}` : value;
-  const valueInk = (
+  const shownValue = figure && (secondaryAmounts.length > 0 && !props.lone || !window && amountWindows.length > 1)
+    ? `${figure.window.label} · ${figure.amount}`
+    : value;
+  const valueInk = shownValue === null ? null : (
     <Text
       style={[
         styles.cellValue,
