@@ -1992,13 +1992,23 @@ describe("plugin Availability operations", () => {
                         createSignedPluginInstallationPublisherHeader({ ...publisher, path, body: signed }) } });
                 const bad = await send({ claims: [{ manifest }] }, pending);
                 expect(bad.statusCode, bad.body).toBe(403);
-                const fresh = await send(pending);
-                expect(fresh.statusCode, fresh.body).toBe(200);
-                expect(fresh.json()).toEqual({ results: [{ pluginId: PLUGIN_ID }, { pluginId: missingId, error: 'plugin_declaration_not_found' }] });
+                const digestManifest = vi.spyOn(manifestDigest, 'computePluginManifestDigestV2');
+                try {
+                    const fresh = await send(pending);
+                    expect(fresh.statusCode, fresh.body).toBe(200);
+                    expect(fresh.json()).toEqual({ results: [{ pluginId: PLUGIN_ID }, { pluginId: missingId, error: 'plugin_declaration_not_found' }] });
+                    expect(digestManifest).not.toHaveBeenCalled();
+                    const normalized = await send({ claims: [{ manifest: { ...manifest, version: ` ${manifest.version} ` } }] });
+                    expect(normalized.statusCode, normalized.body).toBe(200);
+                    expect(digestManifest).toHaveBeenCalledTimes(1);
+                } finally {
+                    digestManifest.mockRestore();
+                }
                 const held = await operations().readIntent({ accountId: ACCOUNT_ID, input: { pluginId: PLUGIN_ID } });
                 expect(held.intent?.writableCollections).toEqual([claimedRef(CLAIMED_TASKS_V1)]);
                 expect(held.machineDeclarations?.[0]).toMatchObject({ machineId: MACHINE_ID, machineInstallationId: installationId });
                 const digest = held.machineDeclarations?.[0]?.declaration.declarationDigestSha256;
+                expect(digest).toBe(manifestDigest.computePluginManifestDigestV2(manifest));
                 const rejoin = await send({ claims: [{ pluginId: PLUGIN_ID, manifestDigestSha256: digest }] });
                 expect(rejoin.statusCode, rejoin.body).toBe(200);
                 expect(rejoin.json()).toEqual({ results: [{ pluginId: PLUGIN_ID }] });

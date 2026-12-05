@@ -2587,8 +2587,18 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         publisher?: VerifiedPluginInstallationPublisher;
         decodedJson?: true;
     }>): Promise<PluginAvailabilityCollectionWritersClaimBatchOutputV1> {
+        const digests = new Map<PluginAvailabilityCollectionWritersClaimActionInputV1, PluginUiArtifactDigestV1>();
+        const readClaimManifestDigest = params.publisher?.readClaimManifestDigest;
         const batch = await parsePluginAvailabilityCollectionWritersClaimBatchV1(params.input, yieldToEventLoop,
-            params.decodedJson ? { decodedJson: true } : undefined);
+            params.decodedJson ? {
+                decodedJson: true,
+                ...(readClaimManifestDigest ? {
+                    onManifestAdmitted(wireManifest, claim) {
+                        const digest = readClaimManifestDigest(wireManifest, claim.manifest);
+                        if (digest) digests.set(claim, digest);
+                    },
+                } : {}),
+            } : undefined);
         if (!batch) throw new PluginAvailabilityOperationError("plugin_availability_invalid_request");
         const carriesBodies = batch.claims.some(input => "manifest" in input);
         if (carriesBodies) manifestClaimsInFlight += 1;
@@ -2598,7 +2608,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             const claims: AdmittedCollectionWriterClaim[] = [];
             for (const input of batch.claims) {
                 await yieldToEventLoop();
-                claims.push(admitCollectionWriterClaim(input));
+                claims.push(admitCollectionWriterClaim(input, digests.get(input)));
             }
             const sqlite = getDbProviderFromEnv(process.env, "postgres") === "sqlite";
             let failedClaim: { claim: AdmittedCollectionWriterClaim; error: unknown } | undefined;
@@ -2683,9 +2693,14 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         ingested: ReleaseLessDeclarationV1 | null;
     }>;
 
-    function admitCollectionWriterClaim(input: PluginAvailabilityCollectionWritersClaimActionInputV1): AdmittedCollectionWriterClaim {
+    function admitCollectionWriterClaim(
+        input: PluginAvailabilityCollectionWritersClaimActionInputV1,
+        verifiedDigest?: PluginUiArtifactDigestV1,
+    ): AdmittedCollectionWriterClaim {
         return "manifest" in input
-            ? { input, pluginId: input.manifest.id, ingested: createReleaseLessDeclarationV1(input.manifest) }
+            ? { input, pluginId: input.manifest.id, ingested: verifiedDigest
+                ? { manifest: input.manifest, manifestDigestSha256: verifiedDigest }
+                : createReleaseLessDeclarationV1(input.manifest) }
             : { input, pluginId: input.pluginId, ingested: null };
     }
 

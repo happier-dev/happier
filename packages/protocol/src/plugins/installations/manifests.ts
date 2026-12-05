@@ -22,6 +22,10 @@ export const PluginInstallationManifestPublisherHeaderV1Schema = lazyZodSchema((
 }));
 export type PluginInstallationManifestPublisherHeaderV1 = z.infer<typeof PluginInstallationManifestPublisherHeaderV1Schema>;
 
+function isJsonRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 function normalizeCanonicalJsonValue(value: unknown): unknown {
   if (value === null) return null;
   if (typeof value === 'string' || typeof value === 'boolean') return value;
@@ -32,10 +36,10 @@ function normalizeCanonicalJsonValue(value: unknown): unknown {
       return typeof normalized === 'undefined' ? null : normalized;
     });
   }
-  if (typeof value === 'object') {
+  if (isJsonRecord(value)) {
     const output: Record<string, unknown> = {};
-    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-      const normalized = normalizeCanonicalJsonValue((value as Record<string, unknown>)[key]);
+    for (const key of Object.keys(value).sort()) {
+      const normalized = normalizeCanonicalJsonValue(value[key]);
       if (typeof normalized !== 'undefined') output[key] = normalized;
     }
     return output;
@@ -47,18 +51,22 @@ export function stringifyPluginInstallationManifestCanonicalJsonV1(value: unknow
   return JSON.stringify(normalizeCanonicalJsonValue(value) ?? null);
 }
 
-/** Emits the same canonical bytes, yielding between items of a single-array batch envelope. */
+/**
+ * Emits the same canonical bytes, yielding between items of a single-array batch envelope.
+ * The optional internal observer is for a decoded JSON Collection claim envelope.
+ */
 export async function writePluginInstallationManifestCanonicalJsonV1(
   value: unknown,
   write: (chunk: string) => void,
   betweenItems: () => Promise<void>,
+  onClaimManifest?: (manifest: object, normalizedManifest: unknown, canonicalJson: string) => void,
 ): Promise<void> {
   await betweenItems();
-  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+  if (isJsonRecord(value)) {
     const keys = Object.keys(value);
     if (keys.length === 1 && keys[0] !== '__proto__') {
       const key = keys[0]!;
-      const items = (value as Record<string, unknown>)[key];
+      const items = value[key];
       if (Array.isArray(items)) {
         write(`{${JSON.stringify(key)}:[`);
         for (const [index, item] of items.entries()) {
@@ -66,7 +74,24 @@ export async function writePluginInstallationManifestCanonicalJsonV1(
             write(',');
             await betweenItems();
           }
-          write(stringifyPluginInstallationManifestCanonicalJsonV1(item));
+          const manifest = onClaimManifest && key === 'claims' && isJsonRecord(item) ? item.manifest : undefined;
+          if (!isJsonRecord(manifest)) {
+            write(stringifyPluginInstallationManifestCanonicalJsonV1(item));
+            continue;
+          }
+          // Emit the manifest from the very same normalization and serialization
+          // as its enclosing body so Home can hash both signing inputs.
+          const record = normalizeCanonicalJsonValue(item) as Record<string, unknown>;
+          write('{');
+          for (const [memberIndex, member] of Object.keys(record).entries()) {
+            if (memberIndex !== 0) write(',');
+            write(`${JSON.stringify(member)}:`);
+            const value = record[member];
+            const canonicalJson = JSON.stringify(value);
+            write(canonicalJson);
+            if (member === 'manifest') onClaimManifest?.(manifest, value, canonicalJson);
+          }
+          write('}');
         }
         write(']}');
         return;

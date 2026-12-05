@@ -225,7 +225,10 @@ export const PluginAvailabilityCollectionWritersClaimBatchInputV1Schema = lazyZo
 export async function parsePluginAvailabilityCollectionWritersClaimBatchV1(
   input: unknown,
   betweenClaims: () => Promise<void>,
-  options?: Readonly<{ decodedJson: true }>,
+  options?: Readonly<{
+    decodedJson: true;
+    onManifestAdmitted?: (wireManifest: unknown, claim: Extract<PluginAvailabilityCollectionWritersClaimActionInputV1, { manifest: unknown }>) => void;
+  }>,
 ): Promise<z.infer<typeof PluginAvailabilityCollectionWritersClaimBatchInputV1Schema> | null> {
   const envelope = CollectionWritersClaimBatchEnvelopeV1Schema.safeParse(input);
   if (!envelope.success) return null;
@@ -235,6 +238,10 @@ export async function parsePluginAvailabilityCollectionWritersClaimBatchV1(
     await betweenClaims();
     const claim = PluginAvailabilityCollectionWritersClaimActionInputV1Schema.safeParse(raw, schemaAdmission);
     if (!claim.success) return null;
+    if (options?.onManifestAdmitted && 'manifest' in claim.data && raw !== null
+      && typeof raw === 'object' && 'manifest' in raw) {
+      options.onManifestAdmitted(raw.manifest, claim.data);
+    }
     claims.push(claim.data);
   }
   return findInvalidCollectionWritersClaimIndex(claims) < 0 ? { claims } : null;

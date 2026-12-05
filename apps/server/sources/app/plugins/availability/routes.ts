@@ -234,7 +234,7 @@ export function registerPluginAvailabilityRoutes(
                 const batch = path === PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1;
                 const publisher = await verifyPluginInstallationPublisherHeader({
                     accountId, request, path,
-                    ...(batch ? { cooperativeBodyBinding: true } : {}),
+                    ...(batch ? { cooperativeBodyBinding: 'decoded-collection-claims' } : {}),
                 });
                 return await claim({
                     accountId, input: request.body, ...(publisher ? { publisher } : {}),

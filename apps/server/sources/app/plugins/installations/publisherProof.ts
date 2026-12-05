@@ -4,6 +4,8 @@ import { createPluginInstallationManifestPublisherSigningInputV1, PLUGIN_INSTALL
 import tweetnacl from "tweetnacl";
 
 import { db } from "@/storage/db";
+import { matchesDecodedJsonCanonicalSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import type { AutomationEventActionHttpCallerV1 } from '@happier-dev/protocol/automations/event';
 
 const DEFAULT_PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_PROOF_MAX_AGE_MS = 5 * 60_000;
@@ -25,6 +27,7 @@ export class PluginInstallationPublisherProofError extends Error {
 export type VerifiedPluginInstallationPublisher = Readonly<{
     machineId: string;
     installationId: string;
+    readClaimManifestDigest?: (wireManifest: unknown, admittedManifest: unknown) => PluginUiArtifactDigestV1 | undefined;
     requesterOperation?: Readonly<{ accountId: string; custodianAccountId: string; requestId: string }>;
 }>;
 
@@ -263,10 +266,33 @@ function bindPublisherBodyDigest(
 async function bindPublisherBodyCooperatively(
     proof: VerifiedPluginInstallationPublisherPreBody,
     body: unknown,
+    collectClaimManifestDigests: boolean,
 ): Promise<VerifiedPluginInstallationPublisher> {
     const hash = createHash("sha256");
-    await writePluginInstallationManifestCanonicalJsonV1(body, chunk => { hash.update(chunk); }, yieldToEventLoop);
-    return bindPublisherBodyDigest(proof, hash.digest("base64url"));
+    const bindings = collectClaimManifestDigests
+        ? new WeakMap<object, { normalizedManifest: unknown; digest: PluginUiArtifactDigestV1 }>()
+        : undefined;
+    await writePluginInstallationManifestCanonicalJsonV1(body, chunk => { hash.update(chunk); }, yieldToEventLoop,
+        bindings ? (manifest, normalizedManifest, canonicalJson) => {
+            bindings.set(manifest, {
+                normalizedManifest,
+                digest: `sha256:${createHash("sha256").update(canonicalJson).digest("hex")}`,
+            });
+        } : undefined);
+    const publisher = bindPublisherBodyDigest(proof, hash.digest("base64url"));
+    if (!bindings) return publisher;
+    return {
+        ...publisher,
+        readClaimManifestDigest(wireManifest, admittedManifest) {
+            if (wireManifest === null || typeof wireManifest !== "object") return undefined;
+            const binding = bindings.get(wireManifest);
+            bindings.delete(wireManifest);
+            // Compare against the bytes' independent snapshot even if a parser
+            // normalized an input member in place.
+            return binding && matchesDecodedJsonCanonicalSigningInput(binding.normalizedManifest, admittedManifest)
+                ? binding.digest : undefined;
+        },
+    };
 }
 
 /**
@@ -287,7 +313,7 @@ export async function verifyPluginInstallationPublisherHeader(params: Readonly<{
     }>;
     path: string;
     required?: boolean;
-    cooperativeBodyBinding?: true;
+    cooperativeBodyBinding?: true | 'decoded-collection-claims';
 }>): Promise<VerifiedPluginInstallationPublisher | null> {
     let resolvedMachineAccountId: string | undefined;
     const trackResolvedMachineAccountId = params.accountId === null || params.onResolvedMachineAccountId !== undefined;
@@ -304,7 +330,7 @@ export async function verifyPluginInstallationPublisherHeader(params: Readonly<{
     });
     if (!preBodyProof) return null;
     const publisher = params.cooperativeBodyBinding
-        ? await bindPublisherBodyCooperatively(preBodyProof, params.request.body)
+        ? await bindPublisherBodyCooperatively(preBodyProof, params.request.body, params.cooperativeBodyBinding === 'decoded-collection-claims')
         : verifyPluginInstallationPublisherBodyBinding({ proof: preBodyProof, body: params.request.body });
     const effectiveAccountId = params.accountId ?? resolvedMachineAccountId;
     if (!effectiveAccountId) {
