@@ -160,7 +160,7 @@ type UsageRecordOpenScope = Readonly<{ recordId: string; accountMode: 'plain' | 
 function createAdmittedUsageRecordOpener({ recordId, accountMode, material }: UsageRecordOpenScope,
   enteredMonthlyPrice?: ProviderAccountSubscriptionMonthlyPriceV1) {
   const openEncrypted = accountMode === 'e2ee' && material ? createProviderAccountUsageEncryptedContentOpenerV4(material) : undefined;
-  return (record: z.infer<typeof QualifiedProviderAccountUsageRecordResponseV4Schema>): ProviderAccountUsageSnapshotV1 => {
+  return (record: AdmittedUsageHistoryPage['entries'][number]['record']): ProviderAccountUsageSnapshotV1 => {
     if ((accountMode === 'plain') !== (record.content.t === 'plain')) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_mode_mismatch');
     let snapshot: ProviderAccountUsageSnapshotV1 | null;
     if (record.content.t === 'plain') {

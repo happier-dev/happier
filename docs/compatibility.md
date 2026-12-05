@@ -12406,13 +12406,17 @@ NDJSON response on its existing GET route through `Accept: application/x-ndjson`
 Every line uses the existing V4 history response schema; the caller's `pageSize`
 bounds a frame, and only `nextCursor: null` proves completion. A truncated stream
 is incomplete. Admission runs once and stored sealed records remain sealed.
-JSON paging, witness reads and page projections keep their existing contracts.
+JSON paging, witness reads and NDJSON pages share the history record projection.
+Each history record carries its content envelope and the two freshness fields
+verified by the opener. Source bindings, status and refresh request time belong
+to the current record response. The encrypted content still carries its sealed
+supplemental facets. Page projections keep their existing wire shape.
+Matching 0.3 Protocol, UI, CLI and Home source use the compact history contract.
 Clients use the response content type: a Home returning JSON still requires
 cursor paging. The safelisted Accept header adds no CORS preflight requirement.
 This changes no persisted shape or wire epoch. The scoped-clean 0.2 frontier
 at `972cdc0e5978aaf95a2902d4970441590c75b978` has no qualified provider-history
 route or schema; no predecessor adapter is added.
-
 The unreleased day-summary read accepts optional `includeCoverage: true`:
 its existing `{ summaries, missingDays }` result contains the selected stored
 plain/encrypted envelopes and canonical pending-day coverage in one snapshot.

@@ -35,7 +35,16 @@ export const QualifiedProviderAccountUsageHistoryRequestV4Schema = lazyZodSchema
  * returning JSON instead of NDJSON still requires ordinary cursor paging.
  */
 export const QualifiedProviderAccountUsageHistoryResponseV4Schema = lazyZodSchema(() => z.strictObject({
-  entries: z.array(z.strictObject({ id: z.string().check(z.minLength(1)), observedAtMs: z.number().check(z.int(), z.nonnegative()), record: QualifiedProviderAccountUsageRecordResponseV4Schema })),
+  entries: z.array(z.strictObject({
+    id: z.string().check(z.minLength(1)), observedAtMs: z.number().check(z.int(), z.nonnegative()),
+    record: z.object({
+      content: QualifiedProviderAccountUsageRecordResponseV4Schema.shape.content,
+      metadata: z.object({
+        fetchedAt: QualifiedProviderAccountUsageRecordResponseV4Schema.shape.metadata.shape.fetchedAt,
+        staleAfterMs: QualifiedProviderAccountUsageRecordResponseV4Schema.shape.metadata.shape.staleAfterMs,
+      }),
+    }),
+  })),
   nextCursor: z.nullable(ProviderAccountUsageHistoryCursorV1Schema),
 }));
 export const OpenedProviderAccountUsageHistoryPageV1Schema = lazyZodSchema(() => z.strictObject({

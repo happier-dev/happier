@@ -1,10 +1,9 @@
 import type { ProviderAccountUsageHistoryRequestV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
-import type { QualifiedConnectedServiceUsageSourceV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 
 import { inReadSnapshot } from '@/storage/inTx';
 import {
     parseProviderAccountUsageHistoryEntry,
-    projectProviderAccountUsageRecordV4,
+    projectProviderAccountUsageHistoryRecordV4,
     readProviderAccountUsageHistoryPageRows,
 } from '../providerAccountUsage/recordStorage';
 import { ProviderAccountUsagePayloadInvariantError, type StoredProviderAccountUsageRecord } from '../providerAccountUsage/types';
@@ -13,7 +12,6 @@ type CapturedPage = Awaited<ReturnType<typeof readProviderAccountUsageHistoryPag
 type HistoryPage = Readonly<{
     entries: ReturnType<typeof parseProviderAccountUsageHistoryEntry>[];
     nextCursor: CapturedPage['nextCursor'];
-    sources: readonly QualifiedConnectedServiceUsageSourceV4[];
 }>;
 type HistoryScope = Readonly<{ accountId: string; recordId: string; payloadMode: StoredProviderAccountUsageRecord['payloadMode'] }>;
 
@@ -26,7 +24,7 @@ export function parseQualifiedProviderAccountUsageHistoryEntries(entries: Captur
 
 export function projectQualifiedProviderAccountUsageHistoryPage(page: HistoryPage) {
     return { entries: page.entries.map(entry => ({ id: entry.id, observedAtMs: entry.observedAtMs,
-        record: projectProviderAccountUsageRecordV4(entry.record, page.sources) })), nextCursor: page.nextCursor };
+        record: projectProviderAccountUsageHistoryRecordV4(entry.record) })), nextCursor: page.nextCursor };
 }
 
 /** Drain one admitted finite range. Later pages consume that admission; they never reacquire authority. */
@@ -54,6 +52,6 @@ export async function* streamQualifiedProviderAccountUsageHistory(params: Readon
             accountId: params.accountId, recordId: params.recordId, payloadMode,
         });
         if (!entries) throw new ProviderAccountUsagePayloadInvariantError('Provider usage history disagrees with admitted identity or Account mode');
-        page = { entries, nextCursor: captured.nextCursor, sources: params.firstPage.sources };
+        page = { entries, nextCursor: captured.nextCursor };
     }
 }

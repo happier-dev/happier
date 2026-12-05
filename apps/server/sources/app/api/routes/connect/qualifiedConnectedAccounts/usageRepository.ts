@@ -1331,7 +1331,7 @@ export async function readQualifiedProviderAccountUsageHistory(params: Readonly<
     Exclude<QualifiedProviderAccountUsageAdmission, { status: 'resolved' }>
     | ({ status: 'resolved' } & Awaited<ReturnType<typeof readProviderAccountUsagePageProjection>>)
     | Readonly<{ status: 'resolved'; entries: ReturnType<typeof parseProviderAccountUsageHistoryEntry>[];
-        nextCursor: Awaited<ReturnType<typeof readProviderAccountUsageHistoryPageRows>>['nextCursor']; sources: QualifiedConnectedServiceUsageSourceV4[] }>
+        nextCursor: Awaited<ReturnType<typeof readProviderAccountUsageHistoryPageRows>>['nextCursor'] }>
 > {
     const captured = await inReadSnapshot(async tx => {
         let admitted;
@@ -1356,7 +1356,7 @@ export async function readQualifiedProviderAccountUsageHistory(params: Readonly<
         const historyPage = 'history' in params
             ? await readProviderAccountUsageHistoryPageRows(params, tx)
             : { entries: [await readProviderAccountUsageHistoryWitnessRow(params, tx)].filter((entry): entry is NonNullable<typeof entry> => entry !== null), nextCursor: null };
-        return { status: 'resolved' as const, historyPage, payloadMode: admitted.record.payloadMode, sources: admitted.sources };
+        return { status: 'resolved' as const, historyPage, payloadMode: admitted.record.payloadMode };
     });
     if (!('historyPage' in captured) || captured.historyPage === undefined) return captured;
     // Admission and row capture share one database snapshot. Decoding large
@@ -1365,7 +1365,7 @@ export async function readQualifiedProviderAccountUsageHistory(params: Readonly<
         accountId: params.accountId, recordId: params.recordId, payloadMode: captured.payloadMode,
     });
     if (!entries) return { status: 'storage_mode_mismatch' as const };
-    return { status: 'resolved' as const, entries, nextCursor: captured.historyPage.nextCursor, sources: captured.sources };
+    return { status: 'resolved' as const, entries, nextCursor: captured.historyPage.nextCursor };
 }
 
 function projectionMatchesMode(value: Pick<ReturnType<typeof ProviderAccountUsagePageProjectionWriteV1Schema.parse>, 'content'>, record: StoredProviderAccountUsageRecord) {

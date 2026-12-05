@@ -36,11 +36,19 @@ export function projectSealedProviderAccountUsageContentV4(sealedPayload: Sealed
     };
 }
 
-export function projectProviderAccountUsageRecordV4(record: StoredProviderAccountUsageRecord, sources: readonly import('@happier-dev/protocol').QualifiedConnectedServiceUsageSourceV4[]) {
+export function projectProviderAccountUsageHistoryRecordV4(record: StoredProviderAccountUsageRecord) {
     if (record.payloadMode === 'plain_json_v1' ? !record.snapshot : !record.sealedPayload) throw new ProviderAccountUsagePayloadInvariantError('Provider usage payload is unavailable');
     return {
         content: record.payloadMode === 'plain_json_v1' ? { t: 'plain' as const, v: record.snapshot! } : projectSealedProviderAccountUsageContentV4(record.sealedPayload!),
-        metadata: { fetchedAt: record.fetchedAt ?? record.snapshot?.fetchedAtMs ?? 0, staleAfterMs: record.staleAfterMs ?? record.snapshot?.staleAfterMs ?? 0, status: record.status === 'unavailable' || record.status === 'estimated' || record.status === 'error' ? record.status : 'ok' as const, ...(record.refreshRequestedAt !== undefined ? { refreshRequestedAt: record.refreshRequestedAt } : {}) },
+        metadata: { fetchedAt: record.fetchedAt ?? record.snapshot?.fetchedAtMs ?? 0, staleAfterMs: record.staleAfterMs ?? record.snapshot?.staleAfterMs ?? 0 },
+    };
+}
+
+export function projectProviderAccountUsageRecordV4(record: StoredProviderAccountUsageRecord, sources: readonly import('@happier-dev/protocol').QualifiedConnectedServiceUsageSourceV4[]) {
+    const { content, metadata } = projectProviderAccountUsageHistoryRecordV4(record);
+    return {
+        content,
+        metadata: { ...metadata, status: record.status === 'unavailable' || record.status === 'estimated' || record.status === 'error' ? record.status : 'ok' as const, ...(record.refreshRequestedAt !== undefined ? { refreshRequestedAt: record.refreshRequestedAt } : {}) },
         sources: [...sources],
     };
 }

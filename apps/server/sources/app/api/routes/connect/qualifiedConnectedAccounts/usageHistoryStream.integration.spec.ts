@@ -81,6 +81,15 @@ describe('qualified provider usage finite history stream', () => {
             const exact = await db.providerAccountUsageHistory.findMany({ where: { accountId: fixture.account.id, recordId: fixture.recordId },
                 orderBy: [{ observedAt: 'asc' }, { id: 'asc' }], select: { id: true, observedAt: true } });
             const entries = frames.flatMap(frame => frame.entries);
+            // Budget exactly the identity, freshness and content the history
+            // opener consumes, including the authenticated encrypted facets.
+            const compact = frames.map(({ entries, nextCursor }) => JSON.stringify({
+                entries: entries.map(({ id, observedAtMs, record: { content, metadata: { fetchedAt, staleAfterMs } } }) => ({
+                    id, observedAtMs, record: { content, metadata: { fetchedAt, staleAfterMs } },
+                })),
+                nextCursor,
+            }) + '\n').join('');
+            expect(Buffer.byteLength(response.body)).toBe(Buffer.byteLength(compact));
             expect(entries.map(entry => ({ id: entry.id, observedAtMs: entry.observedAtMs }))).toEqual(
                 exact.map(row => ({ id: row.id, observedAtMs: row.observedAt.getTime() })));
             expect(new Set(entries.map(entry => entry.id)).size).toBe(7);
