@@ -1072,5 +1072,16 @@
   "plugins.triage.surface.session.turnFailedIn": "El torn ha fallat a {session}. Revisa-la abans de tornar a enviar.",
   "plugins.triage.surface.session.selectedSessionName": "la sessió seleccionada",
   "plugins.triage.surface.failure.pacedUntil": "{names} ens ha demanat que esperem · pròxima lectura a les {time}",
-  "plugins.triage.sessionLinks.status.sourceRequired": "Configura una font per veure’n més detalls."
+  "plugins.triage.sessionLinks.status.sourceRequired": "Configura una font per veure’n més detalls.",
+  "plugins.triage.approval.configured.createWithInstructions": "Crea una sessió per a {action} amb les instruccions d’aquest esborrany.",
+  "plugins.triage.sessionLinks.nativeReadFailed": "No s’han pogut llegir els enllaços de pull request",
+  "plugins.triage.sessionLinks.nativeReadSource": "Enllaços de pull request",
+  "plugins.triage.sourceFailure.collectionUpdateInstructions": "Instruccions d’actualització",
+  "plugins.triage.sourceFailure.collectionUpdateRecovery": "Actualitza Happier a la màquina que llegeix aquesta connexió.",
+  "plugins.triage.sourceFailure.collectionUpdateRequired": "Aquesta connexió necessita una actualització.",
+  "plugins.triage.sourceFailure.connectedAccounts": "Comptes connectats",
+  "plugins.triage.sourceFailure.signInAgain": "Torna a iniciar sessió",
+  "plugins.triage.surface.actions.profileReadFailed": "No s’han pogut llegir els perfils d’inici.",
+  "plugins.triage.surface.actions.promptReadFailed": "No s’han pogut llegir les entrades de la biblioteca d’indicacions.",
+  "plugins.triage.surface.detail.fixPr.unavailable": "No s’han pogut comprovar algunes pull requests."
 }

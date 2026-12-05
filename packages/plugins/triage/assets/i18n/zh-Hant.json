@@ -1072,5 +1072,16 @@
   "plugins.triage.surface.session.turnFailedIn": "{session} 中的對話輪次失敗。請先檢查它，再重新傳送。",
   "plugins.triage.surface.session.selectedSessionName": "所選工作階段",
   "plugins.triage.surface.failure.pacedUntil": "{names} 要求我們等待 · 下次讀取時間 {time}",
-  "plugins.triage.sessionLinks.status.sourceRequired": "請設定來源以查看更多詳細資料。"
+  "plugins.triage.sessionLinks.status.sourceRequired": "請設定來源以查看更多詳細資料。",
+  "plugins.triage.approval.configured.createWithInstructions": "使用此草稿中的說明為 {action} 建立工作階段。",
+  "plugins.triage.sessionLinks.nativeReadFailed": "無法讀取拉取請求連結",
+  "plugins.triage.sessionLinks.nativeReadSource": "拉取請求連結",
+  "plugins.triage.sourceFailure.collectionUpdateInstructions": "更新說明",
+  "plugins.triage.sourceFailure.collectionUpdateRecovery": "請在讀取此連線的機器上更新 Happier。",
+  "plugins.triage.sourceFailure.collectionUpdateRequired": "此連線需要更新。",
+  "plugins.triage.sourceFailure.connectedAccounts": "已連線的帳號",
+  "plugins.triage.sourceFailure.signInAgain": "重新登入",
+  "plugins.triage.surface.actions.profileReadFailed": "無法讀取啟動設定檔。",
+  "plugins.triage.surface.actions.promptReadFailed": "無法讀取提示詞庫項目。",
+  "plugins.triage.surface.detail.fixPr.unavailable": "部分拉取請求無法檢查。"
 }

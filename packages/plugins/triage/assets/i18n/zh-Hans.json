@@ -1072,5 +1072,16 @@
   "plugins.triage.surface.session.turnFailedIn": "{session} 中的对话轮次失败。请先检查它，再重新发送。",
   "plugins.triage.surface.session.selectedSessionName": "所选会话",
   "plugins.triage.surface.failure.pacedUntil": "{names} 要求我们等待 · 下次读取时间 {time}",
-  "plugins.triage.sessionLinks.status.sourceRequired": "请配置来源以查看更多详情。"
+  "plugins.triage.sessionLinks.status.sourceRequired": "请配置来源以查看更多详情。",
+  "plugins.triage.approval.configured.createWithInstructions": "使用此草稿中的说明为 {action} 创建会话。",
+  "plugins.triage.sessionLinks.nativeReadFailed": "无法读取拉取请求链接",
+  "plugins.triage.sessionLinks.nativeReadSource": "拉取请求链接",
+  "plugins.triage.sourceFailure.collectionUpdateInstructions": "更新说明",
+  "plugins.triage.sourceFailure.collectionUpdateRecovery": "请在读取此连接的机器上更新 Happier。",
+  "plugins.triage.sourceFailure.collectionUpdateRequired": "此连接需要更新。",
+  "plugins.triage.sourceFailure.connectedAccounts": "已连接的账号",
+  "plugins.triage.sourceFailure.signInAgain": "重新登录",
+  "plugins.triage.surface.actions.profileReadFailed": "无法读取启动配置文件。",
+  "plugins.triage.surface.actions.promptReadFailed": "无法读取提示词库条目。",
+  "plugins.triage.surface.detail.fixPr.unavailable": "部分拉取请求无法检查。"
 }

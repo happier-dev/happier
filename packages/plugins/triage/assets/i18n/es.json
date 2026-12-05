@@ -1072,5 +1072,16 @@
   "plugins.triage.surface.session.turnFailedIn": "El turno falló en {session}. Revísala antes de volver a enviar.",
   "plugins.triage.surface.session.selectedSessionName": "la sesión seleccionada",
   "plugins.triage.surface.failure.pacedUntil": "{names} nos pidió que esperáramos · próxima lectura a las {time}",
-  "plugins.triage.sessionLinks.status.sourceRequired": "Configura una fuente para ver más detalles."
+  "plugins.triage.sessionLinks.status.sourceRequired": "Configura una fuente para ver más detalles.",
+  "plugins.triage.approval.configured.createWithInstructions": "Crea una sesión para {action} con las instrucciones de este borrador.",
+  "plugins.triage.sessionLinks.nativeReadFailed": "No se pudieron leer los enlaces de pull request",
+  "plugins.triage.sessionLinks.nativeReadSource": "Enlaces de pull request",
+  "plugins.triage.sourceFailure.collectionUpdateInstructions": "Instrucciones de actualización",
+  "plugins.triage.sourceFailure.collectionUpdateRecovery": "Actualiza Happier en la máquina que lee esta conexión.",
+  "plugins.triage.sourceFailure.collectionUpdateRequired": "Esta conexión necesita una actualización.",
+  "plugins.triage.sourceFailure.connectedAccounts": "Cuentas conectadas",
+  "plugins.triage.sourceFailure.signInAgain": "Inicia sesión de nuevo",
+  "plugins.triage.surface.actions.profileReadFailed": "No se pudieron leer los perfiles de inicio.",
+  "plugins.triage.surface.actions.promptReadFailed": "No se pudieron leer las entradas de la biblioteca de prompts.",
+  "plugins.triage.surface.detail.fixPr.unavailable": "No se pudieron comprobar algunas pull requests."
 }

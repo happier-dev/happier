@@ -1072,5 +1072,16 @@
   "plugins.triage.surface.session.resumeFailedIn": "Couldn’t deliver to {session}: it could not resume. Send it again once it’s running.",
   "plugins.triage.surface.session.turnFailedIn": "The turn failed in {session}. Check it before sending again.",
   "plugins.triage.surface.session.selectedSessionName": "the selected Session",
-  "plugins.triage.surface.failure.pacedUntil": "{names} asked us to wait · next read {time}"
+  "plugins.triage.surface.failure.pacedUntil": "{names} asked us to wait · next read {time}",
+  "plugins.triage.approval.configured.createWithInstructions": "Create a Session for {action} with the instructions from this draft.",
+  "plugins.triage.sessionLinks.nativeReadFailed": "Pull request links could not be read",
+  "plugins.triage.sessionLinks.nativeReadSource": "Pull request links",
+  "plugins.triage.sourceFailure.collectionUpdateInstructions": "Update instructions",
+  "plugins.triage.sourceFailure.collectionUpdateRecovery": "Update Happier on the machine that reads this connection.",
+  "plugins.triage.sourceFailure.collectionUpdateRequired": "This connection needs an update.",
+  "plugins.triage.sourceFailure.connectedAccounts": "Connected Accounts",
+  "plugins.triage.sourceFailure.signInAgain": "Sign in again",
+  "plugins.triage.surface.actions.profileReadFailed": "Could not read Launch Profiles.",
+  "plugins.triage.surface.actions.promptReadFailed": "Could not read Prompt Library entries.",
+  "plugins.triage.surface.detail.fixPr.unavailable": "Some pull requests could not be checked."
 }

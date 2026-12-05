@@ -1072,5 +1072,16 @@
   "plugins.triage.surface.session.turnFailedIn": "Ход в «{session}» завершился с ошибкой. Проверьте сеанс перед повторной отправкой.",
   "plugins.triage.surface.session.selectedSessionName": "выбранный сеанс",
   "plugins.triage.surface.failure.pacedUntil": "{names} попросил подождать · следующее чтение в {time}",
-  "plugins.triage.sessionLinks.status.sourceRequired": "Настройте источник, чтобы увидеть подробности."
+  "plugins.triage.sessionLinks.status.sourceRequired": "Настройте источник, чтобы увидеть подробности.",
+  "plugins.triage.approval.configured.createWithInstructions": "Создать сессию для {action} с инструкциями из этого черновика.",
+  "plugins.triage.sessionLinks.nativeReadFailed": "Не удалось прочитать связи pull request",
+  "plugins.triage.sessionLinks.nativeReadSource": "Связи pull request",
+  "plugins.triage.sourceFailure.collectionUpdateInstructions": "Инструкции по обновлению",
+  "plugins.triage.sourceFailure.collectionUpdateRecovery": "Обновите Happier на машине, которая читает это подключение.",
+  "plugins.triage.sourceFailure.collectionUpdateRequired": "Для этого подключения требуется обновление.",
+  "plugins.triage.sourceFailure.connectedAccounts": "Подключённые аккаунты",
+  "plugins.triage.sourceFailure.signInAgain": "Войти снова",
+  "plugins.triage.surface.actions.profileReadFailed": "Не удалось прочитать профили запуска.",
+  "plugins.triage.surface.actions.promptReadFailed": "Не удалось прочитать записи библиотеки промптов.",
+  "plugins.triage.surface.detail.fixPr.unavailable": "Не удалось проверить некоторые pull request."
 }

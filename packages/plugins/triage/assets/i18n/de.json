@@ -1072,5 +1072,16 @@
   "plugins.triage.surface.session.turnFailedIn": "Der Zug in {session} ist fehlgeschlagen. Prüfe sie, bevor du erneut sendest.",
   "plugins.triage.surface.session.selectedSessionName": "die ausgewählte Sitzung",
   "plugins.triage.surface.failure.pacedUntil": "{names} hat uns gebeten zu warten · nächster Abruf um {time}",
-  "plugins.triage.sessionLinks.status.sourceRequired": "Richte eine Quelle ein, um weitere Details zu sehen."
+  "plugins.triage.sessionLinks.status.sourceRequired": "Richte eine Quelle ein, um weitere Details zu sehen.",
+  "plugins.triage.approval.configured.createWithInstructions": "Erstellt eine Sitzung für {action} mit den Anweisungen aus diesem Entwurf.",
+  "plugins.triage.sessionLinks.nativeReadFailed": "Pull-Request-Verknüpfungen konnten nicht gelesen werden",
+  "plugins.triage.sessionLinks.nativeReadSource": "Pull-Request-Verknüpfungen",
+  "plugins.triage.sourceFailure.collectionUpdateInstructions": "Aktualisierungsanleitung",
+  "plugins.triage.sourceFailure.collectionUpdateRecovery": "Aktualisiere Happier auf der Maschine, die diese Verbindung liest.",
+  "plugins.triage.sourceFailure.collectionUpdateRequired": "Diese Verbindung benötigt ein Update.",
+  "plugins.triage.sourceFailure.connectedAccounts": "Verbundene Konten",
+  "plugins.triage.sourceFailure.signInAgain": "Erneut anmelden",
+  "plugins.triage.surface.actions.profileReadFailed": "Startprofile konnten nicht gelesen werden.",
+  "plugins.triage.surface.actions.promptReadFailed": "Einträge der Prompt-Bibliothek konnten nicht gelesen werden.",
+  "plugins.triage.surface.detail.fixPr.unavailable": "Einige Pull Requests konnten nicht geprüft werden."
 }

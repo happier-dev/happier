@@ -1072,5 +1072,16 @@
   "plugins.triage.surface.session.turnFailedIn": "Tura w: {session} zakończyła się niepowodzeniem. Sprawdź sesję przed ponownym wysłaniem.",
   "plugins.triage.surface.session.selectedSessionName": "wybrana sesja",
   "plugins.triage.surface.failure.pacedUntil": "{names} prosi o odczekanie · następny odczyt o {time}",
-  "plugins.triage.sessionLinks.status.sourceRequired": "Skonfiguruj źródło, aby zobaczyć więcej szczegółów."
+  "plugins.triage.sessionLinks.status.sourceRequired": "Skonfiguruj źródło, aby zobaczyć więcej szczegółów.",
+  "plugins.triage.approval.configured.createWithInstructions": "Utwórz sesję dla {action} z instrukcjami z tego szkicu.",
+  "plugins.triage.sessionLinks.nativeReadFailed": "Nie udało się odczytać powiązań pull requestów",
+  "plugins.triage.sessionLinks.nativeReadSource": "Powiązania pull requestów",
+  "plugins.triage.sourceFailure.collectionUpdateInstructions": "Instrukcje aktualizacji",
+  "plugins.triage.sourceFailure.collectionUpdateRecovery": "Zaktualizuj Happier na maszynie, która odczytuje to połączenie.",
+  "plugins.triage.sourceFailure.collectionUpdateRequired": "To połączenie wymaga aktualizacji.",
+  "plugins.triage.sourceFailure.connectedAccounts": "Połączone konta",
+  "plugins.triage.sourceFailure.signInAgain": "Zaloguj się ponownie",
+  "plugins.triage.surface.actions.profileReadFailed": "Nie udało się odczytać profili uruchamiania.",
+  "plugins.triage.surface.actions.promptReadFailed": "Nie udało się odczytać wpisów biblioteki promptów.",
+  "plugins.triage.surface.detail.fixPr.unavailable": "Nie udało się sprawdzić niektórych pull requestów."
 }
