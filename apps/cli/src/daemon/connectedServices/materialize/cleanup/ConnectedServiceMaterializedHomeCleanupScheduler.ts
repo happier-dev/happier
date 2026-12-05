@@ -224,11 +224,11 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
     this.#sanitizeRetainedMaterializedHome = deps.sanitizeRetainedMaterializedHome ?? null;
   }
 
-  async #readRetainedSegments(): Promise<RetainedSegmentsSnapshot> {
+  async #readRetainedSegments(includeAccount = true): Promise<RetainedSegmentsSnapshot> {
     const retainedKeys = new Set(this.deps.getLiveMaterializationKeys());
     const liveSegments = normalizeMaterializationKeys(retainedKeys);
     const retainedResult = normalizeRetainedMaterializationKeysResult(
-      await Promise.resolve(this.deps.getRetainedMaterializationKeys?.() ?? []),
+      includeAccount ? await this.deps.getRetainedMaterializationKeys?.() ?? [] : [],
     );
     if (retainedResult.status === 'unavailable') {
       return {
@@ -247,44 +247,31 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
     };
   }
 
-  async #listCleanupTargets(retainedSnapshot: RetainedSegmentsSnapshot): Promise<ReadonlyArray<MaterializedHomeCleanupTarget>> {
+  async #listCleanupTargets(
+    identityRoots: Awaited<ReturnType<typeof listConnectedServiceMaterializedIdentityRoots>>,
+  ): Promise<ReadonlyArray<MaterializedHomeCleanupTarget>> {
     const nowMs = this.#nowMs();
     const targets: MaterializedHomeCleanupTarget[] = [];
-    if (retainedSnapshot.identityDeletionAuthority === 'confirmed') {
-      for (const entry of await listConnectedServiceMaterializedIdentityRoots(this.#baseDir, this.#fileOperationTimeoutMs)) {
-        // Requester Account roots are a namespace, not a materialization
-        // identity. This Account's Session inventory cannot establish absence
-        // for the foreign Sessions beneath it, even before their recovery runs.
-        // ../0.2 may materialize directly under identity.id; current homes use its hash.
-        if (retainedSnapshot.retainedSegments.has(entry.name) || retainedSnapshot.retainedKeys.has(entry.name)) continue;
-        const mtimeMs = await readDirectoryMtimeMs(entry.path, this.#fileOperationTimeoutMs);
-        if (mtimeMs === null) continue;
-        if (nowMs - mtimeMs < this.#orphanTtlMs) continue;
-        targets.push({
-          targetKind: 'identity_root',
-          segment: entry.name,
-          path: entry.path,
-          mtimeMs,
-          baseDir: this.#baseDir,
-        });
-      }
-      if (this.deps.isolationBaseDir) {
-        for (const agent of await readDirectoryEntries(this.deps.isolationBaseDir, this.#fileOperationTimeoutMs)) {
-          // Routing ids have one segment; qualified contribution ids have plugin/local segments.
-          // Only execution_run has a producer and Run identity in this owner.
-          const agentRoots = [agent.path, ...(await readDirectoryEntries(agent.path, this.#fileOperationTimeoutMs))
-            .filter(entry => entry.name !== 'execution_run' && entry.name !== 'ephemeral_task')
-            .map(entry => entry.path)];
-          for (const agentRoot of agentRoots) {
-            const runScope = join(agentRoot, 'execution_run');
-            if (!await this.#isContainedDirectory(runScope, this.deps.isolationBaseDir)) continue;
-            for (const entry of await readDirectoryEntries(runScope, this.#fileOperationTimeoutMs)) {
-              if (retainedSnapshot.retainedKeys.has(entry.name)) continue;
-              const mtimeMs = await readDirectoryMtimeMs(entry.path, this.#fileOperationTimeoutMs);
-              if (mtimeMs === null || nowMs - mtimeMs < this.#orphanTtlMs) continue;
-              targets.push({ targetKind: 'isolation_root', segment: entry.name, path: entry.path,
-                mtimeMs, baseDir: this.deps.isolationBaseDir });
-            }
+    for (const entry of identityRoots) {
+      const mtimeMs = await readDirectoryMtimeMs(entry.path, this.#fileOperationTimeoutMs);
+      if (mtimeMs === null || nowMs - mtimeMs < this.#orphanTtlMs) continue;
+      targets.push({ targetKind: 'identity_root', segment: entry.name, path: entry.path, mtimeMs, baseDir: this.#baseDir });
+    }
+    if (this.deps.isolationBaseDir) {
+      for (const agent of await readDirectoryEntries(this.deps.isolationBaseDir, this.#fileOperationTimeoutMs)) {
+        // Routing ids have one segment; qualified contribution ids have plugin/local segments.
+        // Only execution_run has a producer and Run identity in this owner.
+        const agentRoots = [agent.path, ...(await readDirectoryEntries(agent.path, this.#fileOperationTimeoutMs))
+          .filter(entry => entry.name !== 'execution_run' && entry.name !== 'ephemeral_task')
+          .map(entry => entry.path)];
+        for (const agentRoot of agentRoots) {
+          const runScope = join(agentRoot, 'execution_run');
+          if (!await this.#isContainedDirectory(runScope, this.deps.isolationBaseDir)) continue;
+          for (const entry of await readDirectoryEntries(runScope, this.#fileOperationTimeoutMs)) {
+            const mtimeMs = await readDirectoryMtimeMs(entry.path, this.#fileOperationTimeoutMs);
+            if (mtimeMs === null || nowMs - mtimeMs < this.#orphanTtlMs) continue;
+            targets.push({ targetKind: 'isolation_root', segment: entry.name, path: entry.path,
+              mtimeMs, baseDir: this.deps.isolationBaseDir });
           }
         }
       }
@@ -392,9 +379,20 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
     };
   }
 
-  async #removeUnretainedHomes(retainedSnapshot: RetainedSegmentsSnapshot): Promise<ReadonlyArray<ConnectedServiceMaterializedHomeCleanupResult>> {
+  async #reconcileLocalHomes(sanitizeStopped: boolean): Promise<ReadonlyArray<ConnectedServiceMaterializedHomeCleanupResult>> {
+    const identityRoots = await listConnectedServiceMaterializedIdentityRoots(this.#baseDir, this.#fileOperationTimeoutMs);
+    const targets = await this.#listCleanupTargets(identityRoots);
+    const needsRetainedHomes = targets.some(target => target.targetKind !== 'attempt_root')
+      || Boolean(sanitizeStopped && this.#sanitizeRetainedMaterializedHome && identityRoots.length);
+    const retained = await this.#readRetainedSegments(needsRetainedHomes);
+    if (sanitizeStopped) await this.#sanitizeStoppedRetainedMaterializedHomes(retained);
     const results: ConnectedServiceMaterializedHomeCleanupResult[] = [];
-    for (const target of await this.#listCleanupTargets(retainedSnapshot)) {
+    for (const target of targets) {
+      if (target.targetKind !== 'attempt_root') {
+        if (retained.identityDeletionAuthority !== 'confirmed' || retained.retainedKeys.has(target.segment)) continue;
+        // The released un-hashed identity and today's path segment both protect the same home.
+        if (target.targetKind === 'identity_root' && retained.retainedSegments.has(target.segment)) continue;
+      }
       results.push(await this.#removeTarget(target));
     }
     return results;
@@ -402,13 +400,11 @@ export class ConnectedServiceMaterializedHomeCleanupScheduler {
 
   /** Daemon start. */
   async reconcile(): Promise<ReadonlyArray<ConnectedServiceMaterializedHomeCleanupResult>> {
-    const retainedSnapshot = await this.#readRetainedSegments();
-    await this.#sanitizeStoppedRetainedMaterializedHomes(retainedSnapshot);
-    return await this.#removeUnretainedHomes(retainedSnapshot);
+    return await this.#reconcileLocalHomes(true);
   }
 
   /** Runner exit: removal only; the exit owner already sanitized the home that stopped. */
   async cleanupPendingMaterializedHomes(): Promise<ReadonlyArray<ConnectedServiceMaterializedHomeCleanupResult>> {
-    return await this.#removeUnretainedHomes(await this.#readRetainedSegments());
+    return await this.#reconcileLocalHomes(false);
   }
 }

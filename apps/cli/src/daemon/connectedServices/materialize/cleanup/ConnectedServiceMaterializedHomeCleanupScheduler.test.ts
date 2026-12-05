@@ -27,6 +27,30 @@ async function touchOld(path: string, mtimeMs: number): Promise<void> {
 }
 
 describe('ConnectedServiceMaterializedHomeCleanupScheduler', () => {
+  it('cleans abandoned attempts without reading Session retention when no identity homes exist', async () => {
+    const root = await createTempDir('happier-attempt-only-cleanup-');
+    try {
+      const baseDir = join(root, 'materialized');
+      const attempt = join(baseDir, '.attempts', 'stale-attempt');
+      await mkdir(attempt, { recursive: true });
+      await touchOld(attempt, 1_000);
+      const readRetained = vi.fn(async () => ['other-session-home']);
+      const scheduler = new ConnectedServiceMaterializedHomeCleanupScheduler({
+        baseDir,
+        isolationBaseDir: join(root, 'isolation'),
+        nowMs: () => 10_000,
+        attemptTtlMs: 1_000,
+        getLiveMaterializationKeys: () => [],
+        getRetainedMaterializationKeys: readRetained,
+      });
+      await scheduler.reconcile();
+      await expectMissing(attempt);
+      expect(readRetained).not.toHaveBeenCalled();
+      await scheduler.cleanupPendingMaterializedHomes();
+      expect(readRetained).not.toHaveBeenCalled();
+    } finally { await removeTempDir(root); }
+  });
+
   it('does not apply custodian Session deletion authority to the requester Account namespace', async () => {
     const root = await createTempDir('happier-requester-home-cleanup-');
     try {
