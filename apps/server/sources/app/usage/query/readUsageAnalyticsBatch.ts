@@ -275,7 +275,6 @@ export async function projectUsageAnalyticsBatch(snapshot: Awaited<ReturnType<ty
     // Output flags do not change the admitted accounting population. Share its
     // normalization/reconciliation/prices only within this committed batch.
     const populations = new Map<string, UsageAnalyticsPopulation>();
-    const prepareHistory = createUsageAnalyticsReplayPreparation();
     const demands = new Map<string, UsageAnalyticsQueryRequest[]>();
     const projectionContexts = new Map<string, UsageAnalyticsProjectionContext>();
     const captureKeysByPopulation = new Map<string, string[]>();
@@ -292,6 +291,7 @@ export async function projectUsageAnalyticsBatch(snapshot: Awaited<ReturnType<ty
         group.push(query);
         demands.set(key, group);
     }
+    const prepareHistory = captureKeysByPopulation.size > 1 ? createUsageAnalyticsReplayPreparation() : undefined;
     const projections = new Map<string, Awaited<ReturnType<typeof projectUsageAnalyticsDemands>>>();
     const batch: UsageAnalyticsQueryBatchResponse = { v: 1,
         ...(queries.some(query => query.includePriceCatalog === true) ? { priceCatalog } : {}), results: [] };
