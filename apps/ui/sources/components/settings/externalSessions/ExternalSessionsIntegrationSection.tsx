@@ -20,6 +20,8 @@ import type { PluginDiagnosticDataV1 } from '@happier-dev/protocol/daemon/plugin
 import type { PluginSessionHookInstallPreviewV1 } from '@happier-dev/protocol/sessions/external/hookManagementV1';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { HappyError } from '@/utils/errors/errors';
+import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 import {
     filterExternalSessionsAutoLinkSources,
@@ -313,8 +315,20 @@ export const ExternalSessionsIntegrationSection = React.memo(function ExternalSe
             await resolveActionOperation(action, operations)(integration);
         } catch (error) {
             discardPendingFocusReturn(pendingKey);
-            if (error instanceof HappyError && (isActionApprovalDeclinedErrorCode(error.code)
-                || error.code === 'approval_request_created' || error.code === 'cancelled')) return;
+            if (error instanceof HappyError) {
+                if (isActionApprovalDeclinedErrorCode(error.code)
+                    || error.code === 'approval_request_created' || error.code === 'cancelled') return;
+                alertActionFailure({
+                    reason: resolveActionExecutionErrorMessage(error, t('externalSessions.settingsIntegrationActionFailed'), {
+                        closedCodesOnly: true,
+                    }),
+                    code: error.code ?? null,
+                    requestId: error.requestId,
+                    failureCause: error.failureCause,
+                    context: { ...readSafeFailureDetails(error.details), retryable: error.canTryAgain },
+                });
+                return;
+            }
             await Modal.alertAsync(
                 t('common.error'),
                 t('externalSessions.settingsIntegrationActionFailed'),

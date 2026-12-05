@@ -10,6 +10,7 @@ import { settingsParse } from '@/sync/domains/settings/settings';
 import { Modal } from '@/modal';
 
 const rpc = vi.hoisted(() => ({ installed: false, writes: 0, blockNextStatus: false,
+    refuseUninstall: false,
     statusSignals: [] as (AbortSignal | undefined)[] }));
 const agent = { pluginId: 'example.agent', localId: 'assistant' };
 const preview = { previewId: `hook-install-preview:v1:${'a'.repeat(64)}`, targets: [{ targetId: 'settings',
@@ -56,6 +57,9 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
         }
         if (method === RPC_METHODS.DAEMON_PLUGIN_SESSION_HOOKS_UNINSTALL) {
             expect(machineId).toBe('machine-one');
+            if (rpc.refuseUninstall) {
+                return { ok: false, diagnostic: { code: 'permission_denied', retryable: false } };
+            }
             rpc.installed = false;
             rpc.writes += 1;
             return { ok: true, status: { state: 'not_installed' } };
@@ -69,6 +73,7 @@ const { ExternalSessionsIntegrationSection } = await import('./ExternalSessionsI
 const { useExternalSessionsIntegrationController } = await import('./externalSessionsIntegrationController');
 
 afterEach(() => { standardCleanup(); vi.restoreAllMocks(); rpc.installed = false; rpc.writes = 0;
+    rpc.refuseUninstall = false;
     rpc.blockNextStatus = false; rpc.statusSignals.length = 0; nativeReview.hold = false; nativeReview.answer = undefined; });
 
 describe('external hook Actions from the rendered integration controls', () => {
@@ -175,6 +180,35 @@ describe('external hook Actions from the rendered integration controls', () => {
             expect(rpc.installed).toBe(false);
             expect(rpc.writes).toBe(2);
             expect(confirm).toHaveBeenCalledTimes(3);
+        } finally { standardCleanup(); await account.dispose(); }
+    });
+
+    it('can reveal the typed Machine refusal after an uninstall leaves the integration unchanged', async () => {
+        const account = await createSecretSettingsTestHarness({ settings: settingsParse({ actionsSettingsV1: {
+            v: 1, approvalWaivedSurfaces: { 'plugins.sessionHooks.uninstall': ['ui'] },
+        } }) });
+        rpc.installed = true;
+        rpc.refuseUninstall = true;
+        const alert = vi.spyOn(Modal, 'alert');
+        function Screen() {
+            const controller = useExternalSessionsIntegrationController({ machineId: 'machine-one', serverId: account.scope.serverId,
+                projectionGeneration: 1, agent: { agent, agentTitle: 'Assistant' } });
+            return <ExternalSessionsIntegrationSection integrations={controller.integrations} machineId="machine-one"
+                agent={null} operations={controller.operations} inventoryState={controller.inventoryState} />;
+        }
+        try {
+            const screen = await renderScreen(<Screen />);
+            const findUninstall = () => screen.findAll(node => typeof node.props.testID === 'string'
+                && node.props.testID.endsWith('-uninstall'))[0];
+            await vi.waitFor(() => expect(findUninstall()).toBeDefined());
+            await act(async () => { await findUninstall()!.props.onPress(); });
+
+            expect(findUninstall()).toBeDefined();
+            expect(rpc.writes).toBe(0);
+            const disclosure = alert.mock.calls.at(-1)?.[2]?.find(button => button.quiet);
+            expect(disclosure).toBeDefined();
+            disclosure?.onPress?.();
+            expect(alert.mock.calls.at(-1)?.[1]).toContain('permission_denied');
         } finally { standardCleanup(); await account.dispose(); }
     });
 });
