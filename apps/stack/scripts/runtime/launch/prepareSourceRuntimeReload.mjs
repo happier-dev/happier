@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { createSourceRevisionArchiveRequests } from '../../utils/dev_targets/source_revision_archive_transport.mjs';
+import { removeSourceRevisionUpload } from '../../utils/dev_targets/source_revision_upload.mjs';
 import { PassThrough } from 'node:stream';
 import { format } from 'node:util';
 import { probeRuntimeImport } from '../../utils/proc/runtimeImportProbe.mjs';
@@ -337,8 +338,9 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
       .catch(diagnostic => console.error('[reload] failure log publication failed:', diagnostic));
     throw error;
   } finally {
-    if (revisionDir) await rm(revisionDir, { recursive: true, force: true });
-    if (onHost && request.revisionDescriptorPath) await rm(request.revisionDescriptorPath, { force: true });
+    if (revisionDir) await rm(revisionDir, { recursive: true, force: true }).catch(error =>
+      logger.error(`[source-revision] local revision cleanup failed (${error.code ?? error.name})`));
+    if (onHost && request.revisionDescriptorPath) await removeSourceRevisionUpload(request.revisionDescriptorPath, logger);
     logger.error(`[source-reload] phase=total elapsedMs=${Math.round(performance.now() - started)}`);
     diagnosticInput.end();
     await diagnosticsClosed;

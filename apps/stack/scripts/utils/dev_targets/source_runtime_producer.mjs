@@ -11,6 +11,7 @@ import { emitSourceRuntimeSourceTimes } from '../../runtime/shared/source_bundle
 import { resolveDependencyRefreshMarkerPath } from '../proc/dependency_refresh.mjs';
 import { resolveHeadReflogPath, resolveSourceRevisionIdentity, writeSourceRevisionDescriptor } from '../../build/source_revision.mjs';
 import { transferRuntimeFile } from './runtime_artifact_transfer.mjs';
+import { removeSourceRevisionUpload, uploadSourceRevisionDescriptor } from './source_revision_upload.mjs';
 import { getRootDir } from '../paths/paths.mjs';
 import { redactFailureDiagnostic } from '../proc/proc.mjs';
 import { defaultSpawnProcess, runDevTargetCommand } from './executor.mjs';
@@ -38,11 +39,13 @@ export async function prepareSourceRuntimeProducerOnTarget({ target, repoDir, pr
   let refusal;
   let sourceRevision;
   let child;
+  let upload;
   try {
     if (sourceRevisionDescriptorPath) {
       // The mirror has no Git metadata; the worker deletes this description after use.
       const descriptorPath = `${dirname(paths.stackBaseDir)}/source-revision-${randomUUID()}.json.gz`;
-      await transferFile({ target, direction: 'upload', localPath: sourceRevisionDescriptorPath, remotePath: descriptorPath, signal });
+      upload = await uploadSourceRevisionDescriptor({ target, localPath: sourceRevisionDescriptorPath, remotePath: descriptorPath,
+        repoDir, stackBaseDir: producerStackBaseDir, env, signal, logger }, executorDependencies, transferFile);
       sourceRevision = { descriptorPath };
     }
     result = await runDevTargetCommand({ target, stackBaseDir: producerStackBaseDir, sourceDir: repoDir,
@@ -70,7 +73,7 @@ export async function prepareSourceRuntimeProducerOnTarget({ target, repoDir, pr
   } catch (cause) {
     if (signal?.aborted) throw cause;
     throw unavailableTarget({ target, producerStackName, reason: cause.code ?? 'source_sync_or_transport_unavailable', cause });
-  }
+  } finally { await upload?.cleanup(); }
   if (result.code !== 0) throw unavailableTarget({ target, producerStackName, refusal,
     reason: result.error?.code ?? result.signal ?? `exit_${result.code}`, cause: result.error });
   return result;
@@ -167,7 +170,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href &
       if (request.web) await (await import('../../build/build_source_web_ui.mjs')).publishProducerSourceWebUi({
         repoDir: request.repoDir, stackBaseDir: request.stackBaseDir, revision: request.web,
         uiInputDigest: request.web.uiInputDigest, sourceRevision: request.sourceRevision, env: process.env });
-    } finally { if (request.sourceRevision?.descriptorPath) await rm(request.sourceRevision.descriptorPath, { force: true }); }
+    } finally { if (request.sourceRevision?.descriptorPath) await removeSourceRevisionUpload(request.sourceRevision.descriptorPath); }
     if (failure) throw failure;
     const sourceCaptures = Object.fromEntries(Object.entries(prepared).map(([component, built]) => [component, built.sourceCapture]));
     emitSourceRuntimeSourceTimes(Object.fromEntries(Object.entries(sourceCaptures).map(([component, capture]) => [component, capture?.capturedAt])), sourceCaptures);

@@ -137,6 +137,9 @@ function processReferences(procRoot, ownerUid, { bindingsOnly = false, processId
   }
 }
 
+// Reuse the same host observation for regenerable upload files as for scratch roots.
+export { processReferences as observeHistoricalTempProcessReferences };
+
 function hasUser(directory, tree, references) {
   return references.paths.some(path => path === directory || path.startsWith(directory + sep))
     || [...tree.identities].some(key => references.identities.has(key));

@@ -9,10 +9,55 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { spawnProc } from '../proc/proc.mjs';
 import { PassThrough } from 'node:stream';
 import { createSourceRevisionArchiveRequests } from './source_revision_archive_transport.mjs';
 import { captureDevTargetSyncFixture } from '../../testkit/core/dev_target_sync.mjs';
 import { prepareSourceRuntimeProducerOnTarget, createSourceRuntimeProducerReload } from './source_runtime_producer.mjs';
+
+for (const outcome of ['success', 'worker-failure', 'upload-failure', 'cancelled']) {
+test(`source revision upload is removed after ${outcome}`, async t => {
+  const fixture = await createTempFixture(t, { prefix: 'source-revision-upload-' });
+  await fs.writeFile(fixture.path('package.json'), JSON.stringify({ workspaces: [] }));
+  const target = { name: 'mirror', platform: 'posix', ssh: 'fixture-mirror', repoDir: fixture.path('remote-repo'),
+    cliHomeDir: fixture.path('state') };
+  const cancellation = new AbortController();
+  let uploaded;
+  let orphan;
+  const prepare = prepareSourceRuntimeProducerOnTarget({ target, repoDir: fixture.root,
+    producerStackBaseDir: fixture.path('producer'), producerStackName: 'producer', components: [],
+    sourceRevisionDescriptorPath: fixture.path('revision.json.gz'), signal: cancellation.signal,
+    env: { PATH: process.env.PATH, HAPPIER_STACK_STORAGE_DIR: fixture.root }, logger: { log() {}, error() {} },
+  }, {
+    runCaptureResult: ({ command, args }) => captureDevTargetSyncFixture(command, args),
+    spawnProcess: input => {
+      if (input.args.at(-1).includes('--remove-source-revision-upload')) {
+        // SSH is the boundary; execute its actual cleanup entry against our temporary host.
+        return spawnProc(input.label, process.execPath, [fileURLToPath(new URL('./source_revision_upload.mjs', import.meta.url)),
+          '--remove-source-revision-upload', uploaded], input.env, { onLine: input.onLine, silent: true });
+      }
+      return { completion: Promise.resolve({ code: outcome === 'worker-failure' ? 1 : 0, signal: null }) };
+    },
+  }, { transferFile: async request => {
+    uploaded = request.remotePath;
+    await fs.mkdir(join(uploaded, '..'), { recursive: true });
+    await fs.writeFile(uploaded, 'partial or complete upload');
+    if (outcome === 'success') {
+      orphan = join(uploaded, '..', 'source-revision-orphan.json.gz');
+      await fs.writeFile(orphan, 'orphaned by an earlier interrupted upload');
+      const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      await fs.utimes(orphan, old, old);
+    }
+    if (outcome === 'cancelled') cancellation.abort(new Error('fixture cancellation'));
+    if (outcome === 'upload-failure' || outcome === 'cancelled') throw new Error('fixture upload interrupted');
+  } });
+  if (outcome === 'success') assert.equal((await prepare).code, 0);
+  else await assert.rejects(prepare, error => outcome === 'cancelled'
+    ? error.message === 'fixture upload interrupted' : error.code === 'source_runtime_producer_unavailable');
+  await assert.rejects(fs.access(uploaded), { code: 'ENOENT' });
+  if (orphan) await assert.rejects(fs.access(orphan), { code: 'ENOENT' });
+});
+}
 
 test('an unavailable producer source mirror settles as a typed recoverable failure', async t => {
   const fixture = await createTempFixture(t, { prefix: 'source-producer-unavailable-' });
@@ -137,6 +182,7 @@ test('rolling production reaches commands-only hosts while an unavailable peer c
   }, {
     runCaptureResult: ({ command, args }) => captureDevTargetSyncFixture(command, args),
     spawnProcess: input => {
+      if (input.args.at(-1).includes('--remove-source-revision-upload')) return { completion: Promise.resolve({ code: 0 }) };
       requests.push(input);
       return { completion: Promise.resolve({ code: input.args.includes('windows') ? 255 : 0, signal: null }) };
     },

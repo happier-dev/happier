@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { respondToSourceRevisionArchiveRequest } from './source_revision_archive_transport.mjs';
+import { uploadSourceRevisionDescriptor } from './source_revision_upload.mjs';
 import { basename, join } from 'node:path';
 import { EventEmitter, on } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -109,14 +110,15 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
       const hostArgs = args.filter(arg => arg !== '--restart' && arg !== '--reuse-source-runtime');
       if (!plan.services.server) hostArgs.push('--no-server', '--no-ui');
       if (!plan.services.daemon) hostArgs.push('--no-daemon');
+      let upload;
       if (sourceRevisionDescriptorPath) {
         // Mirrors carry no Git metadata: ship the controller's revision description.
         // The host's reload worker deletes it once its preparation has consumed it.
         // scp cannot create directories: a Stack's first start on a host has no
         // state directory yet, so use the host's shared stack-state root.
         const remotePath = `${paths.stackStorageDir}/source-revision-${paths.stackName}-${randomUUID()}.json.gz`;
-        await transferFile({ target: plan.target, direction: 'upload', localPath: sourceRevisionDescriptorPath, remotePath,
-          signal: cancellation.signal });
+        upload = await uploadSourceRevisionDescriptor({ target: plan.target, localPath: sourceRevisionDescriptorPath, remotePath,
+          repoDir, stackBaseDir: producerStackBaseDir, env, signal: cancellation.signal }, executorDependencies, transferFile);
         hostArgs.push(`--source-revision=${remotePath}`);
       }
       let prepared;
@@ -184,7 +186,7 @@ export async function prepareStackDevTargetSourceReload({ stackName, stackBaseDi
         worker.child = (executorDependencies.spawnProcess ?? spawnDevTargetProcess)({ ...input, lifetimeStdin: true });
         worker.child.stdin.on('error', () => {});
         return worker.child;
-      } });
+      } }).finally(() => upload?.cleanup());
       // An exit (including SSH loss) is a failure before readiness, even if
       // the target's old /health is still responding.
       await Promise.race([ready, worker.completion.then(result => {

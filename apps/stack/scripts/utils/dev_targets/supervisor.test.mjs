@@ -1891,9 +1891,18 @@ test(`remote source preparation carries ${reportsTimes ? 'separate source times'
     args: request.args, env, signal: new AbortController().signal, serverRequested: true, sourceStartRequestId: 'source-times',
     sourceRevisionDescriptorPath: join(root, 'revision.json.gz'),
     onLog: line => diagnostics.push(line),
-  }, { runProcess: async () => syncReady, transferFile: async upload => { uploads.push(upload); }, executorDependencies: {
+  }, { runProcess: async () => syncReady, transferFile: async upload => {
+    uploads.push(upload);
+    await mkdir(dirname(upload.remotePath), { recursive: true });
+    await writeFile(upload.remotePath, 'source revision upload');
+  }, executorDependencies: {
     runCaptureResult: async () => ({ ok: true, out: syncReady.out, err: '', exitCode: 0 }),
     spawnProcess: input => {
+      if (input.args.at(-1).includes('--remove-source-revision-upload')) {
+        const uploaded = uploads.find(upload => input.args.includes(upload.target.ssh));
+        return spawnProc(input.label, process.execPath, [fileURLToPath(new URL('./source_revision_upload.mjs', import.meta.url)),
+          '--remove-source-revision-upload', uploaded.remotePath], input.env, { onLine: input.onLine, silent: true });
+      }
       const component = input.args.includes('server-ssh') ? 'server' : 'daemon';
       const shipped = uploads.find(upload => upload.target.name === component);
       assert.ok(shipped && input.args.at(-1).includes(`--source-revision=${shipped.remotePath}`),
@@ -1925,6 +1934,7 @@ test(`remote source preparation carries ${reportsTimes ? 'separate source times'
     }
     await prepared.activate();
   } finally { await prepared.close(); }
+  for (const upload of uploads) await assert.rejects(stat(upload.remotePath), { code: 'ENOENT' });
 });
 }
 
