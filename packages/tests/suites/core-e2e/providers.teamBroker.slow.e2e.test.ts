@@ -1,0 +1,190 @@
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { join } from 'node:path';
+import { expect, it, onTestFinished } from 'vitest';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
+import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
+import { DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceSummaryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialUsageQueryResultV1Schema } from '@happier-dev/protocol/teams/credentials/usageV1';
+import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
+import { projectProviderConnectionBrokerApplication } from '../../../../apps/cli/src/providers/broker/providerConnectionBrokerApplication';
+import { writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
+import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
+import { ensureProductionIrohNodeAddon, stageProductionIrohNodeAddonForConsumer } from '../../src/testkit/iroh/productionIrohNodeAddon';
+import { repoRootDir } from '../../src/testkit/paths';
+import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
+import { waitForAssistantMessageContaining } from '../../src/testkit/providers/scenarios/sessionRuntime';
+import { createRunDirs } from '../../src/testkit/runDir';
+import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
+import { fetchAccountId } from '../../src/testkit/socialFriends';
+import { waitFor } from '../../src/testkit/timing';
+
+const run = createRunDirs({ runLabel: 'providers-team-broker' });
+type Account = Awaited<ReturnType<Awaited<ReturnType<typeof startProjectDaemonFixture>>['createAccount']>>;
+
+async function action(account: Account, actionId: ActionId, input: unknown) {
+  const result = await account.execute(actionId, input, { presentUserConfirmation: { actionId } });
+  if (!result.ok) throw new Error(`${actionId} refused: ${result.errorCode}`);
+  return result.result;
+}
+
+it('answers through the custodian’s brokered custom Responses connection for a different Account', async () => {
+  const testDir = run.testDir('custom-responses');
+  const agentTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex } as const;
+  const agentTargetKey = buildBackendTargetKeyV2(agentTarget);
+  const deliveryMode = 'brokered';
+  const modelId = 'gpt-5.4';
+  const controlPrompt = 'Run the Team Provider fixture.';
+  const expectedReply = 'The synthetic Team upstream answered.';
+  const providerKey = 'synthetic-team-provider-key';
+  const upstreamRequests: { model: string; selectedPrompt: boolean }[] = [];
+  const upstream = createServer(async (request, response) => {
+    if (request.method !== 'POST' || request.url !== '/v1/responses'
+      || request.headers.authorization !== `Bearer ${providerKey}`) {
+      response.writeHead(401).end();
+      return;
+    }
+    request.setEncoding('utf8');
+    let body = '';
+    for await (const chunk of request) body += chunk;
+    const parsed = JSON.parse(body) as { model: string; input: string };
+    upstreamRequests.push({ model: parsed.model, selectedPrompt: parsed.input.includes(controlPrompt) });
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      id: 'resp_team_fixture', object: 'response', status: 'completed', model: parsed.model,
+      output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: expectedReply }] }],
+      usage: { input_tokens: 8, output_tokens: 5, total_tokens: 13 },
+    }));
+  });
+  upstream.listen(0, '127.0.0.1');
+  onTestFinished(() => new Promise<void>((resolve, reject) => upstream.close(error => error ? reject(error) : resolve())));
+  await once(upstream, 'listening');
+  const address = upstream.address();
+  if (address === null || typeof address === 'string') throw new Error('Missing fixture upstream port');
+
+  const { addonPath } = await ensureProductionIrohNodeAddon({ testDir });
+  for (const app of ['cli', 'server']) {
+    stageProductionIrohNodeAddonForConsumer({ sourceAddonPath: addonPath, consumerDir: join(repoRootDir(), 'apps', app) });
+  }
+  const postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
+  onTestFinished(() => postgres.stop());
+  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'postgres', daemonAuthentication: 'existing-terminal',
+    personActionSurface: 'coreAction', serverEnv: {
+      DATABASE_URL: postgres.homeDatabaseUrl, HAPPIER_FEATURE_PROVIDERS__ENABLED: '1',
+      HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
+    } });
+  onTestFinished(() => fixture.stop());
+  const owner = await fixture.createAccount('provider-custodian');
+  const member = await fixture.createAccount('provider-requester');
+  const { baseUrl } = fixture.server;
+  const [ownerId, memberId] = await Promise.all([owner, member].map(account => fetchAccountId(baseUrl, account.auth.token)));
+  expect(memberId).not.toBe(ownerId);
+  expect((await fixture.claimHomeOwner(owner)).result.status).toBe('claimed');
+  const team = TeamSummaryV1Schema.parse(await action(owner, 'teams.create', {
+    v: 1, name: 'Team Provider fixture', initialOwnerAccountId: ownerId, requestKey: randomUUID(),
+  }));
+  await action(owner, 'teams.members.add', { v: 1, teamId: team.id, accountId: memberId,
+    role: 'member', historyAccess: 'all_existing' });
+
+  const executable = await writeFakeCodexAppServerScript({
+    dir: testDir, requestLogPath: join(testDir, 'native-requests.jsonl'),
+    answerFromConfiguredResponses: true,
+  });
+  const native = { env: { HAPPIER_CODEX_PATH: executable, HAPPIER_CODEX_APP_SERVER_BIN: executable,
+    HAPPIER_CODEX_BACKEND_MODE: 'appServer' } };
+  const primary = await fixture.enrollDaemon(owner, native);
+  const worker = await fixture.enrollDaemon(member, native);
+
+  const { secretId } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(await action(owner, 'secrets.create', {
+    name: 'Synthetic Team Provider credential', kind: 'apiKey', value: providerKey,
+  }));
+  async function configureProvider(actionId: ActionId, input: unknown) {
+    const result = await owner.executeReviewed(actionId, input, { presentUserConfirmation: { actionId } });
+    if (!result.ok) throw new Error(`Custodian ${actionId} refused: ${result.errorCode}`);
+    expect(result.result, `${actionId} must settle before sharing`).toMatchObject({ status: 'success' });
+  }
+  const connectionId = ProviderConnectionIdSchema.parse('pc_team_broker_journey');
+  const upstreamUrl = `http://127.0.0.1:${address.port}/v1`;
+  await configureProvider('providers.connections.create_custom', {
+    action: 'createCustom', connectionId, savedSecretId: secretId, enable: true, machineId: primary.target.machineId,
+    template: normalizeCustomProviderTemplateV1({ name: 'Team custom fixture', protocol: 'openai-responses',
+      baseUrl: upstreamUrl, credentialStyle: 'bearer', catalog: 'manual' }), manualModels: [{ id: modelId }],
+  });
+  await configureProvider('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine',
+    enabled: true, connectionId, machineId: primary.target.machineId });
+  const described = DaemonProviderConnectionsDescribeResponseV1Schema.parse(await action(owner, 'providers.connections.describe', {
+    connectionId, machineId: primary.target.machineId,
+  }));
+  if (described.status !== 'success') throw new Error(`Custodian Provider source refused: ${described.error.code}`);
+  const offer = described.connections.find(connection => connection.connectionId === connectionId)?.teamCredentialSourceOffer;
+  if (!offer) throw new Error('Missing custodian Provider offer');
+  const resource = TeamCredentialResourceSummaryV1Schema.parse(await action(owner, 'teams.credentials.create', {
+    teamId: team.id, resourceId: randomUUID(), displayName: 'Shared Responses fixture',
+    source: { v: 1, kind: 'provider_connection', connectionId, connectionSecurityFingerprint: offer.connectionSecurityFingerprint,
+      credentialSlotId: offer.credentialSlotId },
+    deliveryPolicy: { preferredAllowedModes: [deliveryMode] },
+    brokerPlacement: { kind: 'machine', machineId: primary.target.machineId }, sessionUsePolicy: 'team_context_required',
+    requestPolicy: null, allMembersAllowedRoutes: [deliveryMode], groupGrants: [], memberGrants: [], usageLimits: [],
+  }));
+  const spawnOptions = { executionTarget: worker.target, directory: { kind: 'path', path: worker.workspaceDir },
+    primaryTeamId: team.id, agentTarget, permissionMode: 'read-only',
+    terminal: { mode: 'plain' }, connectedServices: { v: 2, bindingsByServiceId: {} } };
+  const application = projectProviderConnectionBrokerApplication({
+    registry: readCurrentContributionRegistry(), agentTargetKey, protocol: 'openai-responses',
+  });
+  if (!application) throw new Error('Missing qualified Team Provider application');
+  const catalog = async (id: string) => TeamCredentialResourceEntitledPageV1Schema.parse(await action(member,
+    'teams.credentials.entitled.list', { teamId: team.id, resourceId: id, executionMachineId: worker.target.machineId, application }));
+  let modelSelection: SessionModelSelectionV2 | undefined;
+  await waitFor(async () => {
+    const offered = (await catalog(resource.id)).resources[0];
+    const selected = offered?.providerModels.find(row =>
+      row.selection.modelId === modelId && row.selection.deliveryMode === deliveryMode && row.availability === 'available');
+    if (!selected) {
+      const readiness = offered?.readiness;
+      const reason = readiness && 'reason' in readiness ? readiness.reason : undefined;
+      const states = offered?.providerModels.map(row => row.availability).join(',') || 'none';
+      throw new Error(`Offer unavailable: ${readiness?.kind ?? 'absent'} / ${reason ?? 'none'}, material ${offered?.directMaterialState ?? 'absent'}, model states ${states}`);
+    }
+    const { kind: _kind, ...offer } = selected.selection;
+    expect(selected.application).toEqual(application);
+    modelSelection = { v: 2, updatedAt: Date.now(), ref: { source: 'team_resource', ...offer } };
+    return true;
+  }, { context: 'Recipient receives the application-qualified offer', timeoutMs: 60_000 });
+  if (!modelSelection) throw new Error('Missing selected Team Provider model');
+  const startMs = Date.now();
+  const started = await member.executeAsPerson('session.spawn_new', { ...spawnOptions, modelSelection });
+  if (!started.ok) {
+    const details = SessionSpawnNewActionResultV1Schema.safeParse(started.details);
+    const code = details.success && details.data.type === 'error' ? details.data.providerError?.code : undefined;
+    throw new Error(`Team Session launch refused: ${code ?? started.errorCode}`);
+  }
+  const launched = SessionSpawnNewActionResultV1Schema.parse(started.result);
+  if (launched.type !== 'success') throw new Error(`Team Session launch returned ${launched.type}`);
+  const { sessionId } = launched;
+  const { token, accountMachineKey } = member.auth;
+  const crypto = await readDecryptedSessionMetadataV2({ baseUrl, token, sessionId, machineKeys: [accountMachineKey] });
+  if (!crypto.selectedSecret) throw new Error('Missing Team requester Session content key');
+  expect(await member.execute('session.message.send', { sessionId, message: controlPrompt, reply: 'none' }))
+    .toMatchObject({ ok: true, result: { status: 'accepted' } });
+  await waitForAssistantMessageContaining({ baseUrl, token, sessionId, secret: crypto.selectedSecret,
+    encryptionVariant: crypto.selectedUsesDataKeyVariant ? 'dataKey' : 'legacy', requiredSubstring: expectedReply, timeoutMs: 45_000 });
+  expect(upstreamRequests).toEqual([{ model: modelId, selectedPrompt: true }]);
+  await waitFor(async () => {
+    const usage = TeamCredentialUsageQueryResultV1Schema.parse(await action(owner, 'teams.credentials.usage.query', {
+      resourceId: resource.id, startMs, endMs: Date.now(), breakdown: 'broker_machine',
+    }));
+    if (usage.coverage.requestAdmissionCount === 0) return false;
+    expect(usage).toMatchObject({ coverage: { requestAdmissionCount: 1 }, breakdown: [{
+      key: primary.target.machineId, totals: { requestCount: 1 },
+    }] });
+    return true;
+  }, { context: 'Home attributes the request to the custodian broker', timeoutMs: 30_000 });
+}, 0);

@@ -88,6 +88,8 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
   assistantReply?: string;
   /** Emit the native modelNotFound variant for this test prompt. */
   refuseModelForPrompt?: string;
+  /** Send inference through the provider config supplied to the native thread. */
+  answerFromConfiguredResponses?: boolean;
   distinctThreadStarts?: boolean;
   /** Optional provider-boundary fixture, reread on each model/list request. */
   modelListStatePath?: string;
@@ -137,6 +139,9 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     `const captureTerminalEnvironment = ${params.captureTerminalEnvironment === true};`,
     `const assistantReply = ${JSON.stringify(params.assistantReply ?? null)};`,
     `const refuseModelForPrompt = ${JSON.stringify(params.refuseModelForPrompt ?? null)};`,
+    `const answerFromConfiguredResponses = ${params.answerFromConfiguredResponses === true};`,
+    'let selectedProvider;',
+    'let selectedModel;',
     `const modelListStatePath = ${JSON.stringify(params.modelListStatePath ?? null)};`,
     `const expectedResumeThreadId = ${JSON.stringify(expectedResumeThreadId)};`,
     `const goalStatePath = ${JSON.stringify(join(params.dir, 'fake-codex-app-server.goal.json'))};`,
@@ -256,8 +261,10 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    return;',
     '  }',
     '  if (msg.method === "thread/start") {',
+    '    selectedProvider = msg.params?.config?.["model_providers." + msg.params?.modelProvider];',
+    '    selectedModel = msg.params?.model;',
     '    const threadId = distinctThreadStarts ? `thread-${process.pid}-${++threadStarts}` : "thread-started";',
-    '    write(JSON.stringify({ id: msg.id, result: { threadId, model: "gpt-5.4", serviceTier: null } }) + "\\n");',
+    '    write(JSON.stringify({ id: msg.id, result: { threadId, model: answerFromConfiguredResponses ? selectedModel : "gpt-5.4", serviceTier: null } }) + "\\n");',
     '    return;',
     '  }',
     '  if (msg.method === "thread/fork") {',
@@ -373,18 +380,27 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '      }, turnDelayMs + 5);',
     '      return;',
     '    }',
+    '    let responseText = assistantReply;',
+    '    if (answerFromConfiguredResponses) {',
+    '      if (!selectedProvider?.base_url || !selectedModel) throw Error("No native Responses provider was supplied");',
+    '      const response = await fetch(selectedProvider.base_url.replace(/\\/$/, "") + "/responses", { method: "POST",',
+    '        headers: { "content-type": "application/json", authorization: "Bearer " + process.env[selectedProvider.env_key] },',
+    '        body: JSON.stringify({ model: selectedModel, input: promptText, stream: false }) });',
+    '      if (!response.ok) throw Error("Native Responses inference returned " + response.status);',
+    '      responseText = (await response.json()).output[0].content[0].text;',
+    '    }',
     '    setTimeout(() => {',
     '      write(JSON.stringify({ method: "turn/started", params: { threadId, turn: projectTurn(turnId, turnId, "inProgress", "notLoaded") } }) + "\\n");',
     '    }, turnDelayMs + 5);',
     '    setTimeout(() => {',
-    '      write(JSON.stringify({ method: "item/agentMessage/delta", params: { itemId: messageId, delta: assistantReply ?? `reply:${promptText}:` } }) + "\\n");',
+    '      write(JSON.stringify({ method: "item/agentMessage/delta", params: { itemId: messageId, delta: responseText ?? `reply:${promptText}:` } }) + "\\n");',
     '    }, turnDelayMs + 6);',
     '    setTimeout(() => {',
-    '      if (activeTurn?.id === turnId) activeTurn.items.push({ id: messageId, type: "agentMessage", text: assistantReply ?? `reply:${promptText}:done` });',
-    '      write(JSON.stringify({ method: "item/completed", params: { item: { id: messageId, type: "agentMessage", text: assistantReply ?? `reply:${promptText}:done` } } }) + "\\n");',
+    '      if (activeTurn?.id === turnId) activeTurn.items.push({ id: messageId, type: "agentMessage", text: responseText ?? `reply:${promptText}:done` });',
+    '      write(JSON.stringify({ method: "item/completed", params: { item: { id: messageId, type: "agentMessage", text: responseText ?? `reply:${promptText}:done` } } }) + "\\n");',
     '    }, turnDelayMs + 7);',
     '    setTimeout(() => {',
-    '      write(JSON.stringify({ method: "turn/completed", params: { threadId, turn: projectTurn(turnId, turnId, "completed", "summary", [{ id: messageId, type: "agentMessage", text: assistantReply ?? `reply:${promptText}:done`, phase: null }]) } }) + "\\n");',
+    '      write(JSON.stringify({ method: "turn/completed", params: { threadId, turn: projectTurn(turnId, turnId, "completed", "summary", [{ id: messageId, type: "agentMessage", text: responseText ?? `reply:${promptText}:done`, phase: null }]) } }) + "\\n");',
     '      if (activeTurn?.id === turnId) { completedTurns.push(activeTurn); activeTurn = null; }',
     '      if (activeTurnId === turnId) activeTurnId = null;',
     '    }, turnDelayMs + 10);',
