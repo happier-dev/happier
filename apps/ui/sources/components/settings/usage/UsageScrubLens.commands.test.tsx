@@ -12,7 +12,7 @@ import { t } from '@/text';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 // Portal placement is a platform boundary; lens state, command admission and row selection stay real.
-vi.mock('@/components/ui/popover', async importOriginal =>
+vi.mock(import('@/components/ui/popover/Popover'), async importOriginal =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 
 let home: Awaited<ReturnType<typeof serveActionHomes>> | undefined;

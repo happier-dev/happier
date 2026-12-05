@@ -13,7 +13,7 @@ import { t } from '@/text';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 // The portal is a platform boundary; datum state and mounted command admission stay real.
-vi.mock('@/components/ui/popover', async importOriginal =>
+vi.mock(import('@/components/ui/popover/Popover'), async importOriginal =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal,
         { maxHeight: 200, maxWidth: 320, placement: 'bottom' }));
 
