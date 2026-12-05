@@ -66,8 +66,13 @@ function ColumnsTable(
       loadingGlyph: false,
       title: (column) => column.name,
       titleIdentifier: true,
-      // Narrow (phone), the Type column drops: the row says its type and key under the name (lab structurep).
-      byline: (column, layout) => (layout?.fieldColumns ? null : typeLine(column)),
+      // Narrow (phone), the Type, Null and Default columns drop: the row says its type and key under the name, then
+      // whether it may be empty and its default, so nothing the table shows is lost (lab structurep).
+      byline: (column, layout) => (layout?.fieldColumns ? null : [
+        typeLine(column),
+        column.nullable ? translate('plugins.database.structure.nullable', 'nullable') : null,
+        column.default ? translate('plugins.database.structure.defaultValue', 'default {value}', { value: column.default }) : null,
+      ].filter(Boolean).join(' · ')),
       fields: [
         {
           key: 'type',
@@ -170,10 +175,7 @@ export function RelationStructure(
     return (
       recovery.render({ size: 'pane' }) ?? <ErrorState
         kind="unavailable"
-        title={translate(
-          'plugins.database.structure.failed',
-          'Structure could not be read',
-        )}
+        title={translate('plugins.database.structure.failed', 'Couldn’t read the structure of {relation}', { relation: props.relation.name })}
         details={
           structure.error instanceof Error ? structure.error.message : undefined
         }

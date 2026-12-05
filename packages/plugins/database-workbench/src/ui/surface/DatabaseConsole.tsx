@@ -22,6 +22,7 @@ import {
   CodeEditor,
   Collection,
   useHappierCollection,
+  useHappierCollectionLayout,
   type CodeEditorHandle,
 } from '@happier-dev/plugin-ui/components';
 import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, useHostDatabaseWorkbench, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
@@ -313,8 +314,42 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
     ],
     [writeUnavailableReason, translate],
   );
+  // A phone (the split pushed) recomposes as lab dbConsole/consolep: the mode under the title, the statement and its
+  // answer in the middle, and Explain and Run at the pane's end, where a thumb reaches them.
+  const stacked = useHappierCollectionLayout()?.mode === 'stacked';
+  const modeControl = (
+    <Select
+      label={translate('plugins.database.console.mode', 'Mode')}
+      presentation="segmented"
+      options={modes}
+      value={sql.mode}
+      onChange={(value) => sql.setMode(value === 'write' ? 'write' : 'read')}
+    />
+  );
+  // Keep the preparing control mounted until the host settles the run.
+  const runControl = (
+    <Action.Control
+      key="run"
+      {...run}
+      title={translate('plugins.database.console.run', 'Run')}
+      variant={writeSetup != null ? 'secondary' : 'primary'}
+      disabled={sql.running || (sql.mode === 'write' && !access.canWrite)}
+    />
+  );
+  const stopControl = sql.running ? (
+    <Button key="stop" variant="secondary" title={translate('plugins.database.console.stop', 'Stop')} onPress={() => void sql.cancel()} />
+  ) : null;
+  const explainControl = (
+    <Action.Control
+      key="explain"
+      {...explain}
+      title={translate('plugins.database.console.explain', 'Explain')}
+      variant="secondary"
+      disabled={sql.running}
+    />
+  );
   const engineIsMysql = descriptor.engine === 'mysql';
-  // The run bar sits between what is sent and what comes back: statement, its parameters, then Run (lab p7AddNow/params).
+  // Wide, the run bar sits between what is sent and what comes back: statement, its parameters, then Run (lab p7AddNow/params).
   // The editor and the result share the pane's height: the editor needs a bounded box to draw in at all.
   return (
     <Stack gap="medium" grow>
@@ -346,45 +381,23 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
           />
         </ContentInset>
       ) : null}
+      {stacked ? <ContentInset>{modeControl}</ContentInset> : null}
       {/* A blur can publish pending SQL during a Run press. Keep parameter changes inside the editor pane so they cannot move the toolbar under the pointer. */}
       <Stack gap="medium" grow style={EDITOR_PANE_STYLE}>
         <Stack grow><DatabaseConsoleEditor targetKey={props.targetKey} error={sql.error} /></Stack>
         <DatabaseConsoleParameterFields targetKey={props.targetKey} mode={sql.mode} />
       </Stack>
-      {/* Wraps so Run and Explain stay on screen when large text widens the mode control. */}
-      <ContentInset>
-        <Row gap="small" align="center" wrap>
-          <Select
-            label={translate('plugins.database.console.mode', 'Mode')}
-            presentation="segmented"
-            options={modes}
-            value={sql.mode}
-            onChange={(value) =>
-              sql.setMode(value === 'write' ? 'write' : 'read')
-            }
-          />
-          {/* Keep the preparing control mounted until the host settles the run. */}
-          <Action.Control
-            {...run}
-            title={translate('plugins.database.console.run', 'Run')}
-            variant={writeSetup != null ? 'secondary' : 'primary'}
-            disabled={sql.running || (sql.mode === 'write' && !access.canWrite)}
-          />
-          {sql.running ? (
-            <Button
-              variant="secondary"
-              title={translate('plugins.database.console.stop', 'Stop')}
-              onPress={() => void sql.cancel()}
-            />
-          ) : null}
-          <Action.Control
-            {...explain}
-            title={translate('plugins.database.console.explain', 'Explain')}
-            variant="secondary"
-            disabled={sql.running}
-          />
-        </Row>
-      </ContentInset>
+      {stacked ? null : (
+        // Wraps so Run and Explain stay on screen when large text widens the mode control.
+        <ContentInset>
+          <Row gap="small" align="center" wrap>
+            {modeControl}
+            {runControl}
+            {stopControl}
+            {explainControl}
+          </Row>
+        </ContentInset>
+      )}
       {/* The answer is what the person came for: it takes two thirds of the pane under the run bar, at rest too, so
           Run never moves when one arrives (lab dbConsole/run and explain show the statement short and the answer long). */}
       <Stack grow style={RESULT_PANE_STYLE}>
@@ -410,6 +423,15 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
           <ConsoleResult result={sql.result} translate={translate} />
         ))}
       </Stack>
+      {stacked ? (
+        <ContentInset>
+          <Row gap="small" align="center" justify="end" wrap>
+            {explainControl}
+            {stopControl}
+            {runControl}
+          </Row>
+        </ContentInset>
+      ) : null}
     </Stack>
   );
 }

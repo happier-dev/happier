@@ -156,6 +156,9 @@ function ShareBar(props: Readonly<{ view: StatementView }>) {
       theme={theme}
       size="inline"
       showCaption={false}
+      // A share is context for the row, not a state: muted ink, as a request's waterfall draws its steps (lab
+      // dbInsights/statements); a full-ink bar out-shouted the statement it measures.
+      color={theme.colors.mutedText}
       label={translate('plugins.database.insights.shareLabel', '{share} of time', {
         share: formatPercent(props.view.share) ?? '',
       })}

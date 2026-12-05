@@ -3677,6 +3677,42 @@ describe('Database workbench surfaces', () => {
       }
     }
   });
+  it('keeps a column\'s Null and Default on a phone, where those table columns drop (lab dbBrowse/structurep)', async () => {
+    // FA-DESIGN-PARITY 12-05: a phone's Structure rows said only the type, so whether a column may be empty and its
+    // default were nowhere on the page.
+    const answers = daemonAnswers([descriptor]);
+    const executeAction = vi.fn(async (call: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      const answer = await answers(call) as { operation?: string; structure?: { columns: Record<string, unknown>[] } };
+      if (answer?.operation !== 'relation.structure' || !answer.structure) return answer as JsonValue;
+      return projectNativeJsonValueForTransport({ ...answer, structure: { ...answer.structure, columns: [
+        ...answer.structure.columns.map(column => (column.name === 'status' ? { ...column, defaultExpression: '\'open\'' } : column)),
+        { name: 'paid_at', nativeType: 'timestamptz', semanticType: 'timestamp', nullable: true, generated: false },
+      ] } });
+    });
+    const measured = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(358);
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'structure-phone-facts', mountNonce: 'structure-phone-facts' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'structure/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination',
+        destination: { pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ detailsPane: { available: false } }),
+      handlers: { ...connectionResourceHandlers(), executeAction,
+        setUnsavedChanges: async () => {}, replacePageLocation: async ({ subPath }) => subPath },
+    });
+    try {
+      await settle(20);
+      expect({
+        default: await fixture.queryByText('invoice_status · default \'open\''),
+        nullable: await fixture.queryByText('timestamptz · nullable'),
+      }).toEqual({ default: expect.anything(), nullable: expect.anything() });
+    } finally {
+      await fixture.dispose();
+      measured.mockRestore();
+    }
+  });
   it('says a database without row estimates or table sizes lists its tables by name, never "biggest first"', async () => {
     // DBW-FINAL-VISUAL cut 74: a SQLite file's Overview promised a size order and estimates it never showed.
     const answers = daemonAnswers([descriptor]);

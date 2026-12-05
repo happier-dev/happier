@@ -145,6 +145,7 @@ function PlanSteps(
             theme={theme}
             size="inline"
             showCaption={false}
+            color={theme.colors.mutedText}
             label={translate('plugins.database.console.explainShare', '{share} of the plan', {
               share: formatPercent(share(row.step)) ?? '',
             })}

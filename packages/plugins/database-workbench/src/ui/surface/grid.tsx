@@ -28,10 +28,11 @@ const KIND_WIDTH: Readonly<Record<GridColumn['kind'], Readonly<{ min: number; ma
 const BYLINE_VALUES = 3;
 
 /**
- * About one en per character of a header or a value at the table's text size, a little more in the mono face keys
- * are drawn in, plus the sort arrow's room beside a header (lab dbBrowse/grid shows every header whole).
+ * A character of a header or a value at the table's text size, at the width of its digits and capitals so a code
+ * such as "INV-2026-04808" stands whole (7.5 cut it by two pixels), a little more in the mono face keys are drawn in,
+ * plus the sort arrow's room beside a header (lab dbBrowse/grid shows every header and value whole).
  */
-const CHARACTER_WIDTH = 7.5;
+const CHARACTER_WIDTH = 8;
 const IDENTIFIER_CHARACTER_WIDTH = 8.4;
 const HEADER_SORT_ROOM = 20;
 function gridColumnWidth(column: GridColumn, longestValue: number): number {

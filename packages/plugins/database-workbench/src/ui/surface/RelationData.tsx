@@ -644,10 +644,7 @@ export function RelationData(
         <RelationHeader targetKey={location.targetKey} />
         {recovery.render({ size: 'pane' }) ?? <ErrorState
         kind="unavailable"
-        title={translate(
-          'plugins.database.rows.failed',
-          'Rows could not be read',
-        )}
+        title={translate('plugins.database.rows.failed', 'Couldn’t read {relation}', { relation: props.relation.name })}
         details={page.error instanceof Error ? page.error.message : undefined}
         onRetry={page.refresh}
         retryLabel={translate('plugins.database.retry', 'Try again')}
