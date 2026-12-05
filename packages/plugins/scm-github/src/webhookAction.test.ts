@@ -137,12 +137,17 @@ describe('GitHub webhook Action', () => {
       payload: { label: 'agent-ok', issue: { id: '455', labels: ['bug', 'agent-ok'], assignees: ['octocat'] } },
     })));
   });
-  it('declares the account-endpoint routed verifier and registers its same-plugin handler', async () => {
-    expect(PLUGIN_MANIFEST.contributes.webhooks).toEqual([expect.objectContaining({
+  it('declares separate account and Home installation routes to the same webhook handler', async () => {
+    expect(PLUGIN_MANIFEST.contributes.webhooks).toHaveLength(2);
+    expect(PLUGIN_MANIFEST.contributes.webhooks).toEqual(expect.arrayContaining([expect.objectContaining({
       id: 'github-events',
       verifier: { kind: 'github_hmac_sha256_v1', routing: 'accountEndpoint' },
       handlerAction: { localId: GITHUB_WEBHOOK_ACTION_ID },
-    })]);
+    }), expect.objectContaining({
+      id: 'github-app-events',
+      verifier: { kind: 'github_hmac_sha256_v1', routing: 'providerInstallation' },
+      handlerAction: { localId: GITHUB_WEBHOOK_ACTION_ID },
+    })]));
     const declaredAction = (PLUGIN_MANIFEST.contributes.actions ?? []).find(
       (action) => action.id === GITHUB_WEBHOOK_ACTION_ID,
     );
