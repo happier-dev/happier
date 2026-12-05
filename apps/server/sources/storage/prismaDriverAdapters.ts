@@ -256,6 +256,7 @@ function createMysqlAdapter(databaseUrl: string): PrismaDriverAdapter {
 type PrismaDriverAdapterOptions = Readonly<{
     sqliteBusyTimeoutMs: number;
     onDriverStatement?: DriverStatementObserver;
+    onSqliteStatementAttempt?: () => void;
     postgresApplicationName?: string;
     postgresTrace?: PostgresDriverTrace;
 }>;
@@ -271,6 +272,7 @@ export function createPrismaDriverAdapter(
     const factory = new SqliteDriverAdapterFactory({
         ...parseSqliteDatabaseUrl(databaseUrl),
         busyTimeoutMs: options.sqliteBusyTimeoutMs,
+        onSqliteStatementAttempt: options.onSqliteStatementAttempt,
     });
     return { factory, poolStats: () => factory.poolStats() };
 }

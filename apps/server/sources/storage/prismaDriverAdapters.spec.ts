@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import { countPhysicalCpus } from "./prismaDriverAdapters";
+import { countPhysicalCpus, createPrismaDriverAdapter } from "./prismaDriverAdapters";
 
 const processor = (physical: number, core: number) => `processor\t: 0\nphysical id\t: ${physical}\ncore id\t\t: ${core}\nflags\t\t: fpu\n`;
 
@@ -37,6 +37,24 @@ it("runs a SQLite query in a fresh source process without loading either network
         env: { ...process.env, TSX_TSCONFIG_PATH: join(repoRoot, "apps/server/tsconfig.exec.json") },
     });
     expect(Number(result.trim())).toBe(0);
+});
+
+it("reports SQLite statement attempts to the caller's observer, including a failed preparation", async () => {
+    let attempts = 0;
+    const { factory } = createPrismaDriverAdapter("sqlite", "file::memory:", {
+        sqliteBusyTimeoutMs: 1000,
+        onSqliteStatementAttempt: () => { attempts += 1; },
+    });
+    const adapter = await factory.connect();
+    try {
+        expect(attempts).toBe(0);
+        const result = await adapter.queryRaw({ sql: "SELECT 1", args: [], argTypes: [] });
+        expect(result.rows.map(row => row.map(Number))).toEqual([[1]]);
+        await expect(adapter.queryRaw({ sql: "SELECT unknown_column", args: [], argTypes: [] })).rejects.toThrow();
+        expect(attempts).toBe(2);
+    } finally {
+        await adapter.dispose();
+    }
 });
 
 describe("PostgreSQL/MySQL pool default", () => {

@@ -66,6 +66,7 @@ export function loadDefaultPrismaClientModule(): typeof import("@prisma/client")
 export type PrismaClientConstructionOptions = Readonly<{
     log?: DbClientLog;
     onDriverStatement?: DriverStatementObserver;
+    onSqliteStatementAttempt?: () => void;
     postgresApplicationName?: string;
     observeStatementDurationMs?: (durationMs: number) => void;
     postgresTrace?: PostgresDriverTrace;
@@ -80,7 +81,7 @@ export type PrismaClientConstructionOptions = Readonly<{
  * count approaches 1000.
  */
 function createPrismaClientOptions(provider: DbProvider, databaseUrl: string,
-    { onDriverStatement, observeStatementDurationMs, postgresApplicationName, postgresTrace }: PrismaClientConstructionOptions): Readonly<{
+    { onDriverStatement, onSqliteStatementAttempt, observeStatementDurationMs, postgresApplicationName, postgresTrace }: PrismaClientConstructionOptions): Readonly<{
     errorFormat: "minimal";
     adapter: ReturnType<typeof createPrismaDriverAdapter>["factory"];
     poolStats: ReturnType<typeof createPrismaDriverAdapter>["poolStats"];
@@ -88,6 +89,7 @@ function createPrismaClientOptions(provider: DbProvider, databaseUrl: string,
     const driver = createPrismaDriverAdapter(provider, databaseUrl, {
         sqliteBusyTimeoutMs: resolveLightSqliteBusyTimeoutMsFromEnv(process.env),
         postgresApplicationName,
+        onSqliteStatementAttempt,
         ...(provider === "postgres" && postgresTrace ? { postgresTrace } : {}),
         ...(onDriverStatement ? { onDriverStatement } : {}),
     });

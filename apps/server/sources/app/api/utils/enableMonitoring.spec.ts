@@ -3,8 +3,9 @@ import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { register } from "@/app/monitoring/metrics/registry";
-import { SqliteDriverAdapterFactory } from "@/storage/sqliteDriverAdapter";
+import { createPrismaDriverAdapter } from "@/storage/prismaDriverAdapters";
 import { log } from "@/utils/logging/log";
+import { recordWebLatencySqliteStatementAttempt } from "@/utils/webLatencyTrace";
 import { enableMonitoring } from "./enableMonitoring";
 import type { Fastify as HappierFastify } from "../types";
 
@@ -44,7 +45,11 @@ describe("enableMonitoring", () => {
         vi.stubEnv("HAPPIER_WEB_LATENCY_TRACE", "1");
         vi.mocked(log).mockClear();
         const app = createMonitoringApp();
-        const adapter = await new SqliteDriverAdapterFactory({ path: ":memory:", connectionLimit: 1, busyTimeoutMs: 0 }).connect();
+        const { factory } = createPrismaDriverAdapter("sqlite", "file::memory:", {
+            sqliteBusyTimeoutMs: 0,
+            onSqliteStatementAttempt: recordWebLatencySqliteStatementAttempt,
+        });
+        const adapter = await factory.connect();
         const sql = (statement: string) => ({ sql: statement, args: [], argTypes: [] });
         enableMonitoring(app);
         app.get("/transaction", async () => {

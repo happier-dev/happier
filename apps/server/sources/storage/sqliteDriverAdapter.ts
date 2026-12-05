@@ -13,8 +13,7 @@ import {
 } from "@prisma/driver-adapter-utils";
 import { fileURLToPath } from "node:url";
 
-import { AsyncLock } from "@/utils/runtime/lock";
-import { recordWebLatencySqliteStatementAttempt } from "@/utils/webLatencyTrace";
+import { AsyncLock } from "../utils/runtime/lock";
 
 /**
  * The server's SQLite driver adapter for Prisma's query compiler, over the runtime's own
@@ -131,6 +130,7 @@ export interface SqliteConnectionOptions {
     readonly connectionLimit: number;
     /** How long a statement waits for a busy database before failing (the `busy_timeout` contract). */
     readonly busyTimeoutMs: number;
+    readonly onSqliteStatementAttempt?: () => void;
 }
 
 /** Parses a Prisma SQLite `file:` URL into its path and `connection_limit` (default 1). */
@@ -444,15 +444,15 @@ class SqliteConnectionPool {
     }
 }
 
-function observeSqliteStatementAttempts(db: SqliteBindingDatabase): SqliteBindingDatabase {
+function observeSqliteStatementAttempts(db: SqliteBindingDatabase, onAttempt: () => void): SqliteBindingDatabase {
     return {
         ...db,
         exec(sql) {
-            recordWebLatencySqliteStatementAttempt();
+            onAttempt();
             db.exec(sql);
         },
         prepare(sql) {
-            recordWebLatencySqliteStatementAttempt();
+            onAttempt();
             return db.prepare(sql);
         },
     };
@@ -469,7 +469,7 @@ async function openSqliteConnection(options: SqliteConnectionOptions): Promise<S
         db.close();
         throw new DriverAdapterError(mapSqliteError(error));
     }
-    const binding = process.env.HAPPIER_WEB_LATENCY_TRACE === '1' ? observeSqliteStatementAttempts(db) : db;
+    const binding = options.onSqliteStatementAttempt ? observeSqliteStatementAttempts(db, options.onSqliteStatementAttempt) : db;
     return new SqliteConnection(binding, options.busyTimeoutMs);
 }
 

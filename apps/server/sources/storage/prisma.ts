@@ -20,7 +20,7 @@ import {
     withConnectionLimit,
 } from "./prismaClientConstruction";
 import { isPrismaErrorCode, readPrismaDriverErrorCause, readSharedQaSchemaMismatchDiagnostic, withPrismaQueryValidationDiagnostic } from './prismaErrors';
-import { annotateWebLatencyQuery, hasWebLatencyDriverStatements, timeWebLatencyPhase } from '@/utils/webLatencyTrace';
+import { annotateWebLatencyQuery, hasWebLatencyDriverStatements, recordWebLatencySqliteStatementAttempt, timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 import { notifySqliteCommittedWrite } from './sqliteCommittedWrites';
 import { resolvePostgresServerApplicationName } from "./postgresApplicationName";
 import { createPrismaDriverAdapter, type PostgresDriverTrace } from "./prismaDriverAdapters";
@@ -154,11 +154,14 @@ const postgresWebLatencyTrace: PostgresDriverTrace = {
 };
 
 /** Serving clients use the existing metrics and request trace gates independently. */
-function runtimeClientOptions(): Pick<PrismaClientConstructionOptions, "observeStatementDurationMs" | "postgresTrace"> {
+function runtimeClientOptions(): Pick<PrismaClientConstructionOptions, "observeStatementDurationMs" | "onSqliteStatementAttempt" | "postgresTrace"> {
     return {
         ...(readMetricsServerConfigFromEnv(process.env).enabled
             ? { observeStatementDurationMs: (durationMs: number) => databaseQueryDurationHistogram.observe(durationMs) } : {}),
-        ...(process.env.HAPPIER_WEB_LATENCY_TRACE === '1' ? { postgresTrace: postgresWebLatencyTrace } : {}),
+        ...(process.env.HAPPIER_WEB_LATENCY_TRACE === '1' ? {
+            onSqliteStatementAttempt: recordWebLatencySqliteStatementAttempt,
+            postgresTrace: postgresWebLatencyTrace,
+        } : {}),
     };
 }
 
@@ -258,6 +261,7 @@ export async function initDbSqlite(): Promise<void> {
     };
     const { factory } = createPrismaDriverAdapter("sqlite", sqliteReadSnapshot.databaseUrl, {
         sqliteBusyTimeoutMs: resolveLightSqliteBusyTimeoutMsFromEnv(process.env),
+        onSqliteStatementAttempt: runtimeClientOptions().onSqliteStatementAttempt,
     });
     sqliteReadiness = { factory };
     const diagnostics = resolveSqliteStartupDiagnosticsFromEnv(process.env);
