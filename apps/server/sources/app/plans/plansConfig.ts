@@ -1,4 +1,5 @@
 import { PlansConfigV1Schema, type PlansConfigV1, type SupporterOfferV1 } from "@happier-dev/protocol";
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 
 import { readPlansFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 
@@ -45,6 +46,7 @@ export function defaultSupporterOffer(withCheckout = false): SupporterOfferV1 {
 export function readPlansConfig(env: NodeJS.ProcessEnv): PlansConfigRead {
     const raw = readPlansFeatureEnv(env).plansConfigRaw;
     if (raw === null) return { ok: true, config: null };
+    if (raw.trim() === "cloud") return { ok: true, config: HAPPIER_CLOUD_PLANS_CONFIG_V1 };
     let json: unknown;
     try {
         json = JSON.parse(raw);

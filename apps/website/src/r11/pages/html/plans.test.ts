@@ -54,7 +54,7 @@ describe('/plans reads the Happier Cloud catalog', () => {
         `[data-plan-col="${id}"] [data-fact="analytics"][data-extra]`,
       );
       expect(rows).toHaveLength(1);
-      expect(rows[0]!.querySelector('dt')?.textContent).toBe('Hosted analytics');
+      expect(rows[0]!.querySelector('dt')?.textContent).toBe('Hosted analytics (Preview)');
       const value = rows[0]!.querySelector('dd')!;
       return [value.firstChild?.textContent, value.querySelector('small')?.textContent];
     };
@@ -103,7 +103,7 @@ describe('/plans reads the Happier Cloud catalog', () => {
       dollars(addOns.extraManagedServer.amountMinor),
     );
     expect(addOn('voice-pack')).toContain(
-      dollars(addOns.voicePack.minAmountMinor),
+      dollars(addOns.voicePack.amountMinor),
     );
     for (const tier of addOns.backupVault)
       expect(addOn('backup-vault')).toContain(dollars(tier.amountMinor));

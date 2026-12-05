@@ -68,4 +68,12 @@ describe("Voice Pack provider facts", () => {
         expect(readVoicePacksConfig({ HAPPIER_VOICE_PACKS__CONFIG: JSON.stringify({ ...config, packs: [...config.packs, ...config.packs] }) }).ok).toBe(false);
         expect(readVoicePacksConfig({ HAPPIER_VOICE_PACKS__CONFIG: '{"v":2,"packs":[]}' }).ok).toBe(false);
     });
+
+    it("requires the canonical 200-minute $12 pack on Cloud", () => {
+        const cloud = { ...env, HAPPIER_PLANS__CONFIG: "cloud" };
+        expect(readVoicePacksConfig(cloud)).toEqual({ ok: true, config });
+        expect(readVoicePacksConfig({ ...cloud, HAPPIER_VOICE_PACKS__CONFIG: JSON.stringify({
+            ...config, packs: [{ ...config.packs[0], amountMinor: 1000 }],
+        }) }).ok).toBe(false);
+    });
 });

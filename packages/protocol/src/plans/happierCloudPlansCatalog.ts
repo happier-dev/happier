@@ -104,7 +104,7 @@ export const HAPPIER_CLOUD_PLANS_CONFIG_V1: Readonly<PlansConfigV1> = PlansConfi
         includedServerMonitors: 25,
         voiceMinutesPerMonth: 60,
         voiceConcurrentSessions: 1,
-        hostedAnalyticsEventsPerMonth: 500_000,
+        hostedAnalyticsEventsPerMonth: 250_000,
         growthCrawlPagesPerMonth: 5_000,
         growthGscSyncsPerMonth: 31,
         growthSocialJobsPerMonth: 62,
@@ -145,6 +145,7 @@ export const HAPPIER_CLOUD_PLANS_CATALOG_V1 = Object.freeze({
   config: HAPPIER_CLOUD_PLANS_CONFIG_V1,
   team: Object.freeze({
     freeMaxMembers: 3,
+    freeMaxWorkspacesPerOwner: 1,
     seatPriceMinor: 2400,
     allSeatsBilled: true as const,
     registeredPersistentMachinesPerSeat: 25,
@@ -152,16 +153,16 @@ export const HAPPIER_CLOUD_PLANS_CATALOG_V1 = Object.freeze({
     hostedIngressEventsPerSeatPerMonth: 10_000,
     includedManagedServers: 3,
     voiceMinutesPerMemberPerMonth: 60,
-    hostedAnalyticsEventsPerMonthPooled: 1_000_000,
+    hostedAnalyticsEventsPerMonthPooled: 500_000,
     hostedAnalyticsRetentionDays: 90,
   }),
   analytics: Object.freeze({
     free: Object.freeze({ eventsPerMonth: 0, retentionDays: 0 }),
     lite: Object.freeze({ eventsPerMonth: 0, retentionDays: 0 }),
     plus: Object.freeze({ eventsPerMonth: 0, retentionDays: 0 }),
-    pro: Object.freeze({ eventsPerMonth: 500_000, retentionDays: 90 }),
+    pro: Object.freeze({ eventsPerMonth: 250_000, retentionDays: 90 }),
     teamFree: Object.freeze({ eventsPerMonth: 0, retentionDays: 0 }),
-    team: Object.freeze({ eventsPerMonthPooled: 1_000_000, retentionDays: 90 }),
+    team: Object.freeze({ eventsPerMonthPooled: 500_000, retentionDays: 90 }),
   }),
   voice: Object.freeze({
     dictationRateMultiplier: 0.5,
@@ -175,8 +176,7 @@ export const HAPPIER_CLOUD_PLANS_CATALOG_V1 = Object.freeze({
     }),
     voicePack: Object.freeze({
       minutes: 200,
-      minAmountMinor: 1000,
-      maxAmountMinor: 1200,
+      amountMinor: 1200,
       currency: 'usd' as const,
     }),
     backupVault: Object.freeze([

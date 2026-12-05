@@ -1,4 +1,5 @@
 import { readServerConfig } from "@happier-dev/protocol/serverConfig/serverConfigCodec";
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from "@happier-dev/protocol/plans/happierCloudPlansCatalog";
 import { z } from "zod/mini";
 
 import { BILLING_SERVER_CONFIG } from "@/app/billing/billingServerConfig";
@@ -32,6 +33,12 @@ export function readVoicePacksConfig(env: NodeJS.ProcessEnv): VoicePacksConfigRe
     if (new Set(packs.map(pack => pack.minutes)).size !== packs.length
         || new Set(packs.map(pack => pack.polarProductId)).size !== packs.length) {
         return { ok: false, error: "HAPPIER_VOICE_PACKS__CONFIG has duplicate minute sizes or products" };
+    }
+    if (env.HAPPIER_PLANS__CONFIG?.trim() === "cloud" && packs.some(pack =>
+        pack.minutes !== HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns.voicePack.minutes
+        || pack.amountMinor !== HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns.voicePack.amountMinor
+        || pack.currency !== HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns.voicePack.currency)) {
+        return { ok: false, error: "HAPPIER_VOICE_PACKS__CONFIG does not match the Cloud offer" };
     }
     return { ok: true, config: parsed.data };
 }

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { AccountPlanResponseV1Schema } from "@happier-dev/protocol";
+import { AccountPlanResponseV1Schema, HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -288,4 +288,22 @@ describe("Account plan state on a real database", () => {
             { interval: "month", amountMinor: 2400, currency: "usd" },
         ]);
     });
-});
+    it("admits prepaid Voice credit on Free, Lite and Plus and gives self-hosted Voice a session budget", async () => {
+        const now = new Date();
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        for (const plan of [null, "lite", "plus"] as const) {
+            const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`,
+                ...(plan ? { plan, planSource: "polar", planEndsAt: new Date(now.getTime() + DAY_MS) } : {}) },
+                select: { id: true } });
+            await db.voicePackCreditEntry.create({ data: { key: `test-pack:${account.id}`, accountId: account.id, seconds: 200 * 60 } });
+            const quota = await inTx(tx => readHostedVoiceQuota(tx, account.id, process.env, now));
+            expect(quota).toMatchObject({ ok: true, maxConcurrentSessions: 1,
+                balance: { packRemainingSeconds: 200 * 60, remainingSeconds: 200 * 60, status: "ready" } });
+        }
+        const selfHosted = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        delete process.env.HAPPIER_PLANS__CONFIG;
+        const quota = await inTx(tx => readHostedVoiceQuota(tx, selfHosted.id, process.env, now));
+        expect(quota).toMatchObject({ ok: true, maxConcurrentSessions: 1,
+            balance: { remainingSeconds: expect.any(Number), status: "ready" } });
+        if (quota.ok) expect(quota.balance.remainingSeconds).toBeGreaterThanOrEqual(quota.maxSessionSeconds);
+    });});

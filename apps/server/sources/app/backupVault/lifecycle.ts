@@ -1,7 +1,36 @@
-import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from './b2';
 
 const markerKey = (accountId: string) => `backup-vault.b2-attached.v1:${accountId}`;
+const lapsePrefix = 'backup-vault.lapsed-at.v1:';
+const lapseKey = (accountId: string) => `${lapsePrefix}${accountId}`;
+const GRACE_MS = 30 * 24 * 60 * 60 * 1000;
+
+export async function markBackupVaultLapsedInTx(tx: Tx, accountId: string, now: Date): Promise<boolean> {
+    const attached = await tx.simpleCache.findUnique({ where: { key: markerKey(accountId) }, select: { key: true } });
+    if (!attached) return false;
+    const key = lapseKey(accountId);
+    await tx.simpleCache.upsert({ where: { key }, create: { key, value: now.toISOString() }, update: {} });
+    return true;
+}
+
+export async function clearBackupVaultLapseInTx(tx: Tx, accountId: string): Promise<void> {
+    await tx.simpleCache.deleteMany({ where: { key: lapseKey(accountId) } });
+}
+
+export async function isBackupVaultInReadGraceInTx(tx: Tx, accountId: string, now: Date): Promise<boolean> {
+    const lapse = await tx.simpleCache.findUnique({ where: { key: lapseKey(accountId) }, select: { value: true } });
+    if (!lapse) return false;
+    const lapsedAt = new Date(lapse.value).getTime();
+    return Number.isFinite(lapsedAt) && now.getTime() < lapsedAt + GRACE_MS;
+}
+
+export async function isBackupVaultGraceExpiredInTx(tx: Tx, accountId: string, now: Date): Promise<boolean> {
+    const lapse = await tx.simpleCache.findUnique({ where: { key: lapseKey(accountId) }, select: { value: true } });
+    if (!lapse) return false;
+    const lapsedAt = new Date(lapse.value).getTime();
+    return Number.isFinite(lapsedAt) && now.getTime() >= lapsedAt + GRACE_MS;
+}
 
 /** Durable cleanup custody before an external key can be minted. */
 export async function markBackupVaultAttached(accountId: string): Promise<void> {
@@ -17,13 +46,53 @@ export async function eraseBackupVaultForAccount(accountId: string, env: NodeJS.
     const key = markerKey(accountId);
     const attached = await inReadSnapshot(tx => tx.simpleCache.findUnique({ where: { key }, select: { key: true } }),
         { singleStatementRead: true });
-    if (!attached) return true;
+    if (!attached) {
+        await inTx(tx => clearBackupVaultLapseInTx(tx, accountId));
+        return true;
+    }
     const config = readBackupVaultB2Config(env);
     if (!config) return false;
     try {
         const b2 = await openBackupVaultB2(config, fetchImpl);
         await b2.erasePrefix(backupVaultPrefix(accountId));
-        await inTx(async tx => { await tx.simpleCache.deleteMany({ where: { key } }); });
+        await inTx(async tx => {
+            await tx.simpleCache.deleteMany({ where: { key } });
+            await clearBackupVaultLapseInTx(tx, accountId);
+        });
         return true;
     } catch { return false; }
+}
+
+/** Withdraw previously issued write credentials when a paid Vault lapses. */
+export async function revokeBackupVaultKeysForAccount(accountId: string, env: NodeJS.ProcessEnv,
+    fetchImpl: typeof fetch = fetch): Promise<boolean> {
+    const config = readBackupVaultB2Config(env);
+    if (!config) return false;
+    try {
+        const b2 = await openBackupVaultB2(config, fetchImpl);
+        await b2.revokeScopedKeys(backupVaultPrefix(accountId), true);
+        return true;
+    } catch { return false; }
+}
+
+/** Reuse the retention worker's existing sweep cadence for expired Vault custody. */
+export async function eraseExpiredBackupVaults(env: NodeJS.ProcessEnv, now = new Date()): Promise<number> {
+    if (!readBackupVaultB2Config(env)) return 0;
+    const lapses = await inReadSnapshot(tx => tx.simpleCache.findMany({ where: { key: { startsWith: lapsePrefix } },
+        select: { key: true, value: true } }));
+    let erased = 0;
+    for (const lapse of lapses) {
+        const accountId = lapse.key.slice(lapsePrefix.length);
+        const lapsedAt = new Date(lapse.value).getTime();
+        if (!Number.isFinite(lapsedAt) || now.getTime() < lapsedAt + GRACE_MS) continue;
+        const stillLapsed = await inReadSnapshot(async tx => {
+            const [current, active] = await Promise.all([
+                tx.simpleCache.findUnique({ where: { key: lapse.key }, select: { value: true } }),
+                tx.simpleCache.findUnique({ where: { key: `billing.polar-backup-vault.v1:${accountId}` }, select: { key: true } }),
+            ]);
+            return current?.value === lapse.value && !active;
+        });
+        if (stillLapsed && await eraseBackupVaultForAccount(accountId, env)) erased++;
+    }
+    return erased;
 }

@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from "@happier-dev/protocol";
 
 import { resolveAccountAllowances, resolveAccountPlan, resolveLimitTable } from "./accountLimits";
-import { defaultSupporterOffer } from "./plansConfig";
+import { defaultSupporterOffer, readPlansConfig } from "./plansConfig";
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
 import { resolvePlansFeature } from "@/app/features/plansFeature";
 
 it("offers public Supporter checkout only with explicit opt-in", () => {
@@ -11,6 +12,15 @@ it("offers public Supporter checkout only with explicit opt-in", () => {
         monthly: expect.any(String),
         once: expect.any(String),
     });
+});
+
+it("reads the canonical Cloud catalog from the Cloud selector", () => {
+    expect(readPlansConfig({ HAPPIER_PLANS__CONFIG: "cloud" })).toEqual({ ok: true, config: HAPPIER_CLOUD_PLANS_CONFIG_V1 });
+    const table = resolveLimitTable({ HAPPIER_PLANS__CONFIG: "cloud" });
+    expect(table.ok && table.plans.get("pro")?.limits).toMatchObject(
+        HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.find(plan => plan.id === "pro")?.limits ?? {},
+    );
+    expect(table.ok && (table.plans.get("pro")?.limits.growthCrawlPagesPerMonth ?? 0)).toBeGreaterThan(0);
 });
 
 const DAY_MS = 24 * 60 * 60 * 1000;

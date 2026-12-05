@@ -86,6 +86,20 @@ describe("startServer DB provider selection", () => {
         expect(initDbPostgres).not.toHaveBeenCalled();
     });
 
+    it("refuses Cloud startup with Hosted Voice enabled and no provider-dollar cap", async () => {
+        await expect(startServerHarness.start("full", {
+            SERVER_ROLE: "api",
+            HAPPIER_DB_PROVIDER: "postgres",
+            HAPPIER_PLANS__CONFIG: "cloud",
+            HAPPIER_FEATURE_VOICE__ENABLED: "true",
+            VOICE_BRIDGE_WS_URL: "wss://voice.example.test/v1/realtime",
+            VOICE_BRIDGE_SIGNING_SECRET: "test-signing",
+            VOICE_BRIDGE_INTERNAL_SECRET: "test-internal",
+            VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX: undefined,
+            VOICE_PROVIDER_USD_PER_MINUTE: undefined,
+        })).rejects.toThrow("voice_provider_dollar_cap_required");
+    });
+
     it("opens the API without reading or converting any historical turn pages", async () => {
         await startServerHarness.start("full", {
             SERVER_ROLE: "api",

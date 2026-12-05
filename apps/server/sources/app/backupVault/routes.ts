@@ -4,7 +4,7 @@ import { inReadSnapshot } from '@/storage/inTx';
 import { readAccountBackupVaultInTx } from '@/app/plans/accountPlanAddOns';
 import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from './b2';
-import { eraseBackupVaultForAccount, markBackupVaultAttached } from './lifecycle';
+import { isBackupVaultInReadGraceInTx, markBackupVaultAttached } from './lifecycle';
 
 const RequestSchema = z.strictObject({ requestedBytes: z.number().check(z.int(), z.minimum(0)) });
 
@@ -16,33 +16,33 @@ export function registerBackupVaultRoutes(app: Fastify, deps: Readonly<{ env: No
         const tierConfig = readBackupVaultConfig(deps.env);
         const b2Config = readBackupVaultB2Config(deps.env);
         if (!tierConfig.ok || !tierConfig.config || !b2Config) return reply.code(503).send({ error: 'vault_unavailable' });
-        const entitlement = await inReadSnapshot(async tx => {
+        const vaultConfig = tierConfig.config;
+        const readEntitlement = () => inReadSnapshot(async tx => {
             const account = await tx.account.findUnique({ where: { id: request.userId }, select: { status: true } });
             if (account?.status !== 'active') return null;
-            return await readAccountBackupVaultInTx(tx, request.userId, tierConfig.config);
+            const active = await readAccountBackupVaultInTx(tx, request.userId, vaultConfig);
+            if (active) return { storageBytes: active.storageBytes, readOnly: false };
+            return await isBackupVaultInReadGraceInTx(tx, request.userId, new Date())
+                ? { storageBytes: null, readOnly: true } : null;
         });
-        if (!entitlement) return reply.code(403).send({ error: 'vault_entitlement_required' });
+        const entitlement = await readEntitlement();
+        if (!entitlement || (entitlement.readOnly && request.body.requestedBytes > 0)) {
+            return reply.code(403).send({ error: 'vault_entitlement_required' });
+        }
         const prefix = backupVaultPrefix(request.userId);
         try {
             await markBackupVaultAttached(request.userId);
             const b2 = await openBackupVaultB2(b2Config, deps.fetchImpl);
             const usageBytes = await b2.usageBytes(prefix);
-            if (usageBytes + request.body.requestedBytes > entitlement.storageBytes) {
+            if (entitlement.storageBytes !== null && usageBytes + request.body.requestedBytes > entitlement.storageBytes) {
                 return reply.code(409).send({ error: 'vault_quota_exceeded', usageBytes, storageBytes: entitlement.storageBytes });
             }
             const key = await b2.createScopedKey(prefix, request.body.requestedBytes === 0 ? 'read' : 'write');
             // Cancellation can finish while B2 is minting the key. Close that
             // boundary before handing the credential to the requester.
-            const stillEntitled = await inReadSnapshot(async tx => {
-                const account = await tx.account.findUnique({ where: { id: request.userId }, select: { status: true } });
-                return account?.status === 'active'
-                    ? await readAccountBackupVaultInTx(tx, request.userId, tierConfig.config) : null;
-            });
-            if (!stillEntitled) {
-                await markBackupVaultAttached(request.userId);
-                if (!await eraseBackupVaultForAccount(request.userId, deps.env, deps.fetchImpl)) {
-                    return reply.code(503).send({ error: 'vault_unavailable' });
-                }
+            const stillEntitled = await readEntitlement();
+            if (!stillEntitled || (stillEntitled.readOnly && request.body.requestedBytes > 0)) {
+                await b2.revokeKey(key.accessKeyId);
                 return reply.code(403).send({ error: 'vault_entitlement_required' });
             }
             return reply.send({ endpoint: b2Config.endpoint, region: b2Config.region, bucket: b2Config.bucket,

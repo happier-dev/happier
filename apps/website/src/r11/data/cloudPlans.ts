@@ -251,7 +251,7 @@ export const planFacts = (analytics: CloudAnalyticsAllowances): readonly PlanFac
   },
   {
     id: 'analytics',
-    label: 'Hosted analytics',
+    label: 'Hosted analytics (Preview)',
     core: false,
     value: (c) => {
       const allowance = analytics[c.id];
@@ -274,12 +274,9 @@ export const COMPANY_PASS = money(
   CATALOG.addOns.companySupporterPass.amountMinor,
 );
 
-/** "$10" or "$10–$12". */
-const moneyRange = (min: number, max: number) => (min === max ? money(min) : `${money(min)}–${money(max)}`);
-
-/** Voice packs: "$10–$12" for 200 minutes. */
+/** Voice packs: "$12" for 200 minutes. */
 export const VOICE_PACK = {
-  price: moneyRange(CATALOG.addOns.voicePack.minAmountMinor, CATALOG.addOns.voicePack.maxAmountMinor),
+  price: money(CATALOG.addOns.voicePack.amountMinor),
   minutes: count(CATALOG.addOns.voicePack.minutes),
 };
 
@@ -297,4 +294,4 @@ export const PLUS_PRICE = money(monthly(plan('plus').prices));
 
 export const TEAM_SEAT_PRICE = money(CATALOG.team.seatPriceMinor);
 export const TEAM_SEAT_BILLING = CATALOG.team.allSeatsBilled ? 'Every seat is billed.' : '';
-export const TEAM_PRICING_SUMMARY = `Team Free covers up to ${CATALOG.team.freeMaxMembers} members. Larger teams pay ${TEAM_SEAT_PRICE} per seat per month. ${TEAM_SEAT_BILLING}`;
+export const TEAM_PRICING_SUMMARY = `Team Free covers ${CATALOG.team.freeMaxWorkspacesPerOwner} workspace per owner with up to ${CATALOG.team.freeMaxMembers} members. Larger teams pay ${TEAM_SEAT_PRICE} per seat per month. ${TEAM_SEAT_BILLING}`;

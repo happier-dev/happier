@@ -71,6 +71,8 @@ import { resolveInferredPublicServerAccess } from '@/app/integrations/publicUrl/
 import { startRetentionWorker } from '@/app/retention/runtime/startRetentionWorker';
 import { startInstanceHeartbeat } from '@/app/monitoring/instanceHeartbeat';
 import { startVoiceProviderIdentityBackfillWorker } from '@/app/voice/providerIdentityBackfill/worker';
+import { readHostedVoiceProviderDollarCapSeconds } from '@/app/voice/hostedVoiceQuota';
+import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { startSessionMessageContentByteUpgrade } from '@/app/session/messages/sessionMessageContentByteUpgrade';
 import { startEnterpriseIdentitySyncWorker } from '@/app/teams/directory/runtime/worker';
 import {
@@ -328,6 +330,11 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             readStored: () => readStoredHomeSettingsForStartup(),
             log: (line) => log({ module: 'home-settings' }, line),
         }), process.env);
+        if (process.env.HAPPIER_PLANS__CONFIG?.trim() === 'cloud'
+            && isServerFeatureEnabledForRequest('voice.happierVoice', process.env)
+            && readHostedVoiceProviderDollarCapSeconds(process.env) === null) {
+            throw new Error('voice_provider_dollar_cap_required');
+        }
         initializeServerLogging(process.env);
         initializeServerSentry(process.env);
         // Authenticated requests read this flag in-process; the Home settings writer keeps it current.

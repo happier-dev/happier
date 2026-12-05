@@ -16,7 +16,7 @@ import type { VoiceMintRateLimitHandler } from "./voiceMintRateLimit";
 import { voiceSessionCorrelationIdSchema } from "./voiceSessionLifecycleSchemas";
 import { type Fastify } from "../../types";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
-import { readDailyHostedVoiceUsage, readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
+import { readDailyHostedVoiceUsage, readHostedVoiceProviderDollarCapSeconds, readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
 import { hostedVoiceBilledSeconds, hostedVoiceMaxDurationSeconds } from "@/app/voice/hostedVoiceBillingSeconds";
 
 type VoiceDenyReason =
@@ -135,6 +135,12 @@ export function registerVoiceMintRoute(
 
         const maxMinutesPerDay = Math.max(0, parseIntEnv(env.VOICE_MAX_MINUTES_PER_DAY, 0));
         const globalMaxMinutesPerDay = Math.max(0, parseIntEnv(process.env.VOICE_GLOBAL_MAX_MINUTES_PER_DAY, 0));
+        const providerDollarCapSeconds = readHostedVoiceProviderDollarCapSeconds(process.env);
+        if (env.HAPPIER_PLANS__CONFIG?.trim() === "cloud" && providerDollarCapSeconds === null) {
+            return reply.code(503).send({ allowed: false, reason: "misconfigured" satisfies VoiceDenyReason });
+        }
+        const globalCapSeconds = Math.min(globalMaxMinutesPerDay > 0 ? globalMaxMinutesPerDay * 60 : Infinity,
+            providerDollarCapSeconds ?? Infinity);
         const isPostgres = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres")) === "postgres";
 
         // Best-effort cleanup stays off the mint critical path.
@@ -178,8 +184,8 @@ export function registerVoiceMintRoute(
 
                 // Serializable admission makes this census and its new reservation one
                 // operation across accounts. Settlement transfers usage under the same isolation.
-                const reservedSeconds = globalMaxMinutesPerDay > 0
-                    ? Math.min(accountRemainingSeconds, globalMaxMinutesPerDay * 60 - await readDailyHostedVoiceUsage(tx, now))
+                const reservedSeconds = Number.isFinite(globalCapSeconds)
+                    ? Math.min(accountRemainingSeconds, globalCapSeconds - await readDailyHostedVoiceUsage(tx, now))
                     : accountRemainingSeconds;
                 if (reservedSeconds <= 0) {
                     return { ok: false as const, statusCode: 503 as const, reason: "voice_global_cap_reached" satisfies VoiceDenyReason };
@@ -207,7 +213,7 @@ export function registerVoiceMintRoute(
                 });
                 if (onLeaseCommitted) afterTx(tx, onLeaseCommitted);
                 return { ok: true as const, leaseId, bindingNonce, expiresAt, reservedSeconds };
-            }, { serializeLocally: globalMaxMinutesPerDay > 0 });
+            }, { serializeLocally: Number.isFinite(globalCapSeconds) });
 
             if (!result.ok) {
                 return reply.code(result.statusCode).send({ allowed: false, reason: result.reason });

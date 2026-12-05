@@ -61,12 +61,13 @@ describe('HAPPIER_CLOUD_PLANS_CATALOG_V1', () => {
       includedManagedServers: 3,
       includedServerMonitors: 25,
       voiceMinutesPerMonth: 60,
-      hostedAnalyticsEventsPerMonth: 500_000,
+      hostedAnalyticsEventsPerMonth: 250_000,
       hostedHomesMax: 0,
     });
 
     expect(HAPPIER_CLOUD_PLANS_CATALOG_V1.team).toEqual({
       freeMaxMembers: 3,
+      freeMaxWorkspacesPerOwner: 1,
       seatPriceMinor: 2400,
       allSeatsBilled: true,
       registeredPersistentMachinesPerSeat: 25,
@@ -74,21 +75,21 @@ describe('HAPPIER_CLOUD_PLANS_CATALOG_V1', () => {
       hostedIngressEventsPerSeatPerMonth: 10_000,
       includedManagedServers: 3,
       voiceMinutesPerMemberPerMonth: 60,
-      hostedAnalyticsEventsPerMonthPooled: 1_000_000,
+      hostedAnalyticsEventsPerMonthPooled: 500_000,
       hostedAnalyticsRetentionDays: 90,
     });
     expect(HAPPIER_CLOUD_PLANS_CATALOG_V1.analytics).toEqual({
       free: { eventsPerMonth: 0, retentionDays: 0 },
       lite: { eventsPerMonth: 0, retentionDays: 0 },
       plus: { eventsPerMonth: 0, retentionDays: 0 },
-      pro: { eventsPerMonth: 500_000, retentionDays: 90 },
+      pro: { eventsPerMonth: 250_000, retentionDays: 90 },
       teamFree: { eventsPerMonth: 0, retentionDays: 0 },
-      team: { eventsPerMonthPooled: 1_000_000, retentionDays: 90 },
+      team: { eventsPerMonthPooled: 500_000, retentionDays: 90 },
     });
     expect(HAPPIER_CLOUD_PLANS_CATALOG_V1.voice.dictationRateMultiplier).toBe(0.5);
     expect(HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns).toEqual({
       extraManagedServer: { amountMinor: 400, interval: 'month', currency: 'usd', unitsPerPack: 1 },
-      voicePack: { minutes: 200, minAmountMinor: 1000, maxAmountMinor: 1200, currency: 'usd' },
+      voicePack: { minutes: 200, amountMinor: 1200, currency: 'usd' },
       backupVault: [
         { storageGb: 100, amountMinor: 500, interval: 'month', currency: 'usd' },
         { storageGb: 500, amountMinor: 1500, interval: 'month', currency: 'usd' },

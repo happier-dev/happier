@@ -77,6 +77,22 @@ describe("Team routes (SQLite integration)", () => {
         expect(unauthenticated.statusCode).toBe(401);
     });
 
+    it("allows one active Team Free workspace per owner on Cloud", async () => {
+        const owner = await account();
+        const cloudApp = createAuthenticatedTestApp();
+        registerTeamRoutes(cloudApp, { ...process.env, HAPPIER_PLANS__CONFIG: "cloud" });
+        try {
+            const create = (name: string) => cloudApp.inject({ method: "POST", url: "/v1/teams/create",
+                headers: { "x-test-user-id": owner.id }, payload: { v: 1, name, requestKey: crypto.randomUUID() } });
+            const first = await create("First free workspace");
+            expect(first.statusCode, first.body).toBe(200);
+            const second = await create("Second free workspace");
+            expect(second.statusCode).toBe(409);
+            expect(second.json()).toMatchObject({ error: "team_conflict" });
+            expect(await db.team.count({ where: { memberships: { some: { accountId: owner.id, role: "owner" } }, archivedAt: null } })).toBe(1);
+        } finally { await cloudApp.close(); }
+    });
+
     it("writes independent Review policy through the Team Action transport and refuses a member", async () => {
         const owner = await account();
         const member = await account();

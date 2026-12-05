@@ -11,7 +11,7 @@ The plans rollout adds the following settings. Use them on a server release that
 
 | Setting | What it controls |
 | --- | --- |
-| `HAPPIER_PLANS__CONFIG` | The server's plan definitions, limits and offers. Leave it unset if you do not configure named plans. |
+| `HAPPIER_PLANS__CONFIG` | The server's plan definitions, limits and offers. Set it to `cloud` to use the canonical Happier Cloud catalog, or provide a custom JSON configuration. Leave it unset if you do not configure named plans. |
 | `HAPPIER_SESSION_PINS__MAX` | The base tier's pin limit per account. Leave it unset to use the session organization ceiling of 1,000 pins. This ceiling also applies to configured plans. Lowering a limit preserves existing pins. |
 | `HAPPIER_FEATURE_PLANS__ENABLED` | Set to `0` to hide plan and limit details in the app. With no configured plan or limit, the app has no plan details to show. |
 | `HAPPIER_FEATURE_SUPPORTER__ENABLED` | Set to `0` to hide Supporter and Credits. Supporter is available by default and works with any server. |
@@ -22,7 +22,7 @@ The 0.3 development server supports Team member and per-account file storage lim
 
 Backup Vault uses a dedicated Backblaze B2 bucket and a restic repository encrypted on the Machine that runs the backup. It does not use Happier Artifact storage. Configure both `HAPPIER_BACKUP_VAULT__CONFIG` (the Polar product and tier mapping) and `HAPPIER_BACKUP_VAULT__B2` on the Home. The B2 value is JSON with `v: 1`, the bucket's HTTPS S3 `endpoint`, `region`, `bucket`, `bucketId`, and an operator `applicationKeyId` and `applicationKey` that can list file versions, create and delete scoped keys, and delete file versions. Leave either setting unset to make Vault credential issuance unavailable.
 
-The Home checks the signed-in Account's verified `vault_100gb` or `vault_500gb` entitlement and current B2 usage before issuing a short-lived key restricted to `accounts/<accountId>/vault/` in that bucket. B2 also requires the `listAllBucketNames` metadata capability for S3-compatible clients; it does not grant file access outside the Account prefix. The usage check is admission only: B2 does not enforce a byte cap on writes made with an issued key. Usage includes retained object versions. Cancelling the Vault subscription deletes its B2 objects and revokes its scoped keys; Account erasure does the same before deleting the Account record. A failed B2 cleanup leaves erasure pending for retry.
+The Home checks the signed-in Account's verified `vault_100gb` or `vault_500gb` entitlement and current B2 usage before issuing a short-lived key restricted to `accounts/<accountId>/vault/` in that bucket. B2 also requires the `listAllBucketNames` metadata capability for S3-compatible clients; it does not grant file access outside the Account prefix. The usage check is admission only: B2 does not enforce a byte cap on writes made with an issued key. Usage includes retained object versions. After a Cloud Vault subscription lapses, writes stop and the repository stays available for read-only restore with `--no-lock` for 30 days. Its B2 objects are deleted after that grace period. Account erasure deletes them immediately. A failed B2 cleanup remains pending for retry.
 
 The restic repository password stays sealed on the backup Machine. The Home does not receive it, including for plaintext Accounts. After the first Vault backup is configured, run `happier auth vault-recovery export` in a trusted local terminal outside an agent Session and store the printed phrase separately. On a replacement Machine, sign in to the same Account and run `happier auth vault-recovery import` in a trusted local terminal; the command prompts for the phrase without putting it in the command line. Losing both the Machine's local password custody and the recovery phrase makes the encrypted repository unreadable.
 
@@ -66,7 +66,7 @@ Polar Checkout Links copy `reference_id` into checkout, order, and subscription 
 For hosted Team billing, set `teams.polarProductId` in `HAPPIER_PLANS__CONFIG` to
 the Polar monthly Team product. Set the product's `happier_kind` metadata to
 `team` and configure flat per-seat monthly unit pricing in Polar.
-Happier Cloud's Team Free tier includes up to 3 members ($0); paid Team is
+Happier Cloud's Team Free tier includes one workspace per owner with up to 3 members ($0); paid Team is
 $24/seat/month with all active seats billed (`freeSeats = 0` on the paid Team SKU).
 Match `teams.freeSeats` and `teams.seatPrices` to your product. The owner can start
 checkout from Team settings on the web or desktop. iOS and Android show the seat

@@ -44,7 +44,7 @@ const CreatedKeySchema = z.object({
 });
 const KeysSchema = z.object({
     keys: z.array(z.object({ applicationKeyId: z.string(), keyName: z.string(), namePrefix: z.nullable(z.string()),
-        bucketIds: z.nullable(z.array(z.string())) })),
+        bucketIds: z.nullable(z.array(z.string())), capabilities: z.array(z.string()) })),
     nextApplicationKeyId: z.optional(z.nullable(z.string())),
 });
 
@@ -79,7 +79,29 @@ export async function openBackupVaultB2(config: BackupVaultB2Config, fetchImpl: 
             bucketId: config.bucketId, prefix,
             ...(startFileName ? { startFileName, startFileId } : {}),
         }));
+    const revokeScopedKeys = async (prefix: string, writeOnly = false): Promise<void> => {
+        const expectedKeyName = `happier-vault-${prefix.split('/')[1]}-`;
+        let nextKeyId: string | null = null;
+        const keyIds: string[] = [];
+        do {
+            const page = KeysSchema.parse(await call('b2_list_keys', {
+                accountId: auth.accountId,
+                ...(nextKeyId ? { startApplicationKeyId: nextKeyId } : {}),
+            }));
+            for (const key of page.keys) {
+                if (key.keyName.startsWith(expectedKeyName) && key.namePrefix === prefix
+                    && (!writeOnly || key.capabilities.includes('writeFiles'))
+                    && key.bucketIds?.length === 1 && key.bucketIds[0] === config.bucketId) keyIds.push(key.applicationKeyId);
+            }
+            nextKeyId = page.nextApplicationKeyId ?? null;
+        } while (nextKeyId !== null);
+        for (const applicationKeyId of keyIds) await call('b2_delete_key', { applicationKeyId });
+    };
     return {
+        revokeScopedKeys,
+        async revokeKey(applicationKeyId: string): Promise<void> {
+            await call('b2_delete_key', { applicationKeyId });
+        },
         async usageBytes(prefix: string): Promise<number> {
             let total = 0;
             let startFileName: string | null = null;
@@ -121,21 +143,7 @@ export async function openBackupVaultB2(config: BackupVaultB2Config, fetchImpl: 
                 expiresAt: new Date(key.expirationTimestamp).toISOString() };
         },
         async erasePrefix(prefix: string): Promise<void> {
-            const expectedKeyName = `happier-vault-${prefix.split('/')[1]}-`;
-            let nextKeyId: string | null = null;
-            const keyIds: string[] = [];
-            do {
-                const page = KeysSchema.parse(await call('b2_list_keys', {
-                    accountId: auth.accountId,
-                    ...(nextKeyId ? { startApplicationKeyId: nextKeyId } : {}),
-                }));
-                for (const key of page.keys) {
-                    if (key.keyName.startsWith(expectedKeyName) && key.namePrefix === prefix
-                        && key.bucketIds?.length === 1 && key.bucketIds[0] === config.bucketId) keyIds.push(key.applicationKeyId);
-                }
-                nextKeyId = page.nextApplicationKeyId ?? null;
-            } while (nextKeyId !== null);
-            for (const applicationKeyId of keyIds) await call('b2_delete_key', { applicationKeyId });
+            await revokeScopedKeys(prefix);
             // Restart from the beginning after each page of removals. A cursor over
             // deleted versions could skip another version of the same restic object.
             for (;;) {

@@ -196,6 +196,29 @@ describe("authenticated billing sessions", () => {
         });
     });
 
+    it("does not create another checkout when an in-place plan switch fails", async () => {
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            if (path === "/v1/subscriptions/" && (!init?.method || init.method === "GET")) {
+                return Response.json({ items: [{ id: "sub-live-plus", status: "active", product_id: "old-product",
+                    recurring_interval: "month", product: { metadata: { happier_kind: "plus" } },
+                    metadata: { reference_id: accountId } }], pagination: { total_count: 1, max_page: 1 } });
+            }
+            if (path === "/v1/subscriptions/sub-live-plus" && init?.method === "PATCH") {
+                return new Response("{}", { status: 503 });
+            }
+            throw new Error(`unexpected Polar call: ${path}`);
+        });
+        await withAuthenticatedTestApp((app) => billingRoutes(app, { env, fetchImpl }), async (app) => {
+            const response = await app.inject({ method: "POST", url: "/v1/billing/checkout", headers,
+                payload: { product: "plan:plus:month", returnUrl: "https://app.happier.dev/settings/plan" } });
+            expect(response.statusCode).toBe(503);
+            expect(response.json()).toEqual({ error: "provider_unavailable" });
+            expect(fetchImpl.mock.calls.map(([input]) => new URL(String(input)).pathname))
+                .toEqual(["/v1/subscriptions/", "/v1/subscriptions/sub-live-plus"]);
+        });
+    });
+
     it("returns 404 for a missing Polar customer and 503 for provider or configuration failures", async () => {
         const fetchImpl = vi.fn<typeof fetch>()
             .mockResolvedValueOnce(Response.json({ detail: [

@@ -4,6 +4,7 @@ import { maybeCaptureSentryMonitorCheckIn } from '@/app/monitoring/sentryMonitor
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
 import { hasRetentionRulesThatRunWhenGlobalPolicyIsDisabled } from '@/app/retention/config/retentionDomains';
 import { resolveEffectiveRetentionEnabled } from '@/app/retention/config/retentionPolicyState';
+import { eraseExpiredBackupVaults } from '@/app/backupVault/lifecycle';
 
 import { runRetentionSweep } from './runRetentionSweep';
 import { logRetentionSweepCompleted, logRetentionSweepFailed } from './retentionRunLogging';
@@ -46,6 +47,7 @@ export function startRetentionWorker(params: Readonly<{
                 monitorSlug: 'server.retentionWorker',
                 intervalMs: policy.intervalMs,
                 run: async () => {
+                    if (!policy.dryRun) await eraseExpiredBackupVaults(env);
                     const result = await runRetentionSweep({ policy, env });
                     logRetentionSweepCompleted({
                         reason,

@@ -10,6 +10,15 @@ import { readVoicePackCreditSecondsInTx } from "./voicePackLedger";
 import { readVoicePacksConfig } from "./voicePacksConfig";
 import { resolveVoiceQuotaWindow } from "./voiceQuotaWindow";
 
+/** Internal operator cost projection; it never enters a public balance or feature payload. */
+export function readHostedVoiceProviderDollarCapSeconds(env: NodeJS.ProcessEnv): number | null {
+    const dollars = Number(env.VOICE_GLOBAL_PROVIDER_USD_PER_DAY_MAX);
+    const dollarsPerMinute = Number(env.VOICE_PROVIDER_USD_PER_MINUTE);
+    if (!Number.isFinite(dollars) || dollars <= 0 || !Number.isFinite(dollarsPerMinute) || dollarsPerMinute <= 0) return null;
+    const seconds = Math.floor(dollars / dollarsPerMinute * 60);
+    return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null;
+}
+
 export async function readDailyHostedVoiceUsage(tx: Tx, now: Date, accountId?: string): Promise<number> {
     const { dayStart } = resolveVoiceQuotaWindow(now);
     const where = { accountId, createdAt: { gte: dayStart } };
@@ -29,23 +38,26 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
     // Resolve monthly minutes from the effective plan limits, including the base tier during retention grace.
     const voiceMinutes = !entitlement.voiceBillingBlocked ? (entitlement.limits.voiceMinutesPerMonth ?? 0) : 0;
     const included = voiceMinutes * 60;
-    const monthlyIncludedSeconds = Number.isSafeInteger(included) && included > 0 ? included : 0;
+    const maxSessionSeconds = Math.max(30, parseIntEnv(env.VOICE_MAX_SESSION_SECONDS, 20 * 60));
+    // Self-hosted Voice has no monthly plan meter. Expose one renewable session's
+    // budget through the finite balance contract used by mint admission.
+    const selfHostedDefault = entitlement.selfHosted && env.VOICE_FREE_MINUTES_PER_MONTH === undefined;
+    const monthlyIncludedSeconds = selfHostedDefault ? maxSessionSeconds
+        : Number.isSafeInteger(included) && included > 0 ? included : 0;
     const { periodKey, resetsAt } = resolveVoiceQuotaWindow(now);
     const grantedBy = entitlement.plan && !entitlement.inGrace && !entitlement.voiceBillingBlocked ? "subscription" : "free";
     const freeSessionsPerMonth = grantedBy === "free" ? Math.max(0, parseIntEnv(env.VOICE_FREE_SESSIONS_PER_MONTH, 0)) : 0;
-    const maxSessionSeconds = Math.max(30, parseIntEnv(env.VOICE_MAX_SESSION_SECONDS, 20 * 60));
-    const maxConcurrentSessions = entitlement.limits.voiceConcurrentSessions ?? Math.max(1, parseIntEnv(env.VOICE_MAX_CONCURRENT_SESSIONS, 1));
     const monthlyWhere: Prisma.VoiceConversationWhereInput = { accountId, OR: [
         { grantPeriodKey: periodKey },
         { grantPeriodKey: null, lease: { periodKey } },
     ] };
     const withMonthlyBilling = { providerId: hostedRealtimeBridgeProviderId, billedUnits: { not: null } };
     const [monthly, legacy, unsettled, packCreditSeconds] = await Promise.all([
-        monthlyIncludedSeconds > 0 ? tx.voiceConversation.groupBy({
+        monthlyIncludedSeconds > 0 && !selfHostedDefault ? tx.voiceConversation.groupBy({
             by: ["grantedBy"], where: { ...monthlyWhere, ...withMonthlyBilling },
             _sum: { billedUnits: true }, _count: { _all: true },
         }) : [],
-        monthlyIncludedSeconds > 0 ? tx.voiceConversation.groupBy({
+        monthlyIncludedSeconds > 0 && !selfHostedDefault ? tx.voiceConversation.groupBy({
             by: ["grantedBy"], where: { ...monthlyWhere, NOT: withMonthlyBilling },
             _sum: { durationSeconds: true }, _count: { _all: true },
         }) : [],
@@ -85,8 +97,13 @@ export async function readHostedVoiceQuota(tx: Tx, accountId: string, env: NodeJ
         } });
     }
     const monthlySessionLimitReached = freeSessionsPerMonth > 0 && freeSessions >= freeSessionsPerMonth;
-    const monthlyRemainingSeconds = monthlySessionLimitReached ? 0 : Math.max(0, monthlyIncludedSeconds - monthlyUsedSeconds);
+    const monthlyRemainingSeconds = selfHostedDefault ? maxSessionSeconds
+        : monthlySessionLimitReached ? 0 : Math.max(0, monthlyIncludedSeconds - monthlyUsedSeconds);
     const packRemainingSeconds = Math.max(0, packCreditSeconds - outstandingPackSeconds);
+    const maxConcurrentSessions = Math.max(
+        entitlement.limits.voiceConcurrentSessions ?? Math.max(1, parseIntEnv(env.VOICE_MAX_CONCURRENT_SESSIONS, 1)),
+        packRemainingSeconds > 0 ? 1 : 0,
+    );
     // Preserve unspent pack credit while billing blocks new sessions.
     const remainingSeconds = entitlement.voiceBillingBlocked ? 0 : monthlyRemainingSeconds + packRemainingSeconds;
     const packConfig = readVoicePacksConfig(env);

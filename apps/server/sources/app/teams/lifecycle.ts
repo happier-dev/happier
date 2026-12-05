@@ -3,6 +3,7 @@ import { acquireTeamMutationAccountAdmissionInTx, withTeamSessionAccessEffectsIn
 import { createHash } from "node:crypto";
 
 import { NO_TEAM_CAPABILITIES_V1, validateTeamDescriptionV1, validateTeamNameV1, type TeamErrorV1 } from '@happier-dev/protocol/teams';
+import { HAPPIER_CLOUD_PLANS_CATALOG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
@@ -215,6 +216,17 @@ export async function createTeamInTx(
             return denied(replayed.error);
         }
         return replayed;
+    }
+
+    if ((input.env ?? process.env).HAPPIER_PLANS__CONFIG?.trim() === 'cloud') {
+        const ownedFreeTeams = await tx.team.count({ where: {
+            archivedAt: null,
+            paidSeats: 0,
+            memberships: { some: { accountId: initialOwnerAccountId, role: "owner", status: "active" } },
+        } });
+        if (ownedFreeTeams >= HAPPIER_CLOUD_PLANS_CATALOG_V1.team.freeMaxWorkspacesPerOwner) {
+            return denied("team_conflict");
+        }
     }
 
     const created = await tx.team.create({
