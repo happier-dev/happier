@@ -105,10 +105,10 @@ const releaseFacts = normalizePluginReleaseFactsV1({
 });
 
 function strictConversationRunRecipe(
-    target: Readonly<
-        | { kind: "executionRun" }
-        | { kind: "existingSession"; sessionId: string }
-    > = { kind: "executionRun" },
+    target: Readonly<{ kind: "existingSession"; sessionId: string }> = {
+        kind: "existingSession",
+        sessionId: "session-conversation-target",
+    },
     templateVersion = 3,
 ): string {
     const serialized = serializeAutomationStoredDefinitionExecutionRecipeV1({
@@ -119,19 +119,7 @@ function strictConversationRunRecipe(
             v: { v: 1, prompt: "Respond to the Conversation message." },
         },
         triggerEvidence: null,
-        target: target.kind === "existingSession"
-            ? target
-            : {
-                kind: "executionRun",
-                request: {
-                    intent: "task",
-                    backendTarget: { kind: "builtInAgent", agentId: "codex" },
-                    permissionMode: "read_only",
-                    retentionPolicy: "ephemeral",
-                    runClass: "bounded",
-                    ioMode: "request_response",
-                },
-            },
+        target,
     });
     if (serialized.kind !== "available") {
         throw new Error("Failed to construct a strict Conversation Run execution recipe");
@@ -225,7 +213,7 @@ type E2eeAccountFixture = Readonly<{
  */
 async function configureE2eeAccount(params: Readonly<{
     resealAutomationTemplate?: boolean;
-    target?: "executionRun" | "existingSession";
+    target?: "existingSession";
 }> = {}): Promise<E2eeAccountFixture> {
     const signing = tweetnacl.sign.keyPair();
     const content = tweetnacl.box.keyPair();
@@ -254,12 +242,11 @@ async function configureE2eeAccount(params: Readonly<{
         select: { seq: true },
     });
     if (params.resealAutomationTemplate !== false) {
-        const target = params.target ?? "executionRun";
         await db.automation.update({
             where: { id: AUTOMATION_ID },
             data: {
-                targetType: target === "existingSession" ? "existing_session" : "execution_run",
-                templateCiphertext: encryptedConversationDefinitionRecipe(snapshot, target),
+                targetType: "existing_session",
+                templateCiphertext: encryptedConversationDefinitionRecipe(snapshot),
             },
         });
     }
@@ -278,7 +265,6 @@ async function configureE2eeAccount(params: Readonly<{
 
 function encryptedConversationDefinitionRecipe(
     snapshot: ReturnType<typeof createAccountScopedCryptoMaterialSnapshotV1>,
-    target: "executionRun" | "existingSession" = "executionRun",
 ): string {
     const serialized = serializeAutomationStoredDefinitionExecutionRecipeV1({
         v: 1,
@@ -293,19 +279,7 @@ function encryptedConversationDefinitionRecipe(
             }),
         },
         triggerEvidence: null,
-        target: target === "existingSession"
-            ? { kind: "existingSession", sessionId: "session-conversation-target" }
-            : {
-                kind: "executionRun",
-                request: {
-                    intent: "task",
-                    backendTarget: { kind: "builtInAgent", agentId: "codex" },
-                    permissionMode: "read_only",
-                    retentionPolicy: "ephemeral",
-                    runClass: "bounded",
-                    ioMode: "request_response",
-                },
-            },
+        target: { kind: "existingSession", sessionId: "session-conversation-target" },
     });
     if (serialized.kind !== "available") {
         throw new Error("Encrypted Conversation admission fixture must use a valid strict recipe");
@@ -466,7 +440,7 @@ function conversationCapacityRunSeed(params: Readonly<{
         legacyManualIdempotencyKey: null,
         triggerEvidenceEnvelope: encodePlainAutomationOccurrenceEvidence(evidence),
         executionInputEnvelope: frozen.serialized,
-        executionDispatchState: "notStarted" as const,
+        executionDispatchState: null,
         scheduledAt: params.now,
         dueAt: params.now,
     };
@@ -682,7 +656,7 @@ describe("Automation Conversation admission database boundary", () => {
     it('retains distinct scoped Conversation occurrences alongside unscoped work', async () => {
         const unscopedAutomationId = 'automation-unscoped-capacity';
         await db.automation.create({ data: { id: unscopedAutomationId, accountId: ACCOUNT_ID, name: 'Unscoped capacity',
-            targetType: 'execution_run', templateCiphertext: strictConversationRunRecipe(), templateVersion: 3,
+            targetType: 'existing_session', templateCiphertext: strictConversationRunRecipe(), templateVersion: 3,
             assignments: { create: { machineId: MACHINE_ID, enabled: true } } } });
         const scopedTrigger: AutomationConversationScopedTriggerEvidenceV1 = {
             bindingId: BINDING_ID, sessionId: 'session-scoped-capacity', triggerId: AutomationTriggerIdSchema.parse('trigger-scoped-capacity'),
@@ -799,7 +773,7 @@ describe("Automation Conversation admission database boundary", () => {
                 accountId: ACCOUNT_ID,
                 name: "Conversation admission",
                 enabled: true,
-                targetType: "execution_run",
+                targetType: "existing_session",
                 templateCiphertext: strictConversationRunRecipe(),
                 templateVersion: 3,
             },
@@ -923,7 +897,7 @@ describe("Automation Conversation admission database boundary", () => {
             triggerId: null,
             occurrenceKey: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
             triggerEvidenceEnvelope: expect.any(String),
-            executionDispatchState: "notStarted",
+            executionDispatchState: null,
             replyContextEnvelope: null,
             replyHandoffActionPluginId: null,
             replyHandoffActionLocalId: null,
@@ -973,6 +947,10 @@ describe("Automation Conversation admission database boundary", () => {
     });
 
     it("rejects final-result delivery for executionRun before persistence and admits the same request for a Session target", async () => {
+        await db.automation.update({
+            where: { id: AUTOMATION_ID },
+            data: { targetType: "execution_run" },
+        });
         const unsupportedInput = conversationInput();
 
         await expect(verifyAutomationConversationTargetV1({
@@ -1298,7 +1276,7 @@ describe("Automation Conversation admission database boundary", () => {
                 accountId: ACCOUNT_ID,
                 name: "Second Conversation admission",
                 enabled: true,
-                targetType: "execution_run",
+                targetType: "existing_session",
                 templateCiphertext: strictConversationRunRecipe(),
                 templateVersion: 3,
             },
@@ -1640,7 +1618,7 @@ describe("Automation Conversation admission database boundary", () => {
             items: [{
                 automationId: AUTOMATION_ID,
                 label: "Conversation admission",
-                execution: { targetType: "execution_run", enabled: true },
+                execution: { targetType: "existing_session", enabled: true },
             }],
             nextCursor: null,
         });
@@ -2146,6 +2124,10 @@ describe("Automation Conversation admission database boundary", () => {
 
     it("rejects an E2EE executionRun final result before persistence", async () => {
         const account = await configureE2eeAccount();
+        await db.automation.update({
+            where: { id: AUTOMATION_ID },
+            data: { targetType: "execution_run" },
+        });
         const hostEvidence = encryptedConversationHostEvidence({
             account,
             nonceSeed: 41,

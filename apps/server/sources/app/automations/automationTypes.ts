@@ -1,5 +1,5 @@
 import { lazyActionSpecArray } from '@happier-dev/protocol/actions/lazyActionSpecValue';
-import { parseAutomationRunExecutionRecipeV1, type AutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
+import { type AutomationRunExecutionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import type { AutomationStoredActionDefinitionRecipeV1 } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { type AutomationObservationOnlyDefinitionV1, type AutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { type AutomationReplyHandoffStateV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStateV1';
@@ -56,20 +56,6 @@ export type AutomationObservationTransport = 'checkpointedPull' | 'durablePush' 
 export type AutomationRunCauseKind = AutomationRunCause['kind'];
 /** The canonical execution-dispatch vocabulary; the Protocol schema is its one owner. */
 export type AutomationExecutionDispatchState = AutomationExecutionDispatchStateV3;
-
-/**
- * The durable Run owner derives the only startable dispatch state from the
- * frozen canonical recipe. Legacy and Session-targeted Runs intentionally
- * retain no execution dispatch state.
- */
-export function initialAutomationExecutionDispatchStateForRun(
-    executionInputEnvelope: string,
-): 'notStarted' | null {
-    const parsed = parseAutomationRunExecutionRecipeV1(executionInputEnvelope);
-    return parsed.kind === 'available' && parsed.recipe.target.kind === 'executionRun'
-        ? 'notStarted'
-        : null;
-}
 export type AutomationRunReplyHandoffState = AutomationReplyHandoffStateV1;
 
 /** States that no longer retain durable Conversation reply custody. */

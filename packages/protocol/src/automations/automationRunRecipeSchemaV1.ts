@@ -34,11 +34,6 @@ import {
   MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES,
 } from './automationStoredContentEnvelopeV1.js';
 import {
-  ExecutionRunDetachedStartRequestV1Schema,
-  ExecutionRunStartRequestSchema,
-  type ExecutionRunStartRequest,
-} from '../execution/runs/startRequest.js';
-import {
   MENTION_BOUNDS,
   MentionRefV1Schema,
   admitMentionRefsV1ForText,
@@ -337,10 +332,6 @@ export const AutomationRunExecutionTargetV1Schema = lazyZodSchema(() => z.discri
     kind: z.literal('newSession'),
     spawn: SessionServerStartSpawnDraftV1Schema,
   }),
-  z.strictObject({
-    kind: z.literal('executionRun'),
-    request: ExecutionRunDetachedStartRequestV1Schema,
-  }),
 ]));
 export type AutomationRunExecutionTargetV1 = z.infer<typeof AutomationRunExecutionTargetV1Schema>;
 
@@ -349,9 +340,9 @@ export type AutomationRunExecutionTargetV1 = z.infer<typeof AutomationRunExecuti
  *
  * Only the existing-Session target reaches a structured-input seam: its effect
  * is a Session message, which already carries `happierStructuredInputV1` beside
- * the text. The new-Session spawn draft and the detached execution-Run request
- * carry a bare instruction string and have no reference field, so a reference
- * stored for them would be persisted and then dropped.
+ * the text. The new-Session spawn draft carries a bare instruction string and
+ * has no reference field, so a reference stored for it would be persisted and
+ * then dropped.
  *
  * Authoring surfaces read this instead of restating the target list, so a
  * writer's refusal cannot drift from what
@@ -366,12 +357,11 @@ export function automationRunExecutionTargetDeliversComposerReferencesV1(
 /** Physical predecessor target projection, shared by stored readers and admission. */
 export function automationRunExecutionTargetTypeV1(
   target: AutomationRunExecutionTargetV1,
-): 'new_session' | 'existing_session' | 'execution_run' | null {
+): 'new_session' | 'existing_session' | null {
   switch (target.kind) {
     case 'contributedAction': return null;
     case 'newSession': return 'new_session';
     case 'existingSession': return 'existing_session';
-    case 'executionRun': return 'execution_run';
   }
 }
 
@@ -904,8 +894,7 @@ export type AutomationRunExecutionRecipeMaterializationResultV1 =
         prompt: string;
         mentions: readonly MentionRefV1[];
       }>
-      | Readonly<{ kind: 'newSession'; spawn: SessionSpawnNewInputV2 }>
-      | Readonly<{ kind: 'executionRun'; request: ExecutionRunStartRequest }>;
+      | Readonly<{ kind: 'newSession'; spawn: SessionSpawnNewInputV2 }>;
   }>
   | Readonly<{ kind: 'contentInvalid' }>
   | Readonly<{ kind: 'materialUnavailable' }>;
@@ -984,16 +973,6 @@ export function materializeAutomationRunExecutionRecipeV1(params: Readonly<{
       });
       return spawn.success
         ? { kind: 'available', target: { kind: 'newSession', spawn: spawn.data } }
-        : { kind: 'contentInvalid' };
-    }
-    case 'executionRun': {
-      const request = ExecutionRunStartRequestSchema.safeParse({
-        ...outer.recipe.target.request,
-        instructions: prompt.prompt,
-        intentInput: {},
-      });
-      return request.success
-        ? { kind: 'available', target: { kind: 'executionRun', request: request.data } }
         : { kind: 'contentInvalid' };
     }
   }

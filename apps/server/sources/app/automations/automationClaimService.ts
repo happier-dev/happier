@@ -1119,19 +1119,9 @@ export async function claimAutomationRun(params: {
                 continue;
             }
 
-            const isExecutionRun = parsedCandidateRecipe.kind === "available"
-                && parsedCandidateRecipe.recipe.target.kind === "executionRun";
-
             if (
                 candidateState !== "queued" && candidateState !== "pause_requested"
-                && (
-                    candidate.executionDispatchState === "dispatchPermitted"
-                    || (
-                        isExecutionRun
-                        && candidateState === "running"
-                        && candidate.executionDispatchState === null
-                    )
-                )
+                && candidate.executionDispatchState === "dispatchPermitted"
             ) {
                 if (!isAutomationCauseRow(candidate)) continue;
                 await markAbandonedAutomationExecutionDispatchOutcomeUnknownTx({
@@ -1188,9 +1178,6 @@ export async function claimAutomationRun(params: {
                 now,
                 machineId: params.machineId,
                 leaseExpiresAt,
-                normalizeNullExecutionDispatchState: isExecutionRun
-                    && candidateState === "claimed"
-                    && candidate.executionDispatchState === null,
                 expectedTriggerKind: params.expectedTriggerKind,
             });
             if (updated.count !== 1) {

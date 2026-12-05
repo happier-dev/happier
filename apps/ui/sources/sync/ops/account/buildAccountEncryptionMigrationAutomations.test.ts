@@ -105,9 +105,7 @@ describe('Account transition Automation recovery', () => {
     it('leaves valid current plain recipes untouched without treating current encrypted or malformed recipes as recovered', async () => {
         const definition = { v: 1, templateVersion: 2,
             template: { t: 'plain', v: { v: 1, prompt: 'Current task' } }, triggerEvidence: null,
-            target: { kind: 'executionRun', request: { intent: 'task',
-                backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
-                retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } } };
+            target: { kind: 'existingSession', sessionId: 'session-1' } };
         const workflow = { v: 2, templateVersion: 3,
             workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } },
             triggerEvidence: null };
@@ -148,9 +146,7 @@ describe('Account transition Automation recovery', () => {
                     randomBytes: length => new Uint8Array(length).fill(3),
                 }) },
                 triggerEvidence: null,
-                target: { kind: 'executionRun', request: { intent: 'task',
-                    backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
-                    retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } },
+                target: { kind: 'existingSession', sessionId: 'session-1' },
             }),
             readDisplay: (serialized: string) => {
                 const parsed = parseAutomationStoredDefinitionExecutionRecipeV1(serialized);

@@ -612,18 +612,6 @@ async function startAutomationRunInternal(params: {
         const candidate = candidateRow ? projectAutomationOriginRun(candidateRow) : null;
         if (!candidate) return null;
 
-
-        const parsedRecipe = parseAutomationRunExecutionRecipeV1(candidate.executionInputEnvelope);
-        const isExecutionRun = parsedRecipe.kind === "available"
-            && parsedRecipe.recipe.target.kind === "executionRun";
-        if (
-            isExecutionRun
-            && candidate.executionDispatchState !== "notStarted"
-            && candidate.executionDispatchState !== "retryWaiting"
-        ) {
-            return null;
-        }
-
         const updated = await tx.automationRun.updateMany({
             where: {
                 id: params.runId,
@@ -635,24 +623,10 @@ async function startAutomationRunInternal(params: {
                 leaseExpiresAt: workerLeaseActiveWhere(now),
                 executionInputEnvelope: candidate.executionInputEnvelope,
                 workflowCustodyState: null,
-                ...(isExecutionRun
-                    ? {
-                        executionDispatchState: candidate.executionDispatchState,
-                        executionAttempt: candidate.executionAttempt,
-                    }
-                    : {}),
             },
             data: {
                 state: "running",
                 startedAt: now,
-                ...(isExecutionRun
-                    ? {
-                        executionDispatchState: "dispatchPermitted",
-                        executionAttempt: { increment: 1 },
-                        executionDispatchCommittedAt: now,
-                        executionDispatchDueAt: null,
-                    }
-                    : {}),
                 revision: { increment: 1 },
                 updatedAt: now,
             },
@@ -665,14 +639,6 @@ async function startAutomationRunInternal(params: {
             ...candidate,
             state: "running",
             startedAt: now,
-            ...(isExecutionRun
-                ? {
-                    executionDispatchState: "dispatchPermitted" as const,
-                    executionAttempt: candidate.executionAttempt + 1,
-                    executionDispatchCommittedAt: now,
-                    executionDispatchDueAt: null,
-                }
-                : {}),
             revision: candidate.revision + 1,
             updatedAt: now,
         };

@@ -50,7 +50,6 @@ import {
     retainedV2OriginKindForRun,
 } from "./automationRunCauseCodec";
 import {
-    initialAutomationExecutionDispatchStateForRun,
     type AutomationRunItem,
 } from "./automationTypes";
 import {
@@ -599,9 +598,6 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         : request.now;
     const causeFields = encodeAutomationRunCause(cause);
     const runId = !botPaused && request.replyHandoff ? randomUUID() : null;
-    const initialExecutionDispatchState = executionInputEnvelope === null || workflowDefinitionEnvelope !== null
-        ? null
-        : initialAutomationExecutionDispatchStateForRun(executionInputEnvelope);
     const workflowSource = parseWorkflowDefinitionRefV1(automation.workflowDefinitionId);
     const workflowCustodyState = !botPaused && workflowDefinitionEnvelope !== null
         ? (terminal ? "settled" : "pending")
@@ -665,7 +661,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             occurrenceEvidenceEqualityTag: request.occurrenceEvidenceEqualityTag ?? null,
             triggerEvidenceEnvelope: request.triggerEvidenceEnvelope ?? null,
             executionInputEnvelope,
-            executionDispatchState: initialExecutionDispatchState,
+            executionDispatchState: null,
             assignments: {
                 // Frozen assignment index also serves retained predecessor
                 // inputs, which have no embedded assignmentMachineIds.

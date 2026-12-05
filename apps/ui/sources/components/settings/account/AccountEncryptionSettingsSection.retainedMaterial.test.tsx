@@ -819,9 +819,7 @@ describe('Account encryption historical material custody', () => {
     it('recovers a plain-target template only on explicit action, through template CAS', async () => {
         const current = [serializeAutomationStoredDefinitionExecutionRecipeV1({ v: 1, templateVersion: 2,
             template: { t: 'plain', v: { v: 1, prompt: 'Current task' } }, triggerEvidence: null,
-            target: { kind: 'executionRun', request: { intent: 'task',
-                backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
-                retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } } }),
+            target: { kind: 'existingSession', sessionId: 'session-1' } }),
         serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion: 2,
             workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } },
             triggerEvidence: null })].map((serialized, index) => {

@@ -153,15 +153,8 @@ describe('AutomationRunExecutionRecipeV1', () => {
     },
     triggerEvidence: null,
     target: {
-      kind: 'executionRun',
-      request: {
-        intent: 'task',
-        backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-        permissionMode: 'read_only',
-        retentionPolicy: 'ephemeral',
-        runClass: 'bounded',
-        ioMode: 'request_response',
-      },
+      kind: 'existingSession',
+      sessionId: 'session-1',
     },
   } as const;
 
@@ -185,23 +178,31 @@ describe('AutomationRunExecutionRecipeV1', () => {
     }))).toEqual({ kind: 'contentInvalid' });
   });
 
-  it('uses the strict detached execution request and independently mode-matched envelopes', () => {
+  it('validates mode-matched envelopes and rejects retired executionRun target recipes', () => {
     expect(AutomationRunExecutionRecipeV1Schema.safeParse(plainRecipe).success).toBe(true);
     expect(validateAutomationRunExecutionRecipeOuterV1({
       recipe: plainRecipe,
       accountCurrentness: plainCurrentness,
     })).toMatchObject({ kind: 'available' });
 
-    expect(AutomationRunExecutionRecipeV1Schema.safeParse({
+    const retiredExecutionRunRecipe = {
       ...plainRecipe,
       target: {
-        ...plainRecipe.target,
+        kind: 'executionRun',
         request: {
-          ...plainRecipe.target.request,
-          instructions: 'Must be rendered only at dispatch.',
+          intent: 'task',
+          backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+          permissionMode: 'read_only',
+          retentionPolicy: 'ephemeral',
+          runClass: 'bounded',
+          ioMode: 'request_response',
         },
       },
-    }).success).toBe(false);
+    };
+    expect(AutomationRunExecutionRecipeV1Schema.safeParse(retiredExecutionRunRecipe).success).toBe(false);
+    expect(parseAutomationRunExecutionRecipeV1(JSON.stringify(retiredExecutionRunRecipe))).toEqual({
+      kind: 'contentInvalid',
+    });
     expect(validateAutomationRunExecutionRecipeOuterV1({
       recipe: {
         ...plainRecipe,
@@ -574,7 +575,6 @@ describe('Automation Run template composer references', () => {
     const expectedSupport = {
       existingSession: true,
       newSession: false,
-      executionRun: false,
     } as const;
     const targets = [
       { kind: 'existingSession', sessionId: 'sess-target' },
@@ -587,17 +587,6 @@ describe('Automation Run template composer references', () => {
             kind: 'agent',
             identity: { pluginId: 'happier.agent.ohmypi', localId: 'ohmypi' },
           },
-        },
-      },
-      {
-        kind: 'executionRun',
-        request: {
-          intent: 'task',
-          backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-          permissionMode: 'read_only',
-          retentionPolicy: 'ephemeral',
-          runClass: 'bounded',
-          ioMode: 'request_response',
         },
       },
     ] as const;

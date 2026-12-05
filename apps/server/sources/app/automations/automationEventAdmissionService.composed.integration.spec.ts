@@ -596,33 +596,6 @@ function strictEventDefinitionRecipe(params: Readonly<{
     return serialized.serialized;
 }
 
-function strictExecutionRunEventDefinitionRecipe(params: Readonly<{
-    prompt: string;
-    templateVersion?: number;
-}>): string {
-    const serialized = serializeAutomationStoredDefinitionExecutionRecipeV1({
-        v: 1,
-        templateVersion: params.templateVersion ?? 1,
-        template: { t: "plain", v: { v: 1, prompt: params.prompt } },
-        triggerEvidence: null,
-        target: {
-            kind: "executionRun",
-            request: {
-                intent: "task",
-                backendTarget: { kind: "builtInAgent", agentId: "codex" },
-                permissionMode: "read_only",
-                retentionPolicy: "ephemeral",
-                runClass: "bounded",
-                ioMode: "request_response",
-            },
-        },
-    });
-    if (serialized.kind !== "available") {
-        throw new Error("Event admission fixture must use a valid execution Run recipe");
-    }
-    return serialized.serialized;
-}
-
 function encryptedStrictEventDefinitionRecipe(params: Readonly<{
     snapshot: ReturnType<typeof createAccountScopedCryptoMaterialSnapshotV1>;
     prompt: string;
@@ -3107,58 +3080,6 @@ describe("Automation Event admission", () => {
             where: { id: runId },
             select: { revision: true },
         })).resolves.toEqual({ revision: 1 });
-    });
-
-    it("initializes an admitted execution Run before the canonical start transition", async () => {
-        await seed();
-        await db.automation.update({
-            where: { id: AUTOMATION_ID },
-            data: {
-                targetType: "execution_run",
-                templateCiphertext: strictExecutionRunEventDefinitionRecipe({
-                    prompt: "Run the admitted detached task.",
-                }),
-            },
-        });
-        const admitted = await admitAutomationEventV1({
-            accountId: ACCOUNT_ID,
-            caller,
-            input: input({ occurrenceId: "execution-run-startable-admission" }),
-        });
-        const admittedItem = admitted.results[0];
-        if (admittedItem?.kind !== "admitted") {
-            throw new Error("Expected Event admission to create an execution Run");
-        }
-
-        const claimed = await claimAutomationRun({
-            accountId: ACCOUNT_ID,
-            machineId: MACHINE_ID,
-            leaseDurationMs: 30_000,
-            expectedTriggerKind: "pluginEvent",
-        });
-        if (!claimed.run || !claimed.accountCurrentness) {
-            throw new Error("Expected the newly admitted execution Run to be claimed");
-        }
-
-        await expect(startAutomationRun({
-            accountId: ACCOUNT_ID,
-            runId: admittedItem.runId,
-            machineId: MACHINE_ID,
-            attempt: claimed.run.attempt,
-            accountCurrentness: claimed.accountCurrentness,
-        })).resolves.toEqual(expect.objectContaining({
-            run: expect.objectContaining({
-                id: admittedItem.runId,
-                state: "running",
-                executionDispatchState: "dispatchPermitted",
-                executionAttempt: 1,
-            }),
-        }));
-
-        await expect(db.automationRun.findUniqueOrThrow({
-            where: { id: admittedItem.runId },
-            select: { executionDispatchState: true },
-        })).resolves.toEqual({ executionDispatchState: "dispatchPermitted" });
     });
 
     it("turns same-key immutable evidence mismatch into a non-checkpoint-safe conflict without another Run", async () => {

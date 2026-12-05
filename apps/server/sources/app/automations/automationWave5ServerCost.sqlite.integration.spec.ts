@@ -180,15 +180,8 @@ describe("Wave 5 server consolidation & query cost contracts (sqlite)", () => {
             triggerEvidence: null,
             assignmentMachineIds: [machineId, machine2Id],
             target: {
-                kind: "executionRun",
-                request: {
-                    intent: "task",
-                    backendTarget: { kind: "builtInAgent", agentId: "codex" },
-                    permissionMode: "read_only",
-                    retentionPolicy: "ephemeral",
-                    runClass: "bounded",
-                    ioMode: "request_response",
-                },
+                kind: "existingSession",
+                sessionId: "session-w5be03",
             },
         });
         if (execRecipe.kind !== "available") throw new Error("Failed recipe");
@@ -199,7 +192,7 @@ describe("Wave 5 server consolidation & query cost contracts (sqlite)", () => {
                 name: "Capped Claim Rule",
                 enabled: true,
                 maxConcurrentRuns: 1,
-                targetType: "execution_run",
+                targetType: "existing_session",
                 templateVersion: 1,
                 templateCiphertext: execRecipe.serialized,
                 assignments: {

@@ -112,33 +112,6 @@ function strictPlainRecipeForAssignments(assignmentMachineIds: readonly string[]
     return serialized.serialized;
 }
 
-function strictPlainExecutionRecipeForAssignments(assignmentMachineIds: readonly string[]): string {
-    const serialized = serializeAutomationRunExecutionRecipeV1({
-        v: 1,
-        templateVersion: 1,
-        assignmentMachineIds: [...assignmentMachineIds],
-        template: { t: "plain", v: { v: 1, prompt: "Run the detached task." } },
-        triggerEvidence: null,
-        target: {
-            kind: "executionRun",
-            request: {
-                intent: "task",
-                backendTarget: { kind: "builtInAgent", agentId: "codex" },
-                permissionMode: "read_only",
-                retentionPolicy: "ephemeral",
-                runClass: "bounded",
-                ioMode: "request_response",
-            },
-        },
-    });
-    if (serialized.kind !== "available") {
-        throw new Error("Failed to construct strict detached Automation Run test recipe");
-    }
-    return serialized.serialized;
-}
-
-const TEST_STRICT_PLAIN_EXECUTION_RECIPE = strictPlainExecutionRecipeForAssignments([]);
-
 async function createAccountWithMachine(
     machineId: string,
     encryptionMode: "plain" | "e2ee" = "e2ee",
@@ -462,7 +435,7 @@ describe("automationClaimService (integration)", () => {
             accountId, automationId: automation.id, state: "queued", dueAt: now, scheduledAt: now,
             // A previous dispatch refusal created no native run; its queued
             // retry is still pre-effect work when the firing turn disappears.
-            executionInputEnvelope: strictPlainExecutionRecipeForAssignments([machineId]),
+            executionInputEnvelope: strictPlainRecipeForAssignments([machineId]),
             executionDispatchState: "retryWaiting", executionAttempt: 1, attempt: 1,
             assignments: frozenRunAssignments([machineId]),
             ...encodeAutomationRunCause(AutomationRunCauseSchema.parse({
@@ -1913,11 +1886,11 @@ describe("automationClaimService (integration)", () => {
                     state: "queued",
                     scheduledAt: new Date(Date.now() - 2_000),
                     dueAt: new Date(Date.now() - 1_000),
-                    executionInputEnvelope: strictPlainExecutionRecipeForAssignments([
+                    executionInputEnvelope: strictPlainRecipeForAssignments([
                         "machine-heartbeat-1",
                         "machine-heartbeat-2",
                     ]),
-                    executionDispatchState: "notStarted",
+                    executionDispatchState: null,
                     assignments: frozenRunAssignments(["machine-heartbeat-1", "machine-heartbeat-2"]),
                 },
                 select: { id: true },
@@ -2534,8 +2507,8 @@ describe("automationClaimService (integration)", () => {
                 accountId: account.id,
                 name: "Ambiguous detached dispatch",
                 enabled: true,
-                targetType: "execution_run",
-                templateCiphertext: TEST_STRICT_PLAIN_EXECUTION_RECIPE,
+                targetType: "new_session",
+                templateCiphertext: strictPlainRecipeForAssignments([]),
                 templateVersion: 1,
                 triggers: {
                     create: {
@@ -2561,7 +2534,7 @@ describe("automationClaimService (integration)", () => {
                 ...scheduleRunCause(triggerId),
                 accountId: account.id,
                 state: "running",
-                executionInputEnvelope: strictPlainExecutionRecipeForAssignments([
+                executionInputEnvelope: strictPlainRecipeForAssignments([
                     "machine-ambiguous-execution-dispatch",
                 ]),
                 executionDispatchState: "dispatchPermitted",
@@ -2597,126 +2570,6 @@ describe("automationClaimService (integration)", () => {
             state: "outcome_uncertain",
             executionDispatchState: "outcomeUnknown",
             executionAttempt: 1,
-            claimedByMachineId: null,
-            leaseExpiresAt: null,
-        });
-    });
-
-    it("normalizes a retained never-started execution Run NULL marker while reclaiming it", async () => {
-        const account = await db.account.create({
-            data: { encryptionMode: "plain" },
-            select: { id: true },
-        });
-        await db.machine.createMany({
-            data: [
-                { id: "machine-null-claimed-1", accountId: account.id, metadata: "{}" },
-                { id: "machine-null-claimed-2", accountId: account.id, metadata: "{}" },
-            ],
-        });
-        const automation = await createAutomationWithAssignments({
-            accountId: account.id,
-            machineIds: ["machine-null-claimed-1", "machine-null-claimed-2"],
-            name: "Retained NULL claimed execution Run",
-        });
-        const run = await db.automationRun.create({
-            data: {
-                automationId: automation.id,
-                ...scheduleRunCause(automation.triggerId),
-                accountId: account.id,
-                state: "claimed",
-                executionInputEnvelope: strictPlainExecutionRecipeForAssignments([
-                    "machine-null-claimed-1",
-                    "machine-null-claimed-2",
-                ]),
-                executionDispatchState: null,
-                scheduledAt: new Date(Date.now() - 60_000),
-                dueAt: new Date(Date.now() - 50_000),
-                claimedAt: new Date(Date.now() - 40_000),
-                claimedByMachineId: "machine-null-claimed-1",
-                leaseExpiresAt: new Date(Date.now() - 1_000),
-                attempt: 1,
-                assignments: frozenRunAssignments(["machine-null-claimed-1", "machine-null-claimed-2"]),
-            },
-            select: { id: true },
-        });
-
-        const reclaimed = await claimAutomationRun({
-            accountId: account.id,
-            machineId: "machine-null-claimed-2",
-            leaseDurationMs: 30_000,
-        });
-
-        expect(reclaimed.run).toEqual(expect.objectContaining({
-            id: run.id,
-            state: "claimed",
-            claimedByMachineId: "machine-null-claimed-2",
-            attempt: 2,
-            executionDispatchState: "notStarted",
-        }));
-    });
-
-    it("terminalizes a retained previously-running execution Run NULL marker as uncertain", async () => {
-        const account = await db.account.create({
-            data: { encryptionMode: "plain" },
-            select: { id: true },
-        });
-        await db.machine.createMany({
-            data: [
-                { id: "machine-null-running-1", accountId: account.id, metadata: "{}" },
-                { id: "machine-null-running-2", accountId: account.id, metadata: "{}" },
-            ],
-        });
-        const automation = await createAutomationWithAssignments({
-            accountId: account.id,
-            machineIds: ["machine-null-running-1", "machine-null-running-2"],
-            name: "Retained NULL running execution Run",
-        });
-        const run = await db.automationRun.create({
-            data: {
-                automationId: automation.id,
-                ...scheduleRunCause(automation.triggerId),
-                accountId: account.id,
-                state: "running",
-                executionInputEnvelope: strictPlainExecutionRecipeForAssignments([
-                    "machine-null-running-1",
-                    "machine-null-running-2",
-                ]),
-                executionDispatchState: null,
-                scheduledAt: new Date(Date.now() - 60_000),
-                dueAt: new Date(Date.now() - 50_000),
-                claimedAt: new Date(Date.now() - 40_000),
-                startedAt: new Date(Date.now() - 30_000),
-                claimedByMachineId: "machine-null-running-1",
-                leaseExpiresAt: new Date(Date.now() - 1_000),
-                attempt: 1,
-                assignments: frozenRunAssignments(["machine-null-running-1", "machine-null-running-2"]),
-            },
-            select: { id: true },
-        });
-
-        // A post-admission pause cannot suppress settlement of an ambiguity
-        // already implied by the frozen Run's committed dispatch state.
-        await db.automation.update({
-            where: { id: automation.id },
-            data: { enabled: false },
-        });
-
-        await expect(claimAutomationRun({
-            accountId: account.id,
-            machineId: "machine-null-running-2",
-            leaseDurationMs: 30_000,
-        })).resolves.toEqual({ run: null, accountCurrentness: null });
-        await expect(db.automationRun.findUniqueOrThrow({
-            where: { id: run.id },
-            select: {
-                state: true,
-                executionDispatchState: true,
-                claimedByMachineId: true,
-                leaseExpiresAt: true,
-            },
-        })).resolves.toEqual({
-            state: "outcome_uncertain",
-            executionDispatchState: "outcomeUnknown",
             claimedByMachineId: null,
             leaseExpiresAt: null,
         });
@@ -3125,7 +2978,7 @@ describe("automationClaimService (integration)", () => {
                 ...scheduleRunCause(automation.triggerId),
                 accountId: account.id,
                 state: "running",
-                executionInputEnvelope: strictPlainExecutionRecipeForAssignments([
+                executionInputEnvelope: strictPlainRecipeForAssignments([
                     "machine-live-dispatch-claimant",
                 ]),
                 executionDispatchState: "dispatchPermitted",

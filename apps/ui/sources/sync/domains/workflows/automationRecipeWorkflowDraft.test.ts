@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 
 // The projection reaches Session authoring's native style boundary; use the
 // complete canonical theme fixture rather than the historical global stub.
@@ -118,53 +117,5 @@ describe('legacy Automation recipe → shared Workflow draft', () => {
 
         expect(projection.draft.defaults.conversation).toBeUndefined();
         expect(projection.project).toBeNull();
-    });
-});
-
-describe('detached legacy Automation editing', () => {
-    it('keeps a connected Account model selection editable', () => {
-        const backendTarget = { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } as const;
-        const modelSelection = {
-            source: 'connected_account',
-            purpose: { consumer: { pluginId: 'happier.provider.vercel-ai-gateway', localId: 'vercel-ai-gateway' }, purpose: 'gateway-inference' },
-            endpointTemplateId: 'anthropic-messages',
-            agentTargetKey: buildBackendTargetKeyV2(backendTarget),
-            modelId: 'anthropic/claude-sonnet',
-        };
-        const target = AutomationRunExecutionTargetV1Schema.parse({ kind: 'executionRun', request: {
-            intent: 'task', backendTarget,
-            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
-            modelSelection,
-        } });
-        if (target.kind !== 'executionRun') throw new Error('Expected an execution Run target fixture');
-        expect(legacyDraft(target).draft.defaults.modelSelection).toEqual({ v: 2, ref: modelSelection, updatedAt: 0 });
-    });
-
-    it('projects a bundled runtime target through the canonical Agent identity owner', () => {
-        const target = AutomationRunExecutionTargetV1Schema.parse({ kind: 'executionRun', request: {
-            intent: 'task', backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
-            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
-        } });
-        if (target.kind !== 'executionRun') throw new Error('Expected an execution Run target fixture');
-        expect(legacyDraft(target).draft.defaults.agentTarget).toEqual(AGENT_TARGET);
-    });
-    it('preserves detached settings through the shared read projection', () => {
-        const target = AutomationRunExecutionTargetV1Schema.parse({
-            kind: 'executionRun',
-            request: {
-                intent: 'task', backendTarget: AGENT_TARGET, permissionMode: 'read_only',
-                retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
-                cwd: '/detached-repo', modelId: 'review-model',
-                sessionConfigOptionOverrides: { v: 1, updatedAt: 10, overrides: { reasoning_effort: { value: 'high', updatedAt: 10 } } },
-            },
-        });
-        if (target.kind !== 'executionRun') throw new Error('Expected an execution Run target fixture');
-        const projection = legacyDraft(target);
-        expect(projection.project).toEqual({ machineId: 'machine-1', directory: '/detached-repo' });
-        expect(projection.draft.defaults).toMatchObject({
-            agentTarget: AGENT_TARGET, permissionMode: 'read-only', conversation: { kind: 'fresh' },
-            modelSelection: { ref: { modelId: 'review-model', providerConnectionId: null } },
-            sessionConfigOptionOverrides: { v: 1, updatedAt: 10, overrides: { reasoning_effort: { value: 'high', updatedAt: 10 } } },
-        });
     });
 });

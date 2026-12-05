@@ -4740,18 +4740,8 @@ describe("registerAccountEncryptionMigrateRoutes (integration)", () => {
             template: params.template,
             triggerEvidence: null,
             target: {
-                kind: "executionRun" as const,
-                request: {
-                    intent: "task" as const,
-                    backendTarget: {
-                        kind: "builtInAgent" as const,
-                        agentId: "codex",
-                    },
-                    permissionMode: "read_only" as const,
-                    retentionPolicy: "ephemeral" as const,
-                    runClass: "bounded" as const,
-                    ioMode: "request_response" as const,
-                },
+                kind: "existingSession" as const,
+                sessionId: "session-1",
             },
         });
         const initialRecipe = recipe({

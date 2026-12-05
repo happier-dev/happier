@@ -21,7 +21,6 @@ export async function tryClaimAutomationRunInTx(params: {
     now: Date;
     machineId: string;
     leaseExpiresAt: Date;
-    normalizeNullExecutionDispatchState?: boolean;
     expectedTriggerKind?: AutomationTriggerKind;
 }) {
     if (params.previousState === "queued") {
@@ -61,9 +60,6 @@ export async function tryClaimAutomationRunInTx(params: {
             revision: params.expectedRunRevision,
             executionInputEnvelope: params.executionInputEnvelope,
             ...expectedRunTriggerCauseWhere(params.expectedTriggerKind),
-            ...(params.normalizeNullExecutionDispatchState
-                ? { executionDispatchState: null }
-                : {}),
             assignments: runAssignmentClaimWhere(params.machineId),
         },
         data: {
@@ -74,9 +70,6 @@ export async function tryClaimAutomationRunInTx(params: {
             claimedAt: params.now,
             claimedByMachineId: params.machineId,
             leaseExpiresAt: params.leaseExpiresAt,
-            ...(params.normalizeNullExecutionDispatchState
-                ? { executionDispatchState: "notStarted" }
-                : {}),
             attempt: { increment: 1 },
             revision: { increment: 1 },
         },

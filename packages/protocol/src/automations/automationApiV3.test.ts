@@ -33,15 +33,8 @@ const recipe = {
   template: { t: 'plain' as const, v: { v: 1 as const, prompt: 'Run the current task.' } },
   triggerEvidence: null,
   target: {
-    kind: 'executionRun' as const,
-    request: {
-      intent: 'task' as const,
-      backendTarget: { kind: 'builtInAgent' as const, agentId: 'codex' },
-      permissionMode: 'read_only' as const,
-      retentionPolicy: 'ephemeral' as const,
-      runClass: 'bounded' as const,
-      ioMode: 'request_response' as const,
-    },
+    kind: 'existingSession' as const,
+    sessionId: 'session-1',
   },
 };
 const workflowRecipe = { v: 2 as const, templateVersion: 3, triggerEvidence: null,
@@ -523,6 +516,19 @@ describe('Automation versioned API schemas', () => {
       trigger: {
         ...push,
         observationTransport: { ...push.observationTransport, webhookEndpointId: 'endpoint-1' },
+      },
+    }).success).toBe(false);
+    expect(Api.AutomationTriggerCreateRequestSchema.safeParse({
+      triggerId: 'trigger-create-push',
+      trigger: {
+        ...push,
+        observationTransport: {
+          ...push.observationTransport,
+          setup: {
+            ...push.observationTransport.setup,
+            telegramStatusNoticeBinding: { resourceId: 'telegram-token', resourceRevision: 1, botId: '123' },
+          },
+        },
       },
     }).success).toBe(false);
   });
