@@ -126,10 +126,22 @@ export function createVoiceQaController(
   }> | null = null;
   let activeMediaStart: Promise<VoiceQaStartResult> | null = null;
 
+  const resolveTarget = (resolve: () => SessionAddress | null): SessionAddress | null => {
+    try {
+      return resolve();
+    } catch (error) {
+      // Admission refused the requested target. Preserve any already admitted run.
+      deps.qaStore.getState().appendError(formatVoiceQaErrorMessage(error, 'voice_qa_target_session_unresolved'));
+      throw error;
+    }
+  };
+
   const startAttempt = async (params?: VoiceQaStartParams): Promise<VoiceQaStartResult> => {
     const settings = deps.getSettings();
     const provider = resolveConfiguredVoiceQaProvider(settings);
-    const targetSessionAddress = resolveEffectiveVoiceQaSessionAddress(params?.sessionAddress ?? params?.sessionId, deps.getVoiceTargetState);
+    const targetSessionAddress = resolveTarget(() =>
+      resolveEffectiveVoiceQaSessionAddress(params?.sessionAddress ?? params?.sessionId, deps.getVoiceTargetState),
+    );
     const targetSessionId = targetSessionAddress?.sessionId ?? VOICE_AGENT_GLOBAL_SESSION_ID;
     const controlSessionId = provider === 'local_voice_agent' ? resolveLocalVoiceQaControlSessionId() : targetSessionId;
     beginVoiceQaRun(deps.qaStore, provider, controlSessionId, targetSessionAddress);
@@ -329,12 +341,12 @@ export function createVoiceQaController(
 
     const settings = deps.getSettings();
     const configuredProvider = resolveConfiguredVoiceQaProvider(settings);
-    const targetSessionAddress = resolveEffectiveVoiceQaTargetSessionAddress(
+    const targetSessionAddress = resolveTarget(() => resolveEffectiveVoiceQaTargetSessionAddress(
       params.sessionAddress ?? params.sessionId,
       configuredProvider,
       deps.getVoiceTargetState,
       deps.qaStore,
-    );
+    ));
     const targetSessionId = targetSessionAddress?.sessionId ?? VOICE_AGENT_GLOBAL_SESSION_ID;
     const sessionId = configuredProvider === 'local_voice_agent' ? resolveLocalVoiceQaControlSessionId() : targetSessionId;
     const current = deps.qaStore.getState();
@@ -501,12 +513,12 @@ export function createVoiceQaController(
     if (!update) return;
     const settings = deps.getSettings();
     const configuredProvider = resolveConfiguredVoiceQaProvider(settings);
-    const targetSessionAddress = resolveEffectiveVoiceQaTargetSessionAddress(
+    const targetSessionAddress = resolveTarget(() => resolveEffectiveVoiceQaTargetSessionAddress(
       params.sessionAddress ?? params.sessionId,
       configuredProvider,
       deps.getVoiceTargetState,
       deps.qaStore,
-    );
+    ));
     const targetSessionId = targetSessionAddress?.sessionId ?? VOICE_AGENT_GLOBAL_SESSION_ID;
     const sessionId = configuredProvider === 'local_voice_agent' ? resolveLocalVoiceQaControlSessionId() : targetSessionId;
     const current = deps.qaStore.getState();
@@ -547,7 +559,7 @@ export function createVoiceQaController(
     const current = deps.qaStore.getState();
     const targetSessionAddress = current.status !== 'idle'
       ? current.targetSessionAddress
-      : resolveEffectiveVoiceQaSessionAddress(params?.sessionId, deps.getVoiceTargetState);
+      : resolveTarget(() => resolveEffectiveVoiceQaSessionAddress(params?.sessionId, deps.getVoiceTargetState));
     const targetSessionId = targetSessionAddress?.sessionId ?? VOICE_AGENT_GLOBAL_SESSION_ID;
     const configuredProvider = resolveConfiguredVoiceQaProvider(settings);
     const activeLocalControlSessionId =

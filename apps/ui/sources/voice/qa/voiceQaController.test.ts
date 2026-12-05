@@ -112,16 +112,30 @@ describe('voiceQaController', () => {
   registerLocalVoiceEngineHarnessHooks();
   beforeEach(async () => { await loadLocalVoiceEngineWithCompatState(); });
 
-  it('rejects ambiguous explicit targets before changing QA state', async () => {
-    fixtureStorage.__setState({ sessionListIndexByServerId: {
-      a: [{ type: 'session', sessionId: 'collision', serverId: 'a', serverName: 'A' }],
-      b: [{ type: 'session', sessionId: 'collision', serverId: 'b', serverName: 'B' }],
-    } });
-    const before = useVoiceQaStore.getState();
-    await expect(createVoiceQaController().start({ sessionId: 'collision' }))
-      .rejects.toThrow('voice_qa_target_session_unresolved');
-    expect(useVoiceQaStore.getState()).toBe(before);
-  });
+  it.each(['start', 'send prompt', 'send context', 'stop'] as const)(
+    'reports an ambiguous target on %s without admitting a QA session',
+    async (operation) => {
+      fixtureStorage.__setState({ sessionListIndexByServerId: {
+        a: [{ type: 'session', sessionId: 'collision', serverId: 'a', serverName: 'A' }],
+        b: [{ type: 'session', sessionId: 'collision', serverId: 'b', serverName: 'B' }],
+      } });
+      const controller = createVoiceQaController();
+      const sessionId = 'collision';
+      const actions = {
+        start: () => controller.start({ sessionId }),
+        'send prompt': () => controller.sendPrompt({ sessionId, prompt: 'Test prompt' }),
+        'send context': () => controller.sendContextUpdate({ sessionId, update: 'Test context' }),
+        stop: () => controller.stop({ sessionId }),
+      };
+
+      await expect(actions[operation]()).rejects.toThrow('voice_qa_target_session_unresolved');
+      expect(useVoiceQaStore.getState()).toMatchObject({
+        status: 'idle',
+        targetSessionAddress: null,
+        entries: [{ kind: 'error', text: 'voice_qa_target_session_unresolved' }],
+      });
+    },
+  );
 
   it('starts a real local voice-agent QA run through the bound hidden voice conversation when the binding is native-session backed', async () => {
     const controller = prepareLocalQaSession({ welcome: true });
