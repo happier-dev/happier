@@ -8013,7 +8013,10 @@ metadata feed the same row builders; the local status does not currently report 
 The grouped popover uses that row presenter for a single cached unknown result, and manual-only
 unknown rows remain visible on the Updates page with the producer's command and interruption
 warning. Remote completion follows the changed outcome and running target version separately
-from release freshness. There is no new release lookup, cache writer or Windows remote updater.
+from release freshness. After a successful install, `readCliUpdateFacts` publishes
+`restartRequiredVersion` if the ring's active install marker matches that attempt and the daemon
+still runs a different version. The remote Updates row shows that installed version and asks for
+a restart on the machine. A daemon started on the target version omits the optional fact. There is no new release lookup, cache writer or Windows remote updater.
 
 An explicit Updates check stays busy until the app check and every requested machine fact refresh settle. Helper update runs keep their running state through the canonical post-update capability refresh; Agent update settlement awaits the install-job owner’s existing inventory refresh. The local desktop CLI already holds its shared rereading state until status is published. Remote CLI admission remains distinct from completion: its row stays reconnecting until daemon-owned metadata reports the result and running version.
 

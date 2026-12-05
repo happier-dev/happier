@@ -212,6 +212,10 @@ export function buildRemoteCliUpdateItem(params: Readonly<{
         }
     }
 
+    if (params.online === true && !params.task.running && facts.restartRequiredVersion) {
+        return { ...item, state: 'ready', restartRequiredVersion: facts.restartRequiredVersion };
+    }
+
     const resolved = resolveRow(item, { online: params.online, task: params.task, canRun, manual: canRun ? null : manual });
     const updateCompleted = params.online === true && !params.task.running
         && (last?.outcome === 'pendingReconnect' || last?.outcome === 'succeeded')

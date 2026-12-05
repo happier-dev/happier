@@ -159,15 +159,16 @@ describe('initialMachineMetadata', () => {
   });
 
   it('publishes the daemon\'s CLI update facts (K5) and republishes only when they change', () => {
-    const cliUpdate = {
+    const installedUpdate = {
       currentVersion: '0.3.1',
       latestVersion: '0.3.2',
       channel: 'stable' as const,
       installSource: 'managed' as const,
       updateCommand: 'happier self update',
       canUpdateRemotely: true,
-      lastUpdate: { targetVersion: '0.3.1', outcome: 'succeeded' as const, at: 5, message: null },
+      lastUpdate: { targetVersion: '0.3.2', outcome: 'succeeded' as const, at: 5, message: null },
     };
+    const cliUpdate = { ...installedUpdate, restartRequiredVersion: '0.3.2' };
     const fields = {
       host: initialMachineMetadata.host,
       platform: initialMachineMetadata.platform,
@@ -176,10 +177,15 @@ describe('initialMachineMetadata', () => {
       happyHomeDir: initialMachineMetadata.happyHomeDir,
       happyLibDir: initialMachineMetadata.happyLibDir,
     };
+    const roundTrip = (metadata: ReturnType<typeof refreshMachineMetadataForCurrentDaemon>) =>
+      StoredMachinePublishedMetadataV1Schema.parse(MachinePublishedMetadataV1Schema.parse(metadata)).cliUpdate;
     const published = refreshMachineMetadataForCurrentDaemon(initialMachineMetadata, { ...fields, cliUpdate });
-    expect(published).toMatchObject({ cliUpdate });
+    expect(roundTrip(published)).toEqual(cliUpdate);
     expect(refreshMachineMetadataForCurrentDaemon(published, { ...fields, cliUpdate: { ...cliUpdate } })).toBe(published);
-    const rolledBack = { ...cliUpdate, lastUpdate: { targetVersion: '0.3.2', outcome: 'rolledBack' as const, at: 9, message: 'restored' } };
-    expect(refreshMachineMetadataForCurrentDaemon(published, { ...fields, cliUpdate: rolledBack })).toMatchObject({ cliUpdate: rolledBack });
+    const restarted = { ...installedUpdate, currentVersion: '0.3.2' };
+    const afterRestart = refreshMachineMetadataForCurrentDaemon(published, { ...fields, cliUpdate: restarted });
+    expect(roundTrip(afterRestart)).toEqual(restarted);
+    const rolledBack = { ...installedUpdate, lastUpdate: { targetVersion: '0.3.2', outcome: 'rolledBack' as const, at: 9, message: 'restored' } };
+    expect(roundTrip(refreshMachineMetadataForCurrentDaemon(published, { ...fields, cliUpdate: rolledBack }))).toEqual(rolledBack);
   });
 });

@@ -187,6 +187,8 @@ version is put back and restarted, and the update reports that it was rolled bac
 previous version does not come back, that it failed). On Windows, `self update` stops the
 background service and ends running sessions before it switches versions, as the installer does.
 
+If you created your own systemd service, save your work and restart that service on its host after installing the update. In current development source, the **Updates** screen shows the installed CLI version and asks for a restart when the daemon still runs a different version.
+
 In current development source (not yet released), Windows self-update also repairs a legacy
 PowerShell task action before restarting its service, using the native hidden launcher. It keeps
 the service's existing startup preference and Desktop ownership. Custom command prefixes that

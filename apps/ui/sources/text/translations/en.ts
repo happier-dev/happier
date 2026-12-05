@@ -25203,6 +25203,7 @@ const enUpdates = {
     restarting: 'Restarting…',
     restartingService: 'Restarting the background service…',
     readyVersion: ({ version }: { version: string }) => `${version} is ready`,
+    cliRestartRequired: ({ version }: { version: string }) => `${version} is installed. Restart the background service on this machine to finish.`,
     ready: 'Update ready',
     webNewBuild: 'A newer version of Happier is ready',
     requiredApp:
