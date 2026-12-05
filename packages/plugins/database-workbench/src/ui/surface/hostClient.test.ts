@@ -120,6 +120,40 @@ it('releases a pending connection demand on runtimes without DOMException', asyn
   }
 });
 
+it('settles an aborted read while its shared connection watch is still opening', async () => {
+  const descriptor = createDatabaseDescriptorV1Fixture();
+  const target = descriptor.target;
+  const snapshot = JSON.stringify({ descriptor, ownWriteRevision: 0, relationRevisions: [] });
+  const digest = `sha256:${computeSha256HexDigest(snapshot)}`;
+  const admission = Promise.withResolvers<{ digest: string }>();
+  const opened = Promise.withResolvers<void>();
+  const fixture = await createHostFixture('cancelled-waiter', {
+    watchResource() {
+      opened.resolve();
+      return admission.promise;
+    },
+    readResource: async () => ({ digest, contentType: 'application/json', bytes: new TextEncoder().encode(snapshot) }),
+  });
+  const client = createHostWorkbenchClient(fixture.context.hostApi, { pageLocation: false });
+  const request = new AbortController();
+  const settled = vi.fn();
+  const reading = client.operation({ operation: 'describe', target }, request.signal).catch(settled);
+  const otherReader = client.describe(target, new AbortController().signal);
+  try {
+    await opened.promise;
+    request.abort();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(settled).toHaveBeenCalledWith(request.signal.reason);
+    admission.resolve({ digest });
+    await expect(otherReader).resolves.toMatchObject({ descriptor, connection: 'watch' });
+  } finally {
+    admission.resolve({ digest });
+    client.dispose();
+    await Promise.allSettled([reading, otherReader]);
+    await fixture.dispose();
+  }
+});
+
 it('relays the exact Environment describe and read without a subscription when the watch transport is absent', async () => {
   const descriptor = { ...createDatabaseDescriptorV1Fixture(), target: {
     kind: 'deployment_service', environment: { serverId: 'home', projectSourceId: 'project', environmentId: 'environment' },

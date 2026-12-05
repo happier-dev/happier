@@ -166,15 +166,22 @@ export function createHostWorkbenchClient(
     // The SDK admitted the result against DatabaseOperationResultV1ProtocolSchema.
     return result as unknown as DatabaseOperationResultV1;
   }
-  function connectionDemand(target: DatabaseTargetV1) {
-    return options.standalone ? undefined : demand(target);
+  async function waitForConnectionDemand(target: DatabaseTargetV1, signal?: AbortSignal) {
+    signal?.throwIfAborted();
+    if (options.standalone) return;
+    const held = demand(target);
+    const snapshot = await (signal ? new Promise<DatabaseDemandSnapshotV1 | null>((resolve, reject) => {
+      const onAbort = () => reject(signal.reason);
+      if (signal.aborted) onAbort();
+      else signal.addEventListener('abort', onAbort, { once: true });
+      // This waiter may stop independently of the watch shared by mounted workbenches.
+      void held.ready.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+    }) : held.ready);
+    signal?.throwIfAborted();
+    if (snapshot) return { snapshot, subscriptionId: held.subscriptionId() };
   }
   async function readDemandSubscriptionId(target: DatabaseTargetV1, signal?: AbortSignal) {
-    signal?.throwIfAborted();
-    const held = connectionDemand(target);
-    const snapshot = await held?.ready;
-    signal?.throwIfAborted();
-    return snapshot ? held?.subscriptionId() : undefined;
+    return (await waitForConnectionDemand(target, signal))?.subscriptionId;
   }
   return {
     dispose,
@@ -186,9 +193,8 @@ export function createHostWorkbenchClient(
       held?.dispose();
     },
     async describe(target, signal) {
-      const snapshot = await connectionDemand(target)?.ready;
-      signal.throwIfAborted();
-      if (snapshot) return { descriptor: snapshot.descriptor, connection: 'watch' };
+      const connected = await waitForConnectionDemand(target, signal);
+      if (connected) return { descriptor: connected.snapshot.descriptor, connection: 'watch' };
       const result = await executeOperation({ operation: 'describe', target }, signal);
       if (!result.ok) throw new WorkbenchOperationError(result);
       if (result.operation !== 'describe') throw new PluginError({ code: 'plugin_resource_result_invalid' });
