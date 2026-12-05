@@ -765,7 +765,7 @@ export default {
       id: 'search-console',
       eyebrow: 'SEARCH CONSOLE',
       title: 'Search Console history aligned with your releases',
-      lede: 'Connect Google Search Console with your own service account and Happier syncs final daily totals and top queries and pages into local SQLite history on your machine. Click any deploy marker on the chart to compare page impressions before and after that release. Growth also highlights striking-distance queries close to page one, pages with high impressions and low clicks, and live indexable pages with zero search impressions.',
+      lede: 'Connect Google Search Console with your own service account. For a Machine-placed site, Happier syncs final daily totals and top queries and pages into local SQLite history on that machine. Click any deploy marker on the chart to compare page impressions before and after that release. Growth also highlights striking-distance queries close to page one, pages with high impressions and low clicks, and live indexable pages with zero search impressions.',
       html: SEARCH_HTML,
       mount: mountSearch,
     },
@@ -812,7 +812,7 @@ export default {
       items: [
         [
           'Where is my SEO crawl and Search Console history stored?',
-          'In a local SQLite database on the machine you pick for the site. If you open Growth from your phone while that machine is offline, Happier tells you plainly that the history machine is offline rather than showing a blank chart.',
+          'Machine-placed sites keep history in local SQLite on the chosen machine. Cloud-placed sites keep hosted crawl and consented Search Console history in Home’s encrypted Growth store. If a history machine is offline, Happier tells you plainly rather than showing a blank chart.',
         ],
         [
           'Which social platforms are supported and what credentials do they need?',
