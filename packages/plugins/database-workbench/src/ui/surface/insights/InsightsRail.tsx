@@ -20,7 +20,8 @@ import { workbenchDetailsInstanceKey, type WorkbenchLaunchInput } from '../mount
 import { openWorkbenchPage } from '../openWorkbenchPage.js';
 import { formatPercent } from './format.js';
 import { InsightsSetup } from './InsightsSetup.js';
-import { InsightsPane, statementsFacts, useInsightsStatements } from './InsightsPane.js';
+import { statementsFacts, useInsightsStatements } from './InsightsPane.js';
+import { NativeFindings } from './NativeFindings.js';
 import { StatementDetail } from './StatementDetail.js';
 import {
   projectStatements,
@@ -45,26 +46,26 @@ export function InsightsRailList(
     detailsView: string | null;
     /** The statement whose Details tab this rail opened, held by the rail's pane state across remounts. */
     opened: string | null;
-    onOpened: (statementKey: string) => void;
+    onOpened: (statementKey: string | null) => void;
   }>,
 ) {
   const translate = usePluginTranslation();
   const instance = useWorkbenchInstance();
   const statements = useInsightsStatements(props.targetKey, { shownRows: RAIL_STATEMENTS });
   const open = React.useCallback(
-    (view: StatementView) => {
+    (view?: StatementView) => {
       if (!props.detailsView) return;
-      const statementKey = view.row.key;
-      props.onOpened(statementKey);
+      const statementKey = view?.row.key;
+      props.onOpened(statementKey ?? null);
       void props.context.hostApi.openSurface(
         props.detailsView,
         projectNativeJsonValueForTransport({
           scope: props.launch.scope,
           descriptor: instance.target(props.targetKey),
-          place: statementKey,
-          ...(view.change ? { change: view.change } : {}),
+          ...(statementKey === undefined ? {} : { place: statementKey }),
+          ...(view?.change ? { change: view.change } : {}),
         }),
-        { instanceKey: workbenchDetailsInstanceKey(props.targetKey, statementKey) },
+        { instanceKey: workbenchDetailsInstanceKey(props.targetKey, statementKey ?? '') },
       );
     },
     [
@@ -141,6 +142,10 @@ export function InsightsRailList(
           </Row>
         </Stack>
       </ContentInset>
+      {props.detailsView ? <Item
+        title={translate('plugins.database.insights.findings', 'Findings')}
+        onPress={() => open()}
+      /> : null}
     </Stack>
   );
 }
@@ -168,11 +173,12 @@ function readChange(context: RenderContext): StatementChange | undefined {
     : undefined;
 }
 
-/** The details tab the rail opened: the statement, reread by its key through the same producer. */
+/** The same Findings view as the page, or the statement the rail opened. */
 export function InsightsDetailsTab(props: Readonly<{ context: RenderContext; targetKey: string; statementKey?: string }>) {
-  const { statementKey } = props;
-  if (!statementKey) return <InsightsPane targetKey={props.targetKey} />;
-  return <StatementDetailsTab context={props.context} targetKey={props.targetKey} statementKey={statementKey} />;
+  const { statementKey, targetKey } = props;
+  const instance = useWorkbenchInstance();
+  if (!statementKey) return <NativeFindings key={targetKey} targetKey={targetKey} target={instance.target(targetKey).target} />;
+  return <StatementDetailsTab context={props.context} targetKey={targetKey} statementKey={statementKey} />;
 }
 
 function StatementDetailsTab(props: Readonly<{ context: RenderContext; targetKey: string; statementKey: string }>) {

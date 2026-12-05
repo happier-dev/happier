@@ -704,7 +704,7 @@ describe('Database Insights surfaces', () => {
     }
   });
 
-  it('loads native findings on demand and reads only the selected detail', async () => {
+  it.each(['workbench', 'session'] as const)('loads native findings and composes only the selected detail from %s', async entry => {
     const nativeRead = daemon(statements);
     const sample = statements();
     const observation = { v: 1, sourceRef: { pluginId: 'happier.database',
@@ -741,10 +741,17 @@ describe('Database Insights surfaces', () => {
       return projectNativeJsonValueForTransport({ ok: true, brief: buildDatabaseFindingBriefV1(current, input.baseline) });
     };
     let active = true;
+    const surfaceContext = entry === 'workbench' ? pageContext() : createSurfaceContextFixture({
+      accountScope: { serverId: scope.workspace.serverId, accountId: scope.accountId },
+      mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-session-details' }, container: 'detailsTab' },
+      target: { kind: 'session', sessionId: 'session-1' },
+    });
     const page = await createPluginUiTestkit({
       identity: { instanceId: 'native-findings', mountNonce: 'native-findings' },
-      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: context => renderPage({ ...context, activity: { active } }), subPath: 'insights',
-      surfaceContext: pageContext(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => (entry === 'workbench' ? renderPage : renderRail)({ ...context, activity: { active } }),
+      ...(entry === 'workbench' ? { subPath: 'insights' } : {}),
+      surfaceContext, adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
       handlers: { ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath, openAutomationEvent,
         actionControl: actionControl.handler,
@@ -753,16 +760,20 @@ describe('Database Insights surfaces', () => {
     });
     try {
       await settle();
-      expect(list).not.toHaveBeenCalled();
       expect(detail).not.toHaveBeenCalled();
-      active = false;
-      await act(async () => { await page.updateSurface(pageContext()); });
-      await page.press(await page.getByRole('tab', { name: 'Findings' }));
-      await settle();
-      expect(list).not.toHaveBeenCalled();
-      active = true;
-      await act(async () => { await page.updateSurface(pageContext()); });
-      await settle();
+      if (entry === 'workbench') {
+        expect(list).not.toHaveBeenCalled();
+        active = false;
+        await act(async () => { await page.updateSurface(surfaceContext); });
+        await page.press(await page.getByRole('tab', { name: 'Findings' }));
+        await settle();
+        expect(list).not.toHaveBeenCalled();
+        active = true;
+        await act(async () => { await page.updateSurface(surfaceContext); });
+        await settle();
+      } else {
+        expect(nativeRead.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1))).toHaveLength(0);
+      }
       expect(list).toHaveBeenCalledTimes(1);
       expect(detail).not.toHaveBeenCalled();
       await page.press(await page.getByRole('button', { name: '2,100,000 calls' }));
@@ -779,8 +790,11 @@ describe('Database Insights surfaces', () => {
         request: { setupInput: { sourceScope: observation.sourceScope },
           initialFilter: { v: 1, all: [{ op: 'eq', field: '/observation/kind', value: 'statements' }] } },
       });
-      await act(async () => { await actionControl.press('Ask for investigation'); });
+      await act(async () => { await actionControl.press(entry === 'workbench' ? 'Ask for investigation' : 'Send brief'); });
       const handoffInput = SessionInputHandoffInputV1Schema.parse(handoff.mock.lastCall?.[0].input);
+      expect(handoffInput).toMatchObject({ delivery: 'compose', sessionChoice: entry === 'workbench' ? { kind: 'new' } : {
+        kind: 'existing', session: { selector: 'sessions', addresses: [{ serverId: scope.workspace.serverId, sessionId: 'session-1' }] },
+      } });
       const evidence = JSON.parse(handoffInput.input.forgeEvidence!.items[0]!.text);
       expect(evidence).toMatchObject({
         baseline: { evidenceIdentity: 'observation-a', summary: { calls: '2100000' }, basis },
@@ -1504,9 +1518,13 @@ describe('Database Insights surfaces', () => {
     try {
       await settle();
       expect(await rail.queryByText(SLOW)).toBeTruthy();
-      // Controls in order: the database picker, the ranked statements (costliest first), then Refresh.
-      const controls = await rail.getAllByRole('button');
-      expect(controls).toHaveLength(10);
+      const [, firstStatement] = await rail.getAllByRole('button');
+      await rail.press(await rail.getByRole('button', { name: 'Findings' }));
+      expect(openSurface.mock.lastCall?.[0]).toMatchObject({
+        view: expect.objectContaining({ localId: 'insights-session-details' }),
+        input: { scope, descriptor },
+      });
+      expect(openSurface.mock.lastCall?.[0].input).not.toHaveProperty('place');
       expect(observe.mock.calls.map(([, shownKeys]) => shownKeys)).toEqual([
         ['q-slow', 'q-lines', ...lowerRanked.slice(0, -1).map(row => row.key)],
       ]);
@@ -1521,7 +1539,7 @@ describe('Database Insights surfaces', () => {
       expect(executeAction.mock.calls.filter(([call]) => call.action === databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1)))
         .toHaveLength(2);
       await act(async () => {
-        await rail.press(controls[1]!);
+        await rail.press(firstStatement!);
       });
       expect(openSurface).toHaveBeenCalledWith(
         expect.objectContaining({
