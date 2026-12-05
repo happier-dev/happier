@@ -226,11 +226,14 @@ async function journey(id, options, runtime = {}) {
       browserRpcCalls: browserResult.sockets.filter(event => event.direction === 'sent' && event.event === 'rpc-call').length };
     if (profiling) {
       const trace = browserResult.profiling?.trace?.summary;
+      const browserObservations = browserResult.profiling?.trace?.browserObservations;
       Object.assign(counts, { mainThreadBusyMs: trace?.mainThreadBusyMs ?? null, mainThreadBusyFraction: trace?.busyFraction ?? null,
         longAnimationFrames: browserResult.react.diagnostics?.loafs?.length ?? null,
         reactTrackMeasures: browserResult.react.diagnostics?.reactMeasures?.length ?? null,
         changedKeyNotifications: browserResult.react.diagnostics?.storeNotificationsAvailable ? browserResult.react.diagnostics.storeNotifications.length : null,
-        sampledAllocationBytes: browserResult.profiling?.heap?.summary.sampledBytes ?? null });
+        sampledAllocationBytes: browserResult.profiling?.heap?.summary.sampledBytes ?? null,
+        peakSampledRendererJsHeapBytes: browserObservations?.peakSampledRendererJsHeapBytes ?? null,
+        maxCompositorDrawAndSwapMs: browserObservations?.maxCompositorDrawAndSwapMs ?? null });
     }
     const assertions = definition.assertions?.settledHome ? evaluateSettledHome({
       trace: { ...browserResult.profiling?.trace?.summary, dataLossOccurred: browserResult.profiling?.trace?.dataLossOccurred },

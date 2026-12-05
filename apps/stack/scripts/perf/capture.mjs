@@ -5,10 +5,10 @@ import { createGzip } from 'node:zlib';
 import { join } from 'node:path';
 import { connectPage } from './cdp.mjs';
 import { networkRouteClass, normalizeProfileSamples, requestFingerprint, safeUrl, socketFrameClassification, summarizeNetwork, summarizeProfile } from './analysis.mjs';
-import { summarizeHeapProfile, summarizeMainThreadTrace, summarizeJsThreadLagSampler } from './profiling.mjs';
+import { summarizeBrowserTraceObservations, summarizeHeapProfile, summarizeMainThreadTrace, summarizeJsThreadLagSampler } from './profiling.mjs';
 import { symbolicateFrames } from './source-maps.mjs';
 
-const TRACE_CATEGORIES = ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'v8.execute', 'blink.user_timing', 'disabled-by-default-v8.cpu_profiler'];
+const TRACE_CATEGORIES = ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'v8.execute', 'blink.user_timing', 'viz', 'disabled-by-default-v8.cpu_profiler'];
 const frameProjection = frame => ({ functionName: frame.functionName, scriptId: frame.scriptId,
   url: safeUrl(frame.url), lineNumber: frame.lineNumber, columnNumber: frame.columnNumber });
 function traceProjection(event) {
@@ -16,6 +16,9 @@ function traceProjection(event) {
   const data = event.args?.data;
   if (data && typeof data === 'object') {
     const safe = Object.fromEntries(['scriptId', 'functionName', 'lineNumber', 'columnNumber', 'timerId', 'singleShot', 'timeout', 'type', 'startTime', 'endTime', 'id', 'timeDeltas', 'lines'].filter(key => data[key] !== undefined).map(key => [key, data[key]]));
+    if (event.name === 'UpdateCounters' && Number.isSafeInteger(data.jsHeapSizeUsed) && data.jsHeapSizeUsed >= 0) {
+      safe.jsHeapSizeUsed = data.jsHeapSizeUsed;
+    }
     if (typeof data.url === 'string') safe.url = safeUrl(data.url);
     if (Array.isArray(data.stackTrace)) safe.stackTrace = data.stackTrace.map(frameProjection);
     if (data.cpuProfile) safe.cpuProfile = { ...data.cpuProfile, nodes: data.cpuProfile.nodes?.map(node => ({ ...node, callFrame: node.callFrame ? frameProjection(node.callFrame) : undefined })) };
@@ -38,7 +41,7 @@ function fullTrace(cdp, directory, measurementDurationMs, cpuProfile, captureMod
     for (const event of value) {
       const safe = traceProjection(event);
       stream.write(`${count++ ? ',' : ''}${JSON.stringify(safe)}\n`);
-      if (/^(?:happier-perf:|RunTask$|ThreadControllerImpl::RunTask$|MessageLoop::RunTask$|ThreadPool_RunTask$|Layout$|UpdateLayoutTree$|RecalculateStyles$|PrePaint$|Paint|CompositeLayers$|Layerize$|UpdateLayerTree$|TimerFire$|FunctionCall$|FireAnimationFrame$|EventDispatch$|WebSocket|RunMicrotasks$)|GC|GarbageCollect/.test(event.name)) summaryEvents.push(safe);
+      if (/^(?:happier-perf:|RunTask$|ThreadControllerImpl::RunTask$|MessageLoop::RunTask$|ThreadPool_RunTask$|Layout$|UpdateLayoutTree$|RecalculateStyles$|PrePaint$|Paint|CompositeLayers$|Layerize$|UpdateLayerTree$|UpdateCounters$|Display::DrawAndSwap$|TimerFire$|FunctionCall$|FireAnimationFrame$|EventDispatch$|WebSocket|RunMicrotasks$)|GC|GarbageCollect/.test(event.name)) summaryEvents.push(safe);
     }
   });
   cdp.on('Tracing.tracingComplete', result => acceptComplete?.(result));
@@ -68,12 +71,14 @@ function fullTrace(cdp, directory, measurementDurationMs, cpuProfile, captureMod
       const start = summaryEvents.find(event => event.name === 'happier-perf:start');
       const end = summaryEvents.find(event => event.name === 'happier-perf:end');
       const endUs = Number.isFinite(measurementDurationMs) ? Math.min(end?.ts, start?.ts + measurementDurationMs * 1000) : end?.ts;
-      const summary = summarizeMainThreadTrace(summaryEvents, { startUs: start?.ts, endUs, pid: start?.pid, tid: start?.tid });
+      const window = { startUs: start?.ts, endUs, pid: start?.pid, tid: start?.tid };
+      const summary = summarizeMainThreadTrace(summaryEvents, window);
+      const browserObservations = result.dataLossOccurred === false ? summarizeBrowserTraceObservations(summaryEvents, window) : null;
       const sampler = result.dataLossOccurred === false
         ? summarizeJsThreadLagSampler(summaryEvents, summary, samplerSources)
         : { available: false, unavailableReason: 'complete-trace-required', counterfactual: false };
       return terminal = { artifact: 'trace.json.gz', categories, eventCount: count,
-        dataLossOccurred: result.dataLossOccurred, summary,
+        dataLossOccurred: result.dataLossOccurred, summary, browserObservations,
         instrumentation: { jsThreadLagSampler: { ...sampler, sourceRanges: samplerSources } } };
     },
   };

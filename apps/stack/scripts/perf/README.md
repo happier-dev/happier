@@ -366,11 +366,16 @@ state or context values. The walk is counted in `hookMs`; a failed attribution
 increments `attributionErrors`.
 
 `trace.json.gz` contains sanitized trace events for `devtools.timeline`,
-`disabled-by-default-devtools.timeline`, `v8.execute`, `blink.user_timing` and
+`disabled-by-default-devtools.timeline`, `v8.execute`, `blink.user_timing`, `viz` and
 `disabled-by-default-v8.cpu_profiler`. In-page start/end marks establish the
 renderer window, independently of delayed controller receipts. `profiling.json`
 contains interval-unioned task, style/layout/paint and GC summaries; nested
 durations must not be added. Missing marks or dropped trace data fail closed.
+The trace also reports the highest observed `UpdateCounters` JS heap sample
+on the measured renderer thread and the longest completed Viz `Display::DrawAndSwap`
+interval in the browser window. The heap maximum is limited to samples. Viz
+includes other surfaces in the same browser and covers draw/swap execution.
+It does not measure waiting for presentation or prove the cause of a late frame.
 The 2 GiB diagnostic trace buffer replaces Chrome's observed insufficient
 200 MiB default; it is not a product resource limit.
 
