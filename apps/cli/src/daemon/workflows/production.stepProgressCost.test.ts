@@ -1,4 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import { createSocketTransportAdapter, socketRpcCodec } from '@happier-dev/sync-client';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
+import * as sockets from '@/api/session/sockets';
+import { callExactMachineRpc, MachineRpcTargetNotCurrentError } from '@/session/transport/rpc/machineRpc';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import {
   ActionIdSchema,
   WorkflowDefinitionV1Schema,
@@ -596,6 +603,72 @@ describe('WF-PERF-W6A: step storage lifecycle 7 -> 2 RTTs/step and crash/reclaim
       },
     };
   }
+
+  it('reuses the socket across exact Machine RPCs in one Workflow and reads target revocation before forwarding', async () => {
+    const runId = '00000000-0000-4000-8000-00000000a611';
+    const credentials = { token: 'workflow-sign-in', encryption: null };
+    const { acceptedEnvelope } = await materializeActionWorkflow({
+      runId,
+      blocks: [{ kind: 'action', id: 'check-machines', actionId: 'machines.list', input: {} }],
+    });
+    const boundary = createWorkflowRunStorageTestkit({ accountId, runId, machineId,
+      origin: { kind: 'direct' }, acceptedEnvelope });
+    let revoked = false;
+    let calls = 0;
+    const opened: ReturnType<typeof createApiSessionSocketStub>[] = [];
+    const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+      expect(url).toBe(`https://home.test/v1/machines/${machineId}`);
+      return { data: { machine: { id: machineId, kind: 'persistent', storageMode: 'plain',
+        dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: revoked ? 123 : null } } };
+    });
+    const connect = vi.spyOn(sockets, 'createUserScopedSocketConnection').mockImplementation(() => {
+      const socket = createApiSessionSocketStub({ connected: true, emitWithAck: async (event, payload) => {
+        expect(event).toBe(SOCKET_RPC_EVENTS.CALL);
+        calls++;
+        const { method, params } = payload as { method: string; params: unknown };
+        const request = await socketRpcCodec.decodeRequestParams({ mode: 'plain' }, params, method);
+        return { ok: true, result: await socketRpcCodec.encodeResponse({ mode: 'plain' }, { current: true }, request.callId) };
+      } });
+      opened.push(socket);
+      return { socket: socket as unknown as ReturnType<typeof sockets.createUserScopedSocketConnection>['socket'],
+        transport: createSocketTransportAdapter(socket) };
+    });
+    try {
+      const readExact = () => callExactMachineRpc({ credentials, machineId, requireCurrentMachine: true,
+        authorityCeiling: 'account_automation', serverUrl: 'https://home.test',
+        method: 'daemon.approval.request.replayApproved.v1', request: { artifactId: 'approval' }, timeoutMs: null });
+      const executor = createActionExecutor({ machinesList: async () => {
+        expect(await readExact()).toEqual({ current: true });
+        expect(await readExact()).toEqual({ current: true });
+        revoked = true;
+        await expect(readExact()).rejects.toBeInstanceOf(MachineRpcTargetNotCurrentError);
+        return { items: [] };
+      } });
+      const coordinate = createProductionWorkflowRunCoordinator({
+        token: credentials.token, accountId, machineId, storage: boundary, execution: makeActionExecution(executor),
+        resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+        resolveAccountEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+        isAcceptedAuthorizationCurrent: async () => true,
+        workspaceScm: {
+          realizeWorktree: async () => { throw new Error('unexpected worktree'); },
+          inspectLocation: async () => ({
+            inspection: { rootPath: '/repo', isGitRepository: true, isWorktree: false, branch: 'main', committedRevision: 'abc' },
+            canonicalPath: '/repo',
+          }),
+          verifyRecordedWorkspace: async () => 'available',
+        },
+      });
+      await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
+        accountCurrentness: encryption.witness })).resolves.toMatchObject({ state: 'succeeded' });
+      expect(calls).toBe(2);
+      expect(get).toHaveBeenCalledTimes(3);
+      expect(opened).toHaveLength(1);
+      expect(opened[0]?.connected).toBe(false);
+    } finally {
+      connect.mockRestore();
+      get.mockRestore();
+    }
+  });
 
   it('executes a 10-step sequential Action workflow in <= 2 storage RTTs/step (0 separate $root facts, 0 commitFrontier transitions)', async () => {
     const runId = '00000000-0000-4000-8000-00000000a601';

@@ -57,6 +57,7 @@ import { getRandomBytes } from '@/api/encryption';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { withSharedUserScopedSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { createWorkflowDefinitionActions } from '@/session/actions/workflowDefinitions';
 import { PushNotificationClient } from '@/api/pushNotifications';
@@ -3002,7 +3003,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         phase: 'coordinator_dispatch', timestamp: new Date().toISOString() });
       const releaseActivity = claim.registerLiveWorkProducer?.(coordinator.liveWorkProducer);
       try {
-        return await coordinator.run({ runId: claim.runId, definition: accepted.definition, inputs,
+        return await withSharedUserScopedSocket(() => coordinator.run({ runId: claim.runId, definition: accepted.definition, inputs,
           ...(accepted.triggerEventValues ? { triggerEventValues: accepted.triggerEventValues } : {}),
           authoredDefinition: accepted.authoredDefinition,
           executionTarget: accepted.executionTarget,
@@ -3016,7 +3017,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           ...(initial.run.origin.kind === 'automation' && initial.run.origin.cause
             ? { automationCause: initial.run.origin.cause } : {}),
           ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId } : {}),
-          ...(claim.signal ? { signal: claim.signal } : {}) });
+          ...(claim.signal ? { signal: claim.signal } : {}) }));
       } catch (error) {
         if (claim.signal?.aborted) throw error;
         const publicationUnavailable = error instanceof WorkflowDiscussionPublicationUnavailable;
