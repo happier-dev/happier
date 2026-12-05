@@ -8294,8 +8294,8 @@ describe('native Agent session host adapter', () => {
                 // The Agent child holds the substituted credential; an echo stays out of the transcript.
                 expect(redactTranscriptSecrets({ text: `key=${credential}` })).toEqual({ text: 'key=[redacted]' });
                 expect(request.launchEnvironment?.values).toMatchObject({
-                    CODEBUDDY_API_KEY: placeholder,
-                    CODEBUDDY_AUTH_TOKEN: '',
+                    CODEBUDDY_API_KEY: '',
+                    CODEBUDDY_AUTH_TOKEN: placeholder,
                     CODEBUDDY_CUSTOM_HEADERS: '',
                 });
                 expect(redactBugReportSensitiveText(`value=${placeholder}`)).toBe('value=[REDACTED]');

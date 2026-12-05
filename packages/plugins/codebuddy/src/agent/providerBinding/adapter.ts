@@ -64,7 +64,8 @@ export const CODEBUDDY_PROVIDER_BINDING_ADAPTER_V1 = Object.freeze({
     });
     const values: Readonly<Record<string, string | null>> = {
       ...configuration.env,
-      CODEBUDDY_API_KEY: credential,
+      // API-key mode also sends x-api-key. The binding requires one Authorization header.
+      CODEBUDDY_AUTH_TOKEN: credential,
     };
     return {
       v: 1 as const,

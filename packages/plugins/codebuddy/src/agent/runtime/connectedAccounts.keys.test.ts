@@ -73,7 +73,7 @@ describe('CodeBuddy selected native API keys', () => {
             // The OS harness replaces the outer launch environment with its isolated HOME.
             // Supply the admitted Provider environment at this native Session boundary.
             const nativeRequest = entry === 'provider' ? { ...request, launchEnvironment: {
-              values: { ...request.launchEnvironment?.values, CODEBUDDY_API_KEY: 'fake-provider-bearer' },
+              values: { ...request.launchEnvironment?.values, CODEBUDDY_AUTH_TOKEN: 'fake-provider-bearer', CODEBUDDY_API_KEY: '' },
               unset: request.launchEnvironment?.unset ?? [],
             } } : request;
             return native.sessions!.open(nativeRequest, { ...host, services: { ...host.services,
@@ -92,8 +92,9 @@ describe('CodeBuddy selected native API keys', () => {
       } });
       const launch = fixture.observeLaunch();
       if (entry === 'provider') {
-        expect(launch.env.CODEBUDDY_API_KEY).toBe('fake-provider-bearer');
-        expect(launch.argv).not.toContain('--settings');
+        expect(launch.env.CODEBUDDY_AUTH_TOKEN).toBe('fake-provider-bearer');
+        expect(launch.env.CODEBUDDY_API_KEY).toBe('');
+        expect(launch.argv).toContain('--settings');
       } else {
         expect(JSON.parse(launch.env.ACC_PRODUCT_CONFIG_V3!).models).toEqual([expect.objectContaining({
           id: 'selected-model', apiKey: 'fake-native-openai', api: 'openai-completions',

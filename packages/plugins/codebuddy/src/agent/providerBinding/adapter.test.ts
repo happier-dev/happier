@@ -67,7 +67,8 @@ describe('CodeBuddy Provider binding adapter', () => {
     expect(AgentProviderBindingMaterializationV1Schema.parse(result)).toEqual(result);
     expect(result.kind).toBe('spawnEnv');
     const env = Object.fromEntries(result.env.map(row => [row.name, row.value]));
-    expect(env.CODEBUDDY_API_KEY).toBe('selected-secret');
+    expect(env.CODEBUDDY_AUTH_TOKEN).toBe('selected-secret');
+    expect(env.CODEBUDDY_API_KEY).toBe('');
     expect(env.ACC_PRODUCT_CONFIG_V3).not.toContain('selected-secret');
     expect(JSON.parse(env.ACC_PRODUCT_CONFIG_V3!)).toEqual({
       productFeatures: { ResponsesStore: false },
