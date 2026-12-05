@@ -349,6 +349,50 @@ describe('managed provisioner credential purposes', () => {
         await screen.unmount();
     });
 
+    it('offers the only brokered Hetzner credential on a browser with a controller and no personal accounts', async () => {
+        const serverId = await setupHome();
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            serverIdentity: { serverIdentityId: 'srv_credentials' },
+            guestCli: { source: 'public-release', line: '0.3', channel: 'stable' },
+        } });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        harness.answer(serverId, '/v1/features', { body: features });
+        harness.answer(serverId, '/v1/features/authenticated', { body: features });
+        const { storage } = await import('@/sync/domains/state/storage');
+        storage.setState({ profile: { ...storage.getState().profile, connectedAccountsV4: [] } });
+        const hetzner = { pluginId: 'happier.machine.hetzner', localId: 'hetzner' };
+        const selection = { teamId: 'engineering', selection: {
+            source: 'team_resource', resourceId: 'team-hetzner', deliveryMode: 'brokered',
+        } } as const;
+        const catalog = MachineProvisionersListResultV1Schema.parse({ controller, provisioners: [{
+            ...provisioner, contribution: hetzner, acquireExecutionTarget: 'account',
+            descriptor: { ...provisioner.descriptor, id: hetzner.localId, title: 'Hetzner', browserReachable: false },
+            credentialPurposes: [{ purpose: { consumer: hetzner, purpose: 'cloud-api' },
+                options: [{ value: selection, label: 'Engineering Hetzner' }] }],
+        }] });
+        await answerExternalActionAccountForHome(harness, serverId, {
+            ...controller, actionId: 'machines.provisioners.list', tokenEpoch: 0, execute: () => catalog,
+        });
+        const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+        const screen = await renderAccountScreen(<ManagedMachineConfigurationView serverId={serverId}
+            provisioner={buildQualifiedPluginContributionKey(hetzner)} initialController={controller} />);
+        try {
+            await waitForHomeGovernance(() => {
+                expect(screen.findByTestId('managed-config.controller.chip')).not.toBeNull();
+                expect(credentialField(screen, 'cloud-api').props.options).toEqual([
+                    expect.objectContaining({ value: selection, label: 'Engineering Hetzner' }),
+                ]);
+            });
+            await pressCredentialOption(screen, 'cloud-api', 'Engineering Hetzner');
+            expect(credentialField(screen, 'cloud-api').props.value).toEqual(selection);
+            expect(screen.findHostByTestId('managed-config.credential:cloud-api')?.props.onPress).toBeTypeOf('function');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('presents Agent-default names before native options settle on cold mount and remount without admitting a launch', async () => {
         const serverId = await setupHome();
         const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
