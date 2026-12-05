@@ -12,6 +12,7 @@ export const DEFAULT_PROJECT_REPOSITORY_PROVIDER_KIND_V1 = 'github' as const;
 export const ProjectStarterCreateResumeV1Schema = lazyZodSchema(() => z.strictObject({
   directory: ScmRepositoryCloneInputSchema.shape.destinationParentPath,
   repositoryUrl: z.string().check(z.url()), repository: ProjectSourceRepositorySelectorV1Schema,
+  publishPending: z.optional(z.literal(true)),
   commit: z.optional(text()), sourceId: z.optional(text()),
 }));
 export type ProjectStarterCreateResumeV1 = z.infer<typeof ProjectStarterCreateResumeV1Schema>;

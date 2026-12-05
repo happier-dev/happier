@@ -220,8 +220,43 @@ it.each([{ surface: 'ui', sourceFailure: false, publishFailure: false }, { surfa
     } } });
   } else if (publishFailure) {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'partial', phase: 'publish',
-      code: 'COMMAND_FAILED', repositoryUrl: 'https://github.com/alice/bakery', directory: '/projects/bakery' } });
+      code: 'COMMAND_FAILED', repositoryUrl: 'https://github.com/alice/bakery', directory: '/projects/bakery',
+      resume: { directory: '/projects/bakery', repositoryUrl: 'https://github.com/alice/bakery', publishPending: true, commit: snapshot.branch.headOid } } });
     expect(calls.filter(call => call.actionId === 'projects.open')).toHaveLength(0);
+    // Retrying with the emitted continuation skips checkout/clone and reuses the SCM publish owner.
+    const retryCalls: typeof calls = [];
+    const retryExecutor = createActionExecutor({
+      registryActionExecute,
+      scmActionExecute: async ({ actionId, input: value, context: callContext }) => {
+        retryCalls.push({ actionId, input: value, context: callContext });
+        if (actionId === 'scm.repository.clone') throw new Error('must not repeat clone on publish retry');
+        if (actionId === 'scm.hostingRepository.publish') {
+          return { success: true, pushed: true, remote: { name: 'origin' }, repository: hostedRepository };
+        }
+        throw new Error(`unexpected retry scm action ${actionId}`);
+      },
+      projectSourcesCreate: async value => {
+        retryCalls.push({ actionId: 'projects.sources.create', input: value });
+        return { ok: true, canManage: true, source: { name: value.name, repository: value.repository, defaultRef: value.defaultRef, id: 'source', revision: 1,
+          audience: [], createdByAccountId: 'alice' } };
+      },
+      projectsOpen: async value => {
+        retryCalls.push({ actionId: 'projects.open', input: value });
+        return { kind: 'opened', workspace: { serverId: 'home', machineId: 'machine',
+          workspaceId: 'workspace', rootPath: '/projects/bakery' }, directory: '/projects/bakery', setup: 'notRequired', facts: { projectKey: 'project' } };
+      },
+    });
+    const retryInput = { ...input, resume: (result as { ok: true; result: { resume: typeof input.resume } }).result.resume };
+    const retried = await retryExecutor.execute('projects.starters.create', retryInput,
+      bindPresentUserActionConfirmationV1('projects.starters.create', retryInput, context));
+    expect(retried, JSON.stringify(retried)).toMatchObject({ ok: true, result: {
+      kind: 'created', projectId: 'project', sourceId: 'source', commit: snapshot.branch.headOid,
+      repositoryUrl: 'https://github.com/alice/bakery',
+    } });
+    expect(retryCalls.map(call => call.actionId)).toEqual([
+      'scm.hostingRepository.publish', 'projects.sources.create', 'projects.open',
+    ]);
+    expect(retryCalls[0]?.input).toMatchObject({ cwd: '/projects/bakery', pushCurrentBranch: true, remoteConflictStrategy: 'set-url' });
   } else if (sourceFailure) {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'partial', phase: 'source',
       code: 'source_conflict', repositoryUrl: 'https://github.com/alice/bakery', directory: '/projects/bakery' } });

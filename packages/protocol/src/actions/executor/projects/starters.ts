@@ -27,6 +27,7 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
     kind: checkoutCreated ? 'partial' : 'failed', phase, code,
     ...(directory ? { directory } : {}), ...(repositoryUrl ? { repositoryUrl } : {}), ...(sourceId ? { sourceId } : {}), ...(resume ? { resume } : {}), ...(remediation ? { remediation } : {}),
   } satisfies ProjectStarterCreateOutputV1 });
+  let resolvedCommit = resume?.commit;
   if (!resume) {
     const resolveStarter = async (): Promise<ProjectSourceRepositorySelectorV1 | ActionExecuteResult | undefined> => {
       if (scratch) return undefined;
@@ -60,7 +61,6 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
     if (!targets.success) return failed(targets.errorCode ?? 'scm_account_required', targets.remediation);
     if (targets.auth.state !== 'authenticated') return failed('scm_account_required', targets.auth.remediation);
     phase = 'checkout';
-    let resolvedCommit: string | undefined;
     if (starterSelector) {
       // The credential-free selector omits the clone provider's URL safety defaults.
       const cloneInput = ScmRepositoryCloneInputSchema.parse({ ...starterSelector,
@@ -98,6 +98,8 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
       const repository = ScmRepositoryInitResponseSchema.parse(initialized.result);
       if (!repository.success) return failed(repository.errorCode ?? 'checkout_failed', repository.remediation);
     }
+  }
+  if (!resume || resume.publishPending) {
     phase = 'publish';
     const published = await executeReviewed(CHILD.publish, { cwd: directory, providerKind: input.repository.providerKind,
       ...(input.repository.providerId ? { providerId: input.repository.providerId } : {}),
@@ -107,20 +109,27 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
     if (!published.ok) return failed(published.errorCode);
     const publish = ScmHostingRepositoryPublishResponseSchema.parse(published.result);
     if (!publish.success) {
-      // SCM includes the created repository when attaching or pushing later fails.
+      // SCM includes the created repository when attaching or pushing later fails; emit continuation so Retry reuses checkout and repo.
       const repository = ScmHostingRepositorySummarySchema.safeParse(publish.repository);
-      if (repository.success) repositoryUrl = repository.data.webUrl;
+      if (repository.success) {
+        repositoryUrl = repository.data.webUrl;
+        const selector = projectSourceRepositorySelectorFromHostingSummaryV1(repository.data, 'https');
+        resume = { directory: directory!, repositoryUrl, repository: selector, publishPending: true, ...(resolvedCommit ? { commit: resolvedCommit } : {}) };
+      }
       return failed(publish.errorCode ?? 'publish_failed', publish.remediation);
     }
     repositoryUrl = publish.repository.webUrl;
-    if (!scratch && !publish.pushed) return failed('publish_incomplete');
     const selector = projectSourceRepositorySelectorFromHostingSummaryV1(publish.repository, 'https');
+    if (!scratch && !publish.pushed) {
+      resume = { directory: directory!, repositoryUrl, repository: selector, publishPending: true, ...(resolvedCommit ? { commit: resolvedCommit } : {}) };
+      return failed('publish_incomplete');
+    }
     resume = { directory: directory!, repositoryUrl, repository: selector, ...(resolvedCommit ? { commit: resolvedCommit } : {}) };
   }
   directory = resume.directory;
   repositoryUrl = resume.repositoryUrl;
   const selector = resume.repository;
-  const resolvedCommit = resume.commit;
+  resolvedCommit = resume.commit;
   phase = resume.sourceId ? 'project' : 'source';
   const created = resume.sourceId ? await executeReviewed(CHILD.readSource, { serverId: input.serverId, sourceId: resume.sourceId })
     : await executeReviewed(CHILD.saveSource, { serverId: input.serverId, requestKey: input.requestKey,

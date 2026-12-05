@@ -30,6 +30,8 @@ function describeStarterChildren(input: unknown): HostReviewedChildrenPlanV1['ch
     }
     children.push({ action: CHILD.describePublishTargets, role: CHILD.describePublishTargets, scopeInput: { cwd: destinationParentPath,
       providerKind: repository.providerKind, ...(repository.providerId ? { providerId: repository.providerId } : {}) } });
+  }
+  if (!resume || resume.publishPending) {
     children.push({ action: CHILD.publish, role: CHILD.publish, scopeInput: { providerKind: repository.providerKind,
       ...(repository.providerId ? { providerId: repository.providerId } : {}),
       ...(repository.providerBaseUrl ? { providerBaseUrl: repository.providerBaseUrl } : {}),
