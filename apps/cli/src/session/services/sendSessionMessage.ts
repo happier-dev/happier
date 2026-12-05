@@ -275,6 +275,7 @@ type SendSessionMessageParams = Readonly<{
   modelInputConstraints?: readonly (CallerInputConstraintsV1 | undefined)[];
   incomingResumeOptions?: Parameters<typeof requestInactiveSessionResume>[0]['incomingOptions'];
   pendingAdmissionMode?: 'continuation_if_no_queued_user_input';
+  recovery?: SessionPendingEnqueueByMachineRequestV1['recovery'];
   /** Host recovery qualification against the fresh Session used for authoring. */
   canAdmitPendingInput?: (input: Readonly<{
     rawSession: RawSessionRecord;
@@ -1535,6 +1536,9 @@ export async function sendSessionMessage(
     mode: sessionTarget.mode,
     ...(params.callerInputAuthorization ? { callerInputAuthorization: params.callerInputAuthorization } : {}),
   });
+  if (params.recovery && (!requiresMachineAdmission || executionRunRecipient)) {
+    return { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'session_input_invalid' } };
+  }
   const hostOnboarding = protectedAdmission?.request.v === 1
     && protectedAdmission.request.producer === 'hostOnboarding';
   if (requiresMachineAdmission
@@ -1708,10 +1712,10 @@ export async function sendSessionMessage(
     && !heldExplicitSend
     && (receiverDelivery === undefined || receiverDelivery.disposition === 'wake');
   const authoredRequestedAction = resolveSessionUserMessageRequestedAction({
-    ...(receiverControlled || heldExplicitSend ? { requestedAction: { v: 1, kind: 'enqueue' } as const }
+    ...(params.recovery || receiverControlled || heldExplicitSend ? { requestedAction: { v: 1, kind: 'enqueue' } as const }
       : params.requestedAction ? { requestedAction: params.requestedAction } : {}),
   });
-  const requestedAction = shouldResumeInactiveSession
+  const requestedAction = shouldResumeInactiveSession && !params.recovery
     ? resolveSessionUserMessageRequestedAction({ deliveryIntent: 'runtime_bootstrap', requestedAction: authoredRequestedAction })
     : authoredRequestedAction;
   const requestEqualityEvidenceV1 = requiresMachineAdmission && sessionTarget.mode === 'e2ee'
@@ -1724,6 +1728,7 @@ export async function sendSessionMessage(
             localId,
             record,
             ...(params.pendingAdmissionMode ? { pendingAdmissionMode: params.pendingAdmissionMode } : {}),
+            ...(params.recovery ? { recovery: params.recovery } : {}),
           }),
           // A first delivery can bootstrap an idle runtime. That decision must
           // not change the identity of the same authored input on a retry.
@@ -1788,7 +1793,8 @@ export async function sendSessionMessage(
       }
       machineAdmissionInvoked = true;
       const machineAdmissionRequest = {
-        ...(executionRunRecipient ? { v: 2 as const, recipient: executionRunRecipient } : { v: 1 as const }),
+        ...(executionRunRecipient ? { v: 2 as const, recipient: executionRunRecipient }
+          : { v: 1 as const, ...(params.recovery ? { recovery: params.recovery } : {}) }),
         sessionId,
         targetMachineId,
         localId,

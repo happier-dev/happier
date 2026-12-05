@@ -185,6 +185,14 @@ export const PluginSessionInputIdempotencyKeyV1Schema = preservedBoundedNfcStrin
   'Plugin Session input idempotency keys',
 );
 
+/** A continuation may consume only the exact current turn and its original input. */
+export const SessionInputRecoveryV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.enum(['emptyReply', 'resume']),
+  turnId: TurnIdSchema,
+  originalLocalId: PendingLocalIdSchema,
+}));
+export type SessionInputRecoveryV1 = z.infer<typeof SessionInputRecoveryV1Schema>;
+
 export const PluginSessionInputSourceV1Schema = lazyZodSchema(() => z.strictObject({
   sourceRef: SourceRefSchema,
   sourceRevisionOrEpoch: SourceRevisionOrEpochSchema,
@@ -193,7 +201,13 @@ export const PluginSessionInputSourceV1Schema = lazyZodSchema(() => z.strictObje
   displayNameSnapshot: z.optional(DisplayNameSnapshotSchema),
   externalActor: z.optional(ExternalActorV1Schema),
   contentProvenance: z.optional(ContentProvenanceV1Schema),
-}).check(z.superRefine(requireCoPresentExternalProvenance)));
+  recovery: z.optional(SessionInputRecoveryV1Schema),
+}).check(z.superRefine(requireCoPresentExternalProvenance), z.superRefine((source, context) => {
+  if (source.recovery?.kind === 'emptyReply'
+    && (source.requestedPermissionCeiling !== 'read-only' || source.remoteApprovalMaxScope !== 'off')) {
+    context.addIssue({ code: 'custom', path: ['recovery'], message: 'An empty-reply continuation is read-only and cannot approve' });
+  }
+})));
 export type PluginSessionInputSourceV1 = z.infer<typeof PluginSessionInputSourceV1Schema>;
 
 /**

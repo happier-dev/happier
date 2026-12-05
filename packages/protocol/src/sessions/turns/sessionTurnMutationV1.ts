@@ -55,6 +55,7 @@ export const SessionTurnTranscriptAnchorsV1Schema = lazyZodSchema(() => z.readon
     startSeqInclusive: z.optional(z.number().check(z.int(), z.nonnegative())),
     endSeqInclusive: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     finalAssistantMessageSeq: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
+    toolsRan: z.optional(z.boolean()),
     providerCheckpoint: z.optional(SessionTurnProviderCheckpointV1Schema),
   })));
 export type SessionTurnTranscriptAnchorsV1 = z.infer<typeof SessionTurnTranscriptAnchorsV1Schema>;
@@ -174,6 +175,10 @@ const CanonicalSessionTurnMutationV1Schema = lazyZodSchema(() => z.discriminated
     reason: z.optional(SessionTurnReasonV1Schema),
   })),
 ]).check(z.superRefine((mutation, context) => {
+  if (mutation.action !== 'complete' && 'transcriptAnchors' in mutation
+    && mutation.transcriptAnchors?.toolsRan !== undefined) {
+    context.addIssue({ code: 'custom', path: ['transcriptAnchors', 'toolsRan'], message: 'Tool activity is settled by turn completion' });
+  }
   if (mutation.action !== 'end_session' || mutation.turnId === undefined) return;
   if (!ExactSessionTurnEndMutationV1Schema.safeParse(mutation).success) {
     context.addIssue({

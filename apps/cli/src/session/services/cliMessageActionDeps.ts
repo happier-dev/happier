@@ -736,7 +736,9 @@ export function createCliMessageActionDeps(
         const protectedResult = await sendSessionMessage({
           onResolvedSessionTarget: target => { resolvedSendSessionTarget = target; },
           ...(readExecutionRun ? { readExecutionRun } : {}),
-          explicitMessageSend: true,
+          explicitMessageSend: source?.recovery?.kind !== 'emptyReply',
+          ...(source?.recovery ? { recovery: source.recovery } : {}),
+          ...(source?.recovery?.kind === 'emptyReply' ? { resumeInactiveSession: false } : {}),
           executionAuthority: context?.presentUserSessionSend ? 'present_user' : context?.authority,
           ...(context?.externalActionExecutionAuthorization ? { callerInputAuthorization: context.externalActionExecutionAuthorization } : {}),
           credentials: params.credentials,

@@ -9,6 +9,7 @@ import { SessionRequesterInstallationSealedBootstrapV1Schema } from '../creation
 import {
   SessionInputEnqueueResultV1Schema,
   SessionInputRequestEqualityEvidenceV1Schema,
+  SessionInputRecoveryV1Schema,
   SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,
   SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
   SessionInputMachineTargetV1Schema,
@@ -65,7 +66,10 @@ export function refineSessionPendingMachineEqualityEvidenceV1(
   }
 }
 
-export const SessionPendingEnqueueByMachineRequestV1Schema = lazyZodSchema(() => z.strictObject(SessionPendingEnqueueByMachineFieldsV1).check(z.superRefine(refineSessionPendingMachineEqualityEvidenceV1)));
+export const SessionPendingEnqueueByMachineRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  ...SessionPendingEnqueueByMachineFieldsV1,
+  recovery: z.optional(SessionInputRecoveryV1Schema),
+}).check(z.superRefine(refineSessionPendingMachineEqualityEvidenceV1)));
 export type SessionPendingEnqueueByMachineRequestV1 = z.infer<
   typeof SessionPendingEnqueueByMachineRequestV1Schema
 >;

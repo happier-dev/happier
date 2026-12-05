@@ -3,7 +3,7 @@
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
 import type { ScmComparisonSource } from '../../scm/comparisonSource.js';
-import type { ActionDtoShape_05d91050fb7cbd60, ActionDtoShape_233fcff0dc6bab25, ActionDtoShape_2468b9bf58223a79, ActionDtoShape_251d3f0a565749e5, ActionDtoShape_35743730220635d7, ActionDtoShape_3f3b39d5e1a2a163, ActionDtoShape_4034bb660b008cef, ActionDtoShape_77633ed47a8d59aa, ActionDtoShape_864722e2392066e5, ActionDtoShape_8a935637951b864a, ActionDtoShape_93f289539f64fac2, ActionDtoShape_9730a264a4347358, ActionDtoShape_a111c55e93b2fe12, ActionDtoShape_af55101c431f3f28, ActionDtoShape_cc15fc287481a101, ActionDtoShape_cfac68324f9038e7, ActionDtoShape_d1e5ef10957a1690, ActionDtoShape_d2a7b6c5f18287e7, ActionDtoShape_d53cbdcdff2f4c45, ActionDtoShape_d634296942fd1e91, ActionDtoShape_df23cc8b30e6de20, ActionDtoShape_e4fd4f6baeb34a35, ActionDtoShape_ed34ace4718cecfe, ActionDtoShape_f3458e214d55b4a6, ActionDtoShape_f7052c96eb7a4dca } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_05d91050fb7cbd60, ActionDtoShape_233fcff0dc6bab25, ActionDtoShape_2468b9bf58223a79, ActionDtoShape_251d3f0a565749e5, ActionDtoShape_35743730220635d7, ActionDtoShape_3f3b39d5e1a2a163, ActionDtoShape_4034bb660b008cef, ActionDtoShape_6c51812ab66087d9, ActionDtoShape_77633ed47a8d59aa, ActionDtoShape_864722e2392066e5, ActionDtoShape_8a935637951b864a, ActionDtoShape_93f289539f64fac2, ActionDtoShape_9730a264a4347358, ActionDtoShape_a111c55e93b2fe12, ActionDtoShape_af55101c431f3f28, ActionDtoShape_afaceba5a5b8fe16, ActionDtoShape_cc15fc287481a101, ActionDtoShape_cfac68324f9038e7, ActionDtoShape_d1e5ef10957a1690, ActionDtoShape_d634296942fd1e91, ActionDtoShape_df23cc8b30e6de20, ActionDtoShape_e4fd4f6baeb34a35, ActionDtoShape_ed34ace4718cecfe, ActionDtoShape_f3458e214d55b4a6, ActionDtoShape_f7052c96eb7a4dca } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type ScmDiffSummaryActionInputById = {
@@ -204,7 +204,7 @@ export type ScmDiffSummaryActionResultById = {
     };
     readonly "scm.diffSummary.draftPullRequest": ActionDtoShape_9730a264a4347358;
     readonly "scm.diffSummary.generate": ActionDtoShape_9730a264a4347358;
-    readonly "scm.diffSummary.result.list": ActionDtoShape_cc15fc287481a101 | ActionDtoShape_d2a7b6c5f18287e7 | {
+    readonly "scm.diffSummary.result.list": ActionDtoShape_cc15fc287481a101 | ActionDtoShape_afaceba5a5b8fe16 | {
         success: true;
         results: {
             cwd: string;
@@ -228,12 +228,12 @@ export type ScmDiffSummaryActionResultById = {
             estimatedUsd?: number | undefined;
         };
     };
-    readonly "scm.diffSummary.result.clear": ActionDtoShape_cc15fc287481a101 | ActionDtoShape_d2a7b6c5f18287e7 | {
+    readonly "scm.diffSummary.result.clear": ActionDtoShape_cc15fc287481a101 | ActionDtoShape_afaceba5a5b8fe16 | {
         success: true;
         deleted: ActionDtoShape_a111c55e93b2fe12[];
         failures: ({
             success: false;
-            errorCode: 'acceptance_mismatch' | 'admission_failed' | 'admission_unknown' | 'application_locked' | 'application_unavailable' | 'attachment_unavailable' | 'backend_unsupported' | 'discussion_unavailable' | 'head_moved' | 'invalid_edit' | 'invalid_output' | 'invalid_parameters' | 'model_not_granted' | 'nothing_to_undo' | 'permission_mode_not_granted' | 'plan_unavailable' | 'result_not_found' | 'result_unavailable' | 'revision_conflict' | 'selection_conflict' | 'session_access_forbidden' | 'session_input_archived' | 'session_input_cancelled' | 'session_input_encryption_mode_mismatch' | 'session_input_idempotency_conflict' | 'session_input_invalid' | 'session_input_machine_binding_unavailable' | 'session_input_muted' | 'session_input_permission_ceiling_rejected' | 'session_input_source_authority_mismatch' | 'session_input_storage_unavailable' | 'session_input_target_unavailable' | 'session_input_target_update_required' | 'session_input_unauthorized' | 'session_input_untrusted_assertion' | 'session_model_transition_apply_failed' | 'session_team_credential_binding_rejected' | 'source_changed' | 'source_not_pending' | 'team_credential_binding_not_current';
+            errorCode: 'acceptance_mismatch' | 'admission_failed' | 'admission_unknown' | 'application_locked' | 'application_unavailable' | 'attachment_unavailable' | 'backend_unsupported' | 'discussion_unavailable' | 'head_moved' | 'invalid_edit' | 'invalid_output' | 'invalid_parameters' | 'model_not_granted' | 'nothing_to_undo' | 'permission_mode_not_granted' | 'plan_unavailable' | 'result_not_found' | 'result_unavailable' | 'revision_conflict' | 'selection_conflict' | 'session_access_forbidden' | 'session_input_archived' | 'session_input_cancelled' | 'session_input_encryption_mode_mismatch' | 'session_input_idempotency_conflict' | 'session_input_invalid' | 'session_input_machine_binding_unavailable' | 'session_input_muted' | 'session_input_permission_ceiling_rejected' | 'session_input_recovery_stale' | 'session_input_source_authority_mismatch' | 'session_input_storage_unavailable' | 'session_input_target_unavailable' | 'session_input_target_update_required' | 'session_input_unauthorized' | 'session_input_untrusted_assertion' | 'session_model_transition_apply_failed' | 'session_team_credential_binding_rejected' | 'source_changed' | 'source_not_pending' | 'team_credential_binding_not_current';
             error: string;
             resultId: string;
             latestRevision?: number | undefined;
@@ -257,18 +257,18 @@ export type ScmDiffSummaryActionResultById = {
             };
         })[];
     };
-    readonly "scm.diffSummary.commitPlan.accept": ActionDtoShape_d53cbdcdff2f4c45;
-    readonly "scm.diffSummary.commitPlan.stop": ActionDtoShape_d53cbdcdff2f4c45;
-    readonly "scm.diffSummary.commitPlan.includeHookChanges": ActionDtoShape_d53cbdcdff2f4c45;
-    readonly "scm.diffSummary.commitPlan.cancel": ActionDtoShape_d53cbdcdff2f4c45;
-    readonly "scm.diffSummary.commitPlan.recover": ActionDtoShape_d53cbdcdff2f4c45;
+    readonly "scm.diffSummary.commitPlan.accept": ActionDtoShape_6c51812ab66087d9;
+    readonly "scm.diffSummary.commitPlan.stop": ActionDtoShape_6c51812ab66087d9;
+    readonly "scm.diffSummary.commitPlan.includeHookChanges": ActionDtoShape_6c51812ab66087d9;
+    readonly "scm.diffSummary.commitPlan.cancel": ActionDtoShape_6c51812ab66087d9;
+    readonly "scm.diffSummary.commitPlan.recover": ActionDtoShape_6c51812ab66087d9;
     readonly "scm.diffSummary.reviewed.mark": ActionDtoShape_f7052c96eb7a4dca;
     readonly "scm.diffSummary.reviewed.unmark": ActionDtoShape_f7052c96eb7a4dca;
-    readonly "scm.diffSummary.result.read": ActionDtoShape_d53cbdcdff2f4c45;
-    readonly "scm.diffSummary.result.edit": ActionDtoShape_d53cbdcdff2f4c45;
-    readonly "scm.diffSummary.result.undo": ActionDtoShape_d53cbdcdff2f4c45;
-    readonly "scm.diffSummary.result.delete": ActionDtoShape_cc15fc287481a101 | ActionDtoShape_d2a7b6c5f18287e7 | ActionDtoShape_a111c55e93b2fe12;
-    readonly "scm.diffSummary.refine": ActionDtoShape_d53cbdcdff2f4c45;
-    readonly "scm.diffSummary.addOutputs": ActionDtoShape_d53cbdcdff2f4c45;
-    readonly "scm.diffSummary.discuss": ActionDtoShape_d53cbdcdff2f4c45;
+    readonly "scm.diffSummary.result.read": ActionDtoShape_6c51812ab66087d9;
+    readonly "scm.diffSummary.result.edit": ActionDtoShape_6c51812ab66087d9;
+    readonly "scm.diffSummary.result.undo": ActionDtoShape_6c51812ab66087d9;
+    readonly "scm.diffSummary.result.delete": ActionDtoShape_cc15fc287481a101 | ActionDtoShape_afaceba5a5b8fe16 | ActionDtoShape_a111c55e93b2fe12;
+    readonly "scm.diffSummary.refine": ActionDtoShape_6c51812ab66087d9;
+    readonly "scm.diffSummary.addOutputs": ActionDtoShape_6c51812ab66087d9;
+    readonly "scm.diffSummary.discuss": ActionDtoShape_6c51812ab66087d9;
 };
