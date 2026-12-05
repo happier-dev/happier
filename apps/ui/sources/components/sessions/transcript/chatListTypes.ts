@@ -18,7 +18,7 @@ import type {
     TranscriptHostWakeCountByMessageId,
 } from '@/components/sessions/transcript/events/transcriptEventEmphasis';
 import type { ExternalSessionOperationActionRef } from '@/components/sessions/external/progress/ExternalImportProgressCard';
-import type { ExternalSessionOperationProgressV1 } from '@happier-dev/protocol/sessions/external/operationV1';
+import type { ExternalSessionOperationSharedPresentationV1 } from '@happier-dev/protocol/sessions/external/operationV1';
 import type { ForkAwareMessageMetadata } from './forkContext/buildForkAwareMessageDescriptors';
 
 export type ChatTranscriptListItem = TranscriptRowShellItem;
@@ -129,7 +129,7 @@ export type ChatListInternalProps = Readonly<{
         action: Readonly<{ pluginId: string; localId: string }>,
     ) => void;
     onExternalSessionOperationActionResult: (
-        progress: ExternalSessionOperationProgressV1,
+        presentation: ExternalSessionOperationSharedPresentationV1,
     ) => void;
     externalSessionOperationOwnerTarget: Readonly<{
         machineId: string;

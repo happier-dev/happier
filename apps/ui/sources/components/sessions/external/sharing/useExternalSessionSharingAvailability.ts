@@ -18,7 +18,10 @@ import { t } from '@/text';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { useHappyAction } from '@/hooks/ui/useHappyAction';
 import { HappyError } from '@/utils/errors/errors';
-import { machineExternalSessionMaterializeStart, machineExternalSessionOperationResume } from '@/sync/ops/machineExternalSessions';
+import {
+    executeUiExternalSessionOperationControl,
+    startUiExternalSessionMaterialization,
+} from '@/sync/ops/actions/externalSessionOperationUiAction';
 import { presentExternalSessionOperationActionError, tryAlertExternalSessionOperationActionFailure } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
 import { presentExternalSessionOperationProgress, resolveExternalSessionOperationOriginAvailability } from '@/components/sessions/external/progress/externalSessionOperationProgressPresentation';
 
@@ -147,17 +150,7 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
             const idempotencyKey = materializeIdempotencyKeyRef.current
                 ?? createMaterializeIdempotencyKey();
             materializeIdempotencyKeyRef.current = idempotencyKey;
-            const result = await machineExternalSessionMaterializeStart({
-                machineId: externalSessionLink.machineId,
-                request: {
-                    v: 1,
-                    idempotencyKey,
-                    sessionId,
-                    plan: 'materialize',
-                    targetStorageMode: 'external-linked',
-                    targetRuntimeMode: null,
-                },
-            }, { serverId, signal }).catch((error: unknown) => {
+            const result = await startUiExternalSessionMaterialization({ sessionId, idempotencyKey, serverId, signal }).catch((error: unknown) => {
                 if (signal.aborted || tryAlertExternalSessionOperationActionFailure(error)) return null;
                 throw error;
             });
@@ -196,14 +189,13 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
             const signal = requestControllerRef.current?.signal;
             if (!signal || signal.aborted) return;
             const progress = operationOwnerHydration.progress;
-            if (!canResumePartialImport || !progress || !operationMachineId) {
+            if (!canResumePartialImport || !progress) {
                 throw new HappyError(
                     t('externalSessions.operationActionErrorUnavailable'),
                     false,
                 );
             }
-            const result = await machineExternalSessionOperationResume({
-                machineId: operationMachineId,
+            const result = await executeUiExternalSessionOperationControl('sessions.external.operation.resume', {
                 sessionId,
                 operationId: progress.operationId,
                 revision: progress.revision,
@@ -218,16 +210,15 @@ export function useExternalSessionSharingAvailability({ serverId, sessionId, ses
                     false,
                 );
             }
-            if (result.progress.operationId !== progress.operationId) {
+            if (result.operation.operationId !== progress.operationId) {
                 throw new HappyError(
                     t('externalSessions.operationActionErrorUnavailable'),
                     false,
                 );
             }
-            operationOwnerHydration.onActionResult(result.progress);
+            operationOwnerHydration.onActionResult(result.presentation);
         }, [
             canResumePartialImport,
-            operationMachineId,
             operationOwnerHydration,
             serverId,
             sessionId,

@@ -322,7 +322,7 @@ import { executeAppUpdateAction } from '@/updates/appUpdateActionRuntime';
 import { createUpdatesAction, readCurrentMachineUpdateItem } from '@/updates/updatesActionRuntime';
 import { startMachineAgentItemUpdate } from '@/updates/machineUpdateRuns';
 import { observeMachineAgentInstallJobCancellation, startAgentInstallJob } from '@/agents/machineAgents/installJobs/installJobStore';
-import { executeExternalSessionBrowseAction } from './externalSessionBrowseAction';
+import { executeExternalSessionBrowseAction, type ExternalSessionBrowseActionOptions } from './externalSessionBrowseAction';
 import { createUiConnectedServiceAction } from './connectedServiceActionDeps';
 import { createUiUsageActionPorts } from './usageActionDeps';
 import { createUiPublicProfileActionPorts } from './publicProfileActionDeps';
@@ -841,6 +841,10 @@ function deferActionPort<T>(create: () => T): () => T {
   pendingMessageEditIsCurrent?: () => boolean;
   /** Exact local follow intent retained by this factory across blocking approval. */
   isExternalSessionFollowIntentCurrent?: () => boolean;
+  /** Private Start receipt for the mounted Continue flow. Shared Action output stays recipient-safe. */
+  captureExternalSessionMaterializeProgress?: ExternalSessionBrowseActionOptions['captureMaterializeProgress'];
+  /** Private source and Account lifetime captured by the mounted takeover chooser. */
+  externalSessionTakeoverIntent?: ExternalSessionBrowseActionOptions['takeoverIntent'];
   listContributedActionDefinitions?: NonNullable<ActionExecutorDeps['listContributedActionDefinitions']>;
   readContributedActionSchemas?: NonNullable<ActionExecutorDeps['readContributedActionSchemas']>;
   /** Optional surface-local policy composed with the canonical Action settings policy. */
@@ -2220,7 +2224,11 @@ function deferActionPort<T>(create: () => T): () => T {
       accountContext?.assertCurrent();
       return copied ? { status: 'copied' } : { ok: false, errorCode: 'clipboard_unavailable', error: 'clipboard_unavailable' };
     },
-    hostExternalSessionAction: args => executeExternalSessionBrowseAction(args, opts?.isExternalSessionFollowIntentCurrent),
+    hostExternalSessionAction: args => executeExternalSessionBrowseAction(args, {
+      isFollowIntentCurrent: opts?.isExternalSessionFollowIntentCurrent,
+      captureMaterializeProgress: opts?.captureExternalSessionMaterializeProgress,
+      takeoverIntent: opts?.externalSessionTakeoverIntent,
+    }),
     settingsDeclarationAction: createSettingsDeclarationAction({
       serverId: accountContext?.serverId,
       approvalProfiles: accountContext ? {

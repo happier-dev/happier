@@ -279,7 +279,7 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
     ]);
 
     const onActionResult = React.useCallback((
-        progress: ExternalSessionOperationProgressV1,
+        presentation: ExternalSessionOperationSharedPresentationV1,
     ) => {
         const current = currentRef.current;
         if (
@@ -293,10 +293,8 @@ export function useExternalSessionOperationOwnerHydration(params: Readonly<{
             return;
         }
         if (!current.readEligible || !layoutPresentation.get()) return;
-        if (!matchesExternalSessionOperationPresentation(
-            progress,
-            current.presentation,
-        )) return;
+        if (createExternalSessionOperationPresentationIdentity(presentation) !==
+            createExternalSessionOperationPresentationIdentity(current.presentation)) return;
         fireAndForget(loadCurrent({
             key: current.key,
             machineId: current.machineId,

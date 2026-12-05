@@ -57,15 +57,13 @@ import {
 import { resolveExternalSessionOperationRowCapabilities } from '@/components/sessions/external/progress/externalSessionOperationRowCapabilities';
 import { Modal } from '@/modal';
 import {
-    machineExternalSessionOperationCancel,
-    machineExternalSessionOperationDiscard,
-    machineExternalSessionOperationResume,
-    machineExternalSessionOperationRetry,
-} from '@/sync/ops/machineExternalSessions';
+    executeUiExternalSessionOperationControl,
+    type ExternalSessionOperationControlActionId,
+} from '@/sync/ops/actions/externalSessionOperationUiAction';
 import { t } from '@/text';
 import { presentExternalSessionOperationActionError, tryAlertExternalSessionOperationActionFailure } from '@/components/sessions/external/progress/externalSessionOperationActionErrorPresentation';
 import { PluginTranscriptActivityCard } from '@/components/sessions/transcript/PluginTranscriptActivityCard';
-import { matchesExternalSessionOperationPresentation } from '@/sync/runtime/external/externalSessionOperationPresentationIdentity';
+import { createExternalSessionOperationPresentationIdentity } from '@/sync/runtime/external/externalSessionOperationPresentationIdentity';
 import { TurnViewWithSessionCommon } from '../turns/TurnView';
 import { QuietWorkflowTurn } from '../turns/QuietWorkflowTurn';
 import { WorkflowRunFold } from '../turns/WorkflowRunFold';
@@ -298,11 +296,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         }
     }, [clearExternalSessionOperationFocusTransition]);
     const invokeExternalSessionOperationAction = React.useCallback(async (
-        action:
-            | typeof machineExternalSessionOperationResume
-            | typeof machineExternalSessionOperationRetry
-            | typeof machineExternalSessionOperationCancel
-            | typeof machineExternalSessionOperationDiscard,
+        actionId: ExternalSessionOperationControlActionId,
         actionRef: ExternalSessionOperationActionRef,
         focusTransition: Readonly<{
             itemId: string;
@@ -316,23 +310,15 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
             focusTransition.itemId,
             focusTransition.kind,
         );
-        if (!operationMachineId) {
-            clearExternalSessionOperationFocusTransition(
-                focusTransition.itemId,
-                focusTransition.kind,
-            );
-            Modal.alert(
-                t('common.error'),
-                t('chatFooter.externalSessionStatusUnavailable'),
-            );
-            return;
-        }
         try {
-            const result = await action({
-                machineId: operationMachineId,
+            const result = await executeUiExternalSessionOperationControl(actionId, {
                 sessionId,
                 ...actionRef,
-            }, { serverId: operationServerId, signal });
+            }, {
+                serverId: operationServerId,
+                signal,
+                confirmed: focusTransition.kind === 'discard' ? true : undefined,
+            });
             if (signal.aborted) return;
             if (!result.ok) {
                 clearExternalSessionOperationFocusTransition(
@@ -345,7 +331,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                 );
                 return;
             }
-            if (result.progress.operationId !== actionRef.operationId) {
+            if (result.operation.operationId !== actionRef.operationId) {
                 clearExternalSessionOperationFocusTransition(
                     focusTransition.itemId,
                     focusTransition.kind,
@@ -356,16 +342,14 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                 );
                 return;
             }
-            if (matchesExternalSessionOperationPresentation(
-                result.progress,
-                focusTransition.presentation,
-            )) {
+            if (createExternalSessionOperationPresentationIdentity(result.presentation) ===
+                createExternalSessionOperationPresentationIdentity(focusTransition.presentation)) {
                 clearExternalSessionOperationFocusTransition(
                     focusTransition.itemId,
                     focusTransition.kind,
                 );
             }
-            onExternalSessionOperationActionResult(result.progress);
+            onExternalSessionOperationActionResult(result.presentation);
         } catch (error) {
             clearExternalSessionOperationFocusTransition(
                 focusTransition.itemId,
@@ -381,7 +365,6 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
         armExternalSessionOperationFocusTransition,
         clearExternalSessionOperationFocusTransition,
         onExternalSessionOperationActionResult,
-        operationMachineId,
         operationServerId,
         sessionId,
     ]);
@@ -549,7 +532,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                             onResume={operationRowCapabilities.canInvokeOwnerActions
                                 ? async (actionRef) =>
                                 await invokeExternalSessionOperationAction(
-                                    machineExternalSessionOperationResume,
+                                    'sessions.external.operation.resume',
                                     actionRef,
                                     { itemId: item.id, kind: 'resume', presentation: item.presentation },
                                 )
@@ -557,7 +540,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                             onRetry={operationRowCapabilities.canInvokeOwnerActions
                                 ? async (actionRef) =>
                                 await invokeExternalSessionOperationAction(
-                                    machineExternalSessionOperationRetry,
+                                    'sessions.external.operation.retry',
                                     actionRef,
                                     { itemId: item.id, kind: 'retry', presentation: item.presentation },
                                 )
@@ -565,7 +548,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                             onCancel={operationRowCapabilities.canInvokeOwnerActions
                                 ? async (actionRef) =>
                                 await invokeExternalSessionOperationAction(
-                                    machineExternalSessionOperationCancel,
+                                    'sessions.external.operation.cancel',
                                     actionRef,
                                     { itemId: item.id, kind: 'cancel', presentation: item.presentation },
                                 )
@@ -573,7 +556,7 @@ export function useTranscriptItemRenderer(deps: TranscriptItemRendererDeps) {
                             onDiscard={operationRowCapabilities.canInvokeOwnerActions
                                 ? async (actionRef) =>
                                 await invokeExternalSessionOperationAction(
-                                    machineExternalSessionOperationDiscard,
+                                    'sessions.external.operation.discard',
                                     actionRef,
                                     { itemId: item.id, kind: 'discard', presentation: item.presentation },
                                 )

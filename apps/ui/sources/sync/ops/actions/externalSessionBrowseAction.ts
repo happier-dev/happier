@@ -14,7 +14,10 @@ import {
 import {
     ExternalSessionTakeoverActionInputV1Schema,
     captureExternalSessionTakeoverStartInputV1,
+    type ExternalSessionTakeoverStartInputV1,
 } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
+import type { ExternalSessionOperationProgressV1 } from '@happier-dev/protocol/sessions/external/operationV1';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import {
     machineExternalSessionCandidateDelete,
     machineExternalSessionLinkEnsure,
@@ -50,10 +53,19 @@ function readExternalActionOwnerMetadata(sessionId: string, serverId?: string | 
     return session ? { serverId: address.serverId, metadata: readSessionOwnerMetadataView(session) } : null;
 }
 
+export type ExternalSessionBrowseActionOptions = Readonly<{
+    isFollowIntentCurrent?: () => boolean;
+    captureMaterializeProgress?: (progress: ExternalSessionOperationProgressV1) => void;
+    takeoverIntent?: Readonly<{
+        source: ExternalSessionTakeoverStartInputV1['request']['source'];
+        accountLifetime?: ServerAccountScopeLifetime;
+    }>;
+}>;
+
 /** Host-side Browse controls retain the exact existing Machine RPC/compatibility owner. */
 export const executeExternalSessionBrowseAction = async (
     { actionId, input, context, signal }: Parameters<NonNullable<ActionExecutorDeps['hostExternalSessionAction']>>[0],
-    isFollowIntentCurrent?: () => boolean,
+    invocation?: ExternalSessionBrowseActionOptions,
 ): Promise<ActionExecuteResult> => {
     const options = { serverId: context.serverId,
         ...(context.expectedAccountId ? { accountId: context.expectedAccountId } : {}),
@@ -78,11 +90,16 @@ export const executeExternalSessionBrowseAction = async (
             return { ok: true, result: await machineExternalSessionTranscriptReadAfter(ExternalSessionTranscriptReadAfterRequestSchema.parse(input), options) };
         case EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID: {
             const parsed = ExternalSessionTakeoverActionInputV1Schema.parse(input);
-            const owner = readExternalActionOwnerMetadata(parsed.request.sessionId, context.serverId);
-            const captured = captureExternalSessionTakeoverStartInputV1(parsed, readExternalSessionLink(owner?.metadata));
+            const intent = invocation?.takeoverIntent;
+            const owner = intent ? null : readExternalActionOwnerMetadata(parsed.request.sessionId, context.serverId);
+            // The chooser confirmed this linked generation. Carry its Account lifetime
+            // through the Machine transport's issue boundary.
+            const captured = intent
+                ? { request: { ...parsed.request, source: intent.source } }
+                : captureExternalSessionTakeoverStartInputV1(parsed, readExternalSessionLink(owner?.metadata));
             if (!captured) return { ok: true, result: { ok: false, error: { code: 'source_unavailable', message: 'Linked session source is unavailable' } } };
             const response = await machineExternalSessionTakeoverStart({ machineId: captured.request.source.machineId, ...captured },
-                { ...options, serverId: owner?.serverId });
+                { ...options, serverId: intent ? options.serverId : owner?.serverId, accountLifetime: intent?.accountLifetime });
             return { ok: true, result: projectExternalSessionOperationActionResultV1(response, parsed.request.sessionId) };
         }
         case EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID: {
@@ -92,7 +109,7 @@ export const executeExternalSessionBrowseAction = async (
             if (!link) return { ok: false, errorCode: 'session_machine_target_unavailable', error: 'Session owner Machine is unavailable' };
             // This private UI precondition carries the exact link captured by
             // the user's toggle across asynchronous approval/admission.
-            if (isFollowIntentCurrent?.() === false) {
+            if (invocation?.isFollowIntentCurrent?.() === false) {
                 return { ok: false, errorCode: 'external_session_follow_intent_stale', error: 'external_session_follow_intent_stale' };
             }
             const response = await machineExternalSessionFollowPolicySet({ ...parsed, machineId: link.machineId,
@@ -136,6 +153,9 @@ export const executeExternalSessionBrowseAction = async (
             const machineId = readExternalSessionLink(owner?.metadata)?.machineId;
             if (!machineId) return { ok: false, errorCode: 'session_machine_target_unavailable', error: 'Session owner Machine is unavailable' };
             const response = await machineExternalSessionMaterializeStart({ machineId, ...parsed }, { ...options, serverId: owner?.serverId });
+            // Continue in a new session consumes the owner-only Start receipt in this invocation.
+            // The shared Action result retains its stable public reference for every caller.
+            if (response.ok && !signal?.aborted) invocation?.captureMaterializeProgress?.(response.progress);
             return { ok: true, result: projectExternalSessionMaterializeActionResultV1(response, parsed.request.sessionId) };
         }
         case 'sessions.external.operation.status.get':

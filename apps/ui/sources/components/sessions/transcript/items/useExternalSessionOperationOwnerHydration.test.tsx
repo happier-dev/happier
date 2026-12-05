@@ -292,7 +292,7 @@ describe('useExternalSessionOperationOwnerHydration', () => {
             const changed = createSameIdentityPresentationChange(field);
 
             await act(async () => {
-                hook.getCurrent().onActionResult(changed.progress);
+                hook.getCurrent().onActionResult(changed.presentation);
             });
 
             expect(machineExternalSessionOperationStatusSpy).toHaveBeenCalledTimes(1);
@@ -750,7 +750,7 @@ describe('useExternalSessionOperationOwnerHydration', () => {
         });
 
         await act(async () => {
-            hook.getCurrent().onActionResult(actionProgress);
+            hook.getCurrent().onActionResult(projectExternalSessionOperationSharedPresentationV1(actionProgress));
         });
         expect(hook.getCurrent().progress).toEqual(initialProgress);
         expect(machineExternalSessionOperationStatusSpy).toHaveBeenCalledTimes(2);
@@ -773,7 +773,7 @@ describe('useExternalSessionOperationOwnerHydration', () => {
         });
 
         await act(async () => {
-            hook.getCurrent().onActionResult(createProgress({ revision: 5 }));
+            hook.getCurrent().onActionResult(projectExternalSessionOperationSharedPresentationV1(createProgress({ revision: 5 })));
         });
         expect(hook.getCurrent().progress).toEqual(initialProgress);
         expect(machineExternalSessionOperationStatusSpy).toHaveBeenCalledTimes(1);
@@ -803,7 +803,7 @@ describe('useExternalSessionOperationOwnerHydration', () => {
         });
 
         await act(async () => {
-            hook.getCurrent().onActionResult(createProgress({ updatedAtMs: 1_700_000_000_001 }));
+            hook.getCurrent().onActionResult(projectExternalSessionOperationSharedPresentationV1(createProgress({ updatedAtMs: 1_700_000_000_001 })));
         });
         expect(hook.getCurrent().progress).toEqual(initialProgress);
 

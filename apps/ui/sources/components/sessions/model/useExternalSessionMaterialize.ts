@@ -11,9 +11,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
 import type { ExternalSessionOperationProgressV1 } from '@happier-dev/protocol/sessions/external/operationV1';
-import {
-    machineExternalSessionMaterializeStart,
-} from '@/sync/ops/machineExternalSessions';
+import { startUiExternalSessionMaterialization } from '@/sync/ops/actions/externalSessionOperationUiAction';
 import { t } from '@/text';
 
 type UseExternalSessionMaterializeParams = Readonly<{
@@ -22,7 +20,7 @@ type UseExternalSessionMaterializeParams = Readonly<{
     externalSessionRuntime:
         Pick<
             UseExternalSessionRuntimeResult,
-            'externalSessionLink' | 'sessionServerId' | 'status' | 'refreshNow'
+            'externalSessionLink' | 'sessionServerId'
         >;
 }>;
 
@@ -111,12 +109,10 @@ export function useExternalSessionMaterialize(
         }
 
         const requestGeneration = generationRef.current;
-        // Materialize is Account-scoped: it converts Account A's linked session on
-        // Account A's machine. If the UI switches Account while the status read is
-        // in flight, Account A's intent must not emit against Account B.
         const accountCurrentness = captureActiveServerAccountScopeCurrentness();
         const isRequestCurrent = () => (
             mountedRef.current
+            && !signal.aborted
             && generationRef.current === requestGeneration
             && accountCurrentness.isCurrent()
         );
@@ -124,42 +120,17 @@ export function useExternalSessionMaterialize(
         requestPromise = (async () => {
             setMaterializeInFlight(true);
             try {
-                const latestStatus = await params.externalSessionRuntime.refreshNow();
-                if (!isRequestCurrent()) {
-                    return null;
-                }
-                if (!latestStatus) {
-                    Modal.alert(
-                        t('common.error'),
-                        t('chatFooter.externalSessionStatusUnavailable'),
-                    );
-                    return null;
-                }
-                if (!latestStatus.machineOnline) {
-                    Modal.alert(
-                        t('common.error'),
-                        t('chatFooter.externalSessionMachineOffline'),
-                    );
-                    return null;
-                }
-
                 if (!isRequestCurrent()) {
                     return null;
                 }
                 idempotencyKeyRef.current ??= randomUUID();
-                const result = await machineExternalSessionMaterializeStart({
-                    machineId: link.machineId,
-                    request: {
-                        v: 1,
-                        idempotencyKey: idempotencyKeyRef.current,
-                        sessionId: normalizedSessionId,
-                        plan: 'materialize',
-                        targetStorageMode: 'external-linked',
-                        targetRuntimeMode: null,
-                    },
-                }, {
+                const receipt: { progress?: ExternalSessionOperationProgressV1 } = {};
+                const result = await startUiExternalSessionMaterialization({
+                    sessionId: normalizedSessionId,
+                    idempotencyKey: idempotencyKeyRef.current,
                     serverId: params.externalSessionRuntime.sessionServerId,
                     signal,
+                    captureProgress: progress => { receipt.progress = progress; },
                 });
                 if (!isRequestCurrent()) {
                     return null;
@@ -171,7 +142,11 @@ export function useExternalSessionMaterialize(
                     );
                     return null;
                 }
-                return result.progress;
+                if (!receipt.progress) {
+                    Modal.alert(t('common.error'), t('externalSessions.operationActionErrorUnavailable'));
+                    return null;
+                }
+                return receipt.progress;
             } catch (error) {
                 if (isRequestCurrent() && !tryAlertExternalSessionOperationActionFailure(error)) {
                     Modal.alert(

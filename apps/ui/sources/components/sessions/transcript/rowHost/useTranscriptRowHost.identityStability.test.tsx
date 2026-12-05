@@ -10,8 +10,10 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import {
     ExternalSessionOperationProgressV1Schema,
+    projectExternalSessionOperationSharedPresentationV1,
     type ExternalSessionOperationProgressV1,
 } from '@happier-dev/protocol/sessions/external/operationV1';
 import {
@@ -24,6 +26,7 @@ import { ApprovalRequestV1Schema} from '@happier-dev/protocol/approvals/approval
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { listTranscriptApprovalArtifactsForSession, type OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import { createToolCallMessageFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
+import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { ToolCallsGroupUnitToolRowWithSessionCommon } from '../toolCalls/units/ToolCallsGroupUnitToolRow';
 
 import type { ChatListItem } from '@/components/sessions/chatListItems';
@@ -164,6 +167,38 @@ function createRendererProps(overrides?: Partial<TranscriptItemRendererDeps['pro
         activeThinkingMessageId: null,
         forkedTranscriptEnabled: false,
         ...overrides,
+    };
+}
+
+async function serveOperationHome() {
+    const accountId = 'operation-account';
+    const machineId = 'machine-1';
+    const store = getStorage();
+    const previous = store.getState();
+    const readSettings = (enabled: boolean) => AccountSettingsSchema.parse({ actionsSettingsV1: {
+        v: 1,
+        actions: { 'sessions.external.operation.resume': { enabled } },
+    } });
+    let settings = readSettings(true);
+    const home = await serveSessionActionHome({
+        homes: [{ key: 'operation', serverUrl: 'https://operation-actions.test', accountId, currentAccount: true }],
+        route: request => request.path === '/v2/account/settings'
+            ? Response.json({ content: { t: 'plain', v: settings }, version: 1 }) : undefined,
+    });
+    const { serverId } = home;
+    store.getState().applyMachines([createHydratedPlainMachineFixture({ id: machineId, accountId })], true, { sourceServerId: serverId });
+    const session = createSessionFixture({ id: 's1', serverId, metadata: { ...createSessionFixture().metadata!, machineId } });
+    store.setState({ settings, sessions: { s1: session } });
+    return {
+        serverId,
+        disableResume() {
+            settings = readSettings(false);
+            store.setState({ settings });
+        },
+        async dispose() {
+            store.setState(previous);
+            await home.dispose();
+        },
     };
 }
 
@@ -551,6 +586,7 @@ describe('useTranscriptItemRenderer identity stability', () => {
     });
 
     it('keeps pushed progress authoritative while a successful action waits for metadata publication', async () => {
+        const home = await serveOperationHome();
         const onExternalSessionOperationActionResult = vi.fn();
         const initialProgress = {
             v: 1 as const,
@@ -606,7 +642,7 @@ describe('useTranscriptItemRenderer identity stability', () => {
                     machineId: 'machine-1',
                     machineOnline: true,
                     machineStatusKnown: true,
-                    serverId: 'server-1',
+                    serverId: home.serverId,
                 },
                 onExternalSessionOperationActionResult,
             })),
@@ -648,13 +684,14 @@ describe('useTranscriptItemRenderer identity stability', () => {
             sessionId: 's1',
             operationId: 'operation-1',
             revision: 1,
-        }, { serverId: 'server-1' });
+        }, { serverId: home.serverId });
         expect(nextCard.props.progress).toMatchObject({
             operationId: 'operation-1',
             revision: 1,
         });
         expect(nextCard.props.observationContext).toBe('hydrated');
-        expect(onExternalSessionOperationActionResult).toHaveBeenCalledWith(nextProgress);
+        expect(onExternalSessionOperationActionResult)
+            .toHaveBeenCalledWith(projectExternalSessionOperationSharedPresentationV1(nextProgress));
 
         const publishedRow = hook.getCurrent().renderItem({
             item: {
@@ -671,7 +708,16 @@ describe('useTranscriptItemRenderer identity stability', () => {
         };
         expect(publishedRow.props.children.props.children.props.progress)
             .toMatchObject({ operationId: 'operation-1', revision: 2 });
+
+        home.disableResume();
+        await act(async () => {
+            await (firstCard.props.onResume as (
+                ref: { operationId: string; revision: number },
+            ) => Promise<void>)({ operationId: 'operation-1', revision: 1 });
+        });
+        expect(resumeOperationSpy).toHaveBeenCalledTimes(1);
         await hook.unmount();
+        await home.dispose();
     });
 
     it('delegates terminal-card dismissal to the mounted transcript owner with the exact revision', async () => {
@@ -757,6 +803,7 @@ describe('useTranscriptItemRenderer identity stability', () => {
     });
 
     it('routes materialize validating recovery through Retry with the exact current revision', async () => {
+        const home = await serveOperationHome();
         const progress = {
             v: 1 as const,
             operationId: 'operation-materialize-validating',
@@ -804,7 +851,7 @@ describe('useTranscriptItemRenderer identity stability', () => {
                     machineId: 'machine-1',
                     machineOnline: true,
                     machineStatusKnown: true,
-                    serverId: 'server-1',
+                    serverId: home.serverId,
                 },
             })),
         ));
@@ -843,9 +890,10 @@ describe('useTranscriptItemRenderer identity stability', () => {
             sessionId: 's1',
             operationId: progress.operationId,
             revision: progress.revision,
-        }, { serverId: 'server-1' });
+        }, { serverId: home.serverId });
         expect(resumeOperationSpy).not.toHaveBeenCalled();
         await hook.unmount();
+        await home.dispose();
     });
 
     it('delegates shared terminal dismissal without invoking an owner machine action', async () => {
@@ -982,6 +1030,7 @@ describe('useTranscriptItemRenderer identity stability', () => {
     ] as const)(
         'returns focus from %s when its detailed card is replaced to the stable transcript viewport',
         async (actionProp, actionSpy) => {
+        const home = await serveOperationHome();
         const returnFocusToTranscriptViewport = vi.fn();
         const progress = ExternalSessionOperationProgressV1Schema.parse({
             v: 1,
@@ -1045,7 +1094,7 @@ describe('useTranscriptItemRenderer identity stability', () => {
                     machineId: 'machine-1',
                     machineOnline: true,
                     machineStatusKnown: true,
-                    serverId: 'server-1',
+                    serverId: home.serverId,
                 },
             })),
             returnFocusToTranscriptViewport,
@@ -1073,6 +1122,7 @@ describe('useTranscriptItemRenderer identity stability', () => {
         await hook.rerender({ listData: [sharedItem] });
         expect(returnFocusToTranscriptViewport).toHaveBeenCalledOnce();
         await hook.unmount();
+        await home.dispose();
         },
     );
 
