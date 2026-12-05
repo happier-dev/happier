@@ -19,6 +19,7 @@ import { StepMotionStage } from '@/components/ui/motion/stepMotion/StepMotionSta
 import { StepMotionLayer } from '@/components/ui/motion/stepMotion/StepMotionLayer';
 import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePostAuthLanding';
 import { isHomeArrivalMotionPending, isHomeArrivalSettled } from '@/components/hub/homeArrival';
+import { saveHomeHubLayoutWarmCache } from '@/sync/domains/state/warmCachePersistence';
 import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
@@ -92,25 +93,29 @@ describe('Home Loading at the RN-web layout boundary', () => {
         { delay: 100, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: false, reachability: true },
         { delay: 100, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: false },
         { delay: 100, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: false, arrival: true },
+        { delay: 600, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: false, warmLayout: true },
         { delay: 600, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: false },
         { delay: 600, layoutAt: 400, placement: 'corner' as const, coldProfile: false, emptySessions: false },
         { delay: 600, layoutAt: 400, placement: 'side' as const, coldProfile: false, emptySessions: false },
         { delay: 600, layoutAt: 400, placement: 'side' as const, coldProfile: true, emptySessions: false },
         { delay: 600, layoutAt: 0, placement: 'corner' as const, coldProfile: false, emptySessions: true },
     ])(
-        'waits $delay ms for the $placement Home layout, receiving positive pane geometry at $layoutAt ms (cold Profile $coldProfile, empty Sessions $emptySessions, first arrival $arrival, curtain reachability $reachability)', async ({ delay, layoutAt, placement, coldProfile, emptySessions, arrival, reachability }) => {
+        'waits $delay ms for the $placement Home layout, receiving positive pane geometry at $layoutAt ms (cold Profile $coldProfile, empty Sessions $emptySessions, first arrival $arrival, curtain reachability $reachability, warm layout $warmLayout)', async ({ delay, layoutAt, placement, coldProfile, emptySessions, arrival, reachability, warmLayout }) => {
         const machine = createPlainMachineRowFixture({ id: 'loading-dom-machine', accountId: 'loading-dom-account' });
         // This layout test seeds a current list display, not metadata/display backfill.
         const session = createPlainSessionWithDisplayRecordFixture({ id: 'loading-dom-session' });
         const artifact = createHomeHubArtifactHttpBoundary('loading-dom-account', undefined, { machines: [machine] });
-        artifact.seed({ v: 1, order: [], hidden: [], items: [] });
+        const savedLayout = { v: 1 as const, order: [], hidden: [], items: [] };
+        artifact.seed(savedLayout);
         const read = createDeferred<void>();
         const profileRead = createDeferred<void>();
+        const sessionsRead = createDeferred<void>();
         if (!coldProfile) profileRead.resolve();
-        releaseRead = () => { read.resolve(); profileRead.resolve(); };
+        if (!warmLayout) sessionsRead.resolve();
+        releaseRead = () => { read.resolve(); profileRead.resolve(); sessionsRead.resolve(); };
         let layoutReads = 0;
         connection = await restoreServerAccountForTest({
-            serverUrl: `https://home-loading-dom-${placement}-${delay}-${coldProfile}-${emptySessions}-${Boolean(arrival)}.test`, accountId: 'loading-dom-account',
+            serverUrl: `https://home-loading-dom-${placement}-${delay}-${coldProfile}-${emptySessions}-${Boolean(arrival)}-${Boolean(warmLayout)}.test`, accountId: 'loading-dom-account',
             request: async (url, init) => {
                 const path = new URL(String(url)).pathname;
                 if (path === '/v1/account/profile') await profileRead.promise;
@@ -118,8 +123,15 @@ describe('Home Loading at the RN-web layout boundary', () => {
                     content: { t: 'plain', v: { homeAtmosphere: { ...DEFAULT_HOME_ATMOSPHERE,
                         planet: { ...DEFAULT_HOME_ATMOSPHERE.planet, placement } } } } });
                 if (path === '/v1/kv') return Response.json({ items: [] });
-                if (path === '/v1/machines') return Response.json([machine]);
-                if (path === '/v2/sessions/active' || path === '/v2/sessions') return Response.json({ sessions: emptySessions ? [] : [session], next: null, hasNext: false });
+                if (path === '/v1/machines') {
+                    await sessionsRead.promise;
+                    return Response.json([machine]);
+                }
+                if (path === '/v2/sessions/active' || path === '/v2/sessions') {
+                    await sessionsRead.promise;
+                    return Response.json({ sessions: emptySessions ? [] : [session], next: null, hasNext: false });
+                }
+                if (warmLayout && path === '/v2/sessions/query') await sessionsRead.promise;
                 if (path === '/v2/sessions/read-batch') return null;
                 if (path === '/v2/sessions/loading-dom-session') return Response.json({ session });
                 const machineResponse = createPlainMachineReadHttpResponseFixture(path, init, 'loading-dom-account');
@@ -148,7 +160,9 @@ describe('Home Loading at the RN-web layout boundary', () => {
                 row.type === 'session' && row.sessionId === session.id)).toBe(true);
             expect(storage.getState().machineListByServerId[connection!.serverId]?.length).toBe(1);
         };
-        if (!coldProfile) await vi.waitFor(sessionsReady);
+        if (!coldProfile && !warmLayout) await vi.waitFor(sessionsReady);
+        if (warmLayout) await saveHomeHubLayoutWarmCache(connection.serverId, 'loading-dom-account',
+            { headerVersion: 1, bodyVersion: 1, layout: savedLayout }, () => true);
 
         // jsdom has no layout engine. Supply only OS/browser geometry and observer
         // delivery; real RNW View -> UIManager -> onLayout -> HomeHub stays intact.
@@ -286,6 +300,39 @@ describe('Home Loading at the RN-web layout boundary', () => {
             expect(guidanceKinds[0]).toBe('loading');
             expect(guidanceKinds).not.toContain('start_daemon');
             expect(guidanceKinds.at(-1)).toBe('create_session');
+        }
+        if (warmLayout) {
+            const deliverLayout = async () => {
+                await act(async () => {
+                    for (const record of observers) record.callback([...record.targets].map(target => ({ target }) as ResizeObserverEntry), {} as ResizeObserver);
+                    await new Promise<void>(resolve => setTimeout(resolve, 0));
+                });
+            };
+            await deliverLayout();
+            const cachedHero = find('home-hero');
+            const customize = find('home-hub.customize');
+            expect(cachedHero).not.toBeNull();
+            expect(customize?.closest('[inert]')).not.toBeNull();
+            expect(layoutReads).toBeGreaterThan(0);
+            let earlyPlanet = false;
+            await frames(delay, () => { earlyPlanet ||= find('home-planet') !== null; });
+            await act(async () => read.resolve());
+            await flushHookEffects({ cycles: 20, turns: 2 });
+            expect(guidanceKinds.at(-1)).toBe('loading');
+            const duringGuidance = find('home-hero') === cachedHero && find('home-hub.customize') === customize;
+            expect.soft(duringGuidance, 'Artifact reconciliation must keep the painted Home DOM').toBe(true);
+            expect.soft(customize?.closest('[inert]')).not.toBeNull();
+            expect.soft(earlyPlanet, 'The display-only Home does not start its live animation').toBe(false);
+            await act(async () => { sessionsRead.resolve(); });
+            await vi.waitFor(sessionsReady);
+            await flushHookEffects({ cycles: 20, turns: 2 });
+            expect(find('home-hero')).toBe(cachedHero);
+            expect(find('home-hub.customize')).toBe(customize);
+            expect(customize?.closest('[inert]')).toBeNull();
+            await deliverLayout();
+            await frames(64, () => {});
+            expect(find('home-planet')).not.toBeNull();
+            return;
         }
         expect(find('bootstrap-bypassed')).not.toBeNull();
         expect(find('home-hub.loading')).not.toBeNull();

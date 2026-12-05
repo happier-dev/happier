@@ -67,6 +67,8 @@ import { HomeBotFaces } from './HomeBotFaces';
 import { readHomeHubCardSizeV1, type HomeHubSection } from './layout/homeHubLayout';
 import { HubSectionMenu } from './layout/HubSectionMenu';
 import { useHomeHubLayout, type HomeHubLayout } from './layout/useHomeHubLayout';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
 import { WorkspaceLocalChromeContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -121,6 +123,7 @@ const HOME_LOOK_TARGET: LookTarget = Object.freeze({ surface: 'home' });
 
 /** Home has no Session of its own: a Session input there is chosen, never borrowed from the page. */
 const HOME_CONTEXT: WidgetSurfaceContext = Object.freeze({});
+const isWorkspaceInputPending = (workspace: WorkspaceNavigationContextValue | null) => workspace?.inputPending === true;
 
 type SlotProps = Readonly<{
     index: number;
@@ -467,7 +470,8 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
     const guidance = { ...observedGuidance, kind: useHomeHubGuidanceKind(observedGuidance.kind, homeUnavailable, machineSetupOpen) };
     const greeting = useReturningGreeting();
     const title = useHomeGreeting();
-    const prepainting = React.useContext(WorkspaceLocalChromeContext) !== null;
+    const localChrome = React.useContext(WorkspaceLocalChromeContext);
+    const prepainting = localChrome !== null;
     const layout = useHomeHubLayout(prepainting);
     const topLevelIds = layout.order;
     const [customizeOpen, setCustomizeOpen] = React.useState(false);
@@ -487,8 +491,6 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
         listRef.current?.scrollTo({ y: 0, animated: false });
         setCustomizeOpen(true);
     }, []);
-    // Settings › Appearance asks Home to open its own Customize rather than mounting a second editor.
-    React.useEffect(() => subscribeHomeCustomizeRequest(openCustomize), [openCustomize]);
     // Widget bodies can load declarations and start plugin execution. Their frames keep their
     // place until the measured scroll viewport reaches them. Each card subscribes on its own.
     const initialViewportHeight = useWindowDimensions().height;
@@ -521,8 +523,25 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
     // yet, Home itself is shown and its widgets carry the first steps (58d AF1).
     const guidanceIsHome = isSessionGettingStartedGuidanceHome(guidance.kind);
     const hasLocalLayout = layout.preview && layout.hasSnapshot;
-    const hubShown = hasLocalLayout || (guidance.kind !== 'loading' && !guidanceIsHome);
-    useCurrentUiContextLocalCommands(!prepainting && !layout.preview && focused && accountScope && hubShown ? [{
+    const home = useActiveServerSnapshot();
+    const accountId = localChrome?.profileId ?? (accountScope?.serverId === home.serverId ? accountScope.accountId : null);
+    const frameKey = accountId ? JSON.stringify([home.serverId, home.serverUrl, home.generation, accountId]) : null;
+    const paintedWarmFrame = React.useRef<string | null>(null);
+    // The verified Artifact can arrive before live Sessions guidance. Keep the
+    // already measured Home frame in that interval, with input still pending.
+    const guidancePending = guidance.kind === 'loading';
+    const retainWarmFrame = layout.hasSnapshot && guidancePending && frameKey !== null && paintedWarmFrame.current === frameKey;
+    React.useLayoutEffect(() => {
+        if (hasLocalLayout) paintedWarmFrame.current = frameKey;
+        else if (!retainWarmFrame) paintedWarmFrame.current = null;
+    }, [frameKey, hasLocalLayout, retainWarmFrame]);
+    const warmFrame = hasLocalLayout || retainWarmFrame;
+    const workspacePending = useOptionalWorkspaceNavigation(isWorkspaceInputPending);
+    const layoutPending = workspacePending || prepainting || layout.preview || retainWarmFrame;
+    // Settings › Appearance asks Home to open its own Customize.
+    React.useEffect(() => layoutPending ? undefined : subscribeHomeCustomizeRequest(openCustomize), [layoutPending, openCustomize]);
+    const hubShown = warmFrame || (!guidancePending && !guidanceIsHome);
+    useCurrentUiContextLocalCommands(!layoutPending && focused && accountScope && hubShown ? [{
         key: `${accountScope.serverId}:${accountScope.accountId}:home-customize`,
         title: `${t(customizeOpen ? 'common.done' : 'homeIndex.customize')}: ${t('common.home')}`,
         invoke: customizeOpen ? closeCustomize : openCustomize,
@@ -560,12 +579,12 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
     const planetPane = React.useMemo(() => ({ width: heroFrame.pane.width,
         height: homePlanetDrawnHeight(heroFrame.pane.height, planetFadeTo !== undefined
             ? { to: planetFadeTo } : undefined) }), [heroFrame.pane.height, heroFrame.pane.width, planetFadeTo]);
-    const homeLoading = (!hasLocalLayout && guidance.kind === 'loading') || (!guidanceIsHome && !layout.hasSnapshot && layout.status === 'loading');
+    const homeLoading = (!warmFrame && guidancePending) || (!guidanceIsHome && !layout.hasSnapshot && layout.status === 'loading');
     const homeCovered = usePersonalHomeBootstrapCovered();
     const firstArrival = useHomeGlyphArrival();
     const arrivalMotionPending = React.useSyncExternalStore(subscribeHomeArrival, isHomeArrivalMotionPending, isHomeArrivalMotionPending);
     const arrivalPresented = focused && presented && !homeCovered;
-    const readyForArrival = !prepainting && !layout.preview && arrivalPresented && !arrivalMotionPending && firstArrival === null && !homeUnavailable && !homeLoading
+    const readyForArrival = !layoutPending && arrivalPresented && !arrivalMotionPending && firstArrival === null && !homeUnavailable && !homeLoading
         && (guidanceIsHome || layout.hasSnapshot);
     React.useLayoutEffect(() => {
         if (!readyForArrival) return;
@@ -607,8 +626,8 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
     React.useLayoutEffect(() => {
         if (hubShown && layout.hasSnapshot && showBelowHeroSections) setBelowHeroSectionsAdmitted(true);
     }, [hubShown, layout.hasSnapshot, showBelowHeroSections]);
-    useLaunchCurtainHold(arrivalPresented && !homeUnavailable && !homeArrived && !hasLocalLayout);
-    useMarkLaunchDestinationBodyMounted(focused && presented && (homeCovered || homeUnavailable || homeArrived || hasLocalLayout), launchPathname);
+    useLaunchCurtainHold(arrivalPresented && !homeUnavailable && !homeArrived && !warmFrame);
+    useMarkLaunchDestinationBodyMounted(focused && presented && (homeCovered || homeUnavailable || homeArrived || warmFrame), launchPathname);
     const homeReport = React.useMemo(() => ({ waiting: homeLoading, target: momentTarget, drawn: homePlanetDrawn }),
         [homeLoading, homePlanetDrawn, momentTarget]);
     const loadingMoment = useHomeLoadingMoment({
@@ -631,7 +650,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
         </GlassEnvironmentHold>
     );
     useVoiceBriefHomeRequest({
-        available: !prepainting && !layout.preview && focused && hubShown,
+        available: !layoutPending && focused && hubShown,
         // Keep the greeting and its current Inbox preview visible while the brief loads.
         onOpen: () => {
             // The brief opens under the greeting (lab B1); bring the head of the page into view, as Customize does.
@@ -639,16 +658,16 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
             React.startTransition(() => setBriefOpen(true));
         },
     });
-    const surface = React.useMemo(() => accountScope && !layout.preview
-        ? { ...accountScope, owner: { kind: 'home' as const } } : null, [accountScope, layout.preview]);
+    const surface = React.useMemo(() => accountScope && !layoutPending
+        ? { ...accountScope, owner: { kind: 'home' as const } } : null, [accountScope, layoutPending]);
     const movement = useWidgetMovementAdmission(focused ? surface : null, layout.sections);
     const groupOperations = useHomeWidgetGroupOperations(layout);
     const arrivals = useWidgetGroupMembershipArrivals(layout.items);
     const admitWidgetMovement = movement.admit;
-    const widgetDrag = React.useMemo(() => accountScope && focused && layout.status === 'ready' && !layout.preview && hubShown ? {
+    const widgetDrag = React.useMemo(() => accountScope && focused && layout.status === 'ready' && !layoutPending && hubShown ? {
             scope: accountScope, admitWidgetMovement,
             isCurrent: () => { const current = getActiveServerAccountScope(); return current?.serverId === accountScope.serverId && current.accountId === accountScope.accountId; },
-        } : null, [accountScope, focused, layout.status, layout.preview, hubShown, admitWidgetMovement]);
+        } : null, [accountScope, focused, layout.status, layoutPending, hubShown, admitWidgetMovement]);
     const homeDrop = useSessionSurfaceEntityDrag(widgetDrag && surface ? { ...widgetDrag, title: t('common.home'), getItem: () => null,
         target: { acceptedKinds: ['session-board-item', 'companion-item', 'home-section', 'work-board-widget', 'widget-area-instance', 'widget-layout-group'],
             listDestinations: () => [{ destination: { index: 0 }, label: t('widgetFrame.moveIntoGroupNamed', { group: t('common.home') }), group: t('common.home') }],
@@ -674,7 +693,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
             </HomeReachabilityGate>
         );
     }
-    if (guidanceIsHome && !hasLocalLayout) {
+    if (guidanceIsHome && !warmFrame) {
         // The guidance is Home here, so Home's own ask for a name sits beneath it.
         return framed(<SessionGettingStartedGuidance variant="primaryPane" accessory={HOME_GUIDANCE_ACCESSORY} />);
     }
@@ -773,10 +792,10 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
             ) : null}
             <View ref={heroFrame.paneRef} style={styles.pane} onLayout={heroFrame.measure}
                 onTouchEnd={onFieldTap} collapsable={false}
-                pointerEvents={layout.preview ? 'none' : 'auto'}
-                accessibilityElementsHidden={layout.preview}
-                importantForAccessibility={layout.preview ? 'no-hide-descendants' : 'auto'}
-                {...(Platform.OS === 'web' && layout.preview ? { inert: true } : {})}>
+                pointerEvents={layoutPending ? 'none' : 'auto'}
+                accessibilityElementsHidden={layoutPending}
+                importantForAccessibility={layoutPending ? 'no-hide-descendants' : 'auto'}
+                {...(Platform.OS === 'web' && layoutPending ? { inert: true } : {})}>
                 <ItemList
                     ref={homeListRef}
                     innerViewRef={contentRef as React.RefObject<View>}
@@ -787,7 +806,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
                     onContentSizeChange={tracker.onContentSizeChange}
                     scrollEventThrottle={16}
                 >
-                    {!launchCurtain && (
+                    {!launchCurtain && !layoutPending && (
                         <HomePlanet key="atmosphere" pane={heroFrame.pane.width > 0 ? heroFrame.pane : hubPane}
                             intensity={atmosphere.planet.intensity} digits={atmosphere.planet.digits}
                             theme={homeTheme} phone={phone} hero={heroFrame.hero}
@@ -802,7 +821,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname }: Re
                             answerFinishes={planetSource && isAtmosphereMomentOn(atmosphere.moments, 'sessionFinished')} focused={focused} />
                     )}
                     {heroActive ? <React.Fragment key="header">
-                    {planetSource && planetGeometry ? (
+                    {!layoutPending && planetSource && planetGeometry ? (
                         // Home's Bots as moons round the planet (plan U3): above the planet, under the hero.
                         <HomeBotMoons planet={planetGeometry} width={heroFrame.pane.width}
                             height={homePlanetDrawnHeight(heroFrame.pane.height, planetFade)} phone={phone}
