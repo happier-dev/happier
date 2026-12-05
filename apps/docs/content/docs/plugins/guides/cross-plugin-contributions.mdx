@@ -160,12 +160,12 @@ source's own evidence store and let the finite Actions read them.
 On matching 0.3 development builds, declare `changeResourceRef` as a dynamic
 Resource with daemon execution and `scope: 'surface'`. In
 `createProducer({ context })`, narrow `context` to its surface arm and parse
-`context.launchInput` as the selected List or Detail input. Observe committed
-changes for that database target and the selected record, when present. Call
-`invalidate` when that evidence changes and dispose the observer when the
-host closes the demand. Workbench rereads the selected Action on invalidation.
-Keep the finding payload in the finite Action result. Sources with static
-Resources still support finite reads and manual Refresh.
+`context.launchInput` with the List input schema. Observe committed changes
+for that database target. Call `invalidate` when its evidence changes and
+dispose the observer when the host closes the demand. Workbench uses one watch
+to refresh the list and any open finding. Keep the finding payload in the
+finite Action result. Sources with static Resources use manual Refresh for the
+same reads.
 
 ### Machine access descriptors in 0.3 development source
 

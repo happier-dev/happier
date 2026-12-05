@@ -8939,8 +8939,9 @@ The 0.3 development Workbench follows a selected Insight source's declared
 `changeResourceRef` through the same signed Resource continuation. The selected
 Action input and mounted contribution custody travel in the sealed requester
 invocation. The daemon admits the exact installed contribution and Resource,
-then opens its existing daemon dynamic producer with the selected List or
-Detail input as the surface `launchInput`. An invalidation rereads that Action.
+then opens its existing daemon dynamic producer with the selected List input
+as the surface `launchInput`. An invalidation or manual Refresh rereads the
+list and any open finding through their existing selections.
 Closing the surface or retiring the source occurrence disposes the admitted
 producer. The finite Action remains the owner of the finding result.
 
@@ -15494,6 +15495,11 @@ the settlement projections and translation types from
 `@happier-dev/plugin-ui/actionSettlement`. This entry has no React or host
 context dependency. Mounted surfaces use `useExecutePluginAction` through the
 Plugin UI host API, which shares the same settlement projection.
+
+Portable Workbench controllers import `HostDatabaseActivityResource` and
+`HostDatabaseLastLook` as types from `@happier-dev/plugin-ui/databaseWorkbench`.
+The mounted host owns Activity demand and the viewer's device-local Last Look
+comparison. This entry carries those types without loading React or host context.
 
 `Action.Failure` accepts a Plugin UI execution from `useExecutePluginAction` or
 `projectPluginActionControlExecutionV1`. It uses the host presenter for the

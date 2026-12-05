@@ -118,16 +118,17 @@ function useSourceRead<TResult>(source: Source, operation: PluginUiTargetedContr
             if (!signal.aborted) setState({ kind: 'failed', error });
           } finally { reading = false; }
         };
+        const refreshRead = () => {
+          void read();
+          if (operation === source.list) invalidateDetail.current?.();
+        };
         if (operation === source.list) {
           try {
             // One source-level watch covers its list and selected finding.
             subscription = await host.watchResource(source.changeResource, event => {
               if (signal.aborted) return;
               if (event.kind === 'invalidated') {
-                if (subscription) {
-                  void read();
-                  invalidateDetail.current?.();
-                }
+                if (subscription) refreshRead();
               } else if (event.kind === 'error') {
                 retire(new PluginError({
                   code: event.code,
@@ -141,7 +142,7 @@ function useSourceRead<TResult>(source: Source, operation: PluginUiTargetedContr
             if (signal.aborted) return;
           }
         }
-        readCurrent.current = () => { void read(); };
+        readCurrent.current = refreshRead;
         await read();
       } catch (error) {
         if (!signal.aborted) setState({ kind: 'failed', error });

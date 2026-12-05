@@ -850,6 +850,7 @@ describe('Database Insights surfaces', () => {
       coverage: { status: 'complete' }, summary: { records: 1 },
     };
     let findingTitle = 'Repeated query';
+    let exercise = 'Open the project reports page once.';
     const productionSource = { kind: 'environment', serverId: scope.workspace.serverId, environmentId: 'production' } as const;
     const capture = watchKind === 'production' ? { verification: {
       observationKey: 'request',
@@ -868,7 +869,7 @@ describe('Database Insights surfaces', () => {
       if (call.selectedActionInput?.operation.role === 'detail') {
         return projectNativeJsonValueForTransport({ ok: true, finding: {
           ...observation, ...capture, title: 'Repeated query', normalizedShape: LINES,
-          exercise: 'Open the project reports page once.',
+          exercise,
         } });
       }
       return projectNativeJsonValueForTransport({
@@ -999,13 +1000,15 @@ describe('Database Insights surfaces', () => {
 
       const selections = pick.mock.calls.length;
       const readsBefore = sourceRead.mock.calls.length;
+      exercise = 'Open the updated reports page.';
       if (watchKind === 'live' || watchKind === 'delayed') {
         await act(async () => { page.invalidateResource({ pluginId: contributorPluginId, localId: 'changes' }, `sha256:${'b'.repeat(64)}`); });
       } else {
         await page.press(await page.getByRole('button', { name: 'Refresh' }));
       }
       await settle();
-      const reads = readsBefore + (watchKind === 'live' || watchKind === 'delayed' ? 2 : 1);
+      expect(await page.queryByText(exercise)).toBeTruthy();
+      const reads = readsBefore + 2;
       expect(sourceRead).toHaveBeenCalledTimes(reads);
       expect(pick).toHaveBeenCalledTimes(selections);
       await act(async () => { await page.updateSurface({ ...current, targetedContributions: { target, points: [] } }); });
