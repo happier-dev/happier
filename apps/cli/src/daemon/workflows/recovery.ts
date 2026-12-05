@@ -16,7 +16,7 @@ import {
 import type { WorkflowRunStorageOperation } from './workflowRunStorageClient';
 import { isWorkflowJsonObject } from './input';
 import { createWorkflowRunReviewEntryNotificationHandler } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
-import { DurableWorkflowCoordinatorStore } from './production';
+import { DurableWorkflowCoordinatorStore, projectWorkflowRuntimeIssueFact } from './production';
 import { logger } from '@/ui/logger';
 import { readWorkflowProjectSetupConsentHold, readWorkflowSessionReplyFailureCode } from './stepExecution';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -399,8 +399,11 @@ export function createWorkflowInvocationRecoveryFactWriter(params: Readonly<{
         ...(observation.kind !== 'unresolved' && observation.usage ? { usage: observation.usage } : {}),
         ...(observation.kind !== 'completed' && observation.code ? { reason: observation.code,
           ...(observation.kind === 'failed' && observation.failureCause ? { failureCause: observation.failureCause } : {}),
-          ...((observation.kind === 'failed' || observation.kind === 'needs_attention') && observation.runtimeIssueV1 ? { runtimeIssueV1: observation.runtimeIssueV1 } : {}),
-          ...((observation.kind === 'failed' || observation.kind === 'needs_attention') && observation.message !== undefined ? { reasonMessage: observation.message } : {}) } : {}),
+          ...((observation.kind === 'failed' || observation.kind === 'needs_attention') && observation.runtimeIssueV1
+            ? projectWorkflowRuntimeIssueFact(observation.runtimeIssueV1, observation.message)
+            : (observation.kind === 'failed' || observation.kind === 'needs_attention') && observation.message !== undefined
+              ? { reasonMessage: observation.message }
+              : {}) } : {}),
       }, { previousLifecycle: currentLifecycle, lifecycle, observedAtMs: Date.now() }),
       // Loss replaces the active reason code, not its retained diagnostic context.
       ...(lostActionOperation ? { reason: { ...progress.reason, code: LOST_ACTION_OPERATION_CODE } } : {}),

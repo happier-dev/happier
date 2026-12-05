@@ -238,6 +238,18 @@ type PersistedInvocation = Readonly<{
 type WorkflowInvocationIntent = Parameters<WorkflowCoordinatorStore['ensureIntent']>[0];
 
 /** Internal durable row owner, exported only so its persistence concurrency contract can be tested at the real boundary. */
+/** Canonical Workflow runtime-issue projection shared by live commits and durable recovery. */
+export function projectWorkflowRuntimeIssueFact(
+  runtimeIssueV1: Parameters<typeof projectRuntimeIssueForServer>[0],
+  reasonMessage?: string,
+): Readonly<{ runtimeIssueV1: ReturnType<typeof projectRuntimeIssueForServer>; reasonMessage?: string }> {
+  const projected = projectRuntimeIssueForServer(runtimeIssueV1);
+  return {
+    runtimeIssueV1: projected,
+    ...(reasonMessage === undefined ? {} : { reasonMessage: projected.sanitizedPreview ?? 'Agent runtime failed.' }),
+  };
+}
+
 export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore {
   private lastDiscussionRoundProgress: WorkflowDiscussionRoundProgressV1 | undefined;
   private cachedDiscussionRoundProgress: WorkflowDiscussionRoundProgressV1 | undefined;
@@ -958,9 +970,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       if (fact.lifecycle !== lifecycle) fact = { ...fact, lifecycle };
     }
     if (fact.runtimeIssueV1) {
-      const runtimeIssueV1 = projectRuntimeIssueForServer(fact.runtimeIssueV1);
-      fact = { ...fact, runtimeIssueV1, ...(fact.reasonMessage === undefined ? {}
-        : { reasonMessage: runtimeIssueV1.sanitizedPreview ?? 'Agent runtime failed.' }) };
+      fact = { ...fact, ...projectWorkflowRuntimeIssueFact(fact.runtimeIssueV1, fact.reasonMessage) };
     }
     const { key: _key, lifecycle: _lifecycle, review, advanceFrontierTo, ...ownedFact } = fact;
     const { reason: _reason, reasonMessage: _reasonMessage, reasonDetails: _reasonDetails, failureCause: _failureCause, runtimeIssueV1: _runtimeIssueV1, ...withoutInvalidResultReason } = ownedFact;
