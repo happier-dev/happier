@@ -45,12 +45,16 @@ function inferWorkspaceRootFromDetectedProjectPath(sourcePath: string): string |
     return workspaceRoot || (normalized.startsWith('/') ? '/' : null);
 }
 
-// Same normalization as path inference, so both forms of one workspace compare equal.
+// Keep the daemon's native separators (so it matches roots stored by the workspace picker) and only
+// drop trailing separators, never the one that makes a filesystem root (`/`, `C:\`) absolute.
 function normalizeExplicitWorkspaceRoot(raw: unknown): string {
     if (typeof raw !== 'string') return '';
-    const normalized = raw.trim().replace(/\\/g, '/');
-    const stripped = normalized.replace(/\/+$/, '');
-    return stripped || (normalized.startsWith('/') ? '/' : '');
+    const trimmed = raw.trim();
+    const stripped = trimmed.replace(/[\\/]+$/, '');
+    if (stripped === trimmed) return trimmed;
+    if (stripped === '') return trimmed.charAt(0);
+    if (/^[A-Za-z]:$/.test(stripped)) return stripped + trimmed.charAt(stripped.length);
+    return stripped;
 }
 
 function buildBindingTargetFromDetected(params: Readonly<{
