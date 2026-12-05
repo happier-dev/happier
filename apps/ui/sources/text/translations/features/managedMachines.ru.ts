@@ -101,8 +101,8 @@ export const managedMachines: ManagedMachinesTranslations = {
     },
     managedMachines: {
         prewarm: {
-            title: "Запускать песочницу до отправки",
-            description: "Песочница запускается сразу после выбора. Провайдер может начать списывать средства до отправки сообщения.",
+            title: "Запускать до отправки",
+            description: ({ provider }: { provider: string }) => `Запускается сразу, чтобы первое сообщение не ждало. ${provider} может начать списывать средства до отправки.`,
             finished: "Песочница запущена",
             cleanupFailed: "Не удалось очистить песочницу. Проверьте её в разделе «Машины».",
         },
@@ -285,6 +285,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             notLinux: "Этот образ не Linux, поэтому у Happier не может быть там своего пользователя. Выберите образ Linux, чтобы он его получил и чтобы задать доступ администратора.",
             runsInSandbox: "Happier работает внутри этой машины",
             runsInSandboxDescription: "Как собственный процесс. Отдельный пользователь не создаётся.",
+            runsInSandboxFact: "Happier работает внутри как собственный процесс",
             receiptYourAccount: "Ваша учётная запись",
             receiptSandbox: "Собственный процесс",
         },

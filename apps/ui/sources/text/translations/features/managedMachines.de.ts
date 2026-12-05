@@ -101,8 +101,8 @@ export const managedMachines: ManagedMachinesTranslations = {
     },
     managedMachines: {
         prewarm: {
-            title: "Sandbox vor dem Senden starten",
-            description: "Diese Sandbox startet sofort nach der Auswahl. Schon vor dem Senden können Anbieterkosten entstehen.",
+            title: "Vor dem Senden starten",
+            description: ({ provider }: { provider: string }) => `Sie startet jetzt, damit deine erste Nachricht nicht warten muss. ${provider} kann schon vor dem Senden abrechnen.`,
             finished: "Sandbox ist gestartet",
             cleanupFailed: "Die Sandbox konnte nicht bereinigt werden. Du findest sie unter Maschinen.",
         },
@@ -285,6 +285,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             notLinux: "Dieses Image ist kein Linux, daher kann Happier dort keinen eigenen Benutzer haben. Wähle ein Linux-Image, um ihm einen zu geben und den Administratorzugriff festzulegen.",
             runsInSandbox: "Happier läuft auf dieser Maschine",
             runsInSandboxDescription: "Als eigener Prozess. Es wird kein eigener Benutzer angelegt.",
+            runsInSandboxFact: "Happier läuft darin als eigener Prozess",
             receiptYourAccount: "Dein Konto",
             receiptSandbox: "Eigener Prozess",
         },

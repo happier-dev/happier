@@ -101,8 +101,8 @@ export const managedMachines: ManagedMachinesTranslations = {
     },
     managedMachines: {
         prewarm: {
-            title: "送信前にサンドボックスを起動",
-            description: "このサンドボックスを選択するとすぐに起動し、送信前にプロバイダーの料金が発生する場合があります。",
+            title: "送信前に起動",
+            description: ({ provider }: { provider: string }) => `今すぐ起動するので、最初のメッセージを待たせません。送信前に${provider}の料金が発生する場合があります。`,
             finished: "サンドボックスが起動しました",
             cleanupFailed: "サンドボックスをクリーンアップできませんでした。「マシン」で確認できます。",
         },
@@ -285,6 +285,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             notLinux: "このイメージは Linux ではないため、Happier はそこに専用ユーザーを持てません。専用ユーザーと管理者アクセスを設定するには Linux イメージを選んでください。",
             runsInSandbox: "Happier はこのマシン内で動作します",
             runsInSandboxDescription: "独自のプロセスとして動作します。別ユーザーは作成されません。",
+            runsInSandboxFact: "Happier はその中で独自のプロセスとして動作します",
             receiptYourAccount: "あなたのアカウント",
             receiptSandbox: "独自のプロセス",
         },

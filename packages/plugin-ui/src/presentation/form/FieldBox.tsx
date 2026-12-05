@@ -124,7 +124,7 @@ export type HappierFieldBoxLabel = Readonly<{
    * The value grows to fill its box and shrinks (cut with an ellipsis) when the box is full; its basis is
    * its own text, so a box sized to its content (`column`, `content`) is as wide as the value needs.
    */
-  style: Readonly<{ flexGrow: 1; flexShrink: 1; flexBasis: 'auto'; color: string; fontSize: number; lineHeight: number }>;
+  style: Readonly<{ flexGrow: 1; flexShrink: 1; flexBasis: 'auto'; color: string; fontSize: number; lineHeight: number; fontFamily?: string }>;
 }>;
 
 /**
@@ -136,6 +136,11 @@ export function resolveHappierFieldBoxLabel(input: Readonly<{
   value: string | null | undefined;
   placeholder: string;
   colors: Pick<HappierFieldBoxColors, 'valueColor' | 'placeholderColor'>;
+  /**
+   * The host's regular face, as a text field's value takes it: a plugin-ui adapter whose text host sets no face of
+   * its own passes it, so a select's value and a text field's value read in one face (the box sets the size).
+   */
+  face?: string;
 }>): HappierFieldBoxLabel {
   const chosen = typeof input.value === 'string' && input.value.length > 0 ? input.value : null;
   return {
@@ -148,6 +153,7 @@ export function resolveHappierFieldBoxLabel(input: Readonly<{
       color: chosen === null ? input.colors.placeholderColor : input.colors.valueColor,
       fontSize: HAPPIER_FIELD_BOX_METRICS.fontSizePx,
       lineHeight: HAPPIER_FIELD_BOX_METRICS.lineHeightPx,
+      ...(input.face === undefined ? {} : { fontFamily: input.face }),
     },
   };
 }

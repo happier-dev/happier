@@ -289,6 +289,8 @@ export type HomeTokenInformationProps = Readonly<{
       machineName: string;
       canControlPower: boolean;
     }
+  /** A one-off machine the Home creates, wakes and stops for a Session (lab machine-pick-1204 o-2cloud). */
+  | { purpose: 'oneOffMachine'; machineName: string }
   /** A platform deploy token: the Home reads it to deploy, so the block says it is not end-to-end encrypted. */
   | { purpose: 'deploy' }
 )>;
@@ -308,9 +310,11 @@ export function HomeTokenInformation(
   const home = props.offer.homeName;
   const usedFor = props.purpose === 'deploy'
     ? t(`${T}.usedFor.deploy`, 'deploys to {provider}, even when your devices are off', { provider: props.providerName })
-    : props.canControlPower
-      ? t(`${T}.usedFor.power`, 'start, reboot and checks for {machine}', { machine: props.machineName })
-      : t(`${T}.usedFor.checks`, 'checks for {machine}', { machine: props.machineName });
+    : props.purpose === 'oneOffMachine'
+      ? t(`${T}.usedFor.oneOff`, 'create, wake and stop {machine}', { machine: props.machineName })
+      : props.canControlPower
+        ? t(`${T}.usedFor.power`, 'start, reboot and checks for {machine}', { machine: props.machineName })
+        : t(`${T}.usedFor.checks`, 'checks for {machine}', { machine: props.machineName });
   return (
     <HappierDecisionBlock
       frame="quiet"

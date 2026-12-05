@@ -426,6 +426,14 @@ describe('Looked after by', () => {
     view.unmount();
   });
 
+  it('a one-off machine\'s token says the Home creates, wakes and stops it (lab machine-pick-1204 o-2cloud)', () => {
+    const view = mount(<HomeTokenInformation offer={SELF_HOSTED} providerName="Vercel" purpose="oneOffMachine" machineName="docs-preview-box" />);
+    const block = view.container.querySelector('[data-testid="home-token-information"]')!;
+    expect(block.textContent).toContain('create, wake and stop docs-preview-box');
+    expect(block.textContent).not.toContain('reboot');
+    view.unmount();
+  });
+
   it('token information is information only: the Home, the provider, what it is used for, no switch', () => {
     const view = mount(<HomeTokenInformation offer={PRO_TWO_USED} providerName="Hetzner" machineName="vps-1" canControlPower />);
     const block = view.container.querySelector('[data-testid="home-token-information"]')!;

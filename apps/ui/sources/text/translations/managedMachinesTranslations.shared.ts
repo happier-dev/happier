@@ -109,8 +109,8 @@ export const managedMachinesEn = {
     },
     managedMachines: {
         prewarm: {
-            title: "Start sandbox before Send",
-            description: "Selecting this sandbox starts it immediately and may incur provider charges before you send.",
+            title: "Start before Send",
+            description: ({ provider }: { provider: string }) => `It starts now, so your first message doesn’t wait. ${provider} may bill before you send.`,
             finished: "Sandbox finished starting",
             cleanupFailed: "Couldn’t clean up the sandbox. You can check it in Machines.",
         },
@@ -293,6 +293,7 @@ export const managedMachinesEn = {
             notLinux: "This image isn’t Linux, so Happier can’t have its own user there. Choose a Linux image to give it one and to set administrator access.",
             runsInSandbox: "Happier runs inside this machine",
             runsInSandboxDescription: "As its own process. No separate user is set up.",
+            runsInSandboxFact: "Happier runs inside it as its own process",
             receiptYourAccount: "Your account",
             receiptSandbox: "Its own process",
         },

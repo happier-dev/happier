@@ -47,17 +47,23 @@ it('runs a create choice in an empty project picker without writing it into the 
 });
 it('ends each marked account row with its state and closes the menu with the host\'s note (lab o-2acc)', async () => {
     const field = effectiveField({ path: 'account', title: 'Account', widget: 'select', optionsSourceId: 'connected.accounts' });
-    const screen = await renderScreen(<ActionInputFields fields={[field]} input={{ account: 'fathom' }} editable presentMarkedOptions
+    const note = { icon: 'lock', text: 'Its key stays on maya-mbp' } as const;
+    const screen = await renderScreen(<ActionInputFields fields={[field]} input={{ account: 'fathom' }} editable presentMarkedOptions frame="field"
         resolveFieldOptions={() => [{ value: 'fathom', label: 'fathom' }, { value: 'maya', label: 'maya-personal' }]}
         resolveOptionMark={() => <></>}
         resolveOptionStatus={(_field, option) => option.value === 'maya' ? { label: 'Signed out', tone: 'warning' } : { label: 'Connected' }}
-        resolveChoiceFooter={() => <>Its key stays on maya-mbp</>}
+        resolveChoiceFooter={() => note}
+        resolveFieldTestID={() => 'account'}
         onPatch={vi.fn()} />);
     const dropdown: DropdownMenuProps = screen.findByType(DropdownMenu).props;
     const [fathom, maya] = dropdown.items;
     expect(fathom!.rightElement).toBeDefined();
     expect(maya!.accessibilityLabel ?? '').toContain('Signed out');
-    expect(dropdown.footer).toBeDefined();
+    expect(dropdown.footerNote).toEqual(note);
+    // On a flow grid it is a field like its siblings: its label over the box, no settings row around it (lab o-2).
+    expect(dropdown.itemTrigger).toBeUndefined();
+    expect(screen.getTextContent()).toContain('Account');
+    expect(screen.findByTestId('account')?.props.accessibilityLabel).toBe('Account: fathom');
 });
 it('places the resource mode switch last and uses the plugin mark on the choice and selected field', async () => {
     const field = effectiveField({ path: 'worker', title: 'Worker', widget: 'select',

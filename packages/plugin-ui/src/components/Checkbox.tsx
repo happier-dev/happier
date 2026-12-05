@@ -121,7 +121,8 @@ export function Checkbox(props: CheckboxProps): ReactElement {
       ...happierFocusRingStyle({ visible: focused, color: theme.colors.focus }),
     }}>
       <View style={{ width: box, height: box, alignItems: 'center', justifyContent: 'center' }}>{mark}</View>
-      {props.label === undefined ? null : <Text variant="meta" tone="secondary" numberOfLines={1} value={props.label} />}
+      {/* The label reads as the choice it names (lab machine-pick-1204 o-2 "Also save as a preset"): body, in primary ink. */}
+      {props.label === undefined ? null : <Text variant="body" numberOfLines={1} value={props.label} />}
     </View>
   );
   if (props.checked === null) {

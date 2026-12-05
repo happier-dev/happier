@@ -111,8 +111,9 @@ export const PLUGIN = definePlugin({
       inputHints: { fields: [
         { path: 'image', title: label('image'), widget: 'text', required: true, defaultValue: 'vercel/sandbox/universal:latest' },
         { path: 'region', title: label('region'), widget: 'select', required: true, defaultValue: 'iad1',
+          // Each region reads as its place; its code is the fact beside it (Vercel's own region names).
           options: VERCEL_REGIONS
-            .map(value => ({ value, label: value })) },
+            .map(value => ({ value, label: label(`region.${value}`), description: value })) },
         { path: 'vcpus', title: label('vcpus'), widget: 'integer', required: true },
         { path: 'timeoutMs', title: label('timeout'), widget: 'integer', description: label('timeoutDescription') },
         { path: 'snapshotExpirationMs', title: label('snapshotExpiration'), widget: 'integer', required: true, defaultValue: 0, description: label('retentionDescription') },

@@ -578,6 +578,9 @@ describe('managed provisioner credential purposes', () => {
         const { presentConnectSheet } = await import('../../connectedServices/setup/ConnectedServiceSetupModal');
         const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
         const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+        // The configurator's door opens Connect while the purpose has no account to choose (one already connected is chosen in place).
+        if (surface === 'configurator') await answerNativeCatalog(serverId, () => ({ controller, provisioners: [{ ...provisioner,
+            credentialPurposes: provisioner.credentialPurposes!.map(entry => entry.purpose.purpose === cloudPurpose.purpose ? { ...entry, options: [] } : entry) }] }));
         const page = surface === 'setup' ? <></>
             : <ManagedMachineConfigurationView serverId={serverId} provisioner={buildQualifiedPluginContributionKey(contribution)}
                 initialController={controller} initialConnectPurpose={cloudPurpose.purpose} />;
@@ -599,6 +602,21 @@ describe('managed provisioner credential purposes', () => {
         expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(0);
         await screen.unmount();
     });
+    it('chooses an already connected account in place instead of opening Connect over the step (lab o-2)', async () => {
+        const serverId = await setupHome();
+        await answerNativeCatalog(serverId, () => ({ controller, provisioners: [provisioner] }));
+        const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+        const { Modal } = await import('@/modal');
+        const shownBefore = vi.mocked(Modal.show).mock.calls.length;
+        const screen = await renderAccountScreen(<ManagedMachineConfigurationView serverId={serverId}
+            provisioner={buildQualifiedPluginContributionKey(contribution)} initialController={controller}
+            initialConnectPurpose={cloudPurpose.purpose} initialOptionsSelectors={{ cpu: 2 }} />);
+        await waitForHomeGovernance(() => expect(credentialField(screen, cloudPurpose.purpose).props.value).toMatchObject({ accountId: cloud.accountId }));
+        await flushHookEffects();
+        expect(vi.mocked(Modal.show).mock.calls.slice(shownBefore).some(([config]) => config.chrome?.testID === 'connect-sheet')).toBe(false);
+        await screen.unmount();
+    });
+
     it.each([false, true])('connects a declared provisioner purpose to the same draft (credential refresh: %s)', async refreshCredential => {
         const serverId = await setupHome();
         let catalogReads = 0;

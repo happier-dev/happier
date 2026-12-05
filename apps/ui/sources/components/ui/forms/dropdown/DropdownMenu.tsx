@@ -24,7 +24,10 @@ import { KeyHint } from '@/components/ui/keyboard/KeyHint';
 import { useHardwareKeyboard } from '@/components/ui/selectionList/useHardwareKeyboard';
 import { useScrollRectIntoViewRegistry } from '@/components/ui/scroll/useScrollRectIntoView';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Text } from '@/components/ui/text/Text';
+import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
+import { Typography } from '@/constants/Typography';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { iconMatchedSpinnerSize } from '@happier-dev/plugin-ui/presentation';
 import { handleSubmenuBackKey, SUBMENU_POPOVER_GAP_PX, useSubmenuHoverIntent } from '@/components/ui/forms/dropdown/useSubmenuHoverIntent';
@@ -47,6 +50,12 @@ const DROPDOWN_MENU_TRIGGER_GAP_PX = 6;
 export const DESCRIBED_FIELD_MENU_MIN_WIDTH_PX = 440;
 /** A subtitle this short is a fact, not an explanation: it fits a field-width menu row on one line. */
 const SHORT_FIELD_MENU_SUBTITLE_CHARS = 36;
+/**
+ * A field's menu whose rows end in a state ("Connected", "Signed out") or that closes with a note reads a name, its
+ * state and that note on one line each: a narrow field hangs it at least this wide (lab machine-pick-1204 o-2acc, 300).
+ * On a phone it is the screen-wide panel instead of the field's width.
+ */
+export const STATED_FIELD_MENU_MIN_WIDTH_PX = 300;
 
 export type DropdownMenuItem = Readonly<{
     id: string;
@@ -93,6 +102,8 @@ export type DropdownMenuItem = Readonly<{
 }>;
 
 export type DropdownMenuSelection = Readonly<{ anchor: PopoverAnchor }>;
+
+export type DropdownMenuFooterNote = Readonly<{ icon: React.ComponentProps<typeof Icon>['name']; text: string; testID?: string }>;
 
 export type DropdownMenuSubmenu = Readonly<{
     items: ReadonlyArray<DropdownMenuItem>;
@@ -180,6 +191,11 @@ export type DropdownMenuProps = Readonly<{
     testID?: string;
     header?: React.ReactNode;
     footer?: React.ReactNode | ((selection: DropdownMenuSelection) => React.ReactNode);
+    /**
+     * One quiet line under the rows (where an account's key stays), set on the rows' own columns: its glyph in the
+     * row-glyph column, its words just before the row titles, with the rows' own inset around it.
+     */
+    footerNote?: DropdownMenuFooterNote;
     /** Replace rows with a domain chooser inside this menu's existing overlay and dismissal lifecycle. */
     renderContent?: (layout: PopoverRenderProps) => React.ReactNode;
     /**
@@ -432,6 +448,9 @@ export function DropdownMenu(props: DropdownMenuProps) {
     const phone = useDeviceType() === 'phone';
     const fieldAnchored = (Boolean(props.itemTrigger) && pageTrigger === 'field' || Boolean(props.fieldAnchorRef)) && !props.popoverAnchor;
     const phoneField = fieldAnchored && phone && props.popoverPhonePresentation === undefined;
+    const menuItems = props.itemSource?.items ?? props.items;
+    // Rows that end in a state, or a closing note, need room to read on one line (STATED_FIELD_MENU_MIN_WIDTH_PX).
+    const statedFieldMenu = fieldAnchored && (props.footerNote !== undefined || menuItems.some((item) => item.rightElement !== undefined));
     const resolvedAnchorRef = props.popoverAnchorRef ?? (fieldAnchored ? props.fieldAnchorRef ?? fieldBoxRef : anchorRef);
     const selection = React.useMemo<DropdownMenuSelection>(() => ({ anchor: props.popoverAnchor ?? { kind: 'view', ref: resolvedAnchorRef } }),
         [props.popoverAnchor, resolvedAnchorRef]);
@@ -440,12 +459,11 @@ export function DropdownMenu(props: DropdownMenuProps) {
         itemId: string;
         anchorRef: React.RefObject<unknown>;
     } | null>(null);
-    const menuItems = props.itemSource?.items ?? props.items;
     // On a phone every menu is the anchored panel (owner R2): above or below its trigger, spanning the screen
     // less its gutters, with submenus pushing inside it. A desktop width or a side placement left a plain menu
     // narrow, or at the top of the screen beside a trigger near the bottom (NATIVE-SWEEP L10).
     // `anchored` is the plain anchored popover path, which leaves `Popover` without a phone presentation.
-    const requestedPhonePresentation = props.popoverPhonePresentation ?? (phoneField ? 'anchored' : 'panel');
+    const requestedPhonePresentation = props.popoverPhonePresentation ?? (phoneField && !statedFieldMenu ? 'anchored' : 'panel');
     const phonePresentation = requestedPhonePresentation === 'anchored' ? undefined : requestedPhonePresentation;
     const findMenuItem = React.useCallback((id: string) => {
         if (!props.itemSource) return menuItems.find((item) => item.id === id);
@@ -969,8 +987,9 @@ export function DropdownMenu(props: DropdownMenuProps) {
                         web: props.popoverPortalWebTarget ? { target: props.popoverPortalWebTarget } : true,
                         native: true,
                         matchAnchorWidth: matchTriggerWidth,
-                        ...(describedFieldMenu ? { anchoredMinWidth: DESCRIBED_FIELD_MENU_MIN_WIDTH_PX } : {}),
-                        anchorAlign: props.popoverAnchorAlign ?? (describedFieldMenu ? 'auto' : undefined),
+                        ...(describedFieldMenu ? { anchoredMinWidth: DESCRIBED_FIELD_MENU_MIN_WIDTH_PX }
+                            : statedFieldMenu ? { anchoredMinWidth: STATED_FIELD_MENU_MIN_WIDTH_PX } : {}),
+                        anchorAlign: props.popoverAnchorAlign ?? (describedFieldMenu || statedFieldMenu ? 'auto' : undefined),
                         anchorAlignVertical: props.popoverAnchorAlignVertical ?? 'start',
                     }}
                     boundaryRef={props.popoverBoundaryRef}
@@ -1005,7 +1024,8 @@ export function DropdownMenu(props: DropdownMenuProps) {
                             // The search field stays pinned above the scrolling results, so a long list scrolled to
                             // its current choice never carries the field out of view.
                             header={props.header || props.search ? <>{props.header}{searchField}</> : undefined}
-                            footer={typeof props.footer === 'function' ? props.footer(selection) : props.footer}
+                            footer={props.footerNote ? <DropdownMenuFooterNoteLine note={props.footerNote} />
+                                : typeof props.footer === 'function' ? props.footer(selection) : props.footer}
                             maxHeight={maxHeight}
                             edgeFades={{ top: true, bottom: true }}
                             edgeIndicators={{ size: 14, opacity: 0.35 }}
@@ -1108,6 +1128,30 @@ export function DropdownMenu(props: DropdownMenuProps) {
                     }}
                 </Popover>
             ) : null}
+        </View>
+    );
+}
+
+/** The note's glyph centres on its first line. */
+const NOTE_GLYPH_LINE = Typography.variant('meta');
+
+/** A menu's closing note on its rows' columns (`footerNote`). */
+function DropdownMenuFooterNoteLine(props: Readonly<{ note: DropdownMenuFooterNote }>) {
+    const { theme } = useUnistyles();
+    return (
+        <View testID={props.note.testID} style={{
+            flexDirection: 'row',
+            alignItems: 'flex-start',
+            paddingHorizontal: MENU_ROW_METRICS.paddingHorizontalPx,
+            paddingTop: MENU_ROW_METRICS.sectionPaddingVerticalPx,
+            paddingBottom: MENU_ROW_METRICS.paddingVerticalPx,
+            // The words start just before the row titles: the glyph column, then the title gap less one small step.
+            gap: MENU_ROW_METRICS.iconMarginRightPx - theme.space.s6,
+        }}>
+            <View style={{ width: MENU_ROW_METRICS.iconBoxSizePx, height: NOTE_GLYPH_LINE.lineHeight, alignItems: 'center', justifyContent: 'center' }}>
+                <Icon name={props.note.icon} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
+            </View>
+            <Text variant="meta" style={{ flex: 1, minWidth: 0, color: theme.colors.text.secondary }}>{props.note.text}</Text>
         </View>
     );
 }

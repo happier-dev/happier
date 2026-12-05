@@ -359,6 +359,21 @@ describe('public Vercel provisioner composition', () => {
       expect(schema.safeParse({ ...launch, snapshotExpirationMs: 86_400_000 }).success).toBe(true);
     }
   });
+  it('names each region by its place, with its code as the fact beside it', () => {
+    const manifest = parsePluginManifest(PLUGIN_MANIFEST);
+    if (!manifest.ok) throw new Error('Expected admitted manifest');
+    const region = manifest.manifest.contributes.actions.find(action => action.id === 'options')?.inputHints?.fields
+      .find(field => field.path === 'region');
+    const options = region?.options ?? [];
+    expect(options.length).toBeGreaterThan(0);
+    for (const option of options) {
+      const label = typeof option.label === 'string' ? option.label : option.label.fallback;
+      expect(label).not.toBe(option.value);
+      expect(option.description).toBe(option.value);
+    }
+    const iad1 = options.find(option => option.value === 'iad1');
+    expect(typeof iad1?.label === 'string' ? iad1.label : iad1?.label.fallback).toBe('Washington, D.C., USA');
+  });
   it('does not invent a Vercel vCPU default in the authoring hints', () => {
     const manifest = parsePluginManifest(PLUGIN_MANIFEST);
     if (!manifest.ok) throw new Error('Expected admitted manifest');

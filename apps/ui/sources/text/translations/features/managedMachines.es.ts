@@ -101,8 +101,8 @@ export const managedMachines: ManagedMachinesTranslations = {
     },
     managedMachines: {
         prewarm: {
-            title: "Iniciar el entorno aislado antes de enviar",
-            description: "Al seleccionarlo, se inicia de inmediato y el proveedor puede cobrarte antes de que envíes el mensaje.",
+            title: "Iniciar antes de enviar",
+            description: ({ provider }: { provider: string }) => `Se inicia ahora, así tu primer mensaje no espera. ${provider} puede cobrar antes de que envíes.`,
             finished: "El entorno aislado ya se ha iniciado",
             cleanupFailed: "No se pudo limpiar el entorno aislado. Puedes consultarlo en Máquinas.",
         },
@@ -285,6 +285,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             notLinux: "Esta imagen no es Linux, así que Happier no puede tener su propio usuario allí. Elige una imagen Linux para darle uno y configurar el acceso de administrador.",
             runsInSandbox: "Happier se ejecuta dentro de esta máquina",
             runsInSandboxDescription: "Como proceso propio. No se crea un usuario aparte.",
+            runsInSandboxFact: "Happier se ejecuta dentro como proceso propio",
             receiptYourAccount: "Tu cuenta",
             receiptSandbox: "Proceso propio",
         },

@@ -101,8 +101,8 @@ export const managedMachines: ManagedMachinesTranslations = {
     },
     managedMachines: {
         prewarm: {
-            title: "Inicia l’entorn aïllat abans d’enviar",
-            description: "En seleccionar-lo, s’inicia immediatament i pot generar càrrecs abans d’enviar el missatge.",
+            title: "Inicia abans d’enviar",
+            description: ({ provider }: { provider: string }) => `S’inicia ara, així el primer missatge no ha d’esperar. ${provider} pot facturar abans que enviïs.`,
             finished: "L’entorn aïllat s’ha iniciat",
             cleanupFailed: "No s’ha pogut netejar l’entorn aïllat. El pots consultar a Màquines.",
         },
@@ -285,6 +285,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             notLinux: "Aquesta imatge no és Linux, així que Happier no hi pot tenir el seu propi usuari. Tria una imatge Linux per donar-li’n un i configurar l’accés d’administrador.",
             runsInSandbox: "Happier s’executa dins d’aquesta màquina",
             runsInSandboxDescription: "Com a procés propi. No es crea cap usuari a part.",
+            runsInSandboxFact: "Happier s’executa a dins com a procés propi",
             receiptYourAccount: "El teu compte",
             receiptSandbox: "Procés propi",
         },

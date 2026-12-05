@@ -158,6 +158,7 @@ export function HappierChoiceField<Value = string>(
       valueColor: theme.colors.text,
       placeholderColor: palette.placeholder,
     },
+    ...(valueFace === undefined ? {} : { face: valueFace }),
   });
   const host = useOptionalPluginUiPresentationHost();
   const followScrollRef = useOptionalPluginUiPopoverScrollSource();
@@ -328,7 +329,7 @@ export function HappierChoiceField<Value = string>(
             <HappierText
               accessible={false}
               numberOfLines={1}
-              style={valueFace === undefined ? reading.style : { ...reading.style, fontFamily: valueFace }}
+              style={reading.style}
             >
               {reading.text}
             </HappierText>

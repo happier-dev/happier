@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import {
@@ -11,7 +12,10 @@ import {
     type EffectiveActionInputField,
 } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import {
+    HAPPIER_FOCUS_RING_DELEGATED_STYLE,
+    HappierField,
     HappierForm,
+    HappierPressable,
     happierFormMarksOptionalFields,
     HappierInputField,
     patchHappierActionInputPath,
@@ -25,7 +29,9 @@ import {
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { DropdownMenu, type DropdownMenuFooterNote } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
+import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
@@ -42,6 +48,8 @@ import { InputTypePickerHostProvider } from './InputTypePickerHostProvider';
 export type ActionFieldOption = ActionInputOption;
 
 const FIELD_STYLE = { marginTop: 10 } as const;
+/** A framed marked choice's press spans its field; the drawn box inside carries the focus ring. */
+const FIELD_TRIGGER_STYLE = { alignSelf: 'stretch', ...HAPPIER_FOCUS_RING_DELEGATED_STYLE } as const;
 const CHOICE_ACTION_VALUE = { kind: 'choice-action' } as const;
 
 /** Compatibility names for existing core callers; algorithms live in plugin-ui presentation. */
@@ -133,8 +141,8 @@ export function ActionInputFields(props: Readonly<{
      * rows say which accounts work now (lab machine-pick-1204 o-2acc).
      */
     resolveOptionStatus?: (field: EffectiveActionInputField, option: ActionFieldOption) => Readonly<{ label: string; tone?: 'warning' }> | undefined;
-    /** One quiet line under a marked choice's rows (where an account's key stays), drawn by the host. */
-    resolveChoiceFooter?: (field: EffectiveActionInputField) => React.ReactNode | undefined;
+    /** One quiet line under a marked choice's rows (where an account's key stays), set on the menu's row columns. */
+    resolveChoiceFooter?: (field: EffectiveActionInputField) => DropdownMenuFooterNote | undefined;
     resolveChoiceAction?: (field: EffectiveActionInputField) => Readonly<{
         label: string;
         run: () => void;
@@ -151,7 +159,11 @@ export function ActionInputFields(props: Readonly<{
      * is made (Setup's Project before an account is chosen): the field stays closed and says what to choose first.
      */
     resolveFieldWaitsOn?: (field: EffectiveActionInputField) => string | undefined;
-    /** `none`: an enclosing row already names the field, so the control draws no label of its own. */
+    /**
+     * `none`: an enclosing row already names the field, so the control draws no label of its own. `field`: each field
+     * stands on its host's flow grid (a machine flow step's pairs): its label over its box, with no row around it and
+     * no space of its own above it.
+     */
     frame?: 'field' | 'none';
     getChipAccessibilityLabel?: (args: Readonly<{
         field: EffectiveActionInputField;
@@ -212,7 +224,7 @@ export function ActionInputFields(props: Readonly<{
                     && (markedChoiceLoading || ((optionState === undefined || optionState.status === 'ready')
                         && (choiceAction?.presentation === 'dropdown' || mark !== undefined
                             || (props.presentMarkedOptions && options.some(option => option.icon !== undefined)))))) {
-                    return <MarkedActionChoice key={path} label={label} frame={props.frame} value={selection}
+                    return <MarkedActionChoice key={path} label={label} frame={props.frame} theme={presentationTheme} value={selection}
                         status={props.resolveOptionStatus ? option => props.resolveOptionStatus!(field, option) : undefined}
                         footer={props.resolveChoiceFooter?.(field)}
                         mark={mark} placeholder={waitingReading ?? (markedChoiceLoading ? t('common.loading') : undefined)}
@@ -253,8 +265,9 @@ export function ActionInputFields(props: Readonly<{
                         {...(toggleLabel === undefined ? {} : { toggleLabel })}
                         {...(widget === 'boolean' ? {} : { controlTestID: props.resolveFieldTestID?.(field) })}
                         {...(props.frame === undefined ? {} : { frame: props.frame })}
-                        // An unframed field stands on its host's line (a Workflow binding): its first field keeps that line's top edge.
-                        {...(props.frame === 'none' && index === 0 ? {} : { style: FIELD_STYLE })}
+                        // An unframed field stands on its host's line (a Workflow binding), and a flow field on its host's grid:
+                        // the first field keeps that line's top edge.
+                        {...(props.frame !== undefined && index === 0 ? {} : { style: FIELD_STYLE })}
                         theme={presentationTheme}
                         onChange={onChange}
                     />
@@ -266,16 +279,21 @@ export function ActionInputFields(props: Readonly<{
     );
 }
 
-/** A fixed choice with a declared mark, or an explicit trailing mode switch. The shared option plan owns the value. */
+/**
+ * A fixed choice with a declared mark, or an explicit trailing mode switch. The shared option plan owns the value.
+ * `field` (a flow step): a field like its siblings, its label over the drawn box on the grid's own edge, the menu
+ * hanging from that box (lab machine-pick-1204 o-2 / o-2acc). Otherwise a page field row; `none` inside its host's row.
+ */
 function MarkedActionChoice(props: Readonly<{
     label: string;
     frame: 'field' | 'none' | undefined;
+    theme: React.ComponentProps<typeof HappierField>['theme'];
     value: ActionInputOptionValue | readonly ActionInputOptionValue[] | undefined;
     options: readonly (HappierSelectOption<ActionInputOptionValue> & Pick<ActionFieldOption, 'icon'>)[];
     /** One mark for every choice in place of its declared glyph; the choice that makes a new one keeps its add mark. */
     mark?: React.ReactNode;
     status?: (option: ActionFieldOption) => Readonly<{ label: string; tone?: 'warning' }> | undefined;
-    footer?: React.ReactNode;
+    footer?: DropdownMenuFooterNote;
     placeholder?: string;
     disabled: boolean;
     testID: string | undefined;
@@ -283,6 +301,7 @@ function MarkedActionChoice(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
+    const boxRef = React.useRef<View>(null);
     const choices = planHappierSelectOptions({
         options: props.options, value: props.value, isEqual: isSameActionInputOptionValue,
         keyForOption: option => actionInputOptionValueKey(option.value), disabled: props.disabled,
@@ -301,20 +320,39 @@ function MarkedActionChoice(props: Readonly<{
     };
     });
     const selected = items.find(item => item.checked);
+    const onSelect = (id: string) => {
+        const entry = choices.find(option => option.key === id);
+        if (entry && !entry.disabled) props.onChange(entry.nextValue());
+    };
+    const accessibilityLabel = selected ? `${props.label}: ${selected.title}` : props.label;
+    if (props.frame === 'field') {
+        return <HappierField label={props.label} theme={props.theme}>
+            <DropdownMenu open={open} onOpenChange={setOpen} items={items} selectedId={selected?.id}
+                footerNote={props.footer} fieldAnchorRef={boxRef} popoverAccessibilityLabel={props.label}
+                trigger={({ open: menuOpen, toggle }) => <HappierPressable testID={props.testID} accessibilityRole="button"
+                    accessibilityLabel={accessibilityLabel} expanded={menuOpen} disabled={props.disabled} onPress={toggle}
+                    style={FIELD_TRIGGER_STYLE}>
+                    {state => renderDropdownItemTriggerRightElement({
+                        detail: selected?.title ?? null, open: menuOpen,
+                        detailColor: theme.colors.text.primary, chevronColor: theme.colors.text.secondary,
+                        field: resolveFieldBoxColors(theme, state.focused ? 'focused' : 'idle'), fieldSpan: 'row', boxRef,
+                        leading: selected?.icon ?? props.mark,
+                        placeholder: props.placeholder ?? t('common.choose'), placeholderColor: theme.colors.input.placeholder,
+                    })}
+                </HappierPressable>}
+                onSelect={onSelect} />
+        </HappierField>;
+    }
     return <ListPresentationProvider value="page">
         <DropdownMenu open={open} onOpenChange={setOpen} items={items} selectedId={selected?.id}
-            testID={props.testID} footer={props.footer}
+            testID={props.testID} footerNote={props.footer}
             itemTrigger={{
                 title: props.frame === 'none' ? '' : props.label,
                 showSelectedSubtitle: false,
                 placeholder: props.placeholder,
                 field: { leading: selected?.icon ?? props.mark },
-                itemProps: { disabled: props.disabled, webRole: 'combobox',
-                    accessibilityLabel: selected ? `${props.label}: ${selected.title}` : props.label },
+                itemProps: { disabled: props.disabled, webRole: 'combobox', accessibilityLabel },
             }}
-            onSelect={id => {
-                const entry = choices.find(option => option.key === id);
-                if (entry && !entry.disabled) props.onChange(entry.nextValue());
-            }} />
+            onSelect={onSelect} />
     </ListPresentationProvider>;
 }

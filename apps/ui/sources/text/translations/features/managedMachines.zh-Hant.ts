@@ -101,8 +101,8 @@ export const managedMachines: ManagedMachinesTranslations = {
     },
     managedMachines: {
         prewarm: {
-            title: "傳送前啟動沙箱",
-            description: "選取此沙箱後會立即啟動，供應商可能會在你傳送訊息之前開始計費。",
+            title: "傳送前啟動",
+            description: ({ provider }: { provider: string }) => `現在就啟動，第一則訊息不必等待。${provider} 可能在你傳送前開始計費。`,
             finished: "沙箱已啟動",
             cleanupFailed: "無法清理沙箱，你可以在「機器」中查看。",
         },
@@ -285,6 +285,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             notLinux: "此映像不是 Linux，所以 Happier 無法在那裡擁有自己的使用者。選擇 Linux 映像即可為它建立使用者並設定管理員權限。",
             runsInSandbox: "Happier 在此機器內執行",
             runsInSandboxDescription: "作為獨立程序執行。不會另建使用者。",
+            runsInSandboxFact: "Happier 在其中作為獨立程序執行",
             receiptYourAccount: "你的帳號",
             receiptSandbox: "獨立程序",
         },

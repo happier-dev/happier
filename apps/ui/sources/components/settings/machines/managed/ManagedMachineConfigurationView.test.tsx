@@ -441,6 +441,33 @@ describe('mounted managed configurator', () => {
       } finally { await footerScreen.unmount(); }
     } finally { await screen.unmount(); }
   });
+  it('as the one-off flow\'s second step, says why the Home can\'t start it once, in the footer, when the Home is chosen (lab o-2cloud)', async () => {
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-home.example',
+      serverIdentityId: 'srv_one_off_home', accountId: 'owner', currentAccount: true });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
+    const sandbox = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox' } };
+    for (const [actionId, result] of [
+      ['machines.provisioners.list', { controller: defaultController, provisioners: [sandbox] }],
+      ['machines.provisioners.check', { available: false, status: 'The provider refused this size' }],
+      ['machines.provisioners.options', createManagedCpuOptionsFixture([{ id: 'small', title: 'Small', cpu: 2 }])],
+    ] as const) await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: value => {
+      const request = readProvisionerRequest(value);
+      return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } } };
+    } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { LookedAfterByField } = await import('@happier-dev/plugin-ui/components');
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(sandbox.contribution)} initialController={defaultController}
+      onUse={vi.fn()} startsSession sheetFooter={vi.fn()} flowHeading={() => undefined} onCancel={vi.fn()} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.unavailable')).not.toBeNull());
+      await act(async () => { screen.tree.findByType(LookedAfterByField).props.onChange({ kind: 'home' }); });
+      await flushHookEffects();
+      // The footer note says the Home can't start it yet; the step doesn't repeat a cause above the fields.
+      expect(screen.findByTestId('managed-config.unavailable')).toBeNull();
+      expect(screen.findByTestId('managed-config.retained-choice')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
   it('as the one-off flow\'s second step, edits a form-echoing provider\'s fields in their choices\' place and repeats none under More settings (lab o-2more)', async () => {
     const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1280, height: 844, scale: 1, fontScale: 1 });
     restoreViewport = () => viewport.mockRestore();

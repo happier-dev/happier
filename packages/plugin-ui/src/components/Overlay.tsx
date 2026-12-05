@@ -14,6 +14,7 @@ import {
 import { HappierPressable, type HappierPressableStyleState } from '../presentation/interaction/Pressable.js';
 import { HappierScrollArea, HappierStack } from '../presentation/layout/Layout.js';
 import { HappierText } from '../presentation/text/Text.js';
+import { useHappierTypeRoleStyle } from '../presentation/text/typeRole.js';
 import { HappierBadge, HappierDivider } from '../presentation/content/Foundation.js';
 import {
   HAPPIER_MENU_ROW_METRICS,
@@ -260,6 +261,8 @@ function PopoverPresentation({
   const host = useOptionalPluginUiPresentationHost();
   const followScrollRef = useOptionalPluginUiPopoverScrollSource();
   const fieldTrigger = useContext(OverlayFieldTriggerContext);
+  // A field trigger's value takes the host's regular face, as `HappierChoiceField`'s and a text field's do.
+  const fieldValueFace = useHappierTypeRoleStyle('meta', theme).fontFamily;
   const shortcut = useContext(PopoverTriggerShortcutContext);
   const triggerShortcut = Platform.OS === 'web' ? shortcut : null;
   const renderTriggerTooltip = host?.renderPassiveControlTooltip;
@@ -402,6 +405,7 @@ function PopoverPresentation({
             value: fieldTrigger.value,
             placeholder: fieldTrigger.placeholder,
             colors: { valueColor: theme.colors.text, placeholderColor: palette.placeholder },
+            ...(fieldValueFace === undefined ? {} : { face: fieldValueFace }),
           });
           return (
             <HappierFieldBoxTrigger

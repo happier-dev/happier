@@ -2,6 +2,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
+  HappierChoiceField,
+  HappierField,
   HappierPressable,
   HappierRadioChoiceList,
   happierPageTextMetrics,
@@ -14,6 +16,7 @@ import type { RetentionV1 } from '@happier-dev/protocol/machines/managed/managed
 import { isMachineRetainedWakeEligibleV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { ManagedFlowSwitchLine } from './ManagedFlowSwitchLine';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { LocalDateTimeEditor } from '@/components/ui/dateTime/LocalDateTimeEditor';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -51,8 +54,10 @@ export type ManagedMachineKeepControlProps = Readonly<{
    * `field`: a When unused select and the wake switch as page rows (Machine defaults, phone pages).
    * `choices`: three quiet radios with the consequence beneath (the configurator receipt, a machine's
    * Keep it section).
+   * `flow`: a flow step's "Keep it" field with its consequence under the box (lab machine-pick-1204 o-2); the wake
+   * switch is its own line on the step, {@link ManagedMachineKeepWake}.
    */
-  presentation: 'field' | 'choices';
+  presentation: 'field' | 'choices' | 'flow';
   /** The effects this provider can carry out; an unsupported one is never offered. */
   effects?: readonly RetentionEffect[];
   /** How this provider parks for Stop, so a suspend reads as Suspend. Defaults (no provider) say Stop. */
@@ -109,25 +114,10 @@ export type ManagedMachineKeepControlProps = Readonly<{
 export const ManagedMachineKeepControl = React.memo(
   function ManagedMachineKeepControl(props: ManagedMachineKeepControlProps) {
     if (props.finiteOnly) return <><KeepFinite {...props} />{keepTechnicalDetails(props)}</>;
-    const wakeShown = props.canWake !== false && keepOffersWake(props.policy.retention);
-    const setRetention = (retention: RetentionV1) => {
-      const preserveWake = retention.kind === 'until-delete' ||
-        (props.policy.retention.kind !== 'until-delete' && isMachineRetainedWakeEligibleV1(props.policy.retention));
-      return props.onChange({
-        retention,
-        // Keep the authored wake choice for Until-delete or an existing Stop rule. A newly chosen
-        // Stop retains D21's wake default; destruction and unsupported native wake stay off.
-        wakeOnAcceptedMessage:
-          props.canWake !== false && isMachineRetainedWakeEligibleV1(retention) &&
-          (preserveWake ? props.policy.wakeOnAcceptedMessage : true),
-      });
-    };
-    const setWake = (wake: boolean) =>
-      props.onChange({
-        retention: props.policy.retention,
-        wakeOnAcceptedMessage: wake,
-      });
-    const control = props.presentation === 'field' ? (
+    const { wakeShown, setRetention, setWake } = keepEditors(props);
+    const control = props.presentation === 'flow' ? (
+      <KeepFlowField {...props} wakeShown={wakeShown} setRetention={setRetention} setWake={setWake} />
+    ) : props.presentation === 'field' ? (
       <KeepField
         {...props}
         wakeShown={wakeShown}
@@ -145,6 +135,64 @@ export const ManagedMachineKeepControl = React.memo(
     return <>{control}{keepTechnicalDetails(props)}</>;
   },
 );
+
+/** The one place a Keep edit becomes a policy: wake follows the retention it is allowed with. */
+function keepEditors(props: ManagedMachineKeepControlProps) {
+  const wakeShown = props.canWake !== false && keepOffersWake(props.policy.retention);
+  const setRetention = (retention: RetentionV1) => {
+    const preserveWake = retention.kind === 'until-delete' ||
+      (props.policy.retention.kind !== 'until-delete' && isMachineRetainedWakeEligibleV1(props.policy.retention));
+    return props.onChange({
+      retention,
+      // Keep the authored wake choice for Until-delete or an existing Stop rule. A newly chosen
+      // Stop retains D21's wake default; destruction and unsupported native wake stay off.
+      wakeOnAcceptedMessage:
+        props.canWake !== false && isMachineRetainedWakeEligibleV1(retention) &&
+        (preserveWake ? props.policy.wakeOnAcceptedMessage : true),
+    });
+  };
+  const setWake = (wake: boolean) =>
+    props.onChange({
+      retention: props.policy.retention,
+      wakeOnAcceptedMessage: wake,
+    });
+  return { wakeShown, setRetention, setWake };
+}
+
+/**
+ * The wake switch of a flow step's Keep (`presentation="flow"`): a line of the step like Start before Send, shown
+ * only while the kept machine can be started again by a message.
+ */
+export function ManagedMachineKeepWake(props: ManagedMachineKeepControlProps) {
+  const { wakeShown, setWake } = keepEditors(props);
+  if (props.finiteOnly || props.capabilitiesAvailable === false || !wakeShown) return null;
+  return <ManagedFlowSwitchLine testID={`${props.testID}:wake:switch`} label={t('managedRetention.wake')}
+    description={props.costs?.starting ?? t('managedRetention.wakeHelp')} value={props.policy.wakeOnAcceptedMessage}
+    disabled={props.disabled === true} onChange={setWake} />;
+}
+
+/** A flow step's Keep: one field naming the rule, its consequence a small step below the box. */
+function KeepFlowField(props: InnerProps) {
+  const { theme } = useUnistyles();
+  const fieldTheme = usePluginUiTheme(theme);
+  const choices = React.useMemo(
+    () => buildRetentionChoices({ current: props.policy.retention, effects: props.effects, parking: props.parking }),
+    [props.effects, props.parking, props.policy.retention],
+  );
+  if (props.capabilitiesAvailable === false) return <UnavailableKeepPolicy {...props} />;
+  return (
+    <HappierField label={t('managedRetention.keepIt')} hint={props.consequence(props.policy.retention)} theme={fieldTheme}
+      testID={`${props.testID}:consequence`}>
+      <HappierChoiceField label={t('managedRetention.keepIt')} theme={fieldTheme} testID={`${props.testID}:retention`}
+        value={retentionChoiceId(props.policy.retention)} disabled={props.disabled}
+        options={choices.map((choice) => ({ value: choice.id, label: choice.title }))}
+        onChange={(id) => {
+          const choice = choices.find((candidate) => candidate.id === id);
+          if (choice) props.setRetention(choice.retention);
+        }} />
+    </HappierField>
+  );
+}
 
 function keepTechnicalDetails(props: ManagedMachineKeepControlProps) {
   if (!props.unavailableDetails?.length) return null;

@@ -101,8 +101,8 @@ export const managedMachines: ManagedMachinesTranslations = {
     },
     managedMachines: {
         prewarm: {
-            title: "Démarrer le bac à sable avant l’envoi",
-            description: "Le sélectionner le démarre immédiatement. Le fournisseur peut facturer son utilisation dès la sélection.",
+            title: "Démarrer avant l’envoi",
+            description: ({ provider }: { provider: string }) => `Il démarre maintenant, pour que votre premier message n’attende pas. ${provider} peut facturer avant l’envoi.`,
             finished: "Le bac à sable a démarré",
             cleanupFailed: "Impossible de nettoyer le bac à sable. Vous pouvez le retrouver dans Machines.",
         },
@@ -285,6 +285,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             notLinux: "Cette image n’est pas Linux : Happier ne peut pas y avoir son propre utilisateur. Choisissez une image Linux pour lui en donner un et régler l’accès administrateur.",
             runsInSandbox: "Happier tourne dans cette machine",
             runsInSandboxDescription: "Comme son propre processus. Aucun utilisateur séparé n’est créé.",
+            runsInSandboxFact: "Happier s’y exécute comme son propre processus",
             receiptYourAccount: "Votre compte",
             receiptSandbox: "Son propre processus",
         },

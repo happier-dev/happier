@@ -28,6 +28,18 @@ type SectionProps = Readonly<{
 }>;
 
 /**
+ * On a flow step (lab machine-pick-1204 o-2more), a machine whose Happier identity has nothing to choose reads as one
+ * plain fact, "On the machine" over how Happier runs there. A server's own user, a guest still pending and a
+ * non-Linux image keep {@link ManagedEnrollmentIdentitySection}, which has choices or a reason to say: `null`.
+ */
+export function describeManagedEnrollmentIdentityFact(identity: ManagedMachineEnrollmentIdentityV1,
+    declared: SectionProps['declared']): Readonly<{ label: string; value: string }> | null {
+    if (identity.kind === 'dedicatedDaemonUser' || declared?.awaitingGuestPlatform || declared?.unavailableReason !== undefined) return null;
+    return { label: t('managedMachines.identity.title'),
+        value: t(identity.kind === 'guestProcess' ? 'managedMachines.identity.runsInSandboxFact' : 'managedMachines.identity.runsAsAccount') };
+}
+
+/**
  * How Happier will run on the machine it creates. One section in every state, so a selection never inserts it
  * mid-page: a server's own `happier` user with its administrator access (lab `machine/add/create`, `createAsk`,
  * `admin`); a declared server waiting on a guest image to choose, or on a guest that can't host that user, keeps
