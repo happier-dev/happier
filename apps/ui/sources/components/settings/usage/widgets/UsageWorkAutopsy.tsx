@@ -13,6 +13,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { getPreferredLanguage, t } from '@/text';
+import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { qualifyUsageRecapTotal, readUsageRecapTotals } from '@/sync/domains/usage/recap/buildUsageRecapCardModels';
 import { formatUsageObservedAt } from '@/sync/domains/usage/usageCalendarPresentation';
@@ -93,7 +94,8 @@ export function UsageWorkAutopsy(
   // A viewer given access to this Session sees their own account's usage in it: its label says so, and zero is the
   // answer, never the dashboard's empty state (acceptance r226 #62).
   const viewerOwn = useUsageSessionRecipient(selected, props.serverId);
-  const linksNotice = usageWorkLinksNotice(props.slice);
+  const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
+  const linksNotice = usageWorkLinksNotice(props.slice, pageHasDetail);
   const { metric, costBasis } = props.query;
   const autopsy = React.useMemo(
     () => (selected && work && accountingContributions

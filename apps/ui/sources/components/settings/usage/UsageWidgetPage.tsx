@@ -371,6 +371,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     }),
   ], [instances, dependencies, absent]);
   const { facts, agentIds: resultAgents } = pageRead;
+  const outcomesOwnUnreachable = absent.some(({ reason }) => typeof reason !== 'string' && reason.kind === 'unreachable');
   const filterSlices = React.useMemo(() => pageRead.filterFallback ?? [], [pageRead.filterFallback]);
   const session = props.sessionId !== undefined;
   const presets = React.useMemo(() => session ? [{ id: USAGE_SESSION_WIDGET_PRESET_ID, name: t('usage.sessionUsage') }]
@@ -590,7 +591,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
       {publication}
       <UsagePageHeader facts={facts} retry={pageReadRetry ? retryRead : null} history={history}
         appsShown={appsShown} pageUnread={pageUnread} dependencies={cardsWithdrawn ? NO_PAGE_DEPENDENCIES : dependencyReasons}
-        homeUnavailable={homeUnavailable} phone={phone} onChangeScope={changeScopeField ? changeScope : undefined}
+        homeUnavailable={homeUnavailable} outcomesOwnUnreachable={outcomesOwnUnreachable} phone={phone} onChangeScope={changeScopeField ? changeScope : undefined}
         layouts={layoutsFact} {...(props.sessionId
           ? { sessionId: props.sessionId, serverId: props.authority?.scope.serverId } : {})} />
       {/* One Session is one view: the Account's named views (Plans, Sources…) mean nothing here. A phone chooses a
@@ -823,6 +824,7 @@ function UsagePageHeader(
     pageUnread?: boolean;
     /** What the view's quiet or absent bodies need, said once under Details (82D B8). */
     dependencies?: readonly UsagePageDetailReason[];
+    outcomesOwnUnreachable?: boolean;
   }>,
 ) {
   const { retry, history, layouts, phone, onChangeScope } = props;
@@ -874,7 +876,7 @@ function UsagePageHeader(
       ...(resolved?.more ?? []),
       olderReadAtMs !== null ? `${usageSourceTitle('accounting')} (${t('usage.board.page.asOf', { time: formatUsageObservedAt(olderReadAtMs) })})` : null,
       olderSource ? `${t('usage.board.page.oldestSourceUpdate', { time: formatUsageObservedAt(olderSource.asOfMs) })} (${usageSourceTitle(olderSource.source, undefined, 'coverage')})` : null,
-      ...workCauses.map(usageWorkCauseLabel),
+      ...workCauses.flatMap(cause => props.outcomesOwnUnreachable && cause.kind === 'unreachable' ? [] : [usageWorkCauseLabel(cause)]),
       ...dependencies.map(({ card, reason }) => {
         const title = resolveWidgetInstanceTitle(card, readWidgetDescriptor(null, card.definition));
         return `${title}: ${reason}`;
@@ -903,7 +905,7 @@ function UsagePageHeader(
         </View>
       </SurfaceFreshnessOnSheetProvider>
     );
-  }, [props.facts, props.homeUnavailable, props.appsShown, props.pageUnread, retry, history, layouts, startSession, phone, openNotice, olderReadAtMs, olderSource, workCauses, counts, scopeRefusal, onChangeScope, dependencies]);
+  }, [props.facts, props.homeUnavailable, props.appsShown, props.pageUnread, retry, history, layouts, startSession, phone, openNotice, olderReadAtMs, olderSource, workCauses, props.outcomesOwnUnreachable, counts, scopeRefusal, onChangeScope, dependencies]);
   const facts = React.useMemo((): PageHeaderMetaFact[] => [
     ...(observedAtMs !== null
       ? [{ key: 'asOf', icon: 'clock' as const, text: t('usage.board.page.asOf', { time: formatUsageObservedAt(observedAtMs) }) }]

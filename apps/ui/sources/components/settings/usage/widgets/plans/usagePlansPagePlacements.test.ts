@@ -60,7 +60,12 @@ describe('Plans placements on the Usage page (82 follow-up: one connect scene, n
     const withoutEvidence = { ...slice, sources: slice.sources.filter(source => source.source !== 'work') };
     expect(readUsageOutcomesPlacementAbsence({ ...withoutEvidence, sources: [
       ...withoutEvidence.sources, { source: 'work', status: 'error', errorCode: 'machine_offline' },
-    ] }, true)).toBe('workOffline');
+    ] }, true)).toEqual({ kind: 'unreachable', count: null });
+    for (const shipped of [false, true]) {
+      expect.soft(readUsageOutcomesPlacementAbsence({ ...withoutEvidence, sources: [
+        ...withoutEvidence.sources, { source: 'work', status: 'pending', unreadSessions: { machine_unavailable: 1747 } },
+      ] }, shipped)).toEqual({ kind: 'unreachable', count: 1747 });
+    }
     for (const status of ['pending', 'not_loaded', 'available'] as const) {
       expect.soft(readUsageOutcomesPlacementAbsence({ ...withoutEvidence, sources: [
         ...withoutEvidence.sources, { source: 'work', status },

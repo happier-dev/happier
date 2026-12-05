@@ -196,16 +196,21 @@ export function readUsageWorkOutcomesEvidence(slice: UsageQueryResultSlice, proj
   return readUsageWorkEvidence(slice, projection, slice.sources.find(row => row.source === 'work'));
 }
 
-type UsageWorkUnreadCause = Readonly<{ kind: 'unreachable' | 'unread'; count: number | null }>;
+type UsageWorkUnreachableCause = Readonly<{ kind: 'unreachable'; count: number | null }>;
+type UsageWorkUnreadCause = UsageWorkUnreachableCause | Readonly<{ kind: 'unread'; count: number | null }>;
 type UsageWorkCause = UsageWorkUnreadCause | Readonly<{ kind: 'allocation'; reason: UsageWorkUnallocatedReason }>;
+
+export function readUsageWorkUnreachableCause(source: UsageQuerySourceState | undefined): UsageWorkUnreachableCause | null {
+  const count = source?.unreadSessions?.machine_unavailable;
+  return count || source?.errorCode === 'machine_offline' ? { kind: 'unreachable', count: count ?? null } : null;
+}
 
 function readUsageWorkUnreadCauses(source: UsageQuerySourceState | undefined): UsageWorkUnreadCause[] {
   const unread = source?.unreadSessions ?? {};
   const other = (unread.not_entitled ?? 0) + (unread.timed_out ?? 0) + (unread.failed ?? 0);
   const causes: UsageWorkUnreadCause[] = [];
-  if (unread.machine_unavailable || source?.errorCode === 'machine_offline') {
-    causes.push({ kind: 'unreachable', count: unread.machine_unavailable ?? null });
-  }
+  const unreachable = readUsageWorkUnreachableCause(source);
+  if (unreachable) causes.push(unreachable);
   if (other > 0) causes.push({ kind: 'unread', count: other });
   return causes;
 }
@@ -241,7 +246,7 @@ function readUsageWorkAllocationReasons(
 }
 
 /** Name known Work gaps while reading, and allocation reasons once the read settles. */
-export function usageWorkLinksNotice(slice: UsageQueryResultSlice): Readonly<{
+export function usageWorkLinksNotice(slice: UsageQueryResultSlice, pageHasDetail = false): Readonly<{
   state: UsageWorkEvidence;
   title: string;
   cause: string | null;
@@ -249,9 +254,10 @@ export function usageWorkLinksNotice(slice: UsageQueryResultSlice): Readonly<{
 }> {
   const source = slice.sources.find(row => row.source === 'work');
   const state = readUsageWorkEvidence(slice, 'work', source);
-  const unreadCauses = readUsageWorkUnreadCauses(source).map(usageWorkCauseLabel);
+  const unread = readUsageWorkUnreadCauses(source);
+  const unreadCauses = unread.filter(cause => !pageHasDetail || cause.kind !== 'unreachable').map(usageWorkCauseLabel);
   if (state === 'reading') {
-    if (source?.status === 'pending' && (unreadCauses.length || slice.work?.outcomes.length || slice.work?.branches.length)) {
+    if (source?.status === 'pending' && (unread.length || slice.work?.outcomes.length || slice.work?.branches.length)) {
       return { state, title: t('usage.board.page.coveragePending', { sources: usageSourceTitle('work') }),
         cause: unreadCauses.join(' · ') || null, progress: true };
     }
@@ -276,7 +282,11 @@ export function readUsagePageWorkCauses(slices: readonly UsageQueryResultSlice[]
     if (!source) continue;
     scopes++;
     const state = readUsageWorkEvidence(slice, 'work', source);
-    if (state === 'reading' || (state === 'observed' && source.status === 'available')) continue;
+    if (state === 'reading' || (state === 'observed' && source.status === 'available')) {
+      const unreachable = readUsageWorkUnreachableCause(source);
+      if (unreachable) unreadCauses.set(unreachable.kind, unreachable);
+      continue;
+    }
     for (const cause of readUsageWorkUnreadCauses(source)) unreadCauses.set(cause.kind, cause);
     for (const reason of readUsageWorkAllocationReasons(slice, source, state)) reasons.add(reason);
   }

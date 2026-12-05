@@ -11,6 +11,7 @@ import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessL
 import { Typography } from '@/constants/Typography';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { t } from '@/text';
+import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import { UsageAgentMark, UsageBodyReading, UsageShowAllRows, leadingUsageRows, readUsageWorkReadAsOfMs, useUsagePluginTheme } from './usageBodyKit';
 import { UsageWorkProviderMark, usageWorkProviderIdentities, usageWorkProviderNames } from './UsageWorkProviderMark';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
@@ -59,7 +60,8 @@ export function UsageWorkPendingNotice(props: Readonly<{
 }
 
 export function UsageWorkReading(props: Readonly<{ slice: UsageQueryResultSlice; testID: string }>) {
-  const notice = usageWorkLinksNotice(props.slice);
+  const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
+  const notice = usageWorkLinksNotice(props.slice, pageHasDetail);
   return <>
     <UsageBodyReading testID={`${props.testID}.loading`}
       waitingOn={notice.progress ? undefined : { slice: props.slice, sources: ['work'] }} />

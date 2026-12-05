@@ -15,6 +15,7 @@ import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFram
 import { useUsageAgentColor, usageOtherColor, usageSeriesColor } from '../usageAccent';
 import { useUnistyles } from 'react-native-unistyles';
 import { getPreferredLanguage, t } from '@/text';
+import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import {
   UsageBodyInsufficient,
   UsageCoverageLine,
@@ -75,8 +76,9 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
           shown: formatHappierDataValue(summary.sessions.length, getPreferredLanguage()) })
         : joinUsageCaption(period),
   );
+  const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   if (!summary) {
-    const notice = usageWorkLinksNotice(props.slice);
+    const notice = usageWorkLinksNotice(props.slice, pageHasDetail);
     return (
       <View style={styles.body}>
         <UsageBodyInsufficient

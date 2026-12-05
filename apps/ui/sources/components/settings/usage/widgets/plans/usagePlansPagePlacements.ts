@@ -1,8 +1,8 @@
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import type { WidgetInstanceV1, WidgetLayoutItemV1 } from '@happier-dev/protocol/widgets';
 import { t } from '@/text';
-import { readUsageWorkOutcomesPresentation, usageWorkPageEmptyLine } from '../usageWorkPresentation';
-import { readUsagePageWorkOffline, readUsageSourceNeedsNewerServer } from '../usageBodyKit';
+import { readUsageWorkOutcomesPresentation, readUsageWorkUnreachableCause, usageWorkCauseLabel, usageWorkPageEmptyLine } from '../usageWorkPresentation';
+import { readUsageSourceNeedsNewerServer } from '../usageBodyKit';
 import { projectUsageShippedModel } from '../usageChartModels';
 
 import { isUsagePlanAccountFirstReading, projectUsagePlans, usagePlanFitHasOnlyPriceDisclosure } from './usagePlansModel';
@@ -19,13 +19,13 @@ export type UsagePageCardRef = Pick<WidgetInstanceV1, 'id' | 'definition' | 'dis
 
 export type UsagePagePlacementAbsence = Readonly<{
   card: UsagePageCardRef;
-  reason: 'workAwaitingEvidence' | 'workUnavailable' | 'workOffline' | 'planPricesMissing';
+  reason: 'workAwaitingEvidence' | 'workUnavailable' | 'planPricesMissing' | NonNullable<ReturnType<typeof readUsageWorkUnreachableCause>>;
 }>;
 
 export function usagePagePlacementAbsenceReason(reason: UsagePagePlacementAbsence['reason']): string | null {
   if (reason === 'workAwaitingEvidence') return null;
-  return reason === 'planPricesMissing' ? t('usage.board.plans.planNoPriceShort')
-    : usageWorkPageEmptyLine(reason === 'workOffline');
+  if (typeof reason !== 'string') return usageWorkCauseLabel(reason);
+  return reason === 'planPricesMissing' ? t('usage.board.plans.planNoPriceShort') : usageWorkPageEmptyLine(false);
 }
 
 export function readUsagePlanFitPlacementAbsence(slice: UsageQueryResultSlice): UsagePagePlacementAbsence['reason'] | null {
@@ -48,7 +48,7 @@ export function readUsageOutcomesPlacementAbsence(slice: UsageQueryResultSlice |
   }
   const source = slice.sources.find(entry => entry.source === 'work');
   if ((!source?.errorCode && !source?.unreadSessions) || readUsageSourceNeedsNewerServer(slice, 'work')) return 'workAwaitingEvidence';
-  return readUsagePageWorkOffline([slice]) ? 'workOffline' : 'workUnavailable';
+  return readUsageWorkUnreachableCause(source) ?? 'workUnavailable';
 }
 
 /**

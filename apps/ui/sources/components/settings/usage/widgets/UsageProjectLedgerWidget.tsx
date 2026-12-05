@@ -98,7 +98,7 @@ export function UsageProjectLedgerWidget(props: UsageBodyProps) {
     presentation?.footprint.width === 'compact' ||
     (presentation?.geometry?.width ?? Number.POSITIVE_INFINITY) < 420;
   // Work links not read whole: still reading, settled with some Sessions unread, or failed (one decision, one wording).
-  const linksNotice = usageWorkLinksNotice(props.slice);
+  const linksNotice = usageWorkLinksNotice(props.slice, pageHasDetail);
   const linksReadAt = usageWorkLinksReadAt(props.slice);
   const pageState = pageHasDetail && (linksNotice.state === 'partial' || linksNotice.state === 'unavailable')
     ? usageWorkPageReadLabel(summary ? 'partial' : linksNotice.state) : null;

@@ -344,7 +344,7 @@ export function UsageShippedStyleBody(props: UsageChartStyleBodyProps) {
   const model = React.useMemo(() => projectUsageShippedModel(props.slice), [props.slice]);
   const agents = React.useMemo(() => [...new Set(model?.mode === 'weeks' ? model.weeks.flatMap((week) => week.spines.filter((spine) => spine !== 'mixed')) : [])].map(host.agent),
     [model, host.agent]);
-  const notice = usageWorkLinksNotice(props.slice);
+  const notice = usageWorkLinksNotice(props.slice, pageHasDetail);
   if (!model || model.total === 0) {
     const evidence = readUsageWorkOutcomesEvidence(props.slice, 'mergedOutcomes');
     if (evidence === 'reading') return <UsageWorkReading slice={props.slice} testID={props.testID} />;

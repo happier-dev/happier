@@ -619,7 +619,7 @@ it('shows offline Work in the Usage header without Retry', async () => {
     expect(phone.findByTestId(ledger)).not.toBeNull();
     expect(phone.findByTestId(outcomes)).toBeNull();
   });
-  const dependency = t('usage.board.page.workAppearsWhenOnline');
+  const dependency = t('usage.board.work.workUnreadUnreachable', { count: 1, formattedCount: '1' });
   expect(phone.getTextContent()).not.toContain(dependency);
   const details = header()?.props.actions?.find((action: { label: string }) => action.label === t('common.details'));
   expect(details).toBeDefined();

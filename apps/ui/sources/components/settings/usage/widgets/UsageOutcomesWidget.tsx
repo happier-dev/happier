@@ -71,7 +71,7 @@ function UsageOutcomesEmpty(props: UsageBodyProps & Readonly<{
     // On the Usage page the header says the Work read with its Details and Retry; this body keeps one quiet line in
     // the header's word and never repeats the cause (USAGE-DESIGN-PASS-57 #8).
     if (pageHasDetail) return <UsageBodyPageLine testID={`${props.testID}.workUnavailable`} title={usageWorkPageEmptyLine(readUsagePageWorkOffline([props.slice]))} />;
-    const notice = usageWorkLinksNotice(props.slice);
+    const notice = usageWorkLinksNotice(props.slice, pageHasDetail);
     return (
       <View style={styles.body}>
         <UsageBodyInsufficient
@@ -96,7 +96,7 @@ function UsageOutcomesEmpty(props: UsageBodyProps & Readonly<{
         reason={t('usage.board.work.emptyReason')}
       />
     );
-  const { cause } = usageWorkLinksNotice(props.slice);
+  const { cause } = usageWorkLinksNotice(props.slice, pageHasDetail);
   return (
     <View style={styles.body} testID={`${props.testID}.outcomes`}>
       {/* The measured-empty caption and the existing quiet line stay in the same slots. */}
@@ -117,6 +117,7 @@ function UsageOutcomesEmpty(props: UsageBodyProps & Readonly<{
 }
 
 function UsageOutcomesFacts(props: UsageBodyProps) {
+  const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   const theme = useUsagePluginTheme();
   const { theme: appTheme } = useUnistyles();
   const { summary: projected, format, cell, datum, basisLabel, captioned, sessionLabel, openSession } = useUsageWork(
@@ -243,7 +244,7 @@ function UsageOutcomesFacts(props: UsageBodyProps) {
             },
           })),
   };
-  const notice = usageWorkLinksNotice(props.slice);
+  const notice = usageWorkLinksNotice(props.slice, pageHasDetail);
   return <UsageOutcomesBody theme={theme} model={model} sectionGap={appTheme.space.s10} testID={`${props.testID}.outcomes`}
       sectionTitle={<>
         <UsageWorkSectionTitle>{t('usage.board.work.prLabel')}</UsageWorkSectionTitle>
