@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { allocateUsageOutcomes, summarizeUsageMergedOutcomes, UsageMergedOutcomeSummarySchema,
   UsageWorkProjectionSchema, type UsageWorkContribution, type UsageWorkEvidence } from './usageOutcomeAllocation.js';
 
@@ -17,6 +17,32 @@ function evidence(sessionId: string, turnId: string, number: number, repositoryK
 }
 
 describe('evidence-derived Work allocation', () => {
+  it('encodes each contribution turn once for both pull request and branch allocation', () => {
+    // The QA A Work target batch admitted 3,026 Sessions. Exercise two contributions per Session turn.
+    const contributions = Array.from({ length: 3_026 }, (_, index) => [
+      contribution(`first-${index}`, `session-${index}`, 'turn'),
+      contribution(`second-${index}`, `session-${index}`, 'turn'),
+    ]).flat();
+    const witness = evidence('session-0', 'turn', 1);
+    const { pullRequest: _pullRequest, ...checkpoint } = evidence('session-3025', 'turn', 2);
+    const branch = { ...checkpoint, branch: { ref: 'refs/heads/feature', headSha: 'b'.repeat(40) } };
+    const stringify = vi.spyOn(JSON, 'stringify');
+    let projected: ReturnType<typeof allocateUsageOutcomes>;
+    let turnEncodings: number;
+    try {
+      projected = allocateUsageOutcomes({ contributions, evidence: [witness], branchEvidence: [branch] });
+      turnEncodings = stringify.mock.calls.filter(([value]) => Array.isArray(value)
+        && typeof value[0] === 'string' && value[0].startsWith('session-') && value[1] === 'turn').length;
+    } finally {
+      stringify.mockRestore();
+    }
+    expect(projected.allocations).toHaveLength(contributions.length);
+    expect(projected.branchAllocations).toHaveLength(contributions.length);
+    expect(projected.outcomes.map(outcome => outcome.contributionIds)).toEqual([['first-0', 'second-0']]);
+    expect(projected.branches.map(outcome => outcome.contributionIds)).toEqual([['first-3025', 'second-3025']]);
+    expect(turnEncodings, 'one encoding per contribution and per SCM witness').toBe(contributions.length + 2);
+  });
+
   it('summarizes only distinct merged outcomes and uses actual merge dates, the query offset and witnessed Agent contributions', () => {
     const period = { startMs: Date.parse('2026-10-11T23:00:00Z'), endMs: Date.parse('2026-10-20T23:00:00Z') };
     const timeZoneOffsetMinutes = 120;
