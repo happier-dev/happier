@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec } from '../../actions/actionSpecs.js';
+import { doesExternalActionConsumeRequesterAccountContentV1 } from '../../actions/actionSpecs.js';
 import { SessionSpawnNewInputV2Schema } from './sessionSpawnNewInputV2.js';
 import { needsEnrolledSessionProjectFilesOpenV1, sessionProjectFilesOpenChildrenV1 } from './sessionProjectFilesOpenV1.js';
 import type { SessionProjectFilesV1 } from './sessionPlacementSelectionV1.js';
@@ -29,9 +29,7 @@ describe('Session Project files source admission', () => {
     expect(doesExternalActionConsumeRequesterAccountContentV1({ actionId: 'session.spawn_new', input })).toBe(true);
   });
   it('declares original-folder admission separately from destination materialization', () => {
-    const declare = getActionSpec('session.spawn_new').hostReviewedChildren;
-    const children = typeof declare === 'function' ? declare(input) : declare;
-    expect(children).toEqual([
+    expect(sessionProjectFilesOpenChildrenV1(input)).toEqual([
       { action: 'projects.open', role: 'session_project_files_source', input: {
         serverId: 'home', machineId: 'original', source: { kind: 'folder', path: '/chosen/project' },
         materialization: { kind: 'attach' },
@@ -71,12 +69,11 @@ describe('Session Project files source admission', () => {
     ]);
   });
 
-  it('admits the target Project owner when policy selects a native sandbox on the source controller', () => {
-    const declare = getActionSpec('session.spawn_new').hostReviewedChildren;
-    const direct = { ...input, sessionPlacement: { ...input.sessionPlacement!, projectFilesSource: {
+  it('declares the Project Open roles for a sandbox copy on the source controller', () => {
+    const sandboxSource = { ...input, sessionPlacement: { ...input.sessionPlacement!, projectFilesSource: {
       ...source, target: input.executionTarget,
     } } };
-    expect(typeof declare === 'function' ? declare(direct) : declare).toEqual([
+    expect(sessionProjectFilesOpenChildrenV1(sandboxSource)).toEqual([
       { action: 'projects.open', role: 'session_project_files_source', input: {
         serverId: 'home', machineId: 'remote', source: { kind: 'folder', path: '/chosen/project' },
         materialization: { kind: 'attach' },
@@ -88,6 +85,6 @@ describe('Session Project files source admission', () => {
       { action: 'projects.open', role: 'session_project_files_target',
         scopeInput: { serverId: 'home', machineId: 'remote' } },
     ]);
-    expect(doesExternalActionConsumeRequesterAccountContentV1({ actionId: 'session.spawn_new', input: direct })).toBe(true);
+    expect(doesExternalActionConsumeRequesterAccountContentV1({ actionId: 'session.spawn_new', input: sandboxSource })).toBe(true);
   });
 });

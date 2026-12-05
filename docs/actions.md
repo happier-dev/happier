@@ -3528,6 +3528,13 @@ No-software Copy and Update retain their token-only transport.
 A daemon that predates the optional
 field rejects the strict input instead of silently starting without setup.
 
+In 0.3 development source, the receiving daemon resolves Machine isolation
+before preparing Project Open review for a captured folder on that Machine.
+Direct folder reuse requires no Project Open child. A sandbox copy, a
+cross-Machine copy, or an explicit Git source still uses Project Open review.
+Fresh launch consumes the isolation decision from Action preparation. The
+Account’s Action approval settings also apply to direct folder reuse.
+
 In development source, a committed `session.spawn_new` returns its successful
 creation result even when reporting-edge key preparation is waiting.
 The optional `sourceKeyPreparation` result records that separate outcome beside

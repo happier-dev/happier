@@ -15,7 +15,7 @@ import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/cr
 import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { prepareSessionAgentReadiness } from './prepareSessionAgentReadiness';
 import { prepareEnrolledSessionProjectFiles, resolveSessionProjectFiles } from './prepareEnrolledSessionProjectFiles';
-import { needsEnrolledSessionProjectFilesOpenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { needsEnrolledSessionProjectFilesOpenV1, sessionProjectFilesOpenChildrenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { prepareSessionProjectFilesSource } from './prepareEnrolledSessionProjectFiles';
 import { incompatibleSessionSpawnTarget, projectSessionInitialAccessEnvelopeHostErrorResult } from '../actions/cliActionDeps/sessionSpawnErrors';
 import { SessionSpawnNewIncompatibleTargetV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -78,12 +78,23 @@ import { canReadPrivateSessionDefaults, createCliManagedSessionDefaultsContextLo
 import type { ReadMachineAgentProjection } from './resolveSessionCreationAgentTarget';
 import { resolveConnectedServicesLaunchAuth } from '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connectedServiceBindings';
-import { readSessionSpawnModelChoice } from '@happier-dev/protocol/actions/executor/sessionSpawn';
+import { readSessionSpawnConfigurationSource, readSessionSpawnModelChoice } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { resolveSessionSpawnMultiProviderPool, type MultiProviderPoolLaunchRoute } from './resolveSessionSpawnMultiProviderPool';
 import type { MultiProviderPoolLaunchAccountAdmission } from './admitMultiProviderPoolLaunchRoute';
+import type { SessionSpawnIsolationDecision } from './resolveSessionSpawnManagedDefaults';
 
 type SpawnActionDeps = Pick<ActionExecutorDeps, 'sessionSpawnNewDirectoryApprovalPreflight' | 'prepareSessionSpawnNewInput'>
-  & Required<Pick<ActionExecutorDeps, 'sessionSpawnNew'>>;
+  & Required<Pick<ActionExecutorDeps, 'sessionSpawnNew' | 'prepareSessionSpawnProjectFilesReview'>>;
+
+function captureSpawnIsolation(resolve: () => SessionSpawnIsolationDecision | null) {
+  try { return { ok: true as const, value: resolve() }; }
+  catch (error) { return { ok: false as const, error }; }
+}
+
+const admittedSpawnIsolation = Symbol('admittedSpawnIsolation');
+type SpawnIsolationContext = ActionExecutorContext & Readonly<{
+  [admittedSpawnIsolation]?: Readonly<{ metadata: unknown; decision: ReturnType<typeof captureSpawnIsolation> }>;
+}>;
 
 export function createCliSpawnActionDeps(
   params: CliActionDepsParams,
@@ -299,6 +310,30 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
     });
   };
   return {
+    prepareSessionSpawnProjectFilesReview: async (input, context) => {
+      const birthPlacement = params.sessionSpawnBirthContext?.sessionPlacement;
+      const sessionPlacement = birthPlacement ?? input.sessionPlacement;
+      const projectFiles = params.sessionSpawnBirthContext?.projectFiles;
+      const executionTarget = input.executionTarget;
+      const files = { sessionPlacement, projectFiles, executionTarget };
+      const openChildren = () => ({ children: sessionProjectFilesOpenChildrenV1(files) });
+      const { projectFilesSource } = readSessionPlacementProjectFilesV1(sessionPlacement, projectFiles);
+      const transport = params.sessionSpawnDirectTargetTransport;
+      if (!projectFilesSource || needsEnrolledSessionProjectFilesOpenV1({ placement: sessionPlacement, projectFiles, executionTarget })
+        || context.sessionCreationDefaults?.managedPresetAcquisition || input.isolationOverride
+        || transport?.machineId !== executionTarget.machineId) return openChildren();
+      const retained = readSessionSpawnConfigurationSource(input) === 'retained';
+      const snapshot = retained ? undefined : transport.readMachineMetadataSnapshot?.();
+      // Only the receiving daemon's opened metadata can establish folder reuse.
+      if (!retained && snapshot?.status !== 'ready') return openChildren();
+      const metadata = snapshot?.status === 'ready' ? snapshot.metadata : undefined;
+      const { resolveSessionSpawnIsolation } = await import('./resolveSessionSpawnManagedDefaults');
+      const decision = captureSpawnIsolation(() => resolveSessionSpawnIsolation(input, metadata, context, birthPlacement));
+      const placementReview = decision.ok && decision.value?.choice.kind !== 'sandbox' ? { children: [] } : openChildren();
+      return { ...placementReview, prepareExecutionContext: async (execution): Promise<SpawnIsolationContext> => ({
+        ...execution, [admittedSpawnIsolation]: { metadata, decision },
+      }) };
+    },
     prepareSessionSpawnNewInput: async (...args) => {
       const { createPrepareSessionSpawnInput } = await import('./prepareSessionSpawnInput');
       return createPrepareSessionSpawnInput(params, {
@@ -842,8 +877,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey,
         ...(signal ? { signal } : {}) });
       const { createSpawnConnectedServicesTeamResourceCatalogResolver } = await import('@/session/services/spawnConnectedServicesDefaults');
-      let openedMachineMetadata: unknown;
-      if (!sourceContext && !configurationSnapshot?.providerSessionResume) {
+      const reviewedIsolation = (context as SpawnIsolationContext | undefined)?.[admittedSpawnIsolation];
+      let openedMachineMetadata = reviewedIsolation?.metadata;
+      if (!reviewedIsolation && !sourceContext && !configurationSnapshot?.providerSessionResume) {
         if (directTargetTransport?.readMachineMetadataSnapshot) {
           const snapshot = directTargetTransport.readMachineMetadataSnapshot();
           if (snapshot.status !== 'ready') return { type: 'error', code: 'target_unavailable', retryable: true };
@@ -1069,10 +1105,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         : null;
       // Resolve policy once. A retained Session may rejoin despite a later policy
       // refusal, so the fresh-only callback consumes the captured outcome.
-      const isolationDecision = (() => {
-        try { return { ok: true as const, value: defaults.resolveIsolation() }; }
-        catch (error) { return { ok: false as const, error }; }
-      })();
+      const isolationDecision = reviewedIsolation?.decision ?? captureSpawnIsolation(defaults.resolveIsolation);
       const prepareProjectFiles = needsEnrolledSessionProjectFilesOpenV1({ placement: sessionPlacement,
         projectFiles: effectiveProjectFiles, executionTarget });
       // The captured source path belongs to its Machine. Only the target owner

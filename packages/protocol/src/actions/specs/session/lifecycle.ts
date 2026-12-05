@@ -1,7 +1,7 @@
 import { VOICE_SPAWN_NAMED_MODEL_GUIDANCE } from '../../actionInputVoiceGuidance.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { SESSION_WORKSPACE_RETURN_ACTION_SPECS_V1 } from './projectFilesReturn.js';
-import { sessionProjectFilesConsumeRequesterAccountContentV1, sessionProjectFilesOpenChildrenV1 } from '../../../sessions/creation/sessionProjectFilesOpenV1.js';
+import { sessionProjectFilesConsumeRequesterAccountContentV1 } from '../../../sessions/creation/sessionProjectFilesOpenV1.js';
 import { selectTeamCredentialSourcesForApproval } from '../teamCredentialApproval.js';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, projectSessionSpawnNewActionInputV2 } from '../../../sessions/creation/sessionSpawnNewInputV2.js';
 import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '../../../sessions/creation/sessionSpawnNewResultV1.js';
@@ -777,10 +777,8 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
     hostReviewedChildren: normalizedInput => {
       const parsed = admitSessionSpawnNewTargetedAuthoringInputV2(SessionSpawnNewInputSchema.parse(normalizedInput));
       const setup = parsed.machineSetupPlanInput;
-      const projectFiles = sessionProjectFilesOpenChildrenV1(parsed);
-      if (!setup) return projectFiles;
+      if (!setup) return [];
       return [
-        ...projectFiles,
         { ...SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.plan, input: StrictJsonValueSchema.parse({ ...setup, mode: 'effects' }) },
         { ...SESSION_SPAWN_MACHINE_SETUP_CHILDREN_V1.apply, scopeInput: { homeId: setup.homeId, machineId: setup.machineId } },
       ];

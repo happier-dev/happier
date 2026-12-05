@@ -2339,6 +2339,10 @@ export type ActionExecutorDeps = Readonly<{
         & Pick<SessionSpawnNewInputV2, 'executionTarget'>;
       defaults: NonNullable<ActionExecutorContext['sessionCreationDefaults']>;
     }>>;
+  /** Receiving host's Project Open plan for the exact Session placement, before Action review. */
+  prepareSessionSpawnProjectFilesReview?: (input: import('../../sessions/creation/sessionSpawnNewInputV2.js').SessionSpawnNewTargetedAuthoringInputV2,
+    context: ActionExecutorContext) =>
+    Promise<Pick<HostReviewedChildrenPreparationV1, 'children' | 'prepareExecutionContext'>>;
   sessionSpawnNew?: (args: SessionSpawnNewInputV2 & SessionCreateOriginFieldsV1 & Readonly<{
     /** Exact admitted public intent for requester transport, before host launch expansion; never a wire field. */
     admittedInput?: SessionSpawnNewInputV2;

@@ -96,10 +96,15 @@ const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, error
 /** Portable transport placement keeps the prepared Machine selection on the same Home as its target. */
 export function projectSessionSpawnHome(input: SessionSpawnNewActionAuthoringInputV2,
     executionTarget: { serverId: string; machineId: string }) {
-    return { ...input, executionTarget,
-        ...(input.sessionPlacement?.kind === 'machine'
-            ? { sessionPlacement: { ...input.sessionPlacement,
-                target: { ...input.sessionPlacement.target, serverId: executionTarget.serverId } } } : {}) };
+    const placement = input.sessionPlacement;
+    if (placement?.kind !== 'machine') return { ...input, executionTarget };
+    const source = placement.projectFilesSource;
+    const projectFilesSource = source && 'target' in source && source.target.serverId !== executionTarget.serverId
+        && areServerProfileIdentifiersEquivalent(source.target.serverId, executionTarget.serverId)
+        ? { ...source, target: { ...source.target, serverId: executionTarget.serverId } } : source;
+    return { ...input, executionTarget, sessionPlacement: { ...placement,
+        target: { ...placement.target, serverId: executionTarget.serverId },
+        ...(projectFilesSource ? { projectFilesSource } : {}) } };
 }
 
 export function readOriginalAccountActionAuthentication(token: string) {

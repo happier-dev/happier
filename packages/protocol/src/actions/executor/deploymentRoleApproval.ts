@@ -1,5 +1,6 @@
 import { sameStrictJsonValue, projectNativeJsonValueForTransport } from '../../json/strictJsonValue.js';
-import { SessionSpawnNewActionInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewActionInputV2Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { sessionProjectFilesOpenChildrenV1 } from '../../sessions/creation/sessionProjectFilesOpenV1.js';
 import { MachineSetupPlanResultV1Schema } from '../../machines/managed/actionsV1.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
@@ -138,8 +139,12 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
       ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}) }));
   if (prepared && 'ok' in prepared) return prepared;
   let approvalPreview = prepared?.approvalPreview;
-  const setup = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
-    ? SessionSpawnNewActionInputV2Schema.parse(params.input).machineSetupPlanInput : undefined;
+  const spawn = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
+    ? admitSessionSpawnNewTargetedAuthoringInputV2(SessionSpawnNewActionInputV2Schema.parse(params.input)) : undefined;
+  const projectFiles: Pick<HostReviewedChildrenPreparationV1, 'children' | 'prepareExecutionContext'> | undefined = spawn
+    ? await (deps.prepareSessionSpawnProjectFilesReview?.(spawn, context) ?? { children: sessionProjectFilesOpenChildrenV1(spawn) })
+    : undefined;
+  const setup = spawn?.machineSetupPlanInput;
   if (setup) {
     if (!deps.machineSetupPlan) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
     const result = await deps.machineSetupPlan({ input: { ...setup, mode: 'effects' }, context, signal: context.signal });
@@ -151,8 +156,8 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
       ...(approvalPreview === undefined ? {} : { preparation: approvalPreview }), machineSetup: plan.data,
     });
   }
-  const declarations = prepared || params.declaredChildren ? {
-    children: [...(prepared?.children ?? []), ...(params.declaredChildren ?? [])],
+  const declarations = prepared || projectFiles || params.declaredChildren ? {
+    children: [...(prepared?.children ?? []), ...(projectFiles?.children ?? []), ...(params.declaredChildren ?? [])],
   } : undefined;
   const plan = declarations ? readHostReviewedChildrenPlanV1(declarations) : undefined;
   if (declarations && declarations.children.length > 0 && !plan) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
@@ -217,12 +222,15 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
     policies.push(child.input !== undefined ? retainHostReviewedChildCredentialScopeAdmissionV1(policy, context) : policy);
   }
   const personReviewRequired = prepared?.requiredByPolicy === true && !reviewAccepted && params.reviewAdmitted !== true;
+  const prepareProjectFilesExecution = projectFiles?.prepareExecutionContext;
+  const prepareExecutionContext = prepareProjectFilesExecution ? async (execution: ActionExecutorContext) =>
+    prepareProjectFilesExecution(await prepared?.prepareExecutionContext?.(execution) ?? execution) : prepared?.prepareExecutionContext;
   return { ...(plan ? { plan, policies } : {}),
     ...(admittedChild && !personReviewRequired ? { admittedReviewedChild: true as const } : {}),
     ...(personReviewRequired ? { requiredByPolicy: true as const } : {}),
     ...(prepared?.deciderRequirement && !reviewAccepted ? { deciderRequirement: prepared.deciderRequirement } : {}),
     ...(prepared?.input === undefined ? {} : { input: prepared.input }),
-    ...(prepared?.prepareExecutionContext ? { prepareExecutionContext: prepared.prepareExecutionContext } : {}),
+    ...(prepareExecutionContext ? { prepareExecutionContext } : {}),
     ...(approvalPreview === undefined ? {} : { approvalPreview }),
     ...(prepared?.nativeConfirmationSubject === undefined ? {} : { nativeConfirmationSubject: prepared.nativeConfirmationSubject }),
     ...(prepared?.executeAdmittedAction ? { executeAdmittedAction: prepared.executeAdmittedAction } : {}),
