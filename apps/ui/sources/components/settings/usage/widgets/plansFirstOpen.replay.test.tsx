@@ -8,8 +8,11 @@ import { buildProviderAccountUsageMaterialChangesV1 } from '@happier-dev/protoco
 import { buildConnectedServicesAccountChangeV1, CHANGES_AFTER_CURSOR_HTTP_HEADER } from '@happier-dev/protocol/changes';
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
-import { buildProviderAccountUsagePageProjectionV1,
+import { buildProviderAccountUsagePageProjectionV1, ProviderAccountUsagePageProjectionDemandV1Schema,
   packProviderAccountUsagePageProjectionV1 } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
+import { ProviderAccountUsageDaySummaryBatchReadV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedConnectedServiceUsageSourceV4Schema,
+  type QualifiedConnectedServiceUsageSourceV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { UsageAnalyticsQueryBatchRequestSchema, type UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -94,8 +97,43 @@ it.each([
     let machine = createMachineFixture({ id: machineId, active: false, activeAt: nowMs, presenceProtocolVersion: 1 });
     const machineRow = () => createPlainMachineRowFixture({ id: machineId, accountId: 'account-a', machine });
     let accountingStarts = 0;
-    const traffic: Array<{ route: string; recordId?: string; range?: { startAtMs: number; endAtMs: number }; ref?: unknown }> = [];
+    type Range = { startAtMs: number; endAtMs: number };
+    const traffic: Array<{ route: string; recordId?: string; range?: Range; ref?: unknown }> = [];
     const costs = () => ['resolve', 'record', 'day-summaries', 'history'].map(route => traffic.filter(row => row.route === route).length);
+    const resolveSource = (source: QualifiedConnectedServiceUsageSourceV4) => {
+      traffic.push({ route: 'resolve', ref: source.ref });
+      const snapshot = records.find(record => record.source.ref.accountId === source.ref.accountId)?.snapshot;
+      return snapshot ? { source, recordId: snapshot.recordId, providerAccountId: snapshot.recordKey.accountSubjectId,
+        fetchedAt: snapshot.fetchedAtMs, staleAfterMs: snapshot.staleAfterMs } : null;
+    };
+    const readDaySummaries = (recordId: string, range?: Range) => {
+      traffic.push({ route: 'day-summaries', recordId, range });
+      const row = records.find(record => record.snapshot?.recordId === recordId)!;
+      const days = new Map<number, typeof row.observations>();
+      for (const snapshot of row.observations) {
+        const day = Math.floor(snapshot.fetchedAtMs / dayMs) * dayMs;
+        if (!range || (range.startAtMs < day + dayMs && day < range.endAtMs)) {
+          const group = days.get(day) ?? [];
+          group.push(snapshot);
+          days.set(day, group);
+        }
+      }
+      return { summaries: [], missingDays: Array.from(days, ([dayStartAtMs, day]) => {
+        const observedAtMs = day.at(-1)!.fetchedAtMs;
+        return { dayStartAtMs, coverage: { observationCount: day.length, frontier: { id: String(observedAtMs), observedAtMs } } };
+      }) };
+    };
+    const readProjection = (recordId: string, demand: ReturnType<typeof ProviderAccountUsagePageProjectionDemandV1Schema.parse>) => {
+      const { range } = demand;
+      const row = records.find(record => record.snapshot?.recordId === recordId)!;
+      const entries = row.observations.map(snapshot => ({ id: String(snapshot.fetchedAtMs), observedAtMs: snapshot.fetchedAtMs, snapshot }))
+        .filter(entry => range.startAtMs <= entry.observedAtMs && entry.observedAtMs < range.endAtMs);
+      const last = entries.at(-1);
+      const frontier = last ? { id: last.id, observedAtMs: last.observedAtMs } : null;
+      const projection = buildProviderAccountUsagePageProjectionV1({ recordId, range, history: { entries, nextCursor: null } });
+      return { projection: { recordId, demand, observationCount: entries.length, frontier,
+        content: { t: 'plain', v: packProviderAccountUsagePageProjectionV1(projection) } }, complete: true };
+    };
     const accounting: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 1,
       tokens: { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 15 },
       cost: { reportedUsd: 1, estimatedUsd: 0, currency: 'USD' } } };
@@ -123,48 +161,53 @@ it.each([
         }
         return Response.json(accounting);
       }
+      if (request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) {
+        const { queries } = ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(request.body);
+        if (request.headers.get('accept') !== 'application/x-ndjson') {
+          return Response.json({ results: queries.map(query => {
+            if (!('recordId' in query)) throw new Error('Expected an addressed summary batch');
+            return { recordId: query.recordId, status: 'resolved', ...readDaySummaries(query.recordId, query.range) };
+          }) });
+        }
+        const frames = queries.flatMap((query, index) => {
+          const frames: unknown[] = [];
+          const resolution = 'source' in query ? resolveSource(QualifiedConnectedServiceUsageSourceV4Schema.parse(query.source)) : undefined;
+          if (resolution !== undefined) frames.push({ index, kind: 'source', value: resolution });
+          const recordId = 'recordId' in query ? query.recordId : resolution?.recordId;
+          if (recordId) {
+            frames.push({ index, kind: 'summary', value: { status: 'resolved', ...readDaySummaries(recordId, query.range) } });
+            if ('projection' in query && query.projection) {
+              const projection = ProviderAccountUsagePageProjectionDemandV1Schema.parse(query.projection);
+              traffic.push({ route: 'history', recordId, range: projection.range });
+              frames.push({ index, kind: 'projection', value: { status: 'resolved', etag: null, body: readProjection(recordId, projection) } });
+            }
+          }
+          return frames;
+        });
+        return new Response(frames.map(frame => JSON.stringify(frame) + '\n').join(''),
+          { headers: { 'content-type': 'application/x-ndjson' } });
+      }
       if (request.path.includes('/provider-account-usage/')) {
         const route = request.path.split('/').at(-1)!;
         const query = JSON.parse(request.url.searchParams.get('query') ?? 'null');
         const recordId = query?.recordId ?? request.url.searchParams.get('recordId') ?? undefined;
         if (route === 'resolve') {
           const source = JSON.parse(request.url.searchParams.get('source')!);
-          traffic.push({ route, recordId, range: query?.projection?.range ?? query?.history?.range, ref: source.ref });
-          const row = records.find(record => record.source.ref.accountId === source.ref.accountId);
-          if (!row?.snapshot) return Response.json(null);
-          return Response.json({ source, recordId: row.snapshot.recordId,
-            providerAccountId: row.snapshot.recordKey.accountSubjectId, fetchedAt: row.snapshot.fetchedAtMs, staleAfterMs: row.snapshot.staleAfterMs });
+          return Response.json(resolveSource(source));
         }
         const range = query?.projection?.range ?? query?.history?.range ?? query?.range;
+        if (route === 'day-summaries') return Response.json(readDaySummaries(recordId!, range));
         traffic.push({ route, recordId, range });
         const row = records.find(row => row.snapshot?.recordId === recordId)!;
         if (route === 'record') return Response.json(row.record);
         const entries = row.observations.map(snapshot => ({ id: String(snapshot.fetchedAtMs),
           observedAtMs: snapshot.fetchedAtMs, snapshot }));
-        if (route === 'day-summaries') {
-          const days = new Map<number, typeof entries>();
-          for (const entry of entries) {
-            const day = Math.floor(entry.observedAtMs / dayMs) * dayMs;
-            if (!range || (range.startAtMs < day + dayMs && day < range.endAtMs)) {
-              const group = days.get(day) ?? [];
-              group.push(entry);
-              days.set(day, group);
-            }
-          }
-          return Response.json({ summaries: [], missingDays: Array.from(days, ([dayStartAtMs, day]) => {
-            const { id, observedAtMs } = day.at(-1)!;
-            return { dayStartAtMs, coverage: { observationCount: day.length, frontier: { id, observedAtMs } } };
-          }) });
-        }
         if (route === 'history') {
+          if (query.projection) return Response.json(readProjection(recordId!, query.projection));
           const selected = entries.filter(entry => range.startAtMs <= entry.observedAtMs && entry.observedAtMs < range.endAtMs);
-          if (!query.projection) return Response.json({ entries: selected.filter(entry => entry.observedAtMs > (query.history.cursor?.observedAtMs ?? -1))
+          return Response.json({ entries: selected.filter(entry => entry.observedAtMs > (query.history.cursor?.observedAtMs ?? -1))
             .map(({ id, observedAtMs, snapshot }) => ({ id, observedAtMs, record: { ...row.record, content: { t: 'plain', v: snapshot },
               metadata: { ...row.record?.metadata, fetchedAt: snapshot.fetchedAtMs } } })), nextCursor: null });
-          const frontier = selected.length ? { id: selected.at(-1)!.id, observedAtMs: selected.at(-1)!.observedAtMs } : null;
-          const projection = buildProviderAccountUsagePageProjectionV1({ recordId, range, history: { entries: selected, nextCursor: null } });
-          return Response.json({ projection: { recordId, demand: query.projection, observationCount: selected.length,
-            frontier, content: { t: 'plain', v: packProviderAccountUsagePageProjectionV1(projection) } }, complete: true });
         }
       }
       if (request.path === '/v1/account/entity-rows/connected-metadata/presentation'
