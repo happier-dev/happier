@@ -54,7 +54,7 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { ScmComparisonCaptureInputSchema, ScmComparisonCaptureOutputSchema, ScmStatusSnapshotResponseSchema } from '@happier-dev/protocol/scm';
 import { REVIEW_ARTIFACT_KIND_V1, ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewArtifactV1';
-import { ReviewStartInputSchema, reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { ReviewStartInputSchema, reviewReviewerIdForSelectionV1, type ReviewStartInput } from '@happier-dev/protocol/reviews/reviewStart';
 import { ReviewHumanStateV1Schema, ReviewReviewersSetInputV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
@@ -244,8 +244,7 @@ let reviewInventoryBoundary: ((request: ServedHomeRequest) => Promise<Response>)
 let emittedWorkflowStarts: Array<ReturnType<typeof WorkflowRunStartRequestV1Schema.parse>>;
 let emittedHumanReviewerRequests: Array<ReturnType<typeof ReviewReviewersSetInputV1Schema.parse>>;
 let refuseWorkflowStart = false;
-let refuseReviewStart = false;
-let refusedReviewRequestId: string | null = null;
+let answerReviewStart: ((input: ReviewStartInput, requestId: string | undefined) => unknown) | undefined;
 let artifactStore: ReturnType<typeof createArtifactStoreBoundary>;
 let detachedInputs: Array<{ input: Record<string, unknown>; machineId: string }>;
 let outbound: Array<{ input: Extract<SessionMessageSendAuthoredInput, { message: string }>; machineId: string }>;
@@ -472,8 +471,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         emittedWorkflowStarts = [];
         emittedHumanReviewerRequests = [];
         refuseWorkflowStart = false;
-        refuseReviewStart = false;
-        refusedReviewRequestId = null;
+        answerReviewStart = undefined;
         detachedInputs = [];
         outbound = [];
         modal.alert.mockClear();
@@ -607,10 +605,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         const reviewStart = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
             accountId: 'account_1', machineId: 'machine_1', actionId: 'review.start', tokenEpoch: 0,
             failure: readActionFailureEnvelope,
-            execute: (_input, context) => {
-                refusedReviewRequestId = context.requestId;
-                return { ok: false, errorCode: 'permission_denied', error: 'Permission denied', requestId: context.requestId };
-            },
+            execute: (input, context) => answerReviewStart?.(ReviewStartInputSchema.parse(input), context.requestId),
         });
         const messageSend = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId,
             accountId: 'account_1', machineId: 'machine_1', actionId: 'session.message.send', tokenEpoch: 0,
@@ -656,7 +651,7 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
                     headers: request.headers, signal: request.signal,
                     ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
                 if (workflowResponse) return workflowResponse;
-                if (refuseReviewStart) {
+                if (answerReviewStart) {
                     const reviewResponse = await reviewStart.handle(request.url, { method: request.method,
                         headers: request.headers, signal: request.signal,
                         ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
@@ -2307,17 +2302,31 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
             reviewRunIds: [], notStartedEngineIds: [], narrationError: null });
     });
     it('keeps a single native reviewer refusal and opens its Review after choosing the Agent default', async () => {
-        startResults.push(childChoiceRefusal('agent:claude'), started('review-retried'));
-        await mount({ intent: 'review', initialActionInput: { scope: 'repository' } });
-        await reviewers(['claude']);
+        const reviewStarts: ReviewStartInput[] = [];
+        const acceptedRound = ReviewRoundBindingV1Schema.parse({ reviewId: 'review-retried', roundOrdinal: 1 });
+        answerReviewStart = request => {
+            reviewStarts.push(request);
+            const key = reviewReviewerIdForSelectionV1(0);
+            const first = reviewStarts.length === 1;
+            return { intent: 'review', sessionId: request.sessionId,
+                reviewRound: first ? { ...acceptedRound, reviewId: 'review-refused' } : acceptedRound,
+                results: [first ? { key, ...childChoiceRefusal('agent:claude') }
+                    : { key, ok: true, result: started('review-run') }] };
+        };
+        await mount({ intent: 'review', initialActionInput: { scope: 'repository', reviewers: [
+            { kind: 'engine', engineId: 'claude' },
+        ] } });
         await send();
+        expect(reviewStarts).toMatchObject([{ sessionId: 'session_1', reviewers: [{ kind: 'engine', engineId: 'claude' }] }]);
         expect(screen.findByTestId('execution-run-child-choice')).not.toBeNull();
         expect(reviewRouterPush).not.toHaveBeenCalled();
         expect(input().props.value).toBe('Inspect this');
         await screen.pressByTestIdAsync('execution-run-child-choice.default');
-        await waitFor(() => expect(emittedStarts).toHaveLength(2));
-        expect(emittedStarts[1]).toMatchObject({ childSelection: 'agentDefault' });
-        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(reviewRouterPush).toHaveBeenCalledExactlyOnceWith(artifactViewRoute(acceptedRound.reviewId)));
+        expect(reviewStarts).toHaveLength(2);
+        expect(reviewStarts[1]?.reviewers).toMatchObject([{ kind: 'engine', engineId: 'claude', childSelection: 'agentDefault' }]);
+        expect(emittedStarts).toEqual([]);
+        expect(emittedWorkflowStarts).toEqual([]);
         expect(input().props.value).toBe('');
     });
     it.each([
@@ -2465,7 +2474,11 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(input().props.value).toBe('Inspect this');
     });
     it('retains the typed Review refusal and request ID from the Home response', async () => {
-        refuseReviewStart = true;
+        let refusedReviewRequestId: string | undefined;
+        answerReviewStart = (_input, requestId) => {
+            refusedReviewRequestId = requestId;
+            return { ok: false, errorCode: 'permission_denied', error: 'Permission denied', requestId };
+        };
         await mount({ intent: 'review', sessionId: null, workspace: { machineId: 'machine_1', cwd: '/repo' },
             initialActionInput: { scope: 'repository' },
         });
