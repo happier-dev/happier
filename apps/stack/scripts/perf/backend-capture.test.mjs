@@ -114,6 +114,45 @@ async function fixture(t) {
     inspectorStarts: child => inspectorStarts.get(child.pid) ?? 0 };
 }
 
+test('continuous observer keeps projected H5 phase and freeze records beside HTTP traces', { skip: process.platform === 'win32' }, async t => {
+  const f = await fixture(t);
+  const atMs = Date.now() + 10_000;
+  const clock = `[${new Date(atMs).toISOString().slice(11, 23)}]`;
+  const line = event => JSON.stringify({ time: atMs, ...event });
+  await writeFile(f.root + '/logs/server.log', [
+    line({ module: 'runtime-metrics', msg: 'Long event-loop block', durationMs: 650, httpRoutes: [{ route: '/v1/sessions/:id/inputs' }] }),
+    line({ module: 'session-input-journey', phase: 'home_pending_input_accepted', sessionId: 'session-1', localId: 'input-1', durationMs: 9 }),
+    line({ module: 'web-latency', phase: 'http.GET./v1/sessions' }),
+    line({ module: 'unknown', requestId: 'secret' }),
+  ].join('\n') + '\n');
+  await writeFile(f.root + `/cli/logs/2026-10-22-pid-${f.daemon.pid}-daemon.log`, [
+    `${clock} [Session launch] Phase timing ${line({ phase: 'runner_selection', operationId: 'creation-1' })}`,
+    `${clock} [WARN] [Event loop] Freeze detected ${line({ processRole: 'daemon', operation: 'spawn_session', maxDelayMs: 800, sampleStartedAtMs: atMs - 800 })}`,
+    `${clock} [CONTROL SERVER] ${line({ route: '/rpc' })}`,
+    line({ module: 'unknown', requestId: 'secret' }),
+  ].join('\n') + '\n');
+  const observer = await f.startObserver();
+  try {
+    await new Promise((resolve, reject) => {
+      const interval = setInterval(() => {
+        if (observer.records.some(record => record.module === 'web-latency') &&
+          observer.records.some(record => record.module === 'daemon-control')) {
+          clearInterval(interval); clearTimeout(timeout); resolve();
+        }
+      }, 10);
+      const timeout = setTimeout(() => { clearInterval(interval); reject(new Error(`Observer did not emit control traces: ${observer.records.map(record => record.module)}`)); }, 3_000);
+    });
+  } finally {
+    const stopped = await observer.stop();
+    assert.equal(stopped.status, 'CLOSED');
+  }
+  assert.deepEqual(observer.records.filter(record => record.module === 'event-loop-freeze')
+    .map(record => record.processRole).sort(), ['daemon', 'home']);
+  assert.ok(observer.records.some(record => record.phase === 'home_pending_input_accepted' && record.localId === 'input-1'));
+  assert.ok(observer.records.some(record => record.phase === 'runner_selection' && record.operationId === 'creation-1'));
+  assert.doesNotMatch(JSON.stringify(observer.records), /secret/);
+});
+
 test('observer captures both owned backends through journey control and writes reduced artifacts once', { skip: process.platform === 'win32' }, async t => {
   const f = await fixture(t);
   const result = await f.observe({ explicitFinish: true });

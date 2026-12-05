@@ -134,7 +134,9 @@ async function observeHost(options) {
     readers.push(projectLines(createInterface({ input: tail.stdout, crlfDelay: Infinity }), {
       path, startMs: initial.atMs,
       onRecord: record => {
-        if (['web-latency', 'daemon-control', 'external-action-stage'].includes(record.module)) emit('LOG', record);
+        if (cliPhaseModules.has(record.module) || ['web-latency', 'daemon-control', 'external-action-stage'].includes(record.module)) {
+          emit('LOG', record);
+        }
       },
     }));
   }
