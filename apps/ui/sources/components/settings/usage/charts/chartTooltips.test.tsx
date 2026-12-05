@@ -104,8 +104,12 @@ describe('usage chart tooltips (one ChartTooltip owner across all charts)', () =
         </UsageChartInteractions>);
         const painted = screen.findAll(node => typeof node.type === 'string')
             .flatMap(node => node.children.filter(child => typeof child === 'string'));
-        expect(painted).toContain(observed ? '0' : '—');
-        expect(painted.filter(text => text === `${observed ? '0' : '—'} steers · 4 h 18 min busy`)).toHaveLength(2);
+        expect(painted).toContain('0');
+        expect(painted).toContain('Answers');
+        expect(painted).not.toContain('—');
+        expect(painted).not.toContain('— steers · 4 h 18 min busy');
+        expect(painted.includes('Per busy hour')).toBe(observed);
+        expect(painted.filter(text => text === '0 steers · 4 h 18 min busy')).toHaveLength(observed ? 2 : 0);
         const series = screen.findAllByType(Path).filter(path => agents.some(agent => agent.color === path.props.stroke));
         expect(series.map(path => path.props.stroke)).toEqual(observed ? agents.map(agent => agent.color) : []);
         expect(screen.findAllByType(Popover).every(popover => popover.props.open === false)).toBe(true);
