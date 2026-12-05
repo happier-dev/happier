@@ -245,7 +245,9 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
   it('keeps the moved check in refreshed Services inventory and opens its saved address on a fresh page', async () => {
     const view = await mount('pro', 'machine');
     const query = { scope: view.scope, machine: null, projectKey: null, presented: true, kinds: ['configuredCheck'] as const };
-    const inventory = await renderHook(() => useManagedInventory(query), { wrapper: InboxArtifactSourceBoundary });
+    const inventory = await renderHook(() => useManagedInventory(query), {
+      wrapper: ({ children }) => <InboxArtifactSourceBoundary>{children}</InboxArtifactSourceBoundary>,
+    });
     try {
       await act(async () => { await sync.refreshAutomations(); });
       await vi.waitFor(() => expect(inventory.getCurrent().operationalFamilies.configuredCheck.rows.map(row => row.automationId)).toEqual([id]));
