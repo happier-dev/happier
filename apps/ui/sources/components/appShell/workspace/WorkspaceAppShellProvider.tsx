@@ -1,12 +1,12 @@
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import {
-    readWorkspacePluginAppPageAddress, resolveDestinationRefFromHref, useCompactAppDestinationCatalog,
+    readWorkspacePluginAppPageAddress, resolveDestinationRefFromHref, useCompactAppDestinationCatalog, type CompactAppDestination,
 } from '../destinations/compactAppDestinationCatalog';
 import { WorkspaceProvider } from './WorkspaceProvider';
 import { WorkspaceLocalChromeContext, WorkspacePhoneHomeArrivalContext, WorkspaceShellWillHostRoutesContext } from './WorkspaceRouteHostingContext';
 import { useWorkspacePresentation } from './useWorkspaceShellEnabled';
-import { storage, useActiveServerAccountScope, useIsDataReady } from '@/sync/domains/state/storage';
+import { storage, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useIsDataReady } from '@/sync/domains/state/storage';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
 import { AppWindowWorkspace } from '@/desktop/window/AppWindowWorkspace';
 import { revealHomeRetryAfterPaint } from '@/components/ui/motion/stepMotion/StepMotionStage';
@@ -35,22 +35,24 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     React.useLayoutEffect(() => { setHadWorkspace(hasWorkspace); }, [hasWorkspace]);
     const accountScope = useActiveServerAccountScope();
     const dataReady = useIsDataReady();
+    const appliedLifetime = useActiveServerAccountScopeLifetime();
     const admittedLifetime = React.useRef<typeof accountLifetime | undefined>(undefined);
     const warmHomeLifetime = React.useRef<typeof accountLifetime>(null);
-    const prepaintedAccount = React.useRef<Pick<NonNullable<ReturnType<typeof readLocalAccountPresentation>>, 'target' | 'profileScope'> | null>(null);
+    const prepaintedAccount = React.useRef<(Pick<NonNullable<ReturnType<typeof readLocalAccountPresentation>>, 'target' | 'profileScope'>
+        & Readonly<{ catalog: readonly CompactAppDestination[] }>) | null>(null);
     const pathname = useCurrentRoutePathname();
     const routeSegments = useCurrentRouteSegments();
     const requestedHome = useActiveServerSnapshot();
     const localPresentation = React.useSyncExternalStore(
         subscribeLocalAccountPresentation, readLocalAccountPresentation, () => null,
     );
-    const displayScope = presentation !== null && presentation !== 'entry' && props.browserWindow == null
-        && resolveDesktopWindowContext().role === 'primary'
-        && localPresentation?.target.serverId === requestedHome.serverId
+    const allowsPrepaint = presentation !== null && presentation !== 'entry' && props.browserWindow == null
+        && resolveDesktopWindowContext().role === 'primary';
+    const localScope = allowsPrepaint && localPresentation?.target.serverId === requestedHome.serverId
         && localPresentation.target.generation === requestedHome.generation
         && localPresentation.target.serverUrl === requestedHome.serverUrl
         ? localPresentation.profileScope : null;
-    const localChrome = React.useMemo(() => displayScope && localPresentation ? {
+    const localChrome = React.useMemo(() => localScope && localPresentation ? {
         profileId: localPresentation.profile.id,
         avatarThumbhash: localPresentation.profile.avatarThumbhash,
         displayName: localPresentation.profile.displayName,
@@ -58,19 +60,29 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
             tabBarSize: localPresentation.settings.tabBarSize,
             tabBarShowLabels: localPresentation.settings.tabBarShowLabels,
         },
-    } : null, [displayScope, localPresentation]);
+    } : null, [localScope, localPresentation]);
     const painted = prepaintedAccount.current;
-    const reconcilingPrepaint = (!dataReady || !ready) && !displayScope && accountLifetime?.isCurrent() === true
+    // Verification and the destination catalog publish separately. Keep the same
+    // display pane until both are current for the Account that painted it.
+    const reconcilingPrepaint = allowsPrepaint && !localScope && appliedLifetime?.isCurrent() === true
+        && (!dataReady || !ready || accountLifetime !== appliedLifetime)
         && painted?.target.serverId === requestedHome.serverId
         && painted.target.generation === requestedHome.generation
         && painted.target.serverUrl === requestedHome.serverUrl
-        && areServerAccountScopesEqual(painted.profileScope, accountLifetime.scope);
+        && areServerAccountScopesEqual(painted.profileScope, appliedLifetime.scope);
+    const displayScope = localScope ?? (reconcilingPrepaint ? painted?.profileScope ?? null : null);
+    const displaying = displayScope !== null;
+    const builtinCatalog = React.useMemo(() => displaying
+        ? catalog.filter(destination => destination.kind === 'builtin') : undefined, [catalog, displaying]);
+    const presentationCatalog = reconcilingPrepaint && !builtinCatalog?.length ? painted?.catalog : builtinCatalog;
     React.useLayoutEffect(() => {
-        if (displayScope && localPresentation) prepaintedAccount.current = {
-            target: localPresentation.target, profileScope: localPresentation.profileScope,
+        if (localScope && localPresentation && builtinCatalog) prepaintedAccount.current = {
+            target: localPresentation.target,
+            profileScope: localPresentation.profileScope,
+            catalog: builtinCatalog,
         };
         else if (!reconcilingPrepaint) prepaintedAccount.current = null;
-    }, [displayScope, localPresentation, reconcilingPrepaint]);
+    }, [builtinCatalog, localScope, localPresentation, reconcilingPrepaint]);
 
     const retainColdRefusal = Platform.OS === 'web' && requestedPresentation === null
         && admittedLifetime.current === undefined && resolveDesktopWindowContext().role === 'primary'
@@ -132,7 +144,7 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     // A descriptive catalog can be ready before Sync publishes the new Account. An Expo-only leaf
     // can replace its route once the Account is ready and its navigator will stay mounted.
     const restoring = Platform.OS === 'web' && (pendingFirstAccount || (pendingPhoneHome !== null && (!ready || !dataReady)));
-    const inputPending = Boolean(displayScope) || reconcilingPrepaint;
+    const inputPending = displayScope !== null;
     const canNavigate = presentation !== null && !inputPending && !restoring && ready && dataReady;
     React.useLayoutEffect(() => {
         if (!hasWorkspace) setPendingPhoneHome(null);
@@ -159,7 +171,7 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
     const deferred = pendingFirstAccount || (hasWorkspace && presentation === null);
     return <WorkspaceProvider enabled={presentation === 'shell' && !pendingFirstAccount} phone={presentation === 'phone'}
         entry={presentation === 'entry'} deferred={deferred} restoreRetainedHome={restoreRetainedHome} displayScope={displayScope}
-        inputPending={inputPending}
+        inputPending={inputPending} presentationCatalog={presentationCatalog}
         waitForLaunchBody={Platform.OS === 'web' && !restoring && presentation !== 'entry'} catalog={catalog}>
         {restoring
             ? <HomeReachabilityGate variant="pane" accountRestoring={{ returnTo: pendingPhonePluginHref ?? pathname }} onUnavailable={revealHomeRetryAfterPaint}>

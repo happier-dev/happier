@@ -30,7 +30,7 @@ import {
     retainInstalledPluginUiReactNativeArtifactsForEnabledPlugins,
     type PluginUiReactNativeRuntimeProjectionSource,
 } from '@/components/plugins/reactNative/projectionInvalidation';
-import { useIsActiveMachineListSettled, useSettingsSelector } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScopeLifetime, useIsActiveMachineListSettled, useSettingsSelector } from '@/sync/domains/state/storage';
 import type { LocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/url';
 import {
     EMPTY_PLUGIN_UI_PROJECTION,
@@ -556,10 +556,9 @@ export function AppShellPluginUiProjectionProvider(props: Readonly<{
 }>): React.ReactElement {
     const activeInventoryLoaded = useIsActiveMachineListSettled();
     const activeServer = useActiveServerSnapshot();
-    // The union is an Account-scoped consumer even when its server id does not
-    // change. Capturing the incumbent lifetime gives every report a synchronous
-    // fence before Account B renders under the same server/machine coordinates.
-    const accountLifetime = captureActiveServerAccountScopeLifetime();
+    // Profile and inventory can already be present when Sync verifies a warm
+    // Account. Subscribe to applied-runtime admission even if those inputs are unchanged.
+    const accountLifetime = useActiveServerAccountScopeLifetime();
     const { onlineMachineIds, selectableMachineIds } = useMachinePresenceMembership(activeServer.serverId, accountLifetime);
     const serverProfilesGeneration = useServerProfilesGeneration();
     const currentAccountLifetimeKey = accountLifetimeScopeKey(accountLifetime);

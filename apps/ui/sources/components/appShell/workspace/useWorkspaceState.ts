@@ -2,6 +2,7 @@ import * as React from 'react';
 import { readKnownApprovalInstanceSubject } from '../destinations/compactAppDestinationCatalog';
 import { useActiveServerAccountScope, useIsDataReady } from '@/sync/domains/state/storage';
 import type { WorkspaceAction, WorkspaceTab, WorkspaceState } from './workspaceState';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createWorkspaceState, reduceWorkspaceState } from './workspaceState';
 import { randomUUID } from '@/platform/randomUUID';
 import { workspaceLayoutsState } from '@/sync/domains/state/filePaneUiState';
@@ -25,7 +26,7 @@ function createInitialState(tab: WorkspaceTab): WorkspaceState {
 export function useWorkspaceState(input: Readonly<{
     initialTab: WorkspaceTab;
     restoreRetainedHome?: boolean;
-    displayScope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null;
+    inputPending?: boolean;
     windowId?: string;
     /** Native records need a discoverable local layout even before the first explicit intent. */
     persistInitial?: boolean;
@@ -42,46 +43,37 @@ export function useWorkspaceState(input: Readonly<{
     windowId: string | null;
     applySharedRecord: (record: SharedWorkspaceTabs) => void;
 }> {
-    const liveScope = useActiveServerAccountScope();
-    const scope = input.displayScope ?? liveScope;
+    const scope = useActiveServerAccountScope();
     const isDataReady = useIsDataReady();
     const windowId = input.windowId ?? 'main';
     const scopeKey = scope && windowId
         ? workspaceLayoutScopeKey({ serverId: scope.serverId, accountId: scope.accountId, windowId })
         : null;
     const persistedLayout = usePersistentUiStateValue(workspaceLayoutsState, input.persistLayout === false ? null : scopeKey);
-    const readLayout = () => parseWorkspaceLayout(persistedLayout);
-    const canRestore = (isDataReady || input.restoreRetainedHome === true || input.displayScope != null) && scopeKey !== null;
+    const canRestore = !input.inputPending && (isDataReady || input.restoreRetainedHome === true) && scopeKey !== null;
     const currentScopeRef = React.useRef(scopeKey);
-    currentScopeRef.current = scopeKey;
+    currentScopeRef.current = input.inputPending ? null : scopeKey;
     const fallbackState = React.useMemo(() => createInitialState(input.initialTab), [input.initialTab]);
+    const [restoredScope, setRestoredScope] = React.useState<string | null>(canRestore ? scopeKey : null);
     const [storedState, setState] = React.useState<WorkspaceState>(() => {
-        const restored = canRestore ? readLayout() ?? fallbackState : fallbackState;
+        const restored = canRestore ? parseWorkspaceLayout(persistedLayout) ?? fallbackState : fallbackState;
         return input.admitState?.(restored) ?? restored;
     });
     const state = React.useMemo(() => input.admitState?.(storedState) ?? storedState, [input.admitState, storedState]);
-    // Admission replaces the canonical state before children commit; it never saves a layout.
-    if (state !== storedState) setState(state);
+    // The verified layout replaces the display in the same commit, so the canvas
+    // does not withdraw its measured pane while waiting for a passive effect.
+    if (canRestore && restoredScope !== scopeKey) {
+        const restored = parseWorkspaceLayout(persistedLayout) ?? fallbackState;
+        setRestoredScope(scopeKey);
+        setState(input.admitState?.(restored) ?? restored);
+    } else if (state !== storedState) {
+        setState(state);
+    }
     const stateRef = React.useRef(state);
     stateRef.current = state;
-    const readLayoutRef = React.useRef(readLayout);
-    readLayoutRef.current = readLayout;
-    const restoredScopeRef = React.useRef<string | null>(canRestore ? scopeKey : null);
-    // Core readiness admits the first restoration. Once that scope is restored,
-    // a pending sync publication must not replace its retained destinations with
-    // the initial preview and unmount editors whose handoff handles were consumed.
-    // A different or unavailable Account/window still withdraws the old layout.
-    const isRestored = scopeKey !== null && restoredScopeRef.current === scopeKey;
-    const isReady = canRestore && isRestored && !input.displayScope;
-
-    React.useEffect(() => {
-        if (!canRestore || !scopeKey || restoredScopeRef.current === scopeKey) return;
-        restoredScopeRef.current = scopeKey;
-        const restored = readLayoutRef.current() ?? createInitialState(input.initialTab);
-        const admitted = input.admitState?.(restored) ?? restored;
-        stateRef.current = admitted;
-        setState(admitted);
-    }, [canRestore, input.admitState, input.initialTab, scopeKey]);
+    // Once restored, pending sync publications keep retained editors mounted.
+    const isRestored = scopeKey !== null && restoredScope === scopeKey;
+    const isReady = canRestore && isRestored;
 
     const update = React.useCallback((next: WorkspaceState, retainedState?: WorkspaceState) => {
         if (!isReady || !scopeKey || currentScopeRef.current !== scopeKey) return null;
@@ -131,4 +123,11 @@ export function useWorkspaceState(input: Readonly<{
 
     const getState = React.useCallback(() => isRestored ? stateRef.current : fallbackState, [fallbackState, isRestored]);
     return { state: isRestored ? state : fallbackState, dispatch, restoreAction, getState, isRestored, isReady, windowId, applySharedRecord };
+}
+
+/** Read display geometry without admitting it to workspace actions or tab sync. */
+export function useWorkspaceDisplayLayout(scope: ServerAccountScope | null | undefined): WorkspaceState | null {
+    const key = scope ? workspaceLayoutScopeKey({ ...scope, windowId: 'main' }) : null;
+    const layout = usePersistentUiStateValue(workspaceLayoutsState, key);
+    return React.useMemo(() => parseWorkspaceLayout(layout), [layout]);
 }

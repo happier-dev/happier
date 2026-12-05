@@ -77,8 +77,9 @@ export function WorkspaceShell(props: Readonly<{ catalog: readonly CompactAppDes
     const workspace = useOptionalWorkspaceNavigation();
     if (!workspace?.active) return null;
     const active = !workspace.overlayActive && !workspace.inputPending;
+    const catalog = workspace.inputPending ? workspace.catalog ?? props.catalog : props.catalog;
     return <PluginSurfaceFocusEligibilityProvider active={active} presentationActive currentUiContextActive={active}>
-        <WorkspaceCanvas workspace={workspace} catalog={props.catalog} presentation={props.presentation} />
+        <WorkspaceCanvas workspace={workspace} catalog={catalog} presentation={props.presentation} />
     </PluginSurfaceFocusEligibilityProvider>;
 }
 
@@ -86,6 +87,7 @@ type WorkspaceRetainedMember = SplitCanvasRetainedLeafContent & Readonly<{
     target: DestinationRef;
     navigation: DestinationNavigation;
     phone: boolean;
+    inputPending: boolean;
     catalog: readonly CompactAppDestination[];
 }>;
 
@@ -199,11 +201,11 @@ function WorkspaceCanvas(props: Readonly<{
                 // A member keeps its identity while its facts stand, so another tab's write leaves its layer alone.
                 const member: WorkspaceRetainedMember = previous && previous.leafId === group.id && previous.isActive === isActive
                     && previous.target === tab.target && previous.navigation === navigation
-                    && previous.phone === phone && previous.catalog === props.catalog
+                    && previous.phone === phone && previous.inputPending === (workspace.inputPending === true) && previous.catalog === props.catalog
                     ? previous
-                    : { id: tabId, leafId: group.id, isActive, target: tab.target, navigation, phone, catalog: props.catalog,
+                    : { id: tabId, leafId: group.id, isActive, target: tab.target, navigation, phone, inputPending: workspace.inputPending === true, catalog: props.catalog,
                         render: ({ isFocused, isVisible, touchesLeftEdge, touchesRightEdge }) => <RetainedWorkspaceTab
-                            tabId={tabId} groupId={group.id} target={tab.target} catalog={props.catalog} navigation={navigation} phone={phone}
+                            tabId={tabId} groupId={group.id} target={tab.target} catalog={props.catalog} navigation={navigation} phone={phone} inputPending={workspace.inputPending === true}
                             focused={isFocused && isVisible} visible={isVisible}
                             touchesLeftEdge={touchesLeftEdge} touchesRightEdge={touchesRightEdge} /> };
                 nextMembers.set(tabId, member);
@@ -260,6 +262,7 @@ const RetainedWorkspaceTab = React.memo(function RetainedWorkspaceTab(props: Rea
     catalog: readonly CompactAppDestination[];
     navigation: DestinationNavigation;
     phone: boolean;
+    inputPending: boolean;
     focused: boolean;
     visible: boolean;
     touchesLeftEdge: boolean;
@@ -275,7 +278,9 @@ const RetainedWorkspaceTab = React.memo(function RetainedWorkspaceTab(props: Rea
             testID={`workspace-retained-${props.tabId}`}
             nativeID={`workspace-${safeGroup}-panel-${toTestIdSafeValue(props.tabId)}`}
             aria-labelledby={props.phone ? undefined : `workspace-${safeGroup}-tab-${toTestIdSafeValue(props.tabId)}`}>
-            <DestinationInstanceHost tabId={props.tabId} ref={props.target}
+            {props.inputPending && !(props.focused && pathname === '/' && props.target.kind === 'sessions') ? (
+                <DestinationBodyLoading holdLaunchCurtain={false} />
+            ) : <DestinationInstanceHost tabId={props.tabId} ref={props.target}
                 pathname={pathname ?? ''} focused={props.focused} visible={props.visible}
                 navigation={props.navigation} phone={props.phone}>
                     {pathname ? <PageAtmosphereStage pathname={pathname} params={props.target.params}>
@@ -284,7 +289,7 @@ const RetainedWorkspaceTab = React.memo(function RetainedWorkspaceTab(props: Rea
                                 renderSession={renderSession} renderSessionDetails={renderSessionDetails} />
                         </React.Suspense>
                     </PageAtmosphereStage> : <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} />}
-            </DestinationInstanceHost>
+            </DestinationInstanceHost>}
         </View></ScreenSafeAreaFrame></WorkspaceLeafSafeArea>;
 });
 
