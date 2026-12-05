@@ -201,6 +201,13 @@ export type CollectionMigrationCandidateHandle = Readonly<{
 
 type StorageBinding = Parameters<StablePluginAccountStorageHost['bind']>[0];
 type DigestClaim = Extract<PluginAvailabilityCollectionWritersClaimActionInputV1, { pluginId: string }>;
+// The matched nl1 21,048,349-byte request spent up to 695 ms on Home's
+// overlapping loop delay and 345 ms in COMMIT. A 200 ms proportional input
+// budget is about 6 MB, rounded down for scheduling and GC variance.
+const BACKGROUND_CLAIM_BATCH_TARGET_BYTES = 5 * 1024 * 1024;
+const CLAIM_BATCH_BODY_PREFIX = '{"claims":[';
+const CLAIM_BATCH_BODY_SUFFIX = ']}';
+const CLAIM_BATCH_ENVELOPE_BYTES = CLAIM_BATCH_BODY_PREFIX.length + CLAIM_BATCH_BODY_SUFFIX.length;
 type DeclarationClaimPublication = Readonly<{
     submit(input: Readonly<{ digestClaim: DigestClaim; manifest: CanonicalPluginManifest }>): Promise<boolean>;
     joinsPending(): void;
@@ -1293,11 +1300,15 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             try {
                 if (publication) await waitForObservation(publication.transportReady, lifetimeSignal);
                 const credentials = await context.currentCredentials();
-                const send = async (items: readonly PluginAvailabilityCollectionWritersClaimActionInputV1[]) => {
+                const send = async (
+                    items: readonly PluginAvailabilityCollectionWritersClaimActionInputV1[],
+                    encodedBody: string,
+                ) => {
                     const output = PluginAvailabilityCollectionWritersClaimBatchOutputV1Schema.parse(await context.post({
                         path: PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
                         credentials,
                         body: { claims: items },
+                        encodedBody,
                         unavailableMessage: 'Account Collection writer publication',
                         parseError: value => {
                             const error = asJsonObject(value as JsonValue);
@@ -1356,21 +1367,56 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     }
                     toPublish.push(claim);
                 }
-                if (toPublish.length === 0) return results;
-                const outcomes = await send(toPublish.map(claim =>
-                    claimsWithHeldDigest.has(claim) ? claim.digestClaim : { manifest: claim.manifest }));
-                const misses = toPublish.filter(claim => {
-                    if (claim.isPrioritized()) return false;
-                    const outcome = outcomes.get(claim.digestClaim.pluginId);
-                    if (outcome && 'error' in outcome && outcome.error === 'plugin_declaration_not_found'
-                        && claimsWithHeldDigest.has(claim)) return true;
-                    settle(claim, outcome);
-                    return false;
-                });
-                if (misses.length > 0) {
-                    const fresh = await send(misses.map(({ manifest }) => ({ manifest })));
-                    for (const claim of misses) settle(claim, fresh.get(claim.digestClaim.pluginId));
-                }
+                type QueuedClaim = Readonly<{
+                    claim: Claim;
+                    input: PluginAvailabilityCollectionWritersClaimActionInputV1;
+                    encoded: string;
+                }>;
+                const sendChunks = async (queued: readonly Claim[], useHeldDigests: boolean): Promise<Claim[]> => {
+                    const misses: Claim[] = [];
+                    let chunk: QueuedClaim[] = [];
+                    let bytes = CLAIM_BATCH_ENVELOPE_BYTES;
+                    const flush = async () => {
+                        const items = chunk.filter(({ claim }) => !claim.isPrioritized());
+                        chunk = [];
+                        bytes = CLAIM_BATCH_ENVELOPE_BYTES;
+                        if (items.length === 0) return;
+                        const outcomes = await send(items.map(({ input }) => input),
+                            CLAIM_BATCH_BODY_PREFIX + items.map(({ encoded }) => encoded).join(',') + CLAIM_BATCH_BODY_SUFFIX);
+                        for (const { claim, input } of items) {
+                            if (claim.isPrioritized()) continue;
+                            const outcome = outcomes.get(claim.digestClaim.pluginId);
+                            if (outcome && 'error' in outcome && outcome.error === 'plugin_declaration_not_found'
+                                && !('manifest' in input)) {
+                                misses.push(claim);
+                            } else {
+                                settle(claim, outcome);
+                            }
+                        }
+                    };
+                    for (const claim of queued) {
+                        if (claim.isPrioritized()) continue;
+                        const input = useHeldDigests && claimsWithHeldDigest.has(claim)
+                            ? claim.digestClaim : { manifest: claim.manifest };
+                        const encoded = serializeRequestBody(input);
+                        if (encoded === null) {
+                            throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection request cannot be serialized by this runtime');
+                        }
+                        const inputBytes = Buffer.byteLength(encoded);
+                        if (chunk.length > 0 && bytes + 1 + inputBytes > BACKGROUND_CLAIM_BATCH_TARGET_BYTES) {
+                            await flush();
+                        }
+                        if (claim.isPrioritized()) continue;
+                        // An individual valid declaration is indivisible under
+                        // this protocol. Preserve its receipt in its own request.
+                        bytes += inputBytes + (chunk.length > 0 ? 1 : 0);
+                        chunk.push({ claim, input, encoded });
+                    }
+                    await flush();
+                    return misses;
+                };
+                const misses = await sendChunks(toPublish, true);
+                if (misses.length > 0) await sendChunks(misses, false);
             } catch (error) {
                 for (const { respond } of claims) respond.reject(error);
             }

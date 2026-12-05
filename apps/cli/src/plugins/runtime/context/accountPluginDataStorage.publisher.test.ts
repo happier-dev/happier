@@ -44,6 +44,7 @@ describe('release-less declaration installation publisher', () => {
     const requests: Array<{ path: string; body: unknown; publisher: string | undefined; authorization: string | undefined }> = [];
     const storedDigests = new Set<string>();
     const server = createServer(async (request, response) => {
+        request.setEncoding('utf8');
         let raw = '';
         for await (const chunk of request) raw += String(chunk);
         requests.push({
@@ -180,6 +181,38 @@ describe('release-less declaration installation publisher', () => {
         ]);
         await host.claimReleaseLessDeclarations(bindings, known);
         expect(requests).toHaveLength(2);
+    });
+
+    it('publishes background claims in signed UTF-8 bounded chunks and preserves a large individual declaration', async () => {
+        const manifests = new Map(Array.from({ length: 4 }, (_, index) => {
+            const manifest = PluginManifestV2Schema.parse({ schemaVersion: 2, id: 'example.chunk-' + index,
+                version: '1.0.0', displayName: 'Chunk declaration ' + index,
+                engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 }, contributes: {},
+                metadata: { description: 'é'.repeat(index === 3 ? 2_800_000 : 1_200_000) } });
+            return [manifest.id, manifest] as const;
+        }));
+        const host = createAccountPluginDataStorageHost({ contracts: [],
+            readCredentials: async () => credentials, isCurrentAccount: () => true,
+            resolveAccountScopeKey: () => 'chunked-publication-account',
+            resolveBaseUrl: () => baseUrl, resolveReleaseLessDeclaration: id => manifests.get(id) ?? null });
+        const bindings = [...manifests.keys()].map(pluginId => ({ pluginId,
+            occurrenceId: 'chunked-publication', signal: new AbortController().signal, isOccurrenceCurrent: () => true }));
+        const receipts = await host.claimReleaseLessDeclarations(bindings);
+        expect(receipts.map(result => result.status)).toEqual(bindings.map(() => 'fulfilled'));
+        const chunks = requests.map(({ body, publisher }) => {
+            const { proof } = PluginInstallationManifestPublisherHeaderV1Schema.parse(
+                JSON.parse(Buffer.from(publisher ?? '', 'base64url').toString('utf8')),
+            );
+            expect(proof.bodySha256Base64Url).toBe(createHash('sha256')
+                .update(stringifyPluginInstallationManifestCanonicalJsonV1(body)).digest('base64url'));
+            const claims = PluginAvailabilityCollectionWritersClaimBatchInputV1Schema.parse(body).claims;
+            return claims.map(claim => 'manifest' in claim ? claim.manifest.id : claim.pluginId);
+        });
+        expect(chunks).toEqual([
+            ['example.chunk-0', 'example.chunk-1'], ['example.chunk-2'], ['example.chunk-3'],
+        ]);
+        await host.claimReleaseLessDeclarations(bindings);
+        expect(requests).toHaveLength(3);
     });
 
     it('reuses the exact installation receipt after restart and publishes missing writer coverage', async () => {
