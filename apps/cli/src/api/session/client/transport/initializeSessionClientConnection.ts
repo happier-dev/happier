@@ -183,7 +183,7 @@ export function initializeSessionClientConnection(
             if (!currentTransportSocket) {
                 return;
             }
-            params.rpcHandlerManager.onSocketConnect(currentTransportSocket);
+            params.rpcHandlerManager.onSocketConnect(currentTransportSocket, { offerRegistrationBatch: true });
             const markedConnected = params.markConnected();
             const connected = typeof markedConnected === 'string'
                 ? { reason: markedConnected, epoch: 0 }

@@ -4675,11 +4675,27 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         expect(broadcasts()).toEqual(methods.map(method => [room, SOCKET_RPC_EVENTS.REGISTERED, { method }]));
     });
 
-    it.each([false, true])("reports every registration outcome for a daemon reconnect (%s)", async (batch) => {
+    it.each([
+        { scope: 'Machine', batch: false },
+        { scope: 'Machine', batch: true },
+        { scope: 'Session', batch: true },
+    ])("reports every $scope registration outcome after reconnect (batch=$batch)", async ({ scope, batch }) => {
         const http = createServer();
         const io = new Server(http, { transports: ['websocket'] });
+        let notifyAccessLoss: ((loss: { accountId: string; machineId: string }) => void) | undefined;
         io.on('connection', socket => {
-            socket.data = { clientType: 'machine-scoped', machineId: 'machine-1' };
+            socket.data = scope === 'Machine'
+                ? { clientType: 'machine-scoped', machineId: 'machine-1' }
+                : { clientType: 'session-scoped', userId: 'user-1', sessionScopedBinding: {
+                    sessionId: 'session-1', machineId: 'machine-1', proof: 'machine-access-key',
+                } };
+            const stopWatching = watchSessionScopedMachineAccess({ socket, accountId: 'user-1',
+                onMachineAccessLoss(listener) {
+                    notifyAccessLoss = listener;
+                    return () => { if (notifyAccessLoss === listener) notifyAccessLoss = undefined; };
+                },
+            });
+            socket.on('disconnect', stopWatching);
             registerSocketRpcHandlers({ userId: 'user-1', socket, io });
         });
         http.listen(0, '127.0.0.1');
@@ -4701,8 +4717,9 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             let inbound = 0;
             daemon.io.engine.on('packetCreate', packet => { if (packet.type === 'message') outbound++; });
             daemon.io.engine.on('packet', packet => { if (packet.type === 'message') inbound++; });
-            const methods = Array.from({ length: 200 }, (_, index) => `machine-1:sample.method-${index}`);
-            const denied = "another-machine:sample.method";
+            const prefix = scope === 'Machine' ? 'machine-1' : 'session-1';
+            const methods = Array.from({ length: 200 }, (_, index) => `${prefix}:sample.method-${index}`);
+            const denied = "another-target:sample.method";
             if (batch) {
                 const result = new Promise(resolve => {
                     daemon.once('rpc-registered-batch', resolve);
@@ -4710,7 +4727,7 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
                 });
                 daemon.emit('rpc-register', { method: methods[0], batch: { v: 1, remainingMethods: [...methods.slice(1), denied] } });
                 await expect(result).resolves.toEqual({ v: 1, registered: methods,
-                    rejected: [{ type: 'register', method: denied, error: 'Forbidden', retryable: false }] });
+                    rejected: [{ type: 'register', method: denied, error: 'Forbidden', retryable: scope === 'Session' }] });
             } else {
                 const registrations = new Set<string>();
                 const result = new Promise(resolve => daemon.on('rpc-registered', ({ method }) => {
@@ -4726,6 +4743,16 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
             console.info('P03_NET_WIRE_REGISTRATION_FRAMES', JSON.stringify({ batch, outbound, inbound, methods: methods.length }));
             expect({ outbound, inbound }).toEqual(batch
                 ? { outbound: 1, inbound: 1 } : { outbound: methods.length, inbound: methods.length });
+            if (scope === 'Session') {
+                notifyAccessLoss?.({ accountId: 'user-1', machineId: 'machine-1' });
+                const newMethods = [`${prefix}:first-after-withdrawal`, `${prefix}:second-after-withdrawal`];
+                const refusal = new Promise(resolve => daemon.once('rpc-registered-batch', resolve));
+                daemon.emit('rpc-register', { method: newMethods[0], batch: { v: 1, remainingMethods: newMethods.slice(1) } });
+                await expect(refusal).resolves.toEqual({ v: 1, registered: [], rejected: newMethods.map(method => ({
+                    type: 'register', method, error: 'Forbidden', retryable: true,
+                })) });
+                for (const method of newMethods) expect(socket?.rooms.has(`rpc:user-1:${method}`)).toBe(false);
+            }
         } finally {
             daemon.close();
             await io.close();
@@ -4856,6 +4883,33 @@ expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.ERROR, expect.objectC
         await triggerSocketHandler(daemon, SOCKET_RPC_EVENTS.REGISTER, { method: withdrawn });
         expect(rooms.get(room)?.has(daemon)).toBe(true);
         expect(daemon.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTERED, { method: withdrawn });
+    });
+
+    it('does not rejoin a Session method withdrawn during batch admission', async () => {
+        const retained = 'session-1:sample.retained';
+        const withdrawn = 'session-1:sample.withdrawn';
+        const { io, rooms, addToRoom, createRoomAwareSocket } = createRoomAwareIo();
+        const host = createRoomAwareSocket({ id: 'withdrawing-session-host', data: {
+            clientType: 'session-scoped', userId: 'user-1', sessionScopedBinding: {
+                sessionId: 'session-1', machineId: 'machine-1', proof: 'machine-access-key',
+            },
+        } });
+        host.join.mockImplementation(async (selectedRooms: string | string[]) => {
+            for (const room of [selectedRooms].flat()) addToRoom(room, host);
+        });
+        registerSocketRpcHandlers({ userId: 'user-1', socket: host as unknown as Socket, io });
+
+        const registering = triggerSocketHandler(host, SOCKET_RPC_EVENTS.REGISTER, {
+            method: retained, batch: { v: 1, remainingMethods: [withdrawn] },
+        });
+        await triggerSocketHandler(host, SOCKET_RPC_EVENTS.UNREGISTER, { method: withdrawn });
+        await registering;
+
+        expect(rooms.get(`rpc:user-1:${retained}`)?.has(host)).toBe(true);
+        expect(rooms.get(`rpc:user-1:${withdrawn}`)?.has(host)).not.toBe(true);
+        expect(host.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.REGISTERED_BATCH, {
+            v: 1, registered: [retained], rejected: [],
+        });
     });
 
     it("keeps a re-registered current-context owner after its stale unregister leave settles", async () => {

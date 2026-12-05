@@ -1110,8 +1110,10 @@ export function registerSocketRpcHandlers(params: Readonly<{
     params.socket.on(SOCKET_RPC_EVENTS.REGISTER, async (data: unknown) => {
         const payload = data as { method?: unknown; batch?: unknown } | undefined;
         const method = normalizeRpcMethodName(payload?.method);
+        const sessionScopedBatch = readSocketClientType(params.socket) === "session-scoped"
+            && readSessionScopedSocketBinding(params.socket)?.proof === "machine-access-key";
         const offer = payload?.batch !== undefined && !params.ephemeralRunnerAdmission
-            && readMachineScopedSocketMachineId(params.socket)
+            && (sessionScopedBatch || readMachineScopedSocketMachineId(params.socket))
             ? SocketRpcRegistrationBatchOfferV1Schema.safeParse(payload.batch) : null;
         const receipt: SocketRpcRegistrationBatchReceiptV1 | null = offer?.success ? { v: 1, registered: [], rejected: [] } : null;
         const methods = new Set([method, ...(offer?.success ? offer.data.remainingMethods.map(normalizeRpcMethodName) : [])]);
@@ -1137,6 +1139,21 @@ export function registerSocketRpcHandlers(params: Readonly<{
                 if (isPending(candidateMethod)) reportError(error);
             });
             if (candidate) admitted.push(candidate);
+        }
+        if (receipt && sessionScopedBatch) {
+            // Every admitted method uses the same Session binding. Recheck it
+            // before joining, while unregister can still withdraw pending methods.
+            const first = admitted.find(candidate => isPending(candidate.method));
+            if (first && !await canRegisterSessionScopedRpcMethod({
+                socket: params.socket, accountId: params.userId, method: first.method,
+            })) {
+                for (const candidate of admitted) {
+                    if (isPending(candidate.method)) {
+                        reportError({ type: "register", method: candidate.method, error: "Forbidden", retryable: true });
+                    }
+                }
+                admitted.length = 0;
+            }
         }
         const current = admitted.filter(candidate => isPending(candidate.method));
         for (const candidateMethod of methods) {
@@ -1164,10 +1181,12 @@ export function registerSocketRpcHandlers(params: Readonly<{
             return { candidate, becameAvailable };
         });
         if (current.length > 0) writeSocketRegisteredRpcMethods(params.socket, ownedMethods);
-        const effects = outcomes.map(({ candidate, becameAvailable }) =>
-            finishRegistration(candidate, becameAvailable, reportRegistered, reportError));
-        if (receipt) params.socket.emit(SOCKET_RPC_EVENTS.REGISTERED_BATCH, receipt);
-        await Promise.all(effects);
+        const effects = Promise.all(outcomes.map(({ candidate, becameAvailable }) =>
+            finishRegistration(candidate, becameAvailable, reportRegistered, reportError)));
+        // A Session registration can still be joining its availability room.
+        if (receipt && sessionScopedBatch) await effects;
+        if (receipt && params.socket.connected) params.socket.emit(SOCKET_RPC_EVENTS.REGISTERED_BATCH, receipt);
+        await effects;
     });
 
     params.socket.on(SOCKET_RPC_EVENTS.UNREGISTER, async (data: unknown) => {

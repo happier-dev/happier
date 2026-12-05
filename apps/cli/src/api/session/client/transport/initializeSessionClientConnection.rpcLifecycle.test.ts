@@ -9,9 +9,13 @@ import { initializeSessionClientConnection } from './initializeSessionClientConn
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
-it.each(['disconnect', 'auth_failed'] as const)(
-    'keeps reconnected Run handlers published when old %s invalidation finishes',
-    async failure => {
+it.each([
+    { failure: 'disconnect', batchSupported: true },
+    { failure: 'disconnect', batchSupported: false },
+    { failure: 'auth_failed', batchSupported: true },
+] as const)(
+    'republishes Run handlers after $failure (batch supported: $batchSupported)',
+    async ({ failure, batchSupported }) => {
         // Only the HTTP/socket transport is simulated; supervision, compatibility
         // resolution and the RPC registration/receipt owner run unchanged.
         vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
@@ -28,10 +32,16 @@ it.each(['disconnect', 'auth_failed'] as const)(
         const socketBoundary = {
             get connected() { return connected; },
             on: (event: string, listener: (...args: unknown[]) => void) => { events.on(event, listener); return socketBoundary; },
-            emit: (event: string, payload: { method: string }) => {
+            emit: (event: string, payload: { method: string; batch?: { v: 1; remainingMethods: string[] } }) => {
                 if (event === SOCKET_RPC_EVENTS.REGISTER) {
                     published.push(payload.method);
-                    events.emit(SOCKET_RPC_EVENTS.REGISTERED, payload);
+                    if (payload.batch && batchSupported) {
+                        events.emit(SOCKET_RPC_EVENTS.REGISTERED_BATCH, {
+                            v: 1, registered: [payload.method, ...payload.batch.remainingMethods], rejected: [],
+                        });
+                    } else {
+                        events.emit(SOCKET_RPC_EVENTS.REGISTERED, { method: payload.method });
+                    }
                 }
                 return socketBoundary;
             },
@@ -40,6 +50,7 @@ it.each(['disconnect', 'auth_failed'] as const)(
         // A narrowed fake of Socket.IO is the external boundary, not a domain mock.
         const socket = socketBoundary as unknown as Socket;
         const rpc = new RpcHandlerManager({ scopePrefix: 'run-host', encryptionMode: 'plain', logger: () => {} });
+        const expectedFrames = batchSupported ? 1 : 3;
         const methods = [SESSION_RPC_METHODS.EXECUTION_RUN_START, SESSION_RPC_METHODS.EXECUTION_RUN_STOP,
             SESSION_RPC_METHODS.EXECUTION_RUN_SEND];
         for (const method of methods) rpc.registerHandler(method, async () => ({ ok: true }));
@@ -80,6 +91,7 @@ it.each(['disconnect', 'auth_failed'] as const)(
         try {
             await connection.sessionConnectionSupervisor.start();
             await ready;
+            expect(published).toHaveLength(expectedFrames);
             expect(methods.every(method => rpc.isHandlerRegistrationAcknowledged(method))).toBe(true);
             let failed: Promise<unknown> | undefined;
             if (failure === 'disconnect') disconnectedListener({ intentional: true });
@@ -93,6 +105,7 @@ it.each(['disconnect', 'auth_failed'] as const)(
             else connectedListener();
             await ready;
             const countAfterReconnect = published.length;
+            expect(countAfterReconnect).toBe(2 * expectedFrames);
             releaseInvalidation();
             await failed;
             await Promise.resolve();
