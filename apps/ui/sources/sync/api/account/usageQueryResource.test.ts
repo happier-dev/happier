@@ -9467,7 +9467,7 @@ describe('usage query captured Resource adapter', () => {
     expect(grown.results[0]?.howYouWork?.intervals?.agentTimeMs, 'the joining row adds to the admitted cohort').toBe(600);
   });
 
-  it('opens both Agents demands across a 3,200-Session stream without writes', async () => {
+  it.each(['unmaterialized', 'materialized'] as const)('opens both Agents demands across a 3,200-Session %s stream without writes', async history => {
     const ids = Array.from({ length: 3_200 }, (_, index) => `stream-member-${index}`);
     const records = new Map(ids.map(id => [id, createPlainSessionCurrentProjectionRecordFixture({
       id, createdAt: 1, updatedAt: 900, seq: 1, metadataVersion: 1, agentStateVersion: 1,
@@ -9475,12 +9475,14 @@ describe('usage query captured Resource adapter', () => {
     const turns = [{ turnId: 'turn', agentId: 'codex', status: 'completed' as const,
       startedAt: 100, terminalAt: 400, updatedAt: 900 }];
     const evidence = { summary: [] as number[], transcript: [] as number[] };
+    const rows = { compact: 0, detail: 0, transcript: 0 };
     const streamedBytes = { summary: 0, transcript: 0 };
     const encoder = new TextEncoder();
     const captured = await context(request => {
       if (request.path === '/v2/usage/query') return Response.json(value);
       if (request.path !== USAGE_SESSION_EVIDENCE_PATH) return undefined;
-      const [demand] = UsageSessionEvidenceRequestSchema.parse(request.body).requests;
+      const input = UsageSessionEvidenceRequestSchema.parse(request.body);
+      const [demand] = input.requests;
       const selected = demand!.sessionIds ?? ids;
       const phase = demand!.query.includeTranscriptEvidence ? 'transcript' : 'summary';
       evidence[phase].push(selected.length);
@@ -9500,14 +9502,33 @@ describe('usage query captured Resource adapter', () => {
           return;
         }
         const id = selected[index];
-        const row = id === undefined ? { requests: [{ query: demand!.query, sessionIds: selected }] }
-          : { sessionId: id,
-            detail: { status: 200, body: { session: records.get(id)! } },
-            turns: { status: 200, body: { v: 1, sessionId: id, updatedAt: 900, turns } },
-            ...(phase === 'transcript' ? { messageEvidence: { acceptedInputs: [{
-              inputId: 'input', workId: JSON.stringify([id, 'turn']), acceptedAtMs: 200, deliveryKind: 'steer', turnId: 'turn',
-            }] }, messagesComplete: true } : {}),
-          };
+        const row = (() => {
+          if (id === undefined) return { requests: [{ query: demand!.query, sessionIds: selected }] };
+          const record = records.get(id)!;
+          const sessionTurns = { v: 1 as const, sessionId: id, updatedAt: 900, turns };
+          const messageEvidence = { acceptedInputs: [{
+            inputId: 'input', workId: JSON.stringify([id, 'turn']), acceptedAtMs: 200,
+            deliveryKind: 'steer' as const, turnId: 'turn',
+          }] };
+          if (history === 'materialized' && input.readWorkFacts) {
+            rows.compact++;
+            const session = { id, seq: record.seq, createdAt: record.createdAt, updatedAt: record.updatedAt,
+              active: false, metadataVersion: record.metadataVersion, agentStateVersion: record.agentStateVersion,
+              metadataLayoutVersion: record.metadataLayoutVersion, encryptionMode: 'plain' as const,
+              dataEncryptionKey: null, viewerRole: 'owner' as const, access: ownerSessionAccess.effectiveAccess };
+            const opened = { ...session, sessionTurns, metadata: null, agentState: null };
+            const detail = projectSessionUsageWorkEvidence(opened, undefined, { messageEvidence, messagesComplete: true });
+            const facts = usageWorkEvidence.createUsageSessionFactRecordsV1(opened, detail);
+            return { sessionId: id, workFacts: { session, records: facts
+              .filter(fact => (input.workFactKinds ?? ['work']).includes(fact.kind))
+              .map(fact => ({ kind: fact.kind, content: { t: 'plain' as const, v: projectNativeJsonValueForTransport(fact) } })) } };
+          }
+          rows.detail++;
+          if (phase === 'transcript') rows.transcript++;
+          return { sessionId: id, detail: { status: 200, body: { session: record } },
+            turns: { status: 200, body: sessionTurns },
+            ...(phase === 'transcript' ? { messageEvidence, messagesComplete: true } : {}) };
+        })();
         const chunk = encoder.encode(JSON.stringify(row) + '\n');
         streamedBytes[phase] += chunk.byteLength;
         index++;
@@ -9527,12 +9548,14 @@ describe('usage query captured Resource adapter', () => {
     const result = await readUiUsageQueryBatch(captured, { queries: [score, constellation] });
     const constellationMs = performance.now() - constellationStarted;
     const factWrites = home!.requests.filter(request => request.method === 'PUT' && request.path.endsWith('/system-records')).length;
-    console.info('Agents fixture counts', { sessions: ids.length, scoreMs: Math.round(scoreMs),
-      constellationMs: Math.round(constellationMs), requests: evidence, streamedBytes, factWrites });
+    console.info('Agents fixture counts', { history, sessions: ids.length, scoreMs: Math.round(scoreMs),
+      constellationMs: Math.round(constellationMs), requests: evidence, rows, streamedBytes, factWrites });
     expect(result.results[0]?.howYouWork?.intervals).toEqual(first.results[0]?.howYouWork?.intervals);
     expect(result.results[1]?.howYouWork?.inputs).toMatchObject({ acceptedCount: ids.length, steeringCount: ids.length });
-    expect.soft(evidence, 'the second card reuses every admitted summary and opens each demanded transcript once')
-      .toEqual({ summary: [ids.length], transcript: [ids.length] });
+    expect(evidence).toEqual({ summary: [ids.length], transcript: history === 'materialized' ? [] : [ids.length] });
+    expect(rows).toEqual(history === 'materialized'
+      ? { compact: ids.length, detail: 0, transcript: 0 }
+      : { compact: 0, detail: ids.length * 2, transcript: ids.length });
     expect(factWrites).toBe(0);
   }, 120_000);
 
