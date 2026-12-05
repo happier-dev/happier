@@ -99,13 +99,14 @@ describe('retained regression Actions', () => {
         // the published plugin, SQL reads, analysis and P4 comparator are real.
         const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
         const calls: string[] = [];
+        const historyPages: (string | undefined)[] = [];
         let liveFinish = 2000;
         let repeatFinish: number | null = null;
         let repeatHasLabel = true;
         let fixedFinish: number | null = null;
         let metricsEnabled = true;
         let windowMs = 1000;
-        const actions = { execute: async (id: string, input: { cursor?: string; deploymentId?: string; projection?: string }) => {
+        const actions = { execute: async (id: string, input: { cursor?: string; orderBy?: string; deploymentId?: string; projection?: string }) => {
             calls.push(id);
             if (id === 'deployments.receipts.get') {
                 expect(input.projection).toBe('investigation');
@@ -115,12 +116,18 @@ describe('retained regression Actions', () => {
                 return { ok: true, investigation: { sourceLabel } };
             }
             if (id !== 'deployments.receipts.list') throw new Error(`Unexpected effect: ${id}`);
-            return input.cursor ? { ok: true, items: [{ id: 'old', state: 'succeeded', operation: 'deploy', settledAtMs: 500 }], nextCursor: null }
-                : { ok: true, items: [
-                    ...(fixedFinish === null ? [] : [{ id: 'fixed', state: 'succeeded', operation: 'deploy', settledAtMs: fixedFinish }]),
-                    ...(repeatFinish === null ? [] : [{ id: 'repeat', state: 'succeeded', operation: 'deploy', settledAtMs: repeatFinish }]),
-                    { id: 'live', state: 'succeeded', operation: 'deploy', settledAtMs: liveFinish },
-                ], nextCursor: 'older' };
+            historyPages.push(input.cursor);
+            const releases = [
+                ...(fixedFinish === null ? [] : [{ id: 'fixed', requestedAtMs: 3000, settledAtMs: fixedFinish }]),
+                ...(repeatFinish === null ? [] : [{ id: 'repeat', requestedAtMs: 700, settledAtMs: repeatFinish }]),
+                { id: 'live', requestedAtMs: 900, settledAtMs: liveFinish },
+                { id: 'old', requestedAtMs: 200, settledAtMs: 500 },
+                { id: 'ancient', requestedAtMs: 10, settledAtMs: 100 },
+            ].sort((a, b) => input.orderBy === 'settledAt' ? b.settledAtMs - a.settledAtMs : b.requestedAtMs - a.requestedAtMs);
+            const pages = [releases.slice(0, -2), releases.slice(-2, -1), releases.slice(-1)];
+            const page = input.cursor === undefined ? 0 : Number(input.cursor);
+            return { ok: true, items: pages[page]!.map(receipt => ({ ...receipt, state: 'succeeded', operation: 'deploy' })),
+                nextCursor: page < pages.length - 1 ? String(page + 1) : null };
         } } as unknown as PluginServices['actions'];
         const deploymentDatabases = { admitTelemetryRead: async () => ({
             environment: { serverId: 'home', environmentId: 'env', revision: 1 }, collectorMachineId: 'collector',
@@ -151,12 +158,14 @@ describe('retained regression Actions', () => {
                 before: { measurements: { window: { since: 1000, until: 2000 }, value: expect.closeTo(9.5) } },
                 after: { measurements: { window: { since: 2000, until: 3000 }, value: expect.closeTo(95.5) } },
                 changePercent: expect.closeTo(905.2631579) });
+            expect(historyPages.splice(0)).toEqual([undefined, '1']);
             expect(calls.splice(0)).toEqual(['deployments.receipts.list', 'deployments.receipts.list',
                 'deployments.receipts.get', 'deployments.receipts.get']);
             repeatFinish = 2700;
             expect(await compare()).toMatchObject({ status: 'comparable', liveDeploymentId: 'repeat', previousDeploymentId: 'old',
                 before: { measurements: { window: { since: 1000, until: 2000 }, value: expect.closeTo(9.5) } },
                 after: { measurements: { window: { since: 2000, until: 3000 }, value: expect.closeTo(95.5) } } });
+            expect(historyPages.splice(0)).toEqual([undefined, '1']);
             repeatHasLabel = false;
             expect(await compare()).toMatchObject({ status: 'inconclusive', reasons: ['deployment_source_unavailable'] });
             repeatFinish = null;

@@ -15,7 +15,7 @@ import { regressionCompareInputSchema, regressionCompareResultSchema, regression
     regressionScheduleResultSchema } from './regressionSchemas.js';
 
 type Receipt = Extract<PluginActionResultById['deployments.receipts.list'], { ok: true }>['items'][number];
-type SettledReceipt = Receipt & { settledAtMs: number };
+type SettledReceipt = Pick<Receipt, 'id'> & { settledAtMs: number };
 type EnvironmentAddress = { serverId: string; environmentId: string };
 
 function metadata(id: typeof TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 | typeof TELEMETRY_REGRESSIONS_SCHEDULE_ACTION_ID_V1) {
@@ -25,19 +25,19 @@ function metadata(id: typeof TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 | typeof
 }
 
 /** History is read at firing. Receipt ids are display evidence, never metric cohort identities. */
-async function successfulDeployments(context: PluginInvocationContext, input: EnvironmentAddress) {
-    const receipts: SettledReceipt[] = [];
+async function* successfulDeployments(context: PluginInvocationContext, input: EnvironmentAddress): AsyncGenerator<SettledReceipt, void> {
     let cursor: string | undefined;
     do {
-        const result = await context.services.actions.execute('deployments.receipts.list', { ...input, state: 'succeeded',
+        const result = await context.services.actions.execute('deployments.receipts.list', { ...input, state: 'succeeded', orderBy: 'settledAt',
             ...(cursor ? { cursor } : {}) }, { signal: context.signal });
         if (!('ok' in result) || !result.ok) throw withActionFailureDiagnostic(new PluginError({
             code: 'ok' in result ? result.error : 'approval_required',
         }), { phase: 'telemetry.regressions.history', causeKind: 'native_failure', error: result });
-        receipts.push(...result.items.filter((item): item is SettledReceipt => item.operation !== 'teardown' && item.settledAtMs !== undefined));
+        for (const item of result.items) {
+            if (item.operation !== 'teardown' && item.settledAtMs !== undefined) yield { id: item.id, settledAtMs: item.settledAtMs };
+        }
         cursor = result.nextCursor ?? undefined;
     } while (cursor);
-    return receipts.sort((a, b) => b.settledAtMs - a.settledAtMs);
 }
 
 async function readDeploymentSourceLabel(context: PluginInvocationContext, address: EnvironmentAddress, deploymentId: string) {
@@ -121,24 +121,30 @@ export const telemetryRegressionActions = {
             const runtime = localCaptureBackground.readRuntime();
             if (!product && !runtime) return inconclusive('collector_unavailable');
             const address = { serverId: input.serverId, environmentId: input.environmentId };
-            const history = await successfulDeployments(context, address);
-            const live = history[0];
-            if (!live) return inconclusive('previous_deployment_required');
-            const older = history.filter(item => item.settledAtMs < live.settledAtMs);
-            if (!older.length) return inconclusive('previous_deployment_required');
-            const [liveSource, firstOlderSource] = await Promise.allSettled([
-                readDeploymentSourceLabel(context, address, live.id),
-                readDeploymentSourceLabel(context, address, older[0]!.id),
-            ]);
-            if (liveSource.status === 'rejected') throw liveSource.reason;
-            const source = liveSource.value;
-            if (!source) return inconclusive('deployment_source_unavailable');
-            if (firstOlderSource.status === 'rejected') throw firstOlderSource.reason;
+            const history = successfulDeployments(context, address);
+            const first = await history.next();
+            if (first.done) return inconclusive('previous_deployment_required');
+            const live = first.value;
+            let source: Awaited<ReturnType<typeof readDeploymentSourceLabel>>;
             let boundary = live.settledAtMs;
             let previous: SettledReceipt | undefined;
             // A repeat Receipt keeps the previous start of this release. Stop at the first different release.
-            for (const receipt of older) {
-                const label = receipt === older[0] ? firstOlderSource.value : await readDeploymentSourceLabel(context, address, receipt.id);
+            for await (const receipt of history) {
+                if (receipt.settledAtMs >= live.settledAtMs) continue;
+                let label: typeof source;
+                if (source) {
+                    label = await readDeploymentSourceLabel(context, address, receipt.id);
+                } else {
+                    const [liveSource, olderSource] = await Promise.allSettled([
+                        readDeploymentSourceLabel(context, address, live.id),
+                        readDeploymentSourceLabel(context, address, receipt.id),
+                    ]);
+                    if (liveSource.status === 'rejected') throw liveSource.reason;
+                    source = liveSource.value;
+                    if (!source) return inconclusive('deployment_source_unavailable');
+                    if (olderSource.status === 'rejected') throw olderSource.reason;
+                    label = olderSource.value;
+                }
                 const sameRelease = areDeploymentSourceLabelsEqualV1(source, label);
                 if (sameRelease === null) return inconclusive('deployment_source_unavailable');
                 if (!sameRelease) {
