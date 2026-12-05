@@ -166,15 +166,13 @@ export function createAutomationClaimClient(params: {
   async function readAssignments(query: Readonly<{
     machineId: string;
     automationId?: string;
-    automationIds?: readonly string[];
     includeLegacyBackfillPending?: boolean;
-    includeRunLifecycleSources?: true;
   }>, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const headers = await workerHeaders({ method: 'GET', path: assignmentsPath, body: null });
     signal?.throwIfAborted();
     return axios.get<unknown>(`${readBaseUrl()}${assignmentsPath}`, {
-      headers, params: query, paramsSerializer: { indexes: null }, signal, timeout: 15_000,
+      headers, params: query, signal, timeout: 15_000,
     });
   }
 
@@ -193,26 +191,12 @@ export function createAutomationClaimClient(params: {
   }
 
   return {
-    async fetchAssignmentsByIds(
-      machineId: string,
-      automationIds: readonly string[],
-      options: Readonly<{ signal: AbortSignal; includeRunLifecycleSources: boolean }>,
-    ) {
-      const { signal, includeRunLifecycleSources } = options;
-      const response = await readAssignments({
-        machineId,
-        ...(automationIds.length === 1 ? { automationId: automationIds[0] } : { automationIds }),
-        ...(includeRunLifecycleSources ? { includeRunLifecycleSources: true } : {}),
-      }, signal);
-      const projection = AutomationV3WorkerExactAssignmentsResponseSchema.parse(response.data);
-      const runLifecycleSources = includeRunLifecycleSources
-        ? projection.runLifecycleSources ?? await fetchRunLifecycleSources(machineId, signal)
-        : undefined;
-      signal.throwIfAborted();
-      return {
-        assignmentsById: new Map(projection.assignments.filter(row => row.machineId === machineId).map(row => [row.automationId, row])),
-        runLifecycleSources,
-      };
+    fetchRunLifecycleSources,
+    async fetchAssignment(machineId: string, automationId: string, signal: AbortSignal) {
+      const response = await readAssignments({ machineId, automationId }, signal);
+      return AutomationV3WorkerExactAssignmentsResponseSchema.parse(response.data).assignments.find(
+        row => row.automationId === automationId && row.machineId === machineId,
+      );
     },
     async reportRequesterCustodyUnavailable(input: Readonly<{ machineId: string; runId: string }>): Promise<void> {
       const path = `/v3/automations/runs/${encodeURIComponent(input.runId)}/requester-custody-unavailable`;
@@ -225,15 +209,12 @@ export function createAutomationClaimClient(params: {
     ): Promise<AutomationWorkerAssignmentsResponse> {
       const { signal, includeLegacyBackfillPending } = options ?? {};
       signal?.throwIfAborted();
-      const response = await readAssignments({
-        machineId,
-        includeRunLifecycleSources: true,
-        ...(includeLegacyBackfillPending === undefined ? {} : { includeLegacyBackfillPending }),
-      }, signal);
-      const projection = AutomationV3WorkerAssignmentsResponseSchema.parse(response.data);
-      const runLifecycleSources = projection.runLifecycleSources ?? await fetchRunLifecycleSources(machineId, signal);
+      const [response, sources] = await Promise.all([
+        readAssignments({ machineId, ...(includeLegacyBackfillPending === undefined ? {} : { includeLegacyBackfillPending }) }, signal),
+        fetchRunLifecycleSources(machineId, signal),
+      ]);
       signal?.throwIfAborted();
-      return { ...toWorkerAssignmentResponseFromV3(projection), runLifecycleSources };
+      return { ...toWorkerAssignmentResponseFromV3(AutomationV3WorkerAssignmentsResponseSchema.parse(response.data)), runLifecycleSources: sources };
     },
 
     async reportRunLifecycle(machineId: string, occurrence: AutomationRunLifecycleOccurrenceEvidenceV1, signal: AbortSignal): Promise<void> {

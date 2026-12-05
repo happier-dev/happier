@@ -73,6 +73,7 @@ const AREAS = [
     [
       'workflow',
       'automation',
+      'growth',
       'action',
       'actions',
       'notifications',

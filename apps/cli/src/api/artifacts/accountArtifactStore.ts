@@ -34,6 +34,7 @@ import { completeArtifactAccessMutationPreparationV1, runArtifactRecipientKeyPre
 import type { ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import type { ArtifactCallerAccessV1, ArtifactAccessGrantSetInputV1, ArtifactAccessGrantRemoveInputV1, ArtifactPublicLinkActionIdV1, ArtifactPublicLinkIssuedV1, ArtifactSavedByV1, ArtifactWorkspaceSourceV1, ArtifactRevisionProvenanceV1, ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactListSelectionOptionsV1 } from '@happier-dev/protocol';
 import { ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+import { ScheduledMediaWorkerRecipientSchema } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { ArtifactHeaderMetadataV1Schema, ArtifactPublicAudienceV1ReadSchema, type ArtifactPublicAudienceV1, ArtifactQuotaExceededV1Schema,
   ArtifactRevisionHeadersResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactRevisionTrimResultV1Schema, createStorageInventoryQueryV1, parseStorageInventoryResultV1, storageInventoryAcceptV1,
   type StorageInventoryInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
@@ -1518,6 +1519,19 @@ export function createAccountArtifactStore(params: Readonly<{
       })(args),
     readRevisionContent,
     readKeyholdingContent,
+    readScheduledMediaRecipient: async (options?: Readonly<{ signal?: AbortSignal;
+      authorizationHeaders?: ArtifactRequestAuthorizationHeaders }>): Promise<Readonly<{
+      workerIdentity: string; recipientKeyId: string; publicKey: string;
+    }>> => {
+      const url = `${resolveServerHttpBaseUrl()}/v1/artifacts/scheduled-media/recipient`;
+      const response = await axios.get<unknown>(url, await authorizedArtifactRequestConfig(url, 'GET',
+        options?.signal, options?.authorizationHeaders));
+      const parsed = ScheduledMediaWorkerRecipientSchema.safeParse(response.data);
+      if (response.status !== 200 || !parsed.success) {
+        throw Object.assign(new Error('growth_worker_recipient_unavailable'), { code: 'growth_worker_recipient_unavailable' });
+      }
+      return parsed.data;
+    },
     readBinary: async (input: Readonly<{ artifactId: string; body: ArtifactBodyV1; signal?: AbortSignal }>): Promise<Uint8Array> => {
       input.signal?.throwIfAborted();
       const reference = ArtifactBlobReferenceV1Schema.safeParse(input.body);

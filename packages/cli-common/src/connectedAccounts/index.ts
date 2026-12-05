@@ -21,6 +21,8 @@ export * from './tokenEndpointFailure.js';
 export * from './establishedReadScope.js';
 export * from './configuredOrigins.js';
 export * from './establishedRuntimeOwner.js';
+export * from './qualifiedCredentialRefresh.js';
+export * from './credentialReplacement.js';
 export * from './producerResultSnapshot.js';
 export * from './establishedRuntimeDispatcher.js';
 export * from './hostAccessScopes.js';

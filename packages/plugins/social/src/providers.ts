@@ -4,7 +4,7 @@ import { xAdapter } from './providers/x.js';
 import { mastodonProvider } from './providers/mastodon.js';
 import { devtoProvider } from './providers/devto.js';
 import { facebookProvider, instagramProvider, threadsProvider } from './providers/meta.js';
-import { hostedSecretPurpose, nativeProvider, type NativeSocialProvider } from './providerRegistry.js';
+import { hostedProviderForSecretPurpose, hostedSecretPurpose, nativeProvider, type NativeSocialProvider } from './providerRegistry.js';
 import { asObject, field, type Transport } from './providers/contract.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -133,4 +133,32 @@ export function openNativeProvider(id: string, material: string, io: Transport, 
     catch { throw refusal('reconnect_required'); }
     if (hosted && !hostedSecretPurpose(id, grant)) throw refusal('unsupported_by_provider');
     return open[descriptor.id](io, grant);
+}
+
+/** Classify retained Social material before a Home worker spends its one admitted provider effect. */
+export function readHostedSocialGrantFreshness(input: Readonly<{
+    purpose: string; grant: string; nowMs?: number;
+}>): 'valid' | 'expired' | 'invalid' {
+    const provider = hostedProviderForSecretPurpose(input.purpose);
+    if (!provider) return 'invalid';
+    let grant: Record<string, unknown>;
+    try { grant = asObject(JSON.parse(input.grant)); }
+    catch { return 'invalid'; }
+    if (grant.expiresAtMs !== undefined && (typeof grant.expiresAtMs !== 'number' || !Number.isFinite(grant.expiresAtMs))) return 'invalid';
+    if (typeof grant.expiresAtMs === 'number' && grant.expiresAtMs <= (input.nowMs ?? Date.now())) return 'expired';
+    if (provider === 'bluesky') return grant.session && typeof grant.session === 'object' ? 'valid' : 'invalid';
+    if (typeof grant.token === 'string' && grant.token.length > 0) return 'valid';
+    return 'invalid';
+}
+
+/** Bind a standalone Home credential to the exact selected Social account. */
+export function readHostedSocialGrantAccountId(input: Readonly<{ purpose: string; grant: string }>): string | null {
+    const provider = hostedProviderForSecretPurpose(input.purpose);
+    if (!provider) return null;
+    let grant: Record<string, unknown>;
+    try { grant = asObject(JSON.parse(input.grant)); }
+    catch { return null; }
+    const identity = provider === 'bluesky' ? asObject(grant.session) : asObject(grant.identity);
+    const accountId = provider === 'bluesky' ? identity.did : identity.id;
+    return typeof accountId === 'string' && accountId.length > 0 ? accountId : null;
 }

@@ -759,28 +759,14 @@ export function registerAutomationV3Routes(
         }
     });
 
-    async function listWorkerRunLifecycleSources(accountId: string, machineId: string) {
-        const rows = await db.automationTrigger.findMany({ where: { kind: "runLifecycle", enabled: true,
-            deletedAt: null, remainingOccurrences: 1, sourceRunMachineId: machineId,
-            automation: { accountId: accountId, enabled: true, deletedAt: null } },
-            select: { runLifecycleConfigurationJson: true } });
-        return rows.map(decodeAutomationRunLifecycleConfiguration).flatMap(definition =>
-            definition.source.kind === "execution_run" ? [definition.source] : []);
-    }
-
-    const assignmentSelectorId = z.string().check(z.trim(), z.minLength(1));
     app.get("/v3/automations/worker/assignments", {
         preHandler: app.authenticate,
         schema: {
             querystring: z.object({
-                machineId: assignmentSelectorId,
-                automationId: z.optional(assignmentSelectorId),
-                automationIds: z.optional(z.union([assignmentSelectorId, z.array(assignmentSelectorId).check(z.minLength(1))])),
+                machineId: z.string().check(z.trim(), z.minLength(1)),
+                automationId: z.optional(z.string().check(z.trim(), z.minLength(1))),
                 includeLegacyBackfillPending: z.optional(z.enum(["true", "false"])),
-                includeRunLifecycleSources: z.optional(z.literal("true")),
-            }).check(z.refine(query => query.automationId === undefined || query.automationIds === undefined, {
-                message: "Use either automationId or automationIds",
-            })),
+            }),
         },
     }, async (request, reply) => {
         if (!await resolveExactAutomationWorkerPublisher({
@@ -791,13 +777,11 @@ export function registerAutomationV3Routes(
             machineId: request.query.machineId,
         })) return reply.code(401).send(null);
         const recipeFeaturePolicy = await resolveAutomationRecipeFeaturePolicy({ request });
-        const { machineId, automationId, automationIds: pluralSelector } = request.query;
-        const selector = pluralSelector ?? automationId;
-        const automationIds = typeof selector === "string" ? [selector] : selector;
+        const { machineId, automationId } = request.query;
         const readAssignments = () => listDaemonAssignments({
             accountId: request.userId,
             machineId,
-            automationIds,
+            automationId,
             recipeFeaturePolicy,
         }).then(assignments => assignments.map(assignment => ({
             machineId: assignment.machineId,
@@ -805,19 +789,11 @@ export function registerAutomationV3Routes(
             nextClaimAt: assignment.nextClaimAt?.getTime() ?? null,
             executionRecipeVersion: assignment.executionRecipeVersion,
         })));
-        const runLifecycleSourcesRead = request.query.includeRunLifecycleSources === "true"
-            ? listWorkerRunLifecycleSources(request.userId, machineId)
-            : undefined;
-        if (automationIds !== undefined) {
-            const [assignments, runLifecycleSources] = await Promise.all([readAssignments(), runLifecycleSourcesRead]);
-            return {
-                assignments,
-                ...(runLifecycleSources === undefined ? {} : { runLifecycleSources }),
-            } satisfies z.infer<typeof AutomationV3WorkerExactAssignmentsResponseSchema>;
+        if (automationId !== undefined) {
+            return { assignments: await readAssignments() } satisfies z.infer<typeof AutomationV3WorkerExactAssignmentsResponseSchema>;
         }
-        const [assignments, runLifecycleSources, directRunClaimDeadlines, settings, legacyBackfillPending] = await Promise.all([
+        const [assignments, directRunClaimDeadlines, settings, legacyBackfillPending] = await Promise.all([
             readAssignments(),
-            runLifecycleSourcesRead,
             listDirectRunClaimDeadlines({
                 accountId: request.userId,
                 machineId: request.query.machineId,
@@ -833,7 +809,6 @@ export function registerAutomationV3Routes(
         return {
             assignments,
             directRunClaimDeadlines,
-            ...(runLifecycleSources === undefined ? {} : { runLifecycleSources }),
             settings: {
                 maxActiveRunsPerMachine: settings.maxActiveRunsPerMachine,
             },
@@ -848,7 +823,12 @@ export function registerAutomationV3Routes(
         if (!await resolveExactAutomationWorkerPublisher({ dependencies: workerPublisherDependencies,
             accountId: request.userId, request, path: "/v3/automations/worker/run-lifecycle",
             machineId: request.query.machineId })) return reply.code(401).send(null);
-        const sources = await listWorkerRunLifecycleSources(request.userId, request.query.machineId);
+        const rows = await db.automationTrigger.findMany({ where: { kind: "runLifecycle", enabled: true,
+            deletedAt: null, remainingOccurrences: 1, sourceRunMachineId: request.query.machineId,
+            automation: { accountId: request.userId, enabled: true, deletedAt: null } },
+            select: { runLifecycleConfigurationJson: true } });
+        const sources = rows.map(decodeAutomationRunLifecycleConfiguration).flatMap(definition =>
+            definition.source.kind === "execution_run" ? [definition.source] : []);
         return { sources } satisfies z.infer<typeof AutomationExecutionRunLifecycleSourcesResponseSchema>;
     });
 

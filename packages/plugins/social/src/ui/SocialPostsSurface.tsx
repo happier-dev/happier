@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import {
   defineUiSurface, ErrorState, LoadingState, Text,
@@ -16,13 +16,14 @@ import { PublishedReplies } from './posts/PublishedReplies.js';
 import { SocialPostsPage } from './posts/SocialPostsPage.js';
 import type { StoredAttachment } from '../postRecords.js';
 import {
-  providerOperand, readRepliesInbox, readSeoSites, rowProject, scheduleProjects, socialRef, useOptionalPlugins, useSocialData, useSocialRead,
-  type SocialSeoSite,
+  providerOperand, readHostedCredentials, readRepliesInbox, readSeoSites, rowProject, scheduleProjects, socialRef, useOptionalPlugins, useSocialData, useSocialRead,
+  type HostedCredentialChoice, type SocialSeoSite,
 } from './surfaceData.js';
 
 /** Stand-ins while there is nothing to read: no published post for the inbox, or no SEO site to name an environment. */
 const NO_REPLIES = async (): Promise<readonly SocialInboxEntry[]> => [];
 const NO_SITES = async (): Promise<readonly SocialSeoSite[]> => [];
+const NO_CREDENTIALS = async (): Promise<Readonly<Record<string, readonly HostedCredentialChoice[]>>> => ({});
 
 export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostApi }) {
   const t = usePluginTranslation();
@@ -33,8 +34,11 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
   const hasPublished = rows.some(row => row.outcome && 'posts' in row.outcome && row.outcome.posts?.length);
   const [inboxRead, reloadInbox] = useSocialRead(hostApi, hasPublished ? readRepliesInbox : NO_REPLIES);
   const measured = analytics === 'available' && plugins?.seo === 'available';
-  const [sitesRead] = useSocialRead(hostApi, measured ? readSeoSites : NO_SITES);
+  const [sitesRead] = useSocialRead(hostApi, plugins?.seo === 'available' ? readSeoSites : NO_SITES);
   const sites = sitesRead?.status === 'fulfilled' ? sitesRead.value : [];
+  const [cloudCredentialsRequested, setCloudCredentialsRequested] = useState(false);
+  const credentialReader = useCallback((host: typeof hostApi, signal: AbortSignal) => readHostedCredentials(host, signal, accounts), [accounts]);
+  const [credentialsRead] = useSocialRead(hostApi, cloudCredentialsRequested ? credentialReader : NO_CREDENTIALS);
   const replies = inboxRead?.status === 'fulfilled' ? inboxRead.value : undefined;
   const published = useMemo(() => projectSocialPublished({ posts: rows, accounts, analytics, ...(replies ? { replies } : {}) }),
     [rows, accounts, analytics, replies]);
@@ -117,7 +121,9 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
         ...(draft.keywordListIds?.length ? { keywordListIds: draft.keywordListIds } : {}),
       };
       const result = scheduledAt !== null && project
-        ? await composerSchedule.execute({ ...common, scheduledAt, project })
+        ? await composerSchedule.execute({ ...common, scheduledAt, project,
+            ...(draft.siteId === undefined ? {} : { siteId: draft.siteId, cloudDisclosureAccepted: draft.cloudDisclosureAccepted,
+              ...(draft.cloudCredentials?.[key] === undefined ? {} : { cloudCredential: draft.cloudCredentials[key] }) }) })
         : await composerPublish.execute(common);
       if (result.status === 'outcomeUnknown') {
         settled.set(key, 'unconfirmed');
@@ -165,9 +171,12 @@ export const renderSurface = defineUiSurface(function SocialPostsSurface({ hostA
     clock={{ now, timeZone, locale }}
     networkMark={renderNetworkMark}
     scheduleProjects={projects}
+    cloudSites={sites.flatMap(site => site.id && site.displayName ? [{ id: site.id, displayName: site.displayName }] : [])}
+    cloudCredentials={credentialsRead?.status === 'fulfilled' ? credentialsRead.value : {}}
     {...(plugins ? { plugins } : {})}
     composer={{
       submit: submitDraft,
+      requestCloudCredentials: () => setCloudCredentialsRequested(true),
       prepareMedia,
       designVisual: draft => openAgent(`Render a branded social visual for this draft with Happier Design (social frame presets from the Design guide), capture it as a Happier Artifact, and attach it to the post for my review: ${draftFacts(draft)}`),
     }}

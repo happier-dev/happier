@@ -3528,10 +3528,12 @@ export async function cancelWorkflowRunTx(
         select: {
             ...workflowRunProjectionSelect,
             ...automationRunCancellationSelect,
+            cloudJobKind: true,
             leaseExpiresAt: true,
         },
     });
     if (!current) throw new WorkflowRunServiceError("currentness_conflict");
+    if (current.cloudJobKind !== null) throw new WorkflowRunServiceError("target_unavailable");
     if (current.workflowCustodyState === null) {
         if (!isAutomationCauseRow(current)) throw new WorkflowRunServiceError("currentness_conflict");
         const cancelled = await cancelAutomationRunRowTx({

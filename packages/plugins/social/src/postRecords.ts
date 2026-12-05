@@ -15,6 +15,7 @@ export const sha256 = defineProtocolString({ pattern: '^[a-f0-9]{64}$' });
 export const artifactRevision = defineProtocolObject({ bodyVersion: timestamp, headerVersion: timestamp.optional() }, closed);
 /** A project on a Machine: where a scheduled post's Automation runs and where an app page reads attached files. */
 export const scheduledProject = defineProtocolObject({ machineId: text, directory: text, workspaceRefId: text.optional() }, closed);
+export const cloudCredential = defineProtocolObject({ resourceId: text, revision: defineProtocolNumber({ integer: true, minimum: 1 }) }, closed);
 const mimeType = defineProtocolUnion([defineProtocolLiteral('image/png'), defineProtocolLiteral('image/jpeg'), defineProtocolLiteral('video/mp4')]);
 const attachment = defineProtocolObject({
     path: text, altText: text.optional(), sha256: sha256.optional(), artifactId: text.optional(),
@@ -46,9 +47,13 @@ export function recordedPosts(outcome: Record<string, unknown>): readonly Post[]
 }
 
 export const scheduledPosts = defineAccountCollection({
-    id: 'scheduled-posts', schemaVersion: 1, rowIdField: 'id', identityFields: ['id'], serverReadable: ['id'], indexes: [],
+    id: 'scheduled-posts', schemaVersion: 2, readableSchemaVersions: [1, 2],
+    rowIdField: 'id', identityFields: ['id'], serverReadable: ['id'], indexes: [],
+    migrations: [{ id: 'scheduled-posts-v1-to-v2', fromSchemaVersion: 1, toSchemaVersion: 2, migrate: value => value }],
     schema: defineProtocolObject({
-        id: text, account: QualifiedConnectedAccountRefSchema, parts, scheduledAt: timestamp, ...campaignFields, contentHash: sha256.optional(),
+        id: text, account: QualifiedConnectedAccountRefSchema, parts, scheduledAt: timestamp,
+        siteId: text.optional(), teamId: text.optional(), cloudCredential: cloudCredential.optional(),
+        ...campaignFields, contentHash: sha256.optional(),
         automationId: defineProtocolUnion([text, defineProtocolLiteral(null)]), outcome: jsonValue,
     }, closed),
 });

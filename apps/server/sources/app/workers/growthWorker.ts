@@ -1,16 +1,25 @@
-import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
-import { publishHostedSocial, type HostedSocialMedia } from '@happier-dev/plugins-social/hosted';
+import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
+import { HostedWorkerSecretPurposeV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1';
+import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { randomUUID } from 'node:crypto';
 
+import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudAutomationRun,
+    readNextCloudAutomationRunDeadline, settleCloudAutomationRun, startCloudAutomationRun,
+    type CloudAutomationClaim } from '@/app/automations/automationCloudClaimService';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { mintGrowthWorkerSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
+import type { GrowthWorkerSecretPurpose } from '@/app/account/savedSecrets/admittedSecretUse';
 import { readHostedWorkerSavedSecretInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
-import { startHostedGrowthMediaDelivery, type AdmittedJobMedia } from '@/app/growth/hostedGrowthMediaDelivery';
+import { acquireHostedSocialCredential } from '@/app/growth/hostedSocialCredential';
+import { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
 import { selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
 import { reserveHostedGrowthUsageInTx } from '@/app/plans/accountPlanEntitlement';
 import { settleHostedUsageBucketInTx } from '@/app/plans/hostedUsageBucket';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
+import { subscribeHomeWorkerWake } from './homeWorkerWake';
+import { executeClaimedScheduledSocial } from './hostedScheduledSocialExecution';
+import { resolveEqualJitterRetryDelayMs } from './retryBackoff';
 
 type SeoCrawlJob = Readonly<{
     requesterAccountId: string;
@@ -35,12 +44,12 @@ type CrawlResult = (Readonly<{ ok: true; value: Awaited<ReturnType<SeoCrawlEntry
 type GscSyncEntry = ReturnType<typeof selectVerifiedCloudGrowthJob<'gsc_sync'>>;
 type GscSyncResult = (Readonly<{ ok: true; value: Awaited<ReturnType<GscSyncEntry['execute']>> }>
     | GrowthFailure) & Readonly<{ usageSettlementError?: 'usage_settlement_failed' }>;
-type SocialPublishJob = Omit<Parameters<typeof publishHostedSocial>[0], 'growthMediaDelivery'> & Readonly<{
-    requesterAccountId?: string;
+type SocialPublishJob = Readonly<{
+    claim: CloudAutomationClaim;
+    signal: AbortSignal;
     occurrenceSignal: AbortSignal;
-    admittedMedia: ReadonlyMap<HostedSocialMedia, Pick<AdmittedJobMedia, 'media' | 'key'>>;
 }>;
-type SocialPublishResult = (GrowthFailure | Readonly<{ ok: true; value: Awaited<ReturnType<typeof publishHostedSocial>> }>)
+type SocialPublishResult = (GrowthFailure | Readonly<{ ok: true; value: Awaited<ReturnType<typeof executeClaimedScheduledSocial>> }>)
     & Readonly<{ usageSettlementError?: 'usage_settlement_failed' }>;
 export type HostedGrowthJob = (Readonly<{ kind: 'seo_crawl' }> & SeoCrawlJob)
     | (Readonly<{ kind: 'gsc_sync' }> & GscSyncJob)
@@ -55,9 +64,14 @@ function growthFailure(error: unknown, signal: AbortSignal) {
     } as const;
 }
 
-export function startGrowthWorker(options: { env?: NodeJS.ProcessEnv } = {}) {
+function growthPurpose(value: string): GrowthWorkerSecretPurpose | null {
+    const parsed = HostedWorkerSecretPurposeV1Schema.safeParse(value);
+    return parsed.success && parsed.data.startsWith('growth_') ? parsed.data as GrowthWorkerSecretPurpose : null;
+}
+
+export function startGrowthWorker(options: { env?: NodeJS.ProcessEnv; redisEnabled?: boolean } = {}) {
     if (active) throw new Error('Growth worker is already running');
-    const worker = createGrowthWorker(options.env ?? process.env);
+    const worker = createGrowthWorker(options.env ?? process.env, options.redisEnabled ?? false);
     active = worker;
     return {
         async stop() {
@@ -67,10 +81,18 @@ export function startGrowthWorker(options: { env?: NodeJS.ProcessEnv } = {}) {
     };
 }
 
-function createGrowthWorker(env: NodeJS.ProcessEnv) {
+function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
     const controller = new AbortController();
     const running = new Set<Promise<unknown>>();
     const { issueGrowthMediaDeliveryGrant } = startHostedGrowthMediaDelivery(env);
+    const workerId = randomUUID();
+    const dueJobs = new Set<Promise<void>>();
+    const activeOccurrences = new Map<string, AbortController>();
+    let activeDrain: Promise<void> | null = null;
+    let cancelDeadline: (() => void) | null = null;
+    let dirty = false;
+    let consecutiveFailures = 0;
+    let unsubscribeWake = () => {};
 
     async function run<T>(jobSignal: AbortSignal, execute: (signal: AbortSignal) => Promise<T>): Promise<T | GrowthFailure> {
         const signal = AbortSignal.any([controller.signal, jobSignal]);
@@ -86,67 +108,159 @@ function createGrowthWorker(env: NodeJS.ProcessEnv) {
         }
     }
 
-    return {
+    async function executeDue(claim: CloudAutomationClaim): Promise<void> {
+        const occurrence = new AbortController();
+        activeOccurrences.set(claim.runId, occurrence);
+        const signal = AbortSignal.any([controller.signal, occurrence.signal]);
+        let cancelHeartbeat: (() => void) | null = null;
+        const heartbeat = async () => {
+            if (signal.aborted) return;
+            try {
+                const retained = await heartbeatCloudAutomationRun({
+                    runId: claim.runId, workerId, attempt: claim.attempt,
+                });
+                if (!retained) occurrence.abort();
+                else if (!signal.aborted) cancelHeartbeat = armDeadlineTimer(
+                    Date.now() + CLOUD_AUTOMATION_LEASE_MS / 2, () => { void heartbeat(); }, { unref: true });
+            } catch (error) {
+                occurrence.abort();
+                warn({ module: 'growth-worker', runId: claim.runId, errorName: error instanceof Error ? error.name : 'unknown' },
+                    'Could not renew Cloud Automation lease');
+            }
+        };
+        try {
+            if (signal.aborted || !await startCloudAutomationRun({
+                runId: claim.runId, workerId, attempt: claim.attempt,
+            }) || signal.aborted) return;
+            cancelHeartbeat = armDeadlineTimer(Date.now() + CLOUD_AUTOMATION_LEASE_MS / 2,
+                () => { void heartbeat(); }, { unref: true });
+            const result = await worker.publish({ claim, signal, occurrenceSignal: occurrence.signal });
+            if (signal.aborted) return;
+            if (result.usageSettlementError) warn({ module: 'growth-worker', runId: claim.runId },
+                'Cloud Social usage settlement failed');
+            const outcome = result.ok
+                ? result.value.status === 'published'
+                    ? { kind: 'succeeded' as const, ...(result.usageSettlementError ? { errorCode: result.usageSettlementError } : {}) }
+                    : { kind: 'outcome_uncertain' as const, errorCode: result.value.status === 'partial'
+                        ? 'social_partial' : 'social_outcome_unknown' }
+                : { kind: result.error === 'growth_execution_failed' || result.error === 'growth_job_cancelled'
+                    ? 'outcome_uncertain' as const : 'failed' as const, errorCode: result.error };
+            await settleCloudAutomationRun({ runId: claim.runId, workerId, attempt: claim.attempt, outcome });
+        } finally {
+            cancelHeartbeat?.();
+            if (activeOccurrences.get(claim.runId) === occurrence) activeOccurrences.delete(claim.runId);
+        }
+    }
+
+    async function drainDue(): Promise<void> {
+        do {
+            dirty = false;
+            while (!controller.signal.aborted) {
+                const claim = await claimNextCloudAutomationRun({ workerId });
+                if (!claim || controller.signal.aborted) break;
+                const pending = executeDue(claim).catch((error: unknown) => {
+                    if (!controller.signal.aborted) warn({ module: 'growth-worker', runId: claim.runId,
+                        errorName: error instanceof Error ? error.name : 'unknown' }, 'Cloud occurrence failed');
+                }).finally(() => {
+                    dueJobs.delete(pending);
+                    wake();
+                });
+                dueJobs.add(pending);
+            }
+            if (controller.signal.aborted) return;
+            const deadline = await readNextCloudAutomationRunDeadline();
+            if (dirty) continue;
+            consecutiveFailures = 0;
+            if (deadline) cancelDeadline = armDeadlineTimer(
+                Math.max(deadline.getTime(), Date.now() + (deadline.getTime() <= Date.now() ? CLOUD_AUTOMATION_LEASE_MS / 2 : 0)),
+                wake, { unref: true });
+            return;
+        } while (!controller.signal.aborted);
+    }
+
+    function wake(runId?: string): void {
+        if (controller.signal.aborted) return;
+        if (runId) activeOccurrences.get(runId)?.abort();
+        dirty = true;
+        cancelDeadline?.();
+        cancelDeadline = null;
+        if (activeDrain) return;
+        activeDrain = Promise.resolve().then(drainDue).catch((error: unknown) => {
+            if (controller.signal.aborted) return;
+            dirty = false;
+            warn({ module: 'growth-worker', errorName: error instanceof Error ? error.name : 'unknown' },
+                'Could not scan Cloud occurrences');
+            cancelDeadline = armDeadlineTimer(Date.now() + resolveEqualJitterRetryDelayMs({
+                attempt: ++consecutiveFailures,
+                baseCapMs: CLOUD_AUTOMATION_LEASE_MS / 6,
+                maxCapMs: CLOUD_AUTOMATION_LEASE_MS * 2,
+            }), wake, { unref: true });
+        }).finally(() => {
+            activeDrain = null;
+            if (dirty && !cancelDeadline) wake();
+        });
+    }
+
+    const worker = {
         crawl: (job: SeoCrawlJob) => run(job.signal, signal => executeSeoCrawl(job, env, signal)),
         syncGsc: (job: GscSyncJob) => run(job.signal, signal => executeGscSync(job, env, signal)),
-        publish: ({ requesterAccountId, signal, occurrenceSignal, admittedMedia, ...job }: SocialPublishJob) =>
+        publish: ({ claim, signal, occurrenceSignal }: SocialPublishJob) =>
             run<SocialPublishResult>(AbortSignal.any([signal, occurrenceSignal]), async attemptSignal => {
-                let bucket: Awaited<ReturnType<typeof reserveHostedGrowthUsageInTx>> | undefined;
-                if (requesterAccountId) {
-                    bucket = await inTx(tx => reserveHostedGrowthUsageInTx(tx, {
-                        accountId: requesterAccountId, env, now: new Date(), metric: 'growth_social_jobs', units: 1,
-                    }), { isolationLevel: 'ReadCommitted', signal: attemptSignal, transactionClass: 'hosted-growth-usage' });
-                    if (!bucket.ok) return bucket;
-                }
-                const grants: ReturnType<typeof issueGrowthMediaDeliveryGrant>[] = [];
-                const provider = job.provider === 'facebook-pages' ? 'facebook' : job.provider;
+                const bucket = await inTx(tx => reserveHostedGrowthUsageInTx(tx, {
+                    accountId: claim.requesterAccountId, env, now: new Date(), metric: 'growth_social_jobs', units: 1,
+                }), { isolationLevel: 'ReadCommitted', signal: attemptSignal, transactionClass: 'hosted-growth-usage' });
+                if (!bucket.ok) return bucket;
                 let result: SocialPublishResult;
                 let settledUnits = 0;
                 try {
-                    const value = await publishHostedSocial({
-                        ...job,
+                    const value = await executeClaimedScheduledSocial({
+                        claim, env,
                         signal: attemptSignal,
-                        growthMediaDelivery(attachment) {
-                            const admitted = admittedMedia.get(attachment);
-                            if (!admitted || admitted.media.binding.provider !== provider) return Promise.resolve(undefined);
-                            const pending = issueGrowthMediaDeliveryGrant({ ...admitted, signal: attemptSignal, occurrenceSignal });
-                            grants.push(pending);
-                            return pending.then(grant => {
-                                attemptSignal.throwIfAborted();
-                                return grant?.url;
+                        occurrenceSignal,
+                        issueGrowthMediaDeliveryGrant,
+                        async acquireGrant(row, purpose, acquisitionSignal) {
+                            const selectedPurpose = growthPurpose(purpose);
+                            if (!selectedPurpose || !row.cloudCredential) throw new PluginError({ code: 'cloud_credential_missing' });
+                            const credential = await acquireHostedSocialCredential({
+                                requesterAccountId: claim.requesterAccountId,
+                                expectedTeamId: row.teamId ?? null,
+                                expectedAccountRef: row.account,
+                                resourceId: row.cloudCredential.resourceId,
+                                expectedRevision: row.cloudCredential.revision,
+                                purpose: selectedPurpose,
+                                jobId: claim.runId,
+                                expiresAt: new Date(Date.now() + CLOUD_AUTOMATION_LEASE_MS),
+                                signal: acquisitionSignal,
                             });
+                            if (!credential.ok) throw new PluginError({ code: credential.error });
+                            return credential.value.grant;
                         },
                     });
                     settledUnits = 1;
                     result = { ok: true, value };
                 } catch (error) {
                     result = growthFailure(error, attemptSignal);
-                } finally {
-                    // The adapter may request several URLs in parallel before one of them fails.
-                    const revoked = await Promise.allSettled(grants.map(async pending => {
-                        const grant = await pending.catch(() => null);
-                        await grant?.revoke();
-                    }));
-                    if (revoked.some(entry => entry.status === 'rejected')) {
-                        warn({ module: 'growth-worker' }, 'Failed to revoke a Growth media grant');
-                    }
                 }
-                if (bucket?.ok) {
-                    try {
-                        await inTx(tx => settleHostedUsageBucketInTx(tx, {
-                            ...bucket.bucket, reservedDelta: 1, settledDelta: settledUnits,
-                        }), { isolationLevel: 'ReadCommitted', transactionClass: 'hosted-growth-usage' });
-                    } catch {
-                        return { ...result, usageSettlementError: 'usage_settlement_failed' };
-                    }
+                try {
+                    await inTx(tx => settleHostedUsageBucketInTx(tx, {
+                        ...bucket.bucket, reservedDelta: 1, settledDelta: settledUnits,
+                    }), { isolationLevel: 'ReadCommitted', transactionClass: 'hosted-growth-usage' });
+                } catch {
+                    return { ...result, usageSettlementError: 'usage_settlement_failed' };
                 }
                 return result;
             }),
         async stop() {
             controller.abort();
-            await Promise.allSettled(running);
+            unsubscribeWake();
+            cancelDeadline?.();
+            await activeDrain;
+            await Promise.allSettled([...running, ...dueJobs]);
         },
     };
+    unsubscribeWake = subscribeHomeWorkerWake('growth', wake, redisEnabled);
+    queueMicrotask(wake);
+    return worker;
 }
 
 /** Execute one consented Search Console sync for the requester's Cloud site. */

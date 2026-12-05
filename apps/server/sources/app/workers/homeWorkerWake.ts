@@ -7,9 +7,10 @@ const channels = {
     monitor: 'happier:home-monitor:changed',
     discord: 'happier:home-discord:bindings-changed',
     deployment: 'happier:home-deployments:changed',
+    growth: 'happier:home-growth:changed',
 } as const;
 type Topic = keyof typeof channels;
-type Listener = Readonly<{ wake: () => void; redisEnabled: boolean }>;
+type Listener = Readonly<{ wake: (runId?: string) => void; redisEnabled: boolean }>;
 const listeners = new Map<string, Set<Listener>>();
 const publisherId = randomUUID();
 let subscriber: ReturnType<typeof getRedisClient> | null = null;
@@ -18,8 +19,8 @@ function hasRemoteListeners(channel: string): boolean {
     return [...(listeners.get(channel) ?? [])].some(listener => listener.redisEnabled);
 }
 
-function wakeRemoteListeners(channel: string): void {
-    for (const listener of listeners.get(channel) ?? []) if (listener.redisEnabled) listener.wake();
+function wakeRemoteListeners(channel: string, runId?: string): void {
+    for (const listener of listeners.get(channel) ?? []) if (listener.redisEnabled) listener.wake(runId);
 }
 
 function subscribeToChannel(connection: ReturnType<typeof getRedisClient>, channel: string): void {
@@ -33,18 +34,19 @@ function subscribeToChannel(connection: ReturnType<typeof getRedisClient>, chann
 }
 
 /** Local and cluster-wide hints for worker state committed to the Home database. */
-export function publishHomeWorkerWake(topic: Topic): void {
+export function publishHomeWorkerWake(topic: Topic, runId?: string): void {
     const channel = channels[topic];
-    for (const listener of listeners.get(channel) ?? []) listener.wake();
+    for (const listener of listeners.get(channel) ?? []) listener.wake(topic === 'growth' ? runId : undefined);
     if (process.env.REDIS_URL?.trim()) {
-        void getRedisClient().publish(channel, publisherId).catch(() => warn(
+        const payload = topic === 'growth' && runId ? JSON.stringify({ origin: publisherId, runId }) : publisherId;
+        void getRedisClient().publish(channel, payload).catch(() => warn(
             { module: 'home-workers', topic }, 'Could not publish Home worker wake',
         ));
     }
 }
 
 /** The Home workers share one Redis subscription connection. */
-export function subscribeHomeWorkerWake(topic: Topic, wake: () => void, redisEnabled: boolean): () => void {
+export function subscribeHomeWorkerWake(topic: Topic, wake: (runId?: string) => void, redisEnabled: boolean): () => void {
     const channel = channels[topic];
     const alreadySubscribed = hasRemoteListeners(channel);
     const listener = { wake, redisEnabled };
@@ -59,8 +61,19 @@ export function subscribeHomeWorkerWake(topic: Topic, wake: () => void, redisEna
         connection.on('ready', () => {
             for (const name of listeners.keys()) if (hasRemoteListeners(name)) subscribeToChannel(connection, name);
         });
-        connection.on('message', (name, origin) => {
-            if (origin !== publisherId) wakeRemoteListeners(name);
+        connection.on('message', (name, payload) => {
+            let origin = payload;
+            let runId: string | undefined;
+            if (payload.startsWith('{')) {
+                try {
+                    const decoded: unknown = JSON.parse(payload);
+                    if (decoded && typeof decoded === 'object' && 'origin' in decoded && typeof decoded.origin === 'string') {
+                        origin = decoded.origin;
+                        if ('runId' in decoded && typeof decoded.runId === 'string') runId = decoded.runId;
+                    }
+                } catch { /* A malformed hint still requests a durable-state scan. */ }
+            }
+            if (origin !== publisherId) wakeRemoteListeners(name, runId);
         });
     }
     if (redisEnabled && !alreadySubscribed && subscriber?.status === 'ready') subscribeToChannel(subscriber, channel);

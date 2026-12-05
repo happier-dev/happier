@@ -1,20 +1,45 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { LookupAddress } from 'node:dns';
 import dns from 'node:dns/promises';
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import { Readable } from 'node:stream';
+import fastify from 'fastify';
+import tweetnacl from 'tweetnacl';
+import { encodeBase64 } from 'privacy-kit';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { computeScheduledArtifactBindingTag } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
+import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import { sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
+import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { admitScheduledArtifactBlobInTx } from '@/app/artifacts/scheduledArtifactBlobCustody';
+import { registerGrowthMediaDeliveryRoute } from '@/app/api/routes/growthMediaDelivery';
+import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { GROWTH_MEDIA_DELIVERY_PATH } from '@/app/growth/growthMediaDelivery';
+import { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
+import { readConfiguredGrowthWorkerRecipientPublic } from '@/app/growth/growthWorkerRecipient';
+import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
+import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { isVerifiedCloudGrowthJobKind, selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
+import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 
 import * as execution from './growthWorker';
 
 const env = {
+    HAPPIER_PUBLIC_SERVER_URL: 'https://worker.example',
+    HAPPIER_GROWTH_MEDIA_MAX_STORED_BYTES: '4096',
+    HAPPIER_GROWTH_MEDIA_MAX_PLAINTEXT_BYTES: '4096',
+    HAPPIER_GROWTH_MEDIA_CONCURRENT_BODIES: '1',
+    HAPPIER_GROWTH_MEDIA_REQUESTS_PER_GRANT: '8',
     HAPPIER_PLANS__CONFIG: JSON.stringify({
     v: 1, graceDays: 30, supporter: null,
     plans: [{ id: 'pro', name: 'Pro', limits: {
@@ -59,7 +84,8 @@ describe('Growth worker SQLite execution', () => {
     let harness: LightSqliteHarness;
     let worker: ReturnType<typeof execution.startGrowthWorker>;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-growth-worker-', initAuth: false, initEncrypt: true });
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-growth-worker-', initAuth: true,
+            initEncrypt: true, initFiles: true, env });
     }, 120_000);
     beforeEach(() => {
         worker = execution.startGrowthWorker({ env });
@@ -181,30 +207,295 @@ describe('Growth worker SQLite execution', () => {
         await expect(execution.runHostedGrowthSeoCrawl(job)).resolves.toEqual({ ok: false, error: 'growth_worker_unavailable' });
     });
 
-    it('dispatches hosted social_publish jobs through runHostedGrowthJob and settles growth_social_jobs usage', async () => {
+    it('publishes a due Cloud Social post from one sealed row with zero Machine assignments', async () => {
         const owner = await account('pro');
-        const identity = { id: 'pub-1', handle: 'pub', displayName: 'Pub', profileUrl: 'https://social.example/pub' };
-        const result = await execution.runHostedGrowthJob({
-            kind: 'social_publish',
-            requesterAccountId: owner.id,
-            provider: 'x',
-            grant: JSON.stringify({ identity, token: 'test-token' }),
-            parts: [{ text: 'Hello from hosted growth worker' }],
-            signal: signal(),
-            occurrenceSignal: signal(),
-            admittedMedia: new Map(),
-            http: {
-                async request(request) {
-                    return {
-                        status: 201,
-                        finalUrl: request.url,
-                        headers: { 'content-type': 'application/json' },
-                        body: new TextEncoder().encode(JSON.stringify({ data: { id: 'tweet-1' } })),
-                    };
-                },
-            },
+        const { store, siteId } = await cloudSite(owner.id);
+        const scheduledPostId = randomUUID();
+        const resourceId = randomUUID();
+        const grant = JSON.stringify({ token: 'test-token', identity: { id: 'pub-1', handle: 'pub',
+            displayName: 'Pub', profileUrl: 'https://social.example/pub' }, scopes: ['tweet.write'] });
+        const storedContent = encodeSensitiveContentForAtRestStorage({
+            contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+            content: { t: 'plain', v: { v: 1, name: 'Social', kind: 'token', value: grant,
+                hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }] } },
+            contentSchema: SavedSecretResourceStoredContentV1Schema,
         });
-        expect(result).toMatchObject({ ok: true, value: { status: 'published' } });
+        await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
+            displayName: 'Social', kind: 'token', encryptionMode: 'plain', revision: 1, storedContent } });
+        const due = new Date(Date.now() - 1_000);
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: 'Cloud Social', templateCiphertext: 'opaque-social-definition',
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: due, nextRunAt: due } },
+        } });
+        expect(await store.createScheduledSocialPost({ id: scheduledPostId, siteId,
+            account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'pub-1' },
+            parts: [{ text: 'Hello from hosted growth worker' }], scheduledAt: due.getTime(),
+            automationId: automation.id, outcome: null, cloudCredential: { resourceId, revision: 1 },
+        })).toMatchObject({ ok: true });
+        const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ data: { id: 'tweet-1' } }),
+            { status: 201, headers: { 'content-type': 'application/json' } }));
+        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
+            select: { id: true, assignments: { select: { machineId: true } } } });
+        expect(run.assignments).toEqual([]);
+        await vi.waitFor(async () => {
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
+                select: { state: true, errorCode: true } })).toEqual({ state: 'succeeded', errorCode: null });
+        }, { timeout: 3_000 });
+        expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
+        expect(fetch).toHaveBeenCalledTimes(1);
         expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 1 });
+    });
+
+    it('aborts an in-flight Cloud provider request when its Run is cancelled through Automation', async () => {
+        const owner = await account('pro');
+        const { store, siteId } = await cloudSite(owner.id);
+        const scheduledPostId = randomUUID();
+        const resourceId = randomUUID();
+        const storedContent = encodeSensitiveContentForAtRestStorage({
+            contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+            content: { t: 'plain', v: { v: 1, name: 'Social', kind: 'token', value: JSON.stringify({
+                token: 'test-token', identity: { id: 'pub-1', handle: 'pub', displayName: 'Pub',
+                    profileUrl: 'https://social.example/pub' }, scopes: ['tweet.write'],
+            }), hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }] } },
+            contentSchema: SavedSecretResourceStoredContentV1Schema,
+        });
+        await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
+            displayName: 'Social', kind: 'token', encryptionMode: 'plain', revision: 1, storedContent } });
+        const due = new Date(Date.now() - 1_000);
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: 'Cancel Cloud Social', templateCiphertext: 'opaque-social-definition',
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: due, nextRunAt: due } },
+        } });
+        expect(await store.createScheduledSocialPost({ id: scheduledPostId, siteId,
+            account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'pub-1' },
+            parts: [{ text: 'Cancelled before send' }], scheduledAt: due.getTime(),
+            automationId: automation.id, outcome: null, cloudCredential: { resourceId, revision: 1 },
+        })).toMatchObject({ ok: true });
+        const entered = deferred<AbortSignal>();
+        const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+            const requestSignal = init?.signal;
+            if (!requestSignal) throw new Error('Missing provider cancellation signal');
+            entered.resolve(requestSignal);
+            return await new Promise<Response>((_, reject) => {
+                requestSignal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+            });
+        });
+        const app = createAuthenticatedTestApp();
+        automationRoutes(app);
+        try {
+            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+            const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, select: { id: true } });
+            const requestSignal = await entered.promise;
+            expect(requestSignal.aborted).toBe(false);
+            const cancelled = await app.inject({ method: 'POST', url: `/v3/automations/runs/${run.id}/cancel`,
+                headers: { 'x-test-user-id': owner.id } });
+            expect(cancelled.statusCode, cancelled.body).toBe(200);
+            await vi.waitFor(() => expect(requestSignal.aborted).toBe(true), { timeout: 3_000 });
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id }, select: { state: true } }))
+                .toMatchObject({ state: 'outcome_uncertain' });
+            expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).not.toMatchObject({ status: 'published' });
+            expect(fetch).toHaveBeenCalledTimes(1);
+        } finally { await app.close(); }
+    });
+
+    it('settles an expired Cloud Social credential as reauth_required before a provider effect', async () => {
+        const owner = await account('pro');
+        const { store, siteId } = await cloudSite(owner.id);
+        const scheduledPostId = randomUUID();
+        const resourceId = randomUUID();
+        const storedContent = encodeSensitiveContentForAtRestStorage({
+            contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+            content: { t: 'plain', v: { v: 1, name: 'Expired Social', kind: 'token',
+                value: JSON.stringify({ token: 'expired', expiresAtMs: Date.now() - 1_000,
+                    identity: { id: 'pub-1', handle: 'pub', displayName: 'Pub',
+                        profileUrl: 'https://social.example/pub' } }),
+                hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }] } },
+            contentSchema: SavedSecretResourceStoredContentV1Schema,
+        });
+        await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
+            displayName: 'Expired Social', kind: 'token', encryptionMode: 'plain', revision: 1, storedContent } });
+        const due = new Date(Date.now() - 1_000);
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: 'Expired Cloud Social', templateCiphertext: 'opaque-social-definition',
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: due, nextRunAt: due } },
+        } });
+        expect(await store.createScheduledSocialPost({ id: scheduledPostId, siteId,
+            account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'pub-1' },
+            parts: [{ text: 'Never sent' }], scheduledAt: due.getTime(),
+            automationId: automation.id, outcome: null, cloudCredential: { resourceId, revision: 1 },
+        })).toMatchObject({ ok: true });
+        const fetch = vi.spyOn(globalThis, 'fetch');
+        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, select: { id: true } });
+        await vi.waitFor(async () => {
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
+                select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'reauth_required' });
+        }, { timeout: 3_000 });
+        expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).toMatchObject({
+            status: 'failed', code: 'reauth_required',
+        });
+        expect(fetch).not.toHaveBeenCalled();
+        expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 0 });
+    });
+
+    it('publishes admitted encrypted Artifact media through one Cloud occurrence and revokes its delivery URL', async () => {
+        await worker.stop();
+        const ownerKeys = tweetnacl.box.keyPair();
+        const workerKeys = tweetnacl.box.keyPair();
+        process.env.HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY = encodeBase64(workerKeys.publicKey);
+        const recipient = readConfiguredGrowthWorkerRecipientPublic()!;
+        const owner = await db.account.create({ data: { plan: 'pro', encryptionMode: 'e2ee',
+            ...createSignedAccountContentBinding(ownerKeys.publicKey) } });
+        const { store, siteId } = await cloudSite(owner.id);
+        const scheduledPostId = randomUUID();
+        const artifactId = randomUUID();
+        const blobId = randomUUID();
+        const resourceId = randomUUID();
+        const image = Buffer.from([255, 216, 255, 217]);
+        const sha256 = createHash('sha256').update(image).digest('hex');
+        const key = tweetnacl.randomBytes(32);
+        const encrypted = frameSessionDataKeyBundleV0(await sealAesGcmPayloadWebCrypto(image, key));
+        expect(await createArtifact({ actorUserId: owner.id, artifactId,
+            header: Uint8Array.of(2, 0, 3), body: Uint8Array.of(2, 0, 4),
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+                recipientPublicKey: ownerKeys.publicKey, randomBytes: tweetnacl.randomBytes }),
+            blob: { blobId, content: { t: 'encrypted', c: encodeBase64(encrypted) } },
+        })).toMatchObject({ ok: true });
+        const due = new Date(Date.now() - 1_000);
+        const binding = { requesterAccountId: owner.id, teamId: null, scheduledPostId,
+            scheduledAt: due.getTime(), artifactId, revision: 1, blobId,
+            recipientKeyId: recipient.recipientKeyId, provider: 'instagram' };
+        const handoff = { binding, bindingTag: computeScheduledArtifactBindingTag(key, binding),
+            keyEnvelope: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: key,
+                recipientPublicKey: workerKeys.publicKey, randomBytes: tweetnacl.randomBytes })) };
+        const admitted = await inTx(tx => admitScheduledArtifactBlobInTx(tx, handoff,
+            { maxStoredBytes: 4096, maxPlaintextBytes: 4096 }));
+        expect(admitted).toMatchObject({ ok: true, ownerAccountId: owner.id });
+        if (!admitted.ok) throw new Error('Artifact admission failed');
+        const grant = JSON.stringify({ token: 'test-token', identity: { id: 'ig-1', handle: 'pub',
+            displayName: 'Pub', profileUrl: 'https://instagram.com/pub' }, scopes: [] });
+        const storedContent = encodeSensitiveContentForAtRestStorage({
+            contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+            content: { t: 'plain', v: { v: 1, name: 'Instagram', kind: 'token', value: grant,
+                hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_instagram_publish' }] } },
+            contentSchema: SavedSecretResourceStoredContentV1Schema,
+        });
+        await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
+            displayName: 'Instagram', kind: 'token', encryptionMode: 'plain', revision: 1, storedContent } });
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: 'Encrypted Social', templateCiphertext: 'opaque-social-definition',
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
+            cloudMediaHandoffs: [{ handoff, ownerAccountId: admitted.ownerAccountId,
+                storedSizeBytes: admitted.storedSizeBytes }],
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: due, nextRunAt: due } },
+        } });
+        expect(await store.createScheduledSocialPost({ id: scheduledPostId, siteId,
+            account: { service: { pluginId: 'happier.social', localId: 'instagram' }, accountId: 'ig-1' },
+            parts: [{ text: 'Image from Home', media: [{ path: 'image.jpg', sha256, size: image.length,
+                mimeType: 'image/jpeg', artifactId, artifactRevision: { headerVersion: 1, bodyVersion: 1 } }] }],
+            scheduledAt: due.getTime(), automationId: automation.id, outcome: null,
+            cloudCredential: { resourceId, revision: 1 },
+        })).toMatchObject({ ok: true });
+        const api = fastify({ logger: false });
+        registerGrowthMediaDeliveryRoute(api, startHostedGrowthMediaDelivery(env).delivery);
+        let mediaUrl: URL | undefined;
+        const provider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname.endsWith('/content_publishing_limit')) return new Response(JSON.stringify({
+                data: [{ quota_usage: 0, config: { quota_total: 25 } }],
+            }), { status: 200 });
+            if (url.pathname.endsWith('/media')) {
+                const values = new URLSearchParams(String(init?.body));
+                mediaUrl = new URL(values.get('image_url')!);
+                expect(mediaUrl.pathname).toBe(GROWTH_MEDIA_DELIVERY_PATH);
+                const fetched = await api.inject({ method: 'GET', url: mediaUrl.pathname + mediaUrl.search });
+                expect(fetched.statusCode).toBe(200);
+                expect(fetched.rawPayload).toEqual(image);
+                return new Response(JSON.stringify({ id: 'ig-container-1' }), { status: 200 });
+            }
+            if (url.pathname.endsWith('/media_publish')) return new Response(JSON.stringify({ id: 'ig-post-1' }), { status: 200 });
+            if (url.pathname.endsWith('/ig-container-1')) return new Response(JSON.stringify({ status_code: 'FINISHED' }), { status: 200 });
+            return new Response(JSON.stringify({ permalink: 'https://instagram.com/p/ig-post-1' }), { status: 200 });
+        });
+        try {
+            worker = execution.startGrowthWorker({ env: { ...env,
+                HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY: encodeBase64(workerKeys.publicKey),
+                HAPPIER_GROWTH_WORKER_RECIPIENT_SECRET_KEY: encodeBase64(workerKeys.secretKey) } });
+            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+            const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, select: { id: true } });
+            await vi.waitFor(async () => {
+                expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
+                    select: { state: true, errorCode: true } })).toEqual({ state: 'succeeded', errorCode: null });
+            }, { timeout: 3_000 });
+            expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).toMatchObject({ status: 'published' });
+            expect(provider).toHaveBeenCalled();
+            expect(mediaUrl).toBeDefined();
+            expect((await api.inject({ method: 'GET', url: mediaUrl!.pathname + mediaUrl!.search })).statusCode).toBe(404);
+        } finally {
+            delete process.env.HAPPIER_GROWTH_WORKER_RECIPIENT_PUBLIC_KEY;
+            await api.close();
+        }
+    });
+
+    it.each(['edit', 'cancel'] as const)('refuses a frozen Cloud Social occurrence after %s', async change => {
+        await worker.stop();
+        const owner = await account('pro');
+        const { store, siteId } = await cloudSite(owner.id);
+        const scheduledPostId = randomUUID();
+        const due = new Date(Date.now() - 1_000);
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: 'Cloud Social', templateCiphertext: 'opaque-social-definition',
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once', scheduledAt: due, nextRunAt: due } },
+        }, include: { triggers: true } });
+        expect(await store.createScheduledSocialPost({ id: scheduledPostId, siteId,
+            account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'pub-1' },
+            parts: [{ text: 'Original' }], scheduledAt: due.getTime(), automationId: automation.id, outcome: null,
+            cloudCredential: { resourceId: 'unneeded', revision: 1 },
+        })).toMatchObject({ ok: true });
+        expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id }, select: { id: true } });
+        await db.automationTrigger.update({ where: { id: automation.triggers[0]!.id },
+            data: change === 'edit' ? { revision: { increment: 1 } } : { enabled: false } });
+        const fetch = vi.spyOn(globalThis, 'fetch');
+        worker = execution.startGrowthWorker({ env });
+        await vi.waitFor(async () => {
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
+                select: { state: true, errorCode: true } })).toEqual({ state: 'failed', errorCode: 'cloud_occurrence_superseded' });
+        }, { timeout: 3_000 });
+        expect((await store.readScheduledSocialPost(scheduledPostId))?.value.outcome).toBeNull();
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('wakes growth_worker for a due zero-Machine Cloud Social occurrence and settles a missing saved row', async () => {
+        const owner = await account('pro');
+        const { siteId } = await cloudSite(owner.id);
+        const now = new Date();
+        const automation = await db.automation.create({ data: {
+            accountId: owner.id, name: 'Cloud scheduled post', templateCiphertext: 'opaque-social-definition',
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish',
+            cloudScheduledPostId: randomUUID(),
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: new Date(now.getTime() - 1_000), nextRunAt: new Date(now.getTime() - 1_000) } },
+        } });
+
+        expect(await runAutomationScheduleWorkerPass({ now })).toMatchObject({ failed: false, progressed: true });
+        const run = await db.automationRun.findFirstOrThrow({ where: { automationId: automation.id },
+            select: { id: true, assignments: { select: { machineId: true } } } });
+        expect(run.assignments).toEqual([]);
+        await vi.waitFor(async () => {
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
+                select: { state: true, errorCode: true } }))
+                .toEqual({ state: 'failed', errorCode: 'scheduled_post_not_found' });
+        }, { timeout: 3_000 });
+        expect(await usage(owner.id, 'growth_social_jobs')).toMatchObject({ reserved: 0, settled: 0 });
     });
 });

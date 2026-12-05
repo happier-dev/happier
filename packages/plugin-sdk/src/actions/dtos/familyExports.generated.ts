@@ -54,6 +54,7 @@ export type { ExternalSessionsActionInputById, ExternalSessionsActionResultById 
 export type { FilesystemActionInputById, FilesystemActionResultById } from './filesystemActionDtos.generated.js';
 export type { FindActionInputById, FindActionResultById } from './findActionDtos.generated.js';
 export type { FriendsActionInputById, FriendsActionResultById } from './friendsActionDtos.generated.js';
+export type { GrowthSocialPostsActionInputById, GrowthSocialPostsActionResultById } from './growthSocialPostsActionDtos.generated.js';
 export type { HomeGovernanceActionInputById, HomeGovernanceActionResultById } from './homeGovernanceActionDtos.generated.js';
 export type { HomeHubLayoutActionInputById, HomeHubLayoutActionResultById } from './homeHubLayoutActionDtos.generated.js';
 export type { HomeIdentityActionInputById, HomeIdentityActionResultById } from './homeIdentityActionDtos.generated.js';

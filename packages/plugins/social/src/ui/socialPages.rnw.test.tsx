@@ -399,6 +399,7 @@ async function postsPage(
     plugins?: Readonly<{ design: 'available' | 'unavailable'; seo: 'available' | 'unavailable'; analytics: 'available' | 'unavailable' }>;
     compose?: boolean;
     media?: SocialComposerDraft['media'];
+    cloudSites?: readonly { id: string; displayName: string }[];
     attach?: boolean;
     extraIntents?: Partial<SocialPostIntents>;
   }> = {},
@@ -425,6 +426,7 @@ async function postsPage(
         {...(options.plugins === undefined ? {} : { plugins: options.plugins })}
         {...(options.compose ? { initialCompose: true } : {})}
         {...(options.media ? { initialComposeMedia: options.media } : {})}
+        {...(options.cloudSites ? { cloudSites: options.cloudSites } : {})}
         {...(options.tab === undefined ? {} : { initialTab: options.tab })}
         {...(options.conditions === undefined
           ? {}
@@ -1094,6 +1096,14 @@ describe('Growth → Social → New post', () => {
     expect((scheduled[1] as { project: object }).project).not.toHaveProperty('sessionPlacement');
     expect(typeof (scheduled[1] as { scheduledAt: unknown }).scheduledAt).toBe('number');
     expect(byTestId('social.compose')).toBeNull();
+  });
+
+  it('defaults scheduled publishing to the Machine when a Cloud site is available', async () => {
+    const { page } = await postsPage({ compose: true, cloudSites: [{ id: 'site-1', displayName: 'Lumen' }] });
+    await page.press(await page.getByRole('radio', { name: 'Schedule' }));
+    expect(byTestId('social.compose.delivery')).not.toBeNull();
+    expect(byTestId('social.compose.delivery')?.getAttribute('aria-label')).toBe('Scheduled delivery: From a Machine');
+    expect(byTestId('social.compose.cloud')).toBeNull();
   });
 
   it('checks the text against each network limit and will not send while one account is over', async () => {

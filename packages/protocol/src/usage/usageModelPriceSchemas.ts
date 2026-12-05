@@ -58,15 +58,6 @@ export const UsageModelPriceOverrideSchema = lazyZodSchema(() => z.discriminated
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(UsageModelPriceRatesSchema, { reasoningUsdPerMillion: true }), { kind: z.literal('rates') })),
   z.strictObject({ kind: z.literal('map'), modelId: z.string().check(z.trim(), z.minLength(1)) }),
 ]));
-function hasPriceMappingCycle(modelId: string | null, nextModelId: (id: string) => string | null): boolean {
-  const seen = new Set<string>();
-  for (let id = modelId; id !== null; id = nextModelId(id)) {
-    if (seen.has(id)) return true;
-    seen.add(id);
-  }
-  return false;
-}
-
 // Zod records intentionally omit __proto__; reject it instead of acknowledging a lost setting.
 export const UsageModelPriceOverridesV1Schema = lazyZodSchema(() => (<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((value, context) => {
   if (value !== null && typeof value === 'object' && Object.hasOwn(value, '__proto__')) {
@@ -75,11 +66,17 @@ export const UsageModelPriceOverridesV1Schema = lazyZodSchema(() => (<I extends 
   return value;
 }), z.record(z.string().check(z.trim(), z.minLength(1)), UsageModelPriceOverrideSchema).check(z.superRefine((overrides, context) => {
     for (const id of Object.keys(overrides)) {
-      if (hasPriceMappingCycle(id, current => {
-        const override = Object.hasOwn(overrides, current) ? overrides[current] : undefined;
-        return override?.kind === 'map' ? override.modelId : null;
-      })) {
-        context.addIssue({ code: 'custom', path: [id], message: 'Model price mappings must not contain a cycle' });
+      const seen = new Set<string>();
+      let current = id;
+      while (Object.hasOwn(overrides, current)) {
+        if (seen.has(current)) {
+          context.addIssue({ code: 'custom', path: [id], message: 'Model price mappings must not contain a cycle' });
+          break;
+        }
+        seen.add(current);
+        const override = overrides[current]!;
+        if (override.kind !== 'map') break;
+        current = override.modelId;
       }
     }
   }))));
@@ -102,19 +99,6 @@ export function readUsageModelPriceOverride(modelId: string | null | undefined, 
   const alias = Object.keys(overrides).sort().find(id => canonicalUsageModelPriceId(id) === canonical);
   return alias === undefined ? null : overrides[alias]!;
 }
-
-/** Keep older stored settings readable while new writes reject cycles in the effective identity graph. */
-export const UsageModelPriceOverridesMutationSchema = lazyZodSchema(() =>
-  UsageModelPriceOverridesV1Schema.check(z.superRefine((overrides, context) => {
-    for (const id of Object.keys(overrides)) {
-      if (hasPriceMappingCycle(canonicalUsageModelPriceId(id), current => {
-        const override = readUsageModelPriceOverride(current, overrides);
-        return override?.kind === 'map' ? canonicalUsageModelPriceId(override.modelId) : null;
-      })) {
-        context.addIssue({ code: 'custom', path: [id], message: 'Model price mappings must not contain a cycle' });
-      }
-    }
-  })));
 
 /** Explicit user mappings win; all readers consume the same exact model identity. */
 export function resolveUsageModelPrice(modelId: string | null | undefined, catalog: UsageModelPriceCatalog,

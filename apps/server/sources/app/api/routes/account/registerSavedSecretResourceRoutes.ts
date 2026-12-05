@@ -1,7 +1,7 @@
 import { decodeBase64, encodeBase64 } from "privacy-kit";
 import { z } from "zod/mini";
 
-import { SavedSecretResourceActionErrorV1Schema, SavedSecretResourceEnvelopeRepairInputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SavedSecretResourceRecipientEnvelopeInputV1Schema, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretDeleteInputV1Schema, SharedSavedSecretDeleteOutputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretListInputV1Schema, SharedSavedSecretListOutputV1Schema, SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SavedSecretResourceActionErrorV1Schema, SavedSecretResourceEnvelopeRepairInputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SavedSecretResourceRecipientEnvelopeInputV1Schema, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretDeleteInputV1Schema, SharedSavedSecretDeleteOutputV1Schema, SharedSavedSecretGrantsSetInputV1Schema, SharedSavedSecretListInputV1Schema, SharedSavedSecretListOutputV1Schema, SharedHostedCredentialListInputV1Schema, SharedHostedCredentialListOutputV1Schema, SharedSavedSecretMutationOutputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretPromoteOutputV1Schema, SharedSavedSecretUpdateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { SavedSecretResourceMaterialsResponseV1Schema, SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { getDbProviderFromEnv } from '@/storage/prisma';
@@ -16,6 +16,7 @@ import {
     listSavedSecretResourceEnvelopeCensusInTx,
     listOwedSavedSecretResourceEnvelopesInTx,
     listSavedSecretResourcePageForAccountInTx,
+    listHostedCredentialResourcesInTx,
     promoteSavedSecretResourceInTx,
     repairSavedSecretResourceKeyEnvelopesInTx,
     SavedSecretResourceTransactionAbort,
@@ -95,6 +96,22 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
     // Personal resource management does not require Teams. The resource owner
     // still gates every Team-derived audience/access arm before admitting it.
     const routes = app;
+    routes.post(homeDomainActionPathForMethod('secrets.shared.hostedCredentials.list', 'POST'), {
+        preHandler: app.authenticate,
+        schema: { body: SharedHostedCredentialListInputV1Schema, response: {
+            200: SharedHostedCredentialListOutputV1Schema,
+            500: SavedSecretResourceActionErrorV1Schema,
+        } },
+    }, async (request, reply) => {
+        try {
+            const authentication = readTeamOperationAuthenticationFromRequest(request);
+            return reply.send(await inReadSnapshot(tx => listHostedCredentialResourcesInTx(tx, {
+                ...request.body, requesterAccountId: request.userId, authentication,
+            })));
+        } catch {
+            return reply.code(500).send({ error: 'internal' });
+        }
+    });
     routes.get(homeDomainActionPathForMethod("secrets.shared.list", "GET"), {
         preHandler: app.authenticate,
         // Catalog reads intentionally return metadata only. Raw plaintext or

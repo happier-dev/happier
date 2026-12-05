@@ -16,6 +16,7 @@ import { PluginContributionIdentityV1Schema } from '../../plugins/contributionId
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginSecretSourceFieldV1Schema } from '../../plugins/contributions/secretSources.js';
 import { PluginSettingFieldIdV2Schema } from '../../plugins/contributions/settings.js';
+import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import {
   ACCOUNT_SETTINGS_MAX_SAVED_SECRETS_BYTES,
   inspectAccountSettingValueBounds,
@@ -75,6 +76,7 @@ export const SavedSecretStorageDescriptorV1Schema = lazyZodSchema(() => z.discri
   z.strictObject({ kind: z.literal('passkey') }),
   z.strictObject({ kind: z.literal('external'), provider: asProtocolZod(PluginContributionIdentityV1Schema),
     providerLabel: z.optional(z.string().check(z.trim(), z.minLength(1))) }),
+  z.strictObject({ kind: z.literal('connectedAccount') }),
 ]));
 export type SavedSecretStorageDescriptorV1 = Readonly<z.infer<typeof SavedSecretStorageDescriptorV1Schema>>;
 
@@ -94,6 +96,13 @@ export const HostedWorkerSecretPurposeV1Schema = z.enum([
   'api_deploy',
   'hosted_home_provision',
   'growth_gsc_sync',
+  'growth_x_publish',
+  'growth_linkedin_publish',
+  'growth_bluesky_publish',
+  'growth_instagram_publish',
+  'growth_facebook_pages_publish',
+  'growth_threads_publish',
+  'growth_devto_publish',
 ]);
 export type HostedWorkerSecretPurposeV1 = z.infer<typeof HostedWorkerSecretPurposeV1Schema>;
 
@@ -125,6 +134,11 @@ export const SavedSecretResourceContentV1Schema = lazyZodSchema(() => z.union([
     createdByPlugin: CreatedByPluginSchema }),
   z.strictObject({ v: z.literal(2), name: SavedSecretSchema.shape.name, kind: z.literal('other'),
     source: SavedSecretPasskeySourceV1Schema, createdByPlugin: CreatedByPluginSchema }),
+  z.strictObject({ v: z.literal(3), name: SavedSecretSchema.shape.name,
+    kind: z.literal('token'),
+    source: z.strictObject({ kind: z.literal('qualified-connected-account'), ref: asProtocolZod(QualifiedConnectedAccountRefSchema) }),
+    hostedWorkerConsents: z.array(HostedWorkerSecretConsentV1Schema).check(z.minLength(1)),
+    createdByPlugin: CreatedByPluginSchema }),
 ]).check(z.superRefine((content, context) => {
   const issue = inspectAccountSettingValueBounds(
     content,
@@ -139,6 +153,7 @@ export type SavedSecretResourceContentV1 = Readonly<
 
 export function describeSavedSecretResourceContentV1(content: SavedSecretResourceContentV1): SavedSecretStorageDescriptorV1 {
   if (content.v === 1) return { kind: 'value' };
+  if (content.v === 3) return { kind: 'connectedAccount' };
   return content.source.kind === 'passkey' ? { kind: 'passkey' }
     : { kind: 'external', provider: content.source.contribution };
 }

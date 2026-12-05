@@ -7,7 +7,12 @@ import { createStartServerDbMocks, installStartServerCommonWiringMocks, installS
 installStartServerCommonWiringMocks();
 const dbMocks = createStartServerDbMocks({ getDbProviderFromEnv: () => 'pglite' });
 installStartServerDbModuleMock(dbMocks);
-vi.mock('@/storage/redis/redis', () => ({ getRedisClient: () => ({ ping: async () => 'PONG' }) }));
+vi.mock('@/storage/redis/redis', () => {
+  const subscriber = { status: 'connecting', on: () => {}, disconnect: () => {},
+    subscribe: async () => 1, unsubscribe: async () => 1 };
+  return { getRedisClient: () => ({ ping: async () => 'PONG', publish: async () => 1,
+    duplicate: () => subscriber }) };
+});
 
 describe('getServerRoleFromEnv', () => {
   it('defaults to all when SERVER_ROLE is unset', () => {

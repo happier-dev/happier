@@ -6027,6 +6027,34 @@ uses the public uploaded-file URL owner. Authenticated blob reads recheck the
 Artifact's current authority and Account mode, and key-holding clients check
 the opened bytes against the reference before preview or download.
 
+**In 0.3 development.** Machine-scheduled Social posts keep their Account-key
+E2EE Collection row. A person who explicitly opts in to Cloud scheduling for a
+Cloud-placed site allows Home to read a server-sealed copy of the approved post
+and its publication receipt. The scheduled Run carries a wrapped Artifact key
+bound to its media revision, requester, Team, post, time, provider and worker
+recipient. The Growth worker (`growth_worker`) opens that key for the admitted
+attempt. For Meta posts, the public API checks the delivery grant against the
+active Run on each fetch, decrypts the pinned revision and serves it in memory.
+The stored Artifact blob remains encrypted. A settled Run or revoked grant
+returns 404. Home acquires only the explicitly selected, consented Cloud
+credential for that requester; it cannot open an Account-key E2EE credential.
+
+The development API mounts `/v1/growth/media-delivery`. The issuer accepts an
+admitted Artifact revision, its opened worker key, and the occurrence and attempt
+cancel signals. The Growth worker's Social publishing helper issues the URL
+for the admitted media and revokes it when publication settles. The
+worker and API can run separately against the same database and server at-rest
+key. The existing `RepeatKey` store holds the capability digest and expiry,
+and server at-rest encryption seals the Artifact key and metadata. The
+existing expiry retention removes expired rows.
+
+Issuance requires a configured public HTTPS origin and explicit positive limits
+in `HAPPIER_GROWTH_MEDIA_MAX_STORED_BYTES`,
+`HAPPIER_GROWTH_MEDIA_MAX_PLAINTEXT_BYTES`,
+`HAPPIER_GROWTH_MEDIA_CONCURRENT_BODIES`, and
+`HAPPIER_GROWTH_MEDIA_REQUESTS_PER_GRANT`. Request and memory budgets depend on
+the vendor fetch pattern and the deployed worker's memory headroom.
+
 Rejected private uploads retain their exact storage path in the existing
 Account-owned `UploadedFile` custody with the `artifact-blob-rejected-v1:`
 reuse-key namespace until private deletion succeeds. The next binary upload

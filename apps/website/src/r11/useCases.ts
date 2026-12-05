@@ -1950,11 +1950,11 @@ export const USE_CASES: UseCaseRecord[] = [
                 title: 'Run the whole loop on your own machines.',
                 text: 'Design, Insights, and Growth are MIT-licensed and run on your own machines at no cost, with Insights and Growth history stored in local SQLite by default. Run schedules and crawls on your own always-on computer or server.',
                 points: [
-                    'Scheduled posts go out from the machine you choose.',
+                    'Scheduled posts run from your chosen machine or, with your consent, from Home for a Cloud-placed site.',
                     'Search Console and DataForSEO use your own credentials.',
                     'Happier’s PostHog and Sentry integrations stay right beside Insights.',
                 ],
-                caption: 'Approved posts wait in the queue and go out from the machine you pick.',
+                caption: 'Approved posts run from the Machine or Cloud placement you choose.',
                 palette: 'moss',
                 disc: '0.26,0.24,0.92',
                 shot: {

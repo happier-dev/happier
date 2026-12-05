@@ -42,6 +42,7 @@ import { startHostedVoiceLeaseSweeper } from "@/app/voice/hostedVoiceLeaseSweepe
 import { artifactsRoutes } from "./routes/artifacts/artifactsRoutes";
 import { registerGrowthMediaDeliveryRoute } from "./routes/growthMediaDelivery";
 import { growthPlacementRoutes } from "./routes/growthPlacementRoutes";
+import { registerCloudScheduledSocialPostRoutes } from '@/app/growth/cloudScheduledSocialPostRoutes';
 import { startHostedGrowthMediaDelivery } from "@/app/growth/hostedGrowthMediaDelivery";
 import { projectSourceRoutes } from "./routes/projects/projectSourceRoutes";
 import { registerDeploymentRoutes } from "./routes/deployments/deploymentRoutes";
@@ -261,6 +262,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     machinesRoutes(typed);
     artifactsRoutes(typed);
     growthPlacementRoutes(typed);
+    registerCloudScheduledSocialPostRoutes(typed);
     const mediaDelivery = startHostedGrowthMediaDelivery();
     registerGrowthMediaDeliveryRoute(typed, mediaDelivery.delivery);
     projectSourceRoutes(typed, { resolveSetupLinkTarget: async () => await resolveAuthEmailApplicationLinkTarget() });

@@ -271,6 +271,8 @@ import { SHARED_SAVED_SECRET_ACTION_IDS_V1 } from '../account/settings/savedSecr
 import { PERSONAL_SAVED_SECRET_ACTION_IDS_V1 } from '../account/settings/personalSavedSecretActionIdsV1.js';
 import { ARTIFACT_ACCESS_ACTION_IDS_V1 } from '../artifacts/artifactAccessActionIdsV1.js';
 import { ARTIFACT_ACTION_IDS_V1 } from '../artifacts/artifactActionIdsV1.js';
+import { SOCIAL_SCHEDULED_POST_ACTION_IDS_V1 } from '../growth/actionIdsSocialPostsV1.js';
+export { SOCIAL_SCHEDULED_POST_ACTION_IDS_V1, isSocialScheduledPostActionIdV1 } from '../growth/actionIdsSocialPostsV1.js';
 import { DOC_COLLABORATION_ACTION_IDS_V1 } from '../artifacts/artifactCollaborationActionIdsV1.js';
 import { WORKSPACE_ACTION_IDS } from './workspaceActionIdsV1.js';
 import { PROJECT_ACTION_IDS_V1 } from './projectActionIdsV1.js';
@@ -553,6 +555,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   session_authoring: ['session.authoring.open', SESSION_INPUT_HANDOFF_ACTION_ID_V1],
   artifact_access: ARTIFACT_ACCESS_ACTION_IDS_V1,
   artifacts: ARTIFACT_ACTION_IDS_V1,
+  growth_social_posts: SOCIAL_SCHEDULED_POST_ACTION_IDS_V1,
   bot_templates: BOT_TEMPLATE_ACTION_IDS_V1,
   doc_collaboration: DOC_COLLABORATION_ACTION_IDS_V1,
   settings_declarations: [...SETTINGS_DECLARATION_ACTION_IDS_V1, ...ACTION_POLICY_ACTION_IDS],

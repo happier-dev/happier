@@ -19,7 +19,6 @@ import {
 } from './automationReplyHandoffStateV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 
-import { AutomationExecutionRunLifecycleSourcesResponseSchema } from './automationRunLifecycle.js';
 import { AutomationRunStateV3Schema } from './automationRunStateV3.js';
 import { WorkflowRunStateV1Schema } from '../workflows/workflowRunStateV1.js';
 import { AutomationOccurrenceKeyV1Schema } from './automationOccurrenceV1.js';
@@ -198,6 +197,32 @@ const automationDefinitionDispatchFields = () => ({
   maxConcurrentRuns: z.optional(z.nullable(AutomationV3RuleMaxConcurrentRunsSchema)),
 });
 
+/** Server-visible Growth placement and deployed job entry for a hosted occurrence. */
+export const AutomationCloudGrowthMediaHandoffSchema = lazyZodSchema(() => z.strictObject({
+  binding: z.strictObject({
+    requesterAccountId: z.string().check(z.minLength(1)),
+    teamId: z.nullable(z.string().check(z.minLength(1))),
+    scheduledPostId: z.string().check(z.minLength(1)),
+    scheduledAt: z.number().check(z.int(), z.nonnegative()),
+    artifactId: z.string().check(z.minLength(1)),
+    revision: z.number().check(z.int(), z.nonnegative()),
+    blobId: z.string().check(z.minLength(1)),
+    recipientKeyId: z.string().check(z.minLength(1)),
+    provider: z.string().check(z.minLength(1)),
+  }),
+  keyEnvelope: z.string().check(z.minLength(1)),
+  bindingTag: z.string().check(z.minLength(1)),
+}));
+export type AutomationCloudGrowthMediaHandoff = z.infer<typeof AutomationCloudGrowthMediaHandoffSchema>;
+export const AutomationCloudGrowthTargetSchema = lazyZodSchema(() => z.strictObject({
+  siteId: z.string().check(z.minLength(1)),
+  jobKind: z.literal('social_publish'),
+  scheduledPostId: z.string().check(z.minLength(1)),
+  teamId: z.nullable(z.string().check(z.minLength(1))),
+  mediaHandoffs: z.optional(z.array(AutomationCloudGrowthMediaHandoffSchema)),
+}));
+export type AutomationCloudGrowthTarget = z.infer<typeof AutomationCloudGrowthTargetSchema>;
+
 const AutomationDefinitionCreateRequestBaseSchema = lazyZodSchema(() => z.strictObject({
   ...automationDefinitionDispatchFields(),
   automationId: asProtocolZod(AutomationIdV1Schema),
@@ -206,6 +231,7 @@ const AutomationDefinitionCreateRequestBaseSchema = lazyZodSchema(() => z.strict
   enabled: z.boolean(),
   workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionRefV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
+  cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
   assignments: z.optional(z.array(AutomationAssignmentInputSchema)),
   triggers: z.array(AutomationTriggerCreateRequestSchema),
 }));
@@ -251,6 +277,7 @@ export const AutomationDefinitionPatchRequestSchema = lazyZodSchema(() => z.stri
   enabled: z.optional(z.boolean()),
   workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionRefV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
+  cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
   executionRecipe: zMini.optional(AutomationDefinitionExecutionRecipeSchema),
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
   /** One-time current 0.3 format repair at the same registration and revision. */
@@ -330,6 +357,7 @@ export const AutomationDefinitionReconcileRequestSchema = lazyZodSchema(() => z.
   enabled: z.boolean(),
   workflowDefinitionId: zMini.optional(zMini.nullable(WorkflowAutomationDefinitionRefV1StringSchema)),
   scopeSessionId: z.optional(z.nullable(IDENTIFIER_SCHEMA)),
+  cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
   executionRecipe: zMini.optional(AutomationDefinitionExecutionRecipeSchema),
   observationOnly: z.optional(AutomationObservationOnlyDefinitionV1Schema),
   assignments: z.array(AutomationAssignmentInputSchema),
@@ -691,19 +719,13 @@ export const AutomationV3WorkerAssignmentSchema = lazyZodSchema(() => z.strictOb
 }));
 export type AutomationV3WorkerAssignment = z.infer<typeof AutomationV3WorkerAssignmentSchema>;
 
-const workerAssignmentProjectionShape = () => ({
+/** Exact reconciliation returns an empty list when the Automation has no Machine wake. */
+export const AutomationV3WorkerExactAssignmentsResponseSchema = lazyZodSchema(() => z.object({
   assignments: z.array(AutomationV3WorkerAssignmentSchema),
-  // Opt-in Machine inventory. An explicit empty list withdraws prior source demands.
-  runLifecycleSources: z.optional(AutomationExecutionRunLifecycleSourcesResponseSchema.shape.sources),
-});
-
-/** Exact reconciliation omits Automations with no Machine wake. */
-export const AutomationV3WorkerExactAssignmentsResponseSchema = lazyZodSchema(() => z.object(
-  workerAssignmentProjectionShape(),
-));
+}));
 
 export const AutomationV3WorkerAssignmentsResponseSchema = lazyZodSchema(() => z.strictObject({
-  ...workerAssignmentProjectionShape(),
+  assignments: z.array(AutomationV3WorkerAssignmentSchema),
   /** Server-owned direct lease wake facts; older V3 omission means unknown, never a polling request. */
   directRunClaimDeadlines: z.optional(z.array(z.strictObject({
     runId: IDENTIFIER_SCHEMA,

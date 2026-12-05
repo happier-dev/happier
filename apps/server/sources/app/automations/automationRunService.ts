@@ -27,6 +27,7 @@ import {
     retainedV2OriginKindForRun,
 } from "./automationRunCauseCodec";
 import { applyAutomationRunTerminalEffectsTx, failAutomationRunWithoutContentInTx } from "./automationRunSucceeded";
+import { cancelCloudAutomationRunInTx } from './automationCloudClaimService';
 import { assertAutomationRunFailureDetailEnvelopeOuterForMode } from "./automationStoredContentRead";
 import { deriveStrictNewSessionCreationTag, findStrictNewSessionByRunCreationTagTx, resolveAutomationPendingInputSessionIdTx } from "./automationRunSessionTarget";
 import { type AutomationRunItem } from "./automationTypes";
@@ -1377,6 +1378,12 @@ export async function cancelAutomationRun(params: {
             runId: params.runId,
         });
         if (!previousRun) return null;
+        if (previousRun.cloudSiteId !== null) {
+            if (!await cancelCloudAutomationRunInTx(tx, {
+                accountId: params.accountId, runId: params.runId, now: new Date(),
+            })) return null;
+            return await fetchRunForAccount({ tx, accountId: params.accountId, runId: params.runId });
+        }
         try {
             await cancelWorkflowRunTx(tx, {
                 accountId: params.accountId,

@@ -8,12 +8,12 @@ import {
   SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1,
   SHARED_SAVED_SECRET_ACTION_PATHS_V1,
 } from '../../account/settings/savedSecretResourceActionsV1.js';
-import { isSharedSavedSecretClientReadActionIdV1 } from '../../account/settings/savedSecretResourceActionIdsV1.js';
+import { isSharedSavedSecretClientReadActionIdV1, SHARED_SAVED_SECRET_HOME_READ_ACTION_IDS_V1 } from '../../account/settings/savedSecretResourceActionIdsV1.js';
 import { HostedWorkerSecretConsentV1Schema } from '../../account/settings/savedSecretResourceContentSchemaV1.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 
-const READ_ACTIONS = new Set(['secrets.shared.list']);
+const READ_ACTIONS: ReadonlySet<string> = new Set(SHARED_SAVED_SECRET_HOME_READ_ACTION_IDS_V1);
 
 const createReviewSchema = lazyZodSchema(() => z.omit(SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1['secrets.shared.create'],
   { storedContent: true, keyEnvelopes: true }));
@@ -94,6 +94,7 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
       ...(id === 'secrets.shared.delete' ? { confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true as const } : {}),
       title: {
         'secrets.shared.list': 'List Saved Secrets',
+        'secrets.shared.hostedCredentials.list': 'List hosted credentials',
         'secrets.shared.create': 'Create Saved Secret',
         'secrets.shared.promote': 'Promote Saved Secret',
         'secrets.shared.grants.set': 'Update shared Saved Secret access',
@@ -102,6 +103,7 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
       }[id],
       description: {
         'secrets.shared.list': 'List Saved Secret metadata visible to the authenticated Account without revealing values.',
+        'secrets.shared.hostedCredentials.list': 'List hosted credential metadata visible to the authenticated Account for one purpose, without revealing values.',
         'secrets.shared.create': 'Create an independently managed Saved Secret resource.',
         'secrets.shared.promote': 'Atomically promote a personal Saved Secret and rewrite its Account Settings references.',
         'secrets.shared.grants.set': 'Replace the complete Account, Team, and Group audience of a shared Saved Secret.',

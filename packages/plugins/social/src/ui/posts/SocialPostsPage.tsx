@@ -95,6 +95,8 @@ export type SocialPostsPageProps = Readonly<{
   initialComposeMedia?: SocialComposerProps['initialMedia'];
   /** Projects the composer can schedule from; absent, scheduling goes to a Session. */
   scheduleProjects?: readonly SocialScheduleProject[];
+  cloudSites?: SocialComposerProps['sites'];
+  cloudCredentials?: SocialComposerProps['cloudCredentials'];
 }>;
 
 /** What every tab reads besides the page's props: the one search and filter, and whether the page is a phone's width. */
@@ -1035,6 +1037,8 @@ export function SocialPostsPage(props: SocialPostsPageProps): ReactElement {
           intents={{ ...composer, close: () => setComposing(false) }}
           {...(props.initialComposeMedia ? { initialMedia: props.initialComposeMedia } : {})}
           {...(props.scheduleProjects ? { projects: props.scheduleProjects } : {})}
+          {...(props.cloudSites ? { sites: props.cloudSites } : {})}
+          {...(props.cloudCredentials ? { cloudCredentials: props.cloudCredentials } : {})}
         />
       </Screen>
     );

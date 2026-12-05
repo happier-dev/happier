@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionListRequestSchema, AutomationV3WorkerClaimedRunSchema, AutomationTriggerReconcileExistingItemSchema } from './automationApiV3.js';
+import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationV3WorkerClaimedRunSchema, AutomationTriggerReconcileExistingItemSchema } from './automationApiV3.js';
 import { AutomationActionEncryptedTriggerSchema, ActionAutomationIndexV1Schema } from './automationActionTriggerV1.js';
 import { AutomationRunCauseSchema } from './automationRunCause.js';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '../artifacts/artifactListSelectionV1.js';
@@ -42,6 +42,29 @@ describe('workflow trigger wire contract', () => {
     expect(AutomationDefinitionListRequestSchema.safeParse({ scope: 'account_inline' }).success).toBe(true);
     expect(AutomationDefinitionListRequestSchema.safeParse({ scope: 'account_inline', workflowDefinitionId: 'builtin:review-and-converge' }).success).toBe(false);
     expect(AutomationDefinitionListRequestSchema.safeParse({ scope: 'account_inline', scopeSessionId: 'session' }).success).toBe(false);
+  });
+
+  it('carries a Cloud Social site and saved-post reference without a Machine assignment', () => {
+    const request = {
+      automationId: 'fbd3d978-0c53-47f9-a708-86bf36fe27b4', name: 'Scheduled Social', enabled: true,
+      executionRecipe: { v: 2, templateVersion: 0, workflow: { t: 'plain', v: {
+        workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+      } }, triggerEvidence: null },
+      cloudGrowth: { siteId: 'site-one', jobKind: 'social_publish', scheduledPostId: 'post-one', teamId: null },
+      assignments: [], triggers: [],
+    } as const;
+    expect(AutomationDefinitionCreateRequestSchema.parse(request)).toMatchObject({ cloudGrowth: request.cloudGrowth });
+    expect(AutomationDefinitionCreateRequestSchema.safeParse({ ...request, cloudGrowth: {
+      ...request.cloudGrowth, mediaHandoffs: [{ binding: {
+        requesterAccountId: 'owner', teamId: null, scheduledPostId: 'post-one', scheduledAt: 1,
+        artifactId: 'artifact-one', revision: 1, blobId: 'blob-one', recipientKeyId: 'worker-key', provider: 'x',
+      }, keyEnvelope: 'sealed-key', bindingTag: 'bound-key' }],
+    } }).success).toBe(true);
+    expect(AutomationDefinitionReconcileRequestSchema.safeParse({
+      expectedTemplateVersion: 1, name: 'Scheduled Social', description: null, enabled: true,
+      assignments: [], triggers: [], removedTriggers: [],
+      cloudGrowth: { ...request.cloudGrowth, mediaHandoffs: [] },
+    }).success).toBe(true);
   });
 
   it('retains scoped conversation trigger identity and frozen cause depth through claim parsing', () => {

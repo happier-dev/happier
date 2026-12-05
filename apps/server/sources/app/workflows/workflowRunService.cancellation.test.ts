@@ -54,7 +54,7 @@ beforeEach(() => {
     runEvents = [];
     children = [{ id: "root", runId: "run", parentRecordId: null, lifecycle: "cancel_requested", contentRevision: 3n },
         { id: "child", runId: "run", parentRecordId: "root", lifecycle: "cancel_requested", contentRevision: 3n }];
-    row = { id: "run", accountId: "account", originKind: "direct", automationId: null,
+    row = { id: "run", accountId: "account", originKind: "direct", automationId: null, cloudJobKind: null,
         sourceArtifactId: null, visibleTeamId: null, originSessionId: null, producedSessionId: null, state: "claimed", revision: 140,
         attempt: 138, claimedByMachineId: "old-machine", leaseExpiresAt: new Date(now.getTime() - 1),
         workflowCustodyState: "pending", workflowResumeRequestedRevision: null,
@@ -137,6 +137,19 @@ it("lets the same cancel owner settle a queued Run before Workflow custody", asy
     expect(row).toMatchObject({ state: "cancelled", revision: 141, finishedAt: now });
     expect(children).toEqual([]);
     expect(runEvents.map(event => event.type)).toEqual(["run_cancelled"]);
+});
+
+it("keeps Cloud Run cancellation on the Automation control surface", async () => {
+    Object.assign(row, { originKind: "automation", automationId: "automation", cloudJobKind: "social_publish",
+        triggerId: "trigger", causeKind: "trigger", causeTriggerKind: "schedule",
+        causeTriggerRevision: 1, causeOccurredAt: now, causeScheduledFor: now, occurrenceKey: "A".repeat(43),
+        state: "queued", workflowCustodyState: null, workflowAcceptedSnapshotEnvelope: null,
+        assignments: [], claimedByMachineId: null, leaseExpiresAt: null });
+    children = [];
+    await expect(cancelWorkflowRun({ accountId: "account", runId: "run", expectedRevision: 140 }))
+        .rejects.toMatchObject({ code: "target_unavailable" });
+    expect(row).toMatchObject({ state: "queued", revision: 140 });
+    expect(runEvents).toEqual([]);
 });
 
 it("lets Stop end an expired cancelled claim without inventing child settlement or reclaiming it", async () => {

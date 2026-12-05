@@ -21,7 +21,7 @@ it('serves repeated HEAD and Range requests for one active encrypted occurrence 
     const key = randomBytes(32);
     const ciphertext = frameSessionDataKeyBundleV0(await sealAesGcmPayloadWebCrypto(plaintext, key));
     const binding = {
-        requesterAccountId: 'publisher', teamId: 'team-one', occurrenceId: 'post-at-noon', jobId: 'run-one', attempt: 1,
+        requesterAccountId: 'publisher', ownerAccountId: 'media-owner', teamId: 'team-one', occurrenceId: 'post-at-noon', jobId: 'run-one', attempt: 1,
         artifactId: 'artifact-one', revision: 3, blobId: 'blob-one', recipientKeyId: 'worker-key', provider: 'instagram',
     } as const;
     const metadata = {

@@ -16,7 +16,7 @@ import { OPAQUE_CURSOR_SCHEMA } from '../../automations/automationActionSpecsV1.
 import { AutomationEventSourceStatusV1Schema } from '../../automations/automationEventSourceStatusV1.js';
 import { AutomationHealthCheckSubjectV1Schema } from '../../automations/automationSubjectV1.js';
 import { AutomationTriggerReferenceV1Schema } from '../../automations/automationTriggerIdentity.js';
-import { AutomationDefinitionListRequestSchema, AutomationEnvironmentHealthCheckSelectionV1Schema, AutomationScheduleHoldV1Schema, AutomationV3RulePrioritySchema, AutomationV3RuleMaxConcurrentRunsSchema } from '../../automations/automationApiV3.js';
+import { AutomationCloudGrowthTargetSchema, AutomationDefinitionListRequestSchema, AutomationEnvironmentHealthCheckSelectionV1Schema, AutomationScheduleHoldV1Schema, AutomationV3RulePrioritySchema, AutomationV3RuleMaxConcurrentRunsSchema } from '../../automations/automationApiV3.js';
 import { AutomationRunStateV3Schema } from '../../automations/automationRunStateV3.js';
 import { WorkflowRunLastStartedSummaryV1Schema } from '../workflowProgressV1.js';
 import { AutomationSubjectV1Schema, type AutomationSubjectV1 } from '../../automations/automationSubjectV1.js';
@@ -283,6 +283,7 @@ const WorkflowTriggerExecutableAddRequestV1Schema = lazyZodSchema(() => z.strict
   workflow: zMini.optional(WorkflowAutomationDefinitionRefV1StringSchema),
   target: zMini.optional(TriggerTargetV1Schema),
   project: z.optional(WorkflowProjectTargetV1Schema),
+  cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
   lifetimeSession: z.optional(WorkflowTriggerLifetimeSessionV1Schema),
   observationOnly: z.optional(z.never()),
   ...zMini.partial(ContextFields).shape,
@@ -293,6 +294,9 @@ const WorkflowTriggerExecutableAddRequestV1Schema = lazyZodSchema(() => z.strict
   deploymentEnvironment: z.optional(z.omit(DeploymentEnvironmentRefV1Schema, { previewRole: true })),
   actionApproval: z.optional(z.enum(['automatic', 'ask'])),
 }).check(z.superRefine((value, ctx) => {
+  if (value.cloudGrowth && (value.trigger.kind !== 'schedule' || value.trigger.schedule.kind !== 'once' || value.target?.kind !== 'inline' || !value.project)) {
+    ctx.addIssue({ code: 'custom', path: ['cloudGrowth'], message: 'Cloud Growth requires an inline one-time schedule and an authoring project' });
+  }
   if (value.deploymentEnvironment && (value.target?.kind !== 'inline' || value.trigger.kind !== 'pluginEvent'
     || value.deployment === undefined || value.deploymentPreview !== undefined || value.lifetimeSession !== undefined
     || value.inputs?.serverId !== value.deploymentEnvironment.serverId
@@ -333,6 +337,7 @@ export const WorkflowTriggerUpdateRequestV1Schema = lazyZodSchema(() => z.strict
   patch: z.strictObject({
     ...workflowTriggerDispatchFields(),
     project: zMini.optional(WorkflowProjectTargetV1Schema),
+    cloudGrowth: z.optional(AutomationCloudGrowthTargetSchema),
     ...zMini.partial(ContextFields).shape,
     target: zMini.optional(TriggerTargetV1Schema),
     enabled: z.optional(z.boolean()),

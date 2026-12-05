@@ -77,6 +77,7 @@ import { createCliMessageActionDeps } from '@/session/services/cliMessageActionD
 import { UserMessageSchema } from '@/api/types';
 import { buildApprovalDecisionResult } from '@happier-dev/protocol/actions/executor/approvalResults';
 import { createCliArtifactsActionDeps } from './cliActionDeps/artifacts';
+import { createCliCloudSocialPostAction } from './cliActionDeps/cloudSocialPosts';
 import { createCliBotTemplateActionDeps } from './cliActionDeps/botTemplates';
 import { createCliMachineInventoryActionDeps } from './cliActionDeps/machineInventory';
 import { createCliWorkflowRunStorage } from './workflowRunStorage';
@@ -1875,6 +1876,9 @@ export function createCliActionDeps(params: CliActionDepsParams,
       isCurrent: async () => !await projectHomeAdmission() && (!params.isCredentialCurrent || await params.isCredentialCurrent()),
     }) } : {}),
     artifactAction: artifactsDeps.artifactAction,
+    cloudSocialPostAction: createCliCloudSocialPostAction({ home: todoHomeBaseUrl,
+      admit: context => admitAccountStorage(projectHomeId, context),
+      resolveHeaders: resolveAccountStorageHeaders, fetchImpl: (url, init) => fetch(url, init) }),
     artifactAccessAction: artifactsDeps.artifactAccessAction,
     ...createCliBotTemplateActionDeps(params, { artifactCallerContext, homeAccountId, isSameActionHomeId,
       content: promptsDeps,

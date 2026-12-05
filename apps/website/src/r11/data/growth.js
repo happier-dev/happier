@@ -795,10 +795,10 @@ export default {
         id: 'social-queue',
         eyebrow: 'SCHEDULE',
         title: 'Schedule posts across your connected accounts',
-        text: 'Connect Bluesky with an app password, or X and LinkedIn using your own developer app. Review upcoming posts in the Growth queue, edit or cancel before they fire, and triage replies with the same approval guardrails. Scheduled posts run unattended on your own always-on machine, or through <a href="/features/always-on">Always-On</a> when you would rather not keep a computer awake.',
+        text: 'Connect Bluesky with an app password, or X and LinkedIn using your own developer app. Review upcoming posts in the Growth queue, edit or cancel before they fire, and triage replies with the same approval guardrails. Run scheduled posts from your chosen machine, or opt in to Cloud publishing for a Cloud-placed site so they can go out while every machine is offline. Cloud scheduling asks you to allow Home to read the approved post and media and use a consented publishing credential.',
         points: [
           'Approving a scheduled post approves that text, account and time once',
-          'A post whose machine was asleep is marked Missed, never sent late',
+          'Machine schedules show a missed post when their machine sleeps; Cloud schedules run on Home',
         ],
         fig: QUEUE_HTML,
       }),
@@ -824,7 +824,7 @@ export default {
         ],
         [
           'What happens if my computer is offline when a scheduled post is due?',
-          'Happier marks the post as Missed and never publishes it late by surprise. You can post it immediately or reschedule it from the queue, or pair Growth with <a href="/features/always-on">Always-On</a> if you want schedules to run while your laptop sleeps.',
+          'A post scheduled on that machine is marked Missed and never publishes late by surprise. You can post it immediately or reschedule it. For a Cloud-placed site, you can explicitly opt in to Cloud publishing so Home runs the approved schedule while your machines are offline.',
         ],
         [
           'Can I use Growth for a site that is not deployed through Happier?',

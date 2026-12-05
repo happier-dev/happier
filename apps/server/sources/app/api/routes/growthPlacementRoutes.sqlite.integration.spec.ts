@@ -15,7 +15,7 @@ import { resolveApiRateLimitPluginOptions } from '@/app/api/utils/apiRateLimitPo
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { registerAuthEmailApplicationLinkTarget } from '@/app/auth/email/resolveAuthEmailDelivery';
-import { GROWTH_MEDIA_DELIVERY_PATH, type GrowthMediaBinding } from '@/app/growth/growthMediaDelivery';
+import { GROWTH_MEDIA_DELIVERY_PATH } from '@/app/growth/growthMediaDelivery';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -126,7 +126,7 @@ it('syncs Cloud Search Console through the admitted worker, reads stored rows, a
         const strangerSite = randomUUID();
         await createHostedGrowthStore(stranger.id).createPlacement(strangerSite, { kind: 'cloud' });
         const foreignCredential = await sync(strangerSite, strangerToken);
-        expect(foreignCredential.statusCode).toBe(403);
+        expect(foreignCredential.statusCode, foreignCredential.body).toBe(403);
         expect(foreignCredential.json()).toEqual({ ok: false, error: 'binding_not_found' });
         const bucket = await db.hostedUsageBucket.findFirstOrThrow({ where: { ownerId: owner.id, metric: 'growth_gsc_syncs' } });
         expect(bucket).toMatchObject({ reserved: 0, settled: 4 });
@@ -196,7 +196,7 @@ it('authenticates and completes revision-bound moves in both directions for the 
     expect(await store.readPlacement(siteId)).toEqual({ revision: 5, placement: machine });
 });
 
-it('serves a Growth worker’s encrypted media through a separate API instance and refuses revoked or expired capabilities', async () => {
+it('serves admitted encrypted media through the DB-backed ingress and refuses revoked or expired capabilities', async () => {
     expect(app.hasRoute({ method: 'GET', url: GROWTH_MEDIA_DELIVERY_PATH })).toBe(true);
     const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
     const key = randomBytes(32);
@@ -214,100 +214,68 @@ it('serves a Growth worker’s encrypted media through a separate API instance a
     });
     expect(written).toMatchObject({ ok: true });
 
-    const binding = {
-        requesterAccountId: owner.id, teamId: null, occurrenceId: randomUUID(), jobId: randomUUID(), attempt: 1,
-        artifactId, revision: 1, blobId, recipientKeyId: 'growth-worker', provider: 'instagram',
-    } as const;
+    const automation = await db.automation.create({ data: {
+        accountId: owner.id, name: 'Scheduled Social post', templateCiphertext: 'sealed',
+    } });
+    const trigger = await db.automationTrigger.create({ data: {
+        automationId: automation.id, kind: 'schedule', scheduleKind: 'once', revision: 1,
+        nextRunAt: new Date(), scheduledAt: new Date(),
+    } });
+    const admittedBinding = async (accountId = owner.id) => {
+        const dueAt = new Date();
+        const occurrenceKey = randomUUID();
+        const run = await db.automationRun.create({ data: {
+            accountId, automationId: automation.id, state: 'claimed', attempt: 1, revision: 1,
+            triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule', causeTriggerRevision: 1,
+            causeOccurredAt: dueAt, causeScheduledFor: dueAt, occurrenceKey,
+            scheduledAt: dueAt, dueAt, claimedAt: dueAt, leaseExpiresAt: new Date(Date.now() + 60_000),
+        } });
+        return { requesterAccountId: accountId, ownerAccountId: owner.id, teamId: null, occurrenceId: occurrenceKey,
+            jobId: run.id, attempt: 1, artifactId, revision: 1, blobId,
+            recipientKeyId: 'growth-worker', provider: 'instagram' } as const;
+    };
+    const binding = await admittedBinding();
     const media = { binding, mime: 'image/jpeg', sha256, sizeBytes: plaintext.length, storedSizeBytes: ciphertext.length };
-    const worker = startGrowthWorker();
+    const service = startHostedGrowthMediaDelivery();
     const separateApi = fastify({ logger: false });
     registerGrowthMediaDeliveryRoute(separateApi, startHostedGrowthMediaDelivery().delivery);
-    const attachment = { type: 'image/jpeg', name: 'image.jpg', bytes: plaintext } as const;
-    const identity = { id: 'publisher', handle: 'publisher', displayName: 'Publisher', profileUrl: 'https://social.example/publisher' };
     const get = (url: URL) => separateApi.inject({ method: 'GET', url: url.pathname + url.search });
-    const occurrence = new AbortController();
-    const publish = (
-        selected: GrowthMediaBinding,
-        occurrenceSignal: AbortSignal,
-        fetchMedia: (url: URL) => Promise<void>,
-    ) => runHostedGrowthJob({
-        kind: 'social_publish',
-        provider: 'instagram', grant: JSON.stringify({ identity, token: 'test-token' }),
-        parts: [{ text: 'Scheduled post', media: [attachment] }],
-        admittedMedia: new Map([[attachment, { media: { ...media, binding: selected }, key }]]),
-        signal: new AbortController().signal, occurrenceSignal,
-        http: {
-            // Replace only the vendor HTTP boundary. The adapter supplies the URL in its real request.
-            async request(request) {
-                const endpoint = new URL(request.url).pathname.split('/').at(-1);
-                let result: object;
-                switch (endpoint) {
-                    case 'content_publishing_limit':
-                        result = { data: [{ quota_usage: 1, config: { quota_total: 100 } }] };
-                        break;
-                    case 'media': {
-                        const url = new URL(new URLSearchParams(String(request.body)).get('image_url')!);
-                        expect(url.origin).toBe('https://worker.example');
-                        expect(url.pathname).toBe(GROWTH_MEDIA_DELIVERY_PATH);
-                        await fetchMedia(url);
-                        result = { id: 'container' };
-                        break;
-                    }
-                    case 'container': result = { status_code: 'FINISHED' }; break;
-                    case 'media_publish': result = { id: 'post' }; break;
-                    case 'post': result = { permalink: 'https://social.example/post' }; break;
-                    default: throw new Error('Unplanned vendor request');
-                }
-                return { status: 200, headers: {}, body: Buffer.from(JSON.stringify(result)), finalUrl: request.url };
-            },
-        },
-    });
-
+    const signal = new AbortController().signal;
     try {
-        let issued: URL | undefined;
-        const published = await publish(binding, occurrence.signal, async url => {
-            issued = url;
-            expect((await get(url)).rawPayload).toEqual(plaintext);
-        });
-        expect(published).toMatchObject({ ok: true, value: { status: 'published' } });
-        expect((await get(issued!)).statusCode).toBe(404);
-        expect((await publish({ ...binding, attempt: 2 }, occurrence.signal, async () => {
-            throw new Error('A retry must not issue a second grant for the same occurrence and blob');
-        }))).toEqual({ ok: false, error: 'media_delivery_unavailable' });
-
-        const expiredScope = new AbortController();
-        await expect(publish({ ...binding, occurrenceId: randomUUID() }, expiredScope.signal, async url => {
-            const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5 * 60_000);
-            try {
-                expect((await get(url)).statusCode).toBe(410);
-            } finally {
-                clock.mockRestore();
-            }
-        })).resolves.toMatchObject({ ok: true, value: { status: 'published' } });
-
-        let failed: URL | undefined;
-        let failedFetchStatus: number | undefined;
-        const failedScope = new AbortController();
-        await expect(publish({ ...binding, occurrenceId: randomUUID() }, failedScope.signal, async url => {
-            failed = url;
-            failedFetchStatus = (await get(url)).statusCode;
-            throw new Error('Vendor connection closed');
-        })).resolves.toMatchObject({ ok: false });
-        expect(failedFetchStatus).toBe(200);
-        expect((await get(failed!)).statusCode).toBe(404);
+        const occurrence = new AbortController();
+        const grant = await service.issueGrowthMediaDeliveryGrant({ media, key, signal,
+            occurrenceSignal: occurrence.signal });
+        expect(grant).not.toBeNull();
+        const url = new URL(grant!.url);
+        expect(url.origin).toBe('https://worker.example');
+        expect(url.pathname).toBe(GROWTH_MEDIA_DELIVERY_PATH);
+        const fetched = await get(url);
+        expect(fetched.statusCode).toBe(200);
+        expect(fetched.rawPayload).toEqual(plaintext);
+        await grant!.revoke();
+        expect((await get(url)).statusCode).toBe(404);
 
         const stranger = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
-        for (const substitution of [{ requesterAccountId: stranger.id }, { revision: binding.revision + 1 }]) {
-            const scope = new AbortController();
-            await expect(publish({ ...binding, ...substitution, occurrenceId: randomUUID() }, scope.signal, async url => {
-                expect((await get(url)).statusCode).toBe(404);
-            })).resolves.toMatchObject({ ok: true, value: { status: 'published' } });
-        }
+        expect(await service.issueGrowthMediaDeliveryGrant({ media: { ...media,
+            binding: { ...binding, requesterAccountId: stranger.id } }, key, signal,
+            occurrenceSignal: new AbortController().signal })).toBeNull();
+
+        const revised = await service.issueGrowthMediaDeliveryGrant({ media: { ...media,
+            binding: { ...binding, revision: binding.revision + 1 } }, key, signal,
+            occurrenceSignal: new AbortController().signal });
+        expect(revised).not.toBeNull();
+        expect((await get(new URL(revised!.url))).statusCode).toBe(404);
+        await revised!.revoke();
+
+        const expiring = await service.issueGrowthMediaDeliveryGrant({ media, key, signal,
+            occurrenceSignal: new AbortController().signal });
+        expect(expiring).not.toBeNull();
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5 * 60_000);
+        try { expect((await get(new URL(expiring!.url))).statusCode).toBe(410); }
+        finally { clock.mockRestore(); }
+        await expiring!.revoke();
         expect((await separateApi.inject({
             url: GROWTH_MEDIA_DELIVERY_PATH + '?capability=' + randomBytes(32).toString('base64url'),
         })).statusCode).toBe(404);
-    } finally {
-        await worker.stop();
-        await separateApi.close();
-    }
+    } finally { await separateApi.close(); }
 });

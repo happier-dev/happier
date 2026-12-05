@@ -1,9 +1,9 @@
 import { resolveConnectedAccountDirectExportContractV1, type ConnectedAccountDirectExportProjectionV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
-import { QualifiedConnectedAccountCredentialMetadataV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import { QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { QualifiedConnectedAccountCredentialPayloadV1Schema, QualifiedConnectedAccountCredentialSecretUnavailableError } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
-import { parseQualifiedConnectedAccountCredentialPlaintextV1, projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
+import { QualifiedConnectedAccountCredentialSecretUnavailableError } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { parseQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
 import { HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { ConnectedAccountSourceCustodyV1 } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { RequestAuthFailureOutcomeV1 } from '@happier-dev/protocol/connect/connected-account-request-auth';
@@ -18,6 +18,7 @@ import type { ConnectedAccountRuntimeEstablishedInvocation, ConnectedAccountRunt
 import { QualifiedConnectedAccountMaterialError } from './materialError.js';
 import { assertNotAborted, type ConnectedAccountEstablishedReadScope, type ConnectedAccountEstablishedPhaseObserver } from './establishedReadScope.js';
 import { createConnectedAccountCredentialRedaction } from './credentialRedaction.js';
+import { prepareQualifiedConnectedAccountCredentialPayload } from './credentialReplacement.js';
 
 type ConnectedServiceAccountEncryptionMode = 'plain' | 'e2ee' | 'unknown';
 type ConnectedAccountConfigurationSecrets = Parameters<typeof createConnectedAccountConfigurationOwner>[0]['secrets'];
@@ -1093,79 +1094,10 @@ export function createConnectedAccountEstablishedRuntimeOwner<
                   'Connected-account runtime generation is no longer current',
                 );
               }
-              const stagedPayload =
-                QualifiedConnectedAccountCredentialPayloadV1Schema.parse({
-                  v: 1,
-                  values: mutation.set,
-                });
-              if (mutation.delete.length > 64) {
-                throw new Error(
-                  'Connected-account credential mutation exceeds the 64-field deletion limit',
-                );
-              }
-              const deletedKeys = new Set<string>();
-              const forbiddenKeys = new Set([
-                '__proto__',
-                'constructor',
-                'prototype',
-              ]);
-              for (const key of mutation.delete) {
-                if (
-                  typeof key !== 'string'
-                  || key.length < 1
-                  || key.length > 128
-                  || forbiddenKeys.has(key)
-                ) {
-                  throw new Error(
-                    'Connected-account credential mutation contains an invalid deletion key',
-                  );
-                }
-                if (deletedKeys.has(key)) {
-                  throw new Error(
-                    'Connected-account credential mutation contains a duplicate deletion key',
-                  );
-                }
-                if (Object.hasOwn(stagedPayload.values, key)) {
-                  throw new Error(
-                    'Connected-account credential mutation cannot set and delete the same key',
-                  );
-                }
-                deletedKeys.add(key);
-              }
-              const replacementValues = {
-                ...credentialPayload.values,
-              };
-              for (const key of deletedKeys) {
-                delete replacementValues[key];
-              }
-              // A Saved Secret held key keeps its one record; a runtime write never inlines a copy beside it.
-              const secretRefs = Object.fromEntries(Object.entries(credentialPayload.secretRefs ?? {})
-                .filter(([key]) => !deletedKeys.has(key)));
-              if (Object.keys(stagedPayload.values).some(key => Object.hasOwn(secretRefs, key))) {
-                throw new Error('Connected-account credential mutation cannot replace a Saved Secret held key');
-              }
-              const payload =
-                QualifiedConnectedAccountCredentialPayloadV1Schema.parse({
-                  v: 1,
-                  values: {
-                    ...replacementValues,
-                    ...stagedPayload.values,
-                  },
-                  ...(Object.keys(secretRefs).length ? { secretRefs } : {}),
-                });
-              const metadata =
-                QualifiedConnectedAccountCredentialMetadataV4Schema.parse({
-                  ...initial.credential.metadata,
-                  ...mutation.metadata,
-                });
-              const plaintext =
-                projectQualifiedConnectedAccountCredentialPlaintextV1({
-                  ref: input.account,
-                  authenticationModeId,
-                  payload,
-                  metadata,
-                  now: Date.now(),
-                });
+              const { metadata, plaintext } = prepareQualifiedConnectedAccountCredentialPayload({
+                ref: input.account, authenticationModeId, current: credentialPayload,
+                currentMetadata: initial.credential.metadata, mutation, now: Date.now(),
+              });
               // Sealed with the admitted mode: the Home's credential write checks
               // the envelope against the Account mode under its publication lock
               // and refuses a stale mode with a typed storage_mode_mismatch.

@@ -1,6 +1,5 @@
-import { bundledUsageModelPriceCatalog, canonicalUsageModelPriceId, readUsageModelPriceOverride, resolveUsageModelPrice,
+import { bundledUsageModelPriceCatalog, canonicalUsageModelPriceId, readUsageModelPriceOverride, resolveUsageModelPrice, UsageModelPriceOverridesV1Schema,
     type ResolvedUsageModelPrice, type UsageModelPriceCatalog, type UsageModelPriceOverridesV1 } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
-import { UsageModelPriceOverridesMutationSchema } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { estimateUsageModelCost } from '@happier-dev/protocol/usage/usageCost';
 import { resolveUsageTokenCategories } from '@happier-dev/protocol/usage/usageTokenCategories';
 import { addUsageMeasurements, resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
@@ -90,5 +89,5 @@ export function createUsageModelPriceSettingsIntent(current: UsageModelPriceOver
             ? { ...edit.override, modelId: canonicalUsageModelPriceId(edit.override.modelId)! } : edit.override;
         Object.defineProperty(next, modelId, { value: override, enumerable: true, configurable: true, writable: true });
     }
-    return { actionId: 'settings.set', input: { anchor: 'usage.modelPrices', value: UsageModelPriceOverridesMutationSchema.parse(next) } };
+    return { actionId: 'settings.set', input: { anchor: 'usage.modelPrices', value: UsageModelPriceOverridesV1Schema.parse(next) } };
 }

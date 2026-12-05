@@ -3191,6 +3191,12 @@ enum AutomationEventSourceCatalogStatusState {
 model Automation {
     id               String                 @id @default(cuid())
     accountId        String
+    /// Server-visible hosted Growth target; the private recipe is never a routing authority.
+    cloudSiteId String?
+    cloudJobKind String?
+    cloudScheduledPostId String?
+    cloudTeamId String?
+    cloudMediaHandoffs Json?
     workflowDefinitionId String?
     scopeSessionId   String?
     deploymentEnvironmentId String?
@@ -3224,6 +3230,7 @@ model Automation {
     @@index([accountId, deletedAt, managedTargetIndexed, managedTargetHomeId, managedTargetManagedId], map: "Automation_account_managed_target_idx")
     @@index([accountId, deletedAt, managedTargetIndexed, updatedAt, id], map: "Automation_account_managed_unknown_idx")
     @@index([accountId, deletedAt, updatedAt, id], map: "Automation_account_deleted_updated_id_idx")
+    @@index([accountId, cloudSiteId, deletedAt, id], map: "Automation_account_cloud_site_idx")
 }
 
 model AutomationTrigger {
@@ -3307,6 +3314,12 @@ model AutomationAssignment {
 
 model AutomationRun {
     id                 String             @id @default(cuid())
+    /// Frozen hosted Growth target selected once at occurrence admission.
+    cloudSiteId String?
+    cloudJobKind String?
+    cloudScheduledPostId String?
+    cloudTeamId String?
+    cloudMediaHandoffs Json?
     managedCreationId String?
     managedCreation ManagedMachine? @relation(fields: [managedCreationId], references: [id], onDelete: SetNull)
     originKind                 String   @default("automation")

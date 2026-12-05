@@ -32,6 +32,7 @@ export interface AdmittedSecretUse<
     readonly requesterAccountId: string;
     readonly resourceId: string;
     readonly expectedRevision: number;
+    readonly expectedTeamId?: string | null;
     readonly service: S;
     readonly purpose: P;
     readonly jobId: string;
@@ -108,6 +109,7 @@ function createAdmittedSecretUse<
     requesterAccountId: string;
     resourceId: string;
     expectedRevision: number;
+    expectedTeamId?: string | null;
     service: S;
     purpose: P;
     jobId: string;
@@ -129,6 +131,7 @@ function createAdmittedSecretUse<
         || !workerIdentity
         || !Number.isInteger(input.expectedRevision)
         || input.expectedRevision < 1
+        || (input.expectedTeamId !== undefined && input.expectedTeamId !== null && !input.expectedTeamId.trim())
         || !(input.expiresAt instanceof Date)
         || Number.isNaN(input.expiresAt.getTime())
     ) {
@@ -145,6 +148,7 @@ function createAdmittedSecretUse<
             requesterAccountId,
             resourceId,
             expectedRevision: input.expectedRevision,
+            ...(input.expectedTeamId !== undefined ? { expectedTeamId: input.expectedTeamId } : {}),
             service: input.service,
             purpose: input.purpose,
             jobId,
@@ -301,8 +305,11 @@ export async function mintGrowthWorkerSecretUseInTx<P extends GrowthWorkerSecret
         jobId: string;
         expiresAt: Date;
         now?: Date;
-    }>,
+    } & (P extends 'growth_gsc_sync' ? { expectedTeamId?: string | null } : { expectedTeamId: string | null })>,
 ): Promise<AdmittedSecretUseMintResult<'always_on', P>> {
+    if (input.purpose !== 'growth_gsc_sync' && input.expectedTeamId === undefined) {
+        return { ok: false, error: 'invalid_usage_context' };
+    }
     const resource = await tx.savedSecretResource.findUnique({
         // The reader qualifies the requester against the resource's current
         // grants; a Team recipient may differ from its Account owner.

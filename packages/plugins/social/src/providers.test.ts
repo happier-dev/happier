@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { HttpRequest, HttpService } from '@happier-dev/plugin-sdk/http';
+import { HostedWorkerSecretPurposeV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1';
+import { hostedSecretPurpose, nativeProviders } from './providerRegistry.js';
 import * as social from './providers.js';
 
 const signal = new AbortController().signal;
@@ -23,6 +25,21 @@ function body(request: HttpRequest) {
 }
 
 describe('social provider publication', () => {
+    it('classifies a consented hosted grant before the provider effect', () => {
+        for (const candidate of nativeProviders.filter(provider => provider.cloudEligible)) {
+            expect(HostedWorkerSecretPurposeV1Schema.safeParse(hostedSecretPurpose(candidate.id)).success).toBe(true);
+        }
+        const purpose = 'growth_x_publish' as const;
+        expect(social.readHostedSocialGrantFreshness({ purpose, grant: JSON.stringify({ ...grant, expiresAtMs: 2000 }), nowMs: 1000 })).toBe('valid');
+        expect(social.readHostedSocialGrantFreshness({ purpose, grant: JSON.stringify({ ...grant, expiresAtMs: 2000 }), nowMs: 2000 })).toBe('expired');
+        expect(social.readHostedSocialGrantFreshness({ purpose: 'growth_mastodon_publish', grant: JSON.stringify(grant) })).toBe('invalid');
+        expect(social.readHostedSocialGrantFreshness({ purpose, grant: '{broken' })).toBe('invalid');
+        expect(social.readHostedSocialGrantAccountId({ purpose, grant: JSON.stringify(grant) })).toBe('alice');
+        expect(social.readHostedSocialGrantAccountId({ purpose: 'growth_bluesky_publish',
+            grant: JSON.stringify({ session: { did: 'did:plc:alice', handle: 'alice.bsky.social' } }) })).toBe('did:plc:alice');
+        expect(social.readHostedSocialGrantAccountId({ purpose, grant: '{broken' })).toBeNull();
+        expect(social.readHostedSocialGrantAccountId({ purpose, grant: JSON.stringify({ token: 'access' }) })).toBeNull();
+    });
     it('sends clickable Bluesky links using byte offsets in the original text', async () => {
         const { calls, http } = fixture(() => ({ body: { uri: 'at://did:plc:alice/app.bsky.feed.post/1', cid: 'cid' } }));
         const adapter = social.blueskyAdapter({ http, signal }, 'https://bsky.social', {

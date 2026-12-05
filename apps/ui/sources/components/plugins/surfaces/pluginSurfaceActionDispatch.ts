@@ -1,5 +1,6 @@
 import { resolveEnvironmentDatabaseSurfaceActionTarget, type EnvironmentDatabaseSurfaceTarget } from './environmentDatabaseSurfaceCarrier';
 import { isArtifactLocalBinaryTransferActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import { fingerprintPluginAccountActionConfirmation, readPluginActionError } from '@happier-dev/protocol/plugins/actions/invocation';
 import { getActionSpec, isPluginActionCallerPolicySatisfied, PluginInvocableActionIdSchema, type PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, createPluginActionInvocation, createPluginActionPresentUserGate, pluginActionRequiresPresentUserIntent, type PluginActionCurrentIntentRequest, type PluginActionCurrentIntentResult } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -1909,6 +1910,8 @@ async function executeClientContributedAction(
                             options.sessionAddress === undefined ? undefined : accountLifetime.scope.accountId);
                         const artifactBinaryTransfer = isArtifactLocalBinaryTransferActionIdV1(action)
                             ? options.artifactBinaryTransfer : undefined;
+                        const cloudSocialPost = typeof action === 'string' && isSocialScheduledPostActionIdV1(action)
+                            ? options.cloudSocialPost : undefined;
                         let nestedInput: DispatchPluginSurfaceActionInput = {
                             actionRequestId: hostAction?.context?.actionRequestId ?? randomUUID(),
                             actionAccountLifetime: accountLifetime,
@@ -1919,8 +1922,9 @@ async function executeClientContributedAction(
                             ...(action === SESSION_MESSAGE_SEND_ACTION_ID_V1 && claimSend ? { [claimPressedSessionSend]: claimSend } : {}),
                             machineAvailability: options.machineAvailability ?? input.machineAvailability,
                             ...(options.sessionAddress === undefined ? {} : { sessionAddress: options.sessionAddress }),
-                            ...(hostAction === undefined ? {} : { hostAction: artifactBinaryTransfer
-                                ? { ...hostAction, context: { ...hostAction.context, artifactBinaryTransfer } } : hostAction }),
+                            ...(hostAction === undefined ? {} : { hostAction: artifactBinaryTransfer || cloudSocialPost
+                                ? { ...hostAction, context: { ...hostAction.context, ...(artifactBinaryTransfer ? { artifactBinaryTransfer } : {}),
+                                    ...(cloudSocialPost ? { cloudSocialPost } : {}) } } : hostAction }),
                             ...(input.contributedAction ? { contributedAction: input.contributedAction } : {}),
                             ...(input.isMachineAvailable ? { isMachineAvailable: input.isMachineAvailable } : {}),
                             // The Account Action is this invocation's caller.

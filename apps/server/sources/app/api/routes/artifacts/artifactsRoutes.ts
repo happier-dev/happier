@@ -3,6 +3,7 @@ import { createArtifactHttpMutation, updateArtifactHttpMutation } from '@/app/ar
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { registerArtifactUploadRoutes } from './registerArtifactUploadRoutes';
+import { registerScheduledArtifactRecipientRoute } from './scheduledArtifactRecipient';
 import { ArtifactCoarseKindV1Schema, ArtifactStoredKindV1Schema, ArtifactTeamResourceKindV1Schema, type ArtifactTeamResourceKindV1, ArtifactKindWriteBatchInputV1Schema,
     ArtifactKindWriteBatchResponseV1Schema, ArtifactKindCoverageV1Schema, type ArtifactKindWriteBatchResponseV1, type ArtifactCoarseKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { createServerFeatureGatedRouteApp, isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
@@ -155,6 +156,7 @@ function parseArtifactListCursor(value: string | undefined): { updatedAt: Date; 
 }
 
 export function artifactsRoutes(app: Fastify) {
+    registerScheduledArtifactRecipientRoute(app);
     registerArtifactEditProposalRoutes(app);
     registerArtifactUploadRoutes(app);
     app.get('/v1/account/encryption/artifacts', {

@@ -29,7 +29,7 @@ async function artifactBytes(attachment: StoredAttachment, context: PluginInvoca
     return (await readArtifact(attachment, context)).bytes;
 }
 
-function detectMediaType(data: Uint8Array): Media['type'] | undefined {
+export function detectSocialMediaType(data: Uint8Array): Media['type'] | undefined {
     if (data.length >= 8 && data[0] === 137 && data[1] === 80 && data[2] === 78 && data[3] === 71 &&
         data[4] === 13 && data[5] === 10 && data[6] === 26 && data[7] === 10) return 'image/png';
     if (data[0] === 255 && data[1] === 216 && data[2] === 255) return 'image/jpeg';
@@ -50,7 +50,7 @@ export async function prepareMedia(input: ReturnType<typeof prepareMediaInput.pa
     const artifact = artifactId ? await readArtifact(input, context) : undefined;
     const source = artifact ? undefined : await localMedia({ path: path! }, context, false, project);
     const bytes = artifact?.bytes ?? await source!.read(0, source!.size);
-    const mimeType = detectMediaType(bytes);
+    const mimeType = detectSocialMediaType(bytes);
     if (!mimeType) throw refusal('media_invalid');
     if (artifact && !artifact.revision) throw refusal('media_file_missing');
     return {
@@ -114,7 +114,7 @@ async function localMedia(attachment: StoredAttachment, context: PluginInvocatio
                 return fallback(error);
             });
             const data = await bytes;
-            if (data.byteLength !== size || (attachment.mimeType && detectMediaType(data) !== attachment.mimeType)) {
+            if (data.byteLength !== size || (attachment.mimeType && detectSocialMediaType(data) !== attachment.mimeType)) {
                 throw expectedHash ? refusal('media_changed', { path }) : missing();
             }
             return data.subarray(start, end);
@@ -133,17 +133,19 @@ export async function localParts(drafts: readonly StoredPart[], context: PluginI
     })));
 }
 
-export async function hashParts(drafts: readonly StoredPart[], prepared: Awaited<ReturnType<typeof localParts>>) {
+export async function hashParts(drafts: readonly StoredPart[], prepared: readonly MediaPart[]) {
     return Promise.all(drafts.map(async (part, index) => part.media?.length ? ({
         ...part,
         media: await Promise.all(part.media.map(async (attachment, mediaIndex) => {
-            const media = prepared[index]!.media[mediaIndex]!;
+            const media = prepared[index]!.media![mediaIndex]!;
             const sha256 = hashBytes(await media.read(0, media.size));
             if (attachment.sha256 && attachment.sha256 !== sha256) throw refusal('media_changed', { path: attachment.path });
             return { ...attachment, sha256 };
         })),
     }) : part));
 }
+
+type MediaPart = { media?: readonly Media[] };
 
 export function requireMediaDigest(drafts: readonly StoredPart[], contentHash?: string) {
     if (contentHash !== undefined) return;
@@ -158,7 +160,7 @@ function artifactUnavailable(error: unknown) {
 
 export async function snapshotParts(
     draft: readonly StoredPart[], prepared: Awaited<ReturnType<typeof localParts>>,
-    project: MediaProject, context: PluginInvocationContext,
+    project: MediaProject | undefined, context: PluginInvocationContext,
 ) {
     const { actions } = context.services;
     const { signal } = context;
@@ -169,6 +171,7 @@ export async function snapshotParts(
             const media = prepared[index]!.media[mediaIndex]!;
             if (media.snapshot) return { ...attachment, ...media.snapshot };
             if (attachment.artifactId) return attachment;
+            if (!project) throw refusal('artifact_source_unavailable');
             try {
                 const saved = await publishArtifact(path, media.type, project, context);
                 if (isPluginActionApprovalRequestCreated(saved)) return attachment;

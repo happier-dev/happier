@@ -239,6 +239,7 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
   // edits may rename it or convert custody, never remap or flatten the key.
   if (current.v === 2 && current.source.kind === 'passkey'
     && (params.nextSource !== undefined || params.nextValue !== undefined)) return null;
+  if (current.v === 3 && (params.nextSource !== undefined || params.nextValue !== undefined)) return null;
   if (params.nextValue !== undefined && params.nextSource !== undefined) return null;
   const updated = params.nextSource !== undefined
     ? { v: 2 as const, name: current.name, kind: current.kind, source: params.nextSource,
@@ -251,7 +252,8 @@ export function prepareSavedSecretResourceUpdateContentV1(params: Readonly<{
     ...(params.nextName === undefined ? {} : { name: params.nextName }),
   });
   if (!content.success) return null;
-  const mode = params.toMode ?? (params.accountMode === 'e2ee' ? 'e2ee' : params.resourceMode);
+  const mode = params.toMode ?? (current.v === 3 ? params.resourceMode
+    : params.accountMode === 'e2ee' ? 'e2ee' : params.resourceMode);
   return { content: content.data, mode,
     ...(params.toMode !== undefined || mode !== params.resourceMode ? { toMode: mode } : {}),
   };

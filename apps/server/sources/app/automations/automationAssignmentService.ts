@@ -376,23 +376,19 @@ export async function replaceAutomationAssignmentsTx(params: {
 export async function listDaemonAssignments(params: {
     accountId: string;
     machineId: string;
-    automationIds?: readonly string[];
+    automationId?: string;
     expectedTriggerKind?: AutomationTriggerKind;
     scope?: 'session_scoped' | 'workflow' | 'execution';
     recipeFeaturePolicy?: AutomationRecipeFeaturePolicy;
 
 }) {
     const recipeFeaturePolicy = params.recipeFeaturePolicy ?? await resolveAutomationRecipeFeaturePolicy();
-    const { automationIds } = params;
-    const automationId = automationIds === undefined ? undefined : { in: [...automationIds] };
-    const claimEligibility = await readAutomationRunClaimEligibilityWhereInTx(db, {
-        ...params, automationId: automationIds, recipeFeaturePolicy,
-    });
+    const claimEligibility = await readAutomationRunClaimEligibilityWhereInTx(db, { ...params, recipeFeaturePolicy });
     const [rows, admittedRunAssignments] = await Promise.all([
         db.automationAssignment.findMany({
             where: {
                 machineId: params.machineId,
-                ...(automationId === undefined ? {} : { automationId }),
+                ...(params.automationId === undefined ? {} : { automationId: params.automationId }),
                 enabled: true,
                 automation: {
                     accountId: params.accountId,
@@ -418,7 +414,7 @@ export async function listDaemonAssignments(params: {
                 run: {
                     ...(claimEligibility ?? { id: { in: [] } }),
                     originKind: "automation",
-                    automationId: automationId ?? { not: null },
+                    automationId: params.automationId ?? { not: null },
                     causeKind: { not: null },
                     accountId: params.accountId,
                 },

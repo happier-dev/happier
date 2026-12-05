@@ -3,10 +3,12 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 import type { Constraints } from '../providers/contract.js';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '../actionIds.js';
+import { hostedSecretPurpose } from '../providerRegistry.js';
 import {
-  projectSocialQueue, type SocialAccountFacts, type SocialInboxEntry, type SocialOptionalPlugin, type SocialOutcome, type SocialPartFacts,
+  accountKey, projectSocialQueue, type SocialAccountFacts, type SocialInboxEntry, type SocialOptionalPlugin, type SocialOutcome, type SocialPartFacts,
 } from './model.js';
 import type { SocialScheduleProject } from './posts/SocialComposer.js';
 
@@ -15,6 +17,20 @@ export function providerOperand(account: HistoryRow['account']) {
 }
 
 export const socialRef = (localId: string) => ({ pluginId: SOCIAL_PLUGIN_ID, localId });
+
+export type HostedCredentialChoice = Readonly<{ resourceId: string; revision: number; displayName: string;
+  source: 'standalone' | 'qualified_connected_account' }>;
+export async function readHostedCredentials(host: PluginUiHostApi, signal: AbortSignal,
+  accounts: readonly SocialAccountFacts[]): Promise<Readonly<Record<string, readonly HostedCredentialChoice[]>>> {
+  const entries = await Promise.all(accounts.map(async account => {
+    const purpose = account.service?.pluginId === SOCIAL_PLUGIN_ID ? hostedSecretPurpose(account.network) : null;
+    if (!purpose) return null;
+    const ref = { accountId: account.id, service: account.service ?? socialRef(account.network) };
+    const result = await host.executeAction(SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1, { purpose, ref }, { signal });
+    return [accountKey(account.id, account.network, ref.service.pluginId), result.resources] as const;
+  }));
+  return Object.fromEntries(entries.filter((entry): entry is NonNullable<typeof entry> => entry !== null));
+}
 
 type Automation = PluginActionResultById['workflow.trigger.list']['sets'][number];
 export type HistoryRow = Readonly<{
@@ -191,7 +207,7 @@ export async function readRepliesInbox(host: PluginUiHostApi, signal: AbortSigna
 }
 
 const SEO_SITES_LIST = { pluginId: 'happier.seo', localId: 'sites/list' } as const;
-export type SocialSeoSite = Readonly<{ baseUrl: string; serverId: string; environmentId?: string | null }>;
+export type SocialSeoSite = Readonly<{ id?: string; displayName?: string; baseUrl: string; serverId: string; environmentId?: string | null }>;
 
 /** Happier SEO's sites, which say which Analytics environment measures each site; read only when both plugins are present. */
 export async function readSeoSites(host: PluginUiHostApi, signal: AbortSignal): Promise<readonly SocialSeoSite[]> {
@@ -199,7 +215,9 @@ export async function readSeoSites(host: PluginUiHostApi, signal: AbortSignal): 
   if (!result || typeof result !== 'object' || !('items' in result) || !Array.isArray(result.items)) return [];
   return result.items.flatMap(item => item && typeof item === 'object' && !Array.isArray(item)
     && typeof item.baseUrl === 'string' && typeof item.serverId === 'string'
-    ? [{ baseUrl: item.baseUrl, serverId: item.serverId,
+    ? [{ ...(typeof item.id === 'string' ? { id: item.id } : {}),
+        ...(typeof item.displayName === 'string' ? { displayName: item.displayName } : {}),
+        baseUrl: item.baseUrl, serverId: item.serverId,
         environmentId: typeof item.environmentId === 'string' ? item.environmentId : null }]
     : []);
 }

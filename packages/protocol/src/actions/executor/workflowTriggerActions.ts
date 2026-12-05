@@ -996,7 +996,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     ...(input.maxActiveRuns === undefined ? {} : { maxConcurrentRuns: input.maxActiveRuns }),
   });
   const reconcile = async (row: AutomationDefinitionDetail, context: WorkflowTriggerContextV1, target: TriggerTargetV1,
-    targetProject: WorkflowProjectTargetV1 | undefined, changes: Pick<AutomationDefinitionReconcileRequest, 'triggers' | 'removedTriggers' | 'priority' | 'maxConcurrentRuns'>,
+    targetProject: WorkflowProjectTargetV1 | undefined, changes: Pick<AutomationDefinitionReconcileRequest, 'triggers' | 'removedTriggers' | 'priority' | 'maxConcurrentRuns'>
+      & Partial<Pick<AutomationDefinitionReconcileRequest, 'cloudGrowth'>>,
     enabled = row.enabled, preserveAssignments = false, storedContext?: unknown, caller?: Caller) => deps.automations.reconcile(row.id, {
       expectedTemplateVersion: row.templateVersion, name: row.name, description: row.description, enabled,
       workflowDefinitionId: target.kind === 'workflow' ? target.ref : null,
@@ -1501,7 +1502,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const row = await deps.automations.create({ automationId, name: WORKFLOW_TRIGGER_SET_STORAGE_NAME, description: null, enabled: true,
         workflowDefinitionId: target.kind === 'workflow' ? target.ref : null, scopeSessionId: scope?.sessionId ?? null,
         executionRecipe, ...dispatchSettings(input),
-        assignments: targetProject ? [{ machineId: targetProject.machineId, enabled: true }] : [], triggers: [{ triggerId, trigger: input.trigger,
+        ...(input.cloudGrowth ? { cloudGrowth: input.cloudGrowth } : {}),
+        assignments: input.cloudGrowth ? [] : targetProject ? [{ machineId: targetProject.machineId, enabled: true }] : [], triggers: [{ triggerId, trigger: input.trigger,
           ...('managedGithubRepositoryId' in input && input.managedGithubRepositoryId !== undefined
             ? { managedGithubRepositoryId: input.managedGithubRepositoryId } : {}) }] }, undefined, caller?.signal);
       return writeResult(row, triggerId, false, prepared);
@@ -1543,7 +1545,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         reviewedProject = (await deps.resolveSession(sessionId, caller)).project;
         current = { target: input.patch.target, context: triggerContext(input.patch, input.patch.target, input.patch.project) };
       } else current = await opened(row, false, caller);
-      const { target: nextTarget, project: nextProject, enabled, trigger, deployment, actionApproval, managedGithubRepositoryId: registrationRepository, priority, maxActiveRuns, ...contextPatch } = input.patch;
+      const { target: nextTarget, project: nextProject, cloudGrowth, enabled, trigger, deployment, actionApproval, managedGithubRepositoryId: registrationRepository, priority, maxActiveRuns, ...contextPatch } = input.patch;
       const usesInvocationPlacement = row.executionRecipe?.v === 2 && row.executionRecipe.placement === 'action_invocation';
       if (usesInvocationPlacement && !nextProject
         && (trigger && (trigger.kind !== 'action' || 'consentFor' in trigger)
@@ -1592,7 +1594,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           || approval.triggerId === input.triggerId || disabledSiblings.has(approval.triggerId))
         && Object.keys(contextPatch).length === 0
         && nextTarget === undefined && nextProject === undefined && deployment === undefined
-        && actionApproval === undefined && registrationRepository === undefined) {
+        && actionApproval === undefined && registrationRepository === undefined && cloudGrowth === undefined) {
         const placement = !usesInvocationPlacement && row.assignments.length === 1 && current.context.workspace
           ? project(row, current.context) : undefined;
         const admittedSource = await assertTargetAccess(current.target, { ...current.context }, triggerEvents, triggerWrites, caller, placement);
@@ -1658,8 +1660,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const prepared = await prepareTriggerProjection({ target, context }, row.scopeSessionId, admittedSource);
       const savedTriggers = registrationRepository === undefined ? triggers : triggers.map(item => item.triggerId === input.triggerId
         ? { ...item, managedGithubRepositoryId: registrationRepository } : item);
-      return writeResult(await reconcile(row, context, target, targetProject, { triggers: savedTriggers, removedTriggers: [], ...dispatchSettings({ priority, maxActiveRuns }) },
-        setEnabled, nextProject === undefined || (reviewedProject !== undefined
+      return writeResult(await reconcile(row, context, target, targetProject, { triggers: savedTriggers, removedTriggers: [], ...dispatchSettings({ priority, maxActiveRuns }),
+        ...(cloudGrowth === undefined ? {} : { cloudGrowth }) },
+        setEnabled, cloudGrowth !== undefined || nextProject === undefined || (reviewedProject !== undefined
           && createCanonicalJsonSigningInput(reviewedProject) === createCanonicalJsonSigningInput(targetProject)), current.storedContext, caller), input.triggerId, false, prepared);
     },
     remove: async (raw: WorkflowTriggerRemoveRequestV1 & { triggerId: string }, sessionId?: string, caller?: Caller) => {

@@ -595,6 +595,8 @@
 | `./actions` | `FollowPolicyV1` | type | any |
 | `./actions` | `FriendsActionInputById` | type | any |
 | `./actions` | `FriendsActionResultById` | type | any |
+| `./actions` | `GrowthSocialPostsActionInputById` | type | any |
+| `./actions` | `GrowthSocialPostsActionResultById` | type | any |
 | `./actions` | `HomeGovernanceActionInputById` | type | any |
 | `./actions` | `HomeGovernanceActionResultById` | type | any |
 | `./actions` | `HomeHubLayoutActionInputById` | type | any |

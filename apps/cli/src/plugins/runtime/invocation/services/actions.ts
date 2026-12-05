@@ -1,4 +1,5 @@
 import { isArtifactLocalBinaryTransferActionIdV1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { isSocialScheduledPostActionIdV1 } from '@happier-dev/protocol/growth/actionIdsSocialPostsV1';
 import {
     PluginError,
     isPluginError,
@@ -882,6 +883,8 @@ export function createPluginInvocationActionsService(params: Readonly<{
             actionCaller,
             ...(options?.artifactBinaryTransfer && (isArtifactLocalBinaryTransferActionIdV1(actionId))
                 ? { artifactBinaryTransfer: options.artifactBinaryTransfer } : {}),
+            ...(options?.cloudSocialPost && isSocialScheduledPostActionIdV1(actionId)
+                ? { cloudSocialPost: options.cloudSocialPost } : {}),
             ...(executionSurface === 'agent'
                 && (actionId === 'session.needs_you.raise' || actionId === 'session.user_action.answer')
                 ? { readSessionActionRpcOrigin } : {}),

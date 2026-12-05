@@ -6,7 +6,7 @@ import { facebookProvider, instagramProvider, threadsProvider } from './provider
 import { publishThread } from './providers.js';
 import { tagGrowthLinks } from './utm.js';
 import { manifest } from './manifest.js';
-import { publishHostedSocial } from './hosted.js';
+import { openHostedSocialProvider, prepareHostedSocialParts } from './scheduledPostsHosted.js';
 import { nativeProviders } from './providerRegistry.js';
 
 const identity = { id: 'alice', handle: 'alice', displayName: 'Alice', profileUrl: 'https://social.example/alice' };
@@ -62,11 +62,12 @@ describe('Social provider publication', () => {
             { id: 'post' }, { permalink: 'https://social.example/post' }]);
         const { type, name } = media;
         const growthMediaDelivery = vi.fn(async () => 'https://delivery.example/signed');
-        await expect(publishHostedSocial({
-            ...io, provider: 'instagram', grant: JSON.stringify(grant), growthMediaDelivery,
-            parts: [{ text: 'Carousel', media: [{ type, name, bytes: Uint8Array.of(1) },
-                { type: 'video/mp4', name: 'clip.mp4', bytes: Uint8Array.of(2) }] }],
-        })).resolves.toMatchObject({ status: 'published' });
+        const parts = prepareHostedSocialParts([{ text: 'Carousel', media: [{ type, name, bytes: Uint8Array.of(1) },
+            { type: 'video/mp4', name: 'clip.mp4', bytes: Uint8Array.of(2) }] }], {
+            signal: io.signal, growthMediaDelivery,
+        });
+        await expect(publishThread(() => openHostedSocialProvider('instagram', JSON.stringify(grant), io), parts))
+            .resolves.toMatchObject({ status: 'published' });
         expect(new URLSearchParams(String(io.calls[1]?.body)).get('image_url')).toBe('https://delivery.example/signed');
         expect(new URLSearchParams(String(io.calls[2]?.body)).get('media_type')).toBe('VIDEO');
         expect(new URL(io.calls[3]!.url).pathname).toMatch(/\/second$/);

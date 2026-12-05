@@ -6,7 +6,9 @@ import { AccountSettingsStoredContentEnvelopeSchema } from './accountSettingsSto
 import { SavedSecretCatalogAccountSummaryV1Schema, SavedSecretCatalogResultV1Schema, SavedSecretResourceRecipientEnvelopeV1Schema,
   type SavedSecretResourceEnvelopeCensusRecipientV1 } from './savedSecretCatalogV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../encryptionMode.js';
-import { SavedSecretResourceStoredContentV1Schema } from './savedSecretResourceContentSchemaV1.js';
+import { HostedWorkerSecretPurposeV1Schema, SavedSecretResourceStoredContentV1Schema } from './savedSecretResourceContentSchemaV1.js';
+import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
+import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import {
   ManagedMachinePresetRecipientsV1Schema,
   ManagedMachinePresetStoredContentCarrierV1Schema,
@@ -19,7 +21,7 @@ import { McpServerCatalogRowMutationV1Schema } from '../../mcp/servers/catalogSc
 import { AcpCatalogRowMutationV1Schema } from '../../acp/catalog/catalogSchemasV1.js';
 import { ProviderConnectionsRowMutationV1Schema } from '../../providers/connections/catalogSchemasV1.js';
 import { ConnectedAccountCatalogRowMutationV1Schema, type ConnectedAccountCatalogKeyV1 } from '../../connect/connectedAccountCatalogSchemasV1.js';
-import { parseSavedSecretRefV1 } from './savedSecretReferenceV1.js';
+import { parseSavedSecretRefV1, SavedSecretResourceIdV1Schema as ResourceIdSchema } from './savedSecretReferenceV1.js';
 import { RemoteHostCatalogRowMutationV1Schema } from '../../remoteHosts/remoteHostSchemasV1.js';
 import { NotificationChannelCatalogMutationV1Schema } from './notificationChannelSchemasV1.js';
 import { PromptLibraryRowMutationV1Schema } from '../../prompts/library/promptLibrarySchemasV1.js';
@@ -29,7 +31,6 @@ import { SHARED_SAVED_SECRET_ACTION_IDS_V1, type SharedSavedSecretActionIdV1, ty
 export { SHARED_SAVED_SECRET_ACTION_IDS_V1, type SharedSavedSecretActionIdV1 } from './savedSecretResourceActionIdsV1.js';
 export const SharedSavedSecretActionIdV1Schema = lazyZodSchema(() => z.enum(SHARED_SAVED_SECRET_ACTION_IDS_V1));
 
-const ResourceIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1), z.maxLength(128)));
 const GrantIdSchema = lazyZodSchema(() => z.string().check(z.minLength(1)));
 const SharedResourceReferenceSchema = lazyZodSchema(() => z.string().check(z.refine(value => {
   try { return parseSavedSecretRefV1(value).kind === 'shared_resource'; } catch { return false; }
@@ -244,6 +245,20 @@ export const SharedSavedSecretListInputV1Schema = lazyZodSchema(() => z.strictOb
   limit: z.optional(z.coerce.number().check(z.int(), z.minimum(1))),
 }));
 export type SharedSavedSecretListInputV1 = z.infer<typeof SharedSavedSecretListInputV1Schema>;
+/** Value-free chooser for exact references and explicitly selected standalone grants. */
+export const SharedHostedCredentialListInputV1Schema = lazyZodSchema(() => z.strictObject({
+  purpose: HostedWorkerSecretPurposeV1Schema,
+  ref: asProtocolZod(QualifiedConnectedAccountRefSchema),
+}));
+export const SharedHostedCredentialListOutputV1Schema = lazyZodSchema(() => z.strictObject({
+  resources: z.array(z.strictObject({
+    resourceId: ResourceIdSchema,
+    revision: z.number().check(z.int(), z.minimum(1)),
+    displayName: z.string(),
+    source: z.enum(['standalone', 'qualified_connected_account']),
+  })),
+}));
+export type SharedHostedCredentialListInputV1 = z.infer<typeof SharedHostedCredentialListInputV1Schema>;
 /** Person disclosure is client-owned; neither its input nor result can carry material. */
 export const SharedSavedSecretRevealInputV1Schema = lazyZodSchema(() => z.strictObject({
   ref: SharedResourceReferenceSchema,
@@ -565,6 +580,7 @@ export const SavedSecretResourceActionErrorV1Schema = lazyZodSchema(() => z.unio
 
 export const SHARED_SAVED_SECRET_ACTION_PATHS_V1 = {
   'secrets.shared.list': '/v1/account/saved-secrets/resources',
+  'secrets.shared.hostedCredentials.list': '/v1/account/saved-secrets/resources/hosted-credentials',
   'secrets.shared.create': '/v1/account/saved-secrets/resources',
   'secrets.shared.promote': '/v1/account/saved-secrets/resources/promote',
   'secrets.shared.grants.set': '/v1/account/saved-secrets/resources/grants',
@@ -574,6 +590,7 @@ export const SHARED_SAVED_SECRET_ACTION_PATHS_V1 = {
 
 export const SHARED_SAVED_SECRET_ACTION_METHODS_V1 = {
   'secrets.shared.list': 'GET',
+  'secrets.shared.hostedCredentials.list': 'POST',
   'secrets.shared.create': 'POST',
   'secrets.shared.promote': 'POST',
   'secrets.shared.grants.set': 'POST',
@@ -583,6 +600,7 @@ export const SHARED_SAVED_SECRET_ACTION_METHODS_V1 = {
 
 export const SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1 = {
   'secrets.shared.list': SharedSavedSecretListInputV1Schema,
+  'secrets.shared.hostedCredentials.list': SharedHostedCredentialListInputV1Schema,
   'secrets.shared.create': SharedSavedSecretCreateInputV1Schema,
   'secrets.shared.promote': SharedSavedSecretPromoteInputV1Schema,
   'secrets.shared.grants.set': SharedSavedSecretGrantsSetInputV1Schema,
@@ -596,6 +614,7 @@ export const SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1 = {
 
 export const SHARED_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 = {
   'secrets.shared.list': SharedSavedSecretListOutputV1Schema,
+  'secrets.shared.hostedCredentials.list': SharedHostedCredentialListOutputV1Schema,
   'secrets.shared.create': SharedSavedSecretMutationOutputV1Schema,
   'secrets.shared.promote': SharedSavedSecretPromoteOutputV1Schema,
   'secrets.shared.grants.set': SharedSavedSecretMutationOutputV1Schema,

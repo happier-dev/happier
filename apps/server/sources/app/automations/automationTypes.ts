@@ -155,6 +155,7 @@ type AutomationCurrentDefinitionContent = Readonly<{
 
 export type AutomationCurrentDefinitionInput = AutomationDefinitionInputCommon & AutomationCurrentDefinitionContent & Readonly<{
     automationId: string;
+    cloudGrowth?: import('@happier-dev/protocol/automations/automationApiV3').AutomationCloudGrowthTarget;
     triggers: ReadonlyArray<AutomationTriggerCreateRequest>;
     targetType?: never;
     templateCiphertext?: never;
@@ -217,6 +218,11 @@ export function isAutomationLegacyTargetType(
 export type AutomationListItem = Readonly<{
     id: string;
     accountId: string;
+    cloudSiteId: string | null;
+    cloudJobKind: string | null;
+    cloudScheduledPostId: string | null;
+    cloudMediaHandoffs: import('@prisma/client').Prisma.JsonValue;
+    cloudTeamId: string | null;
     workflowDefinitionId: string | null;
     scopeSessionId: string | null;
     priority?: number | null;
@@ -299,6 +305,12 @@ export type AutomationTriggerItem = Readonly<AutomationActionTriggerColumns & {
 
 export type AutomationRunItem = Readonly<{
     id: string;
+    cloudSiteId: string | null;
+    cloudJobKind: string | null;
+    cloudScheduledPostId: string | null;
+    cloudMediaHandoffs: import('@prisma/client').Prisma.JsonValue;
+    cloudTeamId: string | null;
+    claimedByWorkerId: string | null;
     originKind: 'automation';
     automationId: string;
     /** Scoped Workflow context does not change the Run's Automation cause. */

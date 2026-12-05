@@ -23,7 +23,7 @@ import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
-import { AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationV3WorkerExactAssignmentsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
 import { AutomationValidationError } from "./automationValidation";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
@@ -352,14 +352,13 @@ describe("automationClaimService (integration)", () => {
         } finally { eventRouter.removeConnection(accountId, observer); }
     });
 
-    it('returns only the requested Automation wakes and keeps frozen Run assignments', async () => {
+    it('returns only the requested Automation wake and keeps frozen Run assignments', async () => {
         const machineId = randomUUID();
         const { accountId } = await createAccountWithMachine(machineId);
         await publishInstalledTestMachine(machineId);
         const { installationId } = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
         if (!installationId) throw new Error('Expected installed Machine');
         const automation = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: 'Exact claim wake' });
-        const other = await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: 'Second requested assignment' });
         await createAutomationWithAssignments({ accountId, machineIds: [machineId], name: 'Unrelated assignment' });
         const dueAt = new Date();
         const run = await db.automationRun.create({
@@ -379,49 +378,19 @@ describe("automationClaimService (integration)", () => {
                 }),
             }),
             async app => {
-                const readWake = async (selectors: [string, string][]) => {
-                    const query = new URLSearchParams([['machineId', machineId], ...selectors]);
+                const readExactWake = async () => {
                     const response = await app.inject({
-                        method: 'GET', url: `/v3/automations/worker/assignments?${query}`,
-                        headers: { 'x-test-user-id': accountId },
+                        method: 'GET', url: '/v3/automations/worker/assignments',
+                        query: { machineId, automationId: automation.id }, headers: { 'x-test-user-id': accountId },
                     });
                     expect(response.statusCode).toBe(200);
                     return response.json();
                 };
-                const readExactWake = () => readWake([['automationId', automation.id]]);
                 const payload = await readExactWake();
                 expect(payload).toEqual({ assignments: [
                     { automationId: automation.id, machineId, nextClaimAt: dueAt.getTime(), executionRecipeVersion: null },
                 ] });
                 AutomationV3WorkerExactAssignmentsResponseSchema.parse(payload);
-                const batch = await readWake([
-                    ['automationIds', automation.id], ['automationIds', other.id], ['automationIds', 'missing'],
-                ]);
-                expect(batch).toEqual({ assignments: expect.arrayContaining([
-                    ...payload.assignments,
-                    expect.objectContaining({ automationId: other.id, machineId, nextClaimAt: null }),
-                ]) });
-                expect(AutomationV3WorkerExactAssignmentsResponseSchema.parse(batch).assignments).toHaveLength(2);
-
-                const includeSources: [string, string] = ['includeRunLifecycleSources', 'true'];
-                const readSources = async () => AutomationV3WorkerAssignmentsResponseSchema.parse(
-                    await readWake([includeSources]),
-                ).runLifecycleSources;
-                expect(await readSources()).toEqual([]);
-                const source = { kind: 'execution_run', machineId, runId: randomUUID() };
-                const { id: triggerId } = await db.automationTrigger.create({
-                    data: {
-                        automationId: other.id, kind: 'runLifecycle', enabled: true, sourceRunId: source.runId,
-                        sourceRunMachineId: machineId, remainingOccurrences: 1,
-                        runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle', source, condition: 'terminal' }),
-                    },
-                    select: { id: true },
-                });
-                expect(await readSources()).toEqual([source]);
-                expect(await readWake([])).not.toHaveProperty('runLifecycleSources');
-                expect(await readWake([['automationIds', other.id], includeSources])).toMatchObject({ runLifecycleSources: [source] });
-                await db.automationTrigger.update({ where: { id: triggerId }, data: { remainingOccurrences: 0 } });
-                expect(await readSources()).toEqual([]);
 
                 await cancelAutomationRun({ accountId, runId: run.id });
                 expect(await readExactWake()).toEqual({ assignments: [] });

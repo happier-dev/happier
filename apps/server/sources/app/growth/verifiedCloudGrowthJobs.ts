@@ -35,6 +35,10 @@ const verifiedCloud = {
                 http: createFetchPluginHttpRuntime(globalThis.fetch), signal });
         },
     },
+    social_publish: {
+        input: z.strictObject({ kind: z.literal('social_publish'), scheduledPostId: z.string().min(1) }),
+        metric: 'growth_social_jobs',
+    },
 } as const;
 
 function isKnownCloudGrowthJobKind(kind: unknown): kind is keyof typeof verifiedCloud {

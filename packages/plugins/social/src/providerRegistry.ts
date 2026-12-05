@@ -1,4 +1,5 @@
 import type { Constraints } from './providers/contract.js';
+import type { HostedWorkerSecretPurposeV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1';
 import { SOCIAL_PURPOSE } from './actionIds.js';
 
 export const xConstraints = { maxLength: 280, lengthUnit: 'weighted', threadSupported: true,
@@ -64,8 +65,17 @@ export function nativeProvider(id: string) {
     return byId.get(id);
 }
 
-export function hostedSecretPurpose(id: string, material?: Record<string, unknown>) {
+export function isHostedSocialProvider(id: string): id is HostedSocialProvider {
+    return nativeProvider(id)?.cloudEligible === true;
+}
+
+export function hostedSecretPurpose(id: string, material?: Record<string, unknown>): HostedWorkerSecretPurposeV1 | null {
     const provider = nativeProvider(id);
-    if (!provider || (material && provider.hostedGrantEligible && !provider.hostedGrantEligible(material))) return null;
-    return provider.secretPurpose;
+    if (!provider?.cloudEligible || (material && provider.hostedGrantEligible && !provider.hostedGrantEligible(material))) return null;
+    return `growth_${provider.id.replace('-', '_')}_publish` as HostedWorkerSecretPurposeV1;
+}
+
+export function hostedProviderForSecretPurpose(purpose: string): HostedSocialProvider | null {
+    const provider = nativeProviders.find(candidate => candidate.cloudEligible && hostedSecretPurpose(candidate.id) === purpose);
+    return provider && isHostedSocialProvider(provider.id) ? provider.id : null;
 }

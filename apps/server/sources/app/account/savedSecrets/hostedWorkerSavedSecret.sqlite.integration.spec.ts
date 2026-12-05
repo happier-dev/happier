@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { encodeSensitiveContentForAtRestStorage } from "@/app/encryption/sensitiveContentAtRestStorage";
 import {
@@ -15,9 +15,15 @@ import * as logModule from "@/utils/logging/log";
 import {
     mintManagedMachineSecretUseInTx,
     mintPluginWebhookSecretUseInTx,
+    mintGrowthWorkerSecretUseInTx,
     type AdmittedSecretUse,
 } from "./admittedSecretUse";
-import { readHostedWorkerSavedSecretInTx } from "./savedSecretResourceService";
+import { listHostedCredentialResourcesInTx, readHostedWorkerSavedSecretInTx, readHostedWorkerMaterialInTx } from "./savedSecretResourceService";
+import { acquireHostedSocialCredential } from '@/app/growth/hostedSocialCredential';
+import { mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
+import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
+import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDomainActionRoute';
 
 function encodePlainV1(
     resourceId: string,
@@ -79,6 +85,167 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
 
     afterAll(async () => {
         await harness.close();
+    });
+
+    it('serves an explicitly consented Home-managed Social grant for an E2EE Account and refuses expiry', async () => {
+        const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'e2ee' }, select: { id: true } });
+        const resourceId = `social-standalone-${randomUUID().slice(0, 8)}`;
+        const grant = JSON.stringify({ token: 'social-token', identity: { id: 'provider-account-1', handle: 'person',
+            displayName: 'Person', profileUrl: 'https://x.example/person' }, scopes: ['tweet.write'], expiresAtMs: Date.now() + 60_000 });
+        await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
+            displayName: 'Social standalone', kind: 'token', encryptionMode: 'plain', revision: 1,
+            storedContent: encodePlainV1(resourceId, 'Social standalone', grant, {
+                hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }],
+            }),
+        } });
+        expect(await inReadSnapshot(tx => listHostedCredentialResourcesInTx(tx, {
+            requesterAccountId: owner.id, purpose: 'growth_x_publish',
+            ref: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'selected-provider-account' },
+        }))).toEqual({ resources: [{ resourceId, revision: 1, displayName: 'Social standalone', source: 'standalone' }] });
+        const input = { requesterAccountId: owner.id, resourceId, expectedRevision: 1,
+            purpose: 'growth_x_publish' as const, jobId: randomUUID(), expiresAt: new Date(Date.now() + 60_000),
+            expectedTeamId: null, expectedAccountRef: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'provider-account-1' } };
+        expect(await acquireHostedSocialCredential(input)).toEqual({ ok: true, value: { grant } });
+        expect(await acquireHostedSocialCredential({ ...input, expectedAccountRef: { ...input.expectedAccountRef, accountId: 'another-account' } }))
+            .toEqual({ ok: false, error: 'cloud_credential_missing' });
+        await db.savedSecretResource.update({ where: { id: resourceId }, data: { revision: 2,
+            storedContent: encodePlainV1(resourceId, 'Social standalone', JSON.stringify({ ...JSON.parse(grant), expiresAtMs: Date.now() - 1 }), {
+                hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }],
+            }),
+        } });
+        expect(await acquireHostedSocialCredential({ ...input, expectedRevision: 2 })).toEqual({ ok: false, error: 'reauth_required' });
+    });
+
+    it('refreshes one expired Plain Qualified Social credential through the canonical lease and staged CAS', async () => {
+        const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
+        const resourceId = `social-refresh-${randomUUID().slice(0, 8)}`;
+        const ref = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'provider-account-1' };
+        const oldValues = { token: 'old-token', refreshToken: 'refresh-token', oauthClientId: 'client', oauthClientSecret: 'secret',
+            providerId: 'provider-account-1', handle: 'person', displayName: 'Person', profileUrl: 'https://x.example/person',
+            scopes: 'tweet.write', expiresAtMs: '1' };
+        const created = await mutateQualifiedConnectedServiceCredential({ accountId: owner.id, ref,
+            expectedCredentialRevision: null, authenticationModeId: 'oauth', content: { t: 'plain', v: { v: 1, values: oldValues } },
+            metadata: { scopes: ['tweet.write'], providerIdentity: { accountId: ref.accountId } },
+        });
+        expect(created.status).toBe('written');
+        await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
+            displayName: 'Social OAuth', kind: 'token', encryptionMode: 'plain', revision: 1,
+            storedContent: encodeSensitiveContentForAtRestStorage({ contentMode: 'plain',
+                keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+                content: { t: 'plain', v: { v: 3, name: 'Social OAuth', kind: 'token',
+                    source: { kind: 'qualified-connected-account', ref },
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }],
+                } }, contentSchema: SavedSecretResourceStoredContentV1Schema }),
+        } });
+        const fetchProvider = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+            expect(String(url)).toBe('https://api.x.com/2/oauth2/token');
+            return new Response(JSON.stringify({ access_token: 'new-token', refresh_token: 'new-refresh-token', expires_in: 3600,
+                scope: 'tweet.write' }), { status: 200, headers: { 'content-type': 'application/json' } });
+        });
+        try {
+            const input = { requesterAccountId: owner.id, resourceId, expectedRevision: 1,
+                purpose: 'growth_x_publish' as const, jobId: randomUUID(), expiresAt: new Date(Date.now() + 60_000),
+                expectedTeamId: null, expectedAccountRef: ref };
+            const first = await acquireHostedSocialCredential(input);
+            expect(first.ok).toBe(true);
+            expect(await acquireHostedSocialCredential({ ...input, jobId: randomUUID(), expectedAccountRef: { ...ref, accountId: 'another-account' } }))
+                .toEqual({ ok: false, error: 'cloud_credential_missing' });
+            expect(first).toMatchObject({ ok: true, value: { grant: expect.stringContaining('new-token') } });
+            expect(fetchProvider).toHaveBeenCalledTimes(1);
+            const second = await acquireHostedSocialCredential({ ...input, jobId: randomUUID() });
+            expect(second).toMatchObject({ ok: true, value: { grant: expect.stringContaining('new-token') } });
+            expect(fetchProvider).toHaveBeenCalledTimes(1);
+            const stored = await readQualifiedConnectedServiceCredential({ accountId: owner.id, ref });
+            expect(stored).toMatchObject({ status: 'resolved', credential: { content: { t: 'plain' } } });
+            if (stored.status !== 'resolved' || stored.credential.revisionSemantics !== 'revisioned'
+                || stored.credential.content.t !== 'plain') throw new Error('Expected Plain revisioned credential');
+            expect(JSON.stringify(stored.credential.content.v)).toContain('new-refresh-token');
+            const expiredAgain = await mutateQualifiedConnectedServiceCredential({ accountId: owner.id, ref,
+                expectedCredentialRevision: stored.credential.credentialRevision,
+                expectedConfigurationRevision: stored.credential.configurationRevision,
+                authenticationModeId: 'oauth', content: { t: 'plain', v: { v: 1, values: oldValues } },
+                metadata: stored.credential.metadata,
+            });
+            expect(expiredAgain.status).toBe('written');
+            fetchProvider.mockImplementation(async () => new Response(JSON.stringify({ error: 'invalid_grant' }), {
+                status: 400, headers: { 'content-type': 'application/json' },
+            }));
+            expect(await acquireHostedSocialCredential({ ...input, jobId: randomUUID() }))
+                .toEqual({ ok: false, error: 'reauth_required' });
+        } finally {
+            fetchProvider.mockRestore();
+        }
+    });
+
+    it('opens only consented requester-scoped Social material and never treats a Connected Account reference as a token', async () => {
+        const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
+        const member = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
+        const outsider = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
+        const team = await db.team.create({ data: { name: 'Social' }, select: { id: true } });
+        const otherTeam = await db.team.create({ data: { name: 'Other Social' }, select: { id: true } });
+        await db.teamMembership.createMany({ data: [
+            { teamId: team.id, accountId: owner.id, role: 'owner', status: 'active' },
+            { teamId: team.id, accountId: member.id, role: 'member', status: 'active' },
+            { teamId: otherTeam.id, accountId: member.id, role: 'member', status: 'active' },
+        ] });
+        const resourceId = `social-ref-${randomUUID().slice(0, 8)}`;
+        const ref = { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'provider-account-1' };
+        const createApp = createAuthenticatedTestApp();
+        registerSavedSecretResourceRoutes(createApp);
+        try {
+            const created = await createApp.inject({ method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
+                headers: { 'x-test-user-id': owner.id }, payload: { resourceId, displayName: 'Social', kind: 'token', encryptionMode: 'plain',
+                    storedContent: { t: 'plain', v: { v: 3, name: 'Social', kind: 'token', source: { kind: 'qualified-connected-account', ref },
+                        hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }] } } },
+            });
+            expect({ status: created.statusCode, body: created.json() }).toEqual({ status: 200, body: { resourceId, revision: 1 } });
+        } finally {
+            await createApp.close();
+        }
+        await db.savedSecretTeamGrant.create({ data: { resourceId, teamId: team.id, createdByAccountId: owner.id } });
+        const choose = (requesterAccountId: string, purpose: 'growth_x_publish' | 'growth_linkedin_publish') => inReadSnapshot(tx =>
+            listHostedCredentialResourcesInTx(tx, { requesterAccountId, purpose, ref }));
+        expect(await choose(owner.id, 'growth_x_publish')).toEqual({ resources: [{ resourceId, revision: 1, displayName: 'Social', source: 'qualified_connected_account' }] });
+        expect(await choose(member.id, 'growth_x_publish')).toEqual({ resources: [{ resourceId, revision: 1, displayName: 'Social', source: 'qualified_connected_account' }] });
+        expect(await choose(outsider.id, 'growth_x_publish')).toEqual({ resources: [] });
+        expect(await choose(owner.id, 'growth_linkedin_publish')).toEqual({ resources: [] });
+        const app = createAuthenticatedTestApp();
+        registerSavedSecretResourceRoutes(app);
+        try {
+            const route = homeDomainActionPathForMethod('secrets.shared.hostedCredentials.list', 'POST');
+            const request = (accountId: string) => app.inject({ method: 'POST', url: route,
+                headers: { 'x-test-user-id': accountId }, payload: { purpose: 'growth_x_publish', ref } });
+            const response = await request(owner.id);
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toEqual({ resources: [{ resourceId, revision: 1, displayName: 'Social', source: 'qualified_connected_account' }] });
+            expect(response.body).not.toContain('token');
+            const denied = await request(outsider.id);
+            expect(denied.statusCode).toBe(200);
+            expect(denied.json()).toEqual({ resources: [] });
+        } finally {
+            await app.close();
+        }
+        const open = async (requesterAccountId: string, expectedTeamId = team.id) => inTx(async tx => {
+            const minted = await mintGrowthWorkerSecretUseInTx(tx, { requesterAccountId, resourceId, expectedRevision: 1,
+                purpose: 'growth_x_publish', jobId: randomUUID(), expiresAt: new Date(Date.now() + 60_000), expectedTeamId });
+            return minted.ok ? readHostedWorkerMaterialInTx(tx, minted.value) : minted;
+        });
+        expect(await open(owner.id)).toMatchObject({ ok: true, value: { ownerAccountId: owner.id, ref } });
+        expect(await open(member.id)).toMatchObject({ ok: true, value: { ownerAccountId: owner.id, ref } });
+        expect(await open(member.id, otherTeam.id)).toEqual({ ok: false, error: 'binding_not_found' });
+        expect(await open(outsider.id)).toMatchObject({ ok: false });
+        const acquire = (requesterAccountId: string) => acquireHostedSocialCredential({ requesterAccountId,
+            resourceId, expectedRevision: 1, purpose: 'growth_x_publish', jobId: randomUUID(),
+            expiresAt: new Date(Date.now() + 60_000), expectedTeamId: team.id, expectedAccountRef: ref });
+        expect(await acquire(owner.id)).toEqual({ ok: false, error: 'cloud_credential_missing' });
+        expect(await acquire(member.id)).toEqual({ ok: false, error: 'cloud_credential_missing' });
+        expect(await acquire(outsider.id)).toEqual({ ok: false, error: 'binding_not_found' });
+        const minted = await inTx(tx => mintGrowthWorkerSecretUseInTx(tx, { requesterAccountId: owner.id,
+            resourceId, expectedRevision: 1, purpose: 'growth_x_publish', jobId: randomUUID(),
+            expiresAt: new Date(Date.now() + 60_000), expectedTeamId: team.id }));
+        if (!minted.ok) throw new Error('Expected owner admission');
+        expect(await inTx(tx => readHostedWorkerSavedSecretInTx(tx, minted.value)))
+            .toEqual({ ok: false, error: 'external_secret_unsupported' });
     });
 
     it("rejects caller-constructed plain objects, enforces domain-row minting, scoped consent, expiry, Team revocation, and plaintext-free audit logging", async () => {

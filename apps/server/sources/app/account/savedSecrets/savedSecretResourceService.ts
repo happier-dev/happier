@@ -11,7 +11,8 @@ import { describeSavedSecretResourceContentV1, SavedSecretResourceStoredContentV
 import { type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import { acceptsManagedResourceDispositions, readManagedResourceDependenciesInTx } from '@/app/machines/managed/managedRead';
 import { resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
-import type { SavedSecretBackupRekeyRequiredV1, SharedSavedSecretListInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import type { SavedSecretBackupRekeyRequiredV1, SharedSavedSecretListInputV1, SharedHostedCredentialListInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { deleteObsoleteSavedSecretInstallationGrantsInTx } from '@/app/deployments/environmentSecretGrantRepository';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { SavedSecretReferenceCensusV1Schema, SavedSecretPromoteReferenceCensusV1Schema, SavedSecretCatalogMutationsV1Schema, SavedSecretOpaquePresetRewritesV1Schema, SavedSecretPersonalPromotionsV1Schema,
@@ -844,7 +845,8 @@ function projectRow(
         name: row.displayName.trim().length > 0 ? row.displayName : null,
         kind: metadataKind,
         ...(metadata.storage ? { storage: metadata.storage } : {}),
-        ...(includeHostedWorkerConsents && isOwner && metadata.stored.t === 'plain' && metadata.stored.v.v === 1
+        ...(includeHostedWorkerConsents && isOwner && metadata.stored.t === 'plain'
+            && (metadata.stored.v.v === 1 || metadata.stored.v.v === 3)
             && metadata.stored.v.hostedWorkerConsents ? { hostedWorkerConsents: metadata.stored.v.hostedWorkerConsents } : {}),
         encryptionMode: row.encryptionMode === "plain" || row.encryptionMode === "e2ee"
             ? row.encryptionMode
@@ -999,6 +1001,29 @@ export async function listSavedSecretResourcePageForAccountInTx(tx: Tx, input: S
         return entry ? [sharedWithTeamScope ? { ...entry, sharedWithTeamScope } : entry] : [];
     });
     return { ok: true as const, value: { resources, nextCursor } };
+}
+
+/** Value-free chooser; the same requester/Team qualifier owns discovery and acquisition. */
+export async function listHostedCredentialResourcesInTx(tx: Tx, input: SharedHostedCredentialListInputV1 & Readonly<{
+    requesterAccountId: string; authentication?: TeamOperationAuthenticationContext;
+}>) {
+    const candidates = await tx.savedSecretResource.findMany({
+        where: authorizedSavedSecretRowWhere(input.requesterAccountId),
+        select: authorizedSavedSecretRowSelect(input.requesterAccountId),
+        orderBy: { id: 'asc' },
+    });
+    const qualified = await retainQualifiedSavedSecretRowsInTx(tx, {
+        rows: candidates, accountId: input.requesterAccountId, authentication: input.authentication,
+    });
+    return { resources: qualified.rows.flatMap(row => {
+        if (row.encryptionMode !== 'plain') return [];
+        const content = readStoredContent(row.id, row.storedContent);
+        if (content?.t !== 'plain' || (content.v.v !== 1 && content.v.v !== 3)
+            || !content.v.hostedWorkerConsents?.some(consent => consent.service === 'always_on' && consent.purpose === input.purpose)) return [];
+        if (content.v.v === 3 && !sameQualifiedConnectedAccountRef(content.v.source.ref, input.ref)) return [];
+        return [{ resourceId: row.id, revision: row.revision, displayName: row.displayName,
+            source: content.v.v === 1 ? 'standalone' as const : 'qualified_connected_account' as const }];
+    }) };
 }
 
 /** Lists only resources currently authorized for the Account. */
@@ -1219,7 +1244,8 @@ type HostedWorkerSavedSecretError =
     | 'resource_changed'
     | 'secret_requires_home_managed_storage'
     | 'hosted_worker_use_not_allowed'
-    | 'external_secret_unsupported';
+    | 'external_secret_unsupported'
+    | 'cloud_credential_missing';
 
 type HostedWorkerSavedSecretValue = Readonly<{
     resourceId: string;
@@ -1232,6 +1258,15 @@ type HostedWorkerSavedSecretValue = Readonly<{
 export type HostedWorkerSavedSecretResult =
     | Readonly<{ ok: true; value: HostedWorkerSavedSecretValue }>
     | Readonly<{ ok: false; error: HostedWorkerSavedSecretError }>;
+
+export type HostedWorkerConnectedAccountResult =
+    | Readonly<{ ok: true; value: Readonly<{
+        resourceId: string; ownerAccountId: string; revision: number;
+        ref: import('@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence').QualifiedConnectedAccountRef;
+    }> }>
+    | Readonly<{ ok: false; error: HostedWorkerSavedSecretError }>;
+
+export type HostedWorkerMaterialResult = HostedWorkerSavedSecretResult | HostedWorkerConnectedAccountResult;
 
 function emitHostedWorkerSecretAudit(
     admitted: Partial<AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse> | null,
@@ -1269,11 +1304,11 @@ function emitHostedWorkerSecretAudit(
  * - explicit service/purpose-scoped consent (`hostedWorkerConsents`)
  * - structured, plaintext-free audit event on every attempt
  */
-export async function readHostedWorkerSavedSecretInTx(
+export async function readHostedWorkerMaterialInTx(
     tx: Tx,
     admitted: AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse | HostedDeploymentExecution,
     options?: Readonly<{ authentication?: TeamOperationAuthenticationContext; now?: Date }>,
-): Promise<HostedWorkerSavedSecretResult> {
+): Promise<HostedWorkerMaterialResult> {
     if (!isAdmittedSecretUse(admitted)) {
         const { isHostedDeploymentExecution } = await import('@/app/deployments/deploymentService');
         if (isHostedDeploymentExecution(admitted)) return await readHostedDeploymentOperationSecretInTx(tx, admitted);
@@ -1285,7 +1320,7 @@ export async function readHostedWorkerSavedSecretInTx(
             emitHostedWorkerSecretAudit(admitted, { outcome: 'invalid_usage_context' });
             return { ok: false, error: 'invalid_usage_context' };
         }
-        return await readConsentedHostedWorkerSavedSecretInTx(tx, admitted, undefined, { ownerOnly: true });
+        return await readConsentedHostedWorkerSavedSecretValueInTx(tx, admitted, undefined, { ownerOnly: true });
     }
     const now = options?.now ?? new Date();
     if (
@@ -1307,13 +1342,24 @@ export async function readHostedWorkerSavedSecretInTx(
     return await readConsentedHostedWorkerSavedSecretInTx(tx, admitted, options?.authentication);
 }
 
+export async function readHostedWorkerSavedSecretInTx(
+    tx: Tx,
+    admitted: AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse | HostedDeploymentExecution,
+    options?: Readonly<{ authentication?: TeamOperationAuthenticationContext; now?: Date }>,
+): Promise<HostedWorkerSavedSecretResult> {
+    const result = await readHostedWorkerMaterialInTx(tx, admitted, options);
+    if (!result.ok) return result;
+    return 'secretValue' in result.value ? result as HostedWorkerSavedSecretResult
+        : { ok: false, error: 'external_secret_unsupported' };
+}
+
 /** Prove a present user's prospective Telegram binding before the endpoint exists. */
 export async function readTelegramStatusNoticeSetupSecretInTx(tx: Tx, input: Readonly<{
     requesterAccountId: string;
     resourceId: string;
     expectedRevision: number;
 }>): Promise<HostedWorkerSavedSecretResult> {
-    return await readConsentedHostedWorkerSavedSecretInTx(tx, {
+    return await readConsentedHostedWorkerSavedSecretValueInTx(tx, {
         ...input,
         service: 'always_on',
         purpose: 'channel_status_notice',
@@ -1336,15 +1382,25 @@ function readHostedWorkerConsentedValue(
     row: Readonly<{ id: string; encryptionMode: string; storedContent: string }>,
     use: Pick<AdmittedSecretUse, 'service' | 'purpose'>,
 ) {
+    const result = readHostedWorkerConsentedContent(row, use);
+    if (!result.ok) return result;
+    return result.value.v === 1 ? { ok: true as const, value: result.value.value }
+        : { ok: false as const, error: 'external_secret_unsupported' as const };
+}
+
+function readHostedWorkerConsentedContent(
+    row: Readonly<{ id: string; encryptionMode: string; storedContent: string }>,
+    use: Pick<AdmittedSecretUse, 'service' | 'purpose'>,
+) {
     const stored = row.encryptionMode === 'plain' ? readStoredContent(row.id, row.storedContent) : null;
     if (!stored || stored.t !== 'plain') {
         return { ok: false as const, error: 'secret_requires_home_managed_storage' as const };
     }
-    if (stored.v.v !== 1) return { ok: false as const, error: 'external_secret_unsupported' as const };
+    if (stored.v.v !== 1 && stored.v.v !== 3) return { ok: false as const, error: 'external_secret_unsupported' as const };
     if (!stored.v.hostedWorkerConsents?.some(grant => grant.service === use.service && grant.purpose === use.purpose)) {
         return { ok: false as const, error: 'hosted_worker_use_not_allowed' as const };
     }
-    return { ok: true as const, value: stored.v.value };
+    return { ok: true as const, value: stored.v };
 }
 
 /** The Deployment Receipt owner supplies the exact active operation and credential pin. */
@@ -1366,7 +1422,7 @@ async function readHostedDeploymentOperationSecretInTx(tx: Tx,
         emitHostedWorkerSecretAudit(use, { outcome: 'binding_not_found' });
         return { ok: false, error: 'binding_not_found' };
     }
-    return await readConsentedHostedWorkerSavedSecretInTx(tx, {
+    return await readConsentedHostedWorkerSavedSecretValueInTx(tx, {
         ...use, resourceId: credential.resourceId, expectedRevision: credential.resourceRevision,
     }, undefined, { ownerOnly: true });
 }
@@ -1377,7 +1433,7 @@ async function readConsentedHostedWorkerSavedSecretInTx(
         & Partial<AdmittedSecretUse | AdmittedDeploymentTargetCheckSecretUse>,
     authentication?: TeamOperationAuthenticationContext,
     options?: Readonly<{ ownerOnly?: boolean }>,
-): Promise<HostedWorkerSavedSecretResult> {
+): Promise<HostedWorkerMaterialResult> {
     const { accountGrants, teamGrants, groupGrants } = authorizedSavedSecretRowSelect(use.requesterAccountId);
     const row = await tx.savedSecretResource.findUnique({
         where: { id: use.resourceId, ...(options?.ownerOnly ? { ownerAccountId: use.requesterAccountId } : {}) },
@@ -1403,19 +1459,39 @@ async function readConsentedHostedWorkerSavedSecretInTx(
         authentication,
     });
     if (retained.rows.length === 0) {
-        emitHostedWorkerSecretAudit(use, { outcome: 'resource_not_found' });
-        return { ok: false, error: 'resource_not_found' };
+        // Growth bindings disclose no cross-Account resource existence to their worker caller.
+        const error = use.domainOwner === 'growth_worker' ? 'binding_not_found' : 'resource_not_found';
+        emitHostedWorkerSecretAudit(use, { outcome: error });
+        return { ok: false, error };
+    }
+    if (use.domainOwner === 'growth_worker' && use.purpose !== 'growth_gsc_sync') {
+        if (use.expectedTeamId === undefined) {
+            emitHostedWorkerSecretAudit(use, { outcome: 'invalid_usage_context' });
+            return { ok: false, error: 'invalid_usage_context' };
+        }
+        const hasScheduledAudience = use.expectedTeamId === null
+            ? isDirectlyAuthorizedSavedSecretRow(row, use.requesterAccountId)
+            : retained.qualifiedTeamIds.has(use.expectedTeamId) && savedSecretRowTeamIds(row).includes(use.expectedTeamId);
+        if (!hasScheduledAudience) {
+            emitHostedWorkerSecretAudit(use, { outcome: 'binding_not_found' });
+            return { ok: false, error: 'binding_not_found' };
+        }
     }
     if (row.revision !== use.expectedRevision) {
         emitHostedWorkerSecretAudit(use, { outcome: 'resource_changed', ownerAccountId: row.ownerAccountId, revision: row.revision });
         return { ok: false, error: 'resource_changed' };
     }
-    const admitted = readHostedWorkerConsentedValue(row, use);
+    const admitted = readHostedWorkerConsentedContent(row, use);
     if (!admitted.ok) {
         emitHostedWorkerSecretAudit(use, { outcome: admitted.error, ownerAccountId: row.ownerAccountId, revision: row.revision });
         return admitted;
     }
     emitHostedWorkerSecretAudit(use, { outcome: 'granted', ownerAccountId: row.ownerAccountId, revision: row.revision });
+    if (admitted.value.v === 3) return {
+        ok: true,
+        value: { resourceId: row.id, ownerAccountId: row.ownerAccountId,
+            revision: row.revision, ref: admitted.value.source.ref },
+    };
     return {
         ok: true,
         value: {
@@ -1423,9 +1499,21 @@ async function readConsentedHostedWorkerSavedSecretInTx(
             ownerAccountId: row.ownerAccountId,
             revision: row.revision,
             kind: row.kind,
-            secretValue: admitted.value,
+            secretValue: admitted.value.value,
         },
     };
+}
+
+async function readConsentedHostedWorkerSavedSecretValueInTx(
+    tx: Tx,
+    use: Parameters<typeof readConsentedHostedWorkerSavedSecretInTx>[1],
+    authentication?: TeamOperationAuthenticationContext,
+    options?: Readonly<{ ownerOnly?: boolean }>,
+): Promise<HostedWorkerSavedSecretResult> {
+    const result = await readConsentedHostedWorkerSavedSecretInTx(tx, use, authentication, options);
+    if (!result.ok) return result;
+    return 'secretValue' in result.value ? result as HostedWorkerSavedSecretResult
+        : { ok: false, error: 'external_secret_unsupported' };
 }
 
 /** Management remains the resource owner's authority. */
@@ -1627,9 +1715,10 @@ async function writeSavedSecretResourceInTx(
     }
     if (input.encryptionMode === "plain" && owner.encryptionMode === "e2ee") {
         // Explicit owner-only disclosure for the existing API deploy reader.
-        const consents = input.storedContent.t === 'plain' && input.storedContent.v.v === 1
+        const consents = input.storedContent.t === 'plain' && (input.storedContent.v.v === 1 || input.storedContent.v.v === 3)
             ? input.storedContent.v.hostedWorkerConsents : undefined;
-        if (!consents?.length || consents.some(grant => grant.service !== 'always_on' || grant.purpose !== 'api_deploy')
+        if (!consents?.length || consents.some(grant => grant.service !== 'always_on'
+            || (grant.purpose !== 'api_deploy' && !grant.purpose.startsWith('growth_')))
             || recipients.length || teams.length || groups.length) return { ok: false, error: "account_mode_mismatch" };
     }
     const envelopeRecipients = [...new Set(

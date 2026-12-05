@@ -448,6 +448,7 @@ import { WorkflowActionInputSchemasV1 } from '../workflows/actionsV1.js';
 import { executeWorkflowDiscussionRoundProjectV1 } from './executor/workflowDiscussionRound.js';
 import { ArtifactAccessActionIdV1Schema, ArtifactAccessActionInputSchemasV1, ArtifactAccessActionOutputSchemasV1 } from '../artifacts/artifactAccessV1.js';
 import { ArtifactActionIdV1Schema, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '../artifacts/artifactActionsV1.js';
+import { SocialScheduledPostActionIdV1Schema, SocialScheduledPostActionOutputSchemasV1 } from '../growth/socialScheduledPostActionsV1.js';
 import { BotTemplateActionIdV1Schema, BotTemplateActionOutputSchemasV1,
   BotTemplateInstantiateAgentAuthoringInputV1Schema } from '../bots/templates/botTemplateActionsV1.js';
 import { executeDocReadV1, executeDocDiscussionWriteV1, executeDocEditDecisionV1,
@@ -5833,6 +5834,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (!deps.botTemplateAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         const result = await deps.botTemplateAction({ actionId: botTemplateActionId, input: parsed.data, context: ctx, signal: ctx.signal });
         return readActionFailureEnvelope(result) ?? { ok: true, result: BotTemplateActionOutputSchemasV1[botTemplateActionId].parse(result) };
+      }
+      const cloudSocialPostActionId = isActionFamilyId(actionId, SocialScheduledPostActionIdV1Schema) ? actionId : null;
+      if (cloudSocialPostActionId !== null) {
+        if (!deps.cloudSocialPostAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+        const result = await deps.cloudSocialPostAction({ actionId: cloudSocialPostActionId, input: parsed.data,
+          context: ctx, signal: ctx.signal });
+        return readActionFailureEnvelope(result) ?? {
+          ok: true, result: SocialScheduledPostActionOutputSchemasV1[cloudSocialPostActionId].parse(result),
+        };
       }
       const artifactAccessActionId = isActionFamilyId(actionId, ArtifactAccessActionIdV1Schema) ? actionId : null;
       if (artifactAccessActionId !== null) {

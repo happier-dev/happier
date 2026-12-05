@@ -334,6 +334,9 @@ import { SESSION_STATE_ACTION_SPECS } from './specs/session/state.js';
 export { SessionTargetsResolveInputV1Schema, SessionModelSetInputSchema } from './specs/session/state.js';
 import { DISCUSSION_ACTION_SPECS_V1 } from './specs/discussions.js';
 import { ARTIFACT_ACCESS_ACTION_SPECS, ARTIFACT_ACTION_SPECS } from './specs/artifacts.js';
+import { SOCIAL_SCHEDULED_POST_ACTION_SPECS_V1 } from './specs/growthSocialPosts.js';
+import { SocialScheduledPostActionInputSchemasV1, SocialScheduledPostActionOutputSchemasV1,
+  type SocialScheduledPostActionIdV1 } from '../growth/socialScheduledPostActionsV1.js';
 import { WORKFLOW_ACTION_SPECS_V1 } from './specs/workflows.js';
 import { SESSION_LIFECYCLE_ACTION_SPECS } from './specs/session/lifecycle.js';
 import { SESSION_WORKSPACE_RETURN_INPUT_SCHEMAS_V1, SESSION_WORKSPACE_RETURN_OUTPUT_SCHEMAS_V1,
@@ -688,6 +691,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_MIDDLE: ReturnType<typeof define
   typeof PROJECT_SOURCE_ACTION_SPECS_V1,
   typeof ARTIFACT_ACCESS_ACTION_SPECS,
   typeof ARTIFACT_ACTION_SPECS,
+  typeof SOCIAL_SCHEDULED_POST_ACTION_SPECS_V1,
   typeof BOT_TEMPLATE_ACTION_SPECS_V1,
   typeof PROFILE_PUBLICATION_ACTION_SPECS,
 ]>>> = lazyActionSpecArray(() => Object.freeze(defineActionSpecs([
@@ -701,6 +705,7 @@ const ACTION_SPECS_WITHOUT_APPROVAL_PREFIX_LEAD_MIDDLE: ReturnType<typeof define
   ...(PROJECT_SOURCE_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(ARTIFACT_ACCESS_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
   ...(ARTIFACT_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
+  ...(SOCIAL_SCHEDULED_POST_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(BOT_TEMPLATE_ACTION_SPECS_V1 satisfies readonly PreNormalizedActionSpec[]),
   ...(PROFILE_PUBLICATION_ACTION_SPECS satisfies readonly PreNormalizedActionSpec[]),
 ] as const)));
@@ -1319,6 +1324,12 @@ type ArtifactActionSpecDefinition = {
   >;
 }[ArtifactActionIdV1];
 
+type SocialScheduledPostActionSpecDefinition = {
+  [Id in SocialScheduledPostActionIdV1]: CanonicalActionSchemaDefinition<Id,
+    (typeof SocialScheduledPostActionInputSchemasV1)[Id],
+    (typeof SocialScheduledPostActionOutputSchemasV1)[Id], never, 'account_automation'>;
+}[SocialScheduledPostActionIdV1];
+
 type BotTemplateActionSpecDefinition = {
   [Id in BotTemplateActionIdV1]: CanonicalActionSchemaDefinition<Id,
     (typeof BotTemplateActionInputSchemasV1)[Id], (typeof BotTemplateActionOutputSchemasV1)[Id], never, 'account_automation'>;
@@ -1592,6 +1603,7 @@ export type CanonicalActionSpecDefinition =
   | WorkBoardActionSpecDefinition
   | ArtifactAccessActionSpecDefinition
   | ArtifactActionSpecDefinition
+  | SocialScheduledPostActionSpecDefinition
   | BotTemplateActionSpecDefinition
   | RoleActionSpecDefinition
   | ScmGitActionSpecDefinition

@@ -1,7 +1,7 @@
 import {
     buildOAuthAuthorizationCodeForm, buildOAuthAuthorizationCodeUrl, requestOAuthEndpoint,
     type ConnectedAccountAuthCompletionResult, type ConnectedAccountHealthResult, type ConnectedAccountReadContext,
-    type ConnectedAccountRuntime,
+    type ConnectedAccountRuntime, type ConnectedAccountMutationContext,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { BSKY_DEFAULT_SERVICE, BlueskySessions, type BlueskyLogin } from './providers/bluesky.js';
@@ -448,3 +448,28 @@ function accountDescriptor(provider: typeof nativeProviders[number]) {
 export const connectedAccounts = Object.fromEntries(
     nativeProviders.map(provider => [provider.id, accountDescriptor(provider)]),
 ) as Record<NativeSocialProvider, ReturnType<typeof accountDescriptor>>;
+
+/** Host-only adapter for the same Social refresh/materialize callbacks used by a Machine connection. */
+export async function invokeHostedSocialCredential(input: Readonly<{
+    provider: NativeSocialProvider;
+    operation: 'refresh' | 'materialize';
+    credentialValues: Readonly<Record<string, string | null>>;
+    configurationValues: Readonly<Record<string, string | null>>;
+    http: Transport['http'];
+    signal: AbortSignal;
+    stagedCredentials?: (key: string, value: string) => Promise<void>;
+}>): Promise<Awaited<ReturnType<ConnectedAccountRuntime['refresh']>> | string> {
+    const runtime = connectedAccounts[input.provider].runtime;
+    // These callbacks read only the fields supplied here. Keep the SDK's full context shape inside the Social owner.
+    const context = {
+        signal: input.signal,
+        services: { http: input.http },
+        configuration: { values: input.configurationValues },
+        credentials: { get: async (key: string) => input.credentialValues[key] ?? null },
+        stagedCredentials: { set: async (key: string, value: string) => input.stagedCredentials?.(key, value) },
+    } as unknown as ConnectedAccountMutationContext;
+    if (input.operation === 'refresh') return runtime.refresh(context, { signal: input.signal });
+    const result = await runtime.materialize({ kind: 'environment', keys: [SOCIAL_GRANT_KEY] }, context, { signal: input.signal });
+    if (result.kind !== 'environment' || typeof result.env[SOCIAL_GRANT_KEY] !== 'string') throw refusal('credential_unavailable');
+    return result.env[SOCIAL_GRANT_KEY];
+}

@@ -1012,6 +1012,21 @@ export type ActionExecutorContext = Readonly<{
     retained?: Readonly<{ bodyVersion: number; opened: (artifactId: string, bytes: Uint8Array) => void }>;
     consume?: (destination: Readonly<{ artifactId: string; expectedRevision?: import('../../artifacts/artifactRevisionV1.js').ArtifactRevisionV1;
       uploadHandle: string }>) => Readonly<{ bytes: Uint8Array; mime: string }> | undefined;
+    /** In-process scheduled-media custody; only the sealed result reaches the plugin. */
+    scheduledMediaHandoff?: Readonly<{
+      request: Readonly<{ requesterAccountId: string; teamId: string | null; scheduledPostId: string; scheduledAt: number;
+        provider: string; artifactId: string;
+        revision: Readonly<{ headerVersion: number; bodyVersion: number }> }>;
+      prepared: (handoff: import('../../automations/automationApiV3.js').AutomationCloudGrowthMediaHandoff) => void;
+    }>;
+  }>;
+  /** Private in-process Social post body; Action input and result carry metadata only. */
+  cloudSocialPost?: Readonly<{
+    value?: import('../../json/strictJsonValue.js').JsonValue;
+    opened?: (row: Readonly<{ value: import('../../json/strictJsonValue.js').JsonValue; revision: number }> | null) => void;
+    openedPage?: (page: Readonly<{ rows: readonly Readonly<{
+      value: import('../../json/strictJsonValue.js').JsonValue; revision: number;
+    }>[]; nextAfterId?: string }>) => void;
   }>;
   /** Host-captured authenticated Workflow operand; never accepted from public Action context. */
   workflowPreparation?: import('../externalActionApi.js').ExternalActionWorkflowPreparationV1;
@@ -4179,6 +4194,12 @@ export type ActionExecutorDeps = Readonly<{
 
   /** Ordinary Account content; authenticated storage and workspace copying remain host-owned. */
   artifactAction?: (args: ArtifactHostActionInvocationV1 & Readonly<{
+    context: ActionExecutorContext;
+    signal?: AbortSignal;
+  }>) => Promise<unknown>;
+  cloudSocialPostAction?: (args: Readonly<{
+    actionId: import('../../growth/socialScheduledPostActionsV1.js').SocialScheduledPostActionIdV1;
+    input: unknown;
     context: ActionExecutorContext;
     signal?: AbortSignal;
   }>) => Promise<unknown>;

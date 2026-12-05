@@ -3,7 +3,6 @@ import { defineAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
-import { isPluginCollectionSchemaWideningV1, normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import * as social from './manifest.js';
 import { closed, jsonValue, parts, scheduledPosts, text, timestamp } from './postRecords.js';
 
@@ -17,7 +16,7 @@ describe('Social contribution', () => {
         expect(social.manifest.contributes.workflows?.map(workflow => workflow.id)).toContain('social-timed-auto-plug');
     });
 
-    it('widens the Gate 1 Collection in place so retained posts keep their payload and revision', () => {
+    it('migrates retained scheduled posts to the Cloud-capable row without changing their content', () => {
         const previous = defineAccountCollection({
             id: 'scheduled-posts', schemaVersion: 1, rowIdField: 'id', identityFields: ['id'], serverReadable: ['id'], indexes: [],
             schema: defineProtocolObject({
@@ -25,12 +24,12 @@ describe('Social contribution', () => {
                 automationId: defineProtocolUnion([text, defineProtocolLiteral(null)]), outcome: jsonValue,
             }, closed),
         });
-        const pluginId = social.manifest.id;
-        const retained = social.plugin.manifest.contributes.accountCollections!.find(item => item.id === previous.id)!;
-        const source = normalizePluginAccountCollectionContractV1({ pluginId, contribution: { ...retained, schema: previous.schema.jsonSchema } });
-        const target = normalizePluginAccountCollectionContractV1({ pluginId, contribution: retained });
-        expect(scheduledPosts.schemaVersion).toBe(previous.schemaVersion);
-        expect(isPluginCollectionSchemaWideningV1({ source, target })).toBe(true);
+        expect(scheduledPosts.schemaVersion).toBe(2);
+        expect(scheduledPosts.readableSchemaVersions).toContain(previous.schemaVersion);
+        expect(scheduledPosts.migrations[0]).toMatchObject({ fromSchemaVersion: 1, toSchemaVersion: 2 });
+        const oldRow = previous.schema.parse({ id: 'post-1', account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'alice' },
+            parts: [{ text: 'Retained' }], scheduledAt: 2000, automationId: 'automation-1', outcome: null });
+        expect(scheduledPosts.schema.parse(scheduledPosts.migrations[0]!.migrate(oldRow))).toEqual(oldRow);
     });
 
     it('registers a single credential operand and one scheduled workflow step', () => {

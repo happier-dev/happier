@@ -272,6 +272,7 @@ import { createUiPendingEditAction } from './pendingEdit';
 import { createUiPendingSendNowAction } from './pendingSendNow';
 import { readRequesterSessionSpawnDisposition, resolveRequesterSessionSpawnDisposition } from './requesterSessionSpawnPreparation';
 import { createUiArtifactAction, type ArtifactViewCapture } from './artifactActionDeps';
+import { createUiCloudSocialPostAction } from './cloudSocialPostActionDeps';
 import type { ArtifactViewRead } from '@/sync/engine/artifacts/syncArtifacts';
 import { createUiArtifactPublicLinkDelivery } from './artifactPublicLinkDelivery';
 import { createUiBotTemplateAction, readUiOwnedSessionForAction } from './botTemplateActionDeps';
@@ -1752,6 +1753,8 @@ function deferActionPort<T>(create: () => T): () => T {
       onArtifactSignedInLinkOpened: opts?.onArtifactSignedInLinkOpened, artifactView: opts?.artifactView,
       hostedArtifactBinary: opts?.hostedArtifactBinary })
     : undefined);
+  const readCloudSocialPostAction = deferActionPort(() => accountContext
+    ? createUiCloudSocialPostAction(accountContext) : undefined);
   const readThemeAction = deferActionPort(() => accountContext ? createThemeActionExecute({
     customCss: {
       read: async () => (await accountContext.readSettings()).customThemeCss,
@@ -2467,6 +2470,7 @@ function deferActionPort<T>(create: () => T): () => T {
       ? await executeMachineOwnedAction({ actionId: args.actionId, input: args.input, context: args.context })
       : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' },
     get artifactAction() { return readArtifactAction(); },
+    get cloudSocialPostAction() { return readCloudSocialPostAction(); },
     get botTemplateAction() { return readBotTemplateAction?.(); },
     get prepareBotTemplateInstantiation() { const action = readBotTemplateAction?.(); return action && (request => action.prepareInstantiation(request)); },
     get prepareBotTemplateUpdate() { const action = readBotTemplateAction?.(); return action && (request => action.prepareUpdate(request)); },

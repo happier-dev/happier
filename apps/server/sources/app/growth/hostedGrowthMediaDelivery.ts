@@ -2,14 +2,15 @@ import { SESSION_DATA_KEY_BYTES } from '@happier-dev/protocol/crypto/sessionData
 import { decodeBase64, encodeBase64 } from 'privacy-kit';
 import { z } from 'zod';
 
-import { readArtifactBlob } from '@/app/artifacts/artifactBlobService';
+import { readAdmittedScheduledArtifactBlob } from '@/app/artifacts/scheduledArtifactBlobCustody';
+import { activeScheduledAutomationOccurrenceWhere } from '@/app/automations/automationRunClaimEligibility';
 import { resolveConfiguredPublicServerUrl } from '@/app/serverUrls/effectiveServerUrls';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { db } from '@/storage/db';
 import {
     admittedGrowthMediaSchema,
-    areGrowthMediaDeliveryLimitsValid,
     createGrowthMediaDelivery,
+    readConfiguredGrowthMediaDeliveryLimits,
     type AdmittedGrowthMedia,
     type GrowthMediaDelivery,
 } from './growthMediaDelivery';
@@ -36,13 +37,8 @@ async function revokeGrant(key: string): Promise<void> {
 function createHostedGrowthMediaDelivery(env: NodeJS.ProcessEnv) {
     const publicUrl = resolveConfiguredPublicServerUrl(env);
     const origin = publicUrl ? new URL(publicUrl) : null;
-    const limits = {
-        maxStoredBytes: Number(env.HAPPIER_GROWTH_MEDIA_MAX_STORED_BYTES),
-        maxPlaintextBytes: Number(env.HAPPIER_GROWTH_MEDIA_MAX_PLAINTEXT_BYTES),
-        concurrentBodies: Number(env.HAPPIER_GROWTH_MEDIA_CONCURRENT_BODIES),
-        requestsPerGrant: Number(env.HAPPIER_GROWTH_MEDIA_REQUESTS_PER_GRANT),
-    };
-    if (origin?.protocol !== 'https:' || origin.pathname !== '/' || !areGrowthMediaDeliveryLimitsValid(limits)) return null;
+    const limits = readConfiguredGrowthMediaDeliveryLimits(env);
+    if (origin?.protocol !== 'https:' || origin.pathname !== '/' || !limits) return null;
 
     const issued = new WeakMap<AbortSignal, Set<string>>();
     const delivery = createGrowthMediaDelivery<HostedMedia>({
@@ -76,18 +72,22 @@ function createHostedGrowthMediaDelivery(env: NodeJS.ProcessEnv) {
                 const decrypted = decryptString(grantKeyPath(key), decodeBase64(sealed));
                 if (!decrypted) return { status: 404 };
                 const media = sealedMediaSchema.parse(JSON.parse(decrypted));
+                const active = await db.automationRun.findFirst({
+                    where: activeScheduledAutomationOccurrenceWhere(media.binding, now),
+                    select: { id: true },
+                });
+                if (!active) return { status: 404 };
                 return { status: 200, media: { ...media, key: decodeBase64(media.key) } };
             }
         },
         async open({ binding, key }) {
-            const result = await readArtifactBlob({
-                actorAccountId: binding.requesterAccountId,
+            const result = await readAdmittedScheduledArtifactBlob({
+                ownerAccountId: binding.ownerAccountId,
                 artifactId: binding.artifactId,
                 blobId: binding.blobId,
-                bodyVersion: binding.revision,
+                revision: binding.revision,
             });
-            if (!result.ok || result.value.content.t !== 'encrypted') return null;
-            return { key, ciphertext: decodeBase64(result.value.content.c) };
+            return result.ok ? { key, ciphertext: result.ciphertext } : null;
         },
     });
 
@@ -96,6 +96,11 @@ function createHostedGrowthMediaDelivery(env: NodeJS.ProcessEnv) {
         async issueGrowthMediaDeliveryGrant({ media, key, signal, occurrenceSignal }: AdmittedJobMedia) {
             const lifetime = AbortSignal.any([signal, occurrenceSignal]);
             if (key.byteLength !== SESSION_DATA_KEY_BYTES || lifetime.aborted) return null;
+            const active = await db.automationRun.findFirst({
+                where: activeScheduledAutomationOccurrenceWhere(media.binding, new Date()),
+                select: { id: true },
+            });
+            if (!active) return null;
             const { artifactId, revision, blobId } = media.binding;
             const identity = JSON.stringify([artifactId, revision, blobId]);
             const blobs = issued.get(occurrenceSignal) ?? new Set<string>();

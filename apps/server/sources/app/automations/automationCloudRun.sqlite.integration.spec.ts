@@ -1,0 +1,244 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+
+import { createHostedGrowthStore } from '@/app/growth/growthStore';
+import { db } from '@/storage/db';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+
+import { runAutomationScheduleWorkerPass } from './automationScheduleWorker';
+import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudAutomationRun, startCloudAutomationRun,
+    settleCloudAutomationRun } from './automationCloudClaimService';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { automationRoutes } from '@/app/api/routes/automations/automationRoutes';
+import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { reconcileAutomationDefinition } from './automationCrudService';
+
+describe('Cloud Automation occurrence', () => {
+    let harness: LightSqliteHarness;
+
+    beforeAll(async () => {
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-cloud-automation-',
+            env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' }, initEncrypt: true });
+    }, 120_000);
+
+    afterEach(async () => {
+        harness.resetEnv();
+        await harness.resetDbTables([
+            () => db.accountChange.deleteMany(),
+            () => db.automationRunEvent.deleteMany(),
+            () => db.automationRun.deleteMany(),
+            () => db.automation.deleteMany(),
+            () => db.account.deleteMany(),
+        ]);
+    });
+
+    afterAll(async () => {
+        await harness.close();
+    });
+
+    it('admits a due Cloud site with zero Machines and freezes the exact job target on the Run', async () => {
+        const now = new Date();
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const siteId = randomUUID();
+        const scheduledPostId = randomUUID();
+        await createHostedGrowthStore(account.id).createPlacement(siteId, { kind: 'cloud' });
+        const automation = await db.automation.create({
+            data: {
+                accountId: account.id,
+                name: 'Cloud social post',
+                templateCiphertext: 'opaque-site-definition',
+                templateVersion: 1,
+                cloudSiteId: siteId,
+                cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
+                triggers: { create: {
+                    kind: 'schedule', enabled: true, scheduleKind: 'once',
+                    scheduledAt: new Date(now.getTime() - 1_000),
+                    nextRunAt: new Date(now.getTime() - 1_000),
+                } },
+            },
+        });
+
+        const pass = await runAutomationScheduleWorkerPass({ now });
+
+        expect(pass.failed).toBe(false);
+        expect(pass.progressed).toBe(true);
+        const runs = await db.automationRun.findMany({
+            where: { automationId: automation.id },
+            select: { state: true, cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true,
+                assignments: { select: { machineId: true } } },
+        });
+        expect(runs).toEqual([{ state: 'queued', cloudSiteId: siteId, cloudJobKind: 'social_publish',
+            cloudScheduledPostId: scheduledPostId, assignments: [] }]);
+    });
+
+    it('claims and settles the same Cloud Run with a worker lease', async () => {
+        const now = new Date();
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const siteId = randomUUID();
+        const scheduledPostId = randomUUID();
+        await createHostedGrowthStore(account.id).createPlacement(siteId, { kind: 'cloud' });
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: 'Cloud social post', templateCiphertext: 'opaque-site-definition',
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: new Date(now.getTime() - 1_000), nextRunAt: new Date(now.getTime() - 1_000) } },
+        } });
+        await runAutomationScheduleWorkerPass({ now });
+        const workerId = randomUUID();
+        const claimed = await claimNextCloudAutomationRun({ workerId });
+        expect(claimed).toMatchObject({ automationId: automation.id, requesterAccountId: account.id,
+            siteId, jobKind: 'social_publish', scheduledPostId, mediaHandoffs: [], attempt: 1 });
+        expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+        expect(await heartbeatCloudAutomationRun({ runId: claimed!.runId, workerId, attempt: 1 })).toBe(true);
+        await db.automationRun.update({ where: { id: claimed!.runId },
+            data: { leaseExpiresAt: new Date(Date.now() + 2_000) } });
+        expect(await startCloudAutomationRun({ runId: claimed!.runId, workerId, attempt: 1 })).toBe(true);
+        const startedLease = await db.automationRun.findUniqueOrThrow({ where: { id: claimed!.runId },
+            select: { leaseExpiresAt: true } });
+        expect(startedLease.leaseExpiresAt!.getTime()).toBeGreaterThan(Date.now() + CLOUD_AUTOMATION_LEASE_MS / 2);
+        expect(await settleCloudAutomationRun({ runId: claimed!.runId, workerId, attempt: 1,
+            outcome: { kind: 'succeeded' } })).toBe(true);
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: claimed!.runId }, select: { state: true } }))
+            .toEqual({ state: 'succeeded' });
+    });
+
+    it('never retries a Social provider effect after the running lease expires', async () => {
+        const now = new Date();
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const siteId = randomUUID();
+        const scheduledPostId = randomUUID();
+        await createHostedGrowthStore(account.id).createPlacement(siteId, { kind: 'cloud' });
+        await db.automation.create({ data: {
+            accountId: account.id, name: 'Cloud social post', templateCiphertext: 'opaque-site-definition',
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish',
+            cloudScheduledPostId: scheduledPostId,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: new Date(now.getTime() - 1_000), nextRunAt: new Date(now.getTime() - 1_000) } },
+        } });
+        await runAutomationScheduleWorkerPass({ now });
+        const workerId = randomUUID();
+        const claim = await claimNextCloudAutomationRun({ workerId });
+        expect(claim?.scheduledPostId).toBe(scheduledPostId);
+        expect(await startCloudAutomationRun({ runId: claim!.runId, workerId, attempt: claim!.attempt })).toBe(true);
+        await db.automationRun.update({ where: { id: claim!.runId },
+            data: { leaseExpiresAt: new Date(Date.now() - 1) } });
+        expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: claim!.runId },
+            select: { state: true, errorCode: true } }))
+            .toEqual({ state: 'outcome_uncertain', errorCode: 'cloud_effect_outcome_unknown' });
+    });
+
+    it('recovers a final sealed Social receipt after a worker stops before Run settlement', async () => {
+        const now = new Date();
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const siteId = randomUUID();
+        const scheduledPostId = randomUUID();
+        const store = createHostedGrowthStore(account.id);
+        await store.createPlacement(siteId, { kind: 'cloud' });
+        const due = new Date(now.getTime() - 1_000);
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: 'Cloud social post', templateCiphertext: 'opaque-site-definition',
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: due, nextRunAt: due } },
+        } });
+        const saved = { id: scheduledPostId, siteId,
+            account: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'pub-1' },
+            parts: [{ text: 'Sent already' }], scheduledAt: due.getTime(), automationId: automation.id,
+            outcome: null, cloudCredential: { resourceId: 'secret-1', revision: 1 } };
+        expect(await store.createScheduledSocialPost(saved)).toMatchObject({ ok: true, revision: 1 });
+        await runAutomationScheduleWorkerPass({ now });
+        const workerId = randomUUID();
+        const claim = await claimNextCloudAutomationRun({ workerId });
+        expect(claim?.scheduledPostId).toBe(scheduledPostId);
+        expect(await startCloudAutomationRun({ runId: claim!.runId, workerId, attempt: claim!.attempt })).toBe(true);
+        expect(await store.putScheduledSocialPost({ ...saved,
+            outcome: { status: 'published', posts: [], publishedAt: Date.now() } }, 1)).toMatchObject({ ok: true });
+        await db.automationRun.update({ where: { id: claim!.runId },
+            data: { leaseExpiresAt: new Date(Date.now() - 1) } });
+        expect(await claimNextCloudAutomationRun({ workerId: randomUUID() })).toBeNull();
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: claim!.runId },
+            select: { state: true, errorCode: true, attempt: true } }))
+            .toEqual({ state: 'succeeded', errorCode: null, attempt: 1 });
+    });
+
+    it('refuses a stale worker start after requester cancellation', async () => {
+        const now = new Date();
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const siteId = randomUUID();
+        const scheduledPostId = randomUUID();
+        await createHostedGrowthStore(account.id).createPlacement(siteId, { kind: 'cloud' });
+        await db.automation.create({ data: {
+            accountId: account.id, name: 'Cloud social post', templateCiphertext: 'opaque-site-definition',
+            templateVersion: 1, cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: scheduledPostId,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: new Date(now.getTime() - 1_000), nextRunAt: new Date(now.getTime() - 1_000) } },
+        } });
+        await runAutomationScheduleWorkerPass({ now });
+        const workerId = randomUUID();
+        const claim = await claimNextCloudAutomationRun({ workerId });
+        expect(claim).not.toBeNull();
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const response = await app.inject({ method: 'POST',
+                url: `/v3/automations/runs/${claim!.runId}/cancel`,
+                headers: { 'x-test-user-id': account.id } });
+            expect(response.statusCode, response.body).toBe(200);
+        });
+        expect(await startCloudAutomationRun({ runId: claim!.runId, workerId, attempt: claim!.attempt })).toBe(false);
+        expect(await heartbeatCloudAutomationRun({ runId: claim!.runId, workerId, attempt: claim!.attempt })).toBe(false);
+    });
+
+    it('uses Cloud-specific due and lease indexes for worker scans', async () => {
+        const due = await db.$queryRawUnsafe<Array<{ detail: string }>>(
+            "EXPLAIN QUERY PLAN SELECT id FROM AutomationRun WHERE cloudJobKind = 'social_publish' AND state = 'queued' ORDER BY dueAt, id LIMIT 1",
+        );
+        const lease = await db.$queryRawUnsafe<Array<{ detail: string }>>(
+            "EXPLAIN QUERY PLAN SELECT id FROM AutomationRun WHERE cloudJobKind = 'social_publish' AND state IN ('claimed','running') AND leaseExpiresAt <= CURRENT_TIMESTAMP ORDER BY leaseExpiresAt, id LIMIT 1",
+        );
+        expect(due.map(row => row.detail).join(' ')).toContain('AutomationRun_cloud_due_idx');
+        expect(lease.map(row => row.detail).join(' ')).toContain('AutomationRun_cloud_lease_idx');
+    });
+
+    it('atomically invalidates a claimed occurrence when the Cloud schedule and target are edited', async () => {
+        const now = new Date();
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const siteId = randomUUID();
+        const firstPostId = randomUUID();
+        const nextPostId = randomUUID();
+        await createHostedGrowthStore(account.id).createPlacement(siteId, { kind: 'cloud' });
+        const definition = JSON.stringify(AutomationStoredWorkflowDefinitionRecipeV2Schema.parse({
+            v: 2, templateVersion: 1, triggerEvidence: null,
+            workflow: { t: 'plain', v: { workspace: { directory: '/repo' },
+                executionTarget: { kind: 'detached_run' } } },
+        }));
+        const automation = await db.automation.create({ data: {
+            accountId: account.id, name: 'Cloud social post', description: null,
+            templateCiphertext: definition, templateVersion: 1,
+            cloudSiteId: siteId, cloudJobKind: 'social_publish', cloudScheduledPostId: firstPostId,
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'once',
+                scheduledAt: new Date(now.getTime() - 1_000), nextRunAt: new Date(now.getTime() - 1_000) } },
+        }, include: { triggers: true } });
+        await runAutomationScheduleWorkerPass({ now });
+        const workerId = randomUUID();
+        const claim = await claimNextCloudAutomationRun({ workerId });
+        expect(claim?.scheduledPostId).toBe(firstPostId);
+        const nextScheduledAt = Date.now() + 60_000;
+        const trigger = automation.triggers[0]!;
+        await reconcileAutomationDefinition({ accountId: account.id, automationId: automation.id, input: {
+            expectedTemplateVersion: 1, name: automation.name, description: null, enabled: true,
+            assignments: [], cloudGrowth: { siteId, jobKind: 'social_publish', teamId: null,
+                scheduledPostId: nextPostId, mediaHandoffs: [] },
+            triggers: [{ kind: 'existing', triggerId: AutomationTriggerIdSchema.parse(trigger.id),
+                expectedRevision: trigger.revision, trigger: { kind: 'schedule', enabled: true,
+                    schedule: { kind: 'once', scheduledAt: nextScheduledAt } } }],
+            removedTriggers: [],
+        } });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: claim!.runId },
+            select: { state: true, cloudScheduledPostId: true } }))
+            .toEqual({ state: 'failed', cloudScheduledPostId: firstPostId });
+        expect(await startCloudAutomationRun({ runId: claim!.runId, workerId, attempt: claim!.attempt })).toBe(false);
+        expect(await db.automation.findUniqueOrThrow({ where: { id: automation.id },
+            select: { cloudScheduledPostId: true } })).toEqual({ cloudScheduledPostId: nextPostId });
+    });
+});

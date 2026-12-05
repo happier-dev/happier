@@ -1,5 +1,7 @@
+export const SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 = 'secrets.shared.hostedCredentials.list' as const;
 export const SHARED_SAVED_SECRET_ACTION_IDS_V1 = [
   'secrets.shared.list',
+  SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1,
   'secrets.shared.create',
   'secrets.shared.promote',
   'secrets.shared.grants.set',
@@ -12,6 +14,7 @@ export const SHARED_SAVED_SECRET_ACTION_IDS_V1 = [
 ] as const;
 
 export type SharedSavedSecretActionIdV1 = typeof SHARED_SAVED_SECRET_ACTION_IDS_V1[number];
+export const SHARED_SAVED_SECRET_HOME_READ_ACTION_IDS_V1 = ['secrets.shared.list', SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1] as const;
 
 /** Value-free reads the answering app performs with the person's own Home request authority. */
 export const SHARED_SAVED_SECRET_CLIENT_READ_ACTION_IDS_V1 = ['secrets.shared.disclosures.list', 'secrets.shared.recipients.list'] as const;

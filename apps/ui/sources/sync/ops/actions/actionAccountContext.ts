@@ -57,6 +57,7 @@ import { resolveHomeTarget as resolveCapturedHomeTarget, resolveHomeTargetFromDe
 import { isActionEffectResult as isEffectResult } from '@/sync/domains/scope/actionAccountScopeError';
 import { publishArtifactDeletion } from './artifactDeletionPublication';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { ScheduledMediaWorkerRecipientSchema } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { recoverBrowserApprovalClaim, retainBrowserApprovalClaim, type BrowserApprovalClaim } from './browserApprovalClaim';
 
 function artifactContentUnavailable(): Error & Readonly<{ code: 'content_unavailable' }> {
@@ -231,6 +232,9 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 _signal?: AbortSignal) => artifactUnavailable(),
             readArtifactPublicLinkResource: async (_artifactId: string, _signal?: AbortSignal,
                 _options?: Readonly<{ prepareRecipientKeys?: boolean }>): Promise<ArtifactPublicLinkKeyholdingResourceV1 | null> => artifactUnavailable(),
+            readScheduledMediaRecipient: async (_signal?: AbortSignal): Promise<Readonly<{
+                workerIdentity: string; recipientKeyId: string; publicKey: string;
+            }>> => artifactUnavailable(),
             readArtifactHtmlBundle: async (_artifactId: string, _signal?: AbortSignal): Promise<ArtifactHtmlBundleRead> => artifactUnavailable(),
             retainArtifactBinaryRead: (_artifact: DecryptedArtifact) => undefined,
             readCapturedArtifactBinary: async (_read: ArtifactBinaryReadContinuation, _signal?: AbortSignal): Promise<Uint8Array> => artifactUnavailable(),
@@ -1108,6 +1112,16 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     ...requireArtifactAccessProjection(artifact), encryptionMode: mode,
                     dataKey: mode === 'plain' ? null : artifactDataKeys.get(artifactId)?.dataKey ?? null,
                     ...(artifact.bodyVersion === undefined ? {} : { revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } }) };
+            },
+            readScheduledMediaRecipient: async (operationSignal?: AbortSignal): Promise<Readonly<{
+                workerIdentity: string; recipientKeyId: string; publicKey: string;
+            }>> => {
+                const response = await request('/v1/artifacts/scheduled-media/recipient', { method: 'GET', signal: operationSignal ?? signal });
+                assertCurrent();
+                if (!response.ok) throw Object.assign(new Error('growth_worker_recipient_unavailable'), { code: 'growth_worker_recipient_unavailable' });
+                const parsed = ScheduledMediaWorkerRecipientSchema.safeParse(await response.json());
+                if (!parsed.success) throw Object.assign(new Error('growth_worker_recipient_unavailable'), { code: 'growth_worker_recipient_unavailable' });
+                return parsed.data;
             },
             workflowArtifacts, homeHubArtifactTransport, artifactAccessGrants, encodeArtifactListCursor, listArtifacts,
             listArtifactRevisions: async (input: ArtifactActionInputV1<'artifact.revisions.list'>, operationSignal?: AbortSignal,

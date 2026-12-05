@@ -10,6 +10,8 @@ import type { ActionExecutorContext, ArtifactPublicLinkIssuedV1 } from '@happier
 import type { ArtifactSignedInLinkOpenedV1 } from '@happier-dev/protocol/actions/executor/artifactPublicLinkActions';
 import { DocEditAcceptHostInputV1Schema, DocEditDeclineInputV1Schema, type ArtifactHostActionInvocationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { createAccountArtifactStore, ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
+import { getRandomBytes } from '@/api/encryption';
+import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 import { publishArtifactFromWorkspaceFile, readArtifactWorkspaceFile, writeArtifactWorkspaceFile,
   type ArtifactWorkspaceCaller } from './publishArtifactFromWorkspaceFile';
 
@@ -55,7 +57,8 @@ export function createCliArtifactActions(params: Readonly<{
       || useRequesterEffectAuthorization ? resolveAuthorization : undefined;
     const setupReplayChild = approvedReplayActionId === PROJECT_SETUP_SET_ACTION_ID_V1
       && isProjectSetupSetChildActionIdV1(args.actionId);
-    const readAuthorization = args.actionId === 'artifact.get' && approvedReplayActionId
+    const readAuthorization = args.context.artifactBinaryTransfer?.scheduledMediaHandoff ? effectAuthorization
+      : args.actionId === 'artifact.get' && approvedReplayActionId
       && approvedReplayActionId !== args.actionId && !setupReplayChild ? undefined : effectAuthorization;
     signal?.throwIfAborted();
     try {
@@ -96,6 +99,12 @@ export function createCliArtifactActions(params: Readonly<{
         }
         case 'artifact.get': {
           const input = ArtifactActionInputSchemasV1[args.actionId].parse(args.input);
+          const handoff = args.context.artifactBinaryTransfer?.scheduledMediaHandoff;
+          if (handoff && (input.artifactId !== handoff.request.artifactId || !input.revision
+            || input.revision.headerVersion !== handoff.request.revision.headerVersion
+            || input.revision.bodyVersion !== handoff.request.revision.bodyVersion)) {
+            throw Object.assign(new Error('artifact_revision_unavailable'), { code: 'artifact_revision_unavailable' });
+          }
           const opened = args.context.artifactBinaryTransfer?.opened;
           if (opened || input.revision) {
             const result = await params.store.readRevisionContent(input.artifactId, {
@@ -105,6 +114,16 @@ export function createCliArtifactActions(params: Readonly<{
             });
             const artifact = result ? projectArtifactDocumentV1(result.artifact) : null;
             if (input.revision && !result) throw Object.assign(new Error('The exact Artifact revision is unavailable.'), { code: 'artifact_revision_unavailable' });
+            if (handoff && artifact) {
+              const resource = await params.store.readKeyholdingContent(input.artifactId, { signal,
+                ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) });
+              if (!resource) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
+              const recipient = await params.store.readScheduledMediaRecipient({ signal,
+                ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) });
+              handoff.prepared(prepareScheduledMediaKeyHandoff({ handoff,
+                accountId: args.context.externalActionExecutionAuthorization?.binding.accountId ?? args.context.runtimeAccountId ?? '',
+                artifact: { ...resource, body: artifact.body }, recipient, randomBytes: getRandomBytes }));
+            }
             if (artifact && result?.bytes) opened?.(artifact.artifactId, result.bytes);
             return { artifact };
           }

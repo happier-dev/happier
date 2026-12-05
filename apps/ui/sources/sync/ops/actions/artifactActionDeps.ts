@@ -37,6 +37,7 @@ import { exportArtifactToClient } from './artifactClientExport';
 import { createArtifactPublicLinkRequest } from '@/sync/api/artifacts/artifactPublicLinkRequest';
 import { resolvePreferredShareableServerUrl } from '@/sync/domains/server/url/shareableServerUrl';
 import type { HostedWebArtifactBinary } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
+import { prepareScheduledMediaKeyHandoff } from '@happier-dev/protocol/artifacts/scheduledMediaKeyHandoff';
 
 /** Native view custody stays local to the caller of this exact Artifact Action. */
 export type ArtifactViewCapture = Readonly<{
@@ -263,6 +264,12 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                 }
                 case 'artifact.get': {
                     const args = ArtifactActionInputSchemasV1[actionId].parse(input);
+                    const handoff = context.artifactBinaryTransfer?.scheduledMediaHandoff;
+                    if (handoff && (args.artifactId !== handoff.request.artifactId
+                        || !args.revision || args.revision.headerVersion !== handoff.request.revision.headerVersion
+                        || args.revision.bodyVersion !== handoff.request.revision.bodyVersion)) {
+                        throw Object.assign(new Error('artifact_revision_unavailable'), { code: 'artifact_revision_unavailable' });
+                    }
                     const readOnly = 'readOnly' in invocation && invocation.readOnly === true;
                     const view = options?.artifactView?.artifactId === args.artifactId ? options.artifactView : undefined;
                     const capture = options?.hostedArtifactBinary?.captureFor({ ...context, signal }, args.artifactId, !!args.revision);
@@ -282,6 +289,13 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         publicAudience: artifact.publicAudience,
                         createdAt: artifact.createdAt, updatedAt: artifact.updatedAt,
                         revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } });
+                    if (handoff) {
+                        const resource = await account.readArtifactPublicLinkResource(args.artifactId, signal, { prepareRecipientKeys: false });
+                        if (!resource) throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
+                        const recipient = await account.readScheduledMediaRecipient(signal);
+                        handoff.prepared(prepareScheduledMediaKeyHandoff({ handoff, accountId: account.accountId,
+                            artifact: { ...resource, body: document.body }, recipient, randomBytes: getRandomBytes }));
+                    }
                     if ((capture || opened) && isAddressedArtifactReadAllowedV1(document)) {
                         const read = account.retainArtifactBinaryRead(artifact);
                         capture?.(artifact, read);

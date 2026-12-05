@@ -574,14 +574,14 @@ export function startAutomationWorker(params: {
             pendingAssignmentIds.clear();
             pendingDefinitionIds.clear();
             if (!fullRead) {
-              const { assignmentsById, runLifecycleSources } = await claimClient.fetchAssignmentsByIds(params.machineId, automationIds, {
-                signal: cancellation.signal,
-                includeRunLifecycleSources: definitionIds.size > 0,
-              });
+              const [rows, sources] = await Promise.all([
+                Promise.all(automationIds.map(id => claimClient.fetchAssignment(params.machineId, id, cancellation.signal))),
+                definitionIds.size > 0 ? claimClient.fetchRunLifecycleSources(params.machineId, cancellation.signal) : undefined,
+              ]);
               if (cancellation.signal.aborted || stopped || paused) return;
               const freshnessIds: string[] = [];
-              for (const id of automationIds) {
-                const row = assignmentsById.get(id);
+              for (const [index, id] of automationIds.entries()) {
+                const row = rows[index];
                 assignments.reconcile(id, row);
                 if (!row) {
                   knownFreshnessRecipeVersions.delete(id);
@@ -592,7 +592,7 @@ export function startAutomationWorker(params: {
                   knownFreshnessRecipeVersions.set(id, row.executionRecipeVersion);
                 }
               }
-              if (runLifecycleSources) sourceObservers.replace(runLifecycleSources);
+              if (sources) sourceObservers.replace(sources);
               publishBackupFreshness(freshnessIds);
               fullRead = assignmentRefreshPending;
               continue;

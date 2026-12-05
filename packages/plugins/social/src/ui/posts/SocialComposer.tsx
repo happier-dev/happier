@@ -31,6 +31,7 @@ import {
 import { SOCIAL_PLUGIN_ID } from '../../actionIds.js';
 import { nativeProvider } from '../../providerRegistry.js';
 import type { StoredAttachment } from '../../postRecords.js';
+import type { HostedCredentialChoice } from '../surfaceData.js';
 import { fileName, ThreadPreview, type SocialNetworkMark } from './PostDetail.js';
 import {
   accountTitle,
@@ -52,6 +53,10 @@ export type SocialComposerDraft = Readonly<{
   scheduledAt: number | null;
   /** The project whose Machine sends a scheduled post; absent, scheduling needs a Session in a project. */
   project?: SocialScheduleProject;
+  /** Existing SEO site chosen for Home publication. The server verifies its current Cloud placement. */
+  siteId?: string;
+  cloudDisclosureAccepted?: true;
+  cloudCredentials?: Readonly<Record<string, Readonly<{ resourceId: string; revision: number }>>>;
   /** Verified attachments (`media/prepare` digests) that go out with the text; absent when none is attached. */
   media?: readonly StoredAttachment[];
   /** Per network (service local id), the one part's own copy, as `post-publish` and `post-schedule` take it. */
@@ -79,6 +84,7 @@ export type SocialComposerSubmission = Readonly<{
 export type SocialComposerIntents = Readonly<{
   /** Publish or schedule through the Social Actions, one per account, under the person's Approval settings. */
   submit: (draft: SocialComposerDraft) => Promise<SocialComposerSubmission>;
+  requestCloudCredentials?: () => void;
   /** Start a Session that renders a branded graphic or carousel through Happier Design for this draft. */
   designVisual: (draft: SocialComposerDraft) => void;
   /** Choose already-rendered image Artifacts to attach; absent, the Composer offers no attach control. */
@@ -102,6 +108,8 @@ export type SocialComposerProps = Readonly<{
   initialMedia?: readonly StoredAttachment[];
   /** Projects a scheduled post can be sent from; empty, scheduling is handed to a Session. */
   projects?: readonly SocialScheduleProject[];
+  sites?: readonly Readonly<{ id: string; displayName: string }>[];
+  cloudCredentials?: Readonly<Record<string, readonly HostedCredentialChoice[]>>;
 }>;
 
 function mediaKind(attachment: StoredAttachment): string {
@@ -204,7 +212,12 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
   const [overrideDrafts, setOverrideDrafts] = useState<Readonly<Record<string, OverrideDraft>>>({});
   const projects = props.projects ?? [];
   const [projectId, setProjectId] = useState<string | null>(null);
+  const [sendFrom, setSendFrom] = useState<'machine' | 'cloud'>('machine');
+  const [siteId, setSiteId] = useState<string | null>(null);
+  const [cloudDisclosureAccepted, setCloudDisclosureAccepted] = useState(false);
+  const [selectedCredentials, setSelectedCredentials] = useState<Readonly<Record<string, string>>>({});
   const project = projects.find((entry) => projectKey(entry) === projectId) ?? projects[0];
+  const cloudSite = props.sites?.find(site => site.id === siteId) ?? props.sites?.[0];
   // A project file is read from the chosen project; without one only Artifacts are reachable.
   const source = project ? chosenSource : 'artifact';
   const projectOptions = projects.map((entry) => ({ value: projectKey(entry), label: entry.directory }));
@@ -227,6 +240,12 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     (target) =>
       selected.includes(targetKey(target.account)) && !settled.has(targetKey(target.account)) && !target.account.reconnectRequired,
   );
+  const chosenCredentials: Record<string, { resourceId: string; revision: number }> = {};
+  for (const target of chosen) {
+    const key = targetKey(target.account);
+    const selected = props.cloudCredentials?.[key]?.find(candidate => candidate.resourceId === selectedCredentials[key]);
+    if (selected) chosenCredentials[key] = { resourceId: selected.resourceId, revision: selected.revision };
+  }
   const networks = [...new Set(chosen.map((target) => target.account.network))];
   const sentOverrides = networkOverrides(overrideDrafts, networks);
   const linkNeeded = chosen.some((target) => target.needsPublicMediaLink);
@@ -250,6 +269,8 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
       : {}),
     scheduledAt,
     ...(scheduledAt !== null && project ? { project } : {}),
+    ...(scheduledAt !== null && sendFrom === 'cloud' && cloudSite && cloudDisclosureAccepted
+      ? { siteId: cloudSite.id, cloudDisclosureAccepted: true as const, cloudCredentials: chosenCredentials } : {}),
     ...(media.length > 0 ? { media: media.map(sentMedia) } : {}),
     ...(Object.keys(sentOverrides).length > 0
       ? { overridesByNetwork: Object.fromEntries(Object.entries(sentOverrides).map(([network, override]) => [network, [override] as const])) }
@@ -282,10 +303,17 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
     over.length === 0 &&
     !missingRequirement &&
     unlinked.length === 0 &&
+    (when !== 'schedule' || sendFrom !== 'cloud' || project !== undefined) &&
+    (when !== 'schedule' || sendFrom !== 'cloud' || (cloudSite !== undefined && cloudDisclosureAccepted &&
+      chosen.every(target => nativeProvider(target.account.network)?.cloudEligible === true) &&
+      chosen.every(target => chosenCredentials[targetKey(target.account)] !== undefined) &&
+      media.every(attachment => attachment.artifactId && attachment.artifactRevision))) &&
     (when === 'now' || scheduledAt !== null);
   const hint =
     chosen.length === 0
       ? (settled.size === 0 ? t('plugins.social.compose.hint.none', 'Choose at least one account') : null)
+      : when === 'schedule' && sendFrom === 'cloud' && project === undefined
+        ? t('plugins.social.compose.hint.project', 'Choose a Machine project to prepare this scheduled post.')
       : missingRequirement
         ? t('plugins.social.compose.hint.requirements', 'Deselect accounts whose requirements this draft does not meet.')
         : over.length > 0
@@ -646,10 +674,62 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             }}
           />
         ) : null}
+        {when === 'schedule' && props.sites?.length ? (
+          <Select
+            label={t('plugins.social.compose.delivery', 'Scheduled delivery')}
+            presentation="menu"
+            options={[{ value: 'machine', label: t('plugins.social.compose.delivery.machine', 'From a Machine') },
+              { value: 'cloud', label: t('plugins.social.compose.delivery.cloud', 'From Home (Cloud)' ) }]}
+            value={sendFrom}
+            onChange={value => { if (value === 'machine' || value === 'cloud') {
+              setSendFrom(value);
+              if (value === 'cloud') props.intents.requestCloudCredentials?.();
+            } }}
+            testID="social.compose.delivery"
+          />
+        ) : null}
+        {when === 'schedule' && sendFrom === 'cloud' && cloudSite ? (
+          <Stack gap="xsmall" testID="social.compose.cloud">
+            <Select
+              label={t('plugins.social.compose.cloud.site', 'Site')}
+              presentation="menu"
+              options={(props.sites ?? []).map(site => ({ value: site.id, label: site.displayName }))}
+              value={cloudSite.id}
+              onChange={value => { if (typeof value === 'string') setSiteId(value); }}
+              testID="social.compose.cloud.site"
+            />
+            <Toggle
+              label={t('plugins.social.compose.cloud.disclosure', 'Allow Home to read this scheduled post, its media, and the consented publishing credential')}
+              value={cloudDisclosureAccepted}
+              onChange={setCloudDisclosureAccepted}
+              testID="social.compose.cloud.disclosure"
+            />
+            {chosen.map(target => {
+              const key = targetKey(target.account);
+              const choices = props.cloudCredentials?.[key] ?? [];
+              return choices.length === 0 ? (
+                <Text key={key} variant="meta" tone="warning"
+                  value={t('plugins.social.compose.cloud.credentialMissing', 'Allow a Home publishing credential in Settings for {account}.',
+                    { account: accountTitle(target.account) })} />
+              ) : (
+                <Select key={key}
+                  label={t('plugins.social.compose.cloud.credential', 'Home credential for {account}',
+                    { account: accountTitle(target.account) })}
+                  presentation="menu"
+                  options={choices.map(choice => ({ value: choice.resourceId,
+                    label: choice.source === 'standalone' ? `${choice.displayName} · standalone Home credential` : choice.displayName }))}
+                  value={selectedCredentials[key] ?? ''}
+                  onChange={value => { if (typeof value === 'string') setSelectedCredentials(current => ({ ...current, [key]: value })); }}
+                  testID={`social.compose.cloud.credential.${key}`}
+                />
+              );
+            })}
+          </Stack>
+        ) : null}
         {when === 'schedule' && project ? (
           <Stack gap="xsmall" testID="social.compose.project">
             <Select
-              label={t('plugins.social.compose.project', 'Send from')}
+              label={sendFrom === 'cloud' ? t('plugins.social.compose.project.prepare', 'Prepare from') : t('plugins.social.compose.project', 'Send from')}
               presentation="menu"
               options={projectOptions}
               value={projectKey(project)}
@@ -661,10 +741,9 @@ export function SocialComposer(props: SocialComposerProps): ReactElement {
             <Text
               variant="meta"
               tone="secondary"
-              value={t(
-                'plugins.social.compose.project.description',
-                'That project\u2019s Machine sends the post, so it needs to be online at that time.',
-              )}
+              value={sendFrom === 'cloud'
+                ? t('plugins.social.compose.project.cloudDescription', 'This project prepares the post. Home publishes it at the scheduled time.')
+                : t('plugins.social.compose.project.description', 'That project\u2019s Machine sends the post, so it needs to be online at that time.')}
             />
           </Stack>
         ) : null}

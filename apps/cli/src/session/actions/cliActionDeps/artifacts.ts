@@ -44,8 +44,12 @@ export function createCliArtifactsActionDeps(
     artifactAction: async (args) => {
       const authorization = args.context.externalActionExecutionAuthorization;
       const setupDecision = authorization?.binding.actionId === PROJECT_SETUP_SET_ACTION_ID_V1;
-      const requesterStore = setupDecision ? readRequesterDeploymentArtifactStore(authorization) : null;
+      const handoff = args.context.artifactBinaryTransfer?.scheduledMediaHandoff;
+      const requesterStore = setupDecision || handoff && authorization?.binding.accountId === handoff.request.requesterAccountId
+        ? readRequesterDeploymentArtifactStore(authorization) : null;
       if (setupDecision && !requesterStore) return { ok: false, errorCode: 'project_requester_authority_unavailable', error: 'project_requester_authority_unavailable' };
+      if (handoff && handoff.request.requesterAccountId !== homeAccountId && !requesterStore)
+        return { ok: false, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
       const store = requesterStore ?? roleArtifactStore;
       if (!store) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       // The captured content owner also supplies new revision attribution.

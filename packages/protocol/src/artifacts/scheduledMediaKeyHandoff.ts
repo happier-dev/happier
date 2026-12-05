@@ -1,0 +1,76 @@
+import type { ActionExecutorContext } from '../actions/executor/types.js';
+import { ArtifactBlobReferenceV1Schema } from './artifactBinaryV1.js';
+import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
+import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
+import { sealEncryptedDataKeyEnvelopeV1 } from '../crypto/encryptedDataKeyEnvelopeV1.js';
+import { AutomationCloudGrowthMediaHandoffSchema } from '../automations/automationApiV3.js';
+import { hmac } from '@noble/hashes/hmac';
+import { sha256 } from '@noble/hashes/sha2';
+import { z } from '../zodRuntimePolicy.js';
+
+export const ScheduledMediaWorkerRecipientSchema = z.strictObject({
+  workerIdentity: z.literal('growth_worker'), recipientKeyId: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
+  publicKey: z.string().check(z.minLength(1)),
+});
+
+export const ScheduledArtifactKeyHandoffSchema = AutomationCloudGrowthMediaHandoffSchema;
+export type ScheduledArtifactKeyHandoff = import('../automations/automationApiV3.js').AutomationCloudGrowthMediaHandoff;
+export type ScheduledArtifactBinding = ScheduledArtifactKeyHandoff['binding'];
+
+const bindingBytes = (binding: ScheduledArtifactBinding) => new TextEncoder().encode(JSON.stringify([
+  'happier/social/scheduled-artifact/v1', binding.requesterAccountId, binding.teamId,
+  binding.scheduledPostId, binding.scheduledAt, binding.artifactId, binding.revision,
+  binding.blobId, binding.recipientKeyId, binding.provider,
+]));
+
+export function computeScheduledArtifactBindingTag(dataKey: Uint8Array, binding: ScheduledArtifactBinding): string {
+  return encodeBase64(hmac(sha256, dataKey, bindingBytes(binding)));
+}
+
+export function verifyScheduledArtifactBindingTag(dataKey: Uint8Array, binding: ScheduledArtifactBinding, bindingTag: string): boolean {
+  let actual: Uint8Array;
+  try { actual = decodeBase64(bindingTag); }
+  catch { return false; }
+  const expected = hmac(sha256, dataKey, bindingBytes(binding));
+  if (actual.byteLength !== expected.byteLength) return false;
+  let difference = 0;
+  for (let i = 0; i < expected.byteLength; i++) difference |= actual[i]! ^ expected[i]!;
+  return difference === 0;
+}
+
+type Handoff = NonNullable<NonNullable<ActionExecutorContext['artifactBinaryTransfer']>['scheduledMediaHandoff']>;
+
+/** Host-only preparation. The Artifact read and Home recipient response are the two input authorities. */
+export function prepareScheduledMediaKeyHandoff(input: Readonly<{
+  handoff: Handoff;
+  accountId: string;
+  artifact: Readonly<{ artifactId: string; body: unknown; revision?: Readonly<{ headerVersion: number; bodyVersion: number }>;
+    encryptionMode: 'plain' | 'e2ee'; dataKey: Uint8Array | null }>;
+  recipient: Readonly<{ workerIdentity: string; recipientKeyId: string; publicKey: string }>;
+  randomBytes: (length: number) => Uint8Array;
+}>) {
+  const { request } = input.handoff;
+  const blob = ArtifactBlobReferenceV1Schema.safeParse(input.artifact.body);
+  const dataKey = input.artifact.dataKey;
+  let publicKey: Uint8Array;
+  try { publicKey = decodeBase64(input.recipient.publicKey); }
+  catch { throw Object.assign(new Error('growth_worker_recipient_unavailable'), { code: 'growth_worker_recipient_unavailable' }); }
+  if (request.requesterAccountId !== input.accountId || request.artifactId !== input.artifact.artifactId
+    || !input.artifact.revision || request.revision.headerVersion !== input.artifact.revision.headerVersion
+    || request.revision.bodyVersion !== input.artifact.revision.bodyVersion
+    || input.artifact.encryptionMode !== 'e2ee' || !dataKey || dataKey.byteLength !== 32
+    || !blob.success || publicKey.byteLength !== 32 || input.recipient.workerIdentity !== 'growth_worker'
+    || input.recipient.recipientKeyId !== computeSha256HexDigest(publicKey)) {
+    throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
+  }
+  const binding: ScheduledArtifactBinding = { requesterAccountId: request.requesterAccountId, teamId: request.teamId,
+      scheduledPostId: request.scheduledPostId, scheduledAt: request.scheduledAt,
+      artifactId: request.artifactId, revision: request.revision.bodyVersion,
+      blobId: blob.data.blobId, recipientKeyId: input.recipient.recipientKeyId, provider: request.provider };
+  return ScheduledArtifactKeyHandoffSchema.parse({
+    binding,
+    keyEnvelope: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey,
+      recipientPublicKey: publicKey, randomBytes: input.randomBytes })),
+    bindingTag: computeScheduledArtifactBindingTag(dataKey, binding),
+  });
+}

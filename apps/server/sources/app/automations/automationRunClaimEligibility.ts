@@ -7,6 +7,27 @@ import { automationRunWithoutExecutionWhere } from './automationPersistenceSelec
 import type { AutomationRecipeFeaturePolicy } from './automationRecipeFeaturePolicy';
 import { AUTOMATION_RUN_TERMINAL_STATES } from './automationTypes';
 
+/** A vendor fetch may use only the exact, still-leased scheduled occurrence admitted for its requester. */
+export function activeScheduledAutomationOccurrenceWhere(binding: Readonly<{
+    requesterAccountId: string;
+    teamId: string | null;
+    occurrenceId: string;
+    jobId: string;
+    attempt: number;
+}>, now: Date): Prisma.AutomationRunWhereInput {
+    return {
+        id: binding.jobId,
+        accountId: binding.requesterAccountId,
+        cloudTeamId: binding.teamId,
+        occurrenceKey: binding.occurrenceId,
+        attempt: binding.attempt,
+        causeKind: 'trigger',
+        causeTriggerKind: 'schedule',
+        state: { in: ['claimed', 'running'] },
+        leaseExpiresAt: { gt: now },
+    };
+}
+
 export function runAssignmentClaimWhere(machineId: string): Prisma.AutomationRunAssignmentListRelationFilter {
     return { some: { machineId } };
 }
@@ -52,9 +73,8 @@ const activeClaimExclusionStates = Object.values(StoredAutomationRunState).filte
 
 /** Read scoped-trigger and rule occupancy together. The claim transaction re-reads
  * after taking its existing Account publication lock, before changing a Run. */
-export function automationRunClaimExclusionsCte(accountId: string, automationFilter?: string | readonly string[]): Prisma.Sql {
+export function automationRunClaimExclusionsCte(accountId: string, automationId?: string): Prisma.Sql {
     const id = workflowRunSqlIdentifier;
-    const automationIds = typeof automationFilter === 'string' ? [automationFilter] : automationFilter;
     return prismaRuntime.sql`
         admitted AS (
             SELECT r.${id('automationId')} AS rule_id, r.${id('triggerId')} AS trigger_id,
@@ -63,8 +83,7 @@ export function automationRunClaimExclusionsCte(accountId: string, automationFil
                 r.${id('workflowCustodyState')} AS custody_state
             FROM ${id('AutomationRun')} r JOIN ${id('Automation')} a ON a.${id('id')} = r.${id('automationId')}
             WHERE r.${id('accountId')} = ${accountId}
-                ${automationIds === undefined ? prismaRuntime.empty
-                    : prismaRuntime.sql`AND r.${id('automationId')} IN (${prismaRuntime.join([...automationIds])})`}
+                ${automationId === undefined ? prismaRuntime.empty : prismaRuntime.sql`AND r.${id('automationId')} = ${automationId}`}
                 AND r.${id('state')} IN (${workflowRunSqlEnumList('AutomationRunState', activeClaimExclusionStates)})
                 AND (a.${id('maxConcurrentRuns')} IS NOT NULL
                     OR (a.${id('scopeSessionId')} IS NOT NULL AND r.${id('triggerId')} IS NOT NULL))
@@ -81,7 +100,7 @@ export function automationRunClaimExclusionsCte(accountId: string, automationFil
 
 export type AutomationRunClaimEligibilityParams = Readonly<{
     accountId: string;
-    automationId?: string | readonly string[];
+    automationId?: string;
     machineId: string;
     scope?: 'session_scoped' | 'workflow' | 'execution';
     recipeFeaturePolicy: AutomationRecipeFeaturePolicy;

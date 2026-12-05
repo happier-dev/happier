@@ -39,6 +39,22 @@ function sealRawPayload(payload: unknown, resourceDataKey: Uint8Array): string {
 }
 
 describe('savedSecretResourceContentV1', () => {
+  it('stores a consented Connected Account reference without a rotating token copy', () => {
+    const referenced = {
+      v: 3 as const, name: 'Cloud Social', kind: 'token' as const,
+      source: { kind: 'qualified-connected-account' as const,
+        ref: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'profile-1' } },
+      hostedWorkerConsents: [{ service: 'always_on' as const, purpose: 'growth_x_publish' as const }],
+    };
+    const parsed = SavedSecretResourceContentV1Schema.parse(referenced);
+    expect(sealSavedSecretResourceStoredContentV1({ resourceId: 'cloud-social', mode: 'plain', content: parsed }))
+      .toMatchObject({ t: 'plain', v: referenced });
+    expect(prepareSavedSecretResourceUpdateContentV1({ resourceId: 'cloud-social', resourceMode: 'plain',
+      accountMode: 'e2ee', storedContent: { t: 'plain', v: referenced, storage: { kind: 'connectedAccount' } },
+      nextName: 'Renamed' })).toMatchObject({ mode: 'plain', content: { ...referenced, name: 'Renamed' } });
+    expect(JSON.stringify(parsed)).not.toContain('refreshToken');
+    expect(SavedSecretResourceContentV1Schema.safeParse({ ...referenced, value: 'token-copy' }).success).toBe(false);
+  });
   it('admits one passkey source at the incumbent create Action without a scalar value', () => {
     const source = { kind: 'passkey' as const, rpId: 'example.com', credentialId: 'AQID', userHandle: 'BAUG',
       privateKey: 'BwgJ', algorithm: -7 as const, signCount: 0, backupEligibility: true, backupState: true };

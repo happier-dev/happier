@@ -484,7 +484,7 @@ export async function startServer(flavor: ServerFlavor, options?: StartServerOpt
             onShutdown('home-monitor-worker', homeMonitorWorker.stop);
         }
         if (workerRoles.has('growth_worker')) {
-            const growthWorker = startGrowthWorker();
+            const growthWorker = startGrowthWorker({ redisEnabled: shouldEnableRedisAdapter });
             onShutdown('growth-worker', growthWorker.stop);
         }
         if (workerRoles.has('deployment_worker')) {

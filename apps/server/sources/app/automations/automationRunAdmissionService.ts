@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { prismaRuntime } from "@/storage/prisma";
 import { randomUUID } from "node:crypto";
 import { AutomationRunCauseSchema, type AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { AutomationRunExecutionInputV1Schema, toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
@@ -27,6 +28,10 @@ import { publishWorkflowRunMachineWakeInTx } from '@/app/workflows/workflowRunMa
 import { publishAdmittedAutomationWorkflowRunChangeTx, WorkflowRunServiceError } from "@/app/workflows/workflowRunService";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
+import { readGrowthPlacementForAdmissionInTx } from '@/app/growth/growthStore';
+import { publishHomeWorkerWake } from '@/app/workers/homeWorkerWake';
+import { isVerifiedCloudGrowthJobKind } from '@/app/growth/verifiedCloudGrowthJobs';
+import { StoredCloudMediaHandoffsSchema } from './automationCloudMediaHandoffs';
 import { admitAutomationConcurrentRunInTx } from "@/app/plans/accountPlanEntitlement";
 import { validateAutomationStoredContentEnvelopeOuterForMode } from "./automationStoredContentRead";
 import {
@@ -230,6 +235,8 @@ function findExistingRun(params: Readonly<{
 
 const automationAdmissionDefinitionSelect = {
     id: true,
+    accountId: true,
+    cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true,
     enabled: true,
     scopeSessionId: true,
     workflowDefinitionId: true,
@@ -447,16 +454,34 @@ function prepareAutomationRunAdmission(params: Readonly<{
     pausedBotSessionIds: ReadonlySet<string>;
     parsedTemplate?: ParsedAutomationTemplate;
     presetPlacement?: Readonly<{ kind: "admitted"; target: AdmittedManagedPresetTarget } | { kind: "unavailable" }>;
+    cloudPlacementReady: boolean;
 }>): PreparedAutomationRunAdmissionResult {
     const cause = params.cause;
     const automation = params.automationsById.get(params.request.automationId);
     if (!automation) return { kind: "ineligible", reason: "automationNotFound" };
     if (!automation.enabled) return { kind: "ineligible", reason: "automationDisabled" };
-    if (params.parsedTemplate !== undefined) {
+    const cloud = automation.cloudSiteId !== null;
+    if (cloud) {
+        if (!params.cloudPlacementReady) return { kind: 'ineligible', reason: 'target_unavailable' };
+        if (automation.cloudJobKind !== 'social_publish'
+            || !isVerifiedCloudGrowthJobKind(automation.cloudJobKind)
+            || !automation.cloudScheduledPostId
+            || cause.kind !== 'trigger' || cause.triggerKind !== 'schedule') {
+            return { kind: 'ineligible', reason: 'definitionInvalid' };
+        }
+        const handoffs = StoredCloudMediaHandoffsSchema.safeParse(automation.cloudMediaHandoffs ?? []);
+        if (!handoffs.success || handoffs.data.some(({ handoff }) => (
+            handoff.binding.requesterAccountId !== automation.accountId
+            || handoff.binding.teamId !== automation.cloudTeamId
+            || handoff.binding.scheduledPostId !== automation.cloudScheduledPostId
+            || handoff.binding.scheduledAt !== cause.evidence.scheduledFor
+        ))) return { kind: 'ineligible', reason: 'definitionInvalid' };
+    }
+    if (!cloud && params.parsedTemplate !== undefined) {
         if (params.parsedTemplate.kind === "observationOnly") {
             return { kind: "ineligible", reason: "observationOnly" };
         }
-    } else if (parseAutomationObservationOnlyDefinitionV1(automation.templateCiphertext) !== null) {
+    } else if (!cloud && parseAutomationObservationOnlyDefinitionV1(automation.templateCiphertext) !== null) {
         return { kind: "ineligible", reason: "observationOnly" };
     }
     const botPaused = cause.kind !== "manual" && automation.scopeSessionId !== null
@@ -490,7 +515,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
     const onTimeAssignments = presenceAtDue?.filter(item => item.presence === "present").map(item => item.assignment)
         ?? availableAssignments;
     const admittedPreset = params.presetPlacement?.kind === "admitted" ? params.presetPlacement.target : undefined;
-    const missedReason = once && onTimeAssignments.length === 0 && admittedPreset === undefined
+    const missedReason = !cloud && once && onTimeAssignments.length === 0 && admittedPreset === undefined
         ? presenceAtDue?.some(item => item.presence === "unavailable")
             ? "machine_presence_at_due_unavailable" : "machine_offline"
         : null;
@@ -513,7 +538,7 @@ function prepareAutomationRunAdmission(params: Readonly<{
     // make the already-admitted Run claimable. An empty post-policy snapshot
     // is permanently unclaimable unless an admitted preset target will acquire
     // a sandbox for this Run.
-    if (!botPaused && admissionAutomation.assignments.length === 0) {
+    if (!cloud && !botPaused && admissionAutomation.assignments.length === 0) {
         if (usePresetTarget) {
             if (admittedPreset === undefined) {
                 return { kind: "ineligible", reason: "target_unavailable" };
@@ -544,7 +569,8 @@ function prepareAutomationRunAdmission(params: Readonly<{
         }
     }
 
-    const frozen = freezeAutomationRunInput({
+    const frozen = cloud ? { kind: 'available' as const, executionInputEnvelope: null, workflowDefinitionEnvelope: null }
+        : freezeAutomationRunInput({
         definition: automation,
         cause,
         assignmentMachineIds: admissionAutomation.assignments.map((assignment) => assignment.machineId),
@@ -639,6 +665,11 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         data: {
             ...(runId !== null ? { id: runId } : {}),
             automationId: request.automationId,
+            cloudSiteId: automation.cloudSiteId,
+            cloudJobKind: automation.cloudJobKind,
+            cloudScheduledPostId: automation.cloudScheduledPostId,
+            cloudTeamId: automation.cloudTeamId,
+            cloudMediaHandoffs: automation.cloudMediaHandoffs ?? prismaRuntime.DbNull,
             automationScopeCaptured: true,
             automationScopeSessionId: automation.scopeSessionId,
             accountId: params.accountId,
@@ -717,7 +748,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
         runId: run.id, ts: request.now, type: terminal.state === "skipped" ? "run_skipped" : "run_missed",
         payload: { errorCode: terminal.errorCode },
     } });
-    if (!terminal) {
+    if (!terminal && automation.cloudSiteId === null) {
         if (presetTarget) await publishManagedPresetAcquisitionWakeInTx(params.tx, presetTarget);
         else await publishManagedRunWakeInTx(params.tx, { accountId: params.accountId, runId: run.id, cursor });
     }
@@ -726,6 +757,7 @@ async function insertPreparedAutomationRunTx(params: Readonly<{
             machineId: assignment.machineId, custodianAccountId: assignment.machine.accountId,
         })) });
     afterTx(params.tx, () => {
+        if (!terminal && automation.cloudSiteId !== null) publishHomeWorkerWake('growth');
         emitAutomationRunTransition({
             accountId: params.accountId,
             run,
@@ -994,6 +1026,12 @@ export async function admitAutomationRunsTx(params: Readonly<{
             select: automationAdmissionDefinitionSelect,
         }),
     );
+    const cloudPlacementReadyBySite = new Map<string, boolean>();
+    for (const automation of automations) {
+        if (!automation.cloudSiteId || cloudPlacementReadyBySite.has(automation.cloudSiteId)) continue;
+        const placement = await readGrowthPlacementForAdmissionInTx(params.tx, params.accountId, automation.cloudSiteId);
+        cloudPlacementReadyBySite.set(automation.cloudSiteId, placement?.placement.kind === 'cloud');
+    }
     const triggeredAutomationIds = new Set(eligibleAdmissions.flatMap(({ request, cause }) =>
         cause.kind === "manual" ? [] : [request.automationId]));
     const scopedSessionIds = [...new Set(automations.flatMap(row =>
@@ -1083,6 +1121,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
         })
         : new Map<string, Awaited<ReturnType<typeof resolveMachineAdmissionsInTx>> extends ReadonlyMap<string, infer V> ? V : never>();
     const prepared = placedAdmissions.map(({ request, cause, invocationPlacement }, index) => {
+        const cloudSiteId = automationsById.get(request.automationId)?.cloudSiteId;
         const presetTarget = workflowRecipes.get(request.automationId)?.presetTarget;
         const controllerAdmission = presetTarget?.controllerMachineId
             ? presetControllerAdmissions.get(presetTarget.controllerMachineId)
@@ -1107,6 +1146,8 @@ export async function admitAutomationRunsTx(params: Readonly<{
             pausedBotSessionIds,
             parsedTemplate: parsedTemplatesById.get(request.automationId),
             presetPlacement,
+            cloudPlacementReady: cloudSiteId !== undefined && cloudSiteId !== null
+                && cloudPlacementReadyBySite.get(cloudSiteId) === true,
         });
     });
 
