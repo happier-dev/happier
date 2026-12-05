@@ -8,6 +8,7 @@ test('a process freeze is reported once with operation context, even after the o
     const warnings = [];
     let receiveWarning;
     const warning = new Promise((resolve) => { receiveWarning = resolve; });
+    const beforeWatchMs = Date.now();
     const stop = startEventLoopFreezeWatch('daemon', (fields) => {
         warnings.push(fields);
         receiveWarning(fields);
@@ -35,6 +36,7 @@ test('a process freeze is reported once with operation context, even after the o
         assert.equal(fields.processRole, 'daemon');
         assert.deepEqual(fields.operations, ['retained_notice_scan', 'launch_prepare', 'session.spawn', 'machine.describe']);
         assert.ok(fields.maxDelayMs >= 200);
+        assert.ok(fields.sampleStartedAtMs >= beforeWatchMs && fields.sampleStartedAtMs <= Date.now() - 350);
         await delay(1_100);
         assert.equal(warnings.length, 1, 'a completed interval must not be reported again');
     } finally {

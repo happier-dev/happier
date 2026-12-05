@@ -261,7 +261,7 @@ function projectHomeFreeze(atMs, durationMs, httpRoutes, socketEvents) {
   ])];
   const operation = routes.length && events.length ? 'home_http_and_socket' :
     routes.length ? 'home_http' : events.length ? 'home_socket' : 'home_request';
-  return { atMs, module: 'event-loop-freeze', processRole: 'home', operation, maxDelayMs: durationMs,
+  return { atMs, module: 'event-loop-freeze', processRole: 'home', operation, maxDelayMs: durationMs, sampleStartedAtMs: atMs - durationMs,
     ...(operations.length ? { operations } : {}) };
 }
 
@@ -299,8 +299,22 @@ function summarizeJourneyCoverage(spans, freezes) {
   return {
     startMs, endMs, gaps, status: gaps.length ? 'INCOMPLETE' : 'NO_GAPS',
     // These are process observations in the window, not per-request causality.
-    freezes: freezes.filter(record => record.atMs >= startMs && record.atMs <= endMs),
+    freezes: freezes.filter(record => freezeSampleOverlaps(record, startMs, endMs)),
   };
+}
+
+// A freeze's report can arrive after the measured action completed. Join only
+// when the producer's actual sampling window overlaps. Earlier logs have
+// point observations because they did not carry a sample start.
+function freezeSampleOverlaps({ atMs, sampleStartedAtMs }, startMs, endMs) {
+  const validStart = Number.isFinite(sampleStartedAtMs) && sampleStartedAtMs <= atMs;
+  return atMs >= startMs && (validStart ? sampleStartedAtMs : atMs) <= endMs;
+}
+
+export function shouldIncludeLogRecord(record, startMs, endMs) {
+  return record.module === 'event-loop-freeze'
+    ? freezeSampleOverlaps(record, startMs, endMs)
+    : record.atMs >= startMs && record.atMs <= endMs;
 }
 
 export function formatJourneyGap(kind, gap) {
@@ -365,8 +379,9 @@ export function summarizeJourneyPhases(records) {
     journeys.get(key).spans.push(span);
   }
   const freezes = records.filter(record => record.module === 'event-loop-freeze' && record.maxDelayMs > JOURNEY_FREEZE_LIMIT_MS)
-    .map(({ atMs, processRole, operation, operations, maxDelayMs }) => ({
+    .map(({ atMs, processRole, operation, operations, maxDelayMs, sampleStartedAtMs }) => ({
       atMs, processRole, operation, ...(operations?.length ? { operations } : {}), maxDelayMs,
+      ...(Number.isFinite(sampleStartedAtMs) ? { sampleStartedAtMs } : {}),
     }))
     .sort((left, right) => left.atMs - right.atMs);
   return [...journeys.values()].map(journey => {
@@ -423,7 +438,8 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
               && Number.isFinite(event.maxDelayMs)) {
             const operations = Array.isArray(event.operations) ? event.operations.filter(isFreezeOperation) : [];
             records.push({ atMs, module: 'event-loop-freeze', processRole: event.processRole,
-              operation: event.operation, ...(operations.length ? { operations } : {}), maxDelayMs: event.maxDelayMs });
+              operation: event.operation, ...(operations.length ? { operations } : {}), maxDelayMs: event.maxDelayMs,
+              ...(Number.isFinite(event.sampleStartedAtMs) ? { sampleStartedAtMs: event.sampleStartedAtMs } : {}) });
             continue;
           }
           if (event.module === 'runtime-metrics' && event.msg === 'Long event-loop block' && Number.isFinite(event.durationMs)) {
@@ -478,7 +494,7 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
 
 export function summarizeLogs(input, { startMs, endMs, date } = {}) {
   const records = (typeof input === 'string' ? parseLogRecords(input, { date }) : input)
-    .filter(record => record.atMs >= startMs && record.atMs <= endMs);
+    .filter(record => shouldIncludeLogRecord(record, startMs, endMs));
   const dbPhases = records.filter(record => record.role !== 'daemon' && record.module === 'web-latency' && record.phase?.startsWith('db.'));
   const isTransactionPhase = record => record.phase === 'db.transaction' || record.phase.startsWith('db.transaction.');
   const transactions = dbPhases.filter(isTransactionPhase);

@@ -4,7 +4,7 @@ import { createInterface } from 'node:readline';
 import os from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { EventEmitter } from 'node:events';
-import { isLogRecordStart, parseLogRecords } from './analysis.mjs';
+import { isLogRecordStart, parseLogRecords, shouldIncludeLogRecord } from './analysis.mjs';
 import { isPidOwnedByStack } from '../utils/proc/ownership.mjs';
 import { startBackendCapture } from './backend-capture.mjs';
 import { readPerfStackRuntime } from './stack-runtime.mjs';
@@ -17,7 +17,7 @@ async function projectLines(lines, { path, startMs, endMs = Infinity, dateHint =
   let previousClock = '', block = '';
   const flush = () => {
     for (const record of parseLogRecords(block, { date, timezoneOffsetMinutes: new Date().getTimezoneOffset() })) {
-      if (record.atMs >= startMs && record.atMs <= endMs) onRecord({ ...record, file: path,
+      if (shouldIncludeLogRecord(record, startMs, endMs)) onRecord({ ...record, file: path,
         role: sessionLogFileName.test(basename(path)) ? 'cli' : basename(path).endsWith('-daemon.log') ? 'daemon' : 'server' });
     }
     block = '';

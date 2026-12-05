@@ -286,6 +286,17 @@ test('a runner webhook wait shows where child startup coverage is missing', () =
   assert.match(result.journeyGaps[0], /unattributed gap.*2800 ms.*environment_loaded.*runner_wait_for_webhook/);
 });
 
+test('H5 includes a later freeze report only when its measured sample overlapped the journey', () => {
+  const result = summarizeLogs([
+    '[00:00:01.000] [Session launch] Phase timing {"phase":"admitted","operationId":"launch","durationMs":0}',
+    '[00:00:01.800] [Session launch] Phase timing {"phase":"webhook","operationId":"launch","durationMs":800}',
+    '[00:00:02.000] [WARN] [Event loop] Freeze detected {"processRole":"session-host","operation":"runner_preload","maxDelayMs":650,"sampleStartedAtMs":1200}',
+    '[00:00:03.000] [WARN] [Event loop] Freeze detected {"processRole":"session-host","operation":"unrelated","maxDelayMs":700,"sampleStartedAtMs":2000}',
+    '[00:00:04.000] [WARN] [Event loop] Freeze detected {"processRole":"daemon","operation":"legacy","maxDelayMs":850}',
+  ].join('\n'), { startMs: 1000, endMs: 1800, date: '1970-01-01' });
+  assert.deepEqual(result.journeyPhases[0].freezes.map(row => row.operation), ['runner_preload']);
+});
+
 test('H5 reports operation-tagged freezes over 500 ms in the observed journey window', () => {
   const result = summarizeLogs([
     '[00:00:01.000] [Session launch] Phase timing {"phase":"admitted","operationId":"launch","durationMs":0}',

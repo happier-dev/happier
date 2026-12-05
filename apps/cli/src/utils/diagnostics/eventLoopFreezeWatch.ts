@@ -2,7 +2,13 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { clearInterval, setInterval } from 'node:timers';
 
 type ProcessRole = 'daemon' | 'session-host';
-type Freeze = Readonly<{ processRole: ProcessRole; operation: string; operations: readonly string[]; maxDelayMs: number }>;
+type Freeze = Readonly<{
+    processRole: ProcessRole;
+    operation: string;
+    operations: readonly string[];
+    maxDelayMs: number;
+    sampleStartedAtMs: number;
+}>;
 
 const sampleResolutionMs = 20;
 const reportIntervalMs = 1_000;
@@ -27,8 +33,11 @@ export function startEventLoopFreezeWatch(
     context = operations;
     const histogram = monitorEventLoopDelay({ resolution: sampleResolutionMs });
     histogram.enable();
+    let sampleStartedAtMs = Date.now();
     const interval = setInterval(() => {
         const maxDelayMs = Math.round(histogram.max / 1e6);
+        const sampleStart = sampleStartedAtMs;
+        sampleStartedAtMs = Date.now();
         histogram.reset();
         options?.onSample?.();
         const completed = operations.recentlyCompleted;
@@ -36,7 +45,7 @@ export function startEventLoopFreezeWatch(
         if (maxDelayMs < freezeThresholdMs) return;
         // These names describe work overlapping the sample. Several can be waiting on I/O.
         const observed = [...new Set([...completed, ...operations.active.keys(), ...(options?.readActiveOperations?.() ?? [])])];
-        warn({ processRole, operation: observed[0] ?? processRole, operations: observed, maxDelayMs });
+        warn({ processRole, operation: observed[0] ?? processRole, operations: observed, maxDelayMs, sampleStartedAtMs: sampleStart });
     }, reportIntervalMs);
     // The test program can also see numeric platform timer declarations.
     const intervalHandle: unknown = interval;

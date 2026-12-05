@@ -3,7 +3,7 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { compareRuns, formatJourneyGap, safeUrl, summarizeJourneyPhases, summarizeLogs, transferCounts } from './analysis.mjs';
+import { shouldIncludeLogRecord, compareRuns, formatJourneyGap, safeUrl, summarizeJourneyPhases, summarizeLogs, transferCounts } from './analysis.mjs';
 import { startCapture } from './capture.mjs';
 import { evaluateSettledHome } from './profiling.mjs';
 import { readLocalJourneyRecords, startHostObserver } from './host-snapshot.mjs';
@@ -129,7 +129,7 @@ async function journey(id, options, runtime = {}) {
     if (backendStarted && !backendProfiles) backendProfiles = await writeBackendProfileArtifacts(output, await logObserver.finishBackendProfiles());
     [hostAfter, lanesAfter] = await Promise.all([host(bracket), laneLoad()]);
     observerCleanup = await logObserver.stop();
-    const continuous = logObserver.records.filter(record => record.atMs >= bracket.startMs && record.atMs <= bracket.endMs);
+    const continuous = logObserver.records.filter(record => shouldIncludeLogRecord(record, bracket.startMs, bracket.endMs));
     hostAfter.logs = { ...hostAfter.logs, records: [...continuous, ...hostAfter.logs.records].sort((a, b) => a.atMs - b.atMs),
       observation: { status: observerCleanup.status, startMs: logObserver.readiness.initial.atMs, endMs: observerCleanup.terminal?.atMs,
         source: 'Continuous server and daemon tail plus windowed CLI phase records from surviving log files' } };
