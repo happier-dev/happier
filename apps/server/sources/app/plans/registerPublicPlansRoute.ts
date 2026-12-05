@@ -6,6 +6,7 @@ import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverF
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { resolveLimitTable } from './accountLimits';
 import { readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
+import { readPolarConfig } from '@/app/billing/polarClient';
 import { readBackupVaultConfig } from './backupVaultConfig';
 
 const PublicPlansResponseSchema = z.object({
@@ -49,10 +50,10 @@ export function registerPublicPlansRoute(app: Fastify): void {
         const voiceConfig = readVoicePacksConfig(env);
         const vaultConfig = readBackupVaultConfig(env);
         const catalogAddOns = HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns;
-        const voicePack = voiceConfig.ok && voiceConfig.config?.packs.some(pack =>
+        const voicePack = readPolarConfig(env)?.webhookSecret && voiceConfig.ok && voiceConfig.config?.packs.some(pack =>
             pack.minutes === catalogAddOns.voicePack.minutes && pack.amountMinor === catalogAddOns.voicePack.amountMinor
             && pack.currency === catalogAddOns.voicePack.currency)
-            && plans.some(plan => (plan.limits.voiceMinutesPerMonth ?? 0) > 0) ? catalogAddOns.voicePack : null;
+            ? catalogAddOns.voicePack : null;
         const backupVault = vaultConfig.ok ? catalogAddOns.backupVault.filter(offer => vaultConfig.config?.tiers.some(tier =>
             tier.storageBytes === offer.storageGb * 1_000_000_000 && tier.amountMinor === offer.amountMinor
             && tier.currency === offer.currency)) : [];
