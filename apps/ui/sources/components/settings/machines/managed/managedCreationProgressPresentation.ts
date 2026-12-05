@@ -180,8 +180,9 @@ function draftCreationSteps(
 
 /**
  * The same creation as the run surface and the composer's one short line read it (machine-pick-1204 group G): its
- * title, its observed stages in the shared step-strip shape, the typed cause with its code once it failed, and
- * "Starting {name} · 2 of 4". A Session's start reads its spawn operation; a one-off the draft still holds reads the
+ * title, its observed stages in the shared step-strip shape, the typed cause once it failed (a sentence; its code is the
+ * technical detail, so it is said once), and "Starting {name} · 2 of 4". A failed setup on a joined machine says so: the
+ * machine did start, and no Session exists yet. A Session's start reads its spawn operation; a one-off the draft still holds reads the
  * acquisition (`draftCreationSteps`). Null when there is nothing running or failed to show.
  */
 export function presentManagedCreationRun(
@@ -203,14 +204,17 @@ export function presentManagedCreationRun(
   }));
   const currentIndex = runSteps.findIndex(step => step.state === 'running' || step.state === 'failed');
   const code = progress.kind === 'failed' ? progress.code : described.operation?.error?.errorCode;
-  const cause = described.failureMessage ?? (described.failed ? t('newSession.failedToStart') : null);
+  const setupFailed = described.failed && described.setup !== undefined;
+  const cause = setupFailed ? t('managedMachines.creation.setupFailedCause')
+    : described.failureMessage ?? (described.failed ? t('newSession.failedToStart') : null);
   return {
-    title: described.failed ? t('managedMachines.creation.startFailed', { name: machineName })
+    title: setupFailed ? t('managedMachines.creation.setupFailedTitle', { name: machineName })
+      : described.failed ? t('managedMachines.creation.startFailed', { name: machineName })
       : progress.kind === 'approval' ? t('managedMachines.creation.approval', { name: machineName })
       : t('managedMachines.creation.starting', { name: machineName }),
     steps,
     activeStepStartedAtMs: runSteps.find(step => step.state === 'running')?.startedAt ?? null,
-    failure: described.failed && cause ? { cause: code ? t('errors.errorWithCode', { message: cause, code }) : cause } : null,
+    failure: described.failed && cause ? { cause, ...(code ? { details: code } : {}) } : null,
     line: described.failed ? t('managedMachines.creation.startFailedQueued')
       : currentIndex >= 0 ? t('managedMachines.creation.startingStep', { name: machineName, current: currentIndex + 1, total: steps.length })
       : t('managedMachines.creation.starting', { name: machineName }),

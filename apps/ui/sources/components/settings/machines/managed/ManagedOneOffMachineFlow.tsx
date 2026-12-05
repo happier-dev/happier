@@ -171,6 +171,7 @@ export function ManagedOneOffMachineFlow(
           : {})}
         onUse={use}
         startsSession={props.startsSession}
+        {...(props.creationScope ? { creationScope: props.creationScope } : {})}
         allowPrewarm={props.allowPrewarm}
         {...(flow
           ? {

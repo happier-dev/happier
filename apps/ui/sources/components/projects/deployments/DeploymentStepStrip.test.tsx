@@ -19,7 +19,7 @@ afterEach(() => {
   standardCleanup();
 });
 
-const { DeploymentStepStrip, formatActiveStepElapsed, formatStepDuration, normalizeCancelledSteps } = await import('./DeploymentStepStrip');
+const { DeploymentStepStrip, formatActiveStepElapsed, normalizeCancelledSteps } = await import('./DeploymentStepStrip');
 
 const STEPS: readonly DeploymentStepV1[] = [
   { id: 'clone', label: 'Clone', state: 'succeeded', durationMs: 4000 },
@@ -76,7 +76,7 @@ describe('DeploymentStepStrip on a phone (R8 D3)', () => {
       const syncTexts = screen.findByTestId('strip.sync')!
         .findAll((node) => typeof node.props?.children === 'string')
         .map((node) => node.props.children as string);
-      expect(syncTexts).toContain('4s');
+      expect(syncTexts).toContain('0:04');
       // Active running step renders m:ss ("0:52") under its label (Fix 4).
       const buildTexts = screen.findByTestId('strip.build')!
         .findAll((node) => typeof node.props?.children === 'string')
@@ -87,14 +87,10 @@ describe('DeploymentStepStrip on a phone (R8 D3)', () => {
     }
   });
 
-  it('formats short completed step durations (< 10s) as "4s"/"6s" and active/terminal or >= 10s durations as m:ss (Fix 7)', async () => {
-    expect(formatStepDuration(4_000)).toBe('4s');
-    expect(formatStepDuration(6_000)).toBe('6s');
-    expect(formatStepDuration(41_000)).toBe('0:41');
-    expect(formatStepDuration(45_000)).toBe('0:45');
-    expect(formatStepDuration(58_000)).toBe('0:58');
-    expect(formatStepDuration(62_000)).toBe('1:02');
+  it('says every step time in one tabular m:ss format, so a strip never mixes "6s" with "0:11" (UI SYSTEM ORCH F7)', async () => {
+    expect(formatActiveStepElapsed(4_000)).toBe('0:04');
     expect(formatActiveStepElapsed(41_000)).toBe('0:41');
+    expect(formatActiveStepElapsed(62_000)).toBe('1:02');
     const steps: readonly DeploymentStepV1[] = [
       { id: 'sync', label: 'Sync', state: 'succeeded', durationMs: 4_000 },
       { id: 'build', label: 'Build', state: 'failed', durationMs: 45_000 },
@@ -105,7 +101,7 @@ describe('DeploymentStepStrip on a phone (R8 D3)', () => {
       <DeploymentStepStrip variant="full" steps={steps} testID="strip" />,
     );
     try {
-      expect(screen.findByTestId('strip.sync.duration')?.props.children).toBe('4s');
+      expect(screen.findByTestId('strip.sync.duration')?.props.children).toBe('0:04');
       expect(screen.findByTestId('strip.build.duration')?.props.children).toBe('0:45');
       expect(screen.findByTestId('strip.cancel.duration')?.props.children).toBe('0:58');
       expect(screen.findByTestId('strip.run.duration')?.props.children).toBe('0:41');

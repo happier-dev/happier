@@ -3,7 +3,6 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
 
-import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
@@ -13,7 +12,6 @@ import { t } from '@/text';
 
 import { deploymentStepWorkStatus } from './deploymentPresentation';
 
-const SHORT_STEP_MS = 10_000;
 /**
  * A content-sized track's minimum width, derived from the longest four-stage label: "Install Happier" in semibold meta
  * (about 84 px) plus its share of the rails between circles, so four tracks make the 482 px run surface of
@@ -21,19 +19,12 @@ const SHORT_STEP_MS = 10_000;
  */
 const CONTENT_TRACK_MIN_WIDTH_PX = 112;
 
-/** Active or terminal step elapsed time in tabular m:ss ("0:41", "0:45", "0:58", "1:02"). */
+/** Every step time, live or settled, in one tabular m:ss ("0:04", "0:41", "1:02"), so a strip never mixes "6s" with "0:11". */
 export function formatActiveStepElapsed(ms: number): string {
   const totalSeconds = Math.floor(Math.max(0, ms) / 1000);
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   return `${minutes}:${String(seconds).padStart(2, '0')}`;
-}
-
-/** Step duration: short completed steps (< 10s) keep "4s"/"6s"; 10s or more formats as m:ss ("0:41", "0:45", "0:58", "1:02"). */
-export function formatStepDuration(ms: number): string {
-  const safe = Math.max(0, ms);
-  if (safe < SHORT_STEP_MS) return formatElapsedDuration(safe);
-  return formatActiveStepElapsed(safe);
 }
 
 /** In a cancelled deploy, any step after the cancelled step stays pending (numbered, never checked or timed). */
@@ -75,7 +66,7 @@ export function deploymentStepCaption(
   const current = currentStep(steps);
   if (current) {
     return current.durationMs !== undefined
-      ? `${current.label} · ${current.state === 'running' ? formatActiveStepElapsed(current.durationMs) : formatStepDuration(current.durationMs)}`
+      ? `${current.label} · ${formatActiveStepElapsed(current.durationMs)}`
       : current.label;
   }
   return steps.length > 0 && steps.every((step) => step.state === 'succeeded')
@@ -300,9 +291,7 @@ function DeploymentStepTracks(
                   style={styles.duration}
                   testID={`${props.testID}.${step.id}.duration`}
                 >
-                  {tone === 'failed' || tone === 'stopped'
-                    ? formatActiveStepElapsed(step.durationMs)
-                    : formatStepDuration(step.durationMs)}
+                  {formatActiveStepElapsed(step.durationMs)}
                 </Text>
               ) : null}
             </View>

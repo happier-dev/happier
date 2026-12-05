@@ -4796,7 +4796,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         binding: temporaryComputerTargetBinding, initialConfiguration: managedOneOffConfiguration,
         onUse: useManagedMachine, startsSession: managedMachineStartsSession });
     const editManagedMachineSettings = React.useMemo(() => managedOneOffConfiguration
-        ? () => configureManagedOneOff(null) : undefined, [configureManagedOneOff, managedOneOffConfiguration]);
+        ? (creationScope?: 'session' | 'task') => configureManagedOneOff(null, { creationScope })
+        : undefined, [configureManagedOneOff, managedOneOffConfiguration]);
     const linkedTargetRows = React.useMemo<readonly PromptLinkTargetRow[]>(() => {
         if (!expandedPromptLink) return [];
         const { engine, model, project, pr } = expandedPromptLink;

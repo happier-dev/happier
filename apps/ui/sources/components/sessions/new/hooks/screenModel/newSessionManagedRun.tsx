@@ -73,9 +73,10 @@ export function presentNewSessionManagedRun(
   // No controller: the app that pressed Send creates, installs and joins it, so this device must stay open (58d U5).
   const device = receipt && !receipt.controller ? readMachineAddDevice() : null;
   // A failed or interrupted creation's Cancel removes what it allocated; the draft keeps its text either way.
+  const editSettings = draft.editSettings;
   const forward = {
     onChooseAnother: draft.changeMachine,
-    onEditSettings: draft.editSettings,
+    onEditSettings: editSettings ? () => editSettings(draft.creationScope) : undefined,
     onCancel: draft.cancelFailedCreation ?? draft.cancel,
   };
   if (progress.kind === 'idle') {
@@ -142,20 +143,24 @@ export function presentNewSessionManagedRun(
       progress.kind === 'failed' && progress.continueWithoutSetupAvailable === true
         ? draft.continueWithoutSetup
         : undefined;
-    const details = progress.kind === 'failed' ? progress.diagnosticDetail : undefined;
+    // The owner's diagnostic, or the code alone: said once, under Technical details.
+    const details = (progress.kind === 'failed' ? progress.diagnosticDetail : undefined) ?? run.failure.details;
     return {
       kind: 'run',
       title: run.title,
       mark,
       steps: run.steps,
       activeStepStartedAtMs: null,
-      failure: details ? { ...run.failure, details } : run.failure,
+      failure: { cause: run.failure.cause, ...(details ? { details } : {}) },
       busy: false,
       onRetry,
       ...(skipSetup ? { onContinueWithoutSetup: skipSetup } : {}),
       ...forward,
     };
   }
+  // Every stage is done and the Session has not opened yet: the run collapses to its one-line result (lab t-ready).
+  if (run.steps.every((step) => step.state === 'succeeded'))
+    return { kind: 'ready', text: t('managedMachines.creation.ready', { name: machineName }) };
   return {
     kind: 'run',
     title: run.title,

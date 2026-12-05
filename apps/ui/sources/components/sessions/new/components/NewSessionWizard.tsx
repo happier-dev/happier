@@ -781,8 +781,8 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                     <PluginContextualResourceStoreProvider>
                                         {props.footer.composerDocument?.beforeComposer}
                                         {props.footer.composerTopContent}
-                                        <NewSessionManagedRunSlot presentation={props.footer.managedRun} />
                                         <NewSessionWizardComposerInput
+                                        statusCard={props.footer.managedRun ? <NewSessionManagedRunSlot presentation={props.footer.managedRun} /> : undefined}
                                         composerReservedHeight={12 + newSessionBottomPadding}
                                         promptStore={promptStore}
                                         onChangeText={setSessionPrompt}

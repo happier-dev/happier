@@ -165,6 +165,8 @@ export type ManagedMachineConfigurationViewProps = Readonly<{
      * a session", which uses the machine and asks the composer's own Send to run (`{ send: true }`).
      */
     startsSession?: boolean;
+    /** What a composer's Use creates the machine for, so its archive choice names that end (a Workflow's task). */
+    creationScope?: 'session' | 'task';
     allowPrewarm?: boolean;
     /** Add-to-Preset hand-off: the editor starts from this draft plus the item, and returns after its own Save or Cancel. */
     presetContinuation?: MachinePresetEditContinuation;
@@ -1084,7 +1086,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             ...(nativeExpiry ? { nativeExpiry: t('managedRetention.nativeExpiry', { provider: title,
                 time: nativeExpiry.kind === 'deadline' ? formatAsOfTime(nativeExpiry.at) : formatRetentionDuration(nativeExpiry.afterMs) }) } : {}),
             effects: retentionCapabilities && supportedMachineRetentionEffectsV1(retentionCapabilities.supportedIntents),
-            ...(archiveEffects.length ? { archive: { effect: reviewedArchiveEffect, effects: archiveEffects, onChange: setArchiveEffect } } : {}),
+            ...(archiveEffects.length ? { archive: { effect: reviewedArchiveEffect, effects: archiveEffects, scope: props.creationScope ?? 'session', onChange: setArchiveEffect } } : {}),
             canWake: retentionCapabilities !== undefined && isMachineRetainedWakeEligibleV1(keepPolicy.retention, retentionCapabilities),
             costs: describeKeepCosts(receiptFacts?.prices),
             consequence: retention => describeRetentionConsequence(retention, { ...(receiptFacts?.billing ?? billing ?? { location: 'unknown', stoppedBilling: 'unknown' }), provider: title }),

@@ -649,6 +649,11 @@ interface AgentInputProps {
     /** Admitted statusStrip regions from the shared Composer presentation owner. */
     statusRegions?: React.ComponentProps<typeof SessionInstrumentStrip>['statusRegions'];
     statusTrailingActions?: React.ReactNode;
+    /**
+     * A card the host stands in the composer's status region (a one-off machine this draft is creating): under the
+     * status line's reserved row, so the composer keeps its top inset, and the standard gap above the input.
+     */
+    statusCard?: React.ReactNode;
     /** Hosts with an editable permission chip may omit the repeated instrument-strip label. */
     showStatusPermissionMode?: boolean;
     activeStatusBadgeKey?: string | null;
@@ -1113,6 +1118,9 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
 
     // Status styles
+    statusCard: {
+        paddingBottom: theme.space.s8,
+    },
     statusContainer: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -4977,6 +4985,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
                 ) : null}
 
                 {instrumentStrip}
+                {props.statusCard ? <View style={styles.statusCard}>{props.statusCard}</View> : null}
 
                 {/* Box 2: Action Area (Input + Send) */}
                 <WebDropTargetView

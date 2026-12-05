@@ -745,7 +745,7 @@ describe('Deploy an app hand-off card (R10)', () => {
         );
       });
       expect(screen.findByTestId('project-deployments.environment.run.elapsed')).toBeNull();
-      expect(screen.findByTestId('project-deployments.environment.run.steps.sync.duration')?.props.children).toBe('4s');
+      expect(screen.findByTestId('project-deployments.environment.run.steps.sync.duration')?.props.children).toBe('0:04');
       expect(screen.findByTestId('project-deployments.environment.run.steps.build.duration')?.props.children).toBe('0:41');
     } finally {
       await screen.unmount();

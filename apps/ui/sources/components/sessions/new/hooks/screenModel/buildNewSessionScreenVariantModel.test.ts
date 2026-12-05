@@ -170,11 +170,15 @@ describe('buildNewSessionScreenVariantModel', () => {
             changeMachine: vi.fn(), editSettings: vi.fn(), cancel: vi.fn() };
         const run = buildVariant(true, { selection, acquisition: null, select: vi.fn(), ...actions,
             progress: progress as NewSessionManagedMachineDraftModel['progress'] }).managedRun;
-        expect(run?.kind === 'run' && run.failure?.cause).toContain(`${progress.code})`);
+        // The cause is a sentence; its code is said once, under Technical details.
+        expect(run?.kind === 'run' && run.failure?.cause).not.toContain(progress.code);
+        expect(run?.kind === 'run' && run.failure?.details).toBe(progress.code);
         const screen = await renderRun(run);
         try {
+            // The machine did join when only its setup failed: the title says so, never that it could not start.
             expect(screen.findByTestId('pendingMessages.managedRun.title')?.props.children)
-                .toBe(t('managedMachines.creation.startFailed', { name: 'Guest' }));
+                .toBe(progress.code === 'setup_failed' ? t('managedMachines.creation.setupFailedTitle', { name: 'Guest' })
+                    : t('managedMachines.creation.startFailed', { name: 'Guest' }));
             for (const id of ['retry', 'chooseAnother', 'editSettings', 'cancel']) {
                 await act(async () => screen.findByTestId(`pendingMessages.managedRun.${id}`)!.props.onPress());
             }

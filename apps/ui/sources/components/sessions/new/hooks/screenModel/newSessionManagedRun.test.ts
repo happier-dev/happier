@@ -283,6 +283,65 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
     if (run?.kind !== 'run' || !run.failure) throw new Error('Expected a failed run');
     expect(run.failure.details).toBe('credential_scope_denied · ManagedMachineControllerError');
     expect(run.failure.cause).not.toContain('ManagedMachineControllerError');
+    expect(run.failure.cause).not.toContain('action_failed');
+  });
+
+  it('says the cause once as a sentence; its code shows only under Technical details', () => {
+    const operation: ActionOperationSnapshotV1 = {
+      version: 1, operationId: 'creation', revision: 1, actionId: 'machines.managed.acquire', state: 'failed',
+      scope: { accountId: 'owner', machineId: 'controller' }, title: 'Create machine', createdAt: 1,
+      cancellation: 'unsupported', error: { errorCode: 'target_unavailable', error: 'target_unavailable' },
+    };
+    for (const progress of [
+      { kind: 'failed', code: 'target_unavailable', operation },
+      { kind: 'failed', code: 'preset_limit_reached' },
+    ] as const) {
+      const run = presentNewSessionManagedRun(draft({ progress }));
+      if (run?.kind !== 'run' || !run.failure) throw new Error('Expected a failed run');
+      expect(run.failure.cause).not.toContain(progress.code);
+      expect(run.failure.details).toBe(progress.code);
+    }
+  });
+
+  it('says a setup failure on the joined machine as setup, never as a machine or Session that could not start', () => {
+    const run = presentNewSessionManagedRun(
+      draft({
+        progress: {
+          kind: 'failed',
+          code: 'setup_failed',
+          managedId: row.id,
+          machineSetup: { setup: { scripts: [{ body: 'pnpm install' }] }, state: 'failed', errorCode: 'setup_failed' },
+          retrySetupAvailable: true,
+          continueWithoutSetupAvailable: true,
+        },
+      }),
+    );
+    if (run?.kind !== 'run' || !run.failure) throw new Error('Expected a failed run');
+    expect(run.title).toBe(t('managedMachines.creation.setupFailedTitle', { name: 'vercel-1' }));
+    expect(run.failure.cause).toBe(t('managedMachines.creation.setupFailedCause'));
+    expect(run.failure.details).toBe('setup_failed');
+    expect(stepStates(run)).toEqual([
+      ['create', 'succeeded'],
+      ['install', 'succeeded'],
+      ['setup', 'failed'],
+      ['ready', 'pending'],
+    ]);
+  });
+
+  it('collapses to the one-line ready line once every stage is done, before the Session opens', () => {
+    const run = presentNewSessionManagedRun(
+      draft({
+        cancel: vi.fn(),
+        progress: {
+          kind: 'setup_pending',
+          managedId: row.id,
+          machineId: 'guest-1',
+          state: 'running',
+          machineSetup: { setup: { scripts: [{ body: 'pnpm install' }] }, state: 'succeeded' },
+        },
+      }),
+    );
+    expect(run).toEqual({ kind: 'ready', text: t('managedMachines.creation.ready', { name: 'vercel-1' }) });
   });
 
   it('leaves a sandbox Session start to its own surface', () => {

@@ -332,9 +332,9 @@ function FirstRunComposer(props: Readonly<{ create?: HomeCreateFixtureFrame | nu
     return (
         <ItemGroup surface="none" header="none">
             <View testID="hub-composer">
-                <NewSessionManagedRunSlot presentation={createRun} />
                 <AgentInput
                     value={value}
+                    statusCard={createRun ? <NewSessionManagedRunSlot presentation={createRun} /> : undefined}
                     onChangeText={setValue}
                     placeholder={t('session.inputPlaceholder')}
                     autocompleteKinds={[]}

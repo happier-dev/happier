@@ -69,8 +69,8 @@ export type NewSessionManagedMachineDraftModel = Readonly<{
     cancelFailedCreation?: () => void;
     /** Opens the composer's machine picker. */
     changeMachine?: () => void;
-    /** Reopens a one-off's step two with the reviewed values kept. */
-    editSettings?: () => void;
+    /** Reopens a one-off's step two with the reviewed values kept, its archive choice named for `creationScope`. */
+    editSettings?: (creationScope?: 'session' | 'task') => void;
 }>;
 
 export type NewSessionSimpleScreenProps = NewSessionSimplePanelProps & Readonly<{

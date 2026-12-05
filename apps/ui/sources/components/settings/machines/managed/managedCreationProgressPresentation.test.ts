@@ -162,14 +162,15 @@ describe('A creation as its transcript run and composer line (machine-pick-1204 
     expect(run?.steps[2]?.label).toBe(t('managedMachines.creation.copy'));
   });
 
-  it('keeps the typed cause with its code when the start failed', () => {
+  it('says the typed cause as a sentence when the start failed, its code once under Technical details', () => {
     const run = presentManagedCreationRun('vercel-node22-7f3a', { kind: 'session_starting', operationAddress,
       operation: { ...operation, state: 'failed', progress: { kind: 'phase', phase: 'machines.managed.acquire', label: 'Creating' },
         error: { errorCode: 'managed_start_refused', error: 'refused' } } });
     expect(run?.title).toBe(t('managedMachines.creation.startFailed', { name: 'vercel-node22-7f3a' }));
     expect(run?.steps[0]?.state).toBe('failed');
     expect(run?.line).toBe('Couldn’t start · your message is still queued');
-    expect(run?.failure?.cause).toContain('(Error managed_start_refused)');
+    expect(run?.failure?.cause).not.toContain('managed_start_refused');
+    expect(run?.failure?.details).toBe('managed_start_refused');
   });
 
   it('reads a one-off the draft still holds from its acquisition, with the failed stage\'s recorded time', () => {
@@ -180,7 +181,8 @@ describe('A creation as its transcript run and composer line (machine-pick-1204 
         error: { errorCode: 'target_unavailable', error: 'target_unavailable' } } });
     expect(run?.steps.map(step => [step.id, step.state, step.durationMs])).toEqual([
       ['create', 'failed', 4000], ['install', 'pending', undefined], ['setup', 'pending', undefined], ['ready', 'pending', undefined]]);
-    expect(run?.failure?.cause).toContain('target_unavailable)');
+    expect(run?.failure?.cause).not.toContain('target_unavailable');
+    expect(run?.failure?.details).toBe('target_unavailable');
   });
 
   it('has no run before Send admits an operation', () => {

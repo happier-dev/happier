@@ -267,4 +267,20 @@ describe('finite resource lifetime control', () => {
         expect(onPolicy).not.toHaveBeenCalled();
         await screen.unmount();
     });
+    it.each([
+        ['session', 'managedRetention.untilSessionArchived', 'managedRetention.stopWhenSessionArchived', 'managedRetention.untilSessionArchivedHint'],
+        ['task', 'managedRetention.untilTaskFinishes', 'managedRetention.stopWhenTaskFinishes', 'managedRetention.untilTaskFinishesHint'],
+    ] as const)('names the archive choice by what the machine was created for (%s)', async (scope, until, stop, hint) => {
+        const { HappierChoiceField, HappierField } = await import('@happier-dev/plugin-ui/presentation');
+        const screen = await renderScreen(<ManagedMachineKeepControl policy={{ retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false }}
+            inherited presentation="flow" effects={['stop', 'delete']} consequence={() => 'Kept'}
+            archive={{ effect: 'delete', effects: ['stop', 'delete'], scope, onChange: vi.fn() }}
+            onChange={vi.fn()} onReset={vi.fn()} testID="keep" />);
+        const field = screen.tree.findAllByType(HappierChoiceField).find(node => node.props.testID === 'keep:retention');
+        const labels = field!.props.options.map((option: { label: string }) => option.label);
+        expect(labels.slice(0, 2)).toEqual([t(until), t(stop)]);
+        const consequence = screen.tree.findAllByType(HappierField).find(node => node.props.testID === 'keep:consequence');
+        expect(consequence!.props.hint).toContain(t(hint));
+        await screen.unmount();
+    });
 });

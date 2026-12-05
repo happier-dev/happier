@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
 
 import {
   ManagedRunTranscriptSurface,
@@ -9,8 +8,9 @@ import {
 import { useDeviceType } from '@/utils/platform/responsive';
 
 /**
- * The one-off machine a draft is creating, directly above its composer (owner ruling 2026-12-05): the same run
- * surface a Session's transcript draws, in the composer column, so the draft and its progress read as one thing.
+ * The one-off machine a draft is creating, in its composer's status region (owner ruling 2026-12-05; the composer's
+ * `statusCard` places it under the status row, a standard gap above the input): the same run surface a Session's
+ * transcript draws, so the draft and its progress read as one thing.
  */
 export function NewSessionManagedRunSlot(
   props: Readonly<{ presentation: ManagedRunPresentation | null | undefined }>,
@@ -18,7 +18,7 @@ export function NewSessionManagedRunSlot(
   const phone = useDeviceType() === 'phone';
   if (!props.presentation) return null;
   return (
-    <View style={styles.slot} testID="new-session-managed-run">
+    <View testID="new-session-managed-run">
       <ManagedRunTranscriptSurface
         presentation={props.presentation}
         phone={phone}
@@ -26,9 +26,3 @@ export function NewSessionManagedRunSlot(
     </View>
   );
 }
-
-const styles = StyleSheet.create((theme) => ({
-  slot: {
-    paddingBottom: theme.space.s8,
-  },
-}));

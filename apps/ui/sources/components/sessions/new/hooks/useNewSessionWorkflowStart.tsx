@@ -33,6 +33,8 @@ import { runNewManagedWorkflowCreation, type AcceptedManagedWorkflowCreation } f
 import { confirmManagedMachineDeleteReview } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import type { NewSessionManagedMachineDraftModel } from './newSessionScreenModelTypes';
 import { presentNewSessionManagedRun } from './screenModel/newSessionManagedRun';
+import { ManagedMachineCreationScopeContext } from '../components/machineSelection/ManagedMachineSelectionOffers';
+import { NewSessionManagedRunSlot } from '../components/NewSessionManagedRunSlot';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useComposerTextSource, useComposerTextValue, type ComposerTextSource } from '@/components/sessions/agentInput/composerTextStore';
@@ -272,6 +274,16 @@ export function useNewSessionWorkflowStart(params: Readonly<{
     } : undefined;
     // The machine this run creates stands above its composer, as a Session draft's does (owner ruling 2026-12-05).
     const managedRun = presentNewSessionManagedRun(managedMachineDraft);
+    // A machine this composer creates is for the Workflow's task: the picker it hosts names that end ("Until the task finishes").
+    const hostedMachinePopover = props.machinePopover;
+    const machinePopover = React.useMemo<typeof hostedMachinePopover>(() => hostedMachinePopover ? {
+        ...hostedMachinePopover,
+        renderContent: args => (
+            <ManagedMachineCreationScopeContext.Provider value="task">
+                {typeof hostedMachinePopover.renderContent === 'function' ? hostedMachinePopover.renderContent(args) : hostedMachinePopover.renderContent}
+            </ManagedMachineCreationScopeContext.Provider>
+        ),
+    } : undefined, [hostedMachinePopover]);
     const retainedWhere = React.useMemo(() => fixedProject === undefined ? null : createWorkflowStartPlacementChips({
         target: fixedProject, machineName: retainedMachine.name ?? fixedProject.machineId,
         machineHomeDir: retainedMachine.homeDir,
@@ -300,11 +312,12 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         startProblem={runNow.refusal}
         // The page's machine, folder and Agent controls describe the next start, so the review of a
         // request already sent shows its own Where instead of them.
-        authoringControls={retained || selection.repositoryProject ? undefined : { machineName: props.machineName, machinePopover: props.machinePopover,
+        authoringControls={retained || selection.repositoryProject ? undefined : { machineName: props.machineName, machinePopover,
             currentPath: props.selectedPath, folderChipState: props.folderChipState,
             onRemoveFolder: props.onRemoveFolder, pathPopover: props.pathPopover }}
         extraActionChips={retained || selection.repositoryProject ? retainedWhere ?? undefined : props.agentInputExtraActionChips}
         // The host's own status row (a docked draft's status, new draft, collapse and close) stays in every mode.
-        statusBadges={props.statusBadges} statusTrailingActions={props.statusTrailingActions} />} />;
+        statusBadges={props.statusBadges} statusTrailingActions={props.statusTrailingActions}
+        statusCard={managedRun ? <NewSessionManagedRunSlot presentation={managedRun} /> : undefined} />} />;
     return { chip, composer, managedMachineDraft, managedRun };
 }

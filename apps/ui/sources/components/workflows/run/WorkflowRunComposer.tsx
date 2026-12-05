@@ -285,6 +285,8 @@ export type WorkflowRunComposerProps = Readonly<{
   statusTrailingActions?: React.ComponentProps<typeof AgentInput>['statusTrailingActions'];
   /** The host's own status line (a docked draft's "New session"): kept in every mode. */
   connectionStatus?: React.ComponentProps<typeof AgentInput>['connectionStatus'];
+  /** A card in the composer's status region: the machine this task is creating. */
+  statusCard?: React.ComponentProps<typeof AgentInput>['statusCard'];
   workflowChip?: AgentInputExtraActionChip;
   /** Retained, but never submitted, when the selection has no text input. */
   retainedText?: string;
@@ -1117,6 +1119,7 @@ export function WorkflowRunComposer(
             statusBadges={statusBadges}
             statusTrailingActions={props.statusTrailingActions}
             connectionStatus={props.connectionStatus}
+            statusCard={props.statusCard}
             {...(props.maxWidthCap === undefined ? {} : { maxWidthCap: props.maxWidthCap })}
           />
         </PluginContextualResourceStoreProvider>

@@ -103,6 +103,8 @@ export type ManagedMachineKeepControlProps = Readonly<{
   archive?: Readonly<{
     effect: 'keep' | RetentionEffect;
     effects: readonly RetentionEffect[];
+    /** What the machine is created for: a Session ends when archived, a Workflow's task when it finishes. */
+    scope?: 'session' | 'task';
     onChange: (effect: 'keep' | RetentionEffect) => void;
   }>;
   /** Shows the "Keep it" label above the choices (the receipt); a section already titled Keep it hides it. */
@@ -182,8 +184,14 @@ export function ManagedMachineKeepWake(props: ManagedMachineKeepControlProps) {
 }
 
 const ARCHIVE_CHOICE_PREFIX = 'archive:';
-const ARCHIVE_TITLE = { delete: 'managedRetention.untilSessionArchived', stop: 'managedRetention.stopWhenSessionArchived' } as const;
-const ARCHIVE_HINT = { delete: 'managedRetention.untilSessionArchivedHint', stop: 'managedRetention.stopWhenSessionArchivedHint' } as const;
+const ARCHIVE_TITLE = {
+  session: { delete: 'managedRetention.untilSessionArchived', stop: 'managedRetention.stopWhenSessionArchived' },
+  task: { delete: 'managedRetention.untilTaskFinishes', stop: 'managedRetention.stopWhenTaskFinishes' },
+} as const;
+const ARCHIVE_HINT = {
+  session: { delete: 'managedRetention.untilSessionArchivedHint', stop: 'managedRetention.stopWhenSessionArchivedHint' },
+  task: { delete: 'managedRetention.untilTaskFinishesHint', stop: 'managedRetention.stopWhenTaskFinishesHint' },
+} as const;
 
 /** A flow step's Keep: one field naming the rule, its consequence a small step below the box. */
 function KeepFlowField(props: InnerProps) {
@@ -199,13 +207,14 @@ function KeepFlowField(props: InnerProps) {
   const archiveEffects = archive ? (['delete', 'stop'] as const).filter((effect) => archive.effects.includes(effect)) : [];
   const archived = archive && archive.effect !== 'keep' && archiveEffects.includes(archive.effect) ? archive.effect : null;
   const idle = props.consequence(props.policy.retention);
+  const scope = archive?.scope ?? 'session';
   return (
     <HappierField label={t('managedRetention.keepIt')} theme={fieldTheme} testID={`${props.testID}:consequence`}
-      hint={archived ? `${t(ARCHIVE_HINT[archived])} ${idle}` : idle}>
+      hint={archived ? `${t(ARCHIVE_HINT[scope][archived])} ${idle}` : idle}>
       <HappierChoiceField label={t('managedRetention.keepIt')} theme={fieldTheme} testID={`${props.testID}:retention`}
         value={archived ? `${ARCHIVE_CHOICE_PREFIX}${archived}` : retentionChoiceId(props.policy.retention)} disabled={props.disabled}
         options={[
-          ...archiveEffects.map((effect) => ({ value: `${ARCHIVE_CHOICE_PREFIX}${effect}`, label: t(ARCHIVE_TITLE[effect]) })),
+          ...archiveEffects.map((effect) => ({ value: `${ARCHIVE_CHOICE_PREFIX}${effect}`, label: t(ARCHIVE_TITLE[scope][effect]) })),
           ...choices.map((choice) => ({ value: choice.id, label: choice.title })),
         ]}
         onChange={(id) => {

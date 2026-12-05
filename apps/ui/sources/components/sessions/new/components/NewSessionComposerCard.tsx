@@ -199,7 +199,6 @@ export function NewSessionComposerCard(input: Readonly<{
                         {props.composerTopContent ? (
                             <View ref={embeddedHost?.composerTopContentRef} collapsable={false}>{props.composerTopContent}</View>
                         ) : null}
-                        <NewSessionManagedRunSlot presentation={workflowSelected ? workflowStart.managedRun : props.managedRun} />
                         {/* Only a policy lock earns a line of its own; an inherited Team or Group default is named in the permission picker. */}
                         {props.permissionModeLock ? <Item
                             testID="new-session-managed-permission"
@@ -293,6 +292,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         connectionStatus={sessionConnectionStatus}
                         statusBadges={props.statusBadges}
                         statusTrailingActions={props.statusTrailingActions}
+                        statusCard={props.managedRun ? <NewSessionManagedRunSlot presentation={props.managedRun} /> : undefined}
                         showStatusPermissionMode={false}
                         machineName={props.machineName}
                         machinePopover={props.machinePopover}

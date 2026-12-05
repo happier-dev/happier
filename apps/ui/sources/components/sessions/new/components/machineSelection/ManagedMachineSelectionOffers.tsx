@@ -34,8 +34,13 @@ export type ManagedMachineConfigurationRequest = Readonly<{
     accountId: string;
     onUse: ManagedMachineUse;
     startsSession: boolean;
+    /** What the machine is created for: a Session, or a Workflow's task (its archive choice names that end). */
+    creationScope?: 'session' | 'task';
     allowPrewarm?: boolean;
 }>;
+
+/** A composer that starts a Workflow's task, not a Session, says so to the machine picker it hosts. */
+export const ManagedMachineCreationScopeContext = React.createContext<'session' | 'task'>('session');
 
 /**
  * A host that already holds a sheet presents the review inside it (the handoff sheet) instead of stacking a
@@ -74,15 +79,18 @@ export function useManagedMachineConfigurator(input: Readonly<{
     startsSession?: () => boolean;
     allowPrewarm?: boolean;
     presentConfiguration?: PresentManagedMachineConfiguration;
-}>): (preset: (OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) | null) => void {
+}>): (preset: (OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) | null,
+    options?: Readonly<{ creationScope?: 'session' | 'task' }>) => void {
     const { binding, serverId, initialConfiguration } = input;
+    const hostScope = React.useContext(ManagedMachineCreationScopeContext);
     // Host handlers are per render; only the Account binding and target identify the configurator.
     const onUse = useEventCallback(input.onUse);
     const onConfigure = useEventCallback(() => input.onConfigure?.());
     const startsSession = useEventCallback(() => input.startsSession?.());
     const hostPresents = input.presentConfiguration !== undefined;
     const presentInHost = useEventCallback((request: ManagedMachineConfigurationRequest) => input.presentConfiguration?.(request));
-    return React.useCallback((preset: (OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) | null) => {
+    return React.useCallback((preset: (OpenedManagedMachinePresetV1 & OpenedManagedMachinePresetCreationV1) | null,
+        options?: Readonly<{ creationScope?: 'session' | 'task' }>) => {
         if (!binding?.isCurrent() || preset && !hasOpenedManagedMachinePresetCreationV1(preset)) return;
         onConfigure();
         // The opener's binding belongs to the picker and dies with it; the review keeps its own (below),
@@ -90,10 +98,11 @@ export function useManagedMachineConfigurator(input: Readonly<{
         // Whether a prompt is drafted is read once, as it opens: the review never subscribes to the composer's text.
         const request: ManagedMachineConfigurationRequest = {
             serverId, preset, initialConfiguration, accountId: binding.accountId, onUse, startsSession: startsSession() === true, allowPrewarm: input.allowPrewarm,
+            creationScope: options?.creationScope ?? hostScope,
         };
         if (hostPresents) presentInHost(request);
         else presentManagedOneOffMachineFlow(request);
-    }, [binding, serverId, initialConfiguration, onUse, onConfigure, startsSession, input.allowPrewarm, hostPresents, presentInHost]);
+    }, [binding, serverId, initialConfiguration, onUse, onConfigure, startsSession, input.allowPrewarm, hostPresents, presentInHost, hostScope]);
 }
 
 /** Mounted only by an open creation-capable picker; Account opt-out precedes every preset read. */

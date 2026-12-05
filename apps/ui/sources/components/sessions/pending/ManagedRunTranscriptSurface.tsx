@@ -41,7 +41,7 @@ export type ManagedRunPresentation =
       mark: React.ReactNode;
       steps: readonly DeploymentStepV1[];
       activeStepStartedAtMs: number | null;
-      /** The owner's typed failure, its code kept (`errors.errorWithCode`); the owner's diagnostic behind Technical details. */
+      /** The owner's typed failure as a sentence; its code or diagnostic, said once, behind Technical details. */
       failure: Readonly<{ cause: string; details?: string }> | null;
       /** A fact the person must act on while it runs ("Keep Happier open until … joins"), with its device glyph. */
       note?: Readonly<{ text: string; icon: 'device-mobile' | 'laptop' | 'globe' }>;
@@ -150,7 +150,7 @@ function ManagedRunSurface(
               <ItemGroupRowPositionBoundary>
                 <TechnicalDetailsDisclosure
                   title={t('approvals.technicalDetails')}
-                  lines={[{ key: 'diagnostic', label: t('approvals.details'), value: run.failure.details }]}
+                  lines={[{ key: 'code', label: t('approvals.failureTechnicalLabels.causeCode'), value: run.failure.details }]}
                   testID="pendingMessages.managedRun.details"
                 />
               </ItemGroupRowPositionBoundary>
