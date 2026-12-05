@@ -1049,6 +1049,8 @@ export type ActionExecutorContext = Readonly<{
 
   /** Host-resolved placement for an internal Workflow start; the signed Action target remains unchanged. */
   workflowStartProject?: import('../../workflows/workflowWorkspaceV1.js').WorkflowProjectTargetV1;
+  /** Enrolled host preparation for a new managed Run, consumed only after checking for an accepted start. */
+  prepareManagedWorkflowStartProject?: () => Promise<import('../../workflows/workflowWorkspaceV1.js').WorkflowProjectTargetV1>;
   /** Already-resolved parent invocation scope, consumed only by its child Workflow start. */
   workflowStartSessionScope?: import('../../workflows/workflowSessionScopeV1.js').WorkflowSessionScopeV1;
 

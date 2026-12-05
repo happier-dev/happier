@@ -1,6 +1,8 @@
 import type { ActionExecuteResult, ActionId } from '@happier-dev/protocol';
 import {
   isMountedTeamCredentialUsageChildActionV1,
+  isManagedUpdatesChildActionIdV1,
+  isManagedUpdatesChildActionV1,
   UiActionChildExecuteRequestV1Schema,
   type UiActionDispatchResultV1,
 } from '@happier-dev/protocol/actions/clientDispatchV1';
@@ -62,6 +64,8 @@ export async function executeAdmittedClientActionChild(
   const { actionId, input, targetMachineId } = request.data;
   if (actionId === TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1
     && !isMountedTeamCredentialUsageChildActionV1(parent.actionId, actionId))
+    return refused('admission_unavailable');
+  if (isManagedUpdatesChildActionIdV1(actionId) && !isManagedUpdatesChildActionV1(parent.actionId, actionId))
     return refused('admission_unavailable');
   const execution = targetMachineId
     ? 'executeChildAtMachine' in parent && await parent.executeChildAtMachine(actionId, input, targetMachineId)

@@ -731,9 +731,10 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         let blocks = 1000;
         let sampledAt = Date.UTC(2026, 9, 24);
         let nextSample = () => {};
+        const readers = createLinuxMachineVitalsReader({ root: os.root, homePath: home,
+            statfs: async () => ({ bsize: 4096, blocks, bfree: available, bavail: available, files: 100, ffree: 50 }) });
         const sampler = createMachineVitalsSampler({
-            readers: createLinuxMachineVitalsReader({ root: os.root, homePath: home,
-                statfs: async () => ({ bsize: 4096, blocks, bfree: available, bavail: available, files: 100, ffree: 50 }) }),
+            readers,
             historyStore: await createMinuteHistoryStore({ directory: join(home, 'vitals') }),
             nowMs: () => sampledAt, monotonicMs: () => sampledAt,
             setTimeoutFn: callback => { nextSample = callback; return {}; }, clearTimeoutFn: () => {},
@@ -741,7 +742,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
         });
         await sampler.start();
         const releaseDemand = sampler.demand('live');
-        const binding = createDaemonStorageVitalsBindings(sampler);
+        const binding = createDaemonStorageVitalsBindings(readers, sampler, () => sampledAt);
         const resourceSummary = createMachineResourceSummary({ sampler, readNearlyFull: () => null, onError: error => { throw error; } });
         const activityLog = await createActivityLog({ activeServerDir: home, resourceSummary });
         const tick = async () => { sampledAt += 2000; nextSample(); await sampler.start(); };
@@ -883,7 +884,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             await expect(lstat(oldLog)).rejects.toMatchObject({ code: 'ENOENT' });
         } finally { cancellation.abort(); await pendingWatch?.catch(() => {}); unsubscribeChanges?.();
             if (holder?.exitCode === null) { const exited = once(holder, 'exit'); holder.kill(); await exited; }
-            routes.dispose(); releaseDemand(); resourceSummary.stop(); await sampler.stop(); await os.cleanup(); }
+            routes.dispose(); releaseDemand(); binding.close(); resourceSummary.stop(); await sampler.stop(); await os.cleanup(); }
     });
 
     it.each(['linux', 'darwin', 'win32'] as const)('serves daemon-qualified %s scan shortcuts through the strict summary consumer', async platform => {

@@ -143,6 +143,108 @@ afterEach(async () => {
 });
 
 describe('admitted app Actions and daemon-to-app continuations', () => {
+  it.each([
+    ['machines.cli.update', 'success'],
+    ['updates.batch.start', 'success'],
+    ['machines.cli.update', 'foreign'],
+    ['updates.batch.start', 'cancel-before-retry'],
+    ['updates.batch.start', 'cancel-during-retry'],
+  ] as const)('returns %s managed work to the admitted Session (%s)', async (actionId, outcome) => {
+    const { registerUpdatesActionOwner } = await import('@/updates/updatesActionRuntime');
+    const { executeAdmittedClientActionChild } =
+      await import('../../../../../cli/src/session/actions/admittedClientActionChildren');
+    const accountId = 'relay-account';
+    const installedAccountId = 'installed-account';
+    const sessionId = 'requester-session';
+    const sourceMachineId = 'shared-machine';
+    const machineId = 'enrolled-guest';
+    const source = createMachineFixture({ id: sourceMachineId, activeAt: Date.now(),
+      storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
+    publishMachineActivityForTest([source]);
+    storage.setState({ machines: { [source.id]: source }, machineListByServerId: {} });
+    homes.answer(serverId, `/v1/machines/${source.id}`, { body: { machine: createPlainMachineRowFixture({
+      id: source.id, accountId,
+    }) } });
+    const managedMachineRef = { homeId: 'srv_retained', managedId: 'retained' };
+    const item = { id: `${machineId}:happier-cli`, machineId, subject: { kind: 'happier-cli' as const },
+      title: 'Happier CLI', currentVersion: '0.2.0', latestVersion: '0.3.0', state: 'available' as const,
+      progressPercent: null, step: null, managedBy: 'happier' as const, failure: null,
+      action: { kind: 'run' as const, verb: 'update' as const }, skipped: false };
+    releases.push(registerUpdatesActionOwner(() => ({
+      scope: { serverId, accountId },
+      groups: [{ id: machineId, kind: 'machine', machineId, machineName: 'Guest', online: true, lastSeenAt: null,
+        managedMachineRef, items: [item] }],
+      check: async () => {},
+      executeItem: async () => { throw new Error('managed work reached the standalone updater'); },
+    })));
+    const controller = new AbortController();
+    const requestId = 'session-update-request';
+    const deliveries: { method: string; accountId: string | undefined; signal: AbortSignal | undefined }[] = [];
+    let updated = 0;
+    let daemonRetryCancelled = false;
+    const provider = { pluginId: 'happier.machine.vercel', localId: 'vercel' };
+    const admitted = { actorAccountId: outcome === 'foreign' ? installedAccountId : accountId,
+      custodianAccountId: installedAccountId, machineId: sourceMachineId, installationId: 'installation',
+      role: 'manage', encryptionMode: 'plain' };
+    answerDaemonRpc = (method, payload) => {
+      expect(method).toBe(`${sourceMachineId}:${RPC_METHODS.UI_ACTION_CHILD_EXECUTE}`);
+      return executeAdmittedClientActionChild(payload, { machineAdmission: admitted });
+    };
+    const receive = createUiClientActionReverseHandler({ serverId, accountId, machineId: sourceMachineId, isCurrent: () => true });
+    const dispatch = createClientActionReverseDispatcher(() => ({
+      hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+      callConnectedClientRpc: async (method, payload, options) => {
+        deliveries.push({ method, accountId: options.principalAccountId, signal: options.signal });
+        options.onIssued();
+        return { ok: true, result: await receive(JSON.parse(JSON.stringify(payload)), { signal: options.signal }) };
+      },
+    }));
+    const caller = createActionExecutor({ clientActionExecute: dispatch });
+    const result = await caller.execute(actionId,
+      actionId === 'machines.cli.update' ? { target: { kind: 'machine', machineId } } : { groupId: machineId, itemIds: [item.id] }, {
+      serverId, surface: 'agent', authority: 'account_automation', runtimeAccountId: accountId,
+      actionRequestId: requestId, defaultSessionId: sessionId,
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: {}, approvalWaivedSurfaces: { [actionId]: ['agent'] } }),
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      signal: controller.signal,
+      // The daemon's ordinary child port re-enters Session admission for this
+      // requester. Capture its effect transport only, after the real relay.
+      executeOrdinaryChildAction: async (childId, input, options) => {
+        expect(options?.actionRequestId).toBeTruthy();
+        expect(options?.actionRequestId).not.toBe(requestId);
+        if (childId === 'machines.managed.get') {
+          expect(input).toEqual(managedMachineRef);
+          if (outcome === 'cancel-before-retry') controller.abort();
+          return { ok: true, result: { id: managedMachineRef.managedId, homeId: managedMachineRef.homeId,
+            custodianAccountId: accountId, enrolledMachineId: machineId,
+            launch: { provider, schemaVersion: 1, name: 'Guest', choices: {} },
+            resource: { contributionRef: provider, schemaVersion: 1, value: { id: 'guest-instance' } },
+            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 7,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } };
+        }
+        expect(childId).toBe('machines.managed.bootstrap.retry');
+        expect(input).toEqual({ ...managedMachineRef, expectedIntentRevision: 7 });
+        updated++;
+        if (outcome === 'cancel-during-retry') {
+          expect(options?.signal).toBe(controller.signal);
+          options!.signal!.addEventListener('abort', () => { daemonRetryCancelled = true; }, { once: true });
+          controller.abort();
+          return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+        }
+        return { ok: true, result: { managedId: managedMachineRef.managedId } };
+      },
+    });
+    expect(deliveries.map(({ method, accountId: requester }) => ({ method, requester }))).toEqual([
+      { method: RPC_METHODS.UI_ACTION_EXECUTE, requester: accountId },
+    ]);
+    expect(deliveries[0]?.signal).toBe(controller.signal);
+    expect(result, JSON.stringify(result)).toMatchObject(outcome === 'success'
+      ? { ok: true, result: { status: 'requested' } }
+      : { ok: false, errorCode: outcome === 'foreign' ? 'admission_unavailable' : 'cancelled' });
+    expect(updated).toBe(outcome === 'success' || outcome === 'cancel-during-retry' ? 1 : 0);
+    expect(daemonRetryCancelled).toBe(outcome === 'cancel-during-retry');
+  });
+
   it.each(['agent', 'cli'] as const)('runs the same reviewed Team Setup batch for Joined Setup and a %s caller on the requester App', async surface => {
     const actionId = TEAM_SETUP_RUN_ACTION_ID_V1;
     const machine = createMachineFixture({ id: 'selected-machine', activeAt: Date.now(),

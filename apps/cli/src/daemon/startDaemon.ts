@@ -908,8 +908,9 @@ export async function startDaemon(
     const machineVitalsHistory = await createMinuteHistoryStore({
       directory: join(dirname(configuration.daemonStateFile), 'vitals'),
     });
+    const machineVitalsReader = createMachineVitalsReader({ signal: homeTransportCancellation.signal });
     machineVitals = createMachineVitalsSampler({
-      readers: createMachineVitalsReader({ signal: homeTransportCancellation.signal }),
+      readers: machineVitalsReader,
       historyStore: machineVitalsHistory,
       readServiceUsage: async () => apiMachine?.sampleMachineServiceUsage() ?? [],
       readPolicy: () => {
@@ -919,9 +920,10 @@ export async function startDaemon(
       subscribeMonitoring: listener => machineResourcesPolicy?.subscribeKey('monitoring', listener) ?? (() => {}),
       onTick: () => { machineResourceSummary?.refresh(); daemonGuard?.refreshOnTick(); projectWorkerAdmission?.notifyChanged(); },
     });
+    const storageVitals = createDaemonStorageVitalsBindings(machineVitalsReader, machineVitals);
+    homeTransportCancellation.signal.addEventListener('abort', storageVitals.close, { once: true });
     const machineVitalsReadiness = machineVitals.start();
-    const storageVitals = createDaemonStorageVitalsBindings(machineVitals);
-    daemonKeepAwake = createDaemonKeepAwake({ policy: machineResourcesPolicy, vitals: machineVitals });
+    daemonKeepAwake = createDaemonKeepAwake({ policy: machineResourcesPolicy, power: storageVitals });
     await Promise.all([machineVitalsReadiness, daemonKeepAwake.start()]);
     machineResourceSummary = createMachineResourceSummary({
       sampler: machineVitals,
@@ -3595,9 +3597,10 @@ export async function startDaemon(
             machineId: target.machineId, installationId: target.installationId }),
           resourcesPolicy,
           canRunStorageOwnerOperation: storageIdle,
-          readLowPower: () => {
+          readLowPower: async () => {
+            await storageVitals.refreshPower();
             const sample = machineVitals?.latest();
-            return sample?.power?.onAC === false || sample?.thermal?.state === 'serious'
+            return storageVitals.readOnAC() === false || sample?.thermal?.state === 'serious'
               || sample?.thermal?.state === 'critical' || sample?.thermal?.throttled === true;
           },
           maintenance: {
@@ -3705,6 +3708,7 @@ export async function startDaemon(
           },
           readVolumes: storageVitals.readVolumes,
           readVolumesReported: storageVitals.readVolumesReported,
+          refreshVolumes: storageVitals.refreshVolumes,
           subscribeChanges: (listener: () => void) => {
             const cleanup = [storageVitals.subscribeVolumes(listener), subscribeStorageRecordings(listener), sessionLiveWorkProducer.subscribe(listener), executionRunActivity.subscribe(listener), transferActivity.subscribe(listener),
               projectRows.subscribeActiveProjectAccountRowsSnapshot(listener)];
@@ -5122,6 +5126,7 @@ export async function startDaemon(
       onChildExited,
       onTrackedSessionHealthy,
       releaseExitedForegroundOwners,
+      observePlatformFacts: storageVitals.refreshDemanded,
       retireEndedRunnerOwnedState,
       fileState,
       currentCliVersion: configuration.currentCliVersion,

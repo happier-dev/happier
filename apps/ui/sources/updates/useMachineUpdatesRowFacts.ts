@@ -1,13 +1,10 @@
 import * as React from 'react';
-import { ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import { buildManagedInstallationRetryInput } from '@/components/settings/machines/managed/managedCreationPresentation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useStoreUpdateRowHost, type StoreUpdateRowFacts, type StoreUpdateRowHost } from '@/components/store/updates/StoreUpdateRow';
 import type { StoreUpdateEntry } from '@/components/store/updates/storeUpdatesModel';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { useServerScopedMachinePresentation } from '@/sync/store/hooks';
 import { useSessionActiveOnMachine } from '@/sync/store/sessionActiveMachineHooks';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
@@ -91,23 +88,9 @@ export function useMachineUpdatesRowFacts(input: Readonly<{
     const lastUpdateSignature = remotes[0]?.lastUpdateSignature;
     const executeItem = React.useCallback(async (item: UpdateItem) => {
         if (item.subject.kind !== 'happier-cli') return;
-        const managedRef = machine?.managedMachineRef ?? null;
-        if (managedRef) {
-            const read = await executeAction('machines.managed.get', managedRef);
-            requireActionSuccess(read, 'machines.managed.get');
-            const managedMachine = unwrapManagedMachineReadV1(
-                ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(read.result),
-            );
-            const updated = await executeAction(
-                'machines.managed.bootstrap.retry',
-                buildManagedInstallationRetryInput(managedMachine),
-            );
-            requireActionSuccess(updated, 'machines.managed.bootstrap.retry');
-            return;
-        }
         if (!item.machineId || !updateScope) return;
         await runMachineItemUpdate(item, { scope: updateScope, lastUpdateSignature });
-    }, [executeAction, lastUpdateSignature, machine?.managedMachineRef, updateScope]);
+    }, [lastUpdateSignature, updateScope]);
 
     const runItem = React.useCallback(async (item: UpdateItem) => {
         if (item.action.kind !== 'run' || item.subject.kind !== 'happier-cli') return;

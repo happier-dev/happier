@@ -3,8 +3,8 @@ import { readdir } from 'node:fs/promises';
 import type { MachineVitalsHostFactsV1, MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import { createProcessCustodySamplingInvoker, resolveProcessCustodySupportExecutable, type ProcessCustodyExecFile } from '@/subprocess/supervision/processCustody';
 import { createCounterRateReader } from './counterRates';
-import { NativeVitalsSampleSchema, type NativeVitalsSample } from './nativeSample';
-import type { MachineVitalsReader } from './types';
+import { NativePlatformPowerSchema, NativePlatformVolumesSchema, NativeVitalsSampleSchema, type NativeVitalsSample } from './nativeSample';
+import type { MachinePlatformFactsReader, MachineVitalsReader } from './types';
 
 export interface NativeMachineVitalsReaderOptions {
     signal?: AbortSignal;
@@ -14,7 +14,7 @@ export interface NativeMachineVitalsReaderOptions {
     readLoadAverage?: () => number[];
     readUptime?: () => number;
 }
-export function createNativeMachineVitalsReader(platform: 'darwin' | 'win32', options: NativeMachineVitalsReaderOptions = {}): MachineVitalsReader {
+export function createNativeMachineVitalsReader(platform: 'darwin' | 'win32', options: NativeMachineVitalsReaderOptions = {}): MachineVitalsReader & MachinePlatformFactsReader {
     const invoke = createProcessCustodySamplingInvoker({ execFile: options.execFile,
         resolveExecutable: () => options.executablePath === undefined ? resolveProcessCustodySupportExecutable(platform) : options.executablePath });
     const cpuDelta = createCounterRateReader();
@@ -22,7 +22,21 @@ export function createNativeMachineVitalsReader(platform: 'darwin' | 'win32', op
     const excludedNetworkDelta = createCounterRateReader();
     const swapDelta = createCounterRateReader();
     let host: MachineVitalsHostFactsV1 | undefined;
-    return { read: async (input) => {
+    const readFact = async (fact: 'volumes' | 'power'): Promise<unknown> => {
+        const outcome = await invoke({ command: 'platform-facts', sampledAt: Date.now(), args: [fact], signal: options.signal });
+        if (outcome.state !== 'ready') return null;
+        try { return JSON.parse(outcome.stdout); } catch { return null; }
+    };
+    return {
+        async readDisk() {
+            const result = NativePlatformVolumesSchema.safeParse(await readFact('volumes'));
+            return result.success ? { reported: true, volumes: result.data.volumes } : { reported: false, reason: 'unavailable' };
+        },
+        async readOnAC() {
+            const result = NativePlatformPowerSchema.safeParse(await readFact('power'));
+            return result.success ? result.data.power?.onAC ?? null : null;
+        },
+        read: async (input) => {
         const outcome = await invoke({ command: 'vitals-sample', sampledAt: input.sampledAt, args: input.overviewExtras ? ['--extras'] : [], signal: options.signal });
         if (outcome.state !== 'ready') return outcome;
         let raw: NativeVitalsSample;

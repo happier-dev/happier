@@ -106,6 +106,23 @@ describe('managed inventory CLI Home adapter', () => {
     retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
   } as const satisfies ManagedMachineV1;
   const context = { surface: 'cli', authority: 'account_automation', serverId: 'route-home' } as const;
+  it('returns the retained-context custody refusal for controllerless Retry install', async () => {
+    let contexts = 0;
+    app.post('/v1/machines/managed/controller/context', async (request, reply) => {
+      contexts++;
+      expect(request.body).toEqual({ homeId: 'srv_home', managedId: 'managed-1', expectedIntentRevision: 7 });
+      return reply.code(403).send({ code: 'permission_denied' });
+    });
+    const deps = createAccountServerActionDeps({ token: 'bound', serverId: 'route-home',
+      serverIdentityId: 'srv_home', serverHttpBaseUrl: 'http://home.test' });
+    const result = await deps.managedMachineAction!({
+      actionId: 'machines.managed.bootstrap.retry',
+      input: { homeId: 'srv_home', managedId: 'managed-1', expectedIntentRevision: 7 },
+      context: { ...context, actionCaller: { kind: 'host' }, actionRequestId: 'retry-request' },
+    });
+    expect(result).toMatchObject({ ok: false, errorCode: 'permission_denied' });
+    expect(contexts).toBe(1);
+  });
   const policy = normalizeActionsSettingsV1({ v: 1, actions: {}, approvalWaivedSurfaces: {
     'machines.presets.update': ['cli', 'agent', 'mcp'],
     'machines.access.grant.remove': ['cli', 'agent', 'mcp'],

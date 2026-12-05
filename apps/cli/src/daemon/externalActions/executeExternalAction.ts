@@ -1295,6 +1295,7 @@ async function executeExternalActionRequest(input: Readonly<{
           requesterOwnedReview: !managedReviewedParent && Boolean(requesterContext?.invocation?.reviewedParent),
           context, actionId: actionId.data, actionInput: decodedInput,
           ...(input.machineAdmission ? { receivingAdmission: input.machineAdmission } : {}),
+          executeChild: (id, value, executionContext) => executor.execute(id, value, executionContext),
           execute });
         return reviewed ?? execute(decodedInput, context);
       }

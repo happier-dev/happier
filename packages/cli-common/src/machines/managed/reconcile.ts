@@ -86,12 +86,13 @@ export type ManagedReconciliationHome = Readonly<{
     reportIssuedAcquireFact(machine: ManagedMachineFullV1, result: Extract<AcquireResultV1, { kind: 'bound' | 'pending' }>, configurationFacts?: ManagedConfigurationFactsV1): Promise<ManagedMachineFullV1>;
     preparePendingAcquireBoundReport(machine: ManagedMachineFullV1): Promise<(result: Extract<AcquireResultV1, { kind: 'bound' }>) => Promise<ManagedMachineFullV1>>;
 }>;
+type ManagedReconciliationAllocation = Pick<ManagedReconciliationHome, 'submit' | 'reportIssuedAcquireFact'>;
 export type ManagedReconciliationNative = Readonly<{
     bootstrapCredentialKind?: 'ssh' | 'native-token';
     optionsInputSchema?: PluginJsonSchemaV2;
     /** Opaque presets consume their author's source receipt; undefined deliberately excludes instance-fact fallback. */
     readReviewedEffectDigest?: () => string | undefined;
-    prepareRoles(): Promise<void>;
+    prepareRoles?(): Promise<void>;
     invoke: ManagedNativeInvocation;
 }>;
 export type ManagedReconciliationEnrollment = Readonly<{
@@ -116,7 +117,7 @@ export type ManagedMachineReconciliation = Readonly<{
     observationOnly?: boolean;
     /** Host-admitted selection: verified reviewed parent for Account placement, installed registry for native placement. */
     provisioner?: MachineProvisionerContributionV1;
-    home: ManagedReconciliationHome;
+    home: Omit<ManagedReconciliationHome, keyof ManagedReconciliationAllocation> & Partial<ManagedReconciliationAllocation>;
     /** The host maps role names using that selected authority, never raw caller review facts. */
     createNative(readMachine: () => ManagedMachineFullV1, readCredentialRevision: () => number | undefined): ManagedReconciliationNative;
     /** Select and seal private execution choices at the existing submit boundary. */
@@ -126,8 +127,8 @@ export type ManagedMachineReconciliation = Readonly<{
         retryRejected?(machine: ManagedMachineFullV1, refusal: Extract<AcquireResultV1, { kind: 'rejected' }>): Promise<ManagedMachineFullV1 | undefined>;
     }>>;
     bootstrap: Readonly<{
-        preflight(): Promise<void>;
-        prepareCredential(machine: ManagedMachineFullV1, kind: 'ssh' | 'native-token'): Promise<Readonly<{
+        preflight?(): Promise<void>;
+        prepareCredential?(machine: ManagedMachineFullV1, kind: 'ssh' | 'native-token'): Promise<Readonly<{
             machine: ManagedMachineFullV1; publicKey?: string; guestHostPublicKey?: string; credentialRevision?: number;
         }>>;
         readCredential(machine: ManagedMachineFullV1, revision?: number): Promise<Readonly<{
@@ -435,6 +436,9 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
                 ? observation : withManagedBootstrapObservation(machine, observation, provisioner) });
     }
     if (machine.allocation === 'unsubmitted') {
+        const { submit, reportIssuedAcquireFact } = input.home;
+        if (!submit || !reportIssuedAcquireFact || !native.prepareRoles || !input.bootstrap.preflight)
+            throw new ManagedMachineControllerError('native_acquisition_unconfirmed');
         if (input.acquisitionMode !== 'resource-bound') await input.bootstrap.preflight();
         await native.prepareRoles();
         let configuration = input.acquisitionMode === 'resource-bound'
@@ -445,13 +449,14 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
         let bootstrapPublicKey: string | undefined;
         let guestHostPublicKey: string | undefined;
         if (bootstrapCredentialKind) {
+            if (!input.bootstrap.prepareCredential) throw new ManagedMachineControllerError('credential_unavailable');
             const prepared = await input.bootstrap.prepareCredential(machine, bootstrapCredentialKind);
             machine = prepared.machine;
             bootstrapPublicKey = prepared.publicKey;
             guestHostPublicKey = prepared.guestHostPublicKey;
             credentialRevision = prepared.credentialRevision;
         }
-        const submitted = await input.home.submit(machine, preparedAcquire?.presetContent);
+        const submitted = await submit(machine, preparedAcquire?.presetContent);
         machine = submitted.machine;
         if (!submitted.submitted) return machine;
         const reportRefusal = async (result: Extract<AcquireResultV1, { kind: 'rejected' }>, refusal: unknown): Promise<never> => {
@@ -487,7 +492,7 @@ export async function reconcileManagedMachine(input: ManagedMachineReconciliatio
         }
         if (result.kind === 'rejected') return reportRefusal(result, acquisitionFailure(result));
         machine = result.kind === 'bound' || result.kind === 'pending'
-            ? await input.home.reportIssuedAcquireFact(machine, result, configuration
+            ? await reportIssuedAcquireFact(machine, result, configuration
                 ? machine.reviewedFacts ?? configuration.facts : !machine.reviewedFacts
                     ? (await captureManagedAcquireConfiguration(machine, provisioner, native))?.facts : undefined)
             : await input.home.row('report', { ...input.home.correlation(machine), result }, null);

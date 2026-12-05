@@ -12,6 +12,7 @@ import { openManagedMachineRead, readManagedMachine, readManagedMachineRead } fr
 import type { SessionSpawnNewTargetedAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { readSessionPlacementProjectFilesV1, type SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { projectManagedWorkflowGuestProjectV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { ManagedMachineFullV1, ManagedMachineV1, ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedPolicyPurposeV1Schema, type ManagedPolicyPurposeV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
@@ -499,13 +500,14 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
             const options: ManagedCreationAcquisitionOptions = { requestId: request.start.runId,
                 runCreationContinuation: async ({ machine, projectFiles }) => {
                     if (!machine.enrolledMachineId) throw new ManagedMachineControllerError('intent_changed');
-                    const { workspaceRefId: _previousWorkspace, ...authoredProject } = preparation.project;
+                    const project = projectManagedWorkflowGuestProjectV1(preparation.project, machine.homeId, machine.enrolledMachineId);
+                    if (!project) throw new ManagedMachineControllerError('intent_changed');
                     const { managedProjectFiles: authoredProjectFiles, ...start } = request.start;
                     const managedProjectFiles = authoredProjectFiles ?? projectFiles;
                     const result = await executeWorkflow({ ...start,
                         ...(managedProjectFiles === undefined ? {} : { managedProjectFiles }),
                         managedCreation: { homeId: machine.homeId, managedId: machine.id, controller: machine.controller },
-                    }, { ...authoredProject, machineId: machine.enrolledMachineId }, continuationContext, machine);
+                    }, project, continuationContext, machine);
                     workflowResult = result.ok ? { ...result, result: WorkflowRunStartResultV1Schema.parse(result.result) } : result;
                     if (!workflowResult.ok) throw ManagedMachineControllerError.fromActionFailure(workflowResult, WORKFLOW_RUN_START_ACTION_ID_V1);
                 } };

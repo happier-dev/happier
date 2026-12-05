@@ -149,7 +149,13 @@ export async function resolveManagedRoleRuntime(input: ManagedMachineAcquisition
     return { ...input, ...await input.resolveAccountRuntime() };
 }
 
-function assertBootstrapCredentialAccount(params: ManagedNativeInvocationInput, machine: ManagedMachineFullV1): void {
+type BootstrapCredentialCustody = Readonly<{
+    input: Pick<ManagedMachineAcquisitionDriverInput, 'credentials' | 'token' | 'serverUrl'>
+        & Readonly<{ runtimeRegistry?: Pick<ManagedMachineAcquisitionDriverInput['runtimeRegistry'], 'secretSources'> }>;
+    options: Pick<ManagedMachineExecutionOptions, 'context' | 'signal' | 'requestId'>;
+}>;
+
+function assertBootstrapCredentialAccount(params: BootstrapCredentialCustody, machine: ManagedMachineFullV1): void {
     // The server owns custody authorization. This only binds the local
     // Account's material to that already verified controller custodian.
     if (params.input.credentials.token !== params.input.token
@@ -238,7 +244,7 @@ async function prepareBootstrapCredential(params: ManagedMachineReconciliationIn
         credentialRevision: credential.revision };
 }
 
-async function readBootstrapCredentialValue(params: ManagedNativeInvocationInput, machine: ManagedMachineFullV1,
+export async function readBootstrapCredentialValue(params: BootstrapCredentialCustody, machine: ManagedMachineFullV1,
     expectedRevision?: number): Promise<Readonly<{ value: string; guestHostPrivateKey?: string; guestHostPublicKey?: string; revision: number }>> {
     assertBootstrapCredentialAccount(params, machine);
     if (!machine.bootstrapCredentialRef) throw new ManagedMachineControllerError('credential_unavailable');
@@ -301,7 +307,7 @@ async function readBootstrapCredentialValue(params: ManagedNativeInvocationInput
         if (!await isCurrent()) throw new ManagedMachineControllerError('credential_unavailable');
         const materializer = await acquireSavedSecretMaterializerForOperation({ snapshot, operationContext,
             references: [{ ref: reference, ...(expectedRevision === undefined ? {} : { revision: expectedRevision }) }],
-            signal: params.options.signal, secretSources: params.input.runtimeRegistry.secretSources });
+            signal: params.options.signal, secretSources: params.input.runtimeRegistry?.secretSources });
         const secret = materializer.resolve(reference);
         const revision = snapshot.savedSecretResources?.find(resource => resource.resourceId === machine.bootstrapCredentialRef?.resourceId)?.revision;
         if (secret.status !== 'ready' || secret.source !== 'shared_resource' || revision === undefined) {
@@ -314,20 +320,19 @@ async function readBootstrapCredentialValue(params: ManagedNativeInvocationInput
     } finally { operationContext.withdrawCatalog(); }
 }
 
-async function materializeBootstrapCredential(params: ManagedNativeInvocationInput, machine: ManagedMachineFullV1, operation: BootstrapCredentialOperation, expectedRevision?: number) {
-    params.options.signal?.throwIfAborted();
+export async function materializeBootstrapCredential(params: Readonly<{
+    occurrenceId: string; operationId: string; signal?: AbortSignal;
+}>, machine: ManagedMachineFullV1, credential: BootstrapCredentialValue) {
+    params.signal?.throwIfAborted();
     const provider = machine.launch.provider;
-    const occurrenceId = params.input.runtimeRegistry.readPluginOccurrenceId?.(provider.pluginId);
-    if (!occurrenceId) throw new ManagedMachineControllerError('provider_unavailable');
-    const credential = await operation.read(machine, expectedRevision);
     const [{ createManagedServiceCredentialFileOwner }, { resolvePluginStorePaths }] = await Promise.all([
         import('@/plugins/runtime/invocation/services/managedServiceCredentialFileOwner'), import('@/plugins/store/paths'),
     ]);
     const owner = createManagedServiceCredentialFileOwner({ rootDir: join(resolvePluginStorePaths().secretsDir, 'managed-services') });
     const cleanups: Array<{ dispose(): void | Promise<void> }> = [];
     const lease = await owner.materialize({
-        scope: { occurrenceId, pluginId: provider.pluginId, contributionQualifiedId: buildQualifiedPluginContributionKey(provider),
-            operationId: params.options.context?.operationAcceptance?.operationId ?? params.options.requestId },
+        scope: { occurrenceId: params.occurrenceId, pluginId: provider.pluginId, contributionQualifiedId: buildQualifiedPluginContributionKey(provider),
+            operationId: params.operationId },
         files: { bootstrap: new TextEncoder().encode(credential.value) },
         retainCleanup: (cleanup) => { cleanups.push(cleanup); },
     });
@@ -648,7 +653,12 @@ export function createManagedNativeInvocation<NativePolicyAdmission extends true
         materializeBootstrapCredential: async (reference: NonNullable<ManagedMachineFullV1['bootstrapCredentialRef']>) => {
             const row = readMachine();
             if (!pluginJsonValuesEqual(reference, row.bootstrapCredentialRef)) throw new ManagedMachineControllerError('credential_unavailable');
-            return await materializeBootstrapCredential(params, row, bootstrapCredential, readBootstrapCredentialRevision?.());
+            params.options.signal?.throwIfAborted();
+            const occurrenceId = params.input.runtimeRegistry.readPluginOccurrenceId?.(row.launch.provider.pluginId);
+            if (!occurrenceId) throw new ManagedMachineControllerError('provider_unavailable');
+            return await materializeBootstrapCredential({ occurrenceId, signal: params.options.signal,
+                operationId: params.options.context?.operationAcceptance?.operationId ?? params.options.requestId },
+            row, await bootstrapCredential.read(row, readBootstrapCredentialRevision?.()));
         },
     };
 }

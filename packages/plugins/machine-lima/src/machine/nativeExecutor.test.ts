@@ -1,9 +1,9 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
+import type { ExecService, PluginProcessHandle, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
 import { changeLimaPower, execLimaGuest, inspectLimaInstance, limaAcquisitionIdentity, openLimaGuestChannel, putLimaGuestFile } from '@happier-dev/plugin-sdk/machine-provisioners/lima';
 import { createLimaSdkExecutor } from './nativeExecutor.js';
@@ -249,5 +249,46 @@ describe.skipIf(process.platform === 'win32')('public Lima process transport', (
     expect(error.nativeCause.stderr).toContain('no such file or directory');
     expect(error.nativeCause.stderr).not.toContain('/private/secret');
     expect(error.nativeCause.stderr).not.toContain('private-token');
+  });
+});
+
+describe('finite Lima guest execution', () => {
+  it.each(['closed stdin', 'failed disposal', 'caller abort'] as const)('preserves the guest outcome after %s', async scenario => {
+    const controller = new AbortController();
+    const cancellation = scenario === 'caller abort';
+    const result: PluginProcessResult = {
+      stdout: new TextEncoder().encode('guest output'),
+      stderr: new Uint8Array(),
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      termination: {
+        observed: { kind: 'exit', exitCode: cancellation ? 143 : 23 },
+        requestedBy: { kind: cancellation ? 'abort' : 'none' },
+      },
+    };
+    const handle: PluginProcessHandle = {
+      async write() {
+        if (scenario === 'closed stdin') throw Object.assign(new Error('pipe closed'), { code: 'EPIPE' });
+        if (cancellation) controller.abort();
+      },
+      async closeStdin() {},
+      async waitForExit() { return result.termination; },
+      async wait() { return result; },
+      onOutput: () => ({ [Symbol.dispose]() {} }),
+      async dispose() { if (scenario === 'failed disposal' || cancellation) throw new Error('dispose failed'); },
+      [Symbol.dispose]() {},
+    };
+    const spawn = vi.fn<ExecService['spawn']>().mockResolvedValue(handle);
+    const executor = createLimaSdkExecutor({
+      exec: { spawn, run: async () => { throw new Error('Expected the finite guest carrier'); } },
+      executable: { kind: 'systemTool', id: 'limactl' }, signal: controller.signal, tieGuestToCarrier: true,
+    });
+    const capture = executor.capture('limactl', ['shell', 'guest', '--', 'printf', 'value'], { input: 'payload' });
+    if (cancellation) await expect(capture).rejects.toMatchObject({ code: 'cancelled' });
+    else await expect(capture).resolves.toMatchObject({ out: 'guest output', exitCode: 23 });
+    const [request, options] = spawn.mock.calls[0]!;
+    expect(request.args.slice(0, 3)).toEqual(['shell', 'guest', '--']);
+    expect(request.args.slice(-2)).toEqual(['printf', 'value']);
+    expect(options).toMatchObject({ outputDelivery: 'invocation', signal: controller.signal });
   });
 });

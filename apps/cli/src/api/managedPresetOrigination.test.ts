@@ -36,7 +36,9 @@ it('binds an authored saved preset address to its current revision before root s
     });
     const acquisition = { selection: { kind: 'preset', homeId, id: preset.id, revision: 9 }, controller };
     expect(result).toEqual({ kind: 'bound', input: acquisition, controllerAccess,
-        workflowPreparation: { project, acquisition }, retainedRoot: undefined });
+        workflowPreparation: { project: { ...project, sessionPlacement: { ...project.sessionPlacement,
+            projectFilesSource: { target: { serverId: homeId, machineId: project.machineId }, directory: project.directory },
+        } }, acquisition }, retainedRoot: undefined });
 });
 
 it.each(['bound', 'unbound', 'withdrawn'] as const)('resolves exact preset custody through the Home without Machine inventory (%s)', async state => {

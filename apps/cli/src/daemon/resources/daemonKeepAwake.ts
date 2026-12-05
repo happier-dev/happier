@@ -1,23 +1,28 @@
 import type { ActivityDecisionV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import type { ManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
-import type { MachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
 import { createKeepAwake, type KeepAwake } from '@/integrations/keepAwake';
 import { logger } from '@/ui/logger';
 import type { MachineResourcesPolicyRuntime } from './machineResourcesPolicy';
+import type { createDaemonStorageVitalsBindings } from './createDaemonStorageVitalsBindings';
 
 /** Resources policy selects the demand source for the daemon-owned inhibitor. */
 export function createDaemonKeepAwake(input: Readonly<{
     policy: Pick<MachineResourcesPolicyRuntime, 'read' | 'subscribe'>;
-    vitals: Pick<MachineVitalsSampler, 'latest' | 'subscribe'>;
+    power: Pick<ReturnType<typeof createDaemonStorageVitalsBindings>, 'readOnAC' | 'refreshPower' | 'subscribePower'>;
     holder?: KeepAwake;
 }>) {
     const holder = input.holder ?? createKeepAwake();
-    let releaseVitals: (() => void) | null = null;
+    let releasePower: (() => void) | undefined;
     let activity: ManagedActivityInventory | undefined;
     let releaseActivity: (() => void) | undefined;
     let workDemand: boolean | undefined;
     let stopped = false;
-    const readAC = () => input.vitals.latest()?.power?.onAC ?? null;
+    const mode = () => {
+        const snapshot = input.policy.read();
+        return snapshot.status === 'ready' ? snapshot.policy.guard.keepAwake : 'off';
+    };
+    let activeMode: ReturnType<typeof mode> | undefined;
+    const updateOnPower = () => holder.update('on_power', input.power.readOnAC());
     const reportActivityError = (error: unknown) => logger.warn('[keep awake] Activity reconciliation failed', error);
     const updateWorkDemand = async (decision: ActivityDecisionV1 | undefined) => {
         // An unbound or incomplete inventory cannot prove that the Machine is idle.
@@ -42,23 +47,23 @@ export function createDaemonKeepAwake(input: Readonly<{
     };
     const refresh = async () => {
         if (stopped) return;
-        const snapshot = input.policy.read();
-        const mode = snapshot.status === 'ready' ? snapshot.policy.guard.keepAwake : 'off';
-        if (mode === 'on_power' && !releaseVitals) {
-            let previous = readAC();
-            releaseVitals = input.vitals.subscribe(() => {
-                const next = readAC();
-                const powerChanged = next !== previous;
-                previous = next;
-                if (powerChanged) void refresh().catch(error => logger.warn('[keep awake] Reconciliation failed', error));
-            });
-        } else if (mode !== 'on_power') { releaseVitals?.(); releaseVitals = null; }
-        if (mode === 'while_working') {
+        const next = mode();
+        if (next === activeMode) return;
+        activeMode = next;
+        if (next !== 'on_power') { releasePower?.(); releasePower = undefined; }
+        if (next === 'while_working') {
             await observeActivity();
             return;
         }
         detachActivity();
-        await holder.update(mode, mode === 'on_power' ? readAC() : null);
+        if (next === 'on_power') {
+            await input.power.refreshPower();
+            if (stopped || activeMode !== 'on_power' || releasePower) return;
+            releasePower = input.power.subscribePower(() => {
+                void updateOnPower().catch(error => logger.warn('[keep awake] Reconciliation failed', error));
+            });
+            await updateOnPower();
+        } else await holder.update(next);
     };
     const releasePolicy = input.policy.subscribe(() => {
         void refresh().catch(error => logger.warn('[keep awake] Policy change failed', error));
@@ -75,8 +80,8 @@ export function createDaemonKeepAwake(input: Readonly<{
         async stop() {
             stopped = true;
             releasePolicy();
-            releaseVitals?.();
-            releaseVitals = null;
+            releasePower?.();
+            releasePower = undefined;
             detachActivity();
             await holder.release();
         },

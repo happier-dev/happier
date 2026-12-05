@@ -12,9 +12,10 @@ import { createLinuxMachineVitalsReader } from '@/daemon/vitals/readers/linux';
 import { createLinuxVitalsFixture } from '@/daemon/vitals/readers/linux.testkit';
 import { createLiveWorkProducerGroup, createManagedActivityInventory, type LiveWorkInventoryV1, type LiveWorkListenerV1 } from '@/daemon/lifecycle/managedActivity';
 import { createDaemonKeepAwake } from './daemonKeepAwake';
+import { createDaemonStorageVitalsBindings } from './createDaemonStorageVitalsBindings';
 import { createMachineResourcesPolicyRuntime } from './machineResourcesPolicy';
 
-it('retries denied keep-awake only on policy or AC changes, not identical vitals samples, and releases at shutdown', async () => {
+it('retries denied keep-awake only on policy or AC changes even with monitoring off, and releases at shutdown', async () => {
     vi.useFakeTimers();
     const directory = await mkdtemp(join(tmpdir(), 'happier-keep-awake-'));
     const fixture = await createLinuxVitalsFixture();
@@ -45,30 +46,29 @@ it('retries denied keep-awake only on policy or AC changes, not identical vitals
         read: async () => ({ status: 'ready', metadata, metadataVersion: version }),
         compareAndSwap: async input => { metadata = input.metadata; return { status: 'applied', metadata, metadataVersion: ++version }; },
     } });
-    const vitals = createMachineVitalsSampler({ readers: createLinuxMachineVitalsReader({ root: fixture.root }),
+    const readers = createLinuxMachineVitalsReader({ root: fixture.root });
+    let telemetryTimers = 0;
+    const vitals = createMachineVitalsSampler({ readers,
         historyStore: await createMinuteHistoryStore({ directory }), monotonicMs: () => Date.now(),
+        setTimeoutFn: () => { telemetryTimers++; return {}; },
         readPolicy: () => { const snapshot = policy.read(); return snapshot.status === 'ready' ? snapshot.policy : null; },
         subscribeMonitoring: listener => policy.subscribeKey('monitoring', listener),
     });
     await policy.reload();
-    const binding = createDaemonKeepAwake({ policy, vitals, holder });
+    const snapshot = policy.read();
+    if (snapshot.status !== 'ready') throw new Error('Expected policy ready');
+    expect(await policy.set({ expectedRevision: snapshot.revision,
+        patch: { guard: { keepAwake: 'on_power' }, monitoring: { mode: 'off' } } })).toMatchObject({ status: 'applied' });
+    const power = createDaemonStorageVitalsBindings(readers, vitals);
+    const binding = createDaemonKeepAwake({ policy, power, holder });
     const settled = () => vi.waitFor(() => expect(binding.read().holding).toBe(true));
     try {
         await vitals.start(); await binding.start();
         await vi.waitFor(() => expect(binding.read()).toEqual({ holding: false, unavailableReason: 'no_inhibitor' }));
         expect(children).toHaveLength(1);
-        const powers: Array<boolean | null> = [];
-        const releaseSamples = vitals.subscribe(({ sample }) => powers.push(sample.power?.onAC ?? null));
-        try {
-            for (let n = 0; n < 3; n++) {
-                const previous = powers.length;
-                await vi.advanceTimersByTimeAsync(60_000);
-                await vi.waitFor(() => expect(powers.length).toBeGreaterThan(previous));
-            }
-            expect(new Set(powers).size).toBe(1);
-            expect(children).toHaveLength(1);
-            expect(binding.read()).toEqual({ holding: false, unavailableReason: 'no_inhibitor' });
-        } finally { releaseSamples(); }
+        for (let n = 0; n < 3; n++) await power.refreshDemanded();
+        expect(children).toHaveLength(1);
+        expect(binding.read()).toEqual({ holding: false, unavailableReason: 'no_inhibitor' });
         const mode = async (keepAwake: 'off' | 'on_power') => {
             const snapshot = policy.read();
             if (snapshot.status !== 'ready') throw new Error('Expected policy ready');
@@ -78,31 +78,26 @@ it('retries denied keep-awake only on policy or AC changes, not identical vitals
         await vi.waitFor(() => expect(binding.read().holding).toBe(false));
         await vi.advanceTimersByTimeAsync(60_000);
         expect(children).toHaveLength(1);
-        await mode('on_power'); await vi.advanceTimersByTimeAsync(60_000); await settled();
-        expect(children).toHaveLength(2);
-        children[1].emit('exit', 5, null); children[1].emit('close', 5, null);
-        await vi.advanceTimersByTimeAsync(60_000);
-        expect(binding.read().holding).toBe(false);
+        await mode('on_power'); await settled();
         expect(children).toHaveLength(2);
         await fixture.put('/sys/class/power_supply/AC/online', '0');
-        await vi.advanceTimersByTimeAsync(60_000);
-        await vi.waitFor(() => expect(vitals.latest()?.power?.onAC).toBe(false));
+        await power.refreshDemanded();
         await vi.waitFor(() => expect(binding.read().holding).toBe(false));
         await fixture.put('/sys/class/power_supply/AC/online', '1');
-        await vi.advanceTimersByTimeAsync(60_000); await settled();
+        await power.refreshDemanded(); await settled();
         expect(children).toHaveLength(3);
-        const releaseOverview = vitals.demandOverview();
-        try {
-            await vi.advanceTimersByTimeAsync(2_000);
-            await vi.waitFor(() => expect(vitals.latest()?.battery?.onAC).toBe(true));
-            expect(binding.read().holding).toBe(true);
-            await fixture.put('/sys/class/power_supply/AC/online', 'unknown');
-            await vi.advanceTimersByTimeAsync(2_000);
-            await vi.waitFor(() => expect(vitals.latest()?.power).toBeUndefined());
-            await vi.waitFor(() => expect(binding.read().holding).toBe(false));
-        } finally { releaseOverview(); }
+        children[2].emit('exit', 5, null); children[2].emit('close', 5, null);
+        await power.refreshDemanded();
+        expect(binding.read().holding).toBe(false);
+        expect(children).toHaveLength(3);
+        await fixture.put('/sys/class/power_supply/AC/online', 'unknown');
+        await power.refreshDemanded();
+        await vi.waitFor(() => expect(binding.read().holding).toBe(false));
+        expect(await power.isOnPower()).toBe(false);
+        expect(vitals.latest()).toBeNull();
+        expect(telemetryTimers).toBe(0);
         await binding.stop(); expect(binding.read().holding).toBe(false);
-    } finally { await binding.stop(); await vitals.stop(); policy.stop(); vi.useRealTimers(); await fixture.cleanup(); await rm(directory, { recursive: true, force: true }); }
+    } finally { await binding.stop(); power.close(); await vitals.stop(); policy.stop(); vi.useRealTimers(); await fixture.cleanup(); await rm(directory, { recursive: true, force: true }); }
 });
 
 it('holds for unknown coverage and makes one inhibitor cycle across overlapping work, without idle reads', async () => {
@@ -144,10 +139,10 @@ it('holds for unknown coverage and makes one inhibitor cycle across overlapping 
         inventory = { coverage: 'complete', items: categories.map(category => ({ category, ownerRef: category, attribution: { kind: 'unknown' }, state: 'active' })) };
         for (const listener of listeners) listener();
     };
-    const vitals = { latest: vi.fn(() => null), subscribe: vi.fn(() => () => {}) };
+    const power = { readOnAC: vi.fn(() => null), refreshPower: vi.fn(async () => {}), subscribePower: vi.fn(() => () => {}) };
     await policy.reload();
     await setMode('off');
-    const keepAwake = createDaemonKeepAwake({ policy, vitals, holder });
+    const keepAwake = createDaemonKeepAwake({ policy, power, holder });
     const holding = (value: boolean) => vi.waitFor(() => expect(keepAwake.read().holding).toBe(value));
     const publishBusy = async (...categories: (typeof inventory.items)[number]['category'][]) => {
         publish(...categories);
@@ -175,8 +170,9 @@ it('holds for unknown coverage and makes one inhibitor cycle across overlapping 
         const settledReads = reads;
         await new Promise<void>(resolve => setImmediate(resolve));
         expect(reads).toBe(settledReads);
-        expect(vitals.latest).not.toHaveBeenCalled();
-        expect(vitals.subscribe).not.toHaveBeenCalled();
+        expect(power.readOnAC).not.toHaveBeenCalled();
+        expect(power.refreshPower).not.toHaveBeenCalled();
+        expect(power.subscribePower).not.toHaveBeenCalled();
 
         await setMode('off');
         publish('session');

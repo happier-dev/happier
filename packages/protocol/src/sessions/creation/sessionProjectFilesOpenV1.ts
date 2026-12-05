@@ -7,6 +7,36 @@ import { computeActionInputApprovalDigestV1 } from '../../actions/decisionAuthor
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { OpenProjectInputV1Schema, type OpenProjectInputV1 } from '../../projects/openProjectV1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import type { WorkflowProjectTargetV1 } from '../../workflows/workflowWorkspaceV1.js';
+
+type ProjectFilesRoot = ExternalActionExecutionAuthorizationV1['binding'];
+
+/** Preserve explicit Project files source, or capture the saved Machine folder. */
+export function captureManagedWorkflowProjectFilesSourceV1(project: WorkflowProjectTargetV1): WorkflowProjectTargetV1 {
+  const placement = project.sessionPlacement;
+  if (placement?.kind !== 'preset' || placement.projectFilesSource) return project;
+  return { ...project, sessionPlacement: { ...placement, projectFilesSource: {
+    target: { serverId: placement.homeId, machineId: project.machineId }, directory: project.directory,
+  } } };
+}
+
+/** Send the guest address and the source it was asked to materialize. */
+export function projectManagedWorkflowGuestProjectV1(project: WorkflowProjectTargetV1 | undefined, homeId: string, machineId: string) {
+  const placement = project && captureManagedWorkflowProjectFilesSourceV1(project).sessionPlacement;
+  if (placement?.kind !== 'preset' || placement.homeId !== homeId) return undefined;
+  return { machineId, directory: '~', sessionPlacement: placement };
+}
+
+/** A Workflow's enrolled continuation retains the source placement in its signed target. */
+export function readManagedWorkflowProjectFilesPlacementV1(binding: ProjectFilesRoot | undefined) {
+  if (binding?.actionId !== WORKFLOW_RUN_START_ACTION_ID_V1 || !binding.managedContinuation?.controller
+    || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId) return undefined;
+  const project = binding.target.project;
+  return project?.machineId === binding.machineId && project.directory === '~'
+    && project.sessionPlacement?.kind === 'preset' && project.sessionPlacement.projectFilesSource
+    ? project.sessionPlacement : undefined;
+}
 
 export const SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 = {
   source: { action: 'projects.open', role: 'session_project_files_source' },
@@ -67,13 +97,13 @@ export function sessionProjectFilesOpenChildrenV1(input: Pick<SessionSpawnNewInp
   ];
 }
 
-/** The one cross-Machine source-attach child of `session.spawn_new`. */
+/** Source attachment spends the exact placement of an admitted Session or enrolled Workflow. */
 export function readSessionProjectFilesSourceOpenChildRpcEffectV1(
   binding: ExternalActionExecutionAuthorizationV1['binding'] | undefined,
   method: string,
   reviewedChild?: ReviewedActionChildHttpProofV1,
 ): 'projects.open' | null {
-  return binding?.actionId === 'session.spawn_new'
+  return (binding?.actionId === 'session.spawn_new' || readManagedWorkflowProjectFilesPlacementV1(binding) !== undefined)
     && method === RPC_METHODS.PROJECTS_OPEN
     && reviewedChild?.actionId === SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source.action
     && reviewedChild.role === SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source.role
@@ -98,19 +128,22 @@ export function isSessionProjectFilesSourceOpenChildRecipientOperandV1(input: Re
 
 /** Full root-to-child verification: exact reviewed attach operand on the root's named source Machine. */
 export function isSessionProjectFilesSourceOpenChildInputV1(input: Readonly<{
+  binding?: ProjectFilesRoot;
   rootInput: unknown;
   reviewedChild: ReviewedActionChildHttpProofV1 | undefined;
   machineId: string;
   params: unknown;
 }>): boolean {
   if (!isSessionProjectFilesSourceOpenChildRecipientOperandV1(input)) return false;
-  const root = SessionSpawnNewInputV2Schema.safeParse(input.rootInput);
-  if (!root.success || !root.data.sessionPlacement) return false;
-  const expected = buildSessionProjectFilesSourceOpenInputV1(root.data.sessionPlacement);
-  if (!expected || expected.machineId !== input.machineId
-    || expected.serverId !== root.data.executionTarget.serverId) return false;
+  const workflow = readManagedWorkflowProjectFilesPlacementV1(input.binding);
+  const root = workflow ? null : SessionSpawnNewInputV2Schema.safeParse(input.rootInput);
+  const placement = workflow ?? (root?.success ? root.data.sessionPlacement : undefined);
+  if (!placement) return false;
+  const expected = buildSessionProjectFilesSourceOpenInputV1(placement);
+  const serverId = workflow ? input.binding?.serverIdentityId : root?.success ? root.data.executionTarget.serverId : undefined;
+  if (!expected || expected.machineId !== input.machineId || expected.serverId !== serverId) return false;
   const parsed = OpenProjectInputV1Schema.parse(input.params);
-  const { projectFiles: choice } = readSessionPlacementProjectFilesV1(root.data.sessionPlacement);
+  const { projectFiles: choice } = readSessionPlacementProjectFilesV1(placement);
   if (choice?.kind === 'git_clone' && choice.source && choice.branch) return false;
   const allowed: OpenProjectInputV1[] = [];
   if (choice?.kind !== 'git_clone') allowed.push(expected);

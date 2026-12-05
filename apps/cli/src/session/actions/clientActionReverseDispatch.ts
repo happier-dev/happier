@@ -27,6 +27,7 @@ import { MOUNTED_BROWSER_DIAGNOSTICS_ACTION_IDS } from '@happier-dev/protocol/br
 import { createBrowserAutomationReverseDispatcher } from '@/daemon/browser/automation/reverseDispatch';
 import { isVoiceConversationActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { isSettingsDeclarationActionIdV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
+import { isUpdatesActionId } from '@happier-dev/protocol/actions/updatesActionFamily';
 import { isWorkspaceActionId } from '@happier-dev/protocol/actions/workspaceActionFamily';
 import { isSessionClientControlActionId, isSessionOrganizationAppearanceActionId, SESSION_PENDING_SEND_NOW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readWidgetActionSessionTargetV1, readWidgetActionSurfaceV1 } from '@happier-dev/protocol/widgets/actionsV1';
@@ -96,6 +97,7 @@ export function createClientActionReverseDispatcher(
       return clientActionUnavailable(actionId);
     };
     const accountClientAction = isVoiceConversationActionId(actionId) || isSettingsDeclarationActionIdV1(actionId)
+      || isUpdatesActionId(actionId)
       || requesterAppReview
       || isSessionClientControlActionId(actionId)
       || isSessionOrganizationAppearanceActionId(actionId)

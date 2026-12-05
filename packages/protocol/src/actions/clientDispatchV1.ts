@@ -13,6 +13,8 @@ import { isWorkflowAuthoringActionId, WORKFLOW_AUTHORING_ACTION_ID } from './wor
 import { isAppShellActionId } from './appShellActionFamily.js';
 import { isWorkspaceActionId } from './workspaceActionFamily.js';
 import { isUpdatesActionId } from './updatesActionFamily.js';
+import { isManagedUpdatesParentActionIdV1 } from './updatesActionIdsV1.js';
+import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
 import { isAppUpdateActionId } from './appUpdateActionFamily.js';
 import { isThemeActionId, type ThemeActionId } from './themeActionIdsV1.js';
 import { isAccountLifecycleActionId } from './accountLifecycleActionFamily.js';
@@ -225,6 +227,14 @@ export function isMountedTeamCredentialUsageChildActionV1(parentId: ActionId | u
   return parentId === CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID && childId === TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1;
 }
 
+export function isManagedUpdatesChildActionIdV1(actionId: ActionId): boolean {
+  return actionId === MANAGED_GET_ACTION_ID_V1 || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1;
+}
+
+export function isManagedUpdatesChildActionV1(parentId: ActionId | undefined, childId: ActionId): boolean {
+  return isManagedUpdatesParentActionIdV1(parentId) && isManagedUpdatesChildActionIdV1(childId);
+}
+
 /**
  * A child of a client Action the dispatching daemon admitted and is still awaiting.
  * It names that parent; caller, Session, Run and Account facts stay with the daemon.
@@ -238,6 +248,7 @@ export const UiActionChildExecuteRequestV1Schema = lazyZodSchema(() => z.strictO
   input: z.unknown(),
 }).check(z.refine(request => (isWorkflowHostAdmittedChildActionIdV1(request.actionId)
   || request.actionId === ACTION_INVOKE_ACTION_ID_V1
+  || !request.targetMachineId && isManagedUpdatesChildActionIdV1(request.actionId)
   || request.actionId === TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1) && Object.hasOwn(request, 'input'), { message: 'Invalid admitted client Action child', path: ['actionId'] })));
 export type UiActionChildExecuteRequestV1 = z.infer<typeof UiActionChildExecuteRequestV1Schema>;
 

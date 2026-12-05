@@ -13,12 +13,24 @@ const quote = quoteMachineProvisionerShellArgument;
 const POSIX_LIFETIME_BOOTSTRAP = 'script=$1; shift; if command -v bash >/dev/null 2>&1; then exec bash -c "$script" happier-exec "$@"; fi; eval "$script"';
 const utf8Encoder = new TextEncoder();
 
-function buildPosixEofLifetimeScript(allowSudoKillFallback: boolean): string {
-  const sudoFallback = allowSudoKillFallback
+type PosixGuestSignalOptions = Readonly<{
+  allowSudoKillFallback?: boolean;
+  /** The command can change UID after launch, so ordinary group signals can reach only some members. */
+  mixedUserProcessGroup?: true;
+}>;
+
+function buildPosixEofLifetimeScript(options?: PosixGuestSignalOptions): string {
+  const sudoFallback = options?.allowSudoKillFallback && !options.mixedUserProcessGroup
     ? `  elif sudo -n -- /bin/kill -TERM -- "-$command_group" 2>/dev/null; then
     sleep 0.2 2>/dev/null || sleep 1
     sudo -n -- /bin/kill -KILL -- "-$command_group" 2>/dev/null || true
 `
+    : '';
+  const sudoTerm = options?.mixedUserProcessGroup
+    ? ' ||\n     sudo -n -- /bin/kill -TERM -- "-$command_group" 2>/dev/null'
+    : '';
+  const sudoKill = options?.mixedUserProcessGroup
+    ? '    sudo -n -- /bin/kill -KILL -- "-$command_group" 2>/dev/null ||\n'
     : '';
   return `
 decode_b64() {
@@ -44,9 +56,9 @@ fi
 stop_group() {
   if kill -TERM -- "-$command_group" 2>/dev/null ||
      kill -TERM "-$command_group" 2>/dev/null ||
-     kill -TERM "$command_group" 2>/dev/null; then
+     kill -TERM "$command_group" 2>/dev/null${sudoTerm}; then
     sleep 0.2 2>/dev/null || sleep 1
-    kill -KILL -- "-$command_group" 2>/dev/null ||
+${sudoKill}    kill -KILL -- "-$command_group" 2>/dev/null ||
       kill -KILL "-$command_group" 2>/dev/null ||
       kill -KILL "$command_group" 2>/dev/null || true
 ${sudoFallback}  fi
@@ -78,14 +90,14 @@ exit "$status"
  */
 export function buildMachineProvisionerPosixLifetimeArgv(
   argv: readonly string[],
-  options?: Readonly<{ allowSudoKillFallback?: boolean }>,
+  options?: PosixGuestSignalOptions,
 ): readonly string[] {
   return [
     'sh',
     '-c',
     POSIX_LIFETIME_BOOTSTRAP,
     'happier-exec',
-    buildPosixEofLifetimeScript(options?.allowSudoKillFallback === true),
+    buildPosixEofLifetimeScript(options),
     ...argv,
   ];
 }
@@ -97,9 +109,8 @@ export type RunMachineProvisionerPosixCommandWithEofLifetimeInput = Readonly<{
   stdin?: Uint8Array;
   timeoutMs?: number | null;
   signal: AbortSignal;
-  allowSudoKillFallback?: boolean;
   cancelledMessage?: string;
-}>;
+}> & PosixGuestSignalOptions;
 
 function isClosedStdinWriteError(error: unknown): boolean {
   let current: unknown = error;
@@ -127,9 +138,7 @@ export async function runMachineProvisionerPosixCommandWithEofLifetime(
     ? setTimeout(() => { timedOut = true; timeoutController.abort(); }, input.timeoutMs!)
     : undefined;
   const spawnSignal = timeoutController ? AbortSignal.any([input.signal, timeoutController.signal]) : input.signal;
-  const wrappedArgv = buildMachineProvisionerPosixLifetimeArgv(input.argv, {
-    allowSudoKillFallback: input.allowSudoKillFallback,
-  });
+  const wrappedArgv = buildMachineProvisionerPosixLifetimeArgv(input.argv, input);
   const cancelledError = () => new PluginError({
     code: 'cancelled',
     ...(input.cancelledMessage ? { message: input.cancelledMessage } : {}),

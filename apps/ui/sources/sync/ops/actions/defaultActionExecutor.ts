@@ -2199,7 +2199,22 @@ function deferActionPort<T>(create: () => T): () => T {
     notificationConfigurationAction: createNotificationConfigurationAction(accountContext ?? null),
     bugReportSubmit: createBugReportSubmitAction(accountContext ?? null),
     appUpdateAction: executeAppUpdateAction,
-    updatesAction: createUpdatesAction(accountContext),
+    updatesAction: createUpdatesAction(accountContext, (parentId, actionId, input, context) => {
+      const { actionCaller, executeOrdinaryChildAction, signal } = context;
+      if (opts?.admittedClientActionId === parentId && actionCaller?.kind === 'session'
+          && context.authority !== 'present_user') {
+        const parent = opts.admittedClientActionParent;
+        if (parent && accountContext) {
+          return executeAdmittedClientActionChildAtMachine({ parent, serverId: accountContext.serverId,
+            accountId: accountContext.accountId, sessionId: actionCaller.sessionId, actionId, input, signal });
+        }
+      } else if (executeOrdinaryChildAction && accountContext) {
+        return executeOrdinaryChildAction(actionId, input, { signal, serverId: accountContext.serverId,
+          expectedAccountId: accountContext.accountId,
+          execute: (childId, childInput, childContext) => createDefaultActionExecutor().execute(childId, childInput, childContext) });
+      }
+      return Promise.resolve({ ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' });
+    }),
     saveClientFile: async args => {
       const { saveClientFile } = await import('@/sync/runtime/files/saveFileBytes');
       return saveClientFile(args);

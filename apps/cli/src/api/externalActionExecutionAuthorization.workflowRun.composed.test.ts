@@ -98,8 +98,12 @@ describe('guest Workflow Run through public external Action ingress', () => {
       : { kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } };
     const cloudProject = { ...target.project,
       sessionPlacement: { kind: 'preset' as const, homeId: 'srv_home', presetId: 'preset',
+        projectFilesSource: { target: { serverId: 'srv_home', machineId: 'source' }, directory: '/source/repo' },
         ...(selectedTransport === 'managed-project-files-override' ? { projectFiles: { kind: 'sync' as const, mode: 'keep_synced' as const } } : {}) } };
     const authoredProject = structuredClone(cloudProject);
+    const preparedProject = { machineId: 'guest', directory: '/guest/checkout',
+      sessionPlacement: { kind: 'machine', target: { serverId: 'srv_home', machineId: 'guest' } } };
+    const projectFilesOpens: string[] = [];
     let enterWorkspace: (() => void) | undefined;
     let releaseWorkspace: (() => void) | undefined;
     const workspaceEntered = new Promise<void>(resolve => { enterWorkspace = resolve; });
@@ -143,7 +147,8 @@ describe('guest Workflow Run through public external Action ingress', () => {
       // stored encryption and replay comparison remain the production owners.
       prepareWorkspace: async ({ projectTarget }) => {
         workspaceEntries += 1;
-        expect(projectTarget).toEqual(transport === 'direct' ? target.project : cloudProject);
+        expect(projectTarget).toEqual(transport === 'direct' ? target.project : preparedProject);
+        if (transport !== 'direct') expect(projectFilesOpens).toEqual(['source:attach', 'guest:sync']);
         if (transport === 'managed' || transport === 'managed-workspace-failure') {
           enterWorkspace?.();
           await workspaceReleased;
@@ -151,7 +156,7 @@ describe('guest Workflow Run through public external Action ingress', () => {
         if (transport === 'managed-workspace-failure') return { ok: false, code: 'workspace_conflict' };
         if (transport === 'managed-typed-refusal') throw createActionExecuteFailureError(workspaceRefusal);
         const { sessionPlacement, ...project } = projectTarget;
-        return { ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: '/guest/repo' },
+        return { ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: project.directory },
           ...(sessionPlacement ? { sessionPlacement } : {}),
         } };
       },
@@ -165,6 +170,15 @@ describe('guest Workflow Run through public external Action ingress', () => {
             'machines.managed.acquire': ['cli'] },
         } }) }),
     }, { workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs }),
+      projectsOpen: async input => {
+        projectFilesOpens.push(`${input.machineId}:${input.materialization.kind}`);
+        if (input.machineId === 'source') expect(input).toMatchObject({ source: { kind: 'folder', path: '/source/repo' },
+          materialization: { kind: 'attach' } });
+        else expect(input).toMatchObject({ machineId: 'guest', materialization: { kind: 'sync' } });
+        const directory = input.machineId === 'source' ? '/source/repo' : preparedProject.directory;
+        return { kind: 'opened', workspace: { serverId: input.serverId, machineId: input.machineId,
+          workspaceId: `${input.machineId}-workspace`, rootPath: directory }, directory, setup: 'notRequired' };
+      },
       prepareHostReviewedChildren: async request => {
         if (request.actionId !== 'workflow.run.start') return null;
         try {
@@ -237,7 +251,7 @@ describe('guest Workflow Run through public external Action ingress', () => {
       observeActionExecution: operations.observeExecution,
       waitForActionOperationCompletion: (...args) => operations.runner.waitForCompletion(...args),
       executeWorkflowStart: async (start, project, context, machine) => {
-        expect(project).toEqual(authoredProject);
+        expect(project).toEqual({ machineId: 'guest', directory: '~', sessionPlacement: authoredProject.sessionPlacement });
         expect(context.workflowPreparation?.project).toEqual(authoredProject);
         if (projectFilesCase) expect(start.managedProjectFiles).toEqual({ kind: 'copy_once' });
         boundaryTrace.push('enrolled-continuation');
@@ -441,7 +455,9 @@ describe('guest Workflow Run through public external Action ingress', () => {
     }
     const created = await pending;
     if (transport === 'managed-typed-refusal') {
-      expect(created).toMatchObject({ ...workspaceRefusal, requestId: 'workflow-guest-request' });
+      expect(created).toMatchObject({ ok: false, errorCode: workspaceRefusal.errorCode,
+        effectAttempted: workspaceRefusal.effectAttempted, failureCause: workspaceRefusal.failureCause,
+        requestId: 'workflow-guest-request' });
       const acquire = operations.store.list({ accountId: 'account', machineId: 'controller' }).items
         .find(operation => operation.actionId === MANAGED_ACQUIRE_ACTION_ID_V1);
       expect(acquire).toMatchObject({ state: 'failed', error: {
@@ -499,9 +515,9 @@ describe('guest Workflow Run through public external Action ingress', () => {
         binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account', runId },
         envelope: parseWorkflowStoredContentEnvelopeV1(String(storage.acceptedEnvelope())) });
       if (opened.kind !== 'available') throw new Error('Could not open the accepted Workflow');
-      expect(opened.content.workspaceTarget.sessionPlacement).toEqual(authoredProject.sessionPlacement);
-      expect(opened.content.workspaceTarget.projectFiles).toEqual(withoutProjectFiles ? undefined
-        : authoredProject.sessionPlacement.projectFiles ?? { kind: 'copy_once' });
+      expect(opened.content.workspaceTarget.sessionPlacement).toEqual(preparedProject.sessionPlacement);
+      expect(opened.content.workspaceTarget.project).toMatchObject({ machineId: 'guest', directory: preparedProject.directory });
+      expect(opened.content.workspaceTarget.projectFiles).toBeUndefined();
     }
     const preparedWorkspaces = workspaceEntries;
     const dispatchedGuests = guestRequests;

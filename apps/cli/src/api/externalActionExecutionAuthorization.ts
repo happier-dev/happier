@@ -103,7 +103,7 @@ import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/
 import { DaemonLocalServiceLauncherStartRequestV1Schema, DaemonLocalServiceLauncherSnapshotRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1, isSessionProjectFilesSourceOpenChildInputV1, readSessionProjectFilesSourceOpenChildRpcEffectV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { isSessionProjectFilesSourceOpenChildInputV1, readManagedWorkflowProjectFilesPlacementV1, readSessionProjectFilesSourceOpenChildRpcEffectV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { SessionSpawnNewInputV2Schema, SessionSpawnNewTargetedAuthoringInputV2Schema, SessionSpawnNewActionInputV2Schema, admitSessionSpawnNewActionInputV2, admitSessionSpawnNewTargetedAuthoringInputV2,
   projectSessionSpawnNewActionAuthoringInputV2, type SessionSpawnNewInputV2,
   type SessionSpawnNewTargetedAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -250,9 +250,15 @@ export async function isReviewedSessionProjectFilesSourceChild(input: Readonly<{
     || readSessionProjectFilesSourceOpenChildRpcEffectV1(binding, input.method, input.reviewedChild) !== input.actionId) {
     return false;
   }
-  const rootInput = await readReviewedExternalActionInput(input);
+  const workflow = readManagedWorkflowProjectFilesPlacementV1(binding);
+  if (workflow) {
+    const envelope = ExternalActionRequestEnvelopeSchema.safeParse(input.envelope);
+    if (input.signal?.aborted || !envelope.success || !isExternalActionAuthorizationBoundToEnvelope(binding,
+      { actionId: binding.actionId, machineId: binding.machineId, envelope: envelope.data })) return false;
+  }
+  const rootInput = workflow ? undefined : await readReviewedExternalActionInput(input);
   return isSessionProjectFilesSourceOpenChildInputV1({
-    rootInput, reviewedChild: input.reviewedChild, machineId: input.machineId, params: input.params,
+    binding, rootInput, reviewedChild: input.reviewedChild, machineId: input.machineId, params: input.params,
   });
 }
 
@@ -2044,6 +2050,7 @@ export function readExternalActionSourceMachineRpcSigner(
   if (sessionSource && signer?.machineId === sessionSource.machineId
     && signer.installationId === sessionSource.installationId) return sessionSource;
   if ((binding.actionId === 'session.spawn_new' || binding.actionId === 'projects.service.relocate' || binding.actionId === 'discussion.second_opinion.start'
+    || readManagedWorkflowProjectFilesPlacementV1(binding)
     || binding.actionId === PROJECT_SETUP_SET_ACTION_ID_V1
     || isSessionStopChildRootV1(binding.actionId) || (binding.deploymentChildRoot === true)
     || isMachineSetupPlanRpcChildV1({ rootActionId: binding.actionId, effectActionId: 'machines.setup.plan', method: RPC_METHODS.MACHINE_SETUP_PLAN })) && binding.target.kind === 'machine'
@@ -2105,6 +2112,7 @@ export function createExternalActionSourceMachineRpcExecution(input: Readonly<{
   if (!source || source.machineId !== input.sourceMachineId
     || source.installationId !== input.sourceInstallationId
     || binding.actionId === 'session.spawn_new' && !nativeCredentialChild && !signedReadinessChild && !projectFilesSourceChild && !handoffResume && !sessionSourceRoot
+    || readManagedWorkflowProjectFilesPlacementV1(binding) && !projectFilesSourceChild
     || isSessionStopChildRootV1(binding.actionId) && !stopChild
     || setupPlanRoot && !setupPlanChild && (input.effectActionId !== binding.actionId
       || input.method !== `${binding.machineId}:${binding.actionId}`)
@@ -2245,11 +2253,8 @@ export async function projectExternalActionRequesterHttpAuthorization(input: Rea
   if (requesterContext && (requesterContext.authorization.token !== authorization.token
     || !sameStrictJsonValue(requesterContext.authorization.binding, authorization.binding))) return null;
   const admittedCustody = requesterContext?.isCustodyCurrent;
-  const forwardedProjectFilesSource = Boolean(input.forwardedMove
-    && authorization.binding.actionId === 'session.spawn_new'
-    && input.forwardedMove.method === RPC_METHODS.PROJECTS_OPEN
-    && input.forwardedMove.reviewedChild?.actionId === SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source.action
-    && input.forwardedMove.reviewedChild.role === SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source.role);
+  const forwardedProjectFilesSource = readSessionProjectFilesSourceOpenChildRpcEffectV1(authorization.binding,
+    input.forwardedMove?.method ?? '', input.forwardedMove?.reviewedChild) !== null;
   const nativePreparationReadCustody = authorization.binding.actionId === 'projects.service.relocate'
     || forwardedProjectFilesSource
     || isSessionActionChildCreationRootV1(authorization.binding.actionId)

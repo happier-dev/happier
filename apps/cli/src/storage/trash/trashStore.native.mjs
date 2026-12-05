@@ -127,7 +127,7 @@ test('native maintenance: actual log age, existing Never policy change, busy sca
         maintenance = createStorageMaintenance({ readPolicy: () => policy, subscribePolicy: subscribe, subscribeVolumes: subscribe,
             isIdle: async () => idle, subscribeIdle: subscribe, isOnPower: () => power, subscribePower: subscribe,
             getTrashStore: async () => store, logs: createLogRetentionOwner({ happyHomeDir: home, currentLogPaths: () => [current], onError: error => errors.push(error) }),
-            recordings, runScheduledScan: async () => { scans++; }, activityLog, actorAccountId: 'custodian', onError: error => errors.push(error), nowMs: () => clock });
+            recordings, runScheduledScan: async () => { scans++; return true; }, activityLog, actorAccountId: 'custodian', onError: error => errors.push(error), nowMs: () => clock });
         await maintenance.start(); await assert.rejects(lstat(old), { code: 'ENOENT' }); assert.equal((await readFile(current)).length, 8192);
         assert.equal((await store.read(entry.entryId)).emptiesAt, null);
         policy = { ...policy, trashEmptyAfterDays: 1 }; changed(); await maintenance.requestPass(); assert.deepEqual(await store.list(), []);

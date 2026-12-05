@@ -12,6 +12,23 @@ vi.mock('node:os', async importOriginal => ({ ...await importOriginal<typeof imp
 beforeEach(() => { vi.mocked(freemem).mockReturnValue(10_000); });
 
 describe('native vitals reader contract', () => {
+    it('reads Windows volume and AC facts without invoking a vitals sample', async () => {
+        const volume = { id: 'volume-guid', label: 'Data', mount: 'D:\\', totalBytes: 100_000, availableBytes: 50_000 };
+        let onAC: boolean | undefined = true;
+        const execFile: ProcessCustodyExecFile = async (_command, args) => {
+            expect(args[0]).toBe('platform-facts');
+            const facts = args[1] === 'volumes' ? { volumes: [volume] } : { power: onAC === undefined ? null : { onAC } };
+            return { stdout: JSON.stringify({ v: 1, t: 'platform-facts', ...facts }), stderr: '' };
+        };
+        const reader = createWindowsMachineVitalsReader({ executablePath: '/fixture', execFile });
+        await expect(reader.readDisk()).resolves.toEqual({ reported: true, volumes: [volume] });
+        await expect(reader.readOnAC()).resolves.toBe(true);
+        onAC = false;
+        await expect(reader.readOnAC()).resolves.toBe(false);
+        onAC = undefined;
+        await expect(reader.readOnAC()).resolves.toBeNull();
+    });
+
     it.each(['darwin', 'win32'] as const)('uses allocation headroom rather than pressure percentage on %s', async platform => {
         const totalBytes = 137_438_953_472;
         const pressureBytes = 129_192_616_263; // R113: 94% pressure accounting, not free RAM.

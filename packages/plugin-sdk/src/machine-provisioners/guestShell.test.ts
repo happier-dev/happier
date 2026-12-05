@@ -331,6 +331,34 @@ describe('POSIX EOF-watched process-group cancel supervisor', () => {
     expect(dropResult.termination).toEqual({ observed: { kind: 'exit', exitCode: 255 }, requestedBy: { kind: 'none' } });
   });
 
+  it.skipIf(process.platform === 'win32')('finishes cancellation through sudo when some group members may run as another user', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'guest-shell-sudo-'));
+    cleanup.push(() => rm(dir, { recursive: true, force: true }));
+    const ready = join(dir, 'ready');
+    const signals = join(dir, 'sudo-signals');
+    const sudo = join(dir, 'sudo');
+    // Replace the privilege boundary. Ordinary kill succeeds for local group members
+    // and cannot establish that the group under a different UID was signalled.
+    await writeFile(sudo, `#!/bin/sh\nprintf '%s\\n' "$4" >> ${quoteMachineProvisionerShellArgument(signals)}\nshift 2\nexec "$@"\n`);
+    await chmod(sudo, 0o755);
+    const carrier = createNonPtyCarrierSpawn({ env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ''}` } });
+    const controller = new AbortController();
+    const running = runMachineProvisionerPosixCommandWithEofLifetime({
+      spawn: carrier.spawn,
+      requestForArgv: args => ({ executable: { kind: 'systemTool', id: 'ssh-client' }, args }),
+      argv: ['sh', '-c', 'touch "$1"; exec sleep 30', 'sh', ready],
+      signal: controller.signal,
+      mixedUserProcessGroup: true,
+    });
+    try {
+      await expect.poll(async () => await stat(ready).then(() => true, () => false), { timeout: 5_000 }).toBe(true);
+    } finally {
+      controller.abort();
+      await expect(running).rejects.toMatchObject({ code: 'cancelled' });
+    }
+    await expect(readFile(signals, 'utf8')).resolves.toContain('-KILL');
+  });
+
   it('returns the real carrier exit code and stderr when stdin write fails with EPIPE or wrapped ERR_STREAM_DESTROYED', async () => {
     const authFailureResult: PluginProcessResult = {
       stdout: Buffer.alloc(0),

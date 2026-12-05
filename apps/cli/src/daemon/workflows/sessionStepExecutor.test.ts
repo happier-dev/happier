@@ -260,7 +260,7 @@ function observeSessionSpawnAdmissions() {
 }
 
 describe('workflow Session step executor', () => {
-  it.each([false, true])('freezes the verified controller Project files default through the public Workflow Action (authored override: %s)', async authoredOverride => {
+  it.each(['preset clone', 'selected Sync', 'typed transfer refusal'] as const)('materializes a fresh guest checkout before admitting the Workflow (%s)', async scenario => {
     const { WorkflowRunStartRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
     const { createWorkflowRunActionOwner } = await import('@/session/actions/workflowRunActions');
     const { createWorkflowActionExecutor } = await import('@/session/actions/workflowActionExecutor');
@@ -275,7 +275,6 @@ describe('workflow Session step executor', () => {
     const { prepareWorkflowAcceptedWorkspaceTarget } = await import('./resolveWorkflowWorkspace');
     const { openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } = await import('@happier-dev/protocol/workflows/workflowStoredContentV1');
     const { createProjectAccountRowCipherV1 } = await import('@happier-dev/protocol/projects/projectAccountRowCipherV1');
-    const launches = installSessionCreationTransport();
     const credentials = { token: 'token', encryption: null };
     // The person has waived Ask for Project Open; its exact reviewed child plan still scopes execution.
     installWorkflowRoleAccount(credentials, accountSettingsParse({ actionsSettingsV1: { v: 1,
@@ -286,26 +285,43 @@ describe('workflow Session step executor', () => {
       credentials, snapshot: settingsSnapshot, serverHttpBaseUrl: resolveServerHttpBaseUrl(), isCurrent: async () => true,
     });
     const opens: ReturnType<typeof OpenProjectInputV1Schema.parse>[] = [];
-    const ordinaryRpc = readiness.callMachineRpc.getMockImplementation()!;
-    readiness.callMachineRpc.mockImplementation(async request => {
-      if (request.method !== RPC_METHODS.PROJECTS_OPEN) return ordinaryRpc(request);
-      const input = OpenProjectInputV1Schema.parse(request.request);
+    const guestRoot = await fs.mkdtemp(join(tmpdir(), 'workflow-project-files-guest-'));
+    const sourceRoot = await fs.mkdtemp(join(tmpdir(), 'workflow-project-files-source-'));
+    onTestFinished(() => Promise.all([guestRoot, sourceRoot].map(root => fs.rm(root, { recursive: true, force: true }))));
+    await fs.writeFile(join(sourceRoot, 'project.txt'), 'source repository');
+    const sourceDirectory = join(guestRoot, 'unmounted-source-path');
+    const openProject = async (input: ReturnType<typeof OpenProjectInputV1Schema.parse>) => {
       opens.push(input);
-      if (input.materialization.kind !== 'clone') throw new Error('Unexpected Project materialization');
-      const directory = `${input.materialization.destinationParentPath}/repository`;
-      return { kind: 'opened', workspace: { serverId: input.serverId, machineId: input.machineId,
-        workspaceId: 'cloned-project', rootPath: directory }, directory, setup: 'notRequired' };
-    });
+      const { materialization, source } = input;
+      const opened = (directory: string) => ({ kind: 'opened' as const, workspace: { serverId: input.serverId,
+        machineId: input.machineId, workspaceId: input.machineId === 'source' ? 'source-project' : 'guest-project',
+        rootPath: directory }, directory, setup: 'notRequired' as const });
+      if (materialization.kind === 'attach' && source.kind === 'folder') {
+        if (input.machineId === 'source') expect(source.path).toBe(sourceDirectory);
+        return opened(source.path);
+      }
+      const directory = materialization.kind === 'clone' ? join(materialization.destinationParentPath, 'repository')
+        : materialization.kind === 'sync' ? materialization.targetPath : null;
+      if (!directory) throw new Error('Unexpected Project materialization');
+      await fs.mkdir(directory, { recursive: true });
+      if (materialization.kind === 'clone') await fs.writeFile(join(directory, 'project.txt'), 'guest repository');
+      else await fs.copyFile(join(sourceRoot, 'project.txt'), join(directory, 'project.txt'));
+      const cleanupPath = materialization.kind === 'clone' ? materialization.destinationParentPath : directory;
+      onTestFinished(() => fs.rm(cleanupPath, { recursive: true, force: true }));
+      if (scenario === 'typed transfer refusal') {
+        return { kind: 'refused' as const, code: 'workspace_sync_child_unavailable', effectAttempted: true };
+      }
+      return opened(directory);
+    };
     const runId = 'f097af73-bd41-441b-b4c4-74f1c5658d7d';
     const projectFiles = SessionProjectFilesV1Schema.parse({ kind: 'git_clone', branch: 'private-preset-branch', source: {
       provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
       repository: { nameWithOwner: 'owner/project', cloneUrl: 'https://github.com/owner/project.git' }, protocol: 'https',
     } });
     const placement = { kind: 'preset' as const, homeId: 'server-1', presetId: 'private-preset',
-      ...(authoredOverride ? { projectFiles: { ...projectFiles, branch: 'authored-branch' } } : {}) };
-    const directory = await fs.mkdtemp(join(tmpdir(), 'workflow-project-files-'));
-    onTestFinished(() => fs.rm(directory, { recursive: true, force: true }));
-    const project = { machineId: 'machine-1', directory, sessionPlacement: placement };
+      ...(scenario === 'preset clone' ? {} : { projectFiles: { kind: 'sync' as const, mode: 'keep_synced' as const } }) };
+    const project = { machineId: 'machine-1', directory: '~', sessionPlacement: { ...placement,
+      projectFilesSource: { target: { machineId: 'source', serverId: 'server-1' }, directory: sourceDirectory } } };
     const authoredProject = structuredClone(project);
     const target = { kind: 'machine' as const, machineId: project.machineId, project };
     const original = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: {
@@ -337,41 +353,70 @@ describe('workflow Session step executor', () => {
       externalActionExecutionAuthorization: authorization,
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'workflow.run.start': ['cli'] } }) } satisfies ActionExecutorContext;
     const storage = createWorkflowRunStorageTestkit({ runId, machineId: 'machine-1', origin: { kind: 'direct' } });
-    const owner = createWorkflowRunActionOwner({ storage, resolveAccountId: async () => 'account-1',
+    const makeOwner = (runStorage: typeof storage) => createWorkflowRunActionOwner({ storage: runStorage, resolveAccountId: async () => 'account-1',
       resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
       definitions: { get: async () => { throw new Error('Inline source has no saved definition'); } },
       // SCM inspection is an OS/plugin boundary; this owned temp folder is a plain directory.
       prepareWorkspace: input => prepareWorkflowAcceptedWorkspaceTarget({ ...input, inspectLocation: async () => null }),
       resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
     });
-    const executor = createActionExecutor({ actionAutomations: createEmptyActionAutomationPort('account-1'),
-      workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: owner }) });
+    const makeExecutor = (runStorage: typeof storage) => createActionExecutor({ actionAutomations: createEmptyActionAutomationPort('account-1'),
+      projectsOpen: openProject,
+      workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs: makeOwner(runStorage) }) });
+    const executor = makeExecutor(storage);
     const execute = (value: unknown, issued: ActionExecutorContext) => executor.execute('workflow.run.start', value, issued);
     // A serialized field and signed continuation alone do not manufacture the host issuer's private proof.
     const forged = await execute(child, context);
     expect(storage.acceptedEnvelope()).toBeNull();
-    const admitted = await invokeAdmittedReviewedChild({ parent: { actionId: 'workflow.run.start', input: original },
-      requesterOwnedReview: true, actionId: 'workflow.run.start', actionInput: child, context, execute });
-    expect(admitted, JSON.stringify(admitted)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    const start = () => invokeAdmittedReviewedChild({ parent: { actionId: 'workflow.run.start', input: original },
+      requesterOwnedReview: true, actionId: 'workflow.run.start', actionInput: child, context, execute,
+      executeChild: (id, value, issued) => executor.execute(id, value, issued) });
     expect(forged).toMatchObject({ ok: false, errorCode: 'run_access_denied' });
+    const admitted = await start();
+    if (scenario === 'typed transfer refusal') {
+      const refusal = { ok: false, errorCode: 'workspace_sync_child_unavailable', effectAttempted: true };
+      expect(admitted).toMatchObject(refusal);
+      expect(opens).toHaveLength(2);
+      await expect(start()).resolves.toMatchObject(refusal);
+      expect(opens).toHaveLength(4);
+      expect(storage.acceptedEnvelope()).toBeNull();
+      return;
+    }
+    expect(admitted, JSON.stringify(admitted)).toMatchObject({ ok: true, result: { admission: 'created' } });
     const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId },
       envelope: parseWorkflowStoredContentEnvelopeV1(storage.acceptedEnvelope()) });
     if (opened.kind !== 'available') throw new Error(`Accepted snapshot unavailable: ${opened.kind}`);
     const accepted = opened.content;
     expect(context.externalActionTarget.project).toEqual(authoredProject);
-    expect(accepted.workspaceTarget.sessionPlacement).toEqual(authoredProject.sessionPlacement);
-    const effective = authoredOverride ? placement.projectFiles : projectFiles;
-    expect(accepted.workspaceTarget).toMatchObject({ projectFiles: effective });
-    const create = createProductionFreshWorkflowSessionConversation({ credentials,
-      serverId: 'server-1', machineId: 'machine-1', workDepth: 0, originRunId: runId,
-      ...accepted.workspaceTarget, machineAdmissionTransport: vi.fn() });
-    await expect(create({ creationKey: `workflow:${runId}`,
-      selection: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }, connectedServices: null },
-      workspace: accepted.workspaceTarget.project })).resolves.toMatchObject({ sessionId: 'new-session' });
-    expect(opens).toHaveLength(1);
-    expect(opens[0]?.materialization).toMatchObject({ kind: 'clone', initialCheckout: { branch: effective?.kind === 'git_clone' ? effective.branch : undefined } });
-    expect(launches[0]?.sessionCreationCorrespondence?.recipe.projectFiles).toEqual(effective);
+    expect(accepted.workspaceTarget.project.directory).not.toBe(sourceDirectory);
+    expect(accepted.workspaceTarget.project.directory).not.toBe(sourceRoot);
+    expect(accepted.workspaceTarget).toMatchObject({ sessionPlacement: { kind: 'machine', target: { machineId: 'machine-1' } } });
+    expect(accepted.workspaceTarget.projectFiles).toBeUndefined();
+    const guestFile = join(accepted.workspaceTarget.project.directory, 'project.txt');
+    expect(await fs.readFile(guestFile, 'utf8')).toBe(scenario === 'preset clone' ? 'guest repository' : 'source repository');
+    if (scenario === 'preset clone') {
+      expect(opens).toHaveLength(1);
+      expect(opens[0]?.materialization).toMatchObject({ kind: 'clone', initialCheckout: { branch: 'private-preset-branch' } });
+    } else {
+      expect(opens).toHaveLength(2);
+      expect(opens[1]?.materialization).toMatchObject({ kind: 'sync',
+        workspaceAction: { kind: 'create_relationship', mode: 'keep_synced' } });
+    }
+    const materializationCalls = opens.length;
+    await fs.writeFile(guestFile, 'guest edits');
+    await expect(start()).resolves.toMatchObject({ ok: true, result: { admission: 'existing' } });
+    // Keep makes the guest a regular Machine. A distinct Run can select the same checkout directly.
+    const nextRunId = 'c073014f-f1aa-4694-b412-0ab83addd79d';
+    const nextStorage = createWorkflowRunStorageTestkit({ runId: nextRunId, machineId: 'machine-1', origin: { kind: 'direct' } });
+    const { externalActionExecutionAuthorization: _managedAuthorization, ...guestContext } = context;
+    const nextRun = await makeExecutor(nextStorage).execute('workflow.run.start', { ...original, runId: nextRunId }, {
+      ...guestContext, actionRequestId: 'kept-workflow',
+      externalActionTarget: { kind: 'machine', machineId: 'machine-1', project: accepted.workspaceTarget.project },
+    });
+    expect(nextRun, JSON.stringify(nextRun)).toMatchObject({ ok: true, result: { admission: 'created' } });
+    expect(opens).toHaveLength(materializationCalls);
+    expect(await fs.readFile(guestFile, 'utf8')).toBe('guest edits');
   });
 
   it('clones a private preset default for a Workflow leaf through the admitted target child', async () => {

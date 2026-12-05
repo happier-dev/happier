@@ -1,5 +1,10 @@
 import { UpdatesActionInputSchemas } from '@happier-dev/protocol/actions/updatesActionFamily';
-import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { buildManagedInstallationRetryInput } from '@/components/settings/machines/managed/managedCreationPresentation';
+import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { UpdatesGroup } from './buildMachineUpdateGroups';
@@ -37,7 +42,10 @@ export function readCurrentMachineUpdateItem(scope: ServerAccountScope, machineI
     return item ?? null;
 }
 
-export function createUpdatesAction(account: LazyActionAccountContext | null | undefined): NonNullable<ActionExecutorDeps['updatesAction']> {
+export function createUpdatesAction(
+    account: LazyActionAccountContext | null | undefined,
+    executeChild: (parentId: ActionId, actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>,
+): NonNullable<ActionExecutorDeps['updatesAction']> {
     return async ({ actionId, input, context }) => {
         if (!account) return unavailable();
         account.assertCurrent();
@@ -52,6 +60,17 @@ export function createUpdatesAction(account: LazyActionAccountContext | null | u
         // Machine tab supplies its target's rows without narrowing that owner.
         const owner = currentOwners.find(candidate => candidate.groups.some(group => group.kind === 'app')) ?? currentOwners[0];
         if (!owner) return unavailable();
+        const executeItem = async (targetOwner: UpdatesActionOwner, group: UpdatesGroup, item: UpdateItem) => {
+            context.signal?.throwIfAborted();
+            if (item.subject.kind !== 'happier-cli' || !group.managedMachineRef) return targetOwner.executeItem(item);
+
+            const read = await executeChild(actionId, MANAGED_GET_ACTION_ID_V1, group.managedMachineRef, context);
+            requireActionSuccess(read, MANAGED_GET_ACTION_ID_V1);
+            const machine = unwrapManagedMachineReadV1(ManagedMachineActionOutputSchemasV1[MANAGED_GET_ACTION_ID_V1].parse(read.result));
+            context.signal?.throwIfAborted();
+            const updated = await executeChild(actionId, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, buildManagedInstallationRetryInput(machine), context);
+            requireActionSuccess(updated, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
+        };
         if (actionId === 'updates.get') {
             const installables = getInstallablesRegistryEntries();
             return {
@@ -83,20 +102,25 @@ export function createUpdatesAction(account: LazyActionAccountContext | null | u
             const targetOwner = currentOwners.find(candidate => candidate.groups.some(matchesTarget));
             const group = targetOwner?.groups.find(matchesTarget);
             const item = group?.items.find(candidate => candidate.subject.kind === 'happier-cli');
-            if (!targetOwner || !item || item.managedBy !== 'happier' || item.action.kind !== 'run'
+            if (!targetOwner || !group || !item || item.managedBy !== 'happier' || item.action.kind !== 'run'
                 || item.action.verb !== 'update' && item.action.verb !== 'retry') return unavailable();
             // The owner selects Home payloads for managed guests and release
             // channels for standalone installs; displayed versions never pin a recipe.
-            await targetOwner.executeItem(item);
+            await executeItem(targetOwner, group, item);
         } else {
             const request = UpdatesActionInputSchemas['updates.batch.start'].parse(input);
             const group = request.groupId === null ? null : owner.groups.find(candidate => candidate.id === request.groupId);
             if (request.groupId !== null && !group) return unavailable();
-            const candidates = group?.items ?? owner.groups.flatMap(candidate => candidate.items);
-            const items = request.itemIds.map(itemId => candidates.find(candidate => candidate.id === itemId));
-            if (items.some(item => !item || !isUpdateItemActionable(item))) return unavailable();
+            const candidates = new Map((group ? [group] : owner.groups)
+                .flatMap(group => group.items.map(item => [item.id, { group, item }] as const)));
+            const items: UpdateItem[] = [];
+            for (const itemId of request.itemIds) {
+                const candidate = candidates.get(itemId);
+                if (!candidate || !isUpdateItemActionable(candidate.item)) return unavailable();
+                items.push(candidate.item);
+            }
             // Reuse the batch's custody, overlap checks, Stop intent and per-machine order.
-            await runUpdateBatch(scope, items.filter((item): item is UpdateItem => Boolean(item)), owner.executeItem, request.groupId);
+            await runUpdateBatch(scope, items, item => executeItem(owner, candidates.get(item.id)!.group, item), request.groupId);
         }
         return { status: 'requested' };
     };

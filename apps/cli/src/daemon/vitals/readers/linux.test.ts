@@ -19,6 +19,27 @@ afterEach(async () => { await Promise.all(fixtures.splice(0).map((f) => f.cleanu
 const input = (monotonicMs: number, overviewExtras = false, intervalMs = 2000) => ({ sampledAt: 1_000_000 + monotonicMs, monotonicMs, intervalMs, overviewExtras });
 
 describe('Linux machine vitals reader', () => {
+    it('recognizes a known mains-only host without treating unavailable power facts as AC', async () => {
+        const f = await fixture();
+        const reader = createLinuxMachineVitalsReader({ root: f.root });
+        expect(await reader.readOnAC()).toBeNull();
+
+        await mkdir(join(f.root, '/sys/class/power_supply'), { recursive: true });
+        expect.soft(await reader.readOnAC()).toBe(true);
+        expect.soft(await reader.read(input(0))).toMatchObject({ state: 'reporting', sample: { power: { onAC: true } } });
+
+        await f.put('/sys/class/power_supply/mouse/type', 'Battery');
+        await f.put('/sys/class/power_supply/mouse/scope', 'Device');
+        expect.soft(await reader.readOnAC()).toBe(true);
+
+        await mkdir(join(f.root, '/sys/class/power_supply/unreadable'), { recursive: true });
+        expect(await reader.readOnAC()).toBeNull();
+        await f.put('/sys/class/power_supply/unreadable/type', 'Mains');
+        expect(await reader.readOnAC()).toBeNull();
+        await f.put('/sys/class/power_supply/unreadable/online', '0');
+        expect(await reader.readOnAC()).toBe(false);
+    });
+
     it('reports a D3cold GPU as off, preserves unknown power and observes recovery on the selected tick', async () => {
         const f = await fixture();
         await f.put('/sys/class/drm/card0/device/power_state', 'D3cold\n');

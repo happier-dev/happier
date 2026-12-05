@@ -73,7 +73,7 @@ func readNativeVitals(extras bool) (vitalsNativeSample, error) {
 			s.Limits["processes"] = vitalsLimit{uint64(len(procs)), uint64(max)}
 		}
 	}
-	s.Volumes, err = readDarwinVitalsVolumes()
+	s.Volumes, err = readNativeVitalsVolumes()
 	if err != nil {
 		return s, err
 	}
@@ -105,7 +105,10 @@ func darwinVitalsAPFSContainer(st unix.Statfs_t) string {
 	return ""
 }
 
-func readDarwinVitalsVolumes() ([]vitalsVolume, error) {
+// Darwin's power boundary is pmset, shared by monitoring and the policy owner.
+func readNativeVitalsPower(bool) (*vitalsPower, *vitalsBattery) { return nil, nil }
+
+func readNativeVitalsVolumes() ([]vitalsVolume, error) {
 	stats, err := readDarwinVitalsMounts()
 	if err != nil {
 		return nil, err

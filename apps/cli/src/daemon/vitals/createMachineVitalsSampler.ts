@@ -42,6 +42,8 @@ export interface MachineVitalsSampler {
     latest(): MachineVitalsSampleV1 | null;
     host(): MachineVitalsHostFactsV1 | null;
     state(): MachineVitalsSamplerState;
+    isSampling(): boolean;
+    subscribeSampling(listener: () => void): () => void;
     /** Observe the published live point as soon as it enters the ring. */
     subscribeLive(listener: (sample: MachineVitalsSampleV1) => void): () => void;
     /** Observe a sample after minute accounting, with a minute only when committed. */
@@ -65,6 +67,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
     const clearTimeoutFn = input.clearTimeoutFn ?? ((handle) => clearTimeout(handle as NodeJS.Timeout));
     const liveListeners = new Set<(sample: MachineVitalsSampleV1) => void>();
     const listeners = new Set<(event: SampleEvent) => void>();
+    const samplingListeners = new Set<() => void>();
     const defaultPolicy = input.readPolicy ? null : MachineResourcesPolicyV1Schema.parse({ v: 1 });
     const readPolicy = input.readPolicy ?? (() => defaultPolicy);
     const ring: Array<Readonly<{ sample: MachineVitalsSampleV1; monotonicAt: number }>> = [];
@@ -93,6 +96,16 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         return monitoring !== undefined && monitoring.mode !== 'off'
             && (monitoring.mode === 'always' || lives + summaries + overviews > 0);
     };
+    const isSampling = () => running && samplingAllowed();
+    let sampling = false;
+    function publishSampling() {
+        const next = isSampling();
+        if (next === sampling) return;
+        sampling = next;
+        for (const listener of samplingListeners) {
+            try { listener(); } catch (error) { onError(error); }
+        }
+    }
     const selectedInterval = () => readPolicy()?.monitoring.intervalMs ?? MACHINE_VITALS_LIVE_INTERVAL_MS;
     const helperFailing = () => currentState.state === 'unavailable' && currentState.reason === 'helper_failing';
     // Three cadences. Nothing visible: one read per wall-clock minute boundary, exactly what the
@@ -281,6 +294,7 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
     }
 
     function monitoringChanged(): void {
+        publishSampling();
         if (!samplingAllowed()) {
             lastReadStartedAt = null;
             boundaryAt = null;
@@ -297,10 +311,12 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
             if (running) return reading ?? Promise.resolve();
             running = true;
             releaseMonitoring = input.subscribeMonitoring?.(monitoringChanged) ?? null;
+            publishSampling();
             return sample();
         },
         stop: async (): Promise<void> => {
             running = false;
+            publishSampling();
             if (timer) clearTimeoutFn(timer);
             timer = null;
             releaseMonitoring?.();
@@ -310,6 +326,11 @@ export function createMachineVitalsSampler(input: MachineVitalsSamplerOptions): 
         latest: (): MachineVitalsSampleV1 | null => latest,
         host: (): MachineVitalsHostFactsV1 | null => host,
         state: (): MachineVitalsSamplerState => currentState,
+        isSampling,
+        subscribeSampling(listener) {
+            samplingListeners.add(listener);
+            return () => { samplingListeners.delete(listener); };
+        },
         subscribeLive(listener) {
             liveListeners.add(listener);
             return () => { liveListeners.delete(listener); };

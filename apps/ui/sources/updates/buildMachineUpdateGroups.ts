@@ -22,6 +22,7 @@ export type UpdatesGroup = Readonly<{
     /** The machine's display name (case preserved); `null` for this app. */
     machineName: string | null;
     machineId: string | null;
+    managedMachineRef?: Machine['managedMachineRef'];
     online: boolean | null;
     /** Connectivity membership is separate from permission to execute an update. */
     fleetPresence?: MachineFleetPresence;
@@ -166,6 +167,7 @@ export function buildMachineUpdateGroups(params: MachineUpdateGroupInputs): Read
             // Without a name this group is titled "This computer", so absence stays absent.
             machineName: readDisplayedMachineName(own),
             machineId,
+            managedMachineRef: own?.managedMachineRef,
             online: true,
             lastSeenAt: null,
             items,
@@ -182,6 +184,7 @@ export function buildMachineUpdateGroups(params: MachineUpdateGroupInputs): Read
             kind: 'machine',
             machineName: remote.name,
             machineId: id,
+            managedMachineRef: remote.machine.managedMachineRef,
             online: remote.online,
             fleetPresence: remote.fleetPresence,
             executionEligible: remote.executionOnline === true,

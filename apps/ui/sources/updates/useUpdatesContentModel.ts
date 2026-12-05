@@ -1,10 +1,8 @@
-import { buildManagedInstallationRetryInput } from '@/components/settings/machines/managed/managedCreationPresentation';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 import { useInstalledUpdates } from './useInstalledUpdates';
 import type { StoreUpdateRowFacts } from '@/components/store/updates/StoreUpdateRow';
 import * as React from 'react';
-import { ManagedMachineActionOutputSchemasV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
 import { useReleaseNotesLauncher, useReleaseNotesUnread } from '@/changelog/releaseNotes';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -18,7 +16,6 @@ import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs
 import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { useActiveSessionMachineIds } from '@/sync/store/sessionActiveMachineHooks';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { registerUpdatesActionOwner, type UpdatesActionOwner } from './updatesActionRuntime';
 import { isUpdateItemActionable } from './items/updateItem';
 import { getInstallablesRegistryEntries } from '@/capabilities/installablesRegistry';
@@ -158,23 +155,11 @@ export function useUpdatesContentModel(options: Readonly<{
     );
     const executeItem = React.useCallback(async (item: UpdateItem) => {
         if (item.subject.kind === 'app') return app.run();
-        const managedRef = item.subject.kind === 'happier-cli'
-            ? allMachines.find(machine => machine.id === item.machineId)?.managedMachineRef : null;
-        if (managedRef) {
-            // Managed guests consume acquire's Home payload and lifecycle, never
-            // the guest's public release-channel self-updater.
-            const read = await executeAction('machines.managed.get', managedRef);
-            requireActionSuccess(read, 'machines.managed.get');
-            const machine = unwrapManagedMachineReadV1(ManagedMachineActionOutputSchemasV1['machines.managed.get'].parse(read.result));
-            const updated = await executeAction('machines.managed.bootstrap.retry', buildManagedInstallationRetryInput(machine));
-            requireActionSuccess(updated, 'machines.managed.bootstrap.retry');
-            return;
-        }
         if (item.subject.kind === 'happier-cli' && item.machineId === thisComputer.machineId) return thisComputer.run();
         const machineId = item.machineId;
         if (!machineId || !updateScope) return;
         await runMachineItemUpdate(item, { scope: updateScope, lastUpdateSignature: lastUpdateSignatureByMachine.get(machineId) });
-    }, [allMachines, app, executeAction, lastUpdateSignatureByMachine, updateScope, thisComputer]);
+    }, [app, lastUpdateSignatureByMachine, updateScope, thisComputer]);
 
     // Intent goes through the configurable Action policy; admitted updater progress stays inline.
     const runItem = React.useCallback(async (item: UpdateItem) => {

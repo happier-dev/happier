@@ -11,18 +11,38 @@ import { publishSettledManagedNativeOperation } from './managedIntentReconciler'
 import { createManagedPresetHydrator, openManagedPresetCarrier } from './presetHydration';
 import { retireManagedMachineProviderState } from './retireManagedMachineProviderState';
 
-/** Foreground Check now observes Home's retained correlation through the shared recipe. */
-export async function executeCliManagedAccountInspect(input: Readonly<{
-    machine: ManagedMachineV1;
+type ManagedAccountTransport = Readonly<{
     context: ActionExecutorContext;
     credentials: StoredCredentials;
     serverUrl: string;
     signal?: AbortSignal;
     post<T>(path: string, body: unknown, schema: Readonly<{ parse(value: unknown): T }>, signal?: AbortSignal | null): Promise<T>;
-}>) {
+}>;
+
+export async function openCliManagedAccountControllerContext(input: ManagedAccountTransport,
+    target: Readonly<{ homeId: string; managedId: string; expectedIntentRevision: number }>) {
     const hydrator = createManagedPresetHydrator(input);
-    const retained = await openManagedPresetCarrier(await input.post('context', { homeId: input.machine.homeId, managedId: input.machine.id,
-        expectedIntentRevision: input.machine.intentRevision }, ManagedControllerContextOutputV1Schema), hydrator, input.signal);
+    const retained = await openManagedPresetCarrier(await input.post('context', target, ManagedControllerContextOutputV1Schema), hydrator, input.signal);
+    return {
+        retained, hydrator,
+        home: {
+            correlation: (row: typeof retained.machine) => ({ homeId: row.homeId, managedId: row.id, expectedIntentRevision: row.intentRevision,
+                requestId: retained.requestId, ...(row.controller ? { controller: row.controller } : {}) }),
+            projectEnrollmentCorrelation: hydrator.projectEnrollmentCorrelation,
+            row: async (path: string, body: unknown, signal: AbortSignal | null | undefined = input.signal) => {
+                const request = path === 'report' || path === 'report-intent'
+                    ? await hydrator.prepareControllerReport(path, body, signal ?? undefined) : body;
+                return hydrator.normalize((await input.post(path, request, ManagedControllerMachineOutputV1Schema, signal)).machine);
+            },
+        },
+    };
+}
+
+/** Foreground Check observes Home's retained correlation through the shared recipe. */
+export async function executeCliManagedAccountInspect(input: ManagedAccountTransport & Readonly<{ machine: ManagedMachineV1 }>) {
+    const { retained, hydrator, home } = await openCliManagedAccountControllerContext(input, {
+        homeId: input.machine.homeId, managedId: input.machine.id, expectedIntentRevision: input.machine.intentRevision,
+    });
     const machine = retained.machine;
     let selected: Awaited<ReturnType<typeof readCurrentAccountPluginExecutionSelection>> | undefined;
     let provisioner = machine.reviewedFacts?.provisioner;
@@ -35,14 +55,7 @@ export async function executeCliManagedAccountInspect(input: Readonly<{
             if (selected.kind !== 'available') throw new ManagedMachineControllerError(selected.code);
             return provisioner = resolveCliManagedAccountProvisioner(machine, selected);
         },
-        home: {
-            correlation: row => ({ homeId: row.homeId, managedId: row.id, expectedIntentRevision: row.intentRevision,
-                requestId: retained.requestId, ...(row.controller ? { controller: row.controller } : {}) }),
-            row: async (path, body, signal = input.signal) => {
-                const request = await hydrator.prepareControllerReport(path, body, signal ?? undefined);
-                return hydrator.normalize((await input.post(path, request, ManagedControllerMachineOutputV1Schema, signal)).machine);
-            },
-        },
+        home,
         invoke: async (role, body, io) => {
             if (!native) {
                 if (!provisioner) throw new ManagedMachineControllerError('provider_unavailable');

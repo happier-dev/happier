@@ -158,7 +158,8 @@ export function createStorageOperations(input: Readonly<{
         if (!trash) {
             trash = (async () => {
                 const store = createTrashStore({ happyHomeDir: deps.catalog.happyHomeDir, osUserId: await resolveTrashOsUserId(),
-                    target: { machineId: deps.machineId!, ...(deps.serverId === undefined ? {} : { serverId: deps.serverId }) }, readVolumes: deps.readVolumes, activityLog: deps.activityLog!,
+                    target: { machineId: deps.machineId!, ...(deps.serverId === undefined ? {} : { serverId: deps.serverId }) },
+                    readVolumes: deps.readVolumes, refreshVolumes: deps.refreshVolumes, activityLog: deps.activityLog!,
                     attributionFor: deps.attributionFor ?? (() => ({ kind: 'unknown' })),
                     readEmptyAfterDays: () => policy().trashEmptyAfterDays,
                     classifyRestorePath: async path => {
@@ -168,6 +169,7 @@ export function createStorageOperations(input: Readonly<{
                     resolveOwnerAdapter: catalog.adapterForEntry, nowMs: deps.nowMs,
                 });
                 unsubscribeTrash = store.subscribe(input.invalidate);
+                await deps.refreshVolumes?.();
                 input.setTrashRoots((await store.roots()).map(root => root.path));
                 // Crash reconciliation belongs to policy-aware maintenance. Merely
                 // opening Trash (including an explicit Empty now) performs no effects.
@@ -499,6 +501,7 @@ export function createStorageOperations(input: Readonly<{
         async trashMove(request: MachineStorageTrashMoveInputV1, { actor }: ActorOptions) {
             policy();
             await assertActor(actor);
+            await deps.refreshVolumes?.();
             const result = await applyPile({ items: request.items, mode: 'trash', actor: { accountId: actor.accountId, kind: actor.kind },
                 removalContext: actor.removalContext,
                 custodianAccountId: actor.custodianAccountId, emptyAfter: request.emptyAfter,
@@ -510,6 +513,7 @@ export function createStorageOperations(input: Readonly<{
         async deleteNow(request: MachineStorageDeleteNowInputV1, { actor }: ActorOptions) {
             policy();
             await assertActor(actor);
+            await deps.refreshVolumes?.();
             const result = await applyPile({ items: request.items, mode: 'delete', actor: { accountId: actor.accountId, kind: actor.kind },
                 removalContext: actor.removalContext,
                 custodianAccountId: actor.custodianAccountId,

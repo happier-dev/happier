@@ -13,7 +13,10 @@ export function createDarwinMachineVitalsReader(options: NativeMachineVitalsRead
     const tool = async (command: string, args: string[]) => {
         try { return String((await run(command, args, { encoding: 'utf8', signal: options.signal })).stdout); } catch { return ''; }
     };
+    const readPowerFacts = async () => parseDarwinBatteryFacts(await tool('/usr/bin/pmset', ['-g', 'batt']));
     return {
+        readDisk: core.readDisk,
+        readOnAC: async () => (await readPowerFacts()).onAC ?? null,
         readVolumeCapacities,
         read: async (input: Parameters<typeof core.read>[0]) => {
             const result = await core.read(input);
@@ -30,7 +33,7 @@ export function createDarwinMachineVitalsReader(options: NativeMachineVitalsRead
                 // Static display names are read once, never at the sampling cadence.
                 hardwarePorts ? undefined : tool('/usr/sbin/networksetup', ['-listallhardwareports']),
                 memory ? tool('/usr/bin/vm_stat', []) : undefined,
-                readPower ? tool('/usr/bin/pmset', ['-g', 'batt']) : undefined,
+                readPower ? readPowerFacts() : undefined,
                 input.overviewExtras ? tool('/usr/bin/pmset', ['-g', 'therm']) : undefined,
                 input.overviewExtras ? tool('/usr/sbin/ioreg', ['-r', '-d', '1', '-c', 'IOAccelerator']) : undefined,
                 disk ? readVolumeCapacities({ volumes: disk.volumes, monotonicMs: input.monotonicMs }) : undefined,
@@ -40,7 +43,7 @@ export function createDarwinMachineVitalsReader(options: NativeMachineVitalsRead
                 const composition = parseDarwinVmStat(vmStat, memory.usedBytes);
                 if (composition) memory.composition = composition;
             }
-            if (battery !== undefined) powerFacts = parseDarwinBatteryFacts(battery);
+            if (battery !== undefined) powerFacts = battery;
             if ((input.power || input.overviewExtras) && powerFacts.onAC !== undefined) sample.power = { onAC: powerFacts.onAC };
             if (sample.network.reported) {
                 for (const iface of sample.network.interfaces ?? []) iface.label = hardwarePorts.get(iface.label) ?? iface.label;

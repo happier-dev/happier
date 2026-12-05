@@ -36,7 +36,7 @@ export type GuardPolicyWork = Readonly<{
 }>;
 
 export type GuardRuntimeInput = Readonly<{
-  vitals: Pick<MachineVitalsSampler, 'latest' | 'state' | 'minutes' | 'subscribe'>;
+  vitals: Pick<MachineVitalsSampler, 'latest' | 'state' | 'minutes' | 'subscribe' | 'isSampling' | 'subscribeSampling'>;
   readPolicy(): MachineGuardPolicyV1;
   subscribePolicy(listener: () => void): () => void;
   /** Incumbent inventory/native ownership invalidations. Enabled only while this rule runs. */
@@ -265,12 +265,16 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
         const needsFacts = memoryPolicy.enabled || policy.idleSessions.enabled || verification !== undefined;
         if (needsFacts && !releaseFacts) releaseFacts = input.subscribe(ownerChanged);
         else if (!needsFacts && releaseFacts) { releaseFacts(); releaseFacts = undefined; }
-        if ((memoryPolicy.enabled || verification) && !releaseVitals) releaseVitals = input.vitals.subscribe(({ sample, minute }) => {
-          // Overview's live clock adds no sustain evidence. After a stop, observe
-          // absence on the next sample, then wait for the existing settle budget.
-          if (minute || verification && (verification.goneAt === undefined
-            || sample.sampledAt >= verification.goneAt + verification.cooldownMs)) ownerChanged();
-        });
+        if ((memoryPolicy.enabled || verification) && !releaseVitals) {
+          const releaseSample = input.vitals.subscribe(({ sample, minute }) => {
+            // Overview's live clock adds no sustain evidence. After a stop, observe
+            // absence on the next sample, then wait for the existing settle budget.
+            if (minute || verification && (verification.goneAt === undefined
+              || sample.sampledAt >= verification.goneAt + verification.cooldownMs)) ownerChanged();
+          });
+          const releaseSampling = input.vitals.subscribeSampling(() => { if (verification) ownerChanged(); });
+          releaseVitals = () => { releaseSample(); releaseSampling(); };
+        }
         else if (!memoryPolicy.enabled && !verification && releaseVitals) { releaseVitals(); releaseVitals = undefined; }
         const needsPolicyWork = input.policyWork?.enabled(policy) === true;
         if (needsPolicyWork && !releasePolicyWork) releasePolicyWork = input.policyWork!.subscribe(changed);
@@ -334,15 +338,23 @@ export function createGuardRuntime(input: GuardRuntimeInput) {
               if (facts.ownership.status === 'ok' && (!native || !equalProcessStart(native.start, verification.candidate.root.start))) verification.goneAt ??= now();
               const deadline = verification.goneAt === undefined ? undefined : verification.goneAt + verification.cooldownMs;
               if (deadline !== undefined && now() < deadline) nextAt = nextAt === undefined ? deadline : Math.min(nextAt, deadline);
-              if (deadline !== undefined && memory && sample && sample.sampledAt >= deadline && sample.sampledAt > verification.goneAt!) {
+              const delta = deadline !== undefined && memory && sample && sample.sampledAt >= deadline && sample.sampledAt > verification.goneAt!
+                ? memory.availableBytes - verification.availableBefore : undefined;
+              const unavailable = deadline !== undefined && now() >= deadline && !input.vitals.isSampling();
+              if (delta !== undefined || unavailable) {
                 const candidate = verification.candidate;
-                const delta = memory.availableBytes - verification.availableBefore;
                 if (candidate.kind !== 'session_host') await record({ ...entryFor(candidate, candidate.kind === 'browser' ? 'closed_browser' : candidate.kind === 'service' ? 'stopped_service' : 'stopped_session',
-                  delta > 0 ? 'done' : 'did_not_help'), freedBytes: Math.max(0, delta) });
+                  delta !== undefined && delta <= 0 ? 'did_not_help' : 'done'),
+                  ...(delta === undefined ? { note: 'Memory measurement unavailable' } : { freedBytes: Math.max(0, delta) }) });
                 verification = undefined;
                 if (candidate.kind === 'session') await input.onSessionStopRecorded?.(candidate);
                 publish(undefined);
-                if (pressureLow || !memoryPolicy.enabled) { await notify(false); episode = undefined; publish(undefined); }
+                if (unavailable || pressureLow || !memoryPolicy.enabled) {
+                  // The episode notification carries a measured byte total. The durable
+                  // Activity entry also represents stops that could not be measured.
+                  if (delta !== undefined) await notify(false);
+                  episode = undefined;
+                }
                 changed(); continue;
               }
               if (verification.candidate.kind !== 'session_host') publish({ state: 'verifying', since: episode!.since,

@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { ManagedAcquireInputV1Schema, isManagedPresetAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
-import { bindManagedPresetAcquireOriginV1 } from './presetOrigination';
+import { bindManagedPresetAcquireOriginV1, prepareManagedWorkflowPlacementV1 } from './presetOrigination';
+import { projectExternalActionWorkflowPreparationTargetV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
@@ -23,6 +25,23 @@ describe('fixed-controller preset origination', () => {
     it('retains the exact fixed structural controller without opening or generating private review facts', async () => {
         await expect(bindManagedPresetAcquireOriginV1({ input, preset, requestKey: 'request', resolvePool, resolveExact }))
             .resolves.toEqual({ kind: 'bound', input, controllerAccess });
+    });
+
+    it('captures the saved Workflow folder before routing to a different controller', async () => {
+        const start = WorkflowRunStartRequestV1Schema.parse({ runId: '4dd2b33b-50f2-4c62-9edf-59a3d6afef28',
+            source: { kind: 'saved', definitionId: 'workflow', revision: { headerVersion: 1, bodyVersion: 1 } } });
+        const project = { machineId: 'source', directory: '/source/repo',
+            sessionPlacement: { kind: 'preset' as const, homeId: selection.homeId, presetId: selection.id } };
+        const prepared = await prepareManagedWorkflowPlacementV1({ start, project, accountId: 'owner',
+            accountEncryptionMode: 'e2ee', authentication: { kind: 'account', tokenEpoch: 0 }, readRetained: async () => null,
+            bindPreset: async () => ({ kind: 'bound', input, controllerAccess }) });
+        if (prepared?.kind !== 'bound') throw new Error('Expected the saved preset to bind');
+        expect(projectExternalActionWorkflowPreparationTargetV1(prepared.workflowPreparation)).toMatchObject({
+            machineId: controller.machineId,
+            project: { machineId: controller.machineId, sessionPlacement: {
+                projectFilesSource: { target: { machineId: 'source', serverId: selection.homeId }, directory: '/source/repo' },
+            } },
+        });
     });
 
     it('binds pool placement and its access carrier without generating private facts', async () => {

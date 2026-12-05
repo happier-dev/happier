@@ -15,12 +15,12 @@ export type StorageMaintenanceDeps = Readonly<{
   subscribeVolumes: Subscribe;
   isIdle(): boolean | Promise<boolean>;
   subscribeIdle: Subscribe;
-  isOnPower(): boolean;
+  isOnPower(): boolean | Promise<boolean>;
   subscribePower: Subscribe;
   getTrashStore(): Promise<TrashStore>;
   logs: Readonly<{ run(days: number | null, nowMs: number, input?: Readonly<{ beforeEffect?: () => Promise<void> }>): Promise<LogRetentionPassResult> }>;
   recordings: Pick<BrowserRecordingDaemonService, 'nextExpiryAtMs' | 'cleanupExpiredRecordings' | 'subscribeStorageChanges' | 'listStorageRecordings'>;
-  runScheduledScan(): Promise<void>;
+  runScheduledScan(): Promise<boolean>;
   activityLog: Pick<ActivityLog, 'append'>;
   actorAccountId: string;
   onError(error: unknown): void;
@@ -52,6 +52,7 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
   let inPass = false;
   let scheduleKey: string | undefined;
   let nextScanAt: number | null = null;
+  let releasePower: (() => void) | undefined;
 
   function clearTimer() { if (timer !== undefined) clearTimeout(timer); timer = undefined; }
   function arm(dueAt: number | null) {
@@ -82,10 +83,12 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
     const policy = deps.readPolicy();
     // Retention, Trash emptying, log pruning and scheduled scans act on the
     // user's policy only. Unknown policy is not a default; subscribePolicy wakes us.
-    if (!policy) { clearTimer(); return; }
+    if (!policy) { clearTimer(); releasePower?.(); releasePower = undefined; return; }
     const at = now();
     const key = JSON.stringify([policy.wholeDiskEnabled, policy.scheduledScan]);
     if (key !== scheduleKey) { scheduleKey = key; nextScanAt = scheduledAt(policy, at); }
+    if (nextScanAt !== null) releasePower ??= deps.subscribePower(changed);
+    else { releasePower?.(); releasePower = undefined; }
     const counts = { logs: 0, recordings: 0, trashEntries: 0 };
     let freedBytes = 0;
     async function recordHousekeeping() {
@@ -142,10 +145,10 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
     if (!running) { await recordHousekeeping(); return; }
     let receiptFailure: Readonly<{ error: unknown }> | undefined;
     try { await recordHousekeeping(); } catch (error) { receiptFailure = { error }; }
-    if (nextScanAt !== null && nextScanAt <= now() && await deps.isIdle() && running && deps.isOnPower()) {
+    if (nextScanAt !== null && nextScanAt <= now() && await deps.isIdle() && running && await deps.isOnPower() && running) {
       const current = deps.readPolicy();
       if (current?.wholeDiskEnabled && JSON.stringify([current.wholeDiskEnabled, current.scheduledScan]) === scheduleKey) {
-        try { await deps.runScheduledScan(); nextScanAt = scheduledAt(current, now() + 1); }
+        try { if (await deps.runScheduledScan()) nextScanAt = scheduledAt(current, now() + 1); }
         catch (error) { deps.onError(error); }
       }
     }
@@ -177,10 +180,11 @@ export function createStorageMaintenance(deps: StorageMaintenanceDeps) {
       if (running) return pending;
       running = true;
       subscriptions = [deps.subscribePolicy(changed), deps.subscribeVolumes(changed), deps.subscribeIdle(changed),
-        deps.subscribePower(changed), deps.recordings.subscribeStorageChanges(changed)];
+        deps.recordings.subscribeStorageChanges(changed)];
       await requestPass();
     },
-    stop() { running = false; clearTimer(); for (const release of subscriptions) release(); subscriptions = []; releaseTrash = undefined; },
+    stop() { running = false; clearTimer(); releasePower?.(); releasePower = undefined;
+      for (const release of subscriptions) release(); subscriptions = []; releaseTrash = undefined; },
     requestPass,
   };
 }

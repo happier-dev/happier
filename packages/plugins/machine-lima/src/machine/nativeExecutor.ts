@@ -2,35 +2,9 @@ import type { LimaCommandResult, LimaExecutor } from '@happier-dev/plugin-sdk/ma
 import type { ExecService, PluginProcessHandle, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { ManagedExecutableRef } from '@happier-dev/plugin-sdk/managed-services';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import { projectMachineProvisionerGuestCommandFailure } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { projectMachineProvisionerGuestCommandFailure, runMachineProvisionerPosixCommandWithEofLifetime } from '@happier-dev/plugin-sdk/machine-provisioners';
 import type { MachineProvisionerNativeCauseV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { mkdir } from 'node:fs/promises';
-
-// OpenSSH's non-PTY channel closes its input when the carrier dies. Leave
-// that pipe open after delivering the command's finite stdin and use EOF
-// to stop its guest-side process group. The command itself receives its
-// original input, and its normal exit status remains the channel's status.
-const guestCommandLifetime = `
-IFS= read -r payload || exit 1
-set -m
-(printf '%s' "$payload" | base64 -d | "$@") &
-command_group=$!
-(
-  if ! IFS= read -r unused; then
-    # The command may switch to the enrolled daemon user. The guest's
-    # bootstrap login already has sudo for that switch.
-    sudo -n -- /bin/kill -KILL -- "-$command_group" 2>/dev/null ||
-      kill -KILL -- "-$command_group" 2>/dev/null
-  fi
-) <&0 >/dev/null 2>&1 &
-watcher=$!
-# Bash job control reports nonzero exits on the supervisor stderr.
-wait "$command_group" 2>/dev/null
-status=$?
-kill "$watcher" 2>/dev/null
-wait "$watcher" 2>/dev/null
-exit "$status"
-`;
 
 export type LimaProcessCommandResult = LimaCommandResult & Readonly<{ process: PluginProcessResult }>;
 
@@ -79,23 +53,15 @@ export function createLimaSdkExecutor({ exec, executable, signal, tieGuestToCarr
     placement: { cwd?: string; env?: Readonly<Record<string, string>> }) {
     if (!exec.spawn) throw Object.assign(new Error('native Lima channel is unavailable'), { code: 'LIMA_CHANNEL_UNSUPPORTED' });
     const guestStart = args.indexOf('--') + 1;
-    const handle = await exec.spawn({ executable, ...placement,
-      args: [...args.slice(0, guestStart), '/bin/bash', '-c', guestCommandLifetime, 'happier-exec', ...args.slice(guestStart)],
-    }, { signal, outputDelivery: 'invocation' });
-    try {
-      await handle.write(Buffer.from(`${Buffer.from(stdin ?? []).toString('base64')}
-`));
-      const result = await handle.wait();
-      const { observed, requestedBy } = result.termination;
-      // Only this non-PTY carrier closes the watchdog's stdin and stops the
-      // guest group on abort. Other native process terminations stay raw.
-      if (requestedBy.kind === 'abort' && (observed.kind === 'exit' || observed.kind === 'signal')) {
-        throw new PluginError({ code: 'cancelled' });
-      }
-      return result;
-    } finally {
-      await handle.dispose();
-    }
+    const spawn = exec.spawn.bind(exec);
+    return runMachineProvisionerPosixCommandWithEofLifetime({
+      spawn: (request, options) => spawn(request, { ...options, outputDelivery: 'invocation' }),
+      requestForArgv: argv => ({ executable, ...placement, args: [...args.slice(0, guestStart), ...argv] }),
+      argv: args.slice(guestStart),
+      stdin,
+      signal,
+      mixedUserProcessGroup: true,
+    });
   }
   // The `stream` role's process: the invocation feeds its stdin and observes its output.
   const channel = async (_command: string, args: readonly string[], options?: { cwd?: string; env?: Readonly<Record<string, string>> }) => {

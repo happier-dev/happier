@@ -82,6 +82,7 @@ usage:
   happier-process-custody process-census [--scope=own_principal|all] [--pids=<csv>] [--caller-pid=<pid>] [--job=<verified-name>]...
   happier-process-custody windows-program-files
   happier-process-custody vitals-sample [--extras]
+  happier-process-custody platform-facts volumes|power
   happier-process-custody keep-awake
   happier-process-custody scope-exec --unit=<scope> --evidence=<path> -- <command> [args...]
   happier-process-custody peer-identity [--pipe-handle=<handle>]
@@ -133,6 +134,8 @@ func main() {
 		err = windowsProgramFilesCommand(rest)
 	case "vitals-sample":
 		err = vitalsSampleCommand(rest)
+	case "platform-facts":
+		err = platformFactsCommand(rest)
 	case "keep-awake":
 		err = keepAwakeCommand(rest)
 	case "scope-exec":

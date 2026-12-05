@@ -136,7 +136,7 @@ import { ActionIdSchema, SESSION_ORGANIZATION_PIN_SET_ACTION_ID_V1,
 import { MachineAccessActionIdSchema } from '@happier-dev/protocol/actions';
 import { isMachineGrantSetAccessReadV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewActionInputV2Schema, SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { buildSessionProjectFilesSourceOpenInputV1, isSessionProjectFilesSourceOpenChildInputV1, isSessionProjectFilesSourceOpenChildRecipientOperandV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { buildSessionProjectFilesSourceOpenInputV1, isSessionProjectFilesSourceOpenChildInputV1, isSessionProjectFilesSourceOpenChildRecipientOperandV1, readManagedWorkflowProjectFilesPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { bindApiSessionSpawnNewInput } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import type { MachineOperationRequesterContext } from '@/app/machines/machineOperationSupport';
@@ -6869,7 +6869,14 @@ export async function verifyExternalActionMachineRpcExecution(
                     execution.effectActionId, wrapper.success ? wrapper.data.input : request.params, binding.serverIdentityId)) return null;
         }
         if (projectFilesSourceChild) {
-            if (envelope.data.v === 1) {
+            const workflowPlacement = readManagedWorkflowProjectFilesPlacementV1(binding);
+            if (workflowPlacement) {
+                const expected = buildSessionProjectFilesSourceOpenInputV1(workflowPlacement);
+                if (!expected || expected.machineId !== machineId || expected.serverId !== binding.serverIdentityId
+                    || typeof request.params !== 'string' && !isSessionProjectFilesSourceOpenChildInputV1({
+                        binding, rootInput: undefined, reviewedChild: execution.reviewedChild, machineId, params: request.params,
+                    })) return null;
+            } else if (envelope.data.v === 1) {
                 const root = SessionSpawnNewInputV2Schema.safeParse(envelope.data.input);
                 const expected = root.success && root.data.sessionPlacement
                     ? buildSessionProjectFilesSourceOpenInputV1(root.data.sessionPlacement) : null;

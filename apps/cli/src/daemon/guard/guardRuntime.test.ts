@@ -52,9 +52,11 @@ describe('memory guard episode on the incumbent minute sampler', () => {
     let missing = false;
     const sampled: number[] = [];
     // Cadence is now an explicit Machine preference, never changed by opening Overview.
-    const resourcesPolicy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { intervalMs: monitoringIntervalMs } });
+    let resourcesPolicy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { intervalMs: monitoringIntervalMs } });
+    const monitoringEdges = new Set<() => void>();
     const sampler = createMachineVitalsSampler({ nowMs: Date.now, monotonicMs: Date.now,
       readPolicy: () => resourcesPolicy,
+      subscribeMonitoring: listener => { monitoringEdges.add(listener); return () => { monitoringEdges.delete(listener); }; },
       historyStore: await createMinuteHistoryStore({ directory: join(directory, 'minutes'), nowMs: Date.now }),
       // Native memory/counter adapter only. Minute bucketing and demand remain real.
       readers: { read: async input => {
@@ -190,6 +192,10 @@ describe('memory guard episode on the incumbent minute sampler', () => {
       setFootprint: (value: number | undefined) => { footprint = value; changed(); },
       setNoticeAvailable: (value: boolean) => { noticeAvailable = value; },
       setMissing: (value: boolean) => { missing = value; },
+      setMonitoring: (mode: typeof resourcesPolicy.monitoring.mode) => {
+        resourcesPolicy = { ...resourcesPolicy, monitoring: { ...resourcesPolicy.monitoring, mode } };
+        for (const listener of monitoringEdges) listener();
+      },
       setConnections: (value: number | null) => { connections = value; changed(); },
       setWorking: (value: boolean) => { working = value; producer.notifyChanged(); },
       setOtherSessionWorking: (value: boolean) => { otherSessionWorking = value; producer.notifyChanged(); },
@@ -424,6 +430,28 @@ describe('memory guard episode on the incumbent minute sampler', () => {
         expect.objectContaining({ kind: 'closed_browser', at: 122000, freedBytes: 80, outcome: 'done' }),
       ]));
     } finally { release?.(); await fixture.close(); }
+  });
+  it.each(['off', 'while_viewing'] as const)('records a proven stop when %s monitoring cannot supply a cooldown measurement', async mode => {
+    const fixture = await setup();
+    const releaseViewer = mode === 'while_viewing' ? fixture.sampler.demand('live') : undefined;
+    try {
+      if (mode === 'while_viewing') fixture.setMonitoring(mode);
+      await vi.advanceTimersByTimeAsync(60_000); await fixture.drain();
+      expect(fixture.stops).toBe(1);
+      fixture.setPresent(false); await fixture.drain();
+      expect(fixture.runtime.readEpisode()).toMatchObject({ state: 'verifying' });
+      if (mode === 'off') fixture.setMonitoring(mode);
+      else releaseViewer?.();
+      const sampleCount = fixture.sampled.length;
+      await vi.advanceTimersByTimeAsync(59_999); await fixture.drain();
+      expect((await fixture.activity.list({ range: 'today' })).entries).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1); await fixture.drain();
+      const entries = (await fixture.activity.list({ range: 'today' })).entries;
+      expect(entries).toMatchObject([{ kind: 'closed_browser', outcome: 'done' }]);
+      expect(entries[0]).not.toHaveProperty('freedBytes');
+      expect(fixture.runtime.readEpisode()).toBeUndefined();
+      expect(fixture.sampled).toHaveLength(sampleCount);
+    } finally { releaseViewer?.(); await fixture.close(); }
   });
   it.each(['shutdown', 'policy_off'] as const)('retires a whole auxiliary native-read observer on %s without cancelling the shared census or acting later', async cancellation => {
     const native = createGuardLeftBehindFixture();

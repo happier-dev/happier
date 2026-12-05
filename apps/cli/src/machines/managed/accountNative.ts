@@ -24,6 +24,7 @@ export function createCliManagedAccountNativeInvocation(input: Readonly<{
     context: ActionExecutorContext;
     signal?: AbortSignal;
     requestId: string;
+    readBootstrapCredential?: () => Promise<Uint8Array>;
 }>): ManagedNativeInvocation {
     return createAccountNativeInvocation({ ...input, launch: input.machine.launch,
         useReviewedParent: Boolean(input.machine.preset) });
@@ -76,11 +77,14 @@ function createAccountNativeInvocation(input: Readonly<{
     signal?: AbortSignal;
     requestId: string;
     originalPreparation?: Readonly<{ machineId: string; executingMachineId?: string }>;
+    readBootstrapCredential?: () => Promise<Uint8Array>;
 }>): ManagedNativeInvocation {
     const { launch, provisioner, selected } = input;
     const reviewedParent = input.useReviewedParent ? readHostAdmittedReviewedParentV1(input.context.hostReviewedChild) : null;
     const roles = readMachineProvisionerActionRolesV1(provisioner);
-    return async (role, body) => {
+    return async (role, body, io) => {
+        const signal = io?.signal ?? input.signal;
+        signal?.throwIfAborted();
         const localId = roles.find(candidate => candidate.role === role)?.action;
         if (!localId) throw new ManagedMachineControllerError('provider_unavailable');
         const identity = { pluginId: launch.provider.pluginId, localId };
@@ -118,16 +122,21 @@ function createAccountNativeInvocation(input: Readonly<{
             operationId: input.context.externalActionExecutionAuthorization?.binding.requestId ?? input.requestId,
             purposes: authorizations.map(authorization => authorization.purpose),
             purposeBindings: projectManagedMachineRolePurposeBindingsV1(authorizations),
-            actionOperation: { pluginVersion: selected.manifest.version, signal: input.signal ?? new AbortController().signal,
+            actionOperation: { pluginVersion: selected.manifest.version, signal: signal ?? new AbortController().signal,
                 resolveRequestHeaders: createExternalActionRequesterServerRequestHeaders(input.context) },
-            isCurrent: () => active && !input.signal?.aborted,
+            isCurrent: () => active && !signal?.aborted,
             managedOperation: { role, credentialConfigurations: input.credentialConfigurations
                     ?? readManagedMachineRoleCredentialConfigurationsV1(authorizations),
-                isCurrent: currentRole => active && currentRole === role && !input.signal?.aborted },
+                isCurrent: currentRole => active && currentRole === role && !signal?.aborted },
         };
         try {
+            await io?.beforeNativeEffect?.();
             const result = await port.invoke({ action: identity, role, input: PluginJsonValueV2Schema.parse(body),
-                invocationServices: { ...(input.machine ? { managedMachine: input.machine } : {}), connectedAccountPurposeBinding: binding } });
+                invocationServices: { ...(input.machine ? { managedMachine: input.machine } : {}), connectedAccountPurposeBinding: binding,
+                    ...(input.readBootstrapCredential ? { managedBootstrapCredential: {
+                        role, isCurrent: () => active && !signal?.aborted, readBootstrapCredential: input.readBootstrapCredential,
+                    } } : {}),
+                } });
             if (!result.ok) {
                 const ErrorClass = readPluginActionFailureHandlerInvocation({ code: result.errorCode, message: result.error,
                     data: result.details }) === 'notStarted'

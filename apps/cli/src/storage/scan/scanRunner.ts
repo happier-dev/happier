@@ -7,6 +7,7 @@ import { logger } from '@/ui/logger';
 import { storageSystemPartitionReason } from '../protection/protectedPaths';
 
 export function createStorageScanRunner(deps: Readonly<{ index: StorageScanIndex; readVolumes: () => readonly StorageScanVolume[] | Promise<readonly StorageScanVolume[]>;
+    refreshVolumes?: () => Promise<void>;
     readEnabled: () => boolean | undefined | Promise<boolean | undefined>; readLowPower?: () => boolean | Promise<boolean>;
     readScanHints?: (root: string) => Pick<NativeDiskScanRequest, 'priorityHints' | 'atomicRules'> | Promise<Pick<NativeDiskScanRequest, 'priorityHints' | 'atomicRules'>>;
     fullDiskAccess: () => DiskScanStateV1['fullDiskAccess']; onChange?: () => void; onCompleted?: (state: DiskScanStateV1) => void | Promise<void>;
@@ -21,7 +22,8 @@ export function createStorageScanRunner(deps: Readonly<{ index: StorageScanIndex
     const api = {
         initialize() { return admit(async () => {
             if (disposed) return;
-            const [reportedVolumes, enabled, reported] = await Promise.all([deps.readVolumes(), deps.readEnabled(), deps.readVolumesReported?.() ?? true]);
+            const [reportedVolumes, enabled] = await Promise.all([deps.readVolumes(), deps.readEnabled()]);
+            const reported = await (deps.readVolumesReported?.() ?? true);
             const volumes = reportedVolumes.filter(volume => !storageSystemPartitionReason(volume.mountPath));
             if (disposed) return;
             if (enabled && !reported) return;
@@ -41,8 +43,9 @@ export function createStorageScanRunner(deps: Readonly<{ index: StorageScanIndex
             if (admitting || runs.size) throw Object.assign(new Error('Scan running'), { code: 'scan_running' });
             admitting = true;
             try {
-            if (!await (deps.readVolumesReported?.() ?? true)) throw Object.assign(new Error('Volume reporting unavailable'), { code: 'volumes_unavailable' });
+            await deps.refreshVolumes?.();
             const volumes = await deps.readVolumes();
+            if (!await (deps.readVolumesReported?.() ?? true)) throw Object.assign(new Error('Volume reporting unavailable'), { code: 'volumes_unavailable' });
             if ('folderPath' in input.target && storageSystemPartitionReason(input.target.folderPath)) {
                 throw Object.assign(new Error('System partition cannot be scanned'), { code: 'storage_system_partition' });
             }
@@ -142,7 +145,8 @@ export function createStorageScanRunner(deps: Readonly<{ index: StorageScanIndex
                         } });
                         await api.wait(state.scanId); pendingVolumes.delete(id);
                     } catch (error) {
-                        if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'scheduled_scan_blocked') break;
+                        if (typeof error === 'object' && error !== null && 'code' in error
+                            && (error.code === 'scheduled_scan_blocked' || error.code === 'volumes_unavailable')) break;
                         if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'volume_unavailable') { pendingVolumes.delete(id); continue; }
                         pendingVolumes.delete(id); throw error;
                     }

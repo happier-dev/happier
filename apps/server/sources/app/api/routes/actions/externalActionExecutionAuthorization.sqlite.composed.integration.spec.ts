@@ -14729,7 +14729,9 @@ describe("external Action execution authorization", () => {
             source: { kind: 'saved', definitionId: 'workflow', revision: { headerVersion: 1, bodyVersion: 1 } } });
         const target = { kind: 'machine' as const, machineId: controller.machineId,
             project: { machineId: controller.machineId, directory: '/workspace',
-                sessionPlacement: { kind: 'preset' as const, homeId, presetId: preset.id } } };
+                sessionPlacement: { kind: 'preset' as const, homeId, presetId: preset.id,
+                    projectFiles: { kind: 'copy_once' as const },
+                    projectFilesSource: { target: { serverId: homeId, machineId: controller.machineId }, directory: '/workspace' } } } };
         const plainEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: crypto.randomUUID(), target,
             input: rootInput, workflowPreparation: { project: target.project, acquisition } });
         const envelope = mode === 'plain' ? plainEnvelope : sealExternalActionRequestV2({
@@ -14836,7 +14838,7 @@ describe("external Action execution authorization", () => {
                     await db.managedMachine.update({ where: { id: correlation.managedId }, data: { enrolledMachineId: guest.id } });
                     const childInput = WorkflowRunStartRequestV1Schema.parse({ ...rootInput,
                         managedCreation: { homeId, managedId: correlation.managedId, controller } });
-                    const childTarget = { ...target, machineId: guest.id, project: { ...target.project, machineId: guest.id } };
+                    const childTarget = { ...target, machineId: guest.id, project: { ...target.project, machineId: guest.id, directory: '~' } };
                     const childBinding = { serverIdentityId: homeId, accountId: fixture.account.id,
                         authentication: { kind: 'account' as const, tokenEpoch: fixture.account.tokenEpoch }, actionId,
                         requestId: envelope.requestId!, target: childTarget };
@@ -14859,6 +14861,22 @@ describe("external Action execution authorization", () => {
                         principal: { accountId: fixture.account.id },
                         managedContinuation: { managedId: correlation.managedId, creationRequestId: runId,
                             acquireRequestEnvelopeDigest: authorization.binding.requestEnvelopeDigest } });
+                    for (const sessionPlacement of [
+                        { ...childTarget.project.sessionPlacement, projectFilesSource: {
+                            ...target.project.sessionPlacement.projectFilesSource, directory: '/other-checkout' } },
+                        { ...childTarget.project.sessionPlacement, projectFiles: { kind: 'sync' as const, mode: 'keep_synced' as const } },
+                    ]) {
+                        const changedTarget = { ...childTarget, project: { ...childTarget.project, sessionPlacement } };
+                        const changedEnvelope = mode === 'plain' ? { ...childEnvelope, target: changedTarget }
+                            : sealExternalActionRequestV2({ binding: { ...childBinding, target: changedTarget }, input: childInput, material,
+                                randomBytes: tweetnacl.randomBytes, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+                        const changed = { ...childBody, envelope: changedEnvelope };
+                        const refused = await app.inject({ method: 'POST', url: childPath, payload: changed,
+                            headers: machineHeaders({ authorizationToken: authorization.token, effectActionId: actionId,
+                                method: 'POST', path: childPath, body: changed, privateKey: fixture.keyPair.secretKey }) });
+                        expect(refused.statusCode, refused.body).not.toBe(200);
+                        expect(guestDispatches).toHaveLength(1);
+                    }
                     for (const managedContinuation of [
                         { ...childBody.managedContinuation, managedId: crypto.randomUUID() },
                         { ...childBody.managedContinuation, creationRequestId: crypto.randomUUID() },

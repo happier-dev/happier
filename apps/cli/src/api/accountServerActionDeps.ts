@@ -49,7 +49,7 @@ import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machi
 import { ManagedErrorV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, ManagedMetadataControlAdmissionOutputV1Schema, managedMachineActionEndpointPathV1, projectManagedMetadataControlResultV1, resolveManagedAcquireReviewV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { executeCliManagedAccountPower } from '@/machines/managed/accountPower';
 import { openCliMachinePresetsForRequester } from '@/machines/managed/presetRequesterOpening';
-import { isManagedControlAdmissionActionIdV1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1, type ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedControlAdmissionActionIdV1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1, type ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
@@ -1217,7 +1217,12 @@ export function createAccountServerActionDeps(input: Readonly<{
       const post: Parameters<typeof executeCliManagedAccountPower>[0]['post'] = async (suffix, request, schema, requestSignal = signal) => {
         const path = `/v1/machines/managed/controller/${suffix}`;
         const headers = resolveRequestHeaders({ context: actionContext, effectActionId: actionId, method: 'POST', path, body: request });
-        if (!headers.ok) throw new ManagedMachineControllerError('admission_unavailable');
+        if (!headers.ok) {
+          if (actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1) {
+            throw createActionExecuteFailureError(externalActionHeaderRefusalFailure(headers));
+          }
+          throw new ManagedMachineControllerError('admission_unavailable');
+        }
         const dispatch = await dispatchAccountServerActionHttpRequest({ headers: headers.headers, method: 'POST', path, body: request,
           sideEffectClass: spec.sideEffectClass, ...(requestSignal ? { signal: requestSignal } : {}) });
         if (!dispatch.ok) throw new ManagedMachineControllerError(dispatch.errorCode ?? 'managed_request_failed');
@@ -1261,6 +1266,24 @@ export function createAccountServerActionDeps(input: Readonly<{
           data: response.data, outputSchema: ManagedMachineActionOutputSchemasV1[effectActionId], sideEffectClass,
         });
       };
+      if (actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1) {
+        const authorization = actionContext.externalActionExecutionAuthorization;
+        const requester = readRequesterAccountActionTransportContext(authorization);
+        if (authorization && (!requester || readAccountIdFromToken(requester.credentials.token) !== authorization.binding.accountId)) {
+          return externalActionHeaderRefusalFailure(refuseExternalActionHeaders('requester_account_custody_mismatch', authorization.binding.requestId));
+        }
+        try {
+          const { executeCliManagedAccountRetry } = await import('@/machines/managed/accountRetry');
+          return await executeCliManagedAccountRetry({
+            body: ManagedMachineActionInputSchemasV1[MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1].parse(body),
+            credentials: requester?.credentials ?? credentials, context: actionContext,
+            serverUrl: requester?.serverHttpBaseUrl ?? serverHttpBaseUrl, signal, post,
+          });
+        } catch (error) {
+          if (error instanceof ManagedMachineControllerError) return error.toActionFailure(actionId);
+          throw error;
+        }
+      }
       if (actionId === 'machines.managed.inspect') {
         const inspection = ManagedMachineActionInputSchemasV1['machines.managed.inspect'].parse(body);
         const retained = await requestManagedMachineAction(MANAGED_GET_ACTION_ID_V1, { homeId, managedId: inspection.managedId });

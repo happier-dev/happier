@@ -1327,7 +1327,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     // only to dispatch of the original admitted Action.
     const { agentStartWorkDepth: _parentStartDepth, agentStartWorkspaceWrites: _parentWorkspaceWrites,
       reviewReviewerLaunchInputs: _parentReviewLaunchInputs, workflowStartProject: _workflowStartProject,
-      workflowStartSessionScope, ...caller } = args.context;
+      prepareManagedWorkflowStartProject, workflowStartSessionScope, ...caller } = args.context;
     const combinedPlacement = combined && await resolveWorkflowCombinedRunPlacementV1(
       combined, args.input.runId, deps.readCombinedRunHost, deps.normalizeAbsolutePath);
     const requestedTarget = combinedPlacement?.project ?? workflowProjectTarget(args.context);
@@ -1338,6 +1338,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       assertRunResourceRestriction(args.context, { machineId: project.machineId, project }, deps.normalizeAbsolutePath);
     }
     const input = args.input;
+    const managedWorkspace = input.managedCreation && prepareManagedWorkflowStartProject
+      ? { homeId: input.managedCreation.homeId, prepare: prepareManagedWorkflowStartProject } : undefined;
     // The controller opens private preset content after the signed authored Run.
     // Only its exact host-issued continuation can add that runtime default.
     if (input.managedProjectFiles && readHostReviewedChildOperationV1(args.context,
@@ -1490,7 +1492,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           && existing.accepted.source.definitionId === inputSource.definitionId
           && sameStrictJsonValue(existing.accepted.source.revision, inputSource.revision);
       const expectedMetadata = input.source.kind === 'inline' ? input.metadata : undefined;
-      const expectedTarget = admittedTarget;
+      // The signed continuation binds this Run to its managed creation and guest.
+      // A matching accepted Run owns its resolved checkout, even after guest edits.
+      const expectedTarget = managedWorkspace && admittedTarget ? {
+        ...existing.accepted.workspaceTarget.project, machineId: admittedTarget.machineId,
+        sessionPlacement: { kind: 'machine' as const,
+          target: { serverId: managedWorkspace.homeId, machineId: admittedTarget.machineId } },
+      } : admittedTarget;
       const normalizedExpectedTarget = expectedTarget
         ? normalizeProjectTargetForComparison(expectedTarget, deps.normalizeAbsolutePath)
         : null;
@@ -1593,12 +1601,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       : input.subject ? await admitRunTriageSubject(input.subject, args.context) : undefined;
     const discussionOrigin = reviewedSources ? reviewedSources.accepted.origin?.discussion : await resolveDiscussion();
 
-    const projectTarget = admittedTarget;
-    if (!projectTarget) throw workflowError('target_unavailable',
+    if (!admittedTarget) throw workflowError('target_unavailable',
       actionStartTargetUnavailableV1(args.context, 'workflow_workspace', 'workspace_unavailable').details);
     let controller: ReturnType<typeof currentControllerAuthorization> | undefined;
     const readController = () => controller ??= currentControllerAuthorization(args, combined !== undefined);
     const materialize = async () => {
+      const projectTarget = managedWorkspace && !replaySource ? await managedWorkspace.prepare() : admittedTarget;
       const needsWorkspaceAdmission = !replaySource && Boolean(deps.admitProjectWorkspace || projectTarget.sessionPlacement?.kind === 'in_place');
       const workspaceAdmissionPromise = needsWorkspaceAdmission
         ? measureActionStartPhaseV1(args.context, 'workflow_workspace', async () => {
@@ -1715,7 +1723,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           project: combinedPlacement.project } }, { machineId: project.machineId, project }, deps.normalizeAbsolutePath);
       }
       const { projectFiles } = readSessionPlacementProjectFilesV1(preparedWorkspace.workspaceTarget.sessionPlacement,
-        preparedWorkspace.workspaceTarget.projectFiles ?? input.managedProjectFiles);
+        preparedWorkspace.workspaceTarget.projectFiles ?? (managedWorkspace ? undefined : input.managedProjectFiles));
       const controller = readController();
       materialization = { ...materialization, effects: { ...materialization.effects,
         admitSessionAuthority: async target => {
@@ -1911,12 +1919,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         accountId, runId: input.runId, acceptedSnapshot: accepted,
       });
       const subjectIndex = await readSubjectIndex(accepted.subject, args.context);
-      const requesterScope = { scopeId: input.runId, machineId: projectTarget.machineId };
+      const requesterScope = { scopeId: input.runId, machineId: accepted.machineId };
       await deps.workflowRequesterCustody?.retain(requesterScope);
       let result: Readonly<Record<string, unknown>>;
       try {
         result = record(await deps.storage.execute({
-          operation: 'admit', runId: input.runId, origin: projectAcceptedOrigin(accepted.origin), machineId: projectTarget.machineId,
+          operation: 'admit', runId: input.runId, origin: projectAcceptedOrigin(accepted.origin), machineId: requesterScope.machineId,
           ...(subjectIndex === undefined ? {} : { subjectIndex }),
           ...(input.managedCreation ? { managedCreation: input.managedCreation } : {}),
           accountCurrentness: enc.witness, acceptedEnvelope, displayEnvelope,
@@ -1930,7 +1938,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
               && leaf.selection.conversation?.kind === 'existing_session' ? [leaf.selection.conversation.sessionId] : []))] } : {}),
         }, {
           ...(args.context.signal ? { signal: args.context.signal } : {}),
-          publisherMachineId: projectTarget.machineId,
+          publisherMachineId: requesterScope.machineId,
         }));
       } catch (error) {
         const responseCode = (error as { response?: { data?: { error?: unknown } } })?.response?.data?.error;

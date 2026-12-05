@@ -62,6 +62,7 @@ export type StorageServiceDeps = Readonly<{
     readVolumes: () => readonly Readonly<{ id: string; label: string; mount: string; totalBytes: number; availableBytes: number;
         reservedBytes?: number; apfsContainerId?: string; availableIncludingPurgeableBytes?: number }>[];
     readVolumesReported?: () => boolean;
+    refreshVolumes?: () => Promise<void>;
     readFilesystemCapacity?: StorageFilesystemCapacityReader;
     subscribeChanges?: (listener: () => void) => () => void;
     nowMs?: () => number;
@@ -73,7 +74,7 @@ export type StorageServiceDeps = Readonly<{
     /** The only Storage policy source. Not ready (loading, locked, offline) is unknown, never a default. */
     resourcesPolicy: Pick<MachineResourcesPolicyRuntime, 'read' | 'set' | 'subscribeKey'>;
     canRunStorageOwnerOperation?: () => boolean | Promise<boolean>;
-    readLowPower?: () => boolean;
+    readLowPower?: () => boolean | Promise<boolean>;
     readIndexedStorageItem?: (ref: StorageItemRefV1) => Promise<TrustedDiskNode | null>;
     maintenance?: Omit<StorageMaintenanceDeps, 'readPolicy' | 'subscribePolicy' | 'getTrashStore' | 'runScheduledScan'>;
     formerAccess?: FormerAccessSources;
@@ -146,6 +147,7 @@ export function createStorageService(deps: StorageServiceDeps) {
             const current = await owner;
             assertActive();
             await current.runner.initialize();
+            current.runner.resumeScheduled();
         });
         void scanLifecycle.catch(error => {
             scanLifecycleKey = undefined;
@@ -161,6 +163,7 @@ export function createStorageService(deps: StorageServiceDeps) {
         assertActive();
         if (!scanOwner) {
             scanOwner = (async () => {
+                if (readWholeDiskEnabled()) await deps.refreshVolumes?.();
                 const [{ createStorageScanRunner }, { createStorageScanIndex }] = await Promise.all([
                     import('./scan/scanRunner'), import('./scan/scanIndex'),
                 ]);
@@ -172,6 +175,7 @@ export function createStorageService(deps: StorageServiceDeps) {
                         reservedBytes: volume.reservedBytes, apfsContainerId: volume.apfsContainerId })),
                     readEnabled: readWholeDiskEnabled,
                     readVolumesReported: deps.readVolumesReported,
+                    refreshVolumes: deps.refreshVolumes,
                     readLowPower: deps.readLowPower,
                     readScanHints: async root => {
                         const [environment, projects, worktrees] = await Promise.all([deps.readStorageProtectionFacts?.(),
@@ -193,7 +197,7 @@ export function createStorageService(deps: StorageServiceDeps) {
                             { code: 'scheduled_scan_blocked' });
                         if (disposed || scheduledPolicyKey === undefined || scheduledPolicyKey !== currentScheduledPolicyKey()) throw blocked();
                         const idle = await (deps.canRunStorageOwnerOperation?.() ?? deps.maintenance?.isIdle() ?? false);
-                        if (disposed || !idle || !deps.maintenance?.isOnPower()
+                        if (disposed || !idle || !await deps.maintenance?.isOnPower() || disposed
                             || scheduledPolicyKey === undefined || scheduledPolicyKey !== currentScheduledPolicyKey()) throw blocked();
                     },
                     onScheduledError: error => deps.maintenance?.onError(error),
@@ -208,8 +212,7 @@ export function createStorageService(deps: StorageServiceDeps) {
                             runner.clearScheduled();
                         }
                     };
-                    scheduledSubscriptions.push(deps.maintenance.subscribeIdle(resume),
-                        deps.maintenance.subscribePower(resume), subscribePolicy(policyChanged));
+                    scheduledSubscriptions.push(deps.maintenance.subscribeIdle(resume), subscribePolicy(policyChanged));
                 }
                 return { index, runner };
             })();
@@ -494,14 +497,22 @@ export function createStorageService(deps: StorageServiceDeps) {
         readProtectionFacts: operations.readProtectionFacts });
     const maintenance = deps.maintenance ? createStorageMaintenance({ ...deps.maintenance,
         readPolicy, subscribePolicy,
+        subscribePower: listener => deps.maintenance!.subscribePower(() => {
+            listener();
+            if (scanOwner && !disposed) void scanOwner.then(owner => owner.runner.resumeScheduled(), () => {});
+        }),
         getTrashStore: operations.maintenanceTrash,
         runScheduledScan: async () => {
             const key = currentScheduledPolicyKey();
-            if (key === undefined) return;
+            if (key === undefined) return false;
+            await deps.refreshVolumes?.();
             const owner = await scans();
-            if (disposed || key !== currentScheduledPolicyKey()) return;
+            if (disposed || key !== currentScheduledPolicyKey() || deps.readVolumesReported?.() === false) return false;
+            const volumes = deps.readVolumes();
+            if (!volumes.length) return false;
             scheduledPolicyKey = key;
-            await owner.runner.scheduleVolumes(deps.readVolumes().map(volume => volume.id));
+            await owner.runner.scheduleVolumes(volumes.map(volume => volume.id));
+            return true;
         },
     }) : undefined;
     return {

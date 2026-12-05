@@ -140,7 +140,7 @@ import { readRequesterAccountActionContext, readRequesterAccountActionTransportC
 import { readHostAdmittedReviewedChildRoleV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
-import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1, readManagedWorkflowProjectFilesPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { prepareAcquiredFileDownload } from '@/machines/transfer/prepareWorkspaceFileExport';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { resolveSessionRpcContent } from '@/session/transport/rpc/sessionRpc';
@@ -5092,6 +5092,7 @@ export class ApiMachineClient {
         const { source, target } = SESSION_PROJECT_FILES_OPEN_CHILDREN_V1;
         const parentActionId = authorization?.binding.actionId;
         const childRole = parentActionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || parentActionId === SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1
+            || readManagedWorkflowProjectFilesPlacementV1(authorization?.binding)
             ? readHostAdmittedReviewedChildRoleV1(context, source.action, request) : null;
         const reviewedAuthorization = childRole === source.role || childRole === target.role
             ? readHostReviewedChildOriginalAuthorizationV1(context) : undefined;

@@ -11,6 +11,7 @@ import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protoc
 import type { WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { captureManagedWorkflowProjectFilesSourceV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 
 export type ManagedPresetAcquireOriginV1 = Readonly<{
     kind: 'bound'; input: ManagedAcquireInputV1; controllerAccess?: ManagedControllerAccessV1;
@@ -75,6 +76,7 @@ export async function prepareManagedWorkflowPlacementV1(params: Readonly<{
 }>) {
     const placement = params.project.sessionPlacement;
     if (placement?.kind !== 'preset') return null;
+    const project = captureManagedWorkflowProjectFilesSourceV1(params.project);
     const retained = await params.readRetained({ homeId: placement.homeId, creationRequestId: params.start.runId });
     if (retained) {
         const root = retained.retainedWorkflowRoot;
@@ -88,7 +90,7 @@ export async function prepareManagedWorkflowPlacementV1(params: Readonly<{
         const preparation = opened?.workflowPreparation;
         const machine = unwrapManagedMachineReadV1(retained);
         if (!preparation || !sameStrictJsonValue(opened?.input, params.start)
-            || !sameStrictJsonValue(preparation.project, params.project)
+            || !sameStrictJsonValue(captureManagedWorkflowProjectFilesSourceV1(preparation.project), project)
             || preparation.acquisition.selection.homeId !== placement.homeId || preparation.acquisition.selection.id !== placement.presetId
             || root.binding.target.kind !== 'machine' || root.binding.target.machineId !== preparation.acquisition.controller.machineId
             || !sameStrictJsonValue(machine.controller, preparation.acquisition.controller)) {
@@ -99,7 +101,7 @@ export async function prepareManagedWorkflowPlacementV1(params: Readonly<{
     }
     const bound = await params.bindPreset({ homeId: placement.homeId, id: placement.presetId }, params.start.runId);
     if (!bound || bound.kind === 'refused') return bound;
-    const preparation = ExternalActionWorkflowPreparationV1Schema.safeParse({ project: params.project, acquisition: bound.input });
+    const preparation = ExternalActionWorkflowPreparationV1Schema.safeParse({ project, acquisition: bound.input });
     if (!preparation.success) return { kind: 'refused' as const, code: 'managed_response_invalid' };
     return { ...bound, workflowPreparation: preparation.data, retainedRoot: undefined };
 }

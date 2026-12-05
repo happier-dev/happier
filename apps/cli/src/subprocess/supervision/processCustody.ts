@@ -133,7 +133,7 @@ export type ParsedProcessCustodyStartIdentity =
 export type ProcessCustodyExecFile = typeof execFileWithDeadline;
 
 export type ProcessCustodySamplingInput = Readonly<{
-    command: 'vitals-sample' | 'process-census';
+    command: 'vitals-sample' | 'process-census' | 'platform-facts';
     sampledAt: number;
     args?: readonly string[];
     signal?: AbortSignal;

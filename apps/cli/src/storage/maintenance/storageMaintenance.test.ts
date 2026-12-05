@@ -23,6 +23,7 @@ import { createLinuxMachineVitalsReader } from '@/daemon/vitals/readers/linux';
 import { createLinuxVitalsFixture } from '@/daemon/vitals/readers/linux.testkit';
 import { HappierStorageSummaryV1Schema, TrashEntryV1Schema } from '@happier-dev/protocol/storage/storageV1';
 import { MachineVitalsSampleV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
+import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { createMachineResourcesPolicyRuntime } from '@/daemon/resources/machineResourcesPolicy';
 import { createStoragePolicyFixture } from '../storagePolicy.testkit';
 
@@ -76,7 +77,7 @@ async function fixture(withRecording = false, readIdle?: () => boolean | Promise
     env: { HAPPIER_CRASHED_SESSION_LOG_KEEP_COUNT: '1' }, onError: error => errors.push(error) });
   const maintenance = createStorageMaintenance({ readPolicy, subscribePolicy: listener => resourcesPolicy.subscribeKey('storage', listener), subscribeVolumes: subscribe(volumeListeners),
     isIdle: () => readIdle ? readIdle() : idle, subscribeIdle: subscribe(idleListeners), isOnPower: () => power, subscribePower: subscribe(idleListeners),
-    getTrashStore: async () => store, logs, recordings, runScheduledScan: async () => { scans++; }, activityLog,
+    getTrashStore: async () => store, logs, recordings, runScheduledScan: async () => { scans++; return true; }, activityLog,
     actorAccountId: 'custodian', onError: error => errors.push(error) });
   async function writeLog(name: string, ageDays: number, dir = logDir) {
     await fs.mkdir(dir, { recursive: true }); const path = join(dir, name); await fs.writeFile(path, Buffer.alloc(4096, 7));
@@ -320,16 +321,17 @@ describe('one due-time storage maintenance owner with real retained files', () =
     await os.put('/sys/class/power_supply/AC/online', '1\n');
     let available = 500;
     let sampled = createDeferred<void>();
+    const readers = createLinuxMachineVitalsReader({ root: os.root, homePath: f.home,
+      statfs: async () => ({ bsize: 4096, blocks: 1000, bfree: available, bavail: available, files: 100, ffree: 50 }) });
     const sampler = createMachineVitalsSampler({
-      readers: createLinuxMachineVitalsReader({ root: os.root, homePath: f.home,
-        statfs: async () => ({ bsize: 4096, blocks: 1000, bfree: available, bavail: available, files: 100, ffree: 50 }) }),
+      readers,
       historyStore: await createMinuteHistoryStore({ directory: join(f.home, 'vitals') }),
       monotonicMs: () => Date.now(), onTick: () => sampled.resolve(), onError: error => f.errors.push(error),
     });
     await sampler.start();
     const resourceSummary = createMachineResourceSummary({ sampler, readNearlyFull: () => null, onError: error => f.errors.push(error) });
     const activityLog = await createActivityLog({ activeServerDir: f.home, resourceSummary });
-    const binding = createDaemonStorageVitalsBindings(sampler);
+    const binding = createDaemonStorageVitalsBindings(readers, sampler);
     const service = createStorageService({ machineId: 'machine', homeDir: f.home, custodianAccountId: 'custodian',
       activityLog, resourcesPolicy: f.resourcesPolicy, ...binding, subscribeChanges: binding.subscribeVolumes,
       catalog: { happyHomeDir: f.home, activeServerDir: f.home, tempRoot: join(f.home, 'absent-temp'),
@@ -340,6 +342,7 @@ describe('one due-time storage maintenance owner with real retained files', () =
       recordings: f.recordings, runScheduledScan: async () => {
         await service.scanStart({ machineId: 'machine', target: { folderPath: f.home } }, { actor: { accountId: 'custodian', custodianAccountId: 'custodian',
           kind: 'person', assertCurrent: async () => {}, assertCurrentAuthority: async () => {} } });
+        return true;
       }, activityLog, actorAccountId: 'custodian', onError: error => f.errors.push(error) });
     const releaseDemand = sampler.demand('live');
     let storageWakes = 0;
@@ -391,9 +394,8 @@ describe('one due-time storage maintenance owner with real retained files', () =
 
       const beforePower = f.logPasses;
       await os.put('/sys/class/power_supply/AC/online', '0\n');
-      await tick(); await maintenance.requestPass();
-      expect(f.logPasses - beforePower - 1, 'an AC edge must reach maintenance').toBe(1);
-      expect(binding.isOnPower()).toBe(false);
+      await binding.refreshDemanded(); await maintenance.requestPass();
+      expect(f.logPasses - beforePower - 1, 'power changes without scheduled work leave retention idle').toBe(0);
 
       await f.setPolicy({ logRetentionDays: 1, trashEmptyAfterDays: 1 });
       await maintenance.requestPass();
@@ -404,8 +406,59 @@ describe('one due-time storage maintenance owner with real retained files', () =
       expect(await store.list()).toEqual([]);
       expect((await activityLog.list({ range: 'today' })).entries.some(row => row.kind === 'housekeeping')).toBe(true);
       expect(f.errors).toEqual([]);
-    } finally { releaseStorage(); releaseDemand(); await sampler.stop(); maintenance.stop(); service.dispose(); resourceSummary.stop();
+    } finally { releaseStorage(); releaseDemand(); binding.close(); await sampler.stop(); maintenance.stop(); service.dispose(); resourceSummary.stop();
       f.maintenance.stop(); await os.cleanup(); }
+  });
+
+  it('finds and restores retained per-volume Trash after a daemon restart with monitoring off', async () => {
+    const f = await fixture();
+    const os = await createLinuxVitalsFixture();
+    const other = join(scratch, 'retained-volume');
+    await fs.mkdir(other);
+    await fs.mkdir(join(os.root, other), { recursive: true });
+    await fs.mkdir(join(os.root, scratch), { recursive: true });
+    const mounts = (returned: boolean) => os.put('/proc/self/mountinfo', `1 0 8:1 / ${scratch} rw - ext4 /dev/fixture1 rw\n`
+      + (returned ? `2 0 8:2 / ${other} rw - ext4 /dev/fixture2 rw\n` : ''));
+    await mounts(true);
+    const path = join(other, 'cache');
+    await fs.mkdir(path);
+    await fs.writeFile(join(path, 'kept'), 'retained');
+    let samples = 0;
+    const readers = createLinuxMachineVitalsReader({ root: os.root, homePath: f.home,
+      statfs: async () => ({ bsize: 4096, blocks: 1000, bfree: 500, bavail: 500, files: 100, ffree: 50 }) });
+    const start = async (mode: 'always' | 'off') => {
+      const sampler = createMachineVitalsSampler({ readers,
+        historyStore: await createMinuteHistoryStore({ directory: join(f.home, 'vitals') }),
+        readPolicy: () => MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode } }), onTick: () => { samples++; },
+      });
+      const binding = createDaemonStorageVitalsBindings(readers, sampler);
+      await sampler.start();
+      const service = createStorageService({ machineId: 'machine', homeDir: f.home, custodianAccountId: 'custodian',
+        activityLog: f.activityLog, resourcesPolicy: f.resourcesPolicy, ...binding, subscribeChanges: binding.subscribeVolumes,
+        catalog: { happyHomeDir: f.home, activeServerDir: f.home, tempRoot: join(f.home, 'absent-temp'),
+          readProjects: () => ({ status: 'ready', projects: [] }) } });
+      return { store: await service.maintenanceTrash(), service, sampler,
+        close: async () => { service.dispose(); binding.close(); await sampler.stop(); } };
+    };
+    try {
+      const original = await start('always');
+      const entry = await (await original.store.prepare({ path, title: 'Cache', batchId: 'restart', size,
+        movedBy: { accountId: 'custodian', kind: 'person' } })).commit();
+      await original.close();
+      samples = 0;
+      const restarted = await start('off');
+      try {
+        expect(await restarted.store.list()).toMatchObject([{ entryId: entry.entryId, volumeId: '8:2' }]);
+        await mounts(false);
+        expect(await restarted.store.list()).toEqual([]);
+        await mounts(true);
+        expect(await restarted.store.restore({ entryIds: [entry.entryId] }, { actorAccountId: 'custodian' }))
+          .toMatchObject({ outcomes: [{ entryId: entry.entryId, status: 'restored' }] });
+        expect(await fs.readFile(join(path, 'kept'), 'utf8')).toBe('retained');
+        expect(restarted.sampler.latest()).toBeNull();
+        expect(samples).toBe(0);
+      } finally { await restarted.close(); }
+    } finally { f.maintenance.stop(); await os.cleanup(); }
   });
 
   it('composes due volume scans through fresh idle/power admission, edge resumption and disabling pending work', async () => {
@@ -480,6 +533,50 @@ describe('one due-time storage maintenance owner with real retained files', () =
       expect((await service.summary()).wholeDisk).toEqual({ enabled: false, scans: [] });
       expect(nativeScans).toBe(scansBeforeDisable);
     } finally { clockBoundary.onArm = undefined; service.dispose(); f.maintenance.stop(); spawn.mockImplementation(actual.spawn); }
+  });
+
+  it('keeps a due scan pending for unavailable power and mounts while monitoring is off', async () => {
+    const f = await fixture();
+    const os = await createLinuxVitalsFixture();
+    await fs.mkdir(join(os.root, f.home), { recursive: true });
+    await os.put('/proc/self/mountinfo', '');
+    await os.put('/sys/class/power_supply/AC/type', 'Mains\n');
+    const readers = createLinuxMachineVitalsReader({ root: os.root, homePath: f.home,
+      statfs: async () => ({ bsize: 4096, blocks: 1000, bfree: 500, bavail: 500, files: 100, ffree: 50 }) });
+    const sampler = createMachineVitalsSampler({ readers,
+      historyStore: await createMinuteHistoryStore({ directory: join(f.home, 'vitals') }),
+      readPolicy: () => MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'off' } }),
+    });
+    const binding = createDaemonStorageVitalsBindings(readers, sampler);
+    f.setIdlePower(true, true);
+    const due = new Date(Date.now());
+    await f.setPolicy({ wholeDiskEnabled: true, scheduledScan: { weekday: due.getDay(), onlyOnPower: true,
+      time: `${String(due.getHours()).padStart(2, '0')}:${String(due.getMinutes()).padStart(2, '0')}` } });
+    const service = createStorageService({ ...binding, subscribeChanges: binding.subscribeVolumes,
+      machineId: 'machine', homeDir: f.home, custodianAccountId: 'custodian', activityLog: f.activityLog,
+      catalog: { happyHomeDir: f.home, activeServerDir: f.home, tempRoot: join(f.home, 'absent-temp'),
+        readProjects: () => ({ status: 'ready', projects: [] }) },
+      resourcesPolicy: f.resourcesPolicy, maintenance: { ...binding, isIdle: f.isIdle, subscribeIdle: f.subscribeIdle,
+        logs: f.logs, recordings: f.recordings, activityLog: f.activityLog, actorAccountId: 'custodian', onError: error => f.errors.push(error) },
+    });
+    const waitForPass = async (after: number) => {
+      await vi.waitFor(() => expect(f.logPasses).toBeGreaterThan(after));
+      await new Promise<void>(resolve => setImmediate(resolve));
+    };
+    try {
+      await sampler.start(); await service.initialize();
+      expect((await service.summary()).wholeDisk.scans).toEqual([]);
+      let passes = f.logPasses;
+      await os.put('/sys/class/power_supply/AC/online', '1\n');
+      await binding.refreshDemanded(); await waitForPass(passes);
+      expect((await service.summary()).wholeDisk.scans).toEqual([]);
+      passes = f.logPasses;
+      await os.put('/proc/self/mountinfo', `1 0 8:1 / ${f.home} rw - ext4 /dev/fixture rw\n`);
+      await binding.refreshDemanded(); await waitForPass(passes);
+      await vi.waitFor(async () => expect((await service.summary()).wholeDisk.scans).toMatchObject([{ target: { volumeId: '8:1' }, status: 'complete' }]));
+      expect(sampler.latest()).toBeNull();
+      expect(f.errors).toEqual([]);
+    } finally { service.dispose(); binding.close(); await sampler.stop(); f.maintenance.stop(); await os.cleanup(); }
   });
 
   it('never recurses when a reviewed file becomes a directory at the OS removal boundary', async () => {

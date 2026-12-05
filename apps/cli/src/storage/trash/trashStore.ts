@@ -59,6 +59,7 @@ export type TrashOwnerAdapter = Readonly<{
 export type TrashStoreDeps = Readonly<{
     happyHomeDir: string; osUserId: string; target: Readonly<{ machineId: string; serverId?: string }>;
     readVolumes(): readonly Readonly<{ id: string; mount: string }>[];
+    refreshVolumes?(): Promise<void>;
     activityLog: Pick<ActivityLog, 'append' | 'markUndone'>;
     attributionFor(accountId: string): Attribution;
     classifyRestorePath(path: string): Promise<StorageReasonV1 | null>;
@@ -143,6 +144,7 @@ export function createTrashStore(deps: TrashStoreDeps) {
     type Record = Awaited<ReturnType<typeof load>>;
     async function records(selection: TrashSelection = {}, onPermissionDenied?: () => void): Promise<Record[]> {
         const result: Record[] = [];
+        await deps.refreshVolumes?.();
         for (const root of await roots()) {
             if (selection.volumeId && selection.volumeId !== root.volumeId) continue;
             let entryIds: string[];
@@ -239,6 +241,7 @@ export function createTrashStore(deps: TrashStoreDeps) {
     return {
         roots,
         async volumeAvailability(): Promise<readonly Readonly<{ volumeId: string; cleanup: StorageVolumeCleanupV1; path?: string }>[]> {
+            await deps.refreshVolumes?.();
             const volumes = deps.readVolumes();
             const byVolume = new Map((await rootsForVolumes(volumes)).map(root => [root.volumeId, root]));
             return Promise.all(volumes.map(async volume => {

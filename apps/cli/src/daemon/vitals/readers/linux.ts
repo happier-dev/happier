@@ -9,7 +9,7 @@ import { readLinuxBatteryFacts } from '@happier-dev/cli-common/process';
 
 import { createCounterRateReader } from './counterRates';
 import { NVIDIA_VITALS_ARGS, parseNvidiaVitalsGpu } from './extras/gpu';
-import type { MachineVitalsReader, MachineVitalsReaderInput } from './types';
+import type { MachinePlatformFactsReader, MachineVitalsReader, MachineVitalsReaderInput } from './types';
 
 type VolumeStats = { bsize: number; blocks: number; bfree: number; bavail: number; files: number; ffree: number };
 export interface LinuxMachineVitalsReaderOptions {
@@ -69,10 +69,13 @@ function psiAvg60(raw: string | null | undefined, kind: 'full' | 'some'): number
     return Number(/\bavg60=([\d.]+)/u.exec(line ?? '')?.[1] ?? 0);
 }
 
-export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReaderOptions = {}): MachineVitalsReader {
+export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReaderOptions = {}): MachineVitalsReader & MachinePlatformFactsReader {
     const at = (path: string) => options.root ? join(options.root, path) : path;
     const text = async (path: string): Promise<string | null> => { try { return await readFile(at(path), 'utf8'); } catch { return null; } };
     const list = async (path: string): Promise<string[]> => { try { return await readdir(at(path)); } catch { return []; } };
+    const readPower = (powerOnly: boolean) => readLinuxBatteryFacts({
+        readText: path => readFile(at(path), 'utf8'), listPowerSupplies: () => readdir(at('/sys/class/power_supply')),
+    }, { powerOnly });
     const statfs = options.statfs ?? readStatfs;
     const cpuRates = createCounterRateReader(), networkRates = createCounterRateReader(), eventRates = createCounterRateReader(), containerRates = createCounterRateReader();
     const excludedNetworkRates = createCounterRateReader();
@@ -398,8 +401,7 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
             try { const stats = await statfs(at('/dev/shm')); sharedMemory = { totalBytes: stats.blocks * stats.bsize, availableBytes: stats.bavail * stats.bsize }; } catch { /* Not mounted. */ }
         }
         const battery = options.readBattery ? await options.readBattery().catch(() => undefined)
-            : (await readLinuxBatteryFacts({ readText: (path) => readFile(at(path), 'utf8'),
-                listPowerSupplies: () => readdir(at('/sys/class/power_supply')) })).battery;
+            : (await readPower(false)).battery;
         return { ...(gpu.length ? { gpu } : {}), ...(thermal ? { thermal } : {}), ...(sharedMemory ? { sharedMemory } : {}), ...(battery ? { battery } : {}) };
     }
 
@@ -467,7 +469,7 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
             }
             if (quota === undefined && topology.clusters) cpu.clusters = topology.clusters;
             const [disk, net, limitFacts, extraFacts, powerFacts] = await Promise.all([volumes(mounts), network(netRaw, input), limits(group), input.overviewExtras ? extras(containerEnvironment) : Promise.resolve({}),
-                readLinuxBatteryFacts({ readText: path => readFile(at(path), 'utf8'), listPowerSupplies: () => readdir(at('/sys/class/power_supply')) }, { powerOnly: true })]);
+                readPower(true)]);
             const bootedAt = Number(/^btime\s+(\d+)/mu.exec(cpuRaw ?? '')?.[1] ?? 0) * 1000;
             const host: MachineVitalsHostFactsV1 = { logicalCores, effectiveCores, memoryTotalBytes: totalBytes, bootedAt, ...Object.fromEntries(Object.entries(topology).filter(([key]) => key !== 'clusters')) };
             return { state: 'reporting' as const, sample: { v: 1 as const, sampledAt: input.sampledAt, intervalMs: input.intervalMs, cpu, memory, disk, network: net.sample, ...(limitFacts ? { limits: limitFacts } : {}),
@@ -475,5 +477,6 @@ export function createLinuxMachineVitalsReader(options: LinuxMachineVitalsReader
                 minuteCounters: { monotonicMs: input.monotonicMs, cpu: { busy: cpus.cpu.busy, total: cpus.cpu.total }, ...(quota !== undefined && group?.usageUsec !== undefined ? { containerCpu: { usageUsec: group.usageUsec, effectiveCores } } : {}), network: net.counters, swap: { in: events.swapIn, out: events.swapOut } } };
         } catch { return { state: 'unavailable' as const, reason: 'reader_failed' as const }; }
     }
-    return { read };
+    return { read, readDisk: async () => volumes(parseMounts(await text('/proc/self/mountinfo'))),
+        readOnAC: async () => (await readPower(true)).onAC ?? null };
 }

@@ -58,6 +58,7 @@ import { isManagedCreationContinuationRootV1 } from '@happier-dev/protocol/machi
 import { getActionSpec, isPluginProvenanceOnlyActionId, PublicActionIdSchema, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SessionRequesterHandoffBootstrapRpcRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectManagedWorkflowGuestProjectV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { readCurrentSessionActionRpcSourceBinding } from '@/app/api/socket/sessionScopedBinding';
 import { narrowCredentialAuthority } from '@/app/auth/effectiveCredentialAuthority';
 import { inReadSnapshot } from '@/storage/inTx';
@@ -526,6 +527,20 @@ function requireManagedCreationChild(row: StoredManagedMachine, actionId: string
         const original = acquisition.continuation?.workflowRoot;
         if (!original || original.binding.accountId !== parent.accountId || original.binding.requestId !== parent.requestId) {
             throw new ManagedMachineError('request_conflict');
+        }
+        if (actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {
+            const signedProject = original.binding.target.kind === 'machine' ? original.binding.target.project : undefined;
+            const authored = original.envelope.v === 1 ? original.envelope.workflowPreparation?.project
+                : signedProject?.sessionPlacement?.kind === 'preset' && signedProject.sessionPlacement.projectFilesSource
+                    ? signedProject : undefined;
+            const guest = body.envelope.target?.kind === 'machine' ? body.envelope.target.project : undefined;
+            const expected = projectManagedWorkflowGuestProjectV1(authored, row.homeId, body.machineId);
+            if (!guest || !signedProject) throw new ManagedMachineError('request_conflict');
+            const { workspaceRefId: _sourceWorkspace, ...legacyProject } = signedProject;
+            if (!sameManagedInput(guest, expected)
+                && !sameManagedInput(guest, { ...legacyProject, machineId: body.machineId })) {
+                throw new ManagedMachineError('request_conflict');
+            }
         }
     }
     if ((administrator || isolation) && body.envelope.requestId !== parent.requestId) throw new ManagedMachineError('request_conflict');

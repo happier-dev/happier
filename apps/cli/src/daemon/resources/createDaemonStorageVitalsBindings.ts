@@ -1,31 +1,61 @@
+import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 import type { MachineVitalsSampler } from '../vitals/createMachineVitalsSampler';
+import type { MachinePlatformFactsReader } from '../vitals/readers/types';
 
-/** Storage's projection of the daemon's single machine sampler. */
-export function createDaemonStorageVitalsBindings(vitals: Pick<MachineVitalsSampler, 'latest' | 'subscribe'> | null) {
-    const readVolumes = () => {
-        const disk = vitals?.latest()?.disk;
-        return disk?.reported ? disk.volumes : [];
+const unavailable: MachineVitalsSampleV1['disk'] = { reported: false, reason: 'unavailable' };
+
+function observeFact<T>(initial: T, read: () => Promise<T>, identity: (value: T) => string | boolean | null) {
+    let value = initial;
+    let previous = identity(value);
+    let reading: Promise<void> | undefined;
+    const listeners = new Set<() => void>();
+    const publish = (next: T) => {
+        value = next;
+        const key = identity(next);
+        if (key === previous) return;
+        previous = key;
+        for (const listener of listeners) listener();
     };
-    const readVolumesReported = () => vitals?.latest()?.disk.reported === true;
-    const isOnPower = () => vitals?.latest()?.power?.onAC !== false;
-    const subscribeProjection = (read: () => string | boolean, listener: () => void) => {
-        let previous = read();
-        return vitals?.subscribe(() => {
-            const next = read();
-            if (next === previous) return;
-            previous = next;
-            listener();
-        }) ?? (() => {});
-    };
-    // Vitals publishes capacity. Storage and maintenance need mount/availability
-    // edges to discover returning Trash roots, not changing free-space counters.
-    const volumeIdentity = () => JSON.stringify([readVolumesReported(),
-        readVolumes().map(volume => [volume.id, volume.mount]).sort()]);
+    const refresh = () => reading ??= read().then(publish).finally(() => { reading = undefined; });
     return {
-        readVolumes,
-        readVolumesReported,
-        subscribeVolumes: (listener: () => void) => subscribeProjection(volumeIdentity, listener),
-        isOnPower,
-        subscribePower: (listener: () => void) => subscribeProjection(isOnPower, listener),
+        read: () => value,
+        refresh,
+        isObserved: () => listeners.size > 0,
+        accept: (next: T) => { if (!reading) publish(next); },
+        subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    };
+}
+
+/** Publishes mount and AC changes independently of machine telemetry demand. */
+export function createDaemonStorageVitalsBindings(readers: MachinePlatformFactsReader,
+    vitals: Pick<MachineVitalsSampler, 'latest' | 'subscribeLive' | 'isSampling' | 'state'>, nowMs = Date.now) {
+    // Capacity updates the current read without re-running mount-dependent maintenance.
+    const disk = observeFact(vitals.latest()?.disk ?? unavailable, readers.readDisk,
+        value => value.reported ? JSON.stringify(value.volumes.map(volume => [volume.id, volume.mount]).sort()) : null);
+    const power = observeFact<boolean | null>(null, readers.readOnAC, value => value);
+    let explicitMountReadAt = Number.NEGATIVE_INFINITY;
+    const release = vitals.subscribeLive(sample => {
+        if (sample.sampledAt > explicitMountReadAt) disk.accept(sample.disk);
+    });
+    const refreshVolumes = () => { explicitMountReadAt = nowMs(); return disk.refresh(); };
+    const refreshPower = power.refresh;
+    return {
+        readVolumes: () => { const current = disk.read(); return current.reported ? current.volumes : []; },
+        readVolumesReported: () => disk.read().reported,
+        refreshVolumes,
+        subscribeVolumes: disk.subscribe,
+        readOnAC: power.read,
+        refreshPower,
+        isOnPower: async () => { await refreshPower(); return power.read() === true; },
+        subscribePower: power.subscribe,
+        // The daemon already wakes for lifecycle checks. Use that observation edge
+        // for demanded facts where the platform exposes no shared change stream.
+        async refreshDemanded() {
+            await Promise.all([
+                disk.isObserved() && (!vitals.isSampling() || vitals.state().state !== 'reporting') ? refreshVolumes() : undefined,
+                power.isObserved() ? refreshPower() : undefined,
+            ]);
+        },
+        close: release,
     };
 }

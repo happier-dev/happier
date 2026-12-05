@@ -10,7 +10,8 @@ import { createStoredReadSchema, defineStoredReadProjection } from '../../json/s
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { readSessionStopChildTargetV1 } from '../../actions/sessionSectionArchive.js';
 import { SessionSpawnNewInputV2Schema } from './sessionSpawnNewInputV2.js';
-import { isSessionProjectFilesSourceOpenChildRecipientOperandV1 } from './sessionProjectFilesOpenV1.js';
+import { isSessionProjectFilesSourceOpenChildRecipientOperandV1, projectManagedWorkflowGuestProjectV1,
+  readManagedWorkflowProjectFilesPlacementV1 } from './sessionProjectFilesOpenV1.js';
 import { ed25519 } from '@noble/curves/ed25519';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { sealBoxBundle, openBoxBundleWithSecretKey } from '../../crypto/boxBundle.js';
@@ -543,10 +544,15 @@ export function openManagedCreationActionCodecV1(input: OpenManagedCreationActio
       // The continued Run alone retains the original signed Project binding.
       if (root.actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {
         const { workspaceRefId: _previousWorkspace, ...project } = parent.target.project;
-        const expected = { kind: 'machine' as const, machineId: input.machineId,
-          project: { ...project, machineId: input.machineId } };
-        if (!externalActionTargetsEqualV1(expected, root.target)
-          || !externalActionTargetsEqualV1(expected, envelope.target)) return null;
+        if (!externalActionTargetsEqualV1(root.target, envelope.target)) return null;
+        if (readManagedWorkflowProjectFilesPlacementV1(root)) {
+          // Home already matched the captured source to the retained request. When
+          // that source is public in the original binding, preserve it in the codec too.
+          if (project.sessionPlacement?.kind === 'preset' && project.sessionPlacement.projectFilesSource
+            && !sameStrictJsonValue(root.target.project, projectManagedWorkflowGuestProjectV1(project,
+              root.serverIdentityId, input.machineId))) return null;
+        } else if (!externalActionTargetsEqualV1({ kind: 'machine', machineId: input.machineId,
+          project: { ...project, machineId: input.machineId } }, root.target)) return null;
       }
     }
     const needsCodecMaterial = parent.accountEncryptionMode === 'e2ee' && parent.accountId !== parent.custodianAccountId;

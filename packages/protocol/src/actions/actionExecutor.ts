@@ -200,7 +200,7 @@ import { WorkflowStartersResolveInputV1Schema } from '../workflows/builtins/star
 import { resolveReviewEngineInventoryTarget } from './executor/reviewEngineInventoryTarget.js';
 import { MemoryWindowRequestV1Schema } from '../memory/memoryWindow.js';
 import { isWorkflowAuthoringActionId, WORKFLOW_AUTHORING_ACTION_ID } from './workflowAuthoringActionIds.js';
-import { isMountedTeamCredentialUsageChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1 } from './clientDispatchV1.js';
+import { isManagedUpdatesChildActionV1, isMountedTeamCredentialUsageChildActionV1, isWorkflowHostAdmittedChildActionIdV1, isWorkflowObservationSetupChildActionV1 } from './clientDispatchV1.js';
 import { PromptDocRevisionV1Schema, PromptDocCreateActionInputV1Schema } from '../prompts/library/promptDocV2.js';
 import { PromptBundleUpdateActionInputV1Schema } from '../prompts/library/promptBundleShapeV1.js';
 import { SKILL_ACTION_INPUT_SCHEMAS_V1, SKILL_MACHINE_ACTION_INPUT_SCHEMAS_V1 } from '../prompts/library/skills/skillActionSchemasV1.js';
@@ -5296,7 +5296,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               && isWorkflowHostAdmittedChildActionIdV1(childId);
             // A mounted Usage read is its own Home-admitted Action, never an effect of the command's proof.
             const mountedUsageRead = isMountedTeamCredentialUsageChildActionV1(actionId, childId);
-            if ((setupRead || workflowOperation || mountedUsageRead) && caller.executeOrdinaryChildAction) {
+            if ((setupRead || workflowOperation || mountedUsageRead || isManagedUpdatesChildActionV1(actionId, childId))
+                && caller.executeOrdinaryChildAction) {
               return caller.executeOrdinaryChildAction(childId, childInput, { actionRequestId: childRequestId, signal: caller.signal });
             }
             return executeInvocation(childId, childInput, { ...childSessionContext(childId, childInput, caller),
@@ -6789,7 +6790,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
       if (isUpdatesActionId(actionId)) {
         if (!deps.updatesAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-        const result = await deps.updatesAction({ actionId, input: parsed.data, context: ctx });
+        const result = await deps.updatesAction({ actionId, input: parsed.data, context: withOrdinaryChildAction(ctx) });
         return readActionFailureEnvelope(result) ?? { ok: true, result };
       }
 
