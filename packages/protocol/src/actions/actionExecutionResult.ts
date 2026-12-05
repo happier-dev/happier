@@ -476,7 +476,7 @@ export function readUnexpectedActionErrorDiagnosticV1(error: unknown): Readonly<
       // Only the Home's known availability vocabulary may cross from an HTTP
       // body. An arbitrary server error/code can itself contain private data.
       const data = response && typeof response === 'object' && 'data' in response ? response.data : undefined;
-      if (errorCode === null && data && typeof data === 'object') {
+      if ((errorCode === null || errorCode === 'ERR_BAD_RESPONSE') && data && typeof data === 'object') {
         const serverCodes = ['error' in data ? data.error : undefined, 'code' in data ? data.code : undefined];
         for (const serverCode of serverCodes) {
           if (serverCode === 'database_transaction_conflict_exhausted' || serverCode === 'database_transaction_timeout'

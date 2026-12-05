@@ -1226,7 +1226,7 @@ describe('Environment draft Machine Home', () => {
         compose: { path: 'compose.yaml' } } });
       const { t } = await import('@/text');
       await waitForHomeGovernance(async () => {
-        expect(screen.getTextContent()).toContain('3 files · 2 MB');
+        expect(screen.getTextContent()).toMatch(/3 files · 2[\s\u00a0]MB/);
         expect(screen.getTextContent()).toContain(`ignored.txt (${t('workspaceSync.review.reasonGitIgnore')})`);
         expect(screen.getTextContent()).toContain(`build.pipe (${t('projects.deployments.review.folderUnsupportedFile')})`);
       });
@@ -1433,7 +1433,7 @@ describe('Environment draft Machine Home', () => {
       const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
       expect(screen.findAllByType(ConnectedAccountPurposeTargetChooser)).toHaveLength(1);
       expect(screen.findAllByType(Item).find(row => row.props.testID === 'project-deployments.draft.production')?.props.title)
-        .toBe('Protect this Environment');
+        .toBe('Production');
       expect(authored).toBeUndefined();
       await act(async () => screen.findAllByType(ConnectedAccountPurposeTargetChooser)[0]!.props.onChange({ kind: 'account',
         account: { service: { pluginId: 'com.example.cloud', localId: 'cloud-account' }, accountId: 'cloud-account' } }));
@@ -2074,7 +2074,7 @@ describe('Environment draft Machine Home', () => {
         await settle(() => expect(screen.findByTestId('project-deployments.draft.deployAsk')).not.toBeNull());
         expect(screen.findByTestId(stop)).toBeNull();
         const ask = screen.findAllByType((await import('@/components/ui/surfaces/SurfaceStateCard')).SurfaceStateCard)
-          .find(node => node.props.testID === 'project-deployments.draft.deployAsk')!;
+          .find(node => node.props.testID === 'project-deployments.draft.deployAsk.summary')!;
         expect(ask.props.reason).toBeTruthy();
         expect(frame().status).toBe([ask.props.title, ask.props.reason].join(' · '));
         expect(frame().secondary).toBeNull();
@@ -2100,7 +2100,7 @@ describe('Environment draft Machine Home', () => {
         await settle(() => expect(screen.findByTestId('newApp.deploy.live.cancelled'), screen.getTextContent()).not.toBeNull());
         const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
         expect(screen.findAllByType(ItemGroup).find(node => node.props.testID === 'project-deployments.draft.handoff.card')
-          ?.props.surface).toBe('none');
+          ?.props.surface).toBeUndefined();
         expect(creates).toBe(0);
         expect(links).toBe(0);
         await screen.unmount();

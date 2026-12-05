@@ -1599,14 +1599,15 @@ export function createCliActionDeps(params: CliActionDepsParams,
         const execution = await authorization.requesterAccountExecutor.execute(actionId, input, context);
         return execution.ok ? DeploymentActionOutputSchemasV1[actionId].parse(execution.result) : execution;
       }
-      if (actionId === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 && 'projection' in input
-        && (input.projection === 'investigation' || input.projection === 'previewStatus')) {
+      if (actionId === DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 && (!('projection' in input) || input.projection === undefined
+        || input.projection === 'investigation' || input.projection === 'previewStatus')) {
         const { projection, ...address } = DeploymentActionInputSchemasV1[actionId].parse(input);
         try {
           const read = await deploymentStorage(actionId, address, context);
           if ('errorCode' in read) return read;
           const receipt = DeploymentReceiptGetResultV1Schema.parse(read);
-          if (!receipt.ok) return receipt;
+          if (!receipt.ok || projection === undefined && (receipt.deployment.state === 'queued'
+            || receipt.deployment.state === 'succeeded' || receipt.deployment.state === 'running_unverified')) return receipt;
           if (projection === 'previewStatus') {
             const { readDeploymentPreviewStatusForHost } = await import('@/deployments/readPreviewStatusForHost');
             return await readDeploymentPreviewStatusForHost(address, receipt, context, {

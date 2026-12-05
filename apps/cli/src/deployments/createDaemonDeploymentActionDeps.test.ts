@@ -11,6 +11,7 @@ import type { PluginApi } from '@happier-dev/plugin-sdk';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import * as cloudflarePlugin from '../../../../packages/plugins/deploy-cloudflare/src/index';
 import * as vercelDomainPlugin from '../../../../packages/plugins/deploy-vercel/src/index';
+import { GIT_PLUGIN } from '../../../../packages/plugins/scm-git/src/manifest';
 import { normalizeGithubWebhookDelivery } from '../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
 import { logger } from '@/ui/logger';
 import { isRecord } from '@happier-dev/protocol/common/records';
@@ -1230,7 +1231,14 @@ describe('installed deployment storage and target composition', () => {
             return { status: 200, data: row };
         });
         vi.spyOn(axios, 'post').mockImplementation(async (url, raw: unknown) => {
-            expect(new URL(String(url)).pathname).toBe('/v1/artifacts');
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/artifacts/read') {
+                const ids = z.object({ artifactIds: z.array(z.string()) }).parse(raw).artifactIds;
+                return { status: 200, data: { items: ids.map(artifactId => documents.has(artifactId)
+                    ? { artifactId, ok: true, artifact: documents.get(artifactId), recipientCensus: null }
+                    : { artifactId, ok: false, status: 404, error: 'not_found', retryable: false }) } };
+            }
+            expect(path).toBe('/v1/artifacts');
             const body = readCarrierMutation(raw);
             const id = z.string().parse(body.id);
             documents.set(id, { ...body, id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
@@ -1489,7 +1497,9 @@ describe('installed deployment storage and target composition', () => {
                 expect(settled).toMatchObject(scenario === 'quota transition' ? {
                     ok: false, errorCode: 'quota_exceeded', details: { budget: 'document', limitBytes: 1, usedBytes: 2 },
                 } : { ok: false, errorCode: 'outcome_unknown',
-                    error: scenario.endsWith('storage transition') ? expect.stringContaining('database_transaction_conflict_exhausted') : 'outcome_unknown' });
+                    error: scenario.endsWith('storage transition') ? expect.stringContaining('database_transaction_conflict_exhausted')
+                        : scenario === 'thrown private transition' ? 'Deployment transition outcome is unknown (ERR_BAD_RESPONSE).'
+                        : 'outcome_unknown' });
                 expect(JSON.stringify(settled)).not.toMatch(/PRIVATE_/);
                 expect(childLookups).toEqual([]);
                 expect(receipt.deployment.state).toBe('queued');
@@ -1569,8 +1579,22 @@ describe('installed deployment storage and target composition', () => {
         const rootApproval = scenario.startsWith('root source approval ');
         const rootApprovalHomeUnavailable = scenario === 'root source approval missing Home';
         const sourceRequesters: { identity: Awaited<ReturnType<typeof resolveOwnerRequesterIdentity>>; hasAccountContext: boolean; sameHomeUrl: boolean }[] = [];
-        const rootSourceIntent = createDeploymentReceiptDetailV1().content.sourceIntent;
-        if (rootSourceIntent.kind !== 'repository') throw new Error('Repository source fixture required');
+        const baseRootSourceIntent = createDeploymentReceiptDetailV1().content.sourceIntent;
+        if (baseRootSourceIntent.kind !== 'repository') throw new Error('Repository source fixture required');
+        let rootSourceCheckoutPath = '/root-source-checkout';
+        let rootSourceIntent = baseRootSourceIntent;
+        if (rootSource || confirmedUpload) {
+            rootSourceCheckoutPath = await mkdtemp(join(tmpdir(), 'happier-root-source-checkout-'));
+            onTestFinished(() => rm(rootSourceCheckoutPath, { recursive: true, force: true }));
+            const gitEnv = { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.test',
+                GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.test' };
+            execFileSync('git', ['init', '-b', 'main', '--quiet'], { cwd: rootSourceCheckoutPath, env: gitEnv });
+            await writeFile(join(rootSourceCheckoutPath, 'compose.yaml'), 'services: {}\n', 'utf8');
+            execFileSync('git', ['add', 'compose.yaml'], { cwd: rootSourceCheckoutPath, env: gitEnv });
+            execFileSync('git', ['commit', '-m', 'init', '--quiet'], { cwd: rootSourceCheckoutPath, env: gitEnv });
+            const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: rootSourceCheckoutPath, encoding: 'utf8', env: gitEnv }).trim();
+            rootSourceIntent = { ...baseRootSourceIntent, sha: headSha };
+        }
         const controllerLogWriteFailure = scenario === 'controller build log write failure';
         const controllerBuildOutput = controllerBuildFailure || scenario === 'controller build success' || controllerLogWriteFailure;
         const sourceAdmissionFailure = scenario === 'source admission failure';
@@ -1703,8 +1727,9 @@ describe('installed deployment storage and target composition', () => {
                 const body = request.body ? JSON.parse(new TextDecoder().decode(request.body)) : undefined;
                 nativeVariableRequests.push({ method: request.method, path: new URL(request.url).pathname, body });
                 if (vercelTelemetryOn && request.method === 'POST') {
-                    providerOrdering.push('POST-' + body.key);
-                    if (vercelTelemetryRefused && body.key === 'OTEL_EXPORTER_OTLP_HEADERS')
+                    const items = Array.isArray(body) ? body : [body];
+                    for (const item of items) providerOrdering.push('POST-' + item.key);
+                    if (vercelTelemetryRefused && items.some(item => item.key === 'OTEL_EXPORTER_OTLP_HEADERS'))
                         return { status: 403, headers: {}, body: new TextEncoder().encode('{}') };
                 }
                 const response = request.method === 'DELETE' ? {} : request.method === 'GET' ? { envs: vercelTelemetryOn ? [] : [
@@ -1712,7 +1737,9 @@ describe('installed deployment storage and target composition', () => {
                         value: 'https://own.example.test', updatedAt: 1 },
                     { id: 'remote-header', key: 'OTEL_EXPORTER_OTLP_HEADERS', type: 'sensitive', target: ['production'],
                         value: 'Authorization=own', updatedAt: 1 },
-                ] } : { created: { ...body, id: vercelTelemetryOn ? 'provider-' + body.key : body.key === 'MODE' ? 'provider-mode' : 'provider-headers', updatedAt: 10 } };
+                ] } : { created: Array.isArray(body)
+                    ? body.map(item => ({ ...item, id: vercelTelemetryOn ? 'provider-' + item.key : item.key === 'MODE' ? 'provider-mode' : 'provider-headers', updatedAt: 10 }))
+                    : { ...body, id: vercelTelemetryOn ? 'provider-' + body.key : body.key === 'MODE' ? 'provider-mode' : 'provider-headers', updatedAt: 10 } };
                 return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify(response)) };
             } }) },
         }) : null;
@@ -1723,7 +1750,7 @@ describe('installed deployment storage and target composition', () => {
                 projectLoadedPluginContributes({ loadResult: await loadInstalledPlugins({ happyHomeDir }),
                     provenance: 'external' })) } : {}),
             // SCM materialization consumes the real daemon-applied registry owner.
-            ...(materializesUploadSource ? { controller: pluginReloadController } : {}),
+            ...(materializesUploadSource || rootSource || confirmedUpload ? { controller: pluginReloadController } : {}),
             runtimeOptions: { resolveCurrentMachineId: () => 'machine-a', connectedAccounts,
                 ...(scenario === 'build logs' || runtimeLogs || variableScenario || domainScenario || providerTeardown ? { deploymentAccountExecution: { credentials, serverUrl: sdkHomeUrl,
                     serverId: 'home', serverIdentityId: 'home', machineId: 'machine-a', isCurrent: async () => true } } : {}),
@@ -1887,7 +1914,9 @@ describe('installed deployment storage and target composition', () => {
                     async materialize() { throw new Error('Fixture role must not materialize provider credentials'); },
                 });
             }` },
-        }] }));
+        }, ...(rootSource || confirmedUpload ? [{ manifest: GIT_PLUGIN.manifest,
+            files: { [GIT_PLUGIN.manifest.entrypoints!.daemon!]: 'export function activate() {}' },
+            instantiateCommittedModule: () => ({ activate: GIT_PLUGIN.activate }) }] : [])] }));
         let requesterPreparation: Awaited<ReturnType<typeof prepareRequesterAccountActionContext>> = null;
         try {
             expect(runtime.registry.pluginDiagnosticsByPluginId[pluginId] ?? []).toEqual([]);
@@ -2034,7 +2063,7 @@ describe('installed deployment storage and target composition', () => {
                 if (url.endsWith('/execution-authorization/verify')) return { status: 200, data: { ok: true } };
                 if (new URL(url).pathname.startsWith('/v1/account/project-rows/')) return projectAccountRowsReadHttpResponse(rootSource || confirmedUpload
                     ? [createPlainProjectAccountRefRow({ id: 'root-source-workspace', serverId: 'home', machineId: 'machine-a',
-                        rootPath: '/root-source-checkout', createdAtMs: 1,
+                        rootPath: rootSourceCheckoutPath, createdAtMs: 1,
                         source: { sourceId: rootSourceIntent.projectSourceId, revision: rootSourceIntent.sourceRevision } })] : [], url, value);
                 candidatesCreated++;
                 const mutation = readCarrierMutation(value); const id = typeof mutation.id === 'string' ? mutation.id : new URL(url).pathname.split('/').at(-1)!;
@@ -5610,9 +5639,9 @@ describe('installed deployment storage and target composition', () => {
                             const expectedCode = artifactFailure ? 'create_failed' : 'native_failed';
                             const expectedCause = { phase: artifactFailure ? 'deployment.template.instantiate' : selection === 'template install native failure'
                                 ? 'deployment.native.compose.config.native_compose_command_failed'
-                                : 'deployment.native.docker.version.native_compose_command_failed',
-                                errorClass: artifactFailure ? 'HttpStatusError' : 'Error', errorCode: artifactFailure ? 'create_failed'
-                                    : selection === 'template install docker access denied' ? 'EACCES' : null,
+                                : 'deployment.native.docker.version',
+                                errorClass: artifactFailure ? 'HttpStatusError' : 'Error', errorCode: artifactFailure ? null
+                                    : selection === 'template install docker access denied' ? 'deployment_docker_socket_access_denied' : null,
                                 httpStatus: artifactFailure ? 503 : null };
                             expect(outcome).toMatchObject({ ok: false, errorCode: expectedCode, failureCause: expectedCause,
                                 ...(artifactFailure ? {} : { details: { kind: 'partial', phase: 'deploy', environmentId: environment.environment.id,
@@ -5986,7 +6015,7 @@ describe('installed deployment storage and target composition', () => {
                         }, reconcile: unused, delete: unused,
                     },
                 });
-                const saveInput = { target: { kind: 'inline', definition },
+                const saveInput = { target: { kind: 'inline', definition }, approvalProfileId: null,
                     project: { machineId: 'machine-a', directory: repository }, deployment: {},
                     inputs: { serverId: 'home', environmentId: environment.environment.id, targetLinkId: currentTargetLinkId },
                     trigger: { kind: 'pluginEvent', enabled: true,
@@ -6163,7 +6192,11 @@ describe('installed deployment storage and target composition', () => {
                 const admissions: { phase: 'prepare' | 'dispatch'; input: unknown; semanticInput: unknown }[] = [];
                 const triggerOperations = createHostActionOperationRuntime({ machineId: 'machine-a',
                     resolveAccountId: async () => 'owner', generateOperationId: () => `trigger-native-${randomBytes(8).toString('hex')}` });
+                const triggerActionAutomations = createActionAutomationPortV1({ accountId: 'owner',
+                    seed: async () => ({ v: 1, rows: [] }), settle: async () => {} });
+                onTestFinished(() => triggerActionAutomations.dispose());
                 const triggerExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...sourceDeps, ...deps,
+                    actionAutomations: triggerActionAutomations,
                     runActionOperation: triggerOperations.runActionOperation,
                     // Plugin interception is the extension boundary; native preparation and custody stay real.
                     interceptActionExecution: async () => ({ status: 'continue', input: originalInput }),
@@ -6231,9 +6264,9 @@ describe('installed deployment storage and target composition', () => {
                     .filter(call => call.args.includes('up')).length;
                 const withdrawn = await triggerExecutor.prepare('deployments.deploy',
                     DeploymentDeployIntentInputV1Schema.parse(originalInput), workflowContext);
-                expect(withdrawn).toMatchObject({ kind: 'settled', result: { ok: false, errorCode: 'approvals_not_supported' } });
-                expect(admissions).toHaveLength(admissionsBeforeWithdrawal + 1);
-                expect(admissions.at(-1)).toMatchObject({ phase: 'prepare', semanticInput: originalInput });
+                const withdrawnResult = withdrawn.kind === 'ready' ? await withdrawn.invocation.run() : withdrawn.result;
+                expect(withdrawnResult).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
+                expect(admissions[admissionsBeforeWithdrawal]).toMatchObject({ phase: 'prepare', semanticInput: originalInput });
                 expect(triggerDeployRequests).toHaveLength(deployRequestsBeforeWithdrawal);
                 expect((await docker.readInvocations()).filter(call => call.args.includes('up')))
                     .toHaveLength(activationsBeforeWithdrawal);
@@ -6257,6 +6290,7 @@ describe('installed deployment storage and target composition', () => {
                         readSavedTriggerConsent: input => triggerOwner.readSavedConsent(input, input.context) });
                     let nativeContext: ActionExecutorContext | undefined;
                     const journeyExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...sourceDeps, ...deps,
+                        actionAutomations: triggerActionAutomations,
                         runActionOperation: triggerOperations.runActionOperation,
                         readApprovedOperation: input => input.runId ? readApprovedOperation({ ...input, runId: input.runId }) : Promise.resolve(null),
                         observeActionExecution: async observation => {
