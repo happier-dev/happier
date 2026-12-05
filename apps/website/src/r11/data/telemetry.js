@@ -498,9 +498,9 @@ Auth       a token per Environment, checked before the body is read
 Signals    traces · logs · metrics <span class="c-dim">(metrics opt in)</span>
 Formats    protobuf or JSON, plain or gzip
 
-<span class="c-dim"># Masked before anything is stored</span>
-Secrets in log text, attributes and exception messages
-SQL is kept with its values masked`,
+<span class="c-dim"># Recognized secret patterns masked before storage</span>
+Log text, attributes and exception messages
+Captured SQL is kept with its values masked`,
 };
 
 const PLATFORMS_CODE = {
@@ -548,7 +548,7 @@ export default {
       crop: [2100, 100, 780, 1320],
       alt: 'A likely N+1 finding: 24 queries per request, the code that called it, and Ask an agent.',
     },
-    cap: 'Every request your app makes, with the queries it ran and the code that called them.',
+    cap: 'Captured requests with the queries they ran and the source locations your app reports.',
     disc: '0.5,0.12,1.15',
   },
 
@@ -651,14 +651,14 @@ export default {
         {
           icon: 'lock',
           href: '#privacy',
-          title: 'Masked, and kept on your machine',
-          text: 'Secrets are masked before storage, tokens are checked before reading the body, and requests, stacks and logs never sit on Happier’s servers.',
+          title: 'Raw telemetry on your collector',
+          text: 'The collector checks ingest tokens before reading the body and masks known secret patterns. Your Account keeps issue summaries.',
         },
         {
           icon: 'apps',
           href: '#diagnose',
-          title: 'Widgets &amp; full Action parity',
-          text: 'Pin App vitals, Metric or Slowest routes on Home and boards; every Telemetry read, check, comparison and Triage transition is an Action agents and the CLI can call.',
+          title: 'Widgets &amp; Actions',
+          text: 'Pin App vitals, Metric or Slowest routes on Home and boards. Agents and the CLI can call supported Telemetry Actions for reads, comparisons and issue updates.',
         },
         {
           icon: 'chart',
@@ -871,7 +871,7 @@ export default {
       vows: [
         {
           title: 'Masked before it is stored',
-          text: 'Secrets in log text, attributes and exception messages are masked as they arrive, and SQL is kept with its values masked.',
+          text: 'The collector masks known secret patterns in log text, attributes and exception messages. It masks SQL values in captured queries.',
         },
         {
           title: 'Issue summaries in your Account',
@@ -986,7 +986,7 @@ export default {
         {
           title: 'Request capture on your laptop',
           claim: 'Dev requests, queries and logs on your machine',
-          body: 'Capture points your dev servers at a receiver on your machine and their PostgreSQL connections through a local proxy, so every request comes with the queries it ran.',
+          body: 'Capture points your dev servers at a local receiver and routes their PostgreSQL connections through a local proxy. Captured requests show the queries Capture can match to them.',
           specs: [
             ['Views', 'Endpoints, traces, logs and queries'],
             ['Database', 'PostgreSQL queries through a local proxy'],
