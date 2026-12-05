@@ -1870,4 +1870,277 @@ describe('Q020 standalone Link View grant admission & carryover across Unlink ->
         });
     });
 
+    // SECURITY-1202-B32: composed negatives for the standalone Link View grant. A Link grant admits
+    // exactly that Link's read (and its lineage after relink/Move inside the same Environment); it never
+    // reaches a sibling Link or Environment, a write, another Machine action, another person, or survives
+    // revocation; and only an Environment manager can mint it.
+    describe('SECURITY-1202-B32 composed negatives', () => {
+        type Account = Awaited<ReturnType<typeof e2eeAccount>>;
+        type Attempt = Readonly<{ admitted: true; canWrite: boolean | undefined }> | Readonly<{ admitted: false; stage: 'carrier' | 'mint'; code: string }>;
+        const statementAction = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1)!;
+        const telemetryAction = parseQualifiedPluginActionId('happier.telemetry/actions/issues/resolve')!;
+
+        /** The real server pair the external Action route runs: carrier admission, then the signed mint. */
+        async function attempt(actor: Account, machineId: string, actionId: string, input: object,
+            authenticationAuthority: 'present_user' | 'account_automation' = 'present_user'): Promise<Attempt> {
+            const target = { kind: 'machine' as const, machineId };
+            const envelope = { v: 1 as const, requestId: crypto.randomUUID(), target, input };
+            const carrier = await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+                actorAccountId: actor.id, machineId, actionId, envelope, authentication: { authenticationAuthority },
+            }));
+            if (carrier.kind !== 'admitted') return { admitted: false, stage: 'carrier', code: carrier.code };
+            try {
+                const minted = await auth.mintExternalActionExecutionAuthorization({
+                    accountId: actor.id, serverIdentityId: serverId,
+                    authentication: { kind: 'account', tokenEpoch: actor.tokenEpoch },
+                    actionId, machineId, target, requestId: envelope.requestId,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                    deploymentReadAdmission: projectDeploymentReadAdmissionV1(actionId, input),
+                } as Parameters<typeof auth.mintExternalActionExecutionAuthorization>[0]);
+                return { admitted: true, canWrite: minted.binding.deploymentDatabaseAccess?.summary.canWrite };
+            } catch (error) {
+                return { admitted: false, stage: 'mint', code: String((error as { code?: unknown }).code) };
+            }
+        }
+
+        const dbRead = (environment: Readonly<{ sourceId: string; environmentId: string }>, deploymentId: string, targetLinkId: string) => ({
+            action: statementAction,
+            input: { operation: 'statement.run', mode: 'read', statement: { sql: 'SELECT 1', parameters: [] }, target: {
+                kind: 'deployment_service' as const,
+                environment: { serverId, projectSourceId: environment.sourceId, environmentId: environment.environmentId },
+                deploymentId, targetLinkId, serviceId: 'postgres', database: 'app',
+            } },
+        });
+
+        /** One deployed runtime Link (Link + active receipt) in its own Environment. */
+        async function seedDeployedEnvironment(input: Readonly<{ owner: Account; teamId: string; sourceId: string; machine: Readonly<{ id: string; installationId: string }>; label: string }>) {
+            const { owner, teamId, sourceId, machine, label } = input;
+            const envContent = await createDeploymentArtifact(owner, teamId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, `${label}-env`);
+            const linkContent = await createDeploymentArtifact(owner, teamId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, `${label}-link`);
+            const receiptContent = await createDeploymentArtifact(owner, teamId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, `${label}-receipt`);
+            const environment = await db.deploymentEnvironment.create({ data: {
+                projectSourceId: sourceId, createdByAccountId: owner.id, controllerMachineId: machine.id,
+                protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', dataEditorMode: 'chosen', dataAgentAccess: 'read',
+                principals: { create: [
+                    { purpose: 'deploy', principalKind: 'account', principalId: owner.id, createdByAccountId: owner.id },
+                    { purpose: 'dataEdit', principalKind: 'account', principalId: owner.id, createdByAccountId: owner.id },
+                ] },
+                ...envContent.ref,
+            } });
+            const link = await db.deploymentTargetLink.create({ data: {
+                environmentId: environment.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer',
+                state: 'deployed', createdByAccountId: owner.id, ...linkContent.ref,
+                machines: { create: [{ machineId: machine.id, installationId: machine.installationId, position: 0, state: 'active' }] },
+            } });
+            const receipt = await db.deployment.create({ data: {
+                environmentId: environment.id, targetLinkId: link.id, operation: 'deploy', state: 'succeeded',
+                requestKey: crypto.randomUUID(), requestedByAccountId: owner.id, actionOperationId: crypto.randomUUID(), ...receiptContent.ref,
+            } });
+            await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
+            await db.deploymentTargetLink.update({ where: { id: link.id }, data: { activeDeploymentId: receipt.id } });
+            return { environmentId: environment.id, sourceId, link, linkContent, receipt };
+        }
+
+        it('confines a Link grant to its Link, read-only, its lineage, and the current grant; another person never reaches it', async () => {
+            const owner = await e2eeAccount();
+            const guest = await e2eeAccount();
+            const outsider = await e2eeAccount();
+            const guestTeamPeer = await e2eeAccount();
+            const siblingGrantee = await e2eeAccount();
+            const stranger = await e2eeAccount();
+            const ownerTeam = await db.team.create({ data: { name: 'B32 Owners' } });
+            await db.teamMembership.create({ data: { teamId: ownerTeam.id, accountId: owner.id, role: 'owner' } });
+            // The Guest's Team: the Guest is in the granted Group; a peer of the same Team is not.
+            const guestTeam = await db.team.create({ data: { name: 'B32 Guests' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: guestTeam.id, accountId: owner.id, role: 'owner' },
+                { teamId: guestTeam.id, accountId: guest.id, role: 'member' },
+                { teamId: guestTeam.id, accountId: guestTeamPeer.id, role: 'member' },
+            ] });
+            const guestGroup = await db.teamGroup.create({ data: { teamId: guestTeam.id, name: storedPlainPrivateLabel('B32 Link Guests') } });
+            const guestMembership = await db.teamMembership.findUniqueOrThrow({ where: { teamId_accountId: { teamId: guestTeam.id, accountId: guest.id } } });
+            await db.teamGroupMembership.create({ data: { teamId: guestTeam.id, teamGroupId: guestGroup.id, teamMembershipId: guestMembership.id } });
+            const machine = await createMachine(owner.id, `inst-b32-${crypto.randomUUID()}`, ownerTeam.id);
+            // A Machine owned by another person, shared with the owner's Team so the manager may Move onto it.
+            const machineOwner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const strangerMachine = { id: `machine-${crypto.randomUUID()}`, installationId: `inst-b32-stranger-${crypto.randomUUID()}` };
+            await db.machine.create({ data: { id: strangerMachine.id, accountId: machineOwner.id,
+                metadata: encodePlainMachineStoredContent({ host: 'stranger', platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/home/stranger', happyHomeDir: '/home/stranger/.happier' }),
+                dataEncryptionKey: privacyKit.decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64'),
+                installationId: strangerMachine.installationId,
+                installationPublicKey: privacyKit.encodeBase64(tweetnacl.sign.keyPair().publicKey),
+                active: true, lastActiveAt: new Date() } });
+            await db.machineGrant.create({ data: { machineId: strangerMachine.id, principalKind: 'team', teamId: ownerTeam.id,
+                accessLevel: 'admin', createdByAccountId: machineOwner.id } });
+            const sourceId = crypto.randomUUID();
+            await db.projectSource.create({ data: { id: sourceId, name: 'b32-project', owner: { kind: 'team', teamId: ownerTeam.id },
+                attachments: [], audience: [], revision: 1, createdByAccountId: owner.id } });
+            const primary = await seedDeployedEnvironment({ owner, teamId: ownerTeam.id, sourceId, machine, label: 'primary' });
+            const sibling = await seedDeployedEnvironment({ owner, teamId: ownerTeam.id, sourceId, machine, label: 'sibling' });
+            // A different Project owned by another Team and person, on the same Machine.
+            const otherTeam = await db.team.create({ data: { name: 'B32 Other Project Team' } });
+            await db.teamMembership.create({ data: { teamId: otherTeam.id, accountId: stranger.id, role: 'owner' } });
+            await db.machineGrant.create({ data: { machineId: machine.id, principalKind: 'team', teamId: otherTeam.id, accessLevel: 'view', createdByAccountId: owner.id } });
+            const otherSourceId = crypto.randomUUID();
+            await db.projectSource.create({ data: { id: otherSourceId, name: 'b32-other', owner: { kind: 'team', teamId: otherTeam.id },
+                attachments: [], audience: [], revision: 1, createdByAccountId: stranger.id } });
+            const other = await seedDeployedEnvironment({ owner: stranger, teamId: otherTeam.id, sourceId: otherSourceId, machine, label: 'other' });
+
+            await db.artifactGrant.create({ data: { principalKind: 'group', artifactId: primary.linkContent.id, teamGroupId: guestGroup.id,
+                accessLevel: 'view', createdByAccountId: owner.id } });
+            // A recipient of a different Link (the sibling Environment's).
+            await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: sibling.linkContent.id, accountId: siblingGrantee.id,
+                accessLevel: 'view', createdByAccountId: owner.id } });
+
+            const primaryRead = dbRead(primary, primary.receipt.id, primary.link.id);
+            // Positive control: the Guest reads exactly their Link's database, read-only.
+            expect(await attempt(guest, machine.id, 'action.invoke', primaryRead)).toEqual({ admitted: true, canWrite: false });
+            expect(await attempt(guest, machine.id, 'action.invoke', primaryRead, 'account_automation')).toEqual({ admitted: true, canWrite: false });
+
+            // 1. Another Link: the sibling Environment's Link, a different Project's Link, and crafted mixes of
+            //    the granted Link with another Link's receipt or Environment.
+            for (const [label, input] of [
+                ['sibling Environment Link', dbRead(sibling, sibling.receipt.id, sibling.link.id)],
+                ['other Project Link', dbRead(other, other.receipt.id, other.link.id)],
+                ['granted Link + sibling receipt', dbRead(primary, sibling.receipt.id, primary.link.id)],
+                ['sibling Environment + granted Link', dbRead(sibling, primary.receipt.id, primary.link.id)],
+                ['granted Environment + sibling Link', dbRead(primary, sibling.receipt.id, sibling.link.id)],
+            ] as const) {
+                expect(await attempt(guest, machine.id, 'action.invoke', input), label).toMatchObject({ admitted: false });
+            }
+            for (const [label, environment, link] of [
+                ['sibling health', sibling, sibling.link], ['other Project health', other, other.link],
+                ['sibling Environment + granted Link health', sibling, primary.link],
+            ] as const) {
+                const health = { serverId, environmentId: environment.environmentId, targetLinkId: link.id, machineId: machine.id };
+                expect(await attempt(guest, machine.id, 'deployments.health.current', health), label).toMatchObject({ admitted: false });
+            }
+            for (const environment of [sibling, other]) {
+                expect((await inTx(tx => readDeploymentEnvironmentInTx(tx, guest.id, { serverId, environmentId: environment.environmentId }))).ok).toBe(false);
+                expect((await inTx(tx => listDeploymentReceiptsInTx(tx, guest.id, { serverId, environmentId: environment.environmentId }))).ok).toBe(false);
+                expect((await inTx(tx => readDeploymentReceiptInTx(tx, guest.id, { serverId, environmentId: environment.environmentId, deploymentId: environment.receipt.id }))).ok).toBe(false);
+            }
+
+            // 2. No reach beyond the Link's read: a write stays unsigned for writing, and another plugin's
+            //    Action or a Machine-local database on the carrier Machine is refused at carrier admission.
+            const writeInput = { action: statementAction, input: { operation: 'statement.run', mode: 'write', executionMode: 'transaction',
+                target: primaryRead.input.target, statements: [{ sql: 'DELETE FROM t', parameters: [] }] } };
+            expect(await attempt(guest, machine.id, 'action.invoke', writeInput)).toEqual({ admitted: true, canWrite: false });
+            expect(await attempt(guest, machine.id, 'action.invoke', { action: telemetryAction, input: { issueId: 'issue-1' } }))
+                .toMatchObject({ admitted: false, stage: 'carrier' });
+            expect(await attempt(guest, machine.id, 'action.invoke', { action: statementAction, input: { operation: 'statement.run', mode: 'read',
+                target: { kind: 'manual', associationId: 'local-db' }, statement: { sql: 'SELECT 1', parameters: [] } } }))
+                .toMatchObject({ admitted: false, stage: 'carrier' });
+
+            // 5. Other people: another Account (and its agent), a peer in the Guest's Team outside the Group,
+            //    and a recipient of a different Link.
+            for (const [label, actor, authority] of [
+                ['another Account', outsider, 'present_user'], ['agent of another Account', outsider, 'account_automation'],
+                ['Guest Team peer outside the Group', guestTeamPeer, 'present_user'],
+                ['agent of that peer', guestTeamPeer, 'account_automation'],
+                ['recipient of a different Link', siblingGrantee, 'present_user'],
+            ] as const) {
+                expect(await attempt(actor, machine.id, 'action.invoke', primaryRead, authority), label).toMatchObject({ admitted: false });
+                expect((await inTx(tx => readDeploymentEnvironmentInTx(tx, actor.id, { serverId, environmentId: primary.environmentId }))).ok, label).toBe(false);
+            }
+            // The different Link's recipient keeps exactly their own Link.
+            expect(await attempt(siblingGrantee, machine.id, 'action.invoke', dbRead(sibling, sibling.receipt.id, sibling.link.id)))
+                .toEqual({ admitted: true, canWrite: false });
+
+            await withAuthenticatedTestApp(app => {
+                artifactsRoutes(app);
+                registerDeploymentRoutes(app);
+            }, async app => {
+                // 6. A View grantee cannot mint or widen a grant.
+                const guestShares = await app.inject({ method: 'PUT', url: `/v1/artifacts/${primary.linkContent.id}/access/grants`,
+                    headers: { 'x-test-user-id': guest.id, ...protocolHeaders },
+                    payload: { artifactId: primary.linkContent.id, principal: { kind: 'account', accountId: outsider.id }, accessLevel: 'view' } });
+                expect(guestShares.statusCode).toBe(403);
+
+                // 3. Move to another person's Machine keeps the lineage and widens nothing.
+                const link2Content = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, 'primary-link-2');
+                const currentEnv = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: primary.environmentId } });
+                const moved = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${primary.environmentId}/targets`,
+                    headers: { 'x-test-user-id': owner.id, ...protocolHeaders },
+                    payload: { serverId, environmentId: primary.environmentId, expectedRevision: currentEnv.revision,
+                        replacesLinkId: primary.link.id, expectedTargetLinkRevision: primary.link.revision, requestKey: crypto.randomUUID(),
+                        role: 'runtime', targetId: 'own-server', ...link2Content.ref,
+                        machines: [{ machineId: strangerMachine.id, installationId: strangerMachine.installationId }] } });
+                expect(moved.statusCode, moved.body).toBe(200);
+                const movedBody = DeploymentTargetLinkResultV1Schema.parse(moved.json());
+                assert(movedBody.ok);
+                await db.deploymentTargetLink.update({ where: { id: movedBody.targetLinkId }, data: { state: 'deployed' } });
+                await db.deploymentTargetLinkMachine.updateMany({ where: { targetLinkId: movedBody.targetLinkId }, data: { state: 'active' } });
+                const receipt2Content = await createDeploymentArtifact(owner, ownerTeam.id, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'primary-receipt-2');
+                const receipt2 = await db.deployment.create({ data: { environmentId: primary.environmentId, targetLinkId: movedBody.targetLinkId,
+                    operation: 'deploy', state: 'succeeded', requestKey: crypto.randomUUID(), requestedByAccountId: owner.id,
+                    actionOperationId: crypto.randomUUID(), ...receipt2Content.ref } });
+                await db.deploymentTargetLink.update({ where: { id: movedBody.targetLinkId }, data: { activeDeploymentId: receipt2.id } });
+                const movedRead = dbRead(primary, receipt2.id, movedBody.targetLinkId);
+                expect(await attempt(guest, strangerMachine.id, 'action.invoke', movedRead)).toEqual({ admitted: true, canWrite: false });
+                // Seal E2EE receipt key envelopes owed to the Link-only Guest across the lineage (as on wake repair).
+                await createWake(app, owner)();
+                // Historical receipts of the lineage stay readable (owner ruling 11-30).
+                expect((await inTx(tx => readDeploymentReceiptInTx(tx, guest.id, { serverId, environmentId: primary.environmentId, deploymentId: primary.receipt.id }))).ok).toBe(true);
+                // The other person's Machine admits nothing else for the Guest or for outsiders.
+                expect(await attempt(guest, strangerMachine.id, 'action.invoke', { action: telemetryAction, input: { issueId: 'issue-1' } }))
+                    .toMatchObject({ admitted: false, stage: 'carrier' });
+                expect(await attempt(guest, strangerMachine.id, 'action.invoke', primaryRead)).toMatchObject({ admitted: false });
+                expect(await attempt(outsider, strangerMachine.id, 'action.invoke', movedRead)).toMatchObject({ admitted: false });
+
+                // 4. Revocation on the current head takes effect at the next admission, for the head and its history.
+                const revoked = await app.inject({ method: 'DELETE', url: `/v1/artifacts/${link2Content.id}/access/grants`,
+                    headers: { 'x-test-user-id': owner.id, ...protocolHeaders },
+                    payload: { artifactId: link2Content.id, principal: { kind: 'group', teamId: guestTeam.id, groupId: guestGroup.id } } });
+                expect(revoked.statusCode, revoked.body).toBe(200);
+                expect(await attempt(guest, strangerMachine.id, 'action.invoke', movedRead)).toMatchObject({ admitted: false });
+                expect(await attempt(guest, machine.id, 'action.invoke', primaryRead)).toMatchObject({ admitted: false });
+                expect((await inTx(tx => readDeploymentEnvironmentInTx(tx, guest.id, { serverId, environmentId: primary.environmentId }))).ok).toBe(false);
+                expect((await inTx(tx => readDeploymentReceiptInTx(tx, guest.id, { serverId, environmentId: primary.environmentId, deploymentId: primary.receipt.id }))).ok).toBe(false);
+
+                // 3. A deployment linked in another Project never inherits this Environment's Link grants.
+                expect((await db.deploymentTargetLink.findUniqueOrThrow({ where: { id: other.link.id } })).predecessorTargetLinkId).toBeNull();
+            });
+        });
+
+        it('refuses a Link grant minted or changed by a Team member who does not manage the Environment', async () => {
+            const owner = await e2eeAccount();
+            const member = await e2eeAccount();
+            const outsider = await e2eeAccount();
+            const ownerTeam = await db.team.create({ data: { name: 'B32 Mint Owners' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: ownerTeam.id, accountId: owner.id, role: 'owner' },
+                { teamId: ownerTeam.id, accountId: member.id, role: 'member' },
+            ] });
+            // The member's own Team, which includes an outside person.
+            const memberTeam = await db.team.create({ data: { name: 'B32 Member Friends' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: memberTeam.id, accountId: member.id, role: 'owner' },
+                { teamId: memberTeam.id, accountId: outsider.id, role: 'member' },
+            ] });
+            const machine = await createMachine(owner.id, `inst-b32-mint-${crypto.randomUUID()}`, ownerTeam.id);
+            const sourceId = crypto.randomUUID();
+            await db.projectSource.create({ data: { id: sourceId, name: 'b32-mint', owner: { kind: 'team', teamId: ownerTeam.id },
+                attachments: [], audience: [], revision: 1, createdByAccountId: owner.id } });
+            const primary = await seedDeployedEnvironment({ owner, teamId: ownerTeam.id, sourceId, machine, label: 'mint' });
+            const loaded = await inTx(tx => readDeploymentEnvironmentInTx(tx, member.id, { serverId, environmentId: primary.environmentId }));
+            // Not an Environment manager (here not even a Source reader), yet a Team-admin custody grant covers the Link Artifact.
+            expect(loaded.ok && loaded.environment.capabilities.manage).toBeFalsy();
+            const read = dbRead(primary, primary.receipt.id, primary.link.id);
+            expect(await attempt(outsider, machine.id, 'action.invoke', read)).toMatchObject({ admitted: false });
+
+            await withAuthenticatedTestApp(app => {
+                artifactsRoutes(app);
+                registerDeploymentRoutes(app);
+            }, async app => {
+                const minted = await app.inject({ method: 'PUT', url: `/v1/artifacts/${primary.linkContent.id}/access/grants`,
+                    headers: { 'x-test-user-id': member.id, ...protocolHeaders },
+                    payload: { artifactId: primary.linkContent.id, principal: { kind: 'team', teamId: memberTeam.id }, accessLevel: 'view' } });
+                // The member-minted grant must neither land nor admit the outside person to the database.
+                expect({ status: minted.statusCode, outsider: await attempt(outsider, machine.id, 'action.invoke', read) })
+                    .toMatchObject({ status: 403, outsider: { admitted: false } });
+            });
+        });
+    });
 });
