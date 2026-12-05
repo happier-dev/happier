@@ -5,6 +5,7 @@ import type { Socket } from 'socket.io-client';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createAccountEncryptionCurrentnessFixtureForCredentials, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createArtifactListHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -147,13 +148,9 @@ export async function restoreTestAccount(options: {
                     ...(options.followingEnabled === undefined ? {} : { enabled: true, following: { enabled: options.followingEnabled } }) } },
             }));
             if (path === '/v1/account/encryption') return jsonResponse({ mode: options.accountMode ?? 'plain', updatedAt: 1 });
-            if (path === '/v1/account/encryption/currentness') return jsonResponse({
-                mode: options.accountMode ?? 'plain', version: 1,
-                signingKeyFingerprint: options.accountMode === 'e2ee' ? 'fixture-signing' : null,
-                contentKeyFingerprint: options.accountMode === 'e2ee' ? 'fixture-content' : null,
-                updatedAt: 1, recipientEnvelopeReadiness: options.accountMode === 'e2ee'
-                    ? { status: 'available' } : { status: 'unavailable', reason: 'plain_account' },
-            });
+            if (path === '/v1/account/encryption/currentness') return jsonResponse(options.accountMode === 'e2ee'
+                ? createAccountEncryptionCurrentnessFixtureForCredentials(options.credentials ?? { token: ACCOUNT_TOKEN })
+                : createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v2/account/settings') return jsonResponse({ content: null, version: 0 });
             if (path === '/v1/account/profile') {
                 await profileResponseGate();

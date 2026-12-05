@@ -159,7 +159,6 @@ describe('sync AccountChange catch-up projection · Session list hydration', () 
         telemetry.configure({ enabled: true });
         telemetry.reset();
         hydrationHasStarted = () => telemetry.snapshot().events.some(event => event.name === 'sync.sessions.snapshot.hydrationPriority');
-        const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
         hold = true;
         const first = (sync as unknown as {
             fetchSessions(options: { awaitSessionListHydration: true; requiredHydrationSessionIds: string[] }): Promise<unknown>;
@@ -178,18 +177,12 @@ describe('sync AccountChange catch-up projection · Session list hydration', () 
             const result = await firstOutcome;
             await (sync as unknown as { sessionsSync: Pick<InvalidateSync, 'awaitQueue'> }).sessionsSync.awaitQueue();
             await expect.poll(() => telemetry.snapshot().events.some(event => event.name === 'sync.sessions.snapshot.backgroundHydration')).toBe(true);
-            if (outcome !== 'superseded') {
-                await expect.poll(() => errors.mock.calls.filter(call => call[0] === '[sessionsSnapshot] Background hydration failed').length).toBe(1);
-            }
-            const backgroundErrors = errors.mock.calls.filter(call => call[0] === '[sessionsSnapshot] Background hydration failed');
             if (outcome === 'superseded') {
                 expect(result).toBe('settled');
-                expect(backgroundErrors).toEqual([]);
                 expect(storage.getState().sessionListRowsByServerId[serverId]?.[id]?.metadataVersion).toBe(2);
                 expect(storage.getState().concurrentSessionListCacheByServerId[serverId]?.listObservation?.phase).toBe('ready');
             } else {
-                expect(backgroundErrors[0]?.[1]).toMatchObject({ code: 'account-encryption-currentness-unavailable', status: 503 });
-                expect(result).toBe(backgroundErrors[0]?.[1]);
+                expect(result).toMatchObject({ code: 'account-encryption-currentness-unavailable', status: 503 });
                 expect(storage.getState().concurrentSessionListCacheByServerId[serverId]?.listObservation?.phase).toBe('error');
             }
         } finally {

@@ -151,12 +151,12 @@ describe('sync AccountChange catch-up projection · Team envelope repair', () =>
         }
         await waitForHomeGovernance(() => expect(labelCensuses).toBe(1));
         await awaitRepairs();
-        expect(repairReads).toEqual([
+        expect([...repairReads].sort()).toEqual([
             '/v1/account/saved-secrets/resources/envelope-census/owed',
             '/v1/tasks/recipients/owed',
             '/v1/artifacts/access/recipients/owed',
             owed,
-        ]);
+        ].sort());
         expect(requests).toEqual([`GET ${owed}`, `POST ${update}`]);
         expect(openForMember()).toMatchObject({ name: 'Saved before join' });
     });

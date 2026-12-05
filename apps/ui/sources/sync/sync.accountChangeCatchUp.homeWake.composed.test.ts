@@ -138,11 +138,12 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
         const runtime = syncRuntime as unknown as SyncAccountChangeWakeSchedulingHarness;
         const responseGate = createDeferred<void>();
         let requestedChanges = false;
-        const count = () => buildSkillsReach(hook.getCurrent().items, [{ machineId: 'online', name: 'Online',
-            platform: 'posix', agentIds: ['codex'], online: true, offline: false, lastSeenAt: null }]).reachingCount;
+        const reachesMachine = () => buildSkillsReach(hook.getCurrent().items, [{ machineId: 'online', name: 'Online',
+            platform: 'posix', agentIds: ['codex'], online: true, offline: false, lastSeenAt: null }])
+            .machines.some(machine => machine.skillIds.includes('happier:happier'));
         try {
             await vi.waitFor(() => expect(hook.getCurrent().items.find(item => item.skillId === 'happier:happier')?.rules[0]?.enabled).toBe(true));
-            expect(count()).toBe(1);
+            expect(reachesMachine()).toBe(true);
             const record = catalog.read('skill-rules');
             if (record.key !== 'skill-rules') throw new Error('Expected rules');
             const response = await catalog.handle('/v1/account/entity-rows/prompt-library/skill-rules', {
@@ -174,7 +175,7 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
             publishHomeAccountChange(account!.serverId, [entityId], { entityRevisions: { [entityId]: 2 } });
             ruleResponseGate.resolve();
             await vi.waitFor(() => expect(hook.getCurrent().items.find(item => item.skillId === 'happier:happier')?.rules[0]?.enabled).toBe(false));
-            expect(count()).toBe(0);
+            expect(reachesMachine()).toBe(false);
             expect(runtime.changesCursor).toBe(cursorBefore);
             await new Promise<void>(resolve => setImmediate(resolve));
             expect(work.filter(path => path.includes('prompt-library') || path.includes('/artifacts') || path.includes('/account/settings')))

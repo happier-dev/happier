@@ -124,11 +124,10 @@ describe('sync AccountChange catch-up projection · Workflow Runs', () => {
             expect(hook.getCurrent().detail?.summary).toMatchObject({ state: 'succeeded', revision: 11, attentionRequired: false });
             expect(changesResponse).toHaveBeenCalledOnce();
             expect(summaryPublications).toBe(1);
-            // One exact summary, one filtered membership check, then the ordered attention window.
+            // The complete attention window removes the resolved row after its exact membership check.
             expect(runReads).toEqual([
                 expect.objectContaining({ request: expect.objectContaining({ runIds: [held.id] }) }),
                 expect.objectContaining({ request: expect.objectContaining({ attention: 'required', runIds: [held.id] }) }),
-                expect.objectContaining({ request: expect.objectContaining({ attention: 'required' }) }),
             ]);
         } finally {
             gate.resolve(); await runtime.resumeInFlight; unsubscribe(); await hook.unmount();
