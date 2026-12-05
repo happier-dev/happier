@@ -155,8 +155,8 @@ async function prepareProviderEnvironment(fixture: TeamSetupFFixture, provider: 
       source: { kind: 'plugin', contribution: { pluginId, localId: 'workers' } },
       provider: DeploymentTargetLinkContentV1Schema.parse(await invoke('action.invoke', { action: { pluginId, localId }, input: {
         v: 1, ...address, expectedRevision: environment.revision, credentialRef, credentialPrincipal: principal,
-        providerIdentity: { providerAccountId: boundary.cloudflare.accountId, providerResourceId: boundary.cloudflare.projectId,
-          providerEnvironment: `script:${boundary.cloudflare.name}` }, providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: boundary.cloudflare.name } },
+        providerAccountId: boundary.cloudflare.accountId, providerEnvironment: { kind: 'native',
+          selection: { kind: 'script', scriptName: boundary.cloudflare.name, workerTag: boundary.cloudflare.projectId } },
         triggerUuid: boundary.cloudflare.triggerUuid, repository, sourceMethod: 'gitIntegration',
       } }, { presentUserConfirmation: undefined })) };
   const link = DeploymentTargetLinkResultV1Schema.parse(await invoke('deployments.targets.link', { ...address,
@@ -209,7 +209,7 @@ async function teardownProviderEnvironment(fixture: TeamSetupFFixture, provider:
   account: PreparedDeploymentProviderAccount['account'], invoke: ReturnType<typeof deploymentProviderInvoker>,
   address: { serverId: string; environmentId: string }, targetLinkId: string, removeEnvironment = false) {
   const teardown = DeploymentReceiptResultV1Schema.parse(await invoke('deployments.teardown', {
-    ...address, targetLinkId, reason: 'manual', ...(removeEnvironment ? { providerRemoval: 'delete', removeEnvironment: true } : {}),
+    ...address, targetLinkId, reason: 'manual', providerRemoval: 'delete', ...(removeEnvironment ? { removeEnvironment: true } : {}),
   }));
   expect(teardown).toMatchObject({ ok: true, state: 'succeeded', ...(removeEnvironment ? { environmentRemoved: true } : {}) });
   if (!teardown.ok || !('deploymentId' in teardown)) throw new Error(`${provider} teardown did not produce a receipt`);

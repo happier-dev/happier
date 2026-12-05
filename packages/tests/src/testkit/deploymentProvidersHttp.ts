@@ -108,6 +108,7 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
           result_info: { count: 1, page: 1, per_page: 20, total_count: 1 } });
         const base = `/client/v4/accounts/${cloudflare.accountId}`;
         if (method === 'GET' && path === base) return cf({ id: cloudflare.accountId, name: 'Journey account' });
+        if (method === 'GET' && path === `${base}/subscriptions`) return cf([]);
         if (method === 'GET' && path === `${base}/workers/scripts`) return cf([{ id: cloudflare.name, tag: cloudflare.projectId }]);
         if (method === 'GET' && path === `${base}/workers/workers/${cloudflare.name}/previews`) return cf([]);
         if (method === 'GET' && path === `${base}/builds/workers/${cloudflare.projectId}/triggers`) return cf([{ trigger_uuid: cloudflare.triggerUuid,
@@ -132,7 +133,7 @@ export async function startDeploymentProvidersHttp({ seedManagedProjects = false
         if (method === 'DELETE' && path === `${base}/workers/workers/${cloudflare.projectId}`) { cloudflareDeleted = true; return cf(null); }
         if (method === 'GET' && path === `${base}/workers/workers/${cloudflare.projectId}`) return cloudflareDeleted
           ? ok({ success: false, errors: [{ code: 10007, message: 'Script not found' }] }, 404)
-          : cf({ script: { id: cloudflare.name, tag: cloudflare.projectId } });
+          : cf({ id: cloudflare.projectId, name: cloudflare.name });
       }
       if (url.hostname === 'console.neon.tech') {
         const project = { id: neon.projectId, org_id: neon.organizationId, name: 'Journey Neon project', region_id: 'aws-eu-central-1', pg_version: 17 };
