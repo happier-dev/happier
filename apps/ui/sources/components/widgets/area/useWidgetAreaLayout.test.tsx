@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { act } from 'react-test-renderer';
 import { buildWidgetAreaActionInputV1, PluginUiWidgetAreaResultV1Schema } from '@happier-dev/protocol/plugins/ui';
-import { createWidgetAreaActionPortV1, createWidgetSurfaceArtifactPortV1, buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1, flattenWidgetLayoutWidgetsV1, WidgetAreaLayoutV1Schema, type WidgetAreaLayoutV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { createWidgetAreaActionPortV1, createWidgetSurfaceArtifactPortV1, buildWidgetSurfaceArtifactIdV1, buildWidgetSurfaceArtifactHeaderV1, flattenWidgetLayoutWidgetsV1, projectOverviewDefaultPlacementsV1, WidgetAreaLayoutV1Schema, type WidgetAreaLayoutV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
 import type { HomeHubArtifactV1, HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
 import { renderHook, flushHookEffects } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storage';
@@ -265,7 +265,7 @@ it('exposes missing versus present-empty and current admitted dashboard identity
     await flushHookEffects();
     const missing = hook.getCurrent().state;
     expect(missing).toMatchObject({ status: 'ready', documentState: 'missing' });
-    if (missing.status === 'ready') expect(missing.placements).toHaveLength(7);
+    if (missing.status === 'ready') expect(missing.placements).toHaveLength(projectOverviewDefaultPlacementsV1().length);
     expect(rows.size).toBe(0);
     expect(missing.status === 'ready' && missing.isCurrent()).toBe(true);
     const instance = { v: 1 as const, id: 'explicit', definition: { kind: 'builtin' as const, id: 'project_about' }, bindings: {} };
