@@ -21074,7 +21074,7 @@ const enUsage = {
       // usage-board:plans
       capacityCaption: "every plan · longest window",
       capacityTightestUnit: ({ name }: { name: string | number }) => `left on ${name}, the tightest`,
-      limitsCaption: "next session",
+      limitsCaption: "next session's account",
       limitsNextUnit: ({ name }: { name: string | number }) => `left on ${name}`,
       limitsOthers: ({ count, usedUp }: { count: string | number; usedUp: string | number }) => `${count} more` + (Number(usedUp) > 0 ? ` · ${usedUp} used up` : ''),
       /** Accounts whose allowance could not be read: said apart from the figures in "N more". */
@@ -21617,7 +21617,6 @@ const enUsage = {
       summaryOff: "Turned off",
       summaryClear: "Checked, nothing found",
       summaryNeedEvidence: "Need more evidence",
-      summaryFindings: "Findings",
       hideChecks: "Hide checks",
       noFinding: "Checked · nothing found",
       unavailableTitle: "Coach evidence isn't loaded for this period",

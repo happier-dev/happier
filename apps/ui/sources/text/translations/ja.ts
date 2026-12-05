@@ -18370,7 +18370,7 @@ settingsSession: {
             // usage-board:plans
             capacityCaption: "全プラン・最長の期間",
             capacityTightestUnit: ({ name }: { name: string | number }) => `${name} の残り（最も少ない）`,
-            limitsCaption: "次のセッション",
+            limitsCaption: "次のセッションのアカウント",
             limitsNextUnit: ({ name }: { name: string | number }) => `${name} の残り`,
             limitsOthers: ({ count, usedUp }: { count: string | number; usedUp: string | number }) => `${count} 件ほか` + (Number(usedUp) > 0 ? ` · ${usedUp} 使い切り` : ''),
             /** Accounts whose allowance could not be read: said apart from the figures in "N more". */
@@ -18914,7 +18914,6 @@ settingsSession: {
             summaryOff: "オフ",
             summaryClear: "確認済み・問題なし",
             summaryNeedEvidence: "根拠が不足",
-            summaryFindings: "検出",
             hideChecks: "チェックを隠す",
             noFinding: "確認済み · 問題なし",
             unavailableTitle: "この期間の Coach の根拠は読み込まれていません",

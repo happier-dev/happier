@@ -679,9 +679,11 @@ const NO_PAGE_DEPENDENCIES: readonly UsagePageDetailReason[] = [];
 
 /** What each registered dependency needs, said once under the header's Details. */
 function usagePageDependencyReason(dependency: UsagePageDependency): string {
-  return dependency === 'busy'
-    ? [t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName('busy') }), t('usage.board.charts.busyFromHappierSessionsHint')].join(' · ')
-    : t('usage.board.plans.resetStartNoReading');
+  switch (dependency) {
+    case 'busy': return [t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName('busy') }), t('usage.board.charts.busyFromHappierSessionsHint')].join(' · ');
+    case 'resetStartNoReading': return t('usage.board.plans.resetStartNoReading');
+    case 'planValueUnattributed': return t('usage.board.plans.attributionNote');
+  }
 }
 
 /** Select only facts rendered by page chrome; widget evidence stays with its body. */

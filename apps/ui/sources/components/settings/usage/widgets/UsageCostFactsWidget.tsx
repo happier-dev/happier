@@ -135,6 +135,8 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
       const { label, value, subtitle } = readCostFactBasis(fact, appCalls, null);
       return [label, value, subtitle].filter(Boolean).join(' · ');
     });
+    // A total that may be off either way says so in the chip's disclosure, not as a second line beside the chip (82F).
+    if (bound === 'partial') notes.unshift(usagePartialHistoryLabel());
     if (shownFacts.length > 0) notes.push(t('usage.board.page.factsOverlap'));
     if (shownFacts.some(fact => fact.kind === 'unpriced')) notes.push(t('usage.board.page.factUnpricedOverlap'));
     return <UsageCostBasisChip slice={props.slice} kind={total.selection.kind} appCalls={appCalls} figure={[qualifier, formatLead(total.amountUsd)].filter(Boolean).join(' ')}
@@ -147,14 +149,17 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
   const prices = basisChip ? null : <UsageModelPricesLine slice={props.slice} serverId={props.serverId} testID={`${props.testID}.prices`} />;
   // Unknown coverage is said by the page header (or this body's coverage line off the page), not under the figure.
   // "At least" already qualifies a lower bound; how the parts were added up stays in the chip's and header's Details (M2).
-  const leadCaption = joinUsageCaption(bound === 'partial' ? usagePartialHistoryLabel() : null, tokenFloor) || undefined;
+  const leadCaption = joinUsageCaption(bound === 'partial' && !basisChip ? usagePartialHistoryLabel() : null, tokenFloor) || undefined;
+  // Alone at rest, the lead is what the card's title names, so it takes no "Cost" label above it (82F); beside other
+  // facts its label tells it from them.
+  const leadAlone = basisChip !== null || facts.length === 0;
   // The lead is the first fact of one row (lab d2views-COST "What the money means"), its basis chip right under the number.
-  const lead = total ? <HappierDataMetric testID={`${props.testID}.total`} theme={chartTheme} size="stat" showLabel
+  const lead = total ? <HappierDataMetric testID={`${props.testID}.total`} theme={chartTheme} size="stat" showLabel={!leadAlone}
     label={t('usage.cost')} value={total.amountUsd} qualifier={qualifier} caption={leadCaption}
     valueFormatter={formatLead} basis={basisChip} /> : null;
   // One figure at rest (82E "Cost facts"): with a lead and its basis chip, the other facts are read in the chip's
   // disclosure, which already lists each with its value and basis (ddace6b7fd0). Without a chip they stay in view.
-  if (lead && (basisChip || facts.length === 0))
+  if (lead && leadAlone)
     return (
       <View style={styles.body} testID={`${props.testID}.costFacts`}>
         <View style={styles.grid}><View style={styles.cell}>{lead}</View></View>

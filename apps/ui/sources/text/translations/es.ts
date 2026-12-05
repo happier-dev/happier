@@ -18089,7 +18089,7 @@ settingsSession: {
             // usage-board:plans
             capacityCaption: "cada plan · ventana más larga",
             capacityTightestUnit: ({ name }: { name: string | number }) => `quedan en ${name}, el más ajustado`,
-            limitsCaption: "próxima sesión",
+            limitsCaption: "cuenta de la próxima sesión",
             limitsNextUnit: ({ name }: { name: string | number }) => `quedan en ${name}`,
             limitsOthers: ({ count, usedUp }: { count: string | number; usedUp: string | number }) => `${count} más` + (Number(usedUp) > 0 ? ` · ${usedUp} agotadas` : ''),
             /** Accounts whose allowance could not be read: said apart from the figures in "N more". */
@@ -18632,7 +18632,6 @@ settingsSession: {
             summaryOff: "Desactivadas",
             summaryClear: "Revisado, sin hallazgos",
             summaryNeedEvidence: "Necesitan más pruebas",
-            summaryFindings: "Hallazgos",
             hideChecks: "Ocultar comprobaciones",
             noFinding: "Comprobado · nada encontrado",
             unavailableTitle: "La evidencia del Coach no está cargada para este periodo",

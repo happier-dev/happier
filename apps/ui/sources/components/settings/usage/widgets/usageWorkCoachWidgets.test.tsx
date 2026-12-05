@@ -1083,18 +1083,19 @@ describe('Work and Coach widget bodies', () => {
     await screen.update(<UsageCoachWidget {...props} query={allQuery} slice={settledSlice}
       id="usage_coach" testID="first-coach" />);
     expect(screen.findHostByTestId('first-coach.empty')).not.toBeNull();
-    // No check ran: the number of findings is unknown, never zero (USAGE-DESIGN-PASS-57 #13).
+    // No check ran: the number of findings is unknown, never zero (USAGE-DESIGN-PASS-57 #13); the first-use line says
+    // so and no figure stands for it (82F N6: an unknown takes no slot).
     expect(screen.getTextContent()).toContain(t('usage.board.coach.firstUseTitle'));
-    expect(metric('findings')).toBe('—');
+    expect(metric('findings')).toBeUndefined();
   });
-  it('leads the facts band with the listed findings while another source still reads, never a row of dashes (USAGE-ACCEPT #8)', async () => {
+  it('lets the listed findings count themselves: no band figure repeats how many are listed (82F N6), never a row of dashes (USAGE-ACCEPT #8)', async () => {
     const pendingSlice = resolveUsagePageAggregation({ queries: [query],
       accounting: [{ query, status: 'available', value: slice.accounting!, asOfMs: 1000 }],
       sources: [{ source: 'how_you_work', status: 'pending' }], nowMs: 1000 }, bundledUsageModelPriceCatalog).results[0]!;
     const screen = await renderScreen(<UsageCoachWidget {...props} slice={{ ...pendingSlice, coach }} id="usage_coach" testID="reading-coach" />);
     expect(coach.findings.length).toBeGreaterThan(0);
     const band = screen.findAllByType(HappierDataMetric).filter(node => String(node.props.testID).startsWith('reading-coach.summary.'));
-    expect(band.find(node => node.props.testID === 'reading-coach.summary.findings')?.props.value).toBe(coach.findings.length);
+    expect(band.find(node => node.props.testID === 'reading-coach.summary.findings')).toBeUndefined();
     expect(band.map(node => node.props.value)).not.toContain('—');
   });
   it('never reassures a first-use Coach whose every check still needs evidence, and leads to a session (C3)', async () => {
@@ -2855,7 +2856,8 @@ describe('Work and Coach widget bodies', () => {
       />,
     );
     expect(hidden.findByTestId('coach.finding.compaction_storms')).toBeFalsy();
-    expect(hidden.findAllByType(HappierDataMetric).find(node => node.props.testID === 'coach.summary.findings')?.props.value).toBe(0);
+    // The empty line says none were found; no zero stands above it (82F N6).
+    expect(hidden.findAllByType(HappierDataMetric).find(node => node.props.testID === 'coach.summary.findings')).toBeUndefined();
     expect(hidden.getTextContent()).not.toContain(t('usage.board.coach.firstUseTitle'));
     expect(hidden.findByTestId('coach.empty')).toBeTruthy();
     expect(hidden.findByTestId('coach.hidden-header')).toBeTruthy();

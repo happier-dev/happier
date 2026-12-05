@@ -366,8 +366,12 @@ describe('one selected money basis across Usage bodies', () => {
     const screen = await renderScreen(<UsageCostFactsWidget {...props} slice={{ ...props.slice, accounting }} id="usage_cost_facts" testID="facts" />);
     const total = screen.findAllByType(HappierDataMetric).find(metric => metric.props.testID === 'facts.total')!;
     expect(total.props.qualifier).toBe(atLeast ? t('usage.board.page.atLeast') : undefined);
-    expect(total.props.caption).toBe(partial ? usagePartialHistoryLabel() : tokenFloor
+    // "Partial history" is the chip's to say, in its disclosure, never a second line beside the chip (82F).
+    expect(total.props.caption).toBe(tokenFloor
       ? t('usage.board.recap.tokensValue', { value: `${t('usage.board.page.atLeast')} 20` }) : undefined);
+    expect(readCostFacts(screen, 'facts').chip.includes(usagePartialHistoryLabel())).toBe(partial);
+    // Alone at rest the lead is what the card's title names: no "Cost" label above it.
+    expect(total.props.showLabel).toBe(false);
     // The basis is a chip by the figure, never the "not your bill" caption.
     const chips = screen.findAllByType(HappierProvenanceChip).filter(chip => chip.props.testID === 'facts.total.basis');
     expect(chips).toHaveLength(1);

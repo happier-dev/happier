@@ -245,7 +245,9 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
     const order = ['usage', 'streak', 'rhythm', 'model'];
     return [...highlights].filter(highlight => highlight.value !== '—')
       .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)).map(highlight => ({
-      key: highlight.id, testID: highlight.testID, value: highlight.value, detail: highlight.detail,
+      // The streak's card line repeats the period the sentence above already names ("30 active days · Last 30 days"
+      // under "Last 30 days: …", 82F carried polish); in this strip the streak stands alone.
+      key: highlight.id, testID: highlight.testID, value: highlight.value, ...(highlight.id === 'streak' ? {} : { detail: highlight.detail }),
       ...(highlight.id === 'model' ? { wide: true } : {}),
       ...(highlight.id === 'usage' && usageQualifier
         ? { lead: <Text variant="label" style={{ color: appTheme.colors.text.secondary }}>{usageQualifier}</Text> } : {}),

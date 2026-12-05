@@ -18039,7 +18039,7 @@ settingsSession: {
             // usage-board:plans
             capacityCaption: "каждый тариф · самое длинное окно",
             capacityTightestUnit: ({ name }: { name: string | number }) => `осталось у ${name}, самого загруженного`,
-            limitsCaption: "следующая сессия",
+            limitsCaption: "аккаунт следующей сессии",
             limitsNextUnit: ({ name }: { name: string | number }) => `осталось у ${name}`,
             limitsOthers: ({ count, usedUp }: { count: string | number; usedUp: string | number }) => `${count} ещё` + (Number(usedUp) > 0 ? ` · ${usedUp} исчерпаны` : ''),
             /** Accounts whose allowance could not be read: said apart from the figures in "N more". */
@@ -18583,7 +18583,6 @@ settingsSession: {
             summaryOff: "Выключены",
             summaryClear: "Проверено, ничего не найдено",
             summaryNeedEvidence: "Нужно больше данных",
-            summaryFindings: "Находки",
             hideChecks: "Скрыть проверки",
             noFinding: "Проверено · ничего не найдено",
             unavailableTitle: "Данные Coach за этот период не загружены",

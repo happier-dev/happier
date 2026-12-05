@@ -370,11 +370,8 @@ export function UsageCoachWidget(props: UsageBodyProps) {
   // more evidence, and an unknown session count leaves the band rather than standing in it as a dash.
   const sessionsChecked = reading ? undefined : countUsageCheckedSessions(coach.sessionCoverage);
   const summary = [
-    // No check ran (every one waits for evidence): how many would find something is unknown, a dash, never zero; the
-    // first-use line under the band says why (USAGE-DESIGN-PASS-57 #13).
-    ...(!reading || visible.length > 0 ? [{ key: 'findings', label: t('usage.board.coach.summaryFindings'),
-      // The card's caption says "14 checks" once; no figure repeats it (80B P6).
-      value: firstUse ? '—' : visible.length }] : []),
+    // The findings are listed below and count themselves; a figure over them repeated the list's length (82F N6). With
+    // none, the empty or first-use line says so, so an unknown count takes no slot (USAGE-DESIGN-PASS-57 #13).
     // How many sessions were read and how many checks wait for evidence are method, said once inside Show all checks:
     // at rest they grew the band from one fact to three as the reads landed, and the phone showed what the desktop did
     // not (82D Coach).
@@ -635,7 +632,6 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
     snapshot.error?.evidenceKey === finding.evidenceKey ? snapshot.error : null;
   const approval = snapshot.approval?.evidenceKey === finding.evidenceKey;
   const title = t(`usage.board.coach.summary_${finding.summaryCode}`);
-  const category = t(`usage.board.coach.detector_${finding.detectorId}`);
   const [optionsOpen, setOptionsOpen] = React.useState(false);
   const toggleOptions = useUsageDisclosureCommand(t('usage.board.coach.findingOptions', { title }), optionsOpen,
     () => setOptionsOpen(value => !value), controller !== null);
@@ -758,11 +754,8 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
         />
       </View>
       <View style={styles.main}>
-        {/* The kind names the check; when the title already says it ("Outside Happier" / "Usage ran outside Happier"),
-            the card keeps one label layer (82D Coach). */}
-        {title.toLocaleLowerCase().includes(category.toLocaleLowerCase()) ? null : (
-          <Text style={[styles.category, text('subtitle')]}>{category}</Text>
-        )}
+        {/* The title says what the check found and the glyph names its kind, so no kind label stands above it: "Waiting on
+            you" over "Agents waited on your approvals" said one thing twice (82D Coach, 82F N6). */}
         <Text style={[styles.title, text('title')]} accessibilityRole="header">
           {title}
         </Text>
@@ -992,7 +985,6 @@ const styles = StyleSheet.create((theme) => ({
   impactValue: { ...Typography.default('semiBold'), color: theme.colors.state.success.textForeground, fontVariant: ['tabular-nums'] },
   glyph: { paddingTop: theme.space.s2 },
   main: { flex: 1, minWidth: 0, gap: theme.space.s2 },
-  category: { ...Typography.default(), color: theme.colors.text.tertiary },
   title: {
     ...Typography.default('semiBold'),
     color: theme.colors.text.primary,

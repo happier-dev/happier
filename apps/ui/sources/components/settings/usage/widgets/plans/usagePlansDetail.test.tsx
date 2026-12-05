@@ -738,6 +738,24 @@ it.each([
   }
 });
 
+it('keys Resets marks only when two kinds share the lanes: each window mark already names itself (82F carried polish)', async () => {
+  const now = Date.now();
+  const read = quotaRead('work', now, [
+    { meterId: 'daily', label: 'Daily', usedPct: 25, resetAtMs: now + HOUR, windowDurationMs: DAY },
+    { meterId: 'weekly', label: 'Weekly', usedPct: 30, resetAtMs: now + 2 * DAY, windowDurationMs: 7 * DAY },
+  ]);
+  const { UsageResetPlannerWidget } = await import('../UsageResetPlannerWidget');
+  const screen = await renderPlanAccessibility(
+    <WidgetPresentationProvider value={{ size: 'full',
+      footprint: { columns: 2, columnSpan: 2, rowSpan: 1, width: 'full', height: 'regular' },
+      geometry: { width: 900, height: 320 } }}>
+      <UsageResetPlannerWidget {...bodyProps([read])} id="usage_resets" testID="reset" />
+    </WidgetPresentationProvider>,
+  );
+  expect(screen.findByTestId('reset.legend')).toBeFalsy();
+  expect(screen.getTextContent()).not.toContain(t('usage.board.plans.legendWindowReset'));
+});
+
 it('names reset rows as the exact-values path and includes hidden precision without extra focus targets', async () => {
   const now = Date.now();
   const read = quotaRead('work', now, [{ meterId: 'weekly', label: 'Weekly', usedPct: 30.125,
@@ -2744,6 +2762,25 @@ it('promises later detail only for history gaps', async () => {
   expect(both.getTextContent().split(t('usage.board.plans.moreDetailLater'))).toHaveLength(2);
   await invokePlanCommand(`${t('common.details')}: ${t('usage.showLess')}`);
   expect(both.getTextContent()).not.toContain(t('usage.board.plans.moreDetailLater'));
+});
+
+it('says on the Usage page why plan value is missing under Details, once, not as a sentence in the card (82F F7)', async () => {
+  const now = Date.now();
+  const read = quotaRead('work', now, [{ meterId: 'weekly', label: 'Weekly', usedPct: 20, resetAtMs: now + DAY, windowDurationMs: 7 * DAY }]);
+  const { UsagePlanFitWidget } = await import('../UsagePlanFitWidget');
+  const { UsagePageDependencyNoticeContext } = await import('../usageBodyKit');
+  const props = bodyProps([read]);
+  const source = { ref: { accountId: 'work', service: { pluginId: 'p', localId: 'l' } } };
+  const slice = { ...props.slice, planInsights: { recordedWeek: { status: 'available', recordedActiveDays: 1, recordedEvents: 1, coverage: 'complete_recorded_history' },
+    accounts: [{ source, value: { status: 'insufficient_basis', reason: 'account_attribution_unavailable' }, weather: [], modelHeadroom: [],
+      pricePerReset: [] }] } } as unknown as typeof props.slice;
+  const registered: string[] = [];
+  const register = (dependency: string) => { registered.push(dependency); return () => {}; };
+  const screen = await renderScreen(wrap(<UsagePageDependencyNoticeContext.Provider value={register}>
+    <UsagePlanFitWidget {...props} slice={slice} id="usage_plan_fit" testID="fit" />
+  </UsagePageDependencyNoticeContext.Provider>));
+  expect(screen.getTextContent()).not.toContain(t('usage.board.plans.attributionNote'));
+  expect(registered).toContain('planValueUnattributed');
 });
 
 it('shows the list-price observation date in the selected app language', async () => {

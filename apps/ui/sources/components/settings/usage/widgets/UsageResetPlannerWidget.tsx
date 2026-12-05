@@ -366,7 +366,8 @@ function ResetTimeline(
         start: event.atMs, end: event.atMs };
     })}
     renderMarker={interval => <ResetMarker kind={eventsByKey.get(interval.id)!.kind} />} />
-    {props.lanes ? <View style={styles.legend} testID={`${props.testID}.legend`}>
+    {/* A key earns its line only when marks of two kinds share the lanes; a window mark names itself ("Weekly"). */}
+    {props.lanes && kinds.length > 1 ? <View style={styles.legend} testID={`${props.testID}.legend`}>
       {kinds.map(kind => <View key={kind} style={styles.legendKey}>
         <ResetMarker kind={kind} />
         <Text style={[styles.listEvent, text.detail]}>{t(LEGEND_KEYS[kind])}</Text>

@@ -18388,7 +18388,6 @@ settingsSession: {
       summaryOff: "Wyłączone",
       summaryClear: "Sprawdzono, bez uwag",
       summaryNeedEvidence: "Potrzeba więcej dowodów",
-      summaryFindings: "Ustalenia",
       hideChecks: "Ukryj sprawdzenia",
       noFinding: "Sprawdzono · bez uwag",
       unavailableTitle: "Dowody Doradcy nie są wczytane dla tego okresu",
@@ -18412,7 +18411,7 @@ settingsSession: {
       billingUnavailable: 'Rozliczenia wymagają maszyny online i adresu podanego przez dostawcę.',
       capacityCaption: "każdy plan · najdłuższe okno",
       capacityTightestUnit: ({ name }: { name: string | number }) => `pozostało dla ${name} · najbardziej ograniczający limit`,
-      limitsCaption: "następna sesja",
+      limitsCaption: "konto następnej sesji",
       limitsNextUnit: ({ name }: { name: string | number }) => `pozostało dla ${name}`,
       limitsOthers: ({ count, usedUp }: { count: string | number; usedUp: string | number }) => `${count} więcej` + (Number(usedUp) > 0 ? ` · ${usedUp} wyczerpane` : ''),
       /** Accounts whose allowance could not be read: said apart from the figures in "N more". */

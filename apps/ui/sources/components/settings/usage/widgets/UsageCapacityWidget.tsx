@@ -612,11 +612,13 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
  * A Limits meter: what is left, plain (lab d2top-A "Capacity left"). A window's even-pace tick and projected remainder are
  * Projections' to draw, so one window is never metered twice on a page (82E N2).
  */
+const CAPACITY_METER_HEIGHT = 8;
+
 function CapacityMeter(props: Readonly<{ window: UsagePlanWindow | null; tone: MeterTone; fillColor: string | undefined;
   stale: boolean; testID?: string }>) {
   const remaining = props.window?.remainingFraction ?? null;
   if (remaining === null) return null;
-  return <MeterBar height={8} tone={props.tone} fillColor={props.fillColor}
+  return <MeterBar height={CAPACITY_METER_HEIGHT} tone={props.tone} fillColor={props.fillColor}
     fillFraction={remaining} {...(props.stale ? { fillOpacity: 0.45 } : {})} {...(props.testID ? { testID: props.testID } : {})} />;
 }
 
@@ -667,7 +669,7 @@ function CapacityPooledBar(props: Readonly<{
               const window = cell.account.headline;
               return (
                 <View key={cell.account.key} style={styles.pooledSegment}>
-                  <MeterBar height={8} tone={capacityTone(window, cell.quotaBlocked)}
+                  <MeterBar height={CAPACITY_METER_HEIGHT} tone={capacityTone(window, cell.quotaBlocked)}
                     fillColor={fillOf(cell.account, capacityTone(window, cell.quotaBlocked))}
                     fillFraction={window?.remainingFraction ?? 0} {...(cell.account.stale ? { fillOpacity: 0.45 } : {})} />
                 </View>
@@ -838,9 +840,12 @@ function CapacityCell(
         .filter(Boolean)
         .join(', ')}
     >
-      {/* The bar leads (lab `ucap`): side by side the cells read as one all-accounts bar. An unknown window draws an empty track; no width is invented for it. */}
-      {props.pooled ? null : <CapacityMeter window={window} tone={tone} fillColor={fillOf(cell.account, tone)}
-        stale={cell.account.stale} testID={`${props.testID}.meter`} />}
+      {/* The bar leads (lab `ucap`): side by side the cells read as one all-accounts bar. */}
+      {/* Every cell in a row keeps one anatomy (82F F6): an account with no reading keeps its bar's room, empty, so its
+          figure and name sit on the same lines as its neighbours'; no track is drawn for a width nobody reported. */}
+      {props.pooled ? null : remaining === null ? <View style={styles.meterRoom} testID={`${props.testID}.meterRoom`} />
+        : <CapacityMeter window={window} tone={tone} fillColor={fillOf(cell.account, tone)}
+          stale={cell.account.stale} testID={`${props.testID}.meter`} />}
       {props.listed ? (
         <View style={styles.listedRow}>
           <View style={styles.listedIdentity}>
@@ -916,6 +921,7 @@ const styles = StyleSheet.create((theme) => ({
   poolLabel: { ...Typography.default('semiBold'), color: theme.colors.text.secondary },
   cell: { flex: 1, minWidth: 0, gap: theme.space.s6 },
   cellListed: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto' },
+  meterRoom: { height: CAPACITY_METER_HEIGHT },
   cellHead: {
     flexDirection: 'row',
     alignItems: 'center',

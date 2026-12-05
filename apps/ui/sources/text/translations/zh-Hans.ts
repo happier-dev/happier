@@ -17731,7 +17731,7 @@ settingsSession: {
             // usage-board:plans
             capacityCaption: "每个套餐 · 最长周期",
             capacityTightestUnit: ({ name }: { name: string | number }) => `${name} 剩余，最紧张`,
-            limitsCaption: "下一个会话",
+            limitsCaption: "下一个会话使用的账户",
             limitsNextUnit: ({ name }: { name: string | number }) => `${name} 剩余`,
             limitsOthers: ({ count, usedUp }: { count: string | number; usedUp: string | number }) => `${count} 个其他账户` + (Number(usedUp) > 0 ? ` · ${usedUp} 已用完` : ''),
             /** Accounts whose allowance could not be read: said apart from the figures in "N more". */
@@ -18275,7 +18275,6 @@ settingsSession: {
             summaryOff: "已关闭",
             summaryClear: "已检查，无发现",
             summaryNeedEvidence: "证据不足",
-            summaryFindings: "发现",
             hideChecks: "隐藏检查",
             noFinding: "已检查 · 未发现问题",
             unavailableTitle: "本期的 Coach 证据尚未加载",

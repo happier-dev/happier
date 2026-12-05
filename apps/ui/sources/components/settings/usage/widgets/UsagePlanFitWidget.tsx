@@ -16,7 +16,8 @@ import { getPreferredLanguage, t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { projectProviderAccountSubscriptionMonetaryFacts } from '@happier-dev/protocol/connect/accountSubscription';
 import type { UsagePlanInsights } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { UsageBodyReading, usageDimensionLabel, useUsagePluginTheme, type UsageBodyProps } from './usageBodyKit';
+import { UsageBodyReading, UsagePageDependencyNoticeContext, usageDimensionLabel, useUsagePluginTheme, type UsageBodyProps } from './usageBodyKit';
+import { WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
 import { isUsagePlanAccountFirstReading, readUsagePlanFitAccountInsight, summarizeUsagePlanFit, usagePlanFitHasOnlyPriceDisclosure, type UsagePlanAccount, type UsagePlanFit } from './plans/usagePlansModel';
 import { readUsagePersonalPaceTarget } from './plans/usagePacingTarget';
 import { UsageBillingButton, UsageSubscriptionPriceEditor } from './plans/UsagePlanActions';
@@ -53,6 +54,14 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
   const target = readUsagePersonalPaceTarget(props.slice.quota?.[0]?.targets ?? []);
   useWidgetFrameBodyCaption(t('usage.board.plans.planFitCaption'));
   const [caveatsOpen, setCaveatsOpen] = React.useState(false);
+  const planFitGaps = readPlanFitGaps(props.slice.planInsights);
+  // Why plan value can't be worked out is a mechanism, not a plan fact: on the Usage page it is said once under the
+  // header's Details, naming this card (82F F7); off the page the card keeps its own line.
+  const registerDependency = React.useContext(UsagePageDependencyNoticeContext);
+  const cardId = React.useContext(WidgetFrameInstanceIdContext);
+  const attributionInDetails = planFitGaps.attribution && registerDependency !== null;
+  React.useLayoutEffect(() => attributionInDetails ? registerDependency?.('planValueUnattributed', cardId) : undefined,
+    [attributionInDetails, registerDependency, cardId]);
   if (projection.accounts.length === 0) {
     return (
       <View style={styles.body}>
@@ -96,11 +105,10 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
     ? drawn.map((account) => summarizeUsagePlanFit(account, target).reason)
       .find((reason) => reason !== 'none_ended') ?? 'none_ended'
     : noneEndedOnce ? 'none_ended' : null;
-  const planFitGaps = readPlanFitGaps(props.slice.planInsights);
   // A gap more readings cure is one quiet promise; attribution says what it needs. (No price anywhere collapses the
   // widget to its one line below, so it is never a caveat here.)
   const caveats = [noneEndedOnce ? t('usage.board.plans.fitNoneEndedOnce') : null,
-    planFitGaps.attribution ? t('usage.board.plans.attributionNote') : null,
+    planFitGaps.attribution && !attributionInDetails ? t('usage.board.plans.attributionNote') : null,
     planFitGaps.history ? t('usage.board.plans.moreDetailLater') : null].filter((line): line is string => line !== null);
   const planRows = (
       <View style={styles.rows} accessibilityRole="list">

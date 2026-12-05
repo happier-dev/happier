@@ -18239,7 +18239,7 @@ settingsSession: {
             // usage-board:plans
             capacityCaption: "jeder Tarif · längstes Fenster",
             capacityTightestUnit: ({ name }: { name: string | number }) => `übrig bei ${name}, dem knappsten`,
-            limitsCaption: "nächste Sitzung",
+            limitsCaption: "Konto der nächsten Sitzung",
             limitsNextUnit: ({ name }: { name: string | number }) => `übrig bei ${name}`,
             limitsOthers: ({ count, usedUp }: { count: string | number; usedUp: string | number }) => `${count} weitere` + (Number(usedUp) > 0 ? ` · ${usedUp} aufgebraucht` : ''),
             /** Accounts whose allowance could not be read: said apart from the figures in "N more". */
@@ -18782,7 +18782,6 @@ settingsSession: {
             summaryOff: "Ausgeschaltet",
             summaryClear: "Geprüft, nichts gefunden",
             summaryNeedEvidence: "Brauchen mehr Belege",
-            summaryFindings: "Befunde",
             hideChecks: "Prüfungen ausblenden",
             noFinding: "Geprüft · nichts gefunden",
             unavailableTitle: "Coach-Belege sind für diesen Zeitraum nicht geladen",

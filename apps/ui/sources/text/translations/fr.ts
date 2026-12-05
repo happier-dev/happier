@@ -17963,7 +17963,7 @@ settingsSession: {
             // usage-board:plans
             capacityCaption: "chaque forfait · fenêtre la plus longue",
             capacityTightestUnit: ({ name }: { name: string | number }) => `restant sur ${name}, le plus serré`,
-            limitsCaption: "prochaine session",
+            limitsCaption: "compte de la prochaine session",
             limitsNextUnit: ({ name }: { name: string | number }) => `restant sur ${name}`,
             limitsOthers: ({ count, usedUp }: { count: string | number; usedUp: string | number }) => `${count} de plus` + (Number(usedUp) > 0 ? ` · ${usedUp} épuisés` : ''),
             /** Accounts whose allowance could not be read: said apart from the figures in "N more". */
@@ -18506,7 +18506,6 @@ settingsSession: {
             summaryOff: "Désactivées",
             summaryClear: "Vérifié, rien trouvé",
             summaryNeedEvidence: "Preuves insuffisantes",
-            summaryFindings: "Constats",
             hideChecks: "Masquer les vérifications",
             noFinding: "Vérifié · rien trouvé",
             unavailableTitle: "Les preuves du Coach ne sont pas chargées pour cette période",
