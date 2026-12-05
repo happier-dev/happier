@@ -15,9 +15,10 @@ import { readAutomationRunPresetPlacement } from '@/app/automations/automationRu
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
+import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import type { Tx } from '@/storage/inTx';
 import { admitManagedAcquire } from './managedAcquire';
-import { ManagedMachineError, invalidateManagedMachineInTx } from './managedRows';
+import { ManagedMachineError, invalidateManagedMachineInTx, readManagedOpaquePresetContent, sameManagedInput } from './managedRows';
 import {
     bindPresetAcquiredMachineToAutomationRunInTx,
     bindPresetAcquiredMachineToWebhookDeliveryInTx,
@@ -198,6 +199,12 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         };
     }
 
+    const retained = ManagedMachinePresetStoredContentV1Schema.safeParse(readManagedOpaquePresetContent(row).content);
+    const nativeResult = retained.data?.t === 'plain' ? retained.data.v.nativeResult : undefined;
+    const resource = nativeResult?.kind === 'bound' ? nativeResult.resource : undefined;
+    if (resource && !sameManagedInput(resource.value, input.nativeResource)) {
+        throw new ManagedMachineError('resource_mismatch');
+    }
     const account = await tx.account.findUnique({
         where: { id: job.requesterAccountId },
         select: { publicKey: true, encryptionMode: true, contentPublicKey: true, contentPublicKeySig: true },
@@ -265,7 +272,7 @@ export async function enrollHostedPresetSandboxInTx(tx: Tx, input: Readonly<{
         data: {
             enrolledMachineId: machineId,
             allocation: 'bound',
-            resource: input.nativeResource,
+            ...(resource === undefined ? { resource: input.nativeResource } : {}),
             intentRevision: { increment: 1 },
         },
     });

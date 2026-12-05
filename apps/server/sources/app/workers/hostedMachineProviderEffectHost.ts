@@ -1,9 +1,11 @@
 import type { PluginInvocationContext, PluginAccountApi } from '@happier-dev/plugin-sdk';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { isJsonObject, sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createConnectedAccountHttpPurposeHost, createFetchPluginHttpRuntime, type HttpService } from '@happier-dev/cli-common/plugins/http';
+import { ManagedMachineControllerError } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed/nativeObservationWait';
+import { AcquireResultV1Schema, type AcquireResultV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 
 type Policy = Readonly<{ allowedOrigins: readonly string[]; allowedHttpsHostSuffixes?: readonly string[];
     allowedMethods: readonly string[] }>;
@@ -57,6 +59,8 @@ type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonl
 export async function runManagedMachineProviderSandboxProvision(input: Policy & Readonly<{
     plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
     choices: Record<string, unknown>; managedId: string; signal: AbortSignal; fetch: typeof fetch;
+    retainedResult?: AcquireResultV1;
+    reportResult(result: AcquireResultV1): Promise<void>;
 }>) {
     const context = createManagedMachineProviderEffectContext({
         ...input, materialize: (...args) => materialize(...args),
@@ -70,24 +74,28 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
         connectedAccounts: { register() {} }, resources: { registerDynamicResource() {} },
     } as PluginAccountApi, { artifactId: 'account-runtime', exportName: 'activateAccount' });
     const invoke = async (action: string, value: unknown) => {
-        input.signal.throwIfAborted();
+        if (input.signal.aborted) throw new ManagedMachineControllerError('cancelled');
         const handler = handlers.get(action);
         if (!handler) throw new PluginError({ code: 'provider_unavailable' });
         return await handler(value as never, context) as Record<string, unknown>;
     };
     if (!provisioner.actions?.acquire) throw new PluginError({ code: 'provider_unavailable' });
-    let result = await invoke(provisioner.actions.acquire, { managedId: input.managedId, launch: input.choices });
+    const report = async (value: unknown, previous?: AcquireResultV1) => {
+        const result = AcquireResultV1Schema.parse(value);
+        if (!sameStrictJsonValue(result, previous)) await input.reportResult(result);
+        return result;
+    };
+    let result = input.retainedResult ?? await report(await invoke(provisioner.actions.acquire,
+        { managedId: input.managedId, launch: input.choices }));
     while (result.kind === 'pending') {
         if (!provisioner.reconciliation?.action) throw new PluginError({ code: 'provider_unavailable' });
         await context.services.machineProvisioners.waitForNativeObservation();
-        result = await invoke(provisioner.reconciliation.action,
-            { nativeOperation: (result.nativeOperationRef as { value: unknown }).value });
+        result = await report(await invoke(provisioner.reconciliation.action,
+            { nativeOperation: result.nativeOperationRef.value }), result);
     }
+    if (result.kind === 'rejected') throw new PluginError({ code: result.code });
     if (result.kind !== 'bound') throw new PluginError({ code: 'provider_unavailable' });
-    const resource = result.resource;
-    const parsedResource = StrictJsonValueSchema.safeParse(
-        resource && typeof resource === 'object' && 'value' in resource ? resource.value : undefined,
-    );
+    const parsedResource = StrictJsonValueSchema.safeParse(result.resource.value);
     if (!parsedResource.success || !isJsonObject(parsedResource.data)) {
         throw new PluginError({ code: 'provider_unavailable' });
     }

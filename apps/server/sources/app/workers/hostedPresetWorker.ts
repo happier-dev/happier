@@ -1,6 +1,11 @@
 import tweetnacl from 'tweetnacl';
 import { runManagedMachineProviderSandboxProvision } from './hostedMachineProviderEffectHost';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
+import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcquireResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
+import { randomBytes } from 'node:crypto';
+import { reportManagedAcquire, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { mintManagedMachineSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
 import { readRuntimeWorkerWakeSecretInTx } from './hostedWorkerExecution';
@@ -20,6 +25,7 @@ import {
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
 import { failAutomationRunWithoutContentInTx } from '@/app/automations/automationRunSucceeded';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 
 export type HostedPresetSandboxProvisioner = (input: Readonly<{
@@ -41,7 +47,8 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
             const content = ManagedMachinePresetStoredContentV1Schema.safeParse(presetContent?.content);
             const launch = content.success && content.data.t === 'plain' ? content.data.v.launch : undefined;
             const ref = 'bootstrapCredentialRef' in managed ? managed.bootstrapCredentialRef : undefined;
-            if (!launch || !isJsonObject(launch.choices) || ref?.resourceRevision === undefined) {
+            if (!isManagedOpaquePresetMachineV1(managed) || !presetContent || content.data?.t !== 'plain'
+                || !launch || !isJsonObject(launch.choices) || ref?.resourceRevision === undefined) {
                 throw new ManagedMachineError('provider_unavailable');
             }
             const { resourceId } = ref;
@@ -65,10 +72,34 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
             const provider = await target.load();
             const { PLUGIN: plugin } = provider;
             const policy = readHostedMachineNetworkPolicy(target, plugin);
+            // Legacy hosted aliases resolve through the bundled target. Retain its
+            // canonical identity with the provider's qualified native result.
+            const opened = { ...content.data.v, launch: { ...launch, provider: {
+                pluginId: plugin.manifest.id, localId: target.localId,
+            } } };
+            const normalizedContent = ManagedMachinePresetStoredContentV1Schema.parse({ t: 'plain', v: opened });
+            const correlation = { homeId: job.homeId, requestId: job.requestId, managedId: managed.id,
+                expectedIntentRevision: managed.intentRevision };
+            signal.throwIfAborted();
+            if (managed.allocation === 'unsubmitted' && !(await submitManagedAcquire(correlation)).submitted) {
+                throw new ManagedMachineError('intent_changed');
+            }
+            let expectedPresetContentDigest = digestManagedControllerPresetContentV1(presetContent.content);
             return await runManagedMachineProviderSandboxProvision({
                 plugin, pluginId: plugin.manifest.id, localId: target.localId, managedId: managed.id,
                 choices: launch.choices, signal, fetch: request,
                 ...policy,
+                retainedResult: opened.nativeResult,
+                async reportResult(nativeResult) {
+                    const prepared = prepareManagedOpaquePresetReportV1({
+                        machine: managed, content: normalizedContent, recipients: presetContent.recipients,
+                        opened, accountId: job.requesterAccountId, randomBytes, nativeResult,
+                    });
+                    if (!prepared) throw new ManagedMachineError('invalid_request');
+                    await reportManagedAcquire({ ...correlation, presetContent: prepared.content,
+                        result: projectManagedOpaquePresetAcquireResultV1(nativeResult) }, { expectedPresetContentDigest });
+                    expectedPresetContentDigest = digestManagedControllerPresetContentV1(prepared.content);
+                },
                 bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, { resourceId, resourceRevision }),
             });
         }
@@ -128,8 +159,50 @@ export function startHostedPresetWorker(options: Readonly<{
     let active: Promise<void> | null = null;
     let dirty = false;
     const onError = options.onError ?? ((error: unknown) => warn(
-        { module: 'hosted-preset-worker', errorName: error instanceof Error ? error.name : 'unknown' }, 'Could not process hosted preset Run',
+        { module: 'hosted-preset-worker', errorName: error instanceof Error ? error.name : 'unknown',
+            errorCode: readActionErrorCodeV1(error) }, 'Could not process hosted preset Run',
     ));
+
+    type Candidate = Awaited<ReturnType<typeof readHostedPresetAutomationRunJobsInTx>>['jobs'][number];
+    const jobs = new Map<string, Promise<void>>();
+
+    async function processJob(homeId: string, candidate: Candidate): Promise<void> {
+        try {
+            const job = await inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+                homeId, requesterAccountId: candidate.requesterAccountId,
+                requestId: candidate.runId, presetId: candidate.presetId,
+            }));
+            if (controller.signal.aborted) return;
+            const admitted = await admitHostedPresetSandbox({ job }).catch(async error => {
+                // A missing Preset at admission has no native work to recover.
+                if (error instanceof ManagedMachineError && error.code === 'preset_not_found') {
+                    await inTx(tx => failAutomationRunWithoutContentInTx({
+                        tx, runId: candidate.runId, accountId: candidate.requesterAccountId,
+                        previousState: 'queued', errorCode: error.code, settleWorkflowCustody: true,
+                        where: { revision: candidate.revision, claimedByMachineId: null, assignments: { none: {} } },
+                        now: new Date(),
+                    })).catch(onError);
+                }
+                throw error;
+            });
+            if (controller.signal.aborted) return;
+            const provisioned = await provisionSandbox({ job, managed: admitted.machine,
+                ...('presetContent' in admitted ? { presetContent: admitted.presetContent } : {}),
+                signal: controller.signal });
+            if (controller.signal.aborted) return;
+            await inTx(async tx => {
+                const enrolled = await enrollHostedPresetSandboxInTx(tx, {
+                    job, managedId: admitted.machine.id, ...provisioned,
+                });
+                const binding = await bindHostedPresetSandboxToAutomationRunInTx(tx, {
+                    job, managedId: admitted.machine.id, enrolledMachineId: enrolled.enrolledMachineId,
+                });
+                if (!binding.bound) throw new ManagedMachineError('admission_unavailable');
+            });
+        } catch (error) {
+            onError(error);
+        }
+    }
 
     async function drain(): Promise<void> {
         const homeId = await readCurrentServerIdentityId(process.env);
@@ -140,41 +213,9 @@ export function startHostedPresetWorker(options: Readonly<{
                 const page = await inReadSnapshot(tx => readHostedPresetAutomationRunJobsInTx(tx, { homeId, legacy, after }));
                 for (const candidate of page.jobs) {
                     if (controller.signal.aborted) return;
-                    try {
-                        const job = await inReadSnapshot(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
-                            homeId, requesterAccountId: candidate.requesterAccountId,
-                            requestId: candidate.runId, presetId: candidate.presetId,
-                        }));
-                        if (controller.signal.aborted) return;
-                        const admitted = await admitHostedPresetSandbox({ job }).catch(async error => {
-                            // A missing Preset at admission has no native work to recover.
-                            if (error instanceof ManagedMachineError && error.code === 'preset_not_found') {
-                                await inTx(tx => failAutomationRunWithoutContentInTx({
-                                    tx, runId: candidate.runId, accountId: candidate.requesterAccountId,
-                                    previousState: 'queued', errorCode: error.code, settleWorkflowCustody: true,
-                                    where: { revision: candidate.revision, claimedByMachineId: null, assignments: { none: {} } },
-                                    now: new Date(),
-                                })).catch(onError);
-                            }
-                            throw error;
-                        });
-                        if (controller.signal.aborted) return;
-                        const provisioned = await provisionSandbox({ job, managed: admitted.machine,
-                            ...('presetContent' in admitted ? { presetContent: admitted.presetContent } : {}),
-                            signal: controller.signal });
-                        if (controller.signal.aborted) return;
-                        await inTx(async tx => {
-                            const enrolled = await enrollHostedPresetSandboxInTx(tx, {
-                                job, managedId: admitted.machine.id, ...provisioned,
-                            });
-                            const binding = await bindHostedPresetSandboxToAutomationRunInTx(tx, {
-                                job, managedId: admitted.machine.id, enrolledMachineId: enrolled.enrolledMachineId,
-                            });
-                            if (!binding.bound) throw new ManagedMachineError('admission_unavailable');
-                        });
-                    } catch (error) {
-                        onError(error);
-                    }
+                    if (jobs.has(candidate.runId)) continue;
+                    const job = processJob(homeId, candidate).finally(() => { jobs.delete(candidate.runId); });
+                    jobs.set(candidate.runId, job);
                 }
                 after = page.next;
             } while (after && !controller.signal.aborted);
@@ -196,6 +237,12 @@ export function startHostedPresetWorker(options: Readonly<{
         });
     }
 
+    async function settled(): Promise<void> {
+        while (active || jobs.size > 0) {
+            await Promise.all([active, ...jobs.values()]);
+        }
+    }
+
     const unsubscribe = subscribeHostedPresetWake(wake, { redisEnabled: options.redisEnabled ?? false,
         redisClient: options.redisClient });
     const fallbackPoll = options.serverRole === 'worker'
@@ -204,12 +251,12 @@ export function startHostedPresetWorker(options: Readonly<{
     wake();
     return {
         wake,
-        settled: async () => { while (active) await active; },
+        settled,
         stop: async () => {
             controller.abort();
             if (fallbackPoll) clearInterval(fallbackPoll);
             unsubscribe();
-            await active;
+            await settled();
         },
     };
 }

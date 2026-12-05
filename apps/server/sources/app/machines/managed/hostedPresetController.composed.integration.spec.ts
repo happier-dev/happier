@@ -16,6 +16,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import {
     admitHostedPresetSandbox,
     bindHostedPresetSandboxToAutomationRunInTx,
+    bindHostedPresetSandboxToWebhookDeliveryInTx,
     enrollHostedPresetSandboxInTx,
     issueHostedPresetControllerJobCapabilityInTx,
     readHostedPresetAutomationRunJobsInTx,
@@ -292,5 +293,47 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
 
         const { jobs: remainingJobs } = await inTx(tx => readHostedPresetAutomationRunJobsInTx(tx, { homeId, legacy: false }));
         expect(remainingJobs).toEqual([]);
+    });
+
+    it('keeps a Home webhook delivery queued until its enrolled guest can claim the handler', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        await createRealLaunchablePreset(account.id, presetId);
+        const route = await db.pluginWebhookRoute.create({
+            data: { opaqueRouteId: randomUUID(), verifierKind: 'telegram_secret_token_v1', routingKind: 'accountEndpoint' },
+        });
+        const endpoint = await db.pluginWebhookEndpoint.create({ data: {
+            id: randomUUID(), accountId: account.id, pluginId: 'happier.channel.telegram',
+            routeId: route.id, routingKind: route.routingKind,
+        } });
+        const now = new Date();
+        const payload = { t: 'plain', v: {
+            v: 1, receivedAtMs: now.getTime(), contentType: null, headers: [], rawBodyBytes: 0, rawBodyBase64: '',
+            verified: { verifier: route.verifierKind, providerDeliveryId: '1', credentialVersionId: 'version' },
+        } };
+        const delivery = await db.pluginWebhookDelivery.create({ data: {
+            endpointId: endpoint.id, accountId: account.id, routeId: route.id, deliveryIdentityDigest: randomUUID(),
+            verifierKind: route.verifierKind, executionTarget: { kind: 'managedPreset', homeId, presetId },
+            targetPluginId: endpoint.pluginId, targetPluginVersion: '1.0.0', endpointRevision: endpoint.revision,
+            endpointWebhookContributionId: 'telegram-updates', endpointHandlerActionId: 'receive',
+            endpointSourceInstanceId: randomUUID(), payloadKind: payload.t, payload,
+            payloadBytes: BigInt(Buffer.byteLength(JSON.stringify(payload))), wireVersion: 1, payloadVersion: 1,
+            state: 'queued', nextAttemptAt: now, receivedAt: now, metadataDeleteAt: new Date(now.getTime() + 60_000),
+        } });
+        const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, {
+            homeId, presetId, requesterAccountId: account.id, requestId: delivery.id,
+        }));
+        const { machine } = await admitHostedPresetSandbox({ job });
+        const { enrolledMachineId } = await inTx(tx => enrollHostedPresetSandboxInTx(tx, {
+            job, managedId: machine.id, installationPublicKey: tweetnacl.sign.keyPair().publicKey,
+            nativeResource: { contributionRef: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                schemaVersion: 1, value: { vmId: 'webhook-guest' } },
+        }));
+
+        await expect(inTx(tx => bindHostedPresetSandboxToWebhookDeliveryInTx(tx, {
+            job, managedId: machine.id, enrolledMachineId,
+        }))).resolves.toEqual({ bound: false });
+        await expect(db.pluginWebhookDelivery.findUniqueOrThrow({ where: { id: delivery.id } }))
+            .resolves.toMatchObject({ state: 'queued', targetMachineId: null, targetMaterializationId: null });
     });
 });

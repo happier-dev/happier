@@ -24,6 +24,12 @@ const homeId = `srv_${'b'.repeat(32)}`;
 const initialEnv = snapshotEnv();
 let harness: LightSqliteHarness | undefined;
 
+function deferred(): Readonly<{ promise: Promise<void>; resolve: () => void }> {
+    let resolve!: () => void;
+    const promise = new Promise<void>(settle => { resolve = settle; });
+    return { promise, resolve };
+}
+
 beforeAll(async () => {
     harness = await createLightSqliteHarness({ tempDirPrefix: 'hosted-preset-worker-', initAuth: true,
         initEncrypt: true, env: { HAPPIER_SERVER_IDENTITY_ID: homeId } });
@@ -165,6 +171,58 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
     }
 });
 
+it('binds a later Account Run while another Account is waiting on its provider', async () => {
+    const app = createAuthenticatedTestApp();
+    machinesRoutes(app);
+    await app.ready();
+    const addRun = async (dueAt: Date) => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const presetId = randomUUID();
+        const saved = await app.inject({ method: 'POST', url: '/v1/machines/presets/create',
+            headers: { 'x-test-user-id': account.id }, payload: {
+                homeId, id: presetId, owner: { kind: 'account', accountId: account.id },
+                contentEncryptionMode: 'plain', retention: { kind: 'unused', afterMs: 60_000, effect: 'delete' },
+                wakeOnAcceptedMessage: true, content: { t: 'plain', v: { v: 1, name: 'Hosted Sandbox',
+                    launch: { provider: { pluginId: 'happier.machine.hosted', localId: 'sandbox' },
+                        schemaVersion: 1, name: 'Hosted Sandbox', choices: {} } } }, recipients: [],
+            } });
+        expect(saved.statusCode, saved.body).toBe(200);
+        const automation = await db.automation.create({ data: { accountId: account.id, name: 'Hosted Run',
+            enabled: true, templateVersion: 2, templateCiphertext: '{}' } });
+        return db.automationRun.create({ data: {
+            accountId: account.id, automationId: automation.id, state: 'queued', causeKind: 'manual',
+            admittedPresetPlacement: { kind: 'hosted', homeId, presetId },
+            causeOccurredAt: dueAt, scheduledAt: dueAt, dueAt,
+        } });
+    };
+    const first = await addRun(new Date(Date.now() - 1_000));
+    const firstStarted = deferred();
+    const releaseFirst = deferred();
+    let firstCalls = 0;
+    const worker = startHostedPresetWorker({ onError: () => undefined, provisionSandbox: async ({ job }) => {
+        if (job.requestId === first.id) {
+            firstCalls++;
+            firstStarted.resolve();
+            await releaseFirst.promise;
+        }
+        return { nativeResource: { vmId: job.requestId }, installationPublicKey: tweetnacl.sign.keyPair().publicKey };
+    } });
+    try {
+        await firstStarted.promise;
+        const second = await addRun(new Date());
+        worker.wake();
+        await vi.waitFor(async () => {
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: second.id }, include: { assignments: true } }))
+                .toMatchObject({ assignments: [expect.objectContaining({ machineId: expect.any(String) })] });
+        });
+        expect(firstCalls).toBe(1);
+    } finally {
+        releaseFirst.resolve();
+        await worker.stop();
+        await app.close();
+    }
+});
+
 it('fails closed without a configured provisioner', async () => {
     const provision = createHostedPresetSandboxProvisioner({ env: {} });
     await expect(provision({ job: { kind: 'hosted_runtime_controller_job', homeId,
@@ -253,7 +311,7 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
     }
 });
 
-it.each(['consented', 'edited-after-admission', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
+it.each(['consented', 'edited-after-admission', 'interrupted', 'concurrent', 'unconsented', 'missing-ref', 'pool-disabled', 'pool-enabled-without-lease'] as const)(
     'uses the bundled E2B provider with a %s Saved Secret binding', async scenario => {
         delete process.env.HAPPIER_HOSTED_PRESET_PROVISIONER_URL;
         if (scenario === 'pool-enabled-without-lease') process.env.HAPPIER_CLOUD_SANDBOX_POOL_ENABLED = 'true';
@@ -308,8 +366,12 @@ it.each(['consented', 'edited-after-admission', 'unconsented', 'missing-ref', 'p
             manualIdempotencyKey: randomUUID(), triggerEvidenceEnvelope: null, now,
             recipeFeaturePolicy: { workflowsEnabled: true } }));
         expect(admitted.kind).toBe('admitted');
+        if (admitted.kind !== 'admitted') throw new Error('Run admission failed');
         const sandboxKeys = tweetnacl.sign.keyPair();
         const calls: string[] = [];
+        let interruptBootstrap = scenario === 'interrupted' || scenario === 'concurrent';
+        let allocationAtBootstrap: unknown;
+        const releaseInterruptedBootstrap = deferred();
         const frame = (value: unknown, flags = 0) => {
             const bytes = Buffer.from(JSON.stringify(value));
             const header = Buffer.alloc(5);
@@ -333,11 +395,17 @@ it.each(['consented', 'edited-after-admission', 'unconsented', 'missing-ref', 'p
                     })).id } });
             }
             if (location.pathname === '/process.Process/Start') {
+                const interrupted = interruptBootstrap;
+                if (interrupted) {
+                    const row = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+                    allocationAtBootstrap = readStoredOpaquePresetLaunch(row.launch).content;
+                    if (scenario === 'concurrent') await releaseInterruptedBootstrap.promise;
+                }
                 return new Response(Buffer.concat([
                     frame({ event: { start: { pid: 1 } } }),
                     frame({ event: { data: { stdout: encodeBase64(new TextEncoder().encode(
                         encodeBase64(sandboxKeys.publicKey, 'base64url')), 'base64') } } }),
-                    frame({ event: { end: { exited: true, exitCode: 0 } } }), frame({}, 2),
+                    frame({ event: { end: { exited: true, exitCode: interrupted ? 19 : 0 } } }), frame({}, 2),
                 ]), { status: 200 });
             }
             throw new Error(`Unexpected E2B request: ${location.href}`);
@@ -359,8 +427,43 @@ it.each(['consented', 'edited-after-admission', 'unconsented', 'missing-ref', 'p
             }
             return await provision(input);
         } });
+        let competingWorker: ReturnType<typeof startHostedPresetWorker> | undefined;
         try {
+            if (scenario === 'concurrent') {
+                await vi.waitFor(() => {
+                    expect(allocationAtBootstrap).toMatchObject({ t: 'plain', v: { nativeResult: { kind: 'bound' } } });
+                });
+                interruptBootstrap = false;
+                competingWorker = startHostedPresetWorker({ redisEnabled: false, onError, provisionSandbox: provision });
+                await competingWorker.settled();
+                const beforeFailure = await db.automationRunAssignment.findFirstOrThrow({ where: { runId: admitted.run.id } });
+                const errorsBeforeFailure = onError.mock.calls.length;
+                releaseInterruptedBootstrap.resolve();
+                await worker.settled();
+                expect(onError.mock.calls.slice(errorsBeforeFailure)).toContainEqual([expect.objectContaining({ code: 'provider_unavailable' })]);
+                expect(await db.automationRunAssignment.findMany({ where: { runId: admitted.run.id } })).toEqual([beforeFailure]);
+                expect(calls.filter(url => url === 'https://api.e2b.app/v2/sandboxes')).toHaveLength(1);
+                expect(calls.filter(url => new URL(url).pathname === '/process.Process/Start')).toHaveLength(2);
+                return;
+            }
             await worker.settled();
+            if (scenario === 'interrupted') {
+                const row = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+                const qualifiedResult = { kind: 'bound', resource: {
+                    contributionRef: { pluginId: 'happier.machine.e2b', localId: 'e2b' },
+                    schemaVersion: 1, origin: 'created', value: { sandboxId: 'sandbox-1', managedId: row.id },
+                } };
+                expect(allocationAtBootstrap).toMatchObject({ t: 'plain', v: { nativeResult: qualifiedResult } });
+                expect(row).toMatchObject({ allocation: 'bound', enrolledMachineId: null });
+                expect(onError).toHaveBeenCalledWith(expect.objectContaining({ code: 'provider_unavailable' }));
+                expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(0);
+                interruptBootstrap = false;
+                worker.wake();
+                await worker.settled();
+                expect(await db.automationRunAssignment.count({ where: { runId: admitted.run.id } })).toBe(1);
+                expect(calls.filter(url => url === 'https://api.e2b.app/v2/sandboxes')).toHaveLength(1);
+                return;
+            }
             if (scenario !== 'consented' && scenario !== 'edited-after-admission') {
                 expect(onError).toHaveBeenCalledWith(expect.objectContaining({
                     code: scenario === 'pool-disabled' || scenario === 'pool-enabled-without-lease'
@@ -382,9 +485,15 @@ it.each(['consented', 'edited-after-admission', 'unconsented', 'missing-ref', 'p
                 accountId: account.id, nativeCredentialBindingRead: { requestBodyDigest: 'a'.repeat(43) } };
             const proof = signMachineInstallationProof({ payload, privateKey: sandboxKeys.secretKey });
             expect(verifyMachineInstallationProof({ payload, proof, publicKey: enrolled.installationPublicKey! })).toBe(true);
-            expect((await db.managedMachine.findFirstOrThrow({ where: { presetId } })).resource).toMatchObject({ sandboxId: 'sandbox-1' });
+            const row = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+            expect(readStoredOpaquePresetLaunch(row.launch).content).toMatchObject({
+                t: 'plain', v: { nativeResult: { kind: 'bound', resource: { value: { sandboxId: 'sandbox-1' } } } },
+            });
             expect(calls).toContain('https://api.e2b.app/v2/sandboxes');
-        } finally { await worker.stop(); }
+        } finally {
+            releaseInterruptedBootstrap.resolve();
+            await Promise.all([worker.stop(), competingWorker?.stop()]);
+        }
     },
 );
 
@@ -488,8 +597,11 @@ it.each(['complete', 'missing-project'] as const)('provisions Vercel from the ad
             accountId: account.id, nativeCredentialBindingRead: { requestBodyDigest: 'a'.repeat(43) } };
         const proof = signMachineInstallationProof({ payload, privateKey: keys.secretKey });
         expect(verifyMachineInstallationProof({ payload, proof, publicKey: enrolled.installationPublicKey! })).toBe(true);
-        expect((await db.managedMachine.findFirstOrThrow({ where: { presetId } })).resource).toMatchObject({
-            teamId, projectId, name: `happier-${(await db.managedMachine.findFirstOrThrow({ where: { presetId } })).id}`,
+        const row = await db.managedMachine.findFirstOrThrow({ where: { presetId } });
+        expect(readStoredOpaquePresetLaunch(row.launch).content).toMatchObject({
+            t: 'plain', v: { nativeResult: { kind: 'bound', resource: {
+                value: { teamId, projectId, name: `happier-${row.id}` },
+            } } },
         });
     } finally { await worker.stop(); }
 });
