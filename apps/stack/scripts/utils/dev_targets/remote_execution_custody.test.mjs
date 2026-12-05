@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -162,6 +163,7 @@ test('routed Linux scratch uses private disk-backed roots and preserves an expli
   delete env.TEMP;
   const explicit = join(root, 'explicit');
   await mkdir(explicit);
+  await writeFile(join(explicit, 'caller-owned'), 'retained caller scratch');
   for (const tmpdir of [undefined, '', explicit]) {
     const invocationEnv = { ...env, ...(tmpdir === undefined ? {} : { TMPDIR: tmpdir }) };
     const result = spawnSync('/bin/bash', [custody, 'run', join(workerHome, 'remote-exec/scratch.pid'), 'scratch',
@@ -171,11 +173,22 @@ test('routed Linux scratch uses private disk-backed roots and preserves an expli
         import { join } from 'node:path';
         const scratch = mkdtempSync(join(tmpdir(), 'hstack-payload-scratch-'));
         mkdtempSync(join(tmpdir(), 'yarn--'));
-        console.log(scratch);
+        const commandRoot = process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP;
+        if (commandRoot) {
+          const privateScratch = mkdtempSync(join(commandRoot, 'command-owned-'));
+          rmSync(privateScratch, { recursive: true });
+        }
+        console.log(JSON.stringify({ scratch, commandRoot, tmpdir: process.env.TMPDIR }));
         rmSync(scratch, { recursive: true });
       `], { env: invocationEnv, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
-    const scratchParent = dirname(result.stdout.trim());
+    const observed = JSON.parse(result.stdout.trim());
+    const scratchParent = dirname(observed.scratch);
+    if (tmpdir) assert.equal(observed.tmpdir, tmpdir, 'a caller-owned TMPDIR stays unchanged');
+    if (process.platform === 'linux') {
+      assert.match(observed.commandRoot ?? '', /^\/var\/tmp\/hstack-[a-zA-Z0-9]{6}$/);
+      await assert.rejects(access(observed.commandRoot), { code: 'ENOENT' }, 'the command lifetime root is cleaned even with a custom TMPDIR');
+    }
     if (tmpdir || process.platform !== 'linux') assert.equal(scratchParent, tmpdir || join(workerHome, 'tmp'));
     else {
       assert.equal(dirname(scratchParent), '/var/tmp');
@@ -183,6 +196,7 @@ test('routed Linux scratch uses private disk-backed roots and preserves an expli
       await assert.rejects(access(scratchParent), { code: 'ENOENT' }, result.stderr);
     }
   }
+  assert.equal(await readFile(join(explicit, 'caller-owned'), 'utf8'), 'retained caller scratch');
 });
 
 test('completed commands leave no private scratch roots containing read-only Go module caches', { skip: process.platform !== 'linux' }, async t => {
@@ -294,11 +308,13 @@ test('default command scratch admits Chromium singleton sockets on the disk-back
 test('private scratch cleanup retains an older process that receives its binding and execs', { skip: process.platform !== 'linux' }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-temp-older-process-' });
   const handoff = join(root, 'handoff');
+  const explicit = join(root, 'explicit');
+  await mkdir(explicit);
   assert.equal(spawnSync('mkfifo', [handoff]).status, 0);
   // A pre-existing worker can receive a new scratch path through IPC. exec
   // publishes its new environment without changing the kernel birth token.
-  const older = spawn('/bin/bash', ['-c', 'IFS= read -r directory < "$1"; exec env TMPDIR="$directory" /bin/sleep 300', '-', handoff], {
-    detached: true, stdio: 'ignore',
+  const older = spawn('/bin/bash', ['-c', 'IFS= read -r directory < "$1"; exec env HAPPIER_REMOTE_EXEC_COMMAND_TEMP="$directory" /bin/sleep 300', '-', handoff], {
+    detached: true, stdio: 'ignore', env: { ...process.env, TMPDIR: explicit },
   });
   let scratch;
   t.after(async () => {
@@ -315,17 +331,27 @@ test('private scratch cleanup retains an older process that receives its binding
   await waitFor(() => Number(spawnSync('/bin/bash', ['-c', '. "$1"; heavyweight_process_token "$$"', 'identity', identity], { encoding: 'utf8' }).stdout) > olderToken,
     'kernel birth token did not advance past the older fixture');
   const env = await processCensusEnv(root, [older.pid]);
-  delete env.TMPDIR;
-  const result = spawnSync('/bin/bash', [custody, 'run', join(root, 'worker-home/remote-exec/older.pid'), 'older', process.execPath, '--input-type=module', '-e', `
+  env.TMPDIR = explicit;
+  const launcher = spawn('/bin/bash', [custody, 'run', join(root, 'worker-home/remote-exec/older.pid'), 'older', process.execPath, '--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
     import { writeFileSync, readFileSync } from 'node:fs';
-    writeFileSync(${JSON.stringify(handoff)}, process.env.TMPDIR + '\\n');
-    while (!readFileSync('/proc/${older.pid}/environ', 'utf8').split('\\0').includes('TMPDIR=' + process.env.TMPDIR)) {
+    assert.equal(process.env.TMPDIR, ${JSON.stringify(explicit)});
+    assert.match(process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP ?? '', /^\\/var\\/tmp\\/hstack-[a-zA-Z0-9]{6}$/);
+    writeFileSync(${JSON.stringify(handoff)}, process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP + '\\n');
+    while (!readFileSync('/proc/${older.pid}/environ', 'utf8').split('\\0').includes('HAPPIER_REMOTE_EXEC_COMMAND_TEMP=' + process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP)) {
       await new Promise(resolve => setTimeout(resolve, 10));
     }
-    console.log(process.env.TMPDIR);
-  `], { env, encoding: 'utf8' });
-  scratch = result.stdout.trim();
-  assert.equal(result.status, 0, result.stderr);
+    console.log(process.env.HAPPIER_REMOTE_EXEC_COMMAND_TEMP);
+  `], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const launcherPid = launcher.pid;
+  assert.ok(Number.isSafeInteger(launcherPid) && launcherPid > 0);
+  const closed = once(launcher, 'close');
+  let output = '', error = '';
+  launcher.stdout.on('data', chunk => { output += chunk; });
+  launcher.stderr.on('data', chunk => { error += chunk; });
+  t.after(() => { if (launcher.exitCode === null && launcher.signalCode === null) launcher.kill('SIGTERM'); });
+  assert.deepEqual(await closed, [0, null], error);
+  scratch = output.trim();
   assert.equal(Number(spawnSync('/bin/bash', ['-c', '. "$1"; heavyweight_process_token "$2"', 'identity', identity, String(older.pid)], { encoding: 'utf8' }).stdout), olderToken);
   assert.ok(running(older.pid), 'scratch cleanup must leave the external holder alive');
   await access(scratch);

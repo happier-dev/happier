@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readFile, rename, rm, rmdir, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, utimes, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -270,45 +270,22 @@ export async function prepareCommandProtocolExports({
 
   const lender = current.lender ?? executorRepository;
   const { mountInstalledNodeModules } = await import('../../../../../scripts/workspaces/buildInputConvergence.mjs');
+  const { withTemporaryDependencyModules } = await import('../proc/temporary_dependency_modules.mjs');
   const withProtocolTools = async (sourceDir, { replace = false } = {}) => {
-    const holds = [];
-    let scratch;
-    try {
-      for (const [index, dir] of ['', 'packages/protocol'].entries()) {
-        signal?.throwIfAborted();
-        const targetModules = join(repository, dir, 'node_modules');
-        const existing = await lstat(targetModules).catch(error => {
-          if (error.code === 'ENOENT') return null;
-          throw error;
-        });
-        if (existing && !replace) return false;
-        let held;
-        if (existing) {
-          if (!scratch) {
-            const holding = join(repository, '.happier');
-            await mkdir(holding, { recursive: true });
-            scratch = await mkdtemp(join(holding, 'protocol-tools-'));
-          }
-          held = join(scratch, String(index));
-          await rename(targetModules, held);
+    return await withTemporaryDependencyModules({
+      repoDir: repository, scopeDirs: ['', 'packages/protocol'], replace, signal,
+      stage: async staging => {
+        for (const dir of ['', 'packages/protocol']) {
+          await mountInstalledNodeModules({
+            sourceModules: join(sourceDir, dir, 'node_modules'),
+            targetModules: join(staging, dir, 'node_modules'), excludedNames: ['@happier-dev', '.cache'],
+          });
         }
-        const mount = { targetModules, held, mounted: false };
-        holds.push(mount);
-        await mkdir(targetModules);
-        mount.mounted = true;
-        await mountInstalledNodeModules({
-          sourceModules: join(sourceDir, dir, 'node_modules'), targetModules, excludedNames: ['@happier-dev', '.cache'],
-        });
-      }
+      },
+    }, async () => {
       await prepare();
       return true;
-    } finally {
-      for (const { targetModules, held, mounted } of holds.toReversed()) {
-        if (mounted) await rm(targetModules, { recursive: true, force: true });
-        if (held) await rename(held, targetModules);
-      }
-      if (scratch) await rmdir(scratch);
-    }
+    });
   };
   const mutation = { installDir: repository, env: readEnv, signal, waitForTemporaryView: true, replacesBorrowedView: true };
   const compatible = async () => {

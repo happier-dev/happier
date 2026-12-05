@@ -1,4 +1,4 @@
-import { lstat, mkdtemp, rename, rm, stat, symlink } from 'node:fs/promises';
+import { lstat, readFile, symlink } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { readWorkspacePackages } from '../../../../../packages/cli-common/sourceRuntimeEntries.mjs';
@@ -14,6 +14,8 @@ import { dependencyWriterEnv } from '../proc/dependency_consumption.mjs';
 import { exitWithCommandResult, runCommand } from '../proc/proc.mjs';
 import { readJsonIfExists } from '../fs/json.mjs';
 import { isYarnWorkspace } from '../proc/workspace_package_manifests.mjs';
+import { withTemporaryDependencyModules } from '../proc/temporary_dependency_modules.mjs';
+import { renderCommandReplicaOwner } from './remote_commands.mjs';
 
 async function pathExists(path) {
   return await lstat(path).then(() => true, error => {
@@ -40,35 +42,34 @@ export async function withRemoteValidationDependencies({
   if (!scratch.isDirectory() || scratch.uid !== process.getuid() || (scratch.mode & 0o077) !== 0) {
     return await install('the command does not own private validation scratch');
   }
-  if (scratch.dev !== (await stat(repoDir)).dev) {
-    return await install('command scratch and the replica are on different filesystems');
-  }
   const packages = await readWorkspacePackages(repoDir);
   const dirs = [...packages.values()].map(({ root }) => relative(repoDir, root));
   const scopes = ['', ...dirs];
   const modules = scopes.map(dir => join(repoDir, dir, 'node_modules'));
+  const commandOwned = await readFile(join(repoDir, '.happier/command-replica.json'), 'utf8')
+    .then(value => value.trim() === renderCommandReplicaOwner({ repoDir, executorRepoDir: workerRepoDir }), error => {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    });
   const readEnv = { ...env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
   const allAbsent = async () => {
     for (const path of modules) if (await pathExists(path)) return false;
     return true;
   };
-  const mutation = { installDir: repoDir, env, signal };
+  const mutation = { installDir: repoDir, env, signal, waitForTemporaryView: true, replacesBorrowedView: commandOwned };
   const stageView = async ({ custody, lenderEnv = readEnv, publication, stage }) => {
     const packetEnv = dependencyWriterEnv(custody.lockPath, custody.owner, {
       ...lenderEnv, HAPPIER_STACK_REPO_DIR: repoDir, HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: publication,
     });
-    const staging = await mkdtemp(join(commandTemp, 'dependency-view-'));
-    const mounted = [];
-    try {
-      signal?.throwIfAborted();
-      await stage(staging);
-      for (const [index, dir] of scopes.entries()) {
-        signal?.throwIfAborted();
-        const scopedView = join(staging, dir, 'node_modules');
-        await symlink(commandTemp, temporaryDependencyViewMarker(scopedView), 'dir');
-        await rename(scopedView, modules[index]);
-        mounted.push(modules[index]);
-      }
+    return await withTemporaryDependencyModules({
+      repoDir, scopeDirs: scopes, replace: commandOwned, signal, log,
+      stage: async staging => {
+        await stage(staging);
+        for (const dir of scopes) {
+          await symlink(commandTemp, temporaryDependencyViewMarker(join(staging, dir, 'node_modules')), 'dir');
+        }
+      },
+    }, async () => {
       // Borrowed validation skips the install bootstrap. Server schema outputs
       // still belong to this replica, and need to exist before source imports.
       if (componentRelativeDir === 'apps/server') {
@@ -78,20 +79,17 @@ export async function withRemoteValidationDependencies({
         });
       }
       return { value: await runValidation({ borrowed: true, env: packetEnv }) };
-    } finally {
-      for (const path of mounted.toReversed()) await rm(path, { recursive: true, force: true });
-      await rm(staging, { recursive: true, force: true });
-    }
+    });
   };
 
   const available = () => inspectDependencyRefresh({ installDir: workerRepoDir, env: readEnv });
   const wanted = () => inspectDependencyInputs({ installDir: repoDir });
   const first = await available();
   if (!first.required && first.installedIdentity === (await wanted()).installIdentity) {
-    const result = await withDependencyConsumption({
+    const result = await withDependencyRefreshLock(mutation, custody => withDependencyConsumption({
       installDir: workerRepoDir, env: readEnv, signal, stableCheckout: true,
-    }, lenderEnv => withDependencyRefreshLock(mutation, async custody => {
-      if (!await allAbsent()) return { existing: true };
+    }, async lenderEnv => {
+      if (!commandOwned && !await allAbsent()) return { existing: true };
       const installed = await available();
       if (installed.required || installed.installedIdentity !== (await wanted()).installIdentity) return null;
       log(`[dev-targets] worker replica borrows ${workerRepoDir}'s compatible dependency publication for this validation`);
@@ -116,7 +114,7 @@ export async function withRemoteValidationDependencies({
     if (!budget.admitted) throw Object.assign(new Error(budget.reason), budget);
   };
   const result = await withDependencyRefreshLock(mutation, async custody => {
-    if (!await allAbsent()) return { existing: true };
+    if (!commandOwned && !await allAbsent()) return { existing: true };
     return await withBasisDependencyInstall({ repoDir, workspaceDirs: dirs, env, signal, beforeInstall },
       (sourceDir, workspaceLinks, identity) => {
         log(`[dev-targets] worker replica uses the shared install for dependency identity ${identity}`);

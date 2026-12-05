@@ -432,7 +432,7 @@ test('unavailable fresh process observation settles the sweep and reports retain
   assert.match(result.observationUnavailable ?? '', /EACCES/);
 });
 
-test('sweep retains inherited TMPDIR and test roots before a detached process first uses them', async t => {
+test('sweep retains inherited TMPDIR, command lifetime and test roots before a detached process first uses them', async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-inherited-scratch-' });
   const temp = join(root, 'tmp'), proc = join(root, 'proc');
   await mkdir(temp);
@@ -442,15 +442,15 @@ test('sweep retains inherited TMPDIR and test roots before a detached process fi
   await writeFile(join(proc, '42', 'cmdline'), '');
   await writeFile(join(proc, '42', 'maps'), '');
   const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
-  for (const name of ['hstack-command', 'happier-test']) {
+  for (const name of ['hstack-command', 'hstack-lifetime', 'happier-test']) {
     await mkdir(join(temp, name));
     await utimes(join(temp, name), old, old);
   }
-  await writeFile(join(proc, '42', 'environ'), `TMPDIR=${join(temp, 'hstack-command')}\0HAPPIER_TEST_TEMP_ROOTS=${join(temp, 'happier-test')}\0`);
+  await writeFile(join(proc, '42', 'environ'), `TMPDIR=${join(temp, 'hstack-command')}\0HAPPIER_REMOTE_EXEC_COMMAND_TEMP=${join(temp, 'hstack-lifetime')}\0HAPPIER_TEST_TEMP_ROOTS=${join(temp, 'happier-test')}\0`);
   assert.equal(reapHistoricalTempRoots(temp, proc).reclaimedRoots, 0);
-  for (const name of ['hstack-command', 'happier-test']) await access(join(temp, name));
+  for (const name of ['hstack-command', 'hstack-lifetime', 'happier-test']) await access(join(temp, name));
   await rm(join(proc, '42'), { recursive: true });
-  assert.equal(reapHistoricalTempRoots(temp, proc).reclaimedRoots, 2);
+  assert.equal(reapHistoricalTempRoots(temp, proc).reclaimedRoots, 3);
 });
 
 test('owner-supplied staging candidates reuse historical custody and retain mapped hard links and symlinks', async t => {

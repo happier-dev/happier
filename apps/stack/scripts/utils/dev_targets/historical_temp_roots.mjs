@@ -76,7 +76,7 @@ function collectProcessReferences(procRoot, ownerUid, { bindingsOnly = false, pr
       // without keeping descriptors open. Observe explicit non-secret paths,
       // never emit their environment or inventory contents.
       for (const binding of readFileSync(join(processRoot, 'environ'), 'utf8').split('\0')) {
-        for (const name of ['TMPDIR', 'HAPPIER_STACK_REPO_DIR', 'HAPPIER_UI_METRO_CACHE_ROOT', 'HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY', 'HAPPIER_QA_BROWSER_PROFILE']) {
+        for (const name of ['TMPDIR', 'HAPPIER_REMOTE_EXEC_COMMAND_TEMP', 'HAPPIER_STACK_REPO_DIR', 'HAPPIER_UI_METRO_CACHE_ROOT', 'HAPPIER_UI_PLUGIN_ARTIFACT_INVENTORY', 'HAPPIER_QA_BROWSER_PROFILE']) {
           if (binding.startsWith(`${name}=/`)) addBinding(binding.slice(name.length + 1));
         }
         if (binding.startsWith('HAPPIER_TEST_TEMP_ROOTS=')) {

@@ -1082,7 +1082,9 @@ controller publishes its Protocol exports with the lender's installed tools. In 
 development, routed commands that read dependencies borrow the worker's matching dependency
 installation through a temporary view whose workspace links resolve to the private source.
 Different dependency inputs use the existing shared installation owner; they do not borrow
-an incompatible tree. Publishers and dependency writers keep their own preparation.
+an incompatible tree. Older private command installations are held intact while the command uses
+shared tools, then restored; a dependency reader does not refresh a private installation.
+Publishers and dependency writers keep their own preparation.
 
 The controller's synchronization owner automatically retires marked command replicas when
 their source checkout disappears, or after a day without a run, on a subsequent sibling
@@ -1275,13 +1277,15 @@ write filesystems and refuses an already-exhausted filesystem. Validation also e
 boundary already observed to fail with `ENOSPC`, through the same policy at AUTO selection (including
 cached samples) and actual admission. This covers targeted, full, and native source validation;
 other classes retain exhaustion-only checks until their write demand is established. Cleanup tries old runtime
-staging across stacks, owned command-only sibling mirrors, then lane scratch through the existing
-24-hour retention policy. Unknown UID or same-UID holder visibility preserves data; processes whose status identifies
+staging across stacks and lane scratch through the existing 24-hour retention policy. The controller
+synchronization owner separately retires command replicas as described above. Unknown UID or same-UID holder visibility preserves data; processes whose status identifies
 only foreign UIDs do not block this user's reclamation. AUTO selects another worker for that command
 class if space is still insufficient; an explicit target reports the failure. `dev-targets status`
-shows available bytes and the admission reason. Routed POSIX commands default `TMPDIR` to `tmp`
-beneath the configured worker CLI home, on its disk-backed filesystem instead of RAM-backed `/tmp`;
-explicit `TMPDIR` is preserved. Source searches require a filesystem with free space but do not
+shows available bytes and the admission reason. Routed Linux commands get a private disk-backed
+`/var/tmp/hstack-*` lifetime root, even with an explicit `TMPDIR`. It supplies the default `TMPDIR`;
+an explicit `TMPDIR` is preserved and stays caller-owned. Dependency views can share installed tools
+when this lifetime root and the replica are on different filesystems. Other POSIX commands default
+`TMPDIR` to `tmp` beneath the configured worker CLI home. Source searches require a filesystem with free space but do not
 reserve a build envelope. These observations do not establish temporal
 install/build peaks or account for filesystem quotas; the development workflow still needs those
 live measurements before claiming protection against every `ENOSPC` failure.

@@ -364,14 +364,12 @@ command_temp=
 command_temp_parent=
 command_temp_token=
 command_temp_group=
-if [ -z "${TMPDIR-}" ]; then
-  if [ -d /proc/self ]; then
-    command_temp_parent=/var/tmp
-  else
-    TMPDIR="${pid_file%/remote-exec/*}/tmp"
-    mkdir -p -m 700 -- "$TMPDIR" || exit 1
-    export TMPDIR
-  fi
+if [ -d /proc/self ]; then
+  command_temp_parent=/var/tmp
+elif [ -z "${TMPDIR-}" ]; then
+  TMPDIR="${pid_file%/remote-exec/*}/tmp"
+  mkdir -p -m 700 -- "$TMPDIR" || exit 1
+  export TMPDIR
 fi
 # Shared historical/test scratch is explicit maintenance, not launch work.
 
@@ -508,7 +506,10 @@ if [ -n "$command_temp_parent" ]; then
   # /var/tmp/hstack-XXXXXX is 22 bytes, independent of the target name.
   command_temp=$(mktemp -d "$command_temp_parent/hstack-XXXXXX") || exit 1
   command_temp_token=$(heavyweight_process_token "$$")
-  export TMPDIR="$command_temp" HAPPIER_REMOTE_EXEC_COMMAND_TEMP="$command_temp"
+  export HAPPIER_REMOTE_EXEC_COMMAND_TEMP="$command_temp"
+  if [ -z "${TMPDIR-}" ]; then
+    export TMPDIR="$command_temp"
+  fi
 fi
 # The dispatcher has already projected the worker's login PATH. Select Node
 # from that same environment before handing off to the non-login payload.
