@@ -9,6 +9,14 @@ import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { homeGovernancePolicyProjectionFixture, homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
+import { HomeGovernanceEligibilityV1Schema } from '@happier-dev/protocol/home/governance';
+
+function governanceEligibilityResponse(): Response {
+    return jsonResponse(HomeGovernanceEligibilityV1Schema.parse({
+        teamsEnabled: true, createTeam: false, createTeamForChosenAccount: false, homeAdministration: true,
+    }));
+}
 
 describe('sync AccountChange catch-up projection · Home wake and reconnect', () => {
     it('refreshes observed Session records from a Home wake before detailed catch-up can publish', async () => {
@@ -222,16 +230,15 @@ describe('sync AccountChange catch-up projection · Home wake and reconnect', ()
                 reads.push(path);
                 return jsonResponse({ items: [], nextCursor: null });
             }
+            if (path === '/v1/home/governance/eligibility/get') return governanceEligibilityResponse();
             if (path === '/v1/home/governance/get') {
                 reads.push(path);
-                return jsonResponse({
+                return jsonResponse(homeGovernanceProjectionFixture({
                     viewer: { accountId: ACCOUNT_ID, homeRole: 'owner', status: 'active' },
                     capabilities: { ...NO_HOME_CAPABILITIES_V1, viewAdministration: true },
-                    policy: { revision: 3, teamCreationPolicy: 'managed_only', authentication: { status: 'inherited' } },
-                    authenticationOptions: { methods: [], permittedAccountModes: ['plain'], recommendedProvisioningMode: 'plain',
-                        signInService: { deploymentMode: null, canDisable: false } },
-                    setupState: 'owned', activeOwnerCount: 1, teamsEnabled: true,
-                });
+                    policy: homeGovernancePolicyProjectionFixture({ revision: 3 }),
+                    activeOwnerCount: 1,
+                }));
             }
             if (path === '/v2/sessions/held-session') return sessionAvailable
                 ? jsonResponse({ session: createPlainSessionCurrentProjectionRecordFixture({ id: 'held-session' }) })

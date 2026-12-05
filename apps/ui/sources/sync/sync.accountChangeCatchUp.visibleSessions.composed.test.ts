@@ -8,14 +8,15 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 describe('sync AccountChange catch-up projection · visible Sessions', () => {
     it('gathers one Home page of missing documents without opening the other 124 Sessions', async () => {
-        const { createCompactSessionListFetchBoundary } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
-        const { SessionReadBatchRequestV1Schema } = await import('@happier-dev/protocol/sessions/read/sessionReadBatchV1');
+        const { createCompactSessionListFetchBoundary, createCompactSessionListRowFixture } = await import('@/dev/testkit/harness/sessionReadBatchHttpBoundary');
+        const { retainVisibleSessionListSurfaces } = await import('./domains/session/sessionSurfaceVisibility');
         const rows = Array.from({ length: 174 }, (_, index) => createPlainSessionCurrentProjectionRecordFixture({ id: `home-page-${index}` }));
+        const page = rows.slice(0, 50).map(row => ({ ...createCompactSessionListRowFixture(row), displayProjectionV1: undefined }));
         const batches: string[][] = [];
         const boundary = createCompactSessionListFetchBoundary(async url => {
             const path = new URL(String(url)).pathname;
             if (path === '/v2/sessions/active') return jsonResponse({ sessions: [], hasNext: false, nextCursor: null });
-            if (path === '/v2/sessions') return jsonResponse({ sessions: rows.slice(0, 50), hasNext: true, nextCursor: 'next-home-page' });
+            if (path === '/v2/sessions') return jsonResponse({ sessions: page, hasNext: true, nextCursor: 'next-home-page' });
             const row = rows.find(row => path === `/v2/sessions/${row.id}`);
             return row ? jsonResponse({ session: row }) : undefined;
         });
@@ -25,7 +26,16 @@ describe('sync AccountChange catch-up projection · visible Sessions', () => {
             return path === '/v2/sessions' || path.startsWith('/v2/sessions/') && path !== '/v2/sessions/metadata-upgrades'
                 ? boundary(url, init) : undefined;
         } });
-        expect(batches).toEqual([rows.slice(0, 50).map(row => row.id)]);
+        expect(batches).toEqual([]);
+        if (!account || !syncRuntime) throw new Error('Expected restored Sync');
+        const visible = page.map(({ id }) => ({ serverId: account!.serverId, sessionId: id }));
+        const release = retainVisibleSessionListSurfaces(visible);
+        try {
+            await syncRuntime.hydrateSessionListRows(visible, { contentDemand: 'list-display' });
+            expect(batches).toEqual([page.map(row => row.id)]);
+        } finally {
+            release();
+        }
     });
 
     it('applies pushed metadata to an open viewer through the exact-Home reader', async () => {
