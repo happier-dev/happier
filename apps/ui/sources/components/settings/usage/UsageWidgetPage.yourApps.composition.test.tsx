@@ -10,6 +10,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createTelemetryCollectorActionBoundary } from '@/dev/testkit/harness/telemetryCollectorActionBoundary';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { invalidateUsageQueryResources } from '@/sync/api/account/usageQueryResource';
@@ -37,6 +38,12 @@ import {
   type UsageWidgetPageFilter,
 } from './useUsageWidgetPageFilters';
 
+const viewport = vi.hoisted(() => ({ width: 1440, height: 900, scale: 1, fontScale: 1 }));
+vi.mock('react-native', async () =>
+  (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    useWindowDimensions: () => viewport,
+  }),
+);
 vi.mock('expo-router', async () => {
   const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
   return createExpoRouterMock({
@@ -45,6 +52,9 @@ vi.mock('expo-router', async () => {
     params: () => ({}),
   }).module;
 });
+vi.mock('@/utils/web/radixCjs', async () =>
+  (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock(),
+);
 vi.mock('socket.io-client', async (importOriginal) =>
   (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
@@ -120,10 +130,14 @@ const operand = (
 
 let home: Awaited<ReturnType<typeof serveActionHomes>> | undefined;
 let withdrawProjection: (() => void) | undefined;
+let restorePopoverGlobals: (() => void) | undefined;
 afterEach(async () => {
   withdrawProjection?.(); withdrawProjection = undefined;
   vi.restoreAllMocks();
   standardCleanup();
+  restorePopoverGlobals?.();
+  restorePopoverGlobals = undefined;
+  viewport.width = 1440;
   retireActiveServerAccountScopeLifetime();
   invalidateUsageQueryResources();
   await home?.dispose();
@@ -292,18 +306,28 @@ async function mountUsagePageWithApps(
 const frameTitles = (screen: Awaited<ReturnType<typeof mountUsagePageWithApps>>['screen']) =>
   screen.findAllByType(WidgetFrame).map((frame) => frame.props.title);
 
+async function openSources(screen: Awaited<ReturnType<typeof mountUsagePageWithApps>>['screen']) {
+  restorePopoverGlobals = withPopoverWebGlobals();
+  await screen.pressByTestIdAsync('usage-filters.sources');
+}
+
 describe('Usage Sources: Agents or Your apps', () => {
   it("switches the same Costs widgets to the apps' collector calls at the viewer's prices and back, never summing the two", async () => {
     const { screen, collector, filters, sources, costFacts, mountedHome } = await mountUsagePageWithApps(
       [operand('gpt-5-mini', 3), operand('llama-3.3-70b', 1)]);
 
-    // Agents lead; the one Sources chooser offers Your apps once the viewer has an app with a collector.
+    const environmentRequests = () => mountedHome.httpRequests.filter(request => request.path === '/v1/deployments/environments');
+    await flushHookEffects({ cycles: 8, turns: 8 });
+    expect(environmentRequests()).toHaveLength(0);
+    await openSources(screen);
+    // Agents lead; the opened chooser offers Your apps once it finds an app with a collector.
     await waitForHomeGovernance(() =>
       expect(sources()?.options.map((option) => option.id)).toContain(
         USAGE_SOURCES_SHOW_APPS,
       ),
     );
     expect(sources()?.shown).toBe('agents');
+    expect(environmentRequests()).toHaveLength(1);
     expect(filters().map((filter) => filter.field)).toEqual([
       'sources',
       'agents',
@@ -311,9 +335,7 @@ describe('Usage Sources: Agents or Your apps', () => {
       'projects',
     ]);
 
-    await act(async () => {
-      await sources()!.select(USAGE_SOURCES_SHOW_APPS);
-    });
+    await screen.pressByTestIdAsync(`usage-filters.sources:sources.show:${USAGE_SOURCES_SHOW_APPS}`);
     await flushHookEffects({ cycles: 40 });
     expect(JSON.parse(routed.scope!).sources).toEqual([
       usageAppCallsSourceId('env-prod'),
@@ -362,9 +384,7 @@ describe('Usage Sources: Agents or Your apps', () => {
       'App calls never reach the Agents ledger',
     ).toBe(false);
 
-    await act(async () => {
-      await sources()!.select(USAGE_SOURCES_SHOW_AGENTS);
-    });
+    await screen.pressByTestIdAsync(`usage-filters.sources:sources.show:${USAGE_SOURCES_SHOW_AGENTS}`);
     await flushHookEffects({ cycles: 40 });
     expect(JSON.parse(routed.scope!).sources).toEqual([]);
     await waitForHomeGovernance(() => {
@@ -383,8 +403,9 @@ describe('Usage Sources: Agents or Your apps', () => {
     const { screen, sources } = await mountUsagePageWithApps(
       [operand('gpt-5-mini', 1, { amount: 4, currency: 'USD' })], 'reported',
     );
+    await openSources(screen);
     await waitForHomeGovernance(() => expect(sources()?.options.map(option => option.id)).toContain(USAGE_SOURCES_SHOW_APPS));
-    await act(async () => { await sources()!.select(USAGE_SOURCES_SHOW_APPS); });
+    await screen.pressByTestIdAsync(`usage-filters.sources:sources.show:${USAGE_SOURCES_SHOW_APPS}`);
     const perMillion = () => screen.findAllByType(HappierDataMetric)
       .find(metric => String(metric.props.testID).endsWith('.perMtok'));
     const breakdowns = () => screen.findAllByType(WidgetFrame).find(frame => frame.props.title === 'Environments');
@@ -409,11 +430,17 @@ describe('Usage Sources: Agents or Your apps', () => {
   });
 
   it('says once, with its scene and a way to the apps, when the shown apps recorded no model call in the period', async () => {
-    const { screen, sources } = await mountUsagePageWithApps([]);
+    viewport.width = 390;
+    const { screen, sources, mountedHome } = await mountUsagePageWithApps([]);
+    restorePopoverGlobals = withPopoverWebGlobals();
+    await screen.pressByTestIdAsync('usage-filters.scope');
+    const environmentRequests = () => mountedHome.httpRequests.filter(request => request.path === '/v1/deployments/environments');
+    await flushHookEffects({ cycles: 8, turns: 8 });
+    expect(environmentRequests()).toHaveLength(0);
+    await screen.pressByTestIdAsync('usage-filters.scope:open:sources');
     await waitForHomeGovernance(() => expect(sources()?.options.map((option) => option.id)).toContain(USAGE_SOURCES_SHOW_APPS));
-    await act(async () => {
-      await sources()!.select(USAGE_SOURCES_SHOW_APPS);
-    });
+    expect(environmentRequests()).toHaveLength(1);
+    await screen.pressByTestIdAsync(`usage-filters.scope:sources.show:${USAGE_SOURCES_SHOW_APPS}`);
     await flushHookEffects({ cycles: 40 });
     await waitForHomeGovernance(() => {
       const empty = screen.findAllByType(EmptyState).find((state) => state.props.testID === 'usage-page.appsNothingRecorded');

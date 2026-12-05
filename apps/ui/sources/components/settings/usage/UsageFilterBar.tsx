@@ -50,6 +50,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
     coverageIncomplete: boolean;
     scopeFilters: readonly UsageWidgetPageFilter[];
     openScopeFilter?: React.Ref<(field: UsageWidgetPageFilter['field']) => void>;
+    onSourcesOpenChange?: (open: boolean) => void;
     /** Puts every scope back to the page's default; offered beside the chips while one narrows the page. */
     onClearScope?: (callerContext?: ActionExecutorContext, invocation?: CurrentUiContextCommandInvocation) => void;
     /** Present while a Session link narrows the account page: its chip's × shows every Session again. */
@@ -92,6 +93,13 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
   const onScopeFilterOpenChange = React.useCallback((field: UsageWidgetPageFilter['field'], open: boolean) => {
     setOpenScopeFilter(current => open ? field : current === field ? null : current);
   }, []);
+  const { onSourcesOpenChange } = props;
+  const desktopSourcesOpen = !condensed && openScopeFilter === 'sources';
+  React.useEffect(() => {
+    if (!desktopSourcesOpen || !onSourcesOpenChange) return;
+    onSourcesOpenChange(true);
+    return () => onSourcesOpenChange(false);
+  }, [desktopSourcesOpen, onSourcesOpenChange]);
   const filters = React.useMemo(
     (): SelectionListFilter[] =>
       props.scopeFilters.map((filter) => {
@@ -220,7 +228,8 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
                 sections: usageFilterSections(filter, filters[index]?.options ?? [], filters[index]?.selectedIds ?? new Set(),
                   (id, context, invocation) => filters[index]?.onChange?.(id, context, invocation), filters[index]?.resultHint),
               }))}
-                onRequestClose={close} maxHeight={maxHeight} testID={`${props.testID}.scope`} />
+                onRequestClose={close} maxHeight={maxHeight}
+                onSourcesOpenChange={props.onSourcesOpenChange} testID={`${props.testID}.scope`} />
             ),
             ...(linkScopeRecovery ? {
               open: openScopeFilter !== null,
@@ -229,7 +238,7 @@ export function UsageFilterBar<M extends string = 'tokens' | 'cost'>(
             testID: `${props.testID}.scope`,
           }
         : null,
-    [condensed, filters, props.scopeFilters, coverageIncomplete, props.testID, linkScopeRecovery, openScopeFilter, onScopeFilterOpenChange],
+    [condensed, filters, props.scopeFilters, props.onSourcesOpenChange, coverageIncomplete, props.testID, linkScopeRecovery, openScopeFilter, onScopeFilterOpenChange],
   );
   // A phone draws the six periods as one chooser (more than four short options are a select, not a segmented row), so the
   // period, Filters and the basis share one row (USAGE-ACCEPT 1121 #14, lab uframe-Rp). A wide screen keeps the segments.
@@ -391,6 +400,7 @@ function UsageScopeSections(props: Readonly<{
   sections?: readonly UsageScopeSection[];
   scopes?: readonly Readonly<{ id: string; title: string; value: string; sections: readonly UsageScopeSection[] }>[];
   onRequestClose: (callerContext?: ActionExecutorContext) => void;
+  onSourcesOpenChange?: (open: boolean) => void;
   maxHeight: number;
   testID: string;
 }>) {
@@ -430,6 +440,13 @@ function UsageScopeSections(props: Readonly<{
   // Follow the list's navigation. A Back remounts the root options after clearing
   // the child's search, so restore the opener after that commit.
   const [activeStepId, setActiveStepId] = React.useState(ROOT_SCOPE_STEP_ID);
+  const { onSourcesOpenChange } = props;
+  const sourcesOpen = activeStepId === `${ROOT_SCOPE_STEP_ID}:sources`;
+  React.useEffect(() => {
+    if (!sourcesOpen || !onSourcesOpenChange) return;
+    onSourcesOpenChange(true);
+    return () => onSourcesOpenChange(false);
+  }, [sourcesOpen, onSourcesOpenChange]);
   const previousStepId = React.useRef(ROOT_SCOPE_STEP_ID);
   const handleActiveStepChange = React.useCallback((activeStep: SelectionListStep) => {
     setActiveStepId(activeStep.id);

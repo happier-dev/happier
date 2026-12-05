@@ -7,18 +7,20 @@ import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRun
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 /**
- * The viewer's app Environments that Usage can offer under "Your apps": one header list per mounted page and
- * Account. Until it answers, or when it cannot (no deployments, no access), Sources offers Agents only.
+ * The viewer's app Environments for the Sources chooser or an already selected app scope.
+ * Keep the settled list for this page and Account so reopening the chooser can use it again.
  */
 export function useUsageAppEnvironments(
   authority: ServerAccountScopeLifetime | null,
+  enabled: boolean,
 ): readonly UsageAppEnvironment[] | null {
   const [read, setRead] = React.useState<Readonly<{
     authority: ServerAccountScopeLifetime;
     environments: readonly UsageAppEnvironment[];
   }> | null>(null);
+  const environments = read?.authority === authority ? read.environments : null;
   React.useEffect(() => {
-    if (!authority?.isCurrent()) return;
+    if (!enabled || environments !== null || !authority?.isCurrent()) return;
     const controller = new AbortController();
     const retired = authority.onRetire(() => controller.abort());
     const { serverId, accountId } = authority.scope;
@@ -42,6 +44,6 @@ export function useUsageAppEnvironments(
       retired.dispose();
       controller.abort();
     };
-  }, [authority]);
-  return read?.authority === authority ? read.environments : null;
+  }, [authority, enabled, environments]);
+  return environments;
 }

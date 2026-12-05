@@ -475,8 +475,11 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   const selectAreaLayout = React.useCallback(async (layoutId: string, callerContext?: ActionExecutorContext) =>
     (await bindingSelectLayout(layoutId, callerContext)).ok, [bindingSelectLayout]);
   const publishedLayouts = React.useMemo(() => tabs.map((tab) => ({ id: tab.id, name: tab.name })), [tabs]);
-  // Your apps (D33) is offered once the viewer's app Environments are known; a Session's usage has no apps.
-  const appEnvironments = useUsageAppEnvironments(props.sessionId === undefined ? props.authority ?? null : null);
+  const [sourcesOpen, setSourcesOpen] = React.useState(false);
+  const appEnvironments = useUsageAppEnvironments(
+    props.sessionId === undefined ? props.authority ?? null : null,
+    sourcesOpen || appsShown,
+  );
   const scopeFilters = useUsageWidgetPageFilters(page, filterSlices, props.sessionId !== undefined, props.authority?.scope.serverId ?? '',
     appEnvironments);
   const setPageScope = page.setScope;
@@ -580,6 +583,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     coverageIncomplete={facts.coverageIncomplete}
     scopeFilters={admittedFilters}
     openScopeFilter={openScopeFilter}
+    onSourcesOpenChange={setSourcesOpen}
     onClearScope={clearScope}
     onClearSession={linkedSession ? clearSession : undefined}
     onPeriodChange={selectPeriod}
