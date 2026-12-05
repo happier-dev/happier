@@ -3329,7 +3329,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
     // synchronously after the canonical source snapshot has been replaced.
     let reconcileAdoptedHealthChecks: (() => void) | undefined;
     const collectorDatabaseDemandListeners = new Set<() => void>();
+    let suppressingCollectorDatabaseDemandReset = 0;
     function notifyCollectorDatabaseDemand() {
+        if (suppressingCollectorDatabaseDemandReset > 0) return;
         for (const listener of collectorDatabaseDemandListeners) listener();
     }
     const automationAssembly = assembleAutomationRuntime({
@@ -3815,7 +3817,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     if (!owner) return [];
                     let adopted = owner.readPublicProjection();
                     if (adopted.kind === 'initializing') {
-                        await owner.reconcileCatalog(signal);
+                        suppressingCollectorDatabaseDemandReset += 1;
+                        try {
+                            await owner.reconcileCatalog(signal);
+                        } finally {
+                            suppressingCollectorDatabaseDemandReset -= 1;
+                        }
                         adopted = owner.readPublicProjection();
                     }
                     if (adopted.kind !== 'available') return [];
