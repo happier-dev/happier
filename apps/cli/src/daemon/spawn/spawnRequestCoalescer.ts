@@ -247,11 +247,22 @@ export function createSpawnRequestCoalescer() {
   }>();
   const changeListeners = new Set<() => void>();
   const notifyChanged = () => { for (const listener of changeListeners) listener(); };
+  let requesterSettlements = 0;
   const inFlightKeyByAuthorizationKey = new Map<string, string>();
   const serializationTailByKey = new Map<string, Promise<SpawnSessionResult>>();
 
   return {
-    hasInFlightRequests: () => inFlightByKey.size > 0,
+    hasInFlightRequests: () => inFlightByKey.size > 0 || requesterSettlements > 0,
+    async runWithRequesterSettlement<T>(work: () => Promise<T>): Promise<T> {
+      requesterSettlements += 1;
+      try {
+        notifyChanged();
+        return await work();
+      } finally {
+        requesterSettlements -= 1;
+        notifyChanged();
+      }
+    },
     readInFlightRequests: () => [...inFlightByKey.values()].map(request => request.promise),
     subscribeChanges(listener: () => void) {
       changeListeners.add(listener);

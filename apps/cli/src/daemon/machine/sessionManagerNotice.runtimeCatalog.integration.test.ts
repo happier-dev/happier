@@ -91,6 +91,7 @@ it.each(['plain', 'e2ee'] as const)('tells the child once for an observed attach
     let runtime: Awaited<ReturnType<typeof bootstrapMachineSyncRuntime>> | undefined;
     const sessionLaunchActivity = createSpawnRequestCoalescer();
     const launch = Promise.withResolvers<void>();
+    const requesterSettlement = Promise.withResolvers<void>();
     const changed = async (replayed?: true) => {
       expect(listeners.size).toBeGreaterThan(0);
       await Promise.all([...listeners].map(listener => listener({
@@ -133,10 +134,14 @@ it.each(['plain', 'e2ee'] as const)('tells the child once for an observed attach
       await changed();
       expect(pending).toHaveLength(3);
       child.manager = { sessionId: first };
-      const inFlight = sessionLaunchActivity.run({ kind: 'new', key: 'fresh-birth' }, async () => {
-        await launch.promise;
-        return { type: 'success', sessionId: 'fresh-birth' };
-      });
+      const runBirth = async () => {
+        await sessionLaunchActivity.run({ kind: 'new', key: 'fresh-birth' }, async () => {
+          await launch.promise;
+          return { type: 'success', sessionId: 'fresh-birth' };
+        });
+        await requesterSettlement.promise;
+      };
+      const inFlight = sessionLaunchActivity.runWithRequesterSettlement(runBirth);
       await connectOptions?.onConnect?.();
       expect(pending).toHaveLength(3);
       expect(inventoryReads, 'compatibility discovery never runs during launch').toBe(0);
@@ -146,13 +151,20 @@ it.each(['plain', 'e2ee'] as const)('tells the child once for an observed attach
       await changed();
       expect(pending).toHaveLength(4);
       child.manager = undefined;
+      const physicalLaunch = Promise.all(sessionLaunchActivity.readInFlightRequests());
       launch.resolve();
+      await physicalLaunch;
+      expect(sessionLaunchActivity.hasInFlightRequests(), 'requester settlement still holds foreground activity').toBe(true);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(inventoryReads, 'compatibility discovery stays paused until requester settlement').toBe(0);
+      requesterSettlement.resolve();
       await inFlight;
       await vi.waitFor(() => expect(pending, 'predecessor detach without a retained receipt').toHaveLength(5));
       expect(payload(4)).toMatchObject({ content: { text: expect.stringContaining('detached') } });
       expect(inventoryReads).toBe(1);
     } finally {
       launch.resolve();
+      requesterSettlement.resolve();
       if (runtime) await retireMachineSyncRuntimeAttempt(runtime);
       restoreHttp();
       await app.close();

@@ -15,7 +15,7 @@ import type { SessionHeldAgentV1 } from '@/subprocess/supervision/sessionHolder'
 import { buildProviderAccountUsageIdentityFromQualifiedAccount, buildProviderAccountUsagePersistenceTargetFromQualifiedCredential } from '../connectedServices/accountUsage/qualifiedAccountIdentity';
 import { resolveProviderAccountUsageAuthoritativeSource } from '../connectedServices/accountUsage/runtimeSource';
 import { createRequesterPluginSettingsSource } from '@/daemon/sessionEncryption/requesterPluginSettings';
-import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveLocalServiceActionCredentials } from '@/daemon/local/services/credentialAdmission';
 import { createDaemonSessionAccountActionAuthorizationPreparer } from './createDaemonSessionAccountActionAuthorizationPreparer';
 import { resolveGroupRequiredModelIds } from '../connectedServices/runtimeRegistry/resolveGroupRequiredModelIds';
@@ -12328,7 +12328,14 @@ export async function startDaemonSessionControlRuntime(
       return executor ??= actionExecutorFactory(...args);
     };
     return {
-      execute: async (...request) => (await load()).execute(...request),
+      execute: async (...request) => {
+        const execute = async () => (await load()).execute(...request);
+        // Keep startup recovery paused until the requester has settled the
+        // new Session. The physical launch finishes earlier at webhook readiness.
+        return request[0] === SESSION_SPAWN_NEW_ACTION_ID_V1
+          ? spawnRequestCoalescer.runWithRequesterSettlement(execute)
+          : execute();
+      },
       prepare: async (...request) => (await load()).prepare(...request),
       observeSessionBirth: async (...request) => (await load()).observeSessionBirth(...request),
       replayApprovedApprovalRequest: async (...request) => (await load()).replayApprovedApprovalRequest(...request),
