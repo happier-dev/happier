@@ -2,7 +2,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { clearInterval, setInterval } from 'node:timers';
 
 type ProcessRole = 'daemon' | 'session-host';
-type Freeze = Readonly<{ processRole: ProcessRole; operation: string; maxDelayMs: number }>;
+type Freeze = Readonly<{ processRole: ProcessRole; operation: string; operations: readonly string[]; maxDelayMs: number }>;
 
 const sampleResolutionMs = 20;
 const reportIntervalMs = 1_000;
@@ -12,7 +12,7 @@ const freezeThresholdMs = 200;
 
 type OperationContext = {
     active: Map<string, number>;
-    recentlyCompleted: string | undefined;
+    recentlyCompleted: Set<string>;
 };
 
 let context: OperationContext | undefined;
@@ -20,10 +20,10 @@ let context: OperationContext | undefined;
 export function startEventLoopFreezeWatch(
     processRole: ProcessRole,
     warn: (fields: Freeze) => void,
-    options?: Readonly<{ readActiveOperation?: () => string | undefined; onSample?: () => void }>,
+    options?: Readonly<{ readActiveOperations?: () => readonly string[]; onSample?: () => void }>,
 ): () => void {
     if (context) throw new Error('An event-loop freeze watch already owns this process');
-    const operations: OperationContext = { active: new Map(), recentlyCompleted: undefined };
+    const operations: OperationContext = { active: new Map(), recentlyCompleted: new Set() };
     context = operations;
     const histogram = monitorEventLoopDelay({ resolution: sampleResolutionMs });
     histogram.enable();
@@ -32,10 +32,11 @@ export function startEventLoopFreezeWatch(
         histogram.reset();
         options?.onSample?.();
         const completed = operations.recentlyCompleted;
-        operations.recentlyCompleted = undefined;
+        operations.recentlyCompleted = new Set();
         if (maxDelayMs < freezeThresholdMs) return;
-        const operation = completed ?? operations.active.keys().next().value ?? options?.readActiveOperation?.() ?? processRole;
-        warn({ processRole, operation, maxDelayMs });
+        // These names describe work overlapping the sample. Several can be waiting on I/O.
+        const observed = [...new Set([...completed, ...operations.active.keys(), ...(options?.readActiveOperations?.() ?? [])])];
+        warn({ processRole, operation: observed[0] ?? processRole, operations: observed, maxDelayMs });
     }, reportIntervalMs);
     // The test program can also see numeric platform timer declarations.
     const intervalHandle: unknown = interval;
@@ -61,8 +62,8 @@ export async function observeEventLoopOperation<T>(operation: string, run: () =>
         const remaining = (operations.active.get(operation) ?? 1) - 1;
         if (remaining === 0) operations.active.delete(operation);
         else operations.active.set(operation, remaining);
-        // The histogram can publish after the operation returns. Keep one
-        // overlapping name for the current reporting window, never its inputs.
-        if (performance.now() - started >= freezeThresholdMs) operations.recentlyCompleted = operation;
+        // The histogram can publish after an operation returns. Keep each distinct
+        // overlapping operation name in this sample, without its inputs.
+        if (performance.now() - started >= freezeThresholdMs) operations.recentlyCompleted.add(operation);
     }
 }

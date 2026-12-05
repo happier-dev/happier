@@ -545,10 +545,8 @@ export async function startDaemon(
   const stopFreezeWatch = startEventLoopFreezeWatch('daemon', (fields) => {
     logger.warnLocalFile('[Event loop] Freeze detected', fields);
   }, {
-    readActiveOperation: () => {
-      const first = apiMachineForSessions?.getActiveRpcHandlerExecutions()[0];
-      return first ? 'active_rpc' : undefined;
-    },
+    readActiveOperations: () => apiMachineForSessions?.getActiveRpcHandlerExecutions()
+      .map(({ method }) => method).filter(method => /^[a-zA-Z][a-zA-Z0-9_.-]*$/.test(method)) ?? [],
     onSample: daemonSelfVitals.sample,
   });
   try {

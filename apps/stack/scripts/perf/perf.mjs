@@ -372,7 +372,7 @@ async function printRecentJourneys([countOption, ...paths]) {
     }
     for (const gap of journey.gaps) console.log(formatJourneyGap(journey.kind, gap));
     for (const freeze of journey.freezes) {
-      console.log(`Freeze observed in window: ${freeze.processRole} ${freeze.operation} ${freeze.maxDelayMs} ms`);
+      console.log(`Freeze observed in window: ${freeze.processRole} ${freeze.operations?.join(', ') || freeze.operation} ${freeze.maxDelayMs} ms`);
     }
   }
 }

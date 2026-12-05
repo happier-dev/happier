@@ -244,6 +244,24 @@ function projectJourneyPhase(module, atMs, event) {
 
 const JOURNEY_GAP_LIMIT_MS = 100;
 const JOURNEY_FREEZE_LIMIT_MS = 500;
+const JOURNEY_BOUNDARY_PHASES = new Set([
+  'ui_start_to_acceptance', 'mutation_applied', 'runner_wait_for_webhook', 'runner_webhook',
+]);
+const isFreezeOperation = value => typeof value === 'string' && /^[a-zA-Z][a-zA-Z0-9_.-]*$/.test(value);
+
+function projectHomeFreeze(atMs, durationMs, httpRoutes, socketEvents) {
+  const routes = Array.isArray(httpRoutes) ? httpRoutes : [];
+  const events = Array.isArray(socketEvents) ? socketEvents : [];
+  // Fastify and Socket.IO provide registered names. Accept templates and event labels only.
+  const operations = [...new Set([
+    ...routes.flatMap(row => typeof row?.route === 'string' && /^\/[a-zA-Z0-9_/:.*-]*$/.test(row.route) ? [`HTTP ${row.route}`] : []),
+    ...events.flatMap(row => isFreezeOperation(row?.event) ? [`socket ${row.event}`] : []),
+  ])];
+  const operation = routes.length && events.length ? 'home_http_and_socket' :
+    routes.length ? 'home_http' : events.length ? 'home_socket' : 'home_request';
+  return { atMs, module: 'event-loop-freeze', processRole: 'home', operation, maxDelayMs: durationMs,
+    ...(operations.length ? { operations } : {}) };
+}
 
 function readJourneyInterval(span) {
   const durationMs = span.durationMs ?? 0;
@@ -255,9 +273,8 @@ function readJourneyInterval(span) {
 function summarizeJourneyCoverage(spans, freezes) {
   const intervals = spans.flatMap(span => {
     const { startMs, endMs, phase } = readJourneyInterval(span);
-    // These UI envelopes measure whole waits. Their endpoints bracket the
-    // work but cannot account for the unobserved phases inside it.
-    if (phase === 'ui_start_to_acceptance' || phase === 'mutation_applied') {
+    // Aggregate waits bracket individual stages and expose holes between them.
+    if (JOURNEY_BOUNDARY_PHASES.has(phase)) {
       return [
         { startMs, endMs: startMs, phase: `${phase}_start` },
         { startMs: endMs, endMs, phase },
@@ -346,7 +363,9 @@ export function summarizeJourneyPhases(records) {
     journeys.get(key).spans.push(span);
   }
   const freezes = records.filter(record => record.module === 'event-loop-freeze' && record.maxDelayMs > JOURNEY_FREEZE_LIMIT_MS)
-    .map(({ atMs, processRole, operation, maxDelayMs }) => ({ atMs, processRole, operation, maxDelayMs }))
+    .map(({ atMs, processRole, operation, operations, maxDelayMs }) => ({
+      atMs, processRole, operation, ...(operations?.length ? { operations } : {}), maxDelayMs,
+    }))
     .sort((left, right) => left.atMs - right.atMs);
   return [...journeys.values()].map(journey => {
     journey.spans.sort((left, right) => readJourneyInterval(left).startMs - readJourneyInterval(right).startMs);
@@ -360,8 +379,7 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
   const flush = () => {
     if (pretty) {
       if (prettyHomeFreeze && pretty.module === 'runtime-metrics' && Number.isFinite(pretty.durationMs)) {
-        records.push({ atMs: pretty.atMs, module: 'event-loop-freeze', processRole: 'home',
-          operation: 'home_request', maxDelayMs: pretty.durationMs });
+        records.push(projectHomeFreeze(pretty.atMs, pretty.durationMs, pretty.httpRoutes, pretty.socketEvents));
       } else if (prettyHomeInput && isHomeInputJourney(pretty)) {
         const span = projectJourneyPhase('session-turn', pretty.atMs, pretty);
         if (span) records.push(span);
@@ -386,8 +404,12 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
         const isFreeze = prefix.includes('[Event loop] Freeze detected');
         const journeyModule = readJourneyModule(prefix);
         const json = line.slice(brace);
-        // File logging may append the hosted Session tag after structured fields.
-        const event = JSON.parse(isFreeze || journeyModule ? json.replace(/\s+\[session [^\]\r\n]+\]$/, '') : json);
+        // The host logger appends the bound Session after structured fields.
+        const hostedSuffix = isFreeze || journeyModule ? json.match(/\s+\[session ([^\]\r\n]+)\]$/) : null;
+        const event = JSON.parse(hostedSuffix ? json.slice(0, hostedSuffix.index) : json);
+        if (journeyModule === 'session-runtime' && event.sessionId === undefined && hostedSuffix) {
+          event.sessionId = hostedSuffix[1];
+        }
         const time = event.time ?? event.timestamp ?? iso ?? (date && clock ? `${date}T${clock}Z` : undefined);
         const atMs = typeof time === 'number' ? time : Date.parse(time) + (event.time === undefined && !event.timestamp && !iso && clock ? timezoneOffsetMinutes * 60000 : 0);
         if (Number.isFinite(atMs)) {
@@ -395,17 +417,15 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
           const record = project({ ...event, atMs });
           if (isFreeze
               && ['daemon', 'session-host'].includes(event.processRole)
-              && typeof event.operation === 'string' && /^[a-z_-]+$/.test(event.operation)
+              && isFreezeOperation(event.operation)
               && Number.isFinite(event.maxDelayMs)) {
+            const operations = Array.isArray(event.operations) ? event.operations.filter(isFreezeOperation) : [];
             records.push({ atMs, module: 'event-loop-freeze', processRole: event.processRole,
-              operation: event.operation, maxDelayMs: event.maxDelayMs });
+              operation: event.operation, ...(operations.length ? { operations } : {}), maxDelayMs: event.maxDelayMs });
             continue;
           }
           if (event.module === 'runtime-metrics' && event.msg === 'Long event-loop block' && Number.isFinite(event.durationMs)) {
-            const http = Array.isArray(event.httpRoutes) && event.httpRoutes.length > 0;
-            const socket = Array.isArray(event.socketEvents) && event.socketEvents.length > 0;
-            records.push({ atMs, module: 'event-loop-freeze', processRole: 'home', maxDelayMs: event.durationMs,
-              operation: http && socket ? 'home_http_and_socket' : http ? 'home_http' : socket ? 'home_socket' : 'home_request' });
+            records.push(projectHomeFreeze(atMs, event.durationMs, event.httpRoutes, event.socketEvents));
             continue;
           }
           if (journeyModule || isHomeInputJourney(event)) {
@@ -436,9 +456,15 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
       if (!match) continue;
       const key = match[1];
       const isHomeIdentity = prettyHomeInput && (key === 'sessionId' || key === 'localId');
-      if (!isHomeIdentity && !logFields.has(key)) continue;
+      const isHomeOperation = prettyHomeFreeze && (key === 'route' || key === 'event');
+      if (!isHomeIdentity && !isHomeOperation && !logFields.has(key)) continue;
       try {
         const field = JSON.parse(match[2].replace(/,$/, ''));
+        if (isHomeOperation) {
+          const operations = key === 'route' ? (pretty.httpRoutes ??= []) : (pretty.socketEvents ??= []);
+          operations.push({ [key]: field });
+          continue;
+        }
         const value = isHomeIdentity ? field : projectLogField(key, field);
         if (value !== undefined) pretty[key] = value;
       } catch { continue; }

@@ -22,7 +22,7 @@ const RUNTIME_GC_KINDS: readonly RuntimeGcKind[] = [
 const runtimeMetricsEnabled = readMetricsServerConfigFromEnv(process.env).enabled;
 
 const EVENT_LOOP_SAMPLE_MS = 20;
-const LONG_BLOCK_MS = 1000;
+const LONG_BLOCK_MS = 500;
 const inFlightHttpRoutes = new Map<ServerResponse, { route: string; startedAtMs: number }>();
 const inFlightSocketEvents = new Set<{ event: string; startedAtMs: number }>();
 let lastSampleAt = 0;
@@ -49,28 +49,27 @@ function stopLongBlockSamplingIfIdle(): void {
     }
 }
 
-if (runtimeMetricsEnabled) {
-    onShutdown("runtime-metrics", async () => stopLongBlockSampling());
-}
+// Stall diagnostics are local process logs, independent of exporting metrics.
+onShutdown("runtime-freeze-watch", async () => stopLongBlockSampling());
 
 function reportLongBlock(now: number): void {
-    // Measuring from the last sample avoids missing a full second of blocking
-    // just after a tick. The estimate can include up to one sampling interval.
+    // Measuring from the last sample also catches a stall just after a tick.
+    // The estimate can include up to one sampling interval.
     if (!longBlockTimer) return;
-    const durationMs = now - lastSampleAt;
-    if (durationMs < LONG_BLOCK_MS) return;
+    const durationMs = Math.round(now - lastSampleAt);
+    if (durationMs <= LONG_BLOCK_MS) return;
     lastSampleAt = now;
     log({
         module: "runtime-metrics",
         level: "warn",
-        durationMs: Math.round(durationMs),
+        durationMs,
         httpRoutes: Array.from(inFlightHttpRoutes.values()),
         socketEvents: Array.from(inFlightSocketEvents),
     }, "Long event-loop block");
 }
 
 export function trackRuntimeHttpRequest(response: ServerResponse, route: string, startedAtMs: number): void {
-    if (!runtimeMetricsEnabled) return;
+    if (isShutdown()) return;
     inFlightHttpRoutes.set(response, { route, startedAtMs });
     startLongBlockSampling();
     // A closed client may never produce a Fastify onResponse callback.
@@ -82,7 +81,6 @@ function finishClosedHttpRequest(this: ServerResponse): void {
 }
 
 export function finishRuntimeHttpRequest(response: ServerResponse): string | undefined {
-    if (!runtimeMetricsEnabled) return;
     const request = inFlightHttpRoutes.get(response);
     if (!request) return;
     // Recovery can finish the blocking request before the timer callback runs.
@@ -94,7 +92,7 @@ export function finishRuntimeHttpRequest(response: ServerResponse): string | und
 }
 
 export function trackRuntimeSocketHandlers(socket: Socket): void {
-    if (!runtimeMetricsEnabled) return;
+    if (isShutdown()) return;
     const registerHandler = socket.on;
     socket.on = function (event, handler) {
         // The application's registration supplies the template. Lifecycle listeners

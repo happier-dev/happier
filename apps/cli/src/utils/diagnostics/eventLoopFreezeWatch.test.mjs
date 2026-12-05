@@ -11,7 +11,7 @@ test('a process freeze is reported once with operation context, even after the o
     const stop = startEventLoopFreezeWatch('daemon', (fields) => {
         warnings.push(fields);
         receiveWarning(fields);
-    });
+    }, { readActiveOperations: () => ['session.spawn', 'machine.describe'] });
     try {
         await delay(120);
         assert.equal(warnings.length, 0);
@@ -21,13 +21,19 @@ test('a process freeze is reported once with operation context, even after the o
                 // A slow asynchronous operation does not block the event loop.
             }
         });
+        await observeEventLoopOperation('launch_prepare', async () => {
+            const until = performance.now() + 260;
+            while (performance.now() < until) {
+                // Both completed operations overlap the current sample.
+            }
+        });
         const fields = await Promise.race([
             warning,
             delay(3_000, undefined, { ref: false }),
         ]);
         assert.ok(fields, 'expected a structured warning for the 350 ms freeze');
         assert.equal(fields.processRole, 'daemon');
-        assert.equal(fields.operation, 'retained_notice_scan');
+        assert.deepEqual(fields.operations, ['retained_notice_scan', 'launch_prepare', 'session.spawn', 'machine.describe']);
         assert.ok(fields.maxDelayMs >= 200);
         await delay(1_100);
         assert.equal(warnings.length, 1, 'a completed interval must not be reported again');

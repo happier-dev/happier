@@ -89,7 +89,8 @@ test('Session creation includes daemon preparation only when its operation is kn
     '[00:00:01.100] [DAEMON RUN] Spawn preparation phase {"phase":"account_settings","operationId":"op-1","durationMs":95,"elapsedMs":100}',
     '[00:00:01.150] [DAEMON RUN] Spawn preparation phase {"phase":"request_admission","durationMs":40}',
     '[00:00:01.200] [DAEMON RUN] Spawn preparation phase {"phase":"session_commit","operationId":"op-1","sessionId":"session-1","durationMs":100}',
-    '[00:00:01.250] [HOST] Startup phase {"phase":"startup_presentation","sessionId":"session-1","durationMs":50}',
+    '[00:00:01.250] [HOST] Startup phase {"phase":"startup_presentation","durationMs":50} [session session-1]',
+    '[00:00:01.260] [HOST] Startup phase {"phase":"unrelated_startup","durationMs":10} [session session-2]',
   ].join('\n'), { startMs: 1000, endMs: 1300, date: '1970-01-01' });
 
   assert.deepEqual(result.journeyPhases.map(({ kind, identity, spans }) => [
@@ -272,18 +273,33 @@ test('H5 fails uncovered Session birth intervals and respects overlapping phase 
   assert.match(result.journeyGaps[0], /unattributed gap.*7280 ms.*admitted.*runner_selection/);
 });
 
+test('a runner webhook wait shows where child startup coverage is missing', () => {
+  const phase = (atMs, phase, durationMs) => ({ module: 'session-launch', operationId: 'birth', atMs, phase, durationMs });
+  const result = summarizeLogs([
+    phase(1200, 'runner_process_start', 200),
+    phase(1400, 'environment_loaded', 200),
+    phase(4200, 'runner_wait_for_webhook', 3000),
+    phase(4200, 'runner_webhook', 3000),
+    phase(4300, 'accepted', 100),
+  ], { startMs: 1000, endMs: 4500 });
+  assert.equal(result.journeyPhases[0].status, 'INCOMPLETE');
+  assert.match(result.journeyGaps[0], /unattributed gap.*2800 ms.*environment_loaded.*runner_wait_for_webhook/);
+});
+
 test('H5 reports operation-tagged freezes over 500 ms in the observed journey window', () => {
   const result = summarizeLogs([
     '[00:00:01.000] [Session launch] Phase timing {"phase":"admitted","operationId":"launch","durationMs":0}',
     '[00:00:01.800] [Session launch] Phase timing {"phase":"webhook","operationId":"launch","durationMs":800}',
     '[00:00:01.900] [WARN] [Event loop] Freeze detected {"processRole":"daemon","operation":"launch_custody","maxDelayMs":501}',
     '[00:00:01.910] [WARN] [Event loop] Freeze detected {"processRole":"session-host","operation":"agent_runtime_open","maxDelayMs":500}',
-    '{"time":1950,"module":"runtime-metrics","level":40,"msg":"Long event-loop block","durationMs":1200,"httpRoutes":[{"route":"/private"}]}',
+    '{"time":1950,"module":"runtime-metrics","level":40,"msg":"Long event-loop block","durationMs":1200,"httpRoutes":[{"route":"/v1/sessions/:id/inputs"},{"route":"/private?token=omit"}],"socketEvents":[{"event":"rpc-call"}]}',
     '[00:00:02.000] [Session launch] Phase timing {"phase":"presentation","operationId":"launch","durationMs":200}',
     '[00:00:02.010] [WARN] [Event loop] Freeze detected {"processRole":"session-host","operation":"agent_runtime_open","maxDelayMs":550}',
   ].join('\n'), { startMs: 1000, endMs: 2100, date: '1970-01-01' });
   assert.deepEqual(result.journeyPhases[0].freezes.map(({ processRole, operation, maxDelayMs }) => [processRole, operation, maxDelayMs]), [
     ['daemon', 'launch_custody', 501],
-    ['home', 'home_http', 1200],
+    ['home', 'home_http_and_socket', 1200],
   ]);
+  assert.deepEqual(result.journeyPhases[0].freezes[1].operations, ['HTTP /v1/sessions/:id/inputs', 'socket rpc-call']);
+  assert.ok(!JSON.stringify(result).includes('token=omit'));
 });

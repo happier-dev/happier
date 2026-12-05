@@ -1,4 +1,4 @@
-import { startEventLoopFreezeWatch } from '@/utils/diagnostics/eventLoopFreezeWatch';
+import { observeEventLoopOperation, startEventLoopFreezeWatch } from '@/utils/diagnostics/eventLoopFreezeWatch';
 
 import type { CommandHandler } from '../commandRegistry';
 
@@ -26,16 +26,17 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
   await runWithRunnerHomeTransport(async () => {
     const host = await startSessionHost({
       runSessionCommand: async (argv, launch) => {
-        const [{ dispatchCli }, { parseCliArgs }] = await Promise.all([
+        const [{ dispatchCli }, { parseCliArgs }] = await observeEventLoopOperation('runner_entry_load', () => Promise.all([
           import('@/cli/dispatch'),
           import('@/cli/parseArgs'),
-        ]);
+        ]));
         const { args, terminalRuntime } = parseCliArgs([...argv]);
         // The daemon already admitted this Session's Account and Machine: its command re-derives neither.
         let credentials: Awaited<ReturnType<typeof credentialHold.resolve>> | null = null;
         if (launch.account) {
           try {
-            credentials = await credentialHold.resolve(launch.account);
+            const account = launch.account;
+            credentials = await observeEventLoopOperation('runner_account_admission', () => credentialHold.resolve(account));
           } catch (error) {
             // A Session admitted for another Account than the one signed in here: end it with its typed cause.
             const { reportSessionRunnerFailure } = await import('@/cli/resolveSessionRunnerFailureExitCode');
@@ -55,10 +56,10 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
       readTrustedCaller: readPublishedDaemonProcessBirth,
       // Held for a Session about to be created (New Session intent): prepare what that Session's
       // command runs before it arrives.
-      preloadSessionRunner: async () => {
+      preloadSessionRunner: () => observeEventLoopOperation('runner_preload', async () => {
         const { preloadSessionRunner } = await import('@/agent/runtime/lifecycle/sessionRunnerPreload');
         await preloadSessionRunner();
-      },
+      }),
     });
     process.stdout.write(`${SESSION_HOST_READY_LINE} ${process.pid}\n`);
     await host.whenEnded;
