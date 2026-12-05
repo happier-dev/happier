@@ -6,7 +6,7 @@ import { useDeploymentAccountController } from '@/components/projects/deployment
 import { useDeploymentCollection, useDeploymentDomainPage } from '@/components/projects/deployments/useDeploymentReads';
 import { resolveAutomationRunDetailAccountMaterial } from '@/sync/domains/automations/automationRunDetailInspection';
 import { retainAutomationDefinitionDetailsDemand } from '@/sync/domains/automations/automationReadDemand';
-import { readHealthCheckMonitorPlacementEditSeed, readPluginEventAutomationPrivateDetail, type PluginEventAutomationStoredContentAccess } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
+import { readHealthCheckMonitorPlacementEditSeed, readPluginEventAutomationPrivateDetail, type HealthCheckMonitorPlacementEditSeed, type PluginEventAutomationPrivateDetail, type PluginEventAutomationStoredContentAccess } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { isPluginEventAutomationTrigger, type AutomationDefinition } from '@/sync/domains/automations/automationTypes';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { resolvePluginLocalizedText } from '@/sync/domains/plugins/ui/i18n';
@@ -26,6 +26,13 @@ export const CONFIGURED_CHECK_DEFINITION_LOADING: ConfiguredCheckDefinitionFacts
 const UNAVAILABLE: ConfiguredCheckDefinitionFacts = Object.freeze({ kind: 'unavailable' });
 const NO_DOMAINS = Object.freeze([]);
 export type ConfiguredCheckSelection = Readonly<{ automationId: string; triggerId: string }>;
+type ConfiguredCheckSource = Readonly<{
+    key: string;
+    home: Extract<HealthCheckMonitorPlacementEditSeed, { placement: 'home' }> | null;
+    source: PluginEventAutomationPrivateDetail['storedDefinition'] | null;
+    observation: NonNullable<PluginEventAutomationPrivateDetail['trigger']['observation']> | null;
+    loading: boolean;
+}>;
 type DefinitionRead =
     | Readonly<{ kind: 'available' | 'missing' }>
     | Readonly<{ kind: 'unavailable'; reason: Readonly<{ code: string; status?: number; failureCause?: HappyError['failureCause'] }> }>;
@@ -108,7 +115,7 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
     }, [lifetime, needsPrivateContent]);
     const sources = React.useMemo(() => {
         if (!presented || read?.kind !== 'available' || !lifetime?.isCurrent()) return [];
-        return automations.flatMap(definition => definition.triggers.flatMap(trigger => {
+        return automations.flatMap(definition => definition.triggers.flatMap<ConfiguredCheckSource>(trigger => {
             if (!isPluginEventAutomationTrigger(trigger)) return [];
             const key = configuredCheckDefinitionKey(definition.id, trigger.id);
             if (isHomeMonitorEventSourceV1(trigger)) {
