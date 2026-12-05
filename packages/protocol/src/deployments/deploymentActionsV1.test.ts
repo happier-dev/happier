@@ -643,13 +643,14 @@ describe('Domain admitted child transport', () => {
 
 describe('exact preview list demand', () => {
   it('preserves exact receipt filters in the existing list GET', () => {
-    const input = { serverId: 'home', environmentId: 'environment', state: 'failed', actorAccountId: 'account', operation: 'rollback' };
+    const input = { serverId: 'home', environmentId: 'environment', state: 'failed', actorAccountId: 'account', operation: 'rollback', orderBy: 'settledAt' };
     const request = bindHomeDomainHttpRequestV1({ transport: { method: 'GET', path: '/v1/deployments/environments/:environmentId/deployments' },
       inputSchema: DeploymentActionInputSchemasV1['deployments.receipts.list'], input });
     const url = new URL(request.path, 'https://home.test');
     expect(url.pathname).toBe('/v1/deployments/environments/environment/deployments');
-    expect(Object.fromEntries(url.searchParams)).toMatchObject({ state: 'failed', actorAccountId: 'account', operation: 'rollback' });
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({ state: 'failed', actorAccountId: 'account', operation: 'rollback', orderBy: 'settledAt' });
     expect(DeploymentActionInputSchemasV1['deployments.receipts.list'].safeParse({ ...input, operation: 'unknown' }).success).toBe(false);
+    expect(DeploymentActionInputSchemasV1['deployments.receipts.list'].safeParse({ ...input, orderBy: 'unknown' }).success).toBe(false);
   });
 
   it('carries the exact template Environment selector through the existing list GET without PR ids', () => {

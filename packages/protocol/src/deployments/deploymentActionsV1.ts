@@ -772,6 +772,7 @@ export const DeploymentReceiptListInputV1Schema = lazyZodSchema(() => z.strictOb
   requestedAtFromMs: z.optional(DeploymentTimestampV1Schema),
   requestedAtToMs: z.optional(DeploymentTimestampV1Schema),
   operation: z.optional(DeploymentReceiptMetadataV1Schema.shape.operation),
+  orderBy: z.optional(z.enum(['requestedAt', 'settledAt'])),
   inProgressOnly: z.optional(z.literal(true)),
   attemptsOnly: z.optional(z.literal(true)),
   cursor: ProjectSourcesListInputV1Schema.shape.cursor, limit: ProjectSourcesListInputV1Schema.shape.limit,

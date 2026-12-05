@@ -895,7 +895,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
 
 /** One exact teardown retry or one newest-first history window, without private content. */
 export async function listDeploymentReceiptsInTx(tx: Tx, actorAccountId: string,
-    input: DeploymentReceiptListInputV1 & Readonly<{ orderBy?: 'requestedAt' | 'settledAt' }>,
+    input: DeploymentReceiptListInputV1,
     authentication: DeploymentAuthentication = {},
     acceptedRead?: AcceptedDeploymentRead,
 ) {

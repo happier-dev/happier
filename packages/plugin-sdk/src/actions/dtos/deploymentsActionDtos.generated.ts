@@ -961,6 +961,7 @@ export type DeploymentsActionInputById = {
         requestedAtFromMs?: number | undefined;
         requestedAtToMs?: number | undefined;
         operation?: 'deploy' | 'promote' | 'rollback' | 'teardown' | undefined;
+        orderBy?: 'requestedAt' | 'settledAt' | undefined;
         inProgressOnly?: true | undefined;
         attemptsOnly?: true | undefined;
         cursor?: string | undefined;
