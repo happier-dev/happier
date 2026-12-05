@@ -5,6 +5,8 @@ import type { Fastify } from '@/app/api/types';
 import { isServerFeatureEnabledForRequest } from '@/app/features/catalog/serverFeatureGate';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { resolveLimitTable } from './accountLimits';
+import { readVoicePacksConfig } from '@/app/voice/voicePacksConfig';
+import { readBackupVaultConfig } from './backupVaultConfig';
 
 const PublicPlansResponseSchema = z.object({
     v: z.literal(1),
@@ -16,13 +18,11 @@ const PublicPlansResponseSchema = z.object({
         hostedAnalyticsEventsPerMonthPooled: z.optional(z.number()),
         seatPrices: z.array(PlanPriceV1Schema),
     })),
-    addOns: z.object({
-        extraManagedServer: z.object({ amountMinor: z.number(), interval: z.string(), currency: z.string(), unitsPerPack: z.number() }),
-        voicePack: z.object({ minutes: z.number(), amountMinor: z.number(), currency: z.string() }),
+    addOns: z.nullable(z.object({
+        extraManagedServer: z.nullable(z.object({ amountMinor: z.number(), interval: z.string(), currency: z.string(), unitsPerPack: z.number() })),
+        voicePack: z.nullable(z.object({ minutes: z.number(), amountMinor: z.number(), currency: z.string() })),
         backupVault: z.array(z.object({ storageGb: z.number(), amountMinor: z.number(), interval: z.string(), currency: z.string() })),
-        supporterPack: z.object({ minimumAmountMinor: z.number(), currency: z.string() }),
-        companySupporterPass: z.object({ amountMinor: z.number(), interval: z.string(), currency: z.string() }),
-    }),
+    })),
 });
 
 /** Public Cloud price catalog with the Home's current limits; never reads an Account. */
@@ -35,10 +35,10 @@ export function registerPublicPlansRoute(app: Fastify): void {
         const limits = resolveLimitTable(env);
         if (!limits.ok) return reply.code(404).send({ error: 'not_found' });
         const catalog = HAPPIER_CLOUD_PLANS_CATALOG_V1.config;
-        const plans = catalog.plans.map(({ id, name, prices, limits: catalogLimits }) => {
-            const configured = limits.plans.get(id);
-            return { id, name: configured?.name ?? name, limits: configured?.limits ?? catalogLimits,
-                prices: prices.map(({ interval, amountMinor, currency }) => ({ interval, amountMinor, currency })) };
+        const plans = [...limits.plans.values()].map(configured => {
+            const catalogPlan = catalog.plans.find(plan => plan.id === configured.id);
+            return { id: configured.id, name: configured.name, limits: configured.limits,
+                prices: catalogPlan?.prices.map(({ interval, amountMinor, currency }) => ({ interval, amountMinor, currency })) ?? [] };
         });
         const teams = limits.config?.teams && catalog.teams ? {
             freeSeats: limits.config.teams.freeSeats,
@@ -46,8 +46,20 @@ export function registerPublicPlansRoute(app: Fastify): void {
             hostedAnalyticsEventsPerMonthPooled: limits.config.teams.hostedAnalyticsEventsPerMonthPooled,
             seatPrices: catalog.teams.seatPrices.map(({ interval, amountMinor, currency }) => ({ interval, amountMinor, currency })),
         } : null;
+        const voiceConfig = readVoicePacksConfig(env);
+        const vaultConfig = readBackupVaultConfig(env);
+        const catalogAddOns = HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns;
+        const voicePack = voiceConfig.ok && voiceConfig.config?.packs.some(pack =>
+            pack.minutes === catalogAddOns.voicePack.minutes && pack.amountMinor === catalogAddOns.voicePack.amountMinor
+            && pack.currency === catalogAddOns.voicePack.currency)
+            && plans.some(plan => (plan.limits.voiceMinutesPerMonth ?? 0) > 0) ? catalogAddOns.voicePack : null;
+        const backupVault = vaultConfig.ok ? catalogAddOns.backupVault.filter(offer => vaultConfig.config?.tiers.some(tier =>
+            tier.storageBytes === offer.storageGb * 1_000_000_000 && tier.amountMinor === offer.amountMinor
+            && tier.currency === offer.currency)) : [];
+        const extraManagedServer = limits.config?.alwaysOn ? catalogAddOns.extraManagedServer : null;
+        const addOns = extraManagedServer || voicePack || backupVault.length > 0
+            ? { extraManagedServer, voicePack, backupVault } : null;
         reply.header('Cache-Control', 'public, max-age=3600, stale-while-revalidate=3600');
-        return reply.send({ v: 1, baseLimits: limits.base, graceDays: limits.graceDays, plans, teams,
-            addOns: HAPPIER_CLOUD_PLANS_CATALOG_V1.addOns });
+        return reply.send({ v: 1, baseLimits: limits.base, graceDays: limits.graceDays, plans, teams, addOns });
     });
 }

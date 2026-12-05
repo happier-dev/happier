@@ -36,3 +36,28 @@ it('serves code-owned prices with live Home limits to an anonymous caller, then 
         expect(disabled.statusCode).toBe(404);
     });
 });
+
+it('lists only configured paid plans and does not advertise unconfigured add-ons', async () => {
+    harness.resetEnv();
+    process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({
+        v: 1, graceDays: 30, plans: [HAPPIER_CLOUD_PLANS_CATALOG_V1.config.plans[0]],
+        teams: null, supporter: null,
+    });
+    await withAuthenticatedTestApp(registerPublicPlansRoute, async app => {
+        const response = await app.inject({ method: 'GET', url: '/v1/plans' });
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toMatchObject({ plans: [{ id: 'lite', prices: [{ amountMinor: 299 }] }],
+            teams: null, addOns: null });
+    });
+});
+
+it('shows only base limits when no paid plan is configured', async () => {
+    harness.resetEnv();
+    process.env.HAPPIER_SESSION_PINS__MAX = '40';
+    process.env.HAPPIER_PLANS__CONFIG = JSON.stringify({ v: 1, graceDays: 0, plans: [], teams: null, supporter: null });
+    await withAuthenticatedTestApp(registerPublicPlansRoute, async app => {
+        const response = await app.inject({ method: 'GET', url: '/v1/plans' });
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toMatchObject({ baseLimits: { pinnedSessions: 40 }, plans: [], teams: null, addOns: null });
+    });
+});
