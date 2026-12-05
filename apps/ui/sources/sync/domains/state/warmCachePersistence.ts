@@ -11,6 +11,7 @@ import { PrimaryTurnStatusV1Schema, SessionRuntimeIssueV1Schema } from '@happier
 import { SessionAccessAccountSummaryV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessPrincipalV1';
 import { SessionEffectiveAccessV1Schema } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { SessionViewerProjectionV1Schema } from '@happier-dev/protocol/sessions/personal/viewer';
+import { SessionAwarenessOriginV1Schema } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { SessionWorkspaceLocationV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { SessionOwnerCompatibilityViewV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionAgentActivityHeadlineV1Schema } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
@@ -36,7 +37,7 @@ import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storage
 import { prepareWarmCacheEncryptionKey, readResolvedWarmCacheEncryptionKey } from './warmCacheEncryptionKey';
 import { SESSION_CONTENT_AVAILABILITIES } from '@/sync/domains/session/encryptedContentAvailability';
 import { MachineLockedReasonSchema } from './storageTypes';
-import { subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
+import { homeAccountCredentialScope, subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
 import { normalizePluginUiProjection, resolvePluginUiProjectionPlatform, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { preparePluginUiProjectionOrigins } from '@/sync/domains/plugins/ui/projectionOrigins';
 import type { PluginUiPlatformV1 } from '@happier-dev/protocol/plugins/ui';
@@ -252,9 +253,9 @@ function getWarmCacheStorage(): MMKV | null {
 const SESSION_LIST_WARM_CACHE_PREFIX = 'session-list-warm-cache-v1';
 /**
  * The Home/Account-qualified last-known strict-query memberships: Session ids per corpus
- * (`buildSessionListQueryKey`), never rows. Rows stay owned by the session-list family above, so
- * an id whose row this device no longer holds renders nothing. A restored membership is last-known
- * and never a complete answer. Like the plugin UI family, no build ever wrote it into the legacy
+ * (`buildSessionListQueryKey`). Ordinary memberships point at the Session-list display cache above.
+ * An exhaustive Follow membership additionally carries its materialized projection and feed cursor.
+ * That projection stays opaque until the query owner can reconcile it. No build wrote this family into the legacy
  * shared plaintext instance, so it is absent from the purge list.
  */
 const SESSION_LIST_QUERY_WARM_CACHE_PREFIX = 'session-list-query-warm-cache-v1';
@@ -307,13 +308,22 @@ export function saveArtifactInventoryWarmCache(serverId: string, accountId: stri
 }
 
 subscribeHomeCredentialMutations(event => {
-    if (event.kind !== 'credentials_removed') return;
-    const prefix = `${ARTIFACT_INVENTORY_WARM_CACHE_PREFIX}:${event.serverId}:`;
+    if (event.kind === 'credentials_set') {
+        const previous = homeAccountCredentialScope(event.serverId, event.previousCredentials?.token);
+        const next = homeAccountCredentialScope(event.serverId, event.credentials?.token);
+        if (previous && next && previous.accountId !== next.accountId) {
+            const key = buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, previous.serverId, previous.accountId);
+            if (key) forgetScopedRecord(key);
+        }
+        return;
+    }
+    const prefixes = [ARTIFACT_INVENTORY_WARM_CACHE_PREFIX, SESSION_LIST_QUERY_WARM_CACHE_PREFIX]
+        .map(prefix => `${prefix}:${event.serverId}:`);
     const storage = getWarmCacheStorage();
     const storedKeys = attemptWarmCacheStorage('enumerate', () => storage?.getAllKeys() ?? []);
     const keys = new Set([...warmCacheSavedValueByKey.keys(), ...(storedKeys.ok ? storedKeys.value : [])]);
     for (const key of keys) {
-        if (!key.startsWith(prefix)) continue;
+        if (!prefixes.some(prefix => key.startsWith(prefix))) continue;
         forgetScopedRecord(key);
     }
 });
@@ -661,10 +671,23 @@ export function saveWorkBoardSummariesWarmCache(
     saveScopedRecord(buildScopedKey(WORK_BOARD_SUMMARIES_WARM_CACHE_PREFIX, serverId, accountId), value);
 }
 
+export const SessionListQueryCoverageRowsSchema = z.array(z.intersection(SessionListCacheEntryV1Schema, z.object({
+    origin: z.optional(SessionAwarenessOriginV1Schema),
+})));
+
 export const SessionListQueryMembershipCacheEntryV1Schema = z.object({
     /** The exact Home identifier the corpus was read under (the query key embeds the same one). */
     serverId: z.string().check(z.minLength(1)),
     sessionIds: z.array(z.string().check(z.minLength(1))),
+    coverage: z.optional(z.object({
+        cursor: z.string().check(z.regex(/^\d+$/)),
+        changesFloor: z.number().check(z.int(), z.nonnegative()),
+        binding: z.string(),
+        projection: z.discriminatedUnion('t', [
+            z.object({ t: z.literal('encrypted'), c: z.string() }),
+            z.object({ t: z.literal('plain'), v: z.string() }),
+        ]),
+    })),
 });
 
 export type SessionListQueryMembershipCacheEntryV1 = z.infer<typeof SessionListQueryMembershipCacheEntryV1Schema>;
@@ -930,7 +953,20 @@ export function saveSessionListQueryMembershipWarmCacheEntries(
     accountId: string | null | undefined,
     entries: Record<string, SessionListQueryMembershipCacheEntryV1>,
 ): void {
-    saveScopedRecord(buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, serverId, accountId), entries);
+    const key = buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, serverId, accountId);
+    const previous = loadSessionListQueryMembershipWarmCacheEntries(serverId, accountId);
+    const covered = Object.fromEntries(Object.entries(previous).filter(([, entry]) => entry.coverage));
+    saveScopedRecord(key, { ...entries, ...covered });
+}
+
+export function saveCoveredSessionListQueryWarmCacheEntry(
+    serverId: string, accountId: string, queryKey: string, entry: SessionListQueryMembershipCacheEntryV1 | null,
+): void {
+    const key = buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, serverId, accountId);
+    const entries = { ...loadSessionListQueryMembershipWarmCacheEntries(serverId, accountId) };
+    if (entry) entries[queryKey] = entry;
+    else delete entries[queryKey];
+    saveScopedRecord(key, entries);
 }
 
 export function loadMachineDisplayWarmCacheEntries(serverId: string | null | undefined, accountId: string | null | undefined): Record<string, MachineDisplayCacheEntryV1> {

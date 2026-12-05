@@ -407,6 +407,14 @@ consumer demands fresh detail; list visibility is distinct from transcript
 visibility and human presence. Explicit metadata inventories and owner operations
 retain their scoped acquisition semantics.
 
+The private Account Follow receiver needs offscreen candidates even when the
+Activity surface is closed. After a complete read against a Home that supports
+the candidate selector, the existing Session-list warm cache retains the
+Account-scoped rows with their Changes cursor and pruning floor. Encrypted
+rows are stored as ciphertext. The receiver reconciles newer Changes and exact
+Session access before publishing retained membership. An unknown or pruned
+window triggers a fresh candidate read. The visible list keeps its own page demand.
+
 Unopened row identities reserve their existing avatar, title and path slots with
 still placeholders. Metadata absence alone does not start a presentation clock:
 demand may legitimately remain absent while the list projection is retained.

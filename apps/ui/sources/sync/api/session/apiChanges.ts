@@ -93,7 +93,7 @@ export async function fetchChanges(params: {
 export async function fetchCurrentChangesCursor(params: {
     credentials: AuthCredentials;
     request?: ServerFetch;
-}): Promise<{ status: 'ok'; cursor: string } | { status: 'error' }> {
+}): Promise<{ status: 'ok'; cursor: string; changesFloor: number } | { status: 'error' }> {
     let response: Response;
     try {
         response = await (params.request ?? serverFetch)(
@@ -120,7 +120,7 @@ export async function fetchCurrentChangesCursor(params: {
         if (!parsed.success) {
             return { status: 'error' };
         }
-        return { status: 'ok', cursor: String(parsed.data.cursor) };
+        return { status: 'ok', cursor: String(parsed.data.cursor), changesFloor: parsed.data.changesFloor };
     } catch {
         return { status: 'error' };
     }

@@ -161,12 +161,12 @@ describe('apiChanges', () => {
         expect(global.fetch).toHaveBeenCalledWith('https://api.test.com/v2/changes?after=0&limit=500', expect.any(Object));
     });
 
-    it('returns the current cursor from /v2/cursor', async () => {
+    it('returns the current cursor and pruning floor from /v2/cursor', async () => {
         endpointFetch.mockResolvedValue(okJson({ cursor: 42, changesFloor: 7 }));
 
         const res = await fetchCurrentChangesCursor({ credentials });
 
-        expect(res).toEqual({ status: 'ok', cursor: '42' });
+        expect(res).toEqual({ status: 'ok', cursor: '42', changesFloor: 7 });
         expect(global.fetch).toHaveBeenCalledWith('https://api.test.com/v2/cursor', expect.any(Object));
         const calls = (global.fetch as unknown as ReturnType<typeof vi.fn>).mock.calls;
         const call = calls.find(([input]) => String(input) === 'https://api.test.com/v2/cursor');

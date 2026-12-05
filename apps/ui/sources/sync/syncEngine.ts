@@ -306,13 +306,17 @@ import {
     clearWarmCacheAccountScope,
     loadMachineDisplayWarmCacheEntries,
     loadSessionListWarmCacheEntries,
+    loadSessionListQueryMembershipWarmCacheEntries,
     peekSessionListWarmCacheEntries,
     preparePluginUiProjectionWarmCacheEntries,
     resolveWarmCacheAccountScope,
+    saveCoveredSessionListQueryWarmCacheEntry,
+    SessionListQueryCoverageRowsSchema,
     setWarmCacheAccountScope,
 } from './domains/state/warmCachePersistence';
 import {
     buildSessionListCacheEntriesFromRenderables,
+    buildSessionListCacheEntryFromRenderable,
     buildSessionListRenderableFromCacheEntry,
 } from './domains/state/warmCacheAdapters';
 import { buildMachineDisplayCacheEntryFromRenderable, readWarmMachineDisplays } from './domains/state/machineDisplayWarmCacheAdapters';
@@ -744,7 +748,8 @@ import {
 } from './runtime/sessionRealtimeTranscriptConsumers';
 import { resolveSessionMessageRouteId } from '@happier-dev/session-core/messages';
 import { isSessionMessageRevisionHeld } from '@happier-dev/session-core/transcript';
-import type { SessionListQueryPageRequest } from './domains/session/listing/sessionListQueryController';
+import type { CompleteSessionListQueryCoverage, SessionListQueryPageRequest } from './domains/session/listing/sessionListQueryController';
+import { resolveSessionListQueryRowMembership } from './domains/session/listing/sessionListQuerySelection';
 import { readMachineControlTargetForSession } from '@/sync/ops/sessionMachineTarget';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from './domains/session/readSessionOwnerMetadataView';
 import { buildSessionOwnerMetadataUnavailableShell, projectSessionLayout1OwnerMetadata, readSessionLayout1OwnerMetadata } from './engine/sessions/readSessionLayout1OwnerProjection';
@@ -752,7 +757,7 @@ import { fetchAndApplySessionById, isSessionTeamAuthenticationRefusalCode } from
 import { buildSessionListQueryRequestBody, fetchSessionListPageCompat, looksLikeCurrentV2SessionNotFound404 } from './engine/sessions/sessionHttpCompat';
 import { HOME_PERSONAL_SESSION_LIST_QUERY, readOrdinaryPart, SessionListPageOneRead } from './engine/sessions/sessionListPageOneRead';
 import { readSessionListQueryReadEpoch } from './domains/session/listing/sessionListQueryInvalidation';
-import { SESSION_LIST_PAGE_DEFAULT_LIMIT, supportsSessionListOrdinaryPageV1 } from '@happier-dev/protocol/sessions/listing/query';
+import { SESSION_LIST_PAGE_DEFAULT_LIMIT, supportsSessionListOrdinaryPageV1, type SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 import { getForkedTranscriptSnapshotCached, readForkedTranscriptLineage } from './domains/sessionFork/forkedTranscriptSnapshot';
 import {
     computeForkedTranscriptHasMoreOlder,
@@ -8151,6 +8156,130 @@ class Sync {
         return this.startSessionListPageOneRead({ target, credentials, request, takenBy: 'query', limit,
             source: page.source });
     }
+
+    public openCompleteSessionListQueryCoverage = async (
+        serverId: string,
+        accountId: string,
+        input: Readonly<{ query: SessionListQueryV1; queryKey: string; restore: boolean; signal: AbortSignal }>,
+    ): Promise<CompleteSessionListQueryCoverage | null> => {
+        if (!await this.awaitBootstrapForegroundAcquisition()) return null;
+        const target = this.getAppliedTransportTarget();
+        const credentials = this.credentials;
+        const encryption = this.encryption;
+        if (this.embedSessionScope || !target || !credentials || this.serverID !== accountId
+            || !areServerProfileIdentifiersEquivalent(target.serverId, serverId)) return null;
+        const isCurrent = () => !input.signal.aborted && this.isAppliedTransportTargetCurrent(target)
+            && credentials === this.credentials && encryption === this.encryption && accountId === this.serverID;
+        const requestOnHome = this.createAppliedTransportRequest(target);
+        const request: ServerFetch = (path, init, options) => requestOnHome(path, { ...init, signal: input.signal }, options);
+        const binding = resolveAuthCredentialsScopeKey(credentials);
+        const retained = input.restore ? loadSessionListQueryMembershipWarmCacheEntries(serverId, accountId)[input.queryKey] : null;
+        const fresh = await fetchCurrentChangesCursor({ credentials, request });
+        if (!isCurrent()) return null;
+        if (fresh.status !== 'ok') {
+            if (retained?.coverage?.binding === binding) throw new Error('Session query Changes frontier could not be read');
+            return null;
+        }
+        // Pruning can widen the Home's candidate window even when this particular cursor
+        // survives. Read a new baseline before querying whenever that input changes.
+        let sessionIds: string[] | undefined;
+        let cursor = fresh.cursor;
+        if (retained?.coverage?.binding === binding && retained.coverage.changesFloor === fresh.changesFloor
+            && Number(retained.coverage.cursor) >= fresh.changesFloor && Number(retained.coverage.cursor) <= Number(fresh.cursor)) {
+            const { coverage } = retained;
+            let projection: unknown;
+            try {
+                projection = coverage.projection.t === 'plain'
+                    ? JSON.parse(coverage.projection.v) : await encryption?.decryptRaw(coverage.projection.c);
+            } catch {
+                log.log('[session-list] Complete query warm-cache projection could not be opened');
+            }
+            const parsed = SessionListQueryCoverageRowsSchema.safeParse(projection);
+            if (parsed.success && parsed.data.length === retained.sessionIds.length
+                && parsed.data.every((row, i) => row.sessionId === retained.sessionIds[i]
+                    && (coverage.projection.t === 'encrypted' || row.encryptionMode === 'plain'))) {
+                const changes = new Map<string, number>();
+                let gap = false;
+                const fence = captureSessionListRetirementFence();
+                const result = await runSocketReconnectCatchUpViaChanges({
+                    credentials, accountId, afterCursor: coverage.cursor, changesPageLimit: this.syncTuning.changesPageLimit,
+                    fetchChanges: async (params) => gap || !isCurrent() ? { status: 'error' }
+                        : fetchChanges({ ...params, request, serverId }),
+                    snapshotRefresh: async () => { gap = true; return { status: 'error' }; },
+                    onCursorContractAnomaly: () => { gap = true; },
+                    planContext: { isSessionListMember: () => true },
+                    applyPlanned: async plan => {
+                        // A share addresses an individual Session. General governance, rule or
+                        // unclassified changes can move the selection without naming every row.
+                        const nonShare = plan.changes.filter(change => change.kind !== 'share');
+                        const membershipPlan = nonShare.length === plan.changes.length ? plan
+                            : planSyncActionsFromChanges(nonShare, { isSessionListMember: () => true, afterCursor: plan.afterCursor });
+                        if (plannedChangesAffectSessionListQuery(membershipPlan) === true || plan.unsupportedChanges.length > 0) gap = true;
+                        for (const change of plan.changes) {
+                            if (change.kind === 'session' || change.kind === 'share') changes.set(change.entityId, change.cursor);
+                        }
+                    },
+                });
+                if (!isCurrent()) return null;
+                if (result.status !== 'ok' && !gap) throw new Error('Session query Changes could not be read');
+                if (!gap && result.status === 'ok' && Number(result.nextCursor) >= Number(fresh.cursor)) {
+                    await this.refreshListedSessionRows(serverId, [...changes.keys()], changes);
+                    if (!isCurrent()) return null;
+                    const state = storage.getState();
+                    const rows = state.sessionListRowsByServerId[serverId] ?? {};
+                    const unchanged = parsed.data.filter(row => !changes.has(row.sessionId)
+                        && !wasSessionRetiredSinceFence(fence, serverId, row.sessionId));
+                    const changed = [...changes.keys()].filter(sessionId => {
+                        const row = rows[sessionId];
+                        if (!row) return false;
+                        const facts = readSessionListRowPlacementFacts(row);
+                        if (!facts) gap = true;
+                        return facts !== null && resolveSessionListQueryRowMembership(input.query, facts) === true;
+                    });
+                    if (!gap) {
+                        state.applyServerScopedSessionListRows(serverId, unchanged.filter(row => !rows[row.sessionId])
+                            .map(row => ({ ...buildSessionListRenderableFromCacheEntry(row), origin: row.origin })),
+                        { source: 'rowOnly', mode: 'append' });
+                        sessionIds = [...unchanged.map(row => row.sessionId), ...changed];
+                        cursor = result.nextCursor;
+                        if (changes.size === 0 && sessionIds.length === retained.sessionIds.length) {
+                            const nextCursor = cursor;
+                            return { sessionIds, save: async () => {
+                                if (nextCursor !== coverage.cursor && isCurrent()) {
+                                    saveCoveredSessionListQueryWarmCacheEntry(serverId, accountId, input.queryKey,
+                                        { ...retained, coverage: { ...coverage, cursor: nextCursor } });
+                                }
+                            } };
+                        }
+                    }
+                }
+            }
+        }
+        if (input.restore && retained && !sessionIds) {
+            saveCoveredSessionListQueryWarmCacheEntry(serverId, accountId, input.queryKey, null);
+        }
+        if (!isCurrent()) return null;
+        const checkpoint = cursor;
+        return { sessionIds, save: async (ids) => {
+            try {
+                if (!isCurrent()) return;
+                const rows = storage.getState().sessionListRowsByServerId[serverId] ?? {};
+                const entries = [];
+                for (const id of ids) {
+                    const row = rows[id];
+                    if (!row) return;
+                    entries.push({ ...buildSessionListCacheEntryFromRenderable(row), origin: row.origin });
+                }
+                const projection = encryption ? { t: 'encrypted' as const, c: await encryption.encryptRaw(entries) }
+                    : entries.every(row => row.encryptionMode === 'plain') ? { t: 'plain' as const, v: JSON.stringify(entries) } : null;
+                if (projection && isCurrent()) saveCoveredSessionListQueryWarmCacheEntry(serverId, accountId, input.queryKey, {
+                    serverId, sessionIds: [...ids], coverage: { binding, cursor: checkpoint, changesFloor: fresh.changesFloor, projection },
+                });
+            } catch {
+                log.log('[session-list] Complete query warm-cache projection could not be saved');
+            }
+        } };
+    };
 
     public fetchSessionListQueryPage = async (
         serverIdRaw: string,

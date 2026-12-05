@@ -2520,6 +2520,8 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             let next: Record<string, SessionListQueryMembership | undefined> | null = null;
             const persisted = loadSessionListQueryMembershipWarmCacheEntries(serverId, accountId);
             for (const [queryKey, entry] of Object.entries(persisted)) {
+                // Covered corpora are published by the query owner only after Changes catch-up.
+                if (entry.coverage) continue;
                 if (state.sessionListQueryMembershipByKey[queryKey]) continue;
                 if (!areServerProfileIdentifiersEquivalent(entry.serverId, serverId)) continue;
                 next ??= { ...state.sessionListQueryMembershipByKey };

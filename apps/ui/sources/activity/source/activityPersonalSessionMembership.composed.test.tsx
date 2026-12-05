@@ -6,6 +6,7 @@ import type { FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/f
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { decodeV2SessionListCursorV1, encodeV2SessionListCursorV1 } from '@happier-dev/protocol/sessions/listing/cursor';
 import { SESSION_LIST_PAGE_DEFAULT_LIMIT, SESSION_LIST_PAGE_MAX_LIMIT, SessionListQueryV1Schema } from '@happier-dev/protocol/sessions/listing/query';
+import { V2SessionByIdNotFoundSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -674,6 +675,8 @@ it('batches the cold Follow candidate census on a 665-Machine Home and stays qui
 });
 
 it.each([false, true])('reads only supported Follow candidates before opening Activity (capable Home: %s)', async (capableHome) => {
+    const warmCache = await import('@/sync/domains/state/warmCachePersistence');
+    await warmCache.prepareWarmCacheStorage();
     const serverId = await homes.addHome({ name: 'Census Home', serverUrl, accountId: 'alice', currentAccount: true });
     const features = createRootLayoutFeaturesResponse();
     expect(tryWriteServerEnabledBitInPlace(features, 'sessions.filteredListing', true)).toBe(true);
@@ -692,14 +695,20 @@ it.each([false, true])('reads only supported Follow candidates before opening Ac
     const emptySessionPage = { sessions: [], hasNext: false, nextCursor: null };
     homes.answer(serverId, '/v2/sessions', { body: emptySessionPage });
     homes.answer(serverId, '/v2/sessions/active', { body: emptySessionPage });
-    homes.answer(serverId, '/v2/cursor', { body: { cursor: 0, changesFloor: 0 } });
-    homes.answer(serverId, '/v2/changes', { body: { changes: [], nextCursor: 0 } });
-    const candidates = [rows[0]!, rows.at(-1)!];
+    let changePage: { changes: ChangeEntry[]; nextCursor: number } = { changes: [], nextCursor: 0 };
+    let changesFloor = 0;
+    homes.answer(serverId, '/v2/cursor', { select: () => ({ body: { cursor: changePage.nextCursor, changesFloor } }) });
+    homes.answer(serverId, '/v2/changes', { select: (_input, request) => ({
+        body: Number(new URL(request.url).searchParams.get('after')) < changePage.nextCursor
+            ? changePage : { changes: [], nextCursor: changePage.nextCursor },
+    }) });
+    const candidates = [rows[0]!, rows.at(-2)!, rows.at(-1)!];
     homes.answer(serverId, '/v2/sessions/query', { select: input => {
         const query = SessionListQueryV1Schema.parse(input);
         const narrowed = (input as { accountFollowCandidates?: true }).accountFollowCandidates === true;
         if (narrowed && !capableHome) throw new Error('Older strict endpoint received an unsupported selector');
-        const corpus = query.scope === 'all_accessible' && query.storage !== 'archived' ? narrowed ? candidates : rows : [];
+        const corpus = query.scope === 'all_accessible' && query.storage !== 'archived'
+            ? (narrowed ? candidates : rows).filter(row => row.archivedAt == null) : [];
         const previousId = query.cursor ? decodeV2SessionListCursorV1(query.cursor) : null;
         const offset = previousId ? corpus.findIndex(row => row.id === previousId) + 1 : 0;
         const page = corpus.slice(offset, offset + (query.limit ?? SESSION_LIST_PAGE_DEFAULT_LIMIT));
@@ -715,9 +724,17 @@ it.each([false, true])('reads only supported Follow candidates before opening Ac
     }] } });
     homes.answer(serverId, '/v2/account/session-follow-preferences', { body: { assigned: false, direct: false, team: false, group: false } });
     homes.answer(serverId, mutePath, { body: { scopes: [] } });
+    const batchIds: string[] = [];
+    const request = createSessionReadBatchFetchBoundary(homes.request);
     restored = await restoreServerAccountForTest({ serverUrl, accountId: 'alice',
         credentials: { token: createAccountTokenForTests('alice', { currentAccount: true }) },
-        configureSocket: configureConnectedServerSocketBoundary, request: createSessionReadBatchFetchBoundary(homes.request) });
+        configureSocket: configureConnectedServerSocketBoundary,
+        request: async (url, init) => {
+            if (new URL(String(url)).pathname === '/v2/sessions/read-batch' && init?.method === 'POST') {
+                batchIds.push(...SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init.body))).sessionIds);
+            }
+            return request(url, init);
+        } });
     await vi.waitFor(() => expect(getStorage().getState().isDataReady).toBe(true));
     const mount = () => renderHook(() => useActivityPersonalSessionMembership(), {
         wrapper: ({ children }) => <ActivityPersonalSessionMembershipProvider enabled>{children}</ActivityPersonalSessionMembershipProvider>,
@@ -729,11 +746,67 @@ it.each([false, true])('reads only supported Follow candidates before opening Ac
     await vi.waitFor(() => expect(first.getCurrent().ruleSessionMembershipByServerId?.[serverId]).toEqual(expected), { timeout: 10_000 });
     const coldReads = candidateReads();
     expect(coldReads).toBe(Math.ceil(expected.length / SESSION_LIST_PAGE_MAX_LIMIT));
+    if (capableHome) {
+        await vi.waitFor(() => expect(Object.values(warmCache.loadSessionListQueryMembershipWarmCacheEntries(serverId, 'alice')))
+            .toContainEqual(expect.objectContaining({ sessionIds: expected, coverage: expect.objectContaining({ cursor: '0' }) })));
+    }
     await first.unmount();
 
     // Activity opens again on the same device and Account, with nothing changed on the Home.
     const second = await mount();
     await vi.waitFor(() => expect(second.getCurrent().ruleSessionMembershipByServerId?.[serverId]).toEqual(expected), { timeout: 10_000 });
     expect(candidateReads() - coldReads).toBe(0);
+    if (!capableHome) {
+        await second.unmount();
+        return;
+    }
+
+    const { disconnectActiveServerConnection, restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+    const credentials = restored.credentials;
+    await act(async () => disconnectActiveServerConnection());
     await second.unmount();
+
+    batchIds.length = 0;
+    await restoreConnectionToActiveServer(credentials);
+    const unchanged = await mount();
+    await vi.waitFor(() => expect(unchanged.getCurrent().ruleSessionMembershipByServerId?.[serverId]).toEqual(expected));
+    expect(candidateReads() - coldReads).toBe(0);
+    expect(batchIds).toEqual([]);
+    await act(async () => disconnectActiveServerConnection());
+    await unchanged.unmount();
+
+    const archived = { ...candidates[1]!, archivedAt: Date.now() };
+    candidates[1] = archived;
+    const revoked = candidates.pop()!;
+    homes.answer(serverId, `/v2/sessions/${archived.id}`, { body: { session: archived } });
+    homes.answer(serverId, `/v2/sessions/${revoked.id}`, { status: 404,
+        body: V2SessionByIdNotFoundSchema.parse({ error: 'Session not found' }) });
+    changePage = { nextCursor: 2, changes: [
+        { kind: 'session', entityId: archived.id, cursor: 1, changedAt: archived.archivedAt,
+            hint: { archivedAt: archived.archivedAt, followReceiverAvailabilityChanged: true, followReceiverAvailabilityChangedAtCursor: 1 } },
+        { kind: 'share', entityId: revoked.id, cursor: 2, changedAt: archived.archivedAt },
+    ] };
+    batchIds.length = 0;
+    await restoreConnectionToActiveServer(credentials);
+    const returning = await mount();
+    await vi.waitFor(() => expect(returning.getCurrent().ruleSessionMembershipByServerId?.[serverId]).toEqual([candidates[0]!.id]));
+    expect(candidateReads() - coldReads).toBe(0);
+    expect([...new Set(batchIds)].sort()).toEqual([archived.id, revoked.id].sort());
+    expect(getStorage().getState().sessionListRowsByServerId[serverId]?.[revoked.id]).toBeUndefined();
+    await vi.waitFor(() => expect(Object.values(warmCache.loadSessionListQueryMembershipWarmCacheEntries(serverId, 'alice')))
+        .toContainEqual(expect.objectContaining({ sessionIds: [candidates[0]!.id], coverage: expect.objectContaining({ cursor: '2' }) })));
+    await act(async () => disconnectActiveServerConnection());
+    await returning.unmount();
+
+    // The Home can lose the rule's discovery window while this reader's cursor survives.
+    changesFloor = 1;
+    candidates.push(rows[1]!);
+    await restoreConnectionToActiveServer(credentials);
+    const pruned = await mount();
+    await vi.waitFor(() => expect(pruned.getCurrent().ruleSessionMembershipByServerId?.[serverId])
+        .toEqual([candidates[0]!.id, rows[1]!.id]));
+    expect(candidateReads() - coldReads).toBe(1);
+    await pruned.unmount();
+    await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId });
+    expect(warmCache.loadSessionListQueryMembershipWarmCacheEntries(serverId, 'alice')).toEqual({});
 });

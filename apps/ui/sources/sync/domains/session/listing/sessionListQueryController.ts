@@ -34,6 +34,11 @@ export type SessionListQueryMembership = Readonly<{
 
 export type SessionListRowPlacement = Readonly<{ sessionId: string; facts: SessionListRowPlacementFacts }>;
 
+export type CompleteSessionListQueryCoverage = Readonly<{
+    sessionIds?: readonly string[];
+    save(sessionIds: readonly string[]): Promise<void>;
+}>;
+
 export type SessionListQueryHomeState = Readonly<{
     requestedQueryKey: string;
     appliedQueryKey: string | null;
@@ -240,6 +245,12 @@ export function createSessionListQueryHomeController(params: Readonly<{
     serverId: string;
     fetchPage(request: SessionListQueryPageRequest): Promise<SessionListFetchResult>;
     readCorpusRevision?(): string;
+    openCompleteQueryCoverage?(input: Readonly<{
+        query: SessionListQueryV1;
+        queryKey: string;
+        restore: boolean;
+        signal: AbortSignal;
+    }>): Promise<CompleteSessionListQueryCoverage | null>;
     /**
      * Receives every change of the applied membership (`null` when access denial
      * withdraws it). The store is the rendered owner; this controller keeps only the
@@ -430,6 +441,25 @@ export function createSessionListQueryHomeController(params: Readonly<{
         let promise: Promise<void> | undefined;
         promise = (async () => {
             try {
+                const coverage = complete && plan.source.kind === 'query' && plan.membership === 'rowOnly'
+                    && requestInput.query.accountFollowCandidates === true && isSessionListQueryRowPlaceable(requestInput.query)
+                    ? await params.openCompleteQueryCoverage?.({
+                        query: requestInput.query,
+                        queryKey: requestQueryKey,
+                        restore: state.appliedQueryKey !== requestQueryKey,
+                        signal: abortController.signal,
+                    })
+                    : null;
+                if (!isRequestCurrent(requestRevision, abortController.signal)) return;
+                if (coverage?.sessionIds) {
+                    const addresses = appendAddresses([], serverId, coverage.sessionIds, state.addresses);
+                    publish({ ...state, addresses, appliedQueryKey: requestQueryKey, appliedSourceKind: 'query',
+                        nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+                        metadataUpgradeRequiredCount: 0, membershipUnavailableReason: undefined, selectionUnavailable: false,
+                        phase: 'ready', freshnessAt: now(), failureReason: null, failureCode: null, failedOperation: undefined });
+                    await coverage.save(addresses.map(address => address.sessionId));
+                    return;
+                }
                 const completePages: Pick<SessionListFetchResult, 'sessionIds' | 'isSessionCurrent'>[] = [];
                 const pageIds = new Set<string>();
                 let metadataUpgradeRequiredCount = 0;
@@ -560,6 +590,9 @@ export function createSessionListQueryHomeController(params: Readonly<{
                         failureCode: null,
                         failedOperation: undefined,
                     });
+                    if (coverage && metadataUpgradeRequiredCount === 0 && !membershipUnavailableReason && !selectionUnavailable) {
+                        await coverage.save(addresses.map(address => address.sessionId));
+                    }
                     return;
                 }
             } catch (error) {

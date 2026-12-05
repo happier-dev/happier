@@ -47,6 +47,7 @@ import {
     fetchSessionListQueryPageForHome,
     getSessionListQueryHomeAvailability,
     loadNextOrdinarySessionListPage,
+    openCompleteSessionListQueryCoverage,
     useAppliedSessionListQuerySocketOnline,
     readOrdinarySessionListHomeState,
     readSessionListQueryCorpusRevision,
@@ -534,6 +535,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
                     : createSessionListQueryHomeController({
                     serverId: home.serverId,
                     fetchPage: (page) => fetchSessionListQueryPageForHome(home.serverId, page),
+                    openCompleteQueryCoverage: (coverage) => openCompleteSessionListQueryCoverage(home.serverId, accountId, coverage),
                     readCorpusRevision: () => readSessionListQueryCorpusRevision(home.serverId),
                     // The store owns what the list shows; the controller commits each
                     // applied page under the exact Account it was read for.

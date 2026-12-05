@@ -5,7 +5,7 @@ import { socketPresentsHomeOnline } from '@/sync/api/session/socketStatusPresent
 import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 import { readHomeAccountReadRevision } from '@/sync/runtime/orchestration/homeAccountChange';
 import { sync } from '@/sync/sync';
-import { SESSION_LIST_PAGE_DEFAULT_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
+import { SESSION_LIST_PAGE_DEFAULT_LIMIT, type SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 import type { SessionListFetchResult } from '@/sync/engine/sessions/sessionSnapshot';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import {
@@ -248,6 +248,16 @@ async function readSessionListQueryPageForHome(
         return sync.fetchSessionListQueryPage(serverId, page);
     }
     return fetchConcurrentSessionListQueryPage(serverId, page);
+}
+
+export async function openCompleteSessionListQueryCoverage(serverId: string, accountId: string, input: Readonly<{
+    query: SessionListQueryV1;
+    queryKey: string;
+    restore: boolean;
+    signal: AbortSignal;
+}>) {
+    if (!isSyncOwnedOrdinarySessionListHome(serverId)) return null;
+    return sync.openCompleteSessionListQueryCoverage(serverId, accountId, input);
 }
 
 /**
