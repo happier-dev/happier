@@ -130,14 +130,14 @@ describe('Codex native paginated direct history (0.162.1 contract)', () => {
     f.params.remoteSessionId = thread;
     const db = openSqliteDatabaseSync(join(f.codexHome, 'thread_history_1.sqlite'));
     try {
-      db.exec('CREATE TABLE thread_items (thread_id TEXT, turn_id TEXT, item_id TEXT, created_at_ms INTEGER)');
-      entries.forEach((entry, i) => db.prepare('INSERT INTO thread_items VALUES (?, ?, ?, ?)')
-        .run(segment, entry.turnId, entry.item.id, Date.UTC(2026, 9, 5, 0, 55, 21 + i)));
+      db.exec('CREATE TABLE thread_items (thread_id TEXT, turn_id TEXT, item_id TEXT, created_at_ms INTEGER, rollout_ordinal INTEGER)');
+      entries.forEach((entry, i) => db.prepare('INSERT INTO thread_items VALUES (?, ?, ?, ?, ?)')
+        .run(segment, entry.turnId, entry.item.id, Date.UTC(2026, 9, 5, 0, 55, 21 + i), 3 + i));
     } finally { db.close(); }
     const sessions = join(f.codexHome, 'sessions');
     await mkdir(sessions);
     await writeFile(join(sessions, `rollout-2026-10-05T01-54-18-${thread}_${segment}.jsonl`),
-      paginatedLine(0, 'session_meta', { id: thread, history_mode: 'paginated',
+      paginatedLine(2, 'session_meta', { id: thread, history_mode: 'paginated',
         history_base: { thread_id: thread, end_byte_offset: 200, end_ordinal_exclusive: 2 } }) + '\n');
     const items = await loadDirectSessionTranscriptItems({ readPage: cursor => pageCodexTranscript({
       ...f.params, maxItems: 1, direction: 'older', cursor,
@@ -145,22 +145,35 @@ describe('Codex native paginated direct history (0.162.1 contract)', () => {
     expect(items.map(item => item.createdAtMs)).toEqual([Date.UTC(2026, 9, 5, 0, 55, 21), Date.UTC(2026, 9, 5, 0, 55, 22)]);
   });
 
-  it('uses dates only within the inherited prefix of the recorded parent segment', async () => {
+  it.each([
+    { kind: 'plain direct', compressed: false, earlierAncestor: false },
+    { kind: 'compressed direct', compressed: true, earlierAncestor: false },
+    { kind: 'earlier fork ancestor', compressed: false, earlierAncestor: true },
+  ])('uses dates only within the inherited prefix of a $kind segment', async ({ compressed, earlierAncestor }) => {
     const child = '01900000-1111-7222-8333-000000000003';
     const parent = '01900000-1111-7222-8333-000000000004';
     const parentSegment = '01900000-1111-7222-8333-000000000005';
+    const ancestor = '01900000-1111-7222-8333-000000000006';
+    const baseOwner = earlierAncestor ? ancestor : parent;
     const entry = { ...message('u1', 'question', 'user'), startedAtMs: null, completedAtMs: null };
     const f = await fixture([entry]);
     const sessions = join(f.codexHome, 'sessions');
     await mkdir(sessions);
     const rollout = (id: string) => join(sessions, `rollout-2026-10-05T01-54-18-${id}.jsonl`);
-    const writeChild = (end: number) => writeFile(rollout(child), paginatedLine(0, 'session_meta', {
-      id: child, history_mode: 'paginated', forked_from_id: parent,
-      history_base: { thread_id: parentSegment, end_byte_offset: 200, end_ordinal_exclusive: end },
+    const basePath = rollout(`${baseOwner}_${parentSegment}`);
+    const base = Buffer.from(paginatedLine(0, 'session_meta', { id: baseOwner, history_mode: 'paginated' }) + '\n');
+    const historyBase = (end: number) => ({
+      thread_id: parentSegment, end_byte_offset: base.length, end_ordinal_exclusive: end,
+    });
+    const writeChild = (end: number) => writeFile(rollout(child), paginatedLine(end, 'session_meta', {
+      id: child, history_mode: 'paginated', forked_from_id: parent, history_base: historyBase(end),
     }) + '\n');
-    await writeFile(rollout(`${parent}_${parentSegment}`), paginatedLine(0, 'session_meta', {
-      id: parent, history_mode: 'paginated',
-    }) + '\n');
+    await writeFile(compressed ? `${basePath}.zst` : basePath, compressed ? zstdCompressSync(base) : base);
+    if (earlierAncestor) {
+      await writeFile(rollout(parent), paginatedLine(12, 'session_meta', {
+        id: parent, history_mode: 'paginated', forked_from_id: ancestor, history_base: historyBase(12),
+      }) + '\n');
+    }
     const date = Date.UTC(2026, 9, 5);
     const db = openSqliteDatabaseSync(join(f.codexHome, 'thread_history_1.sqlite'));
     try {

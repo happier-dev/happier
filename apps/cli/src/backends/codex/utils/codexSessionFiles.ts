@@ -59,6 +59,12 @@ export function parseCodexRolloutFilename(filePath: string): CodexRolloutFilenam
   };
 }
 
+/** The immutable physical ID is the second UUID on a continuation, or the original suffix. */
+export function readCodexPhysicalRolloutId(filePath: string): string | undefined {
+  const name = parseCodexRolloutFilename(filePath);
+  return name?.turnId ?? name?.sessionId;
+}
+
 /**
  * Codex rollout file names are usually `rollout-<ISO-timestamp>-<sessionId>.jsonl`. Newer Codex
  * continuations can append a turn UUID to the thread UUID (`<sessionId>_<turnId>`); both forms are

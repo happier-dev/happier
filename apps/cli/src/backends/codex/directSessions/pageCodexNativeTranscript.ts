@@ -9,7 +9,6 @@ import { projectCodexRolloutActions } from '../rollout/projectCodexRolloutAction
 import { mapCodexProjectedEventsToDirectMessages } from './mapCodexRolloutLineToDirectMessages';
 import { measureDirectTranscriptItemBytes } from './codexDirectTranscriptProjection';
 import { readCodexRolloutItemDates } from './readCodexRolloutItemDates';
-import { readCodexNativeHistoryTimestamps } from './readCodexNativeHistoryTimestamps';
 import { lazySchema } from '@happier-dev/protocol';
 
 const TailSchema = lazySchema(() => z.object({ position: z.string().nullable(), anchor: z.string().nullable(), fingerprint: z.string().nullable() }));
@@ -95,7 +94,6 @@ export async function pageCodexNativeTranscript(params: Readonly<{
       // A previously partial live item may settle in place; emit its same stable ids again.
       if (params.direction === 'newer' && fingerprint(prior) !== state.fingerprint) { state.skip -= 1; state.offset = 0; }
     }
-    let rolloutDates: Map<string, number> | undefined;
     let indexedDates: Map<string, number> | undefined;
     const items: DirectTranscriptRawMessageV1[] = [];
     let bytes = 0;
@@ -109,17 +107,10 @@ export async function pageCodexNativeTranscript(params: Readonly<{
         createdAtMs: entry.startedAtMs ?? entry.completedAtMs ?? 0,
         idForIndex: action => `codex:native:${params.remoteSessionId}:${key}:${action}` });
       if (params.sqliteHome && messages.length > 0 && entry.startedAtMs === null && entry.completedAtMs === null) {
-        indexedDates ??= readCodexNativeHistoryTimestamps({ sqliteHome: params.sqliteHome,
-          threadId: params.remoteSessionId, items: page.data
-            .filter(candidate => candidate.startedAtMs === null && candidate.completedAtMs === null)
-            .map(candidate => ({ turnId: candidate.turnId, itemId: candidate.item.id as string })) });
-        if (!indexedDates.has(key) && !rolloutDates) {
-          const missing = page.data.filter(candidate => candidate.startedAtMs === null && candidate.completedAtMs === null)
-            .filter(candidate => !indexedDates!.has(identity(candidate)))
-            .map(candidate => ({ turnId: candidate.turnId, itemId: candidate.item.id as string }));
-          rolloutDates = await readCodexRolloutItemDates(params.home, params.remoteSessionId, params.sqliteHome, missing);
-        }
-        const createdAtMs = indexedDates.get(key) ?? rolloutDates?.get(key);
+        indexedDates ??= await readCodexRolloutItemDates(params.home, params.remoteSessionId, params.sqliteHome, page.data.slice(state.skip)
+          .filter(candidate => candidate.startedAtMs === null && candidate.completedAtMs === null)
+          .map(candidate => ({ turnId: candidate.turnId, itemId: candidate.item.id as string })));
+        const createdAtMs = indexedDates.get(key);
         if (createdAtMs !== undefined) {
           for (const message of messages) message.createdAtMs = createdAtMs;
         }

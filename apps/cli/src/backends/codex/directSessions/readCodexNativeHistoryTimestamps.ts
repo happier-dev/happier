@@ -6,6 +6,7 @@ import { openSqliteDatabaseSync } from '@/utils/sqlite/sqliteSync';
 export function readCodexNativeHistoryTimestamps(params: Readonly<{
   sqliteHome: string;
   threadId: string;
+  startOrdinal?: number;
   endOrdinal?: number;
   items: readonly Readonly<{ turnId: string; itemId: string }>[];
 }>): Map<string, number> {
@@ -15,15 +16,18 @@ export function readCodexNativeHistoryTimestamps(params: Readonly<{
     const database = openSqliteDatabaseSync(join(params.sqliteHome, 'thread_history_1.sqlite'), { readOnly: true });
     try {
       // Join only this page's identities to the native primary key; never scan transcript bodies.
-      const prefix = params.endOrdinal === undefined ? [] : [params.endOrdinal];
+      const range: number[] = [];
+      if (params.startOrdinal !== undefined) range.push(params.startOrdinal);
+      if (params.endOrdinal !== undefined) range.push(params.endOrdinal);
       const rows = database.prepare(`
         SELECT history.turn_id, history.item_id, history.created_at_ms
         FROM json_each(?) AS requested
         JOIN thread_items AS history ON history.thread_id = ?
           AND history.turn_id = json_extract(requested.value, '$.turnId')
           AND history.item_id = json_extract(requested.value, '$.itemId')
-        ${prefix.length ? 'WHERE history.rollout_ordinal < ?' : ''}
-      `).all(JSON.stringify(params.items), params.threadId, ...prefix);
+          ${params.startOrdinal === undefined ? '' : 'AND history.rollout_ordinal >= ?'}
+          ${params.endOrdinal === undefined ? '' : 'AND history.rollout_ordinal < ?'}
+      `).all(JSON.stringify(params.items), params.threadId, ...range);
       for (const row of rows) {
         const value = row as { turn_id: string; item_id: string; created_at_ms: unknown };
         if (typeof value.created_at_ms === 'number' && Number.isSafeInteger(value.created_at_ms) && value.created_at_ms > 0) {
