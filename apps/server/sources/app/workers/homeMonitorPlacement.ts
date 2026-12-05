@@ -4,6 +4,7 @@ import {
     type HomeMonitorPlacementSetFailureV1Schema, type HomeMonitorPlacementSetInputV1,
     type HomeMonitorPlacementSetResultV1Schema,
 } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationPluginEventDefinitionTriggerSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { HealthCheckSourceConfigV1Schema } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
@@ -26,7 +27,7 @@ import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWork
 import { inTx } from '@/storage/inTx';
 
 import { BUNDLED_HOME_MONITOR_DAEMON_SUBJECT, BUNDLED_HOME_MONITOR_SUBJECT_KINDS, configuredHomeMonitorWhere,
-    homeMonitorPresenceMachineWhere, isHomeMonitorTrigger, isMachineBoundHomeMonitor, type StoredHomeMonitor } from './homeMonitorStorage';
+    homeMonitorPresenceMachineWhere, isHomeMonitorTrigger, isMachineBoundHomeMonitor, readStoredHomeMonitor, type StoredHomeMonitor } from './homeMonitorStorage';
 
 export async function setHomeMonitor(params: Readonly<{
     accountId: string; input: HomeMonitorPlacementSetInputV1; authentication?: DeploymentAuthentication; now?: Date;
@@ -80,13 +81,25 @@ export async function setHomeMonitor(params: Readonly<{
         if ((current?.revision ?? null) !== input.expectedRevision) return { ok: false, error: 'revision_conflict' };
         const revision = current ? current.revision + 1 : 0;
         const now = params.now ?? new Date();
+        const storedTrigger = owner.triggers.find(item => item.id === input.triggerId);
+        let machineTrigger = currentlyHome ? readStoredHomeMonitor(storedTrigger?.definitionEnvelope)?.machineTrigger : undefined;
         if (machineCheck && input.placement === 'server') {
             // A Machine source may contain several checks. Only replace a source that is known to represent one check.
-            const trigger = owner.triggers.find(item => item.id === input.triggerId);
+            const trigger = storedTrigger;
             if (!trigger || fence.account.currentness.encryptionMode !== 'plain') return { ok: false, error: 'machine_monitor_requires_separate_source' };
             try {
-                const config = HealthCheckSourceConfigV1Schema.safeParse(readPlainAutomationPluginEventDefinition(owner, trigger).sourceConfig);
+                const { v: _version, webhookRoutingSourceInstanceId: _routing, ...source } = readPlainAutomationPluginEventDefinition(owner, trigger);
+                const config = HealthCheckSourceConfigV1Schema.safeParse(source.sourceConfig);
                 if (!config.success || config.data.checks.length !== 1) return { ok: false, error: 'machine_monitor_requires_separate_source' };
+                const { observationTransport, watcherMachineId, watcherPluginId, watcherMaterializationId } = trigger;
+                const original = AutomationPluginEventDefinitionTriggerSchema.safeParse({
+                    ...source, kind: 'pluginEvent', eventRef: HEALTH_CHECK_EVENT_REFS_V1.status,
+                    sourceContractVersion: trigger.sourceContractVersion,
+                    observationTransport: { kind: observationTransport, watcherMaterializationRef: {
+                        machineId: watcherMachineId, pluginId: watcherPluginId, materializationId: watcherMaterializationId,
+                    } },
+                });
+                machineTrigger = original.success ? original.data : undefined;
             } catch (error) {
                 if (!(error instanceof AutomationValidationError)) throw error;
                 return { ok: false, error: 'machine_monitor_requires_separate_source' };
@@ -136,7 +149,7 @@ export async function setHomeMonitor(params: Readonly<{
             if (input.definition.kind === 'daemon_offline' && !await tx.machine.findFirst({
                 where: homeMonitorPresenceMachineWhere(accountId, input.definition.target.machineId), select: { id: true },
             })) return { ok: false, error: 'machine_monitor_unavailable' };
-            const state: StoredHomeMonitor = { v: 1, definition: input.definition, consecutiveFailures: 0 };
+            const state: StoredHomeMonitor = { v: 1, definition: input.definition, consecutiveFailures: 0, ...(machineTrigger && { machineTrigger }) };
             const value = { definitionEnvelope: JSON.stringify(state), enabled: true, scheduledAt: now, revision, updatedAt: now,
                 eventPluginId: HOME_MONITOR_EVENT_REFS_V1.monitor.pluginId, eventLocalId: HOME_MONITOR_EVENT_REFS_V1.monitor.localId,
                 subjectKind, subjectKey: bundledMachineId ?? null,

@@ -1,5 +1,5 @@
 import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifiersV1.js';
-import { HomeMonitorDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
+import { HomeMonitorDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_KINDS_V1 } from '../deployments/healthCheckV1.js';
 import { AlwaysOnLimitFailureV1Schema } from '../plans/accountPlanV1.js';
 import { AutomationTriggerReferenceV1Schema } from './automationTriggerIdentity.js';
@@ -1232,6 +1232,11 @@ export const AutomationDeleteResponseSchema = lazyZodSchema(() => z.strictObject
   removedRevision: z.optional(z.number().check(z.int(), z.nonnegative(), z.int())),
 }));
 export type AutomationDeleteResponse = z.infer<typeof AutomationDeleteResponseSchema>;
+
+/** The stored trigger for a moved plain-Account check retains its exact Machine source. */
+export const HomeMonitorStoredAutomationDefinitionV1Schema = lazyZodSchema(() => z.extend(HomeMonitorStoredDefinitionV1Schema, {
+  machineTrigger: z.optional(AutomationPluginEventDefinitionTriggerSchema),
+}));
 
 export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('placement', [
   z.strictObject({

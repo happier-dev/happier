@@ -1015,7 +1015,7 @@ export type DefinePluginInput<
         >>;
         webhooks?: Readonly<Record<
             PluginContributionLocalId,
-            Omit<NonNullable<NonNullable<PluginManifest['contributes']>['webhooks']>[number], 'id'>
+            DistributiveOmit<import('./webhooks.js').PluginWebhookContribution, 'id'>
         >>;
         /** Machine roles this plugin adds, or (`partOf`) the built-in role its daemon work belongs to. */
         machineRoles?: Readonly<Record<

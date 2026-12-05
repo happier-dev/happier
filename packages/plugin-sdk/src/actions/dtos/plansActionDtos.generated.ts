@@ -224,6 +224,7 @@ export type PlansActionResultById = {
                     status: 'active' | 'available' | 'included';
                     monthlyPriceCents: null | number;
                     currency: null | string;
+                    planId?: string | undefined;
                 };
                 managedServers: {
                     unitPriceCents: null | number;

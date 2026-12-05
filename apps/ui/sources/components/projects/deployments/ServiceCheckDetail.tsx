@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
-import { isHealthCheckEventSourceV1, readHealthCheckEventSubjectV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { isMachineHealthCheckEventSourceV1, readHealthCheckEventSubjectV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { APP_CALLS_SPEND_EVIDENCE_LABEL } from '@happier-dev/plugin-sdk/usage';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
@@ -203,7 +203,7 @@ export function ServiceCheckDetail(
   const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
   const { seed, unavailable: seedUnavailable, retry: retrySeed } = useCheckSeed(row);
   const setupSeed = React.useMemo(() => {
-    if (!seed || !isHealthCheckEventSourceV1({ eventRef: seed.eventRef, sourceContractVersion: seed.source.sourceContractVersion }) ||
+    if (!seed || !isMachineHealthCheckEventSourceV1({ eventRef: seed.eventRef, sourceContractVersion: seed.source.sourceContractVersion }) ||
       seed.eventRef.localId === HEALTH_CHECK_EVENT_REFS_V1.status.localId ||
       readHealthCheckEventSubjectV1(seed.source.sourceConfig) === null) return seed;
     // Saved failure and recovery Events can carry native check settings. The status Event owns their editor.

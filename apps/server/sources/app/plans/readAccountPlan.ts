@@ -113,6 +113,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                 homeName: resolvePublishedHomeDisplayName(params.env),
                 alwaysOn: {
                     status: alwaysOnCapacity.status,
+                    ...(alwaysOnCapacity.monthlyOffer ? { planId: alwaysOnCapacity.monthlyOffer.plan.id } : {}),
                     monthlyPriceCents: alwaysOnCapacity.monthlyOffer?.price.amountMinor ?? null,
                     currency: alwaysOnCapacity.monthlyOffer?.price.currency ?? null,
                 },

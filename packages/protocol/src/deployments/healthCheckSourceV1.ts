@@ -9,7 +9,7 @@ import { DeploymentIdentifierV1Schema as id } from './deploymentIdentifiersV1.js
 import { EnvironmentHealthCheckSubjectV1Schema, HealthCheckSubjectV1Schema, type HealthCheckSubjectV1 } from './healthCheckSubjectV1.js';
 import type { AutomationPluginEventTrigger } from '../automations/automationTriggerProjectionV1.js';
 import { isLoopbackHostname } from '../server/urls/loopbackHostname.js';
-import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_KINDS_V1, type HealthCheckKindV1,
+import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_KINDS_V1, HOME_MONITOR_EVENT_REFS_V1, type HealthCheckKindV1,
   type HomeMonitorIncidentPayloadV1 } from './healthCheckV1.js';
 import type { DeploymentDomainHealthCheckV1 } from './deploymentDomainHealthCheckV1.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
@@ -163,10 +163,20 @@ export const HealthCheckSourceConfigV1ProtocolSchema = lazyDefinition(() => proj
 export const HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 = {
     sourceContractVersion: 1, eventRefs: Object.values(HEALTH_CHECK_EVENT_REFS_V1),
 } as const;
-export function isHealthCheckEventSourceV1(source: Pick<AutomationPluginEventTrigger, 'eventRef' | 'sourceContractVersion'>): boolean {
+export function isMachineHealthCheckEventSourceV1(source: Pick<AutomationPluginEventTrigger, 'eventRef' | 'sourceContractVersion'>): boolean {
     return source.sourceContractVersion === HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.sourceContractVersion
         && HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.eventRefs.some(ref =>
         ref.pluginId === source.eventRef.pluginId && ref.localId === source.eventRef.localId);
+}
+
+export function isHomeMonitorEventSourceV1(source: Pick<AutomationPluginEventTrigger, 'eventRef' | 'sourceContractVersion'>): boolean {
+    const ref = HOME_MONITOR_EVENT_REFS_V1.monitor;
+    return source.sourceContractVersion === HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.sourceContractVersion
+        && source.eventRef.pluginId === ref.pluginId && source.eventRef.localId === ref.localId;
+}
+
+export function isHealthCheckEventSourceV1(source: Pick<AutomationPluginEventTrigger, 'eventRef' | 'sourceContractVersion'>): boolean {
+    return isMachineHealthCheckEventSourceV1(source) || isHomeMonitorEventSourceV1(source);
 }
 
 /** Display scope comes from the admitted source, independently of the observing Machine. */

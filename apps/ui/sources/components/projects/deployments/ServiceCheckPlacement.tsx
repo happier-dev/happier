@@ -2,7 +2,6 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { AlwaysOnPlacementChoice, type AlwaysOnPlacement } from '@happier-dev/plugin-ui/components';
-import type { AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
 import { alwaysOnOutcomeLine, useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
@@ -24,13 +23,11 @@ const REFUSED: AlwaysOnLookAfterOutcome = Object.freeze({ kind: 'refused', code:
 type Keyed<T> = Readonly<{ key: string; value: T }>;
 
 /**
- * The saved check's placement, read through the edit-seed owner only while this Home offers Always-On. A Machine
- * placement's own trigger is kept for the session, so a check moved to the Home here can go back to that Machine.
+ * The saved check's placement and return target, read only while this Home offers Always-On.
  */
 function usePlacementSeed(row: ManagedConfiguredCheckRow, key: string, enabled: boolean) {
   const revision = row.native.triggers.find(trigger => trigger.id === row.triggerId)?.revision;
   const [read, setRead] = React.useState<Keyed<HealthCheckMonitorPlacementEditSeed | null> | null>(null);
-  const [machineTrigger, setMachineTrigger] = React.useState<Keyed<AutomationPluginEventDefinitionTrigger> | null>(null);
   const [generation, setGeneration] = React.useState(0);
   const { automationId, triggerId } = row;
   React.useEffect(() => {
@@ -41,7 +38,6 @@ function usePlacementSeed(row: ManagedConfiguredCheckRow, key: string, enabled: 
     sync.getHealthCheckMonitorPlacementEditSeed(automationId, triggerId, controller.signal).then((seed) => {
       if (!current()) return;
       setRead({ key, value: seed });
-      if (seed?.placement === 'machine') setMachineTrigger({ key, value: seed.trigger });
     }, () => {
       if (current()) setRead({ key, value: null });
     });
@@ -50,7 +46,6 @@ function usePlacementSeed(row: ManagedConfiguredCheckRow, key: string, enabled: 
   const reread = React.useCallback(() => setGeneration(value => value + 1), []);
   return {
     seed: read?.key === key ? read.value : null,
-    machineTrigger: machineTrigger?.key === key ? machineTrigger.value : null,
     reread,
   };
 }
@@ -65,7 +60,7 @@ export function ServiceCheckPlacement(props: Readonly<{ row: ManagedConfiguredCh
   const { row } = props;
   const key = JSON.stringify([row.scope.serverId, row.scope.accountId, row.automationId, row.triggerId]);
   const offer = useActiveHomeAlwaysOnOffer(row.scope.serverId);
-  const { seed, machineTrigger, reread } = usePlacementSeed(row, key, offer.kind !== 'unavailable');
+  const { seed, reread } = usePlacementSeed(row, key, offer.kind !== 'unavailable');
   const [choice, setChoice] = React.useState<Keyed<AlwaysOnPlacement> | null>(null);
   const [outcome, setOutcome] = React.useState<Keyed<string> | null>(null);
   const [applying, setApplying] = React.useState(false);
@@ -84,7 +79,7 @@ export function ServiceCheckPlacement(props: Readonly<{ row: ManagedConfiguredCh
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (applying || !lifetime || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
     setApplying(true);
-    const result = await setHealthCheckMonitorPlacement({ scope: lifetime.scope, offer, seed, machineTrigger,
+    const result = await setHealthCheckMonitorPlacement({ scope: lifetime.scope, offer, seed,
       placement: value === 'alwaysOn' ? 'home' : 'machine' }).catch(() => REFUSED);
     setApplying(false);
     if (!lifetime.isCurrent()) return;

@@ -5,12 +5,12 @@ import { PluginEventAutomationSetupResultV1Schema, type PluginEventAutomationSet
 import { PluginWebhookEndpointIdV1Schema, type PluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import type { AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import { HomeMonitorStoredAutomationDefinitionV1Schema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import { AutomationPluginEventDefinitionTriggerSchema, type AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import {
-    HealthCheckSourceConfigV1Schema, HomeMonitorStoredDefinitionV1Schema,
+    HealthCheckSourceConfigV1Schema, isHomeMonitorEventSourceV1,
     type HealthCheckDefinitionV1, type HomeMonitorDefinitionV1,
 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
@@ -69,7 +69,7 @@ export type HealthCheckMonitorPlacementEditSeed = Readonly<{
     expectedRevision: AutomationTriggerRevision;
     enabled: boolean;
 }> & (
-    | Readonly<{ placement: 'home'; definition: HomeMonitorDefinitionV1 }>
+    | Readonly<{ placement: 'home'; definition: HomeMonitorDefinitionV1; machineTrigger?: AutomationPluginEventDefinitionTrigger }>
     | Readonly<{ placement: 'machine'; check: HealthCheckDefinitionV1; trigger: AutomationPluginEventDefinitionTrigger }>
 );
 
@@ -174,10 +174,11 @@ export function readHealthCheckMonitorPlacementEditSeed(
     const identity = {
         automationId: definition.id, triggerId: trigger.id, expectedRevision: trigger.revision, enabled: trigger.enabled,
     };
-    const home = HOME_MONITOR_EVENT_REFS_V1.monitor;
-    if (eventRef.pluginId === home.pluginId && eventRef.localId === home.localId) {
-        const parsed = HomeMonitorStoredDefinitionV1Schema.safeParse(parseStoredEnvelope(trigger.triggerDefinitionEnvelope));
-        return parsed.success ? { ...identity, placement: 'home', definition: parsed.data.definition } : null;
+    if (isHomeMonitorEventSourceV1(trigger)) {
+        const parsed = HomeMonitorStoredAutomationDefinitionV1Schema.safeParse(parseStoredEnvelope(trigger.triggerDefinitionEnvelope));
+        if (!parsed.success) return null;
+        const { definition: monitor, machineTrigger } = parsed.data;
+        return { ...identity, placement: 'home', definition: monitor, ...(machineTrigger && { machineTrigger }) };
     }
     // The placement Action can move a Machine source to Home only for a plain Account.
     const status = HEALTH_CHECK_EVENT_REFS_V1.status;

@@ -296,6 +296,19 @@ const PRO_FREE = resolveAlwaysOnOffer({ plan: homePlan({ status: 'available' }),
 const PRO_TWO_USED = resolveAlwaysOnOffer({ plan: homePlan({ status: 'active', activeServers: 1 }), homeName: 'x', locale: 'en-US' });
 const PRO_FULL = resolveAlwaysOnOffer({ plan: homePlan({ status: 'active', activeServers: 3 }), homeName: 'x', locale: 'en-US' });
 
+it('projects the verified monitor pack usage and configured price for the purchase surface', () => {
+  const plan = homePlan({ status: 'active' });
+  const offers = plan.offers!;
+  const alwaysOn = offers.alwaysOn!;
+  const offer = resolveAlwaysOnOffer({ homeName: 'Home', locale: 'en-US', plan: {
+    ...plan, offers: { ...offers, alwaysOn: { ...alwaysOn,
+      serverMonitors: { ...alwaysOn.serverMonitors, active: 29, addOnUnits: 1, packPriceCents: 731 },
+    } },
+  } });
+  expect(offer).toMatchObject({ kind: 'hosted', activeServerMonitors: 29, includedServerMonitors: 25,
+    serverMonitorAddOnUnits: 1, checkPack: { checks: 25, price: { amountMinor: 731 } } });
+});
+
 describe('Managed-server billing block', () => {
   it('Free: the Home needs its plan, priced once from plan config, six advantages in the quiet box, the lapse line under it', () => {
     const view = mount(<ManagedServerBillingBlock offer={PRO_FREE} locale="en" />);

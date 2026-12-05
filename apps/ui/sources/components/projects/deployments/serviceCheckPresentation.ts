@@ -25,7 +25,7 @@ import { formatHappierDuration } from '@happier-dev/plugin-ui/presentation';
 
 import type { ConfiguredHealthResultsState } from '@/components/store/inventory/configuredHealthResults';
 import type { ConfiguredCheckDefinitionFacts } from '@/components/store/inventory/useConfiguredCheckDefinitions';
-import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
+import type { HealthCheckMonitorPlacementEditSeed, PluginEventAutomationEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { BUNDLED_PLUGIN_UI_APP_DECLARATIONS } from '@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts';
 import { getPreferredLanguage, t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
@@ -214,12 +214,25 @@ export function readServiceCheckDefinitions(
   return parsed.data.checks.map(check => projectServiceCheckDefinition(parsed.data, check, options));
 }
 
+export function projectHomeServiceCheckDefinition(
+  seed: Extract<HealthCheckMonitorPlacementEditSeed, { placement: 'home' }>,
+): ServiceCheckDefinitionFacts {
+  const { definition } = seed;
+  const previous = storedHealthSource.safeParse(seed.machineTrigger?.sourceConfig);
+  return projectServiceCheckDefinition(previous.success ? previous.data : null, {
+    checkId: previous.success ? previous.data.checks[0]?.checkId ?? seed.triggerId : seed.triggerId,
+    kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: definition.kind },
+    binding: { kind: 'healthCheck' }, config: definition.target,
+    periodMs: definition.intervalSeconds * 1_000,
+  });
+}
+
 export function projectServiceCheckDefinition(
-  source: HealthCheckSourceConfigV1,
-  check: HealthCheckDefinitionV1,
+  source: HealthCheckSourceConfigV1 | null,
+  check: Pick<HealthCheckDefinitionV1, 'checkId' | 'kind' | 'binding' | 'config' | 'periodMs'>,
   options: ServiceCheckDefinitionReadOptions = {},
 ): ServiceCheckDefinitionFacts {
-  const environmentId = source.subject.kind === 'environment' ? source.subject.environmentId : null;
+  const environmentId = source?.subject.kind === 'environment' ? source.subject.environmentId : null;
   const builtin = check.kind.pluginId === HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1;
   const http = builtin && (check.kind.localId === 'http' || check.kind.localId === 'certificate')
     ? storedHttpConfig.safeParse(check.config) : null;
@@ -229,7 +242,7 @@ export function projectServiceCheckDefinition(
     && check.kind.localId === TELEMETRY_KEY_FLOW_HEALTH_KIND_V1.localId ? TelemetryKeyFlowConfigV1Schema.safeParse(check.config) : null;
   const binding = check.binding;
   const domainId = binding.kind === 'healthCheck' ? null : binding.domainId;
-  const domain = binding.kind !== 'healthCheck' && source.subject.kind === 'environment'
+  const domain = binding.kind !== 'healthCheck' && source?.subject.kind === 'environment'
     ? options.domains?.find(item => item.domain.id === binding.domainId && item.domain.targetLinkId === binding.targetLinkId
       && item.domain.environmentId === environmentId) : undefined;
   const hostname = domain ? readDeploymentDomainHostnameV1(domain.content.hostname) : null;
@@ -243,8 +256,8 @@ export function projectServiceCheckDefinition(
   if (targetHost) {
     if (!isLoopbackHostname(targetHost)) titleTarget = { kind: 'host', label: targetHost };
     else if (domain?.content.target?.service) titleTarget = { kind: 'service', label: domain.content.target.service };
-    else if (source.subject.kind === 'machineService') titleTarget = { kind: 'service', label: source.subject.serviceId };
-    else titleTarget = { kind: 'environment', id: source.subject.environmentId };
+    else if (source?.subject.kind === 'machineService') titleTarget = { kind: 'service', label: source.subject.serviceId };
+    else if (source?.subject.kind === 'environment') titleTarget = { kind: 'environment', id: source.subject.environmentId };
   }
   const name = options.kindName?.(check.kind)
     ?? BUNDLED_PLUGIN_UI_APP_DECLARATIONS.find(plugin => plugin.pluginId === check.kind.pluginId)

@@ -30,6 +30,7 @@ Declaration: `dist/index.d.ts`
 - type `AgentActionLaunchMode` from `dist/index.d.ts`
 - value `AgentCursor` from `dist/index.d.ts`
 - type `AgentCursorProps` from `dist/index.d.ts`
+- value `AlwaysOnPlacementChoice` from `dist/index.d.ts`
 - value `AnchoredDiscussionThread` from `dist/index.d.ts`
 - type `AnchoredDiscussionThreadProps` from `dist/index.d.ts`
 - value `AnsiText` from `dist/index.d.ts`
@@ -1277,6 +1278,7 @@ Declaration: `dist/index.d.ts`
 - type `LookedAfterByFieldProps` from `dist/index.d.ts`
 - type `LookedAfterByMachine` from `dist/index.d.ts`
 - type `LookedAfterByOption` from `dist/index.d.ts`
+- value `ManagedServerBillingBlock` from `dist/index.d.ts`
 - value `Markdown` from `dist/index.d.ts`
 - value `MarkdownEditor` from `dist/index.d.ts`
 - type `MarkdownEditorProps` from `dist/index.d.ts`
@@ -1848,6 +1850,7 @@ Declaration: `dist/index.d.ts`
 - value `readHappierPointerModifiers` from `dist/index.d.ts`
 - value `reduceHappierListMultiSelection` from `dist/index.d.ts`
 - value `requestLabelOf` from `dist/index.d.ts`
+- value `resolveAlwaysOnOffer` from `dist/index.d.ts`
 - value `resolveCollectionConditionMenuSelection` from `dist/index.d.ts`
 - value `resolveCollectionConditionOperatorEdit` from `dist/index.d.ts`
 - value `resolveCompanionDragVelocity` from `dist/index.d.ts`
@@ -2151,6 +2154,7 @@ Declaration: `dist/components/index.d.ts`
 - type `AgentActionLaunchMode` from `dist/components/index.d.ts`
 - value `AgentCursor` from `dist/components/index.d.ts`
 - type `AgentCursorProps` from `dist/components/index.d.ts`
+- value `AlwaysOnPlacementChoice` from `dist/components/index.d.ts`
 - value `AnchoredDiscussionThread` from `dist/components/index.d.ts`
 - type `AnchoredDiscussionThreadProps` from `dist/components/index.d.ts`
 - value `AnsiText` from `dist/components/index.d.ts`
@@ -3374,6 +3378,7 @@ Declaration: `dist/components/index.d.ts`
 - type `LookedAfterByFieldProps` from `dist/components/index.d.ts`
 - type `LookedAfterByMachine` from `dist/components/index.d.ts`
 - type `LookedAfterByOption` from `dist/components/index.d.ts`
+- value `ManagedServerBillingBlock` from `dist/components/index.d.ts`
 - value `Markdown` from `dist/components/index.d.ts`
 - value `MarkdownEditor` from `dist/components/index.d.ts`
 - type `MarkdownEditorProps` from `dist/components/index.d.ts`
@@ -3902,6 +3907,7 @@ Declaration: `dist/components/index.d.ts`
 - value `readHappierPointerModifiers` from `dist/components/index.d.ts`
 - value `reduceHappierListMultiSelection` from `dist/components/index.d.ts`
 - value `requestLabelOf` from `dist/components/index.d.ts`
+- value `resolveAlwaysOnOffer` from `dist/components/index.d.ts`
 - value `resolveCollectionConditionMenuSelection` from `dist/components/index.d.ts`
 - value `resolveCollectionConditionOperatorEdit` from `dist/components/index.d.ts`
 - value `resolveCompanionDragVelocity` from `dist/components/index.d.ts`

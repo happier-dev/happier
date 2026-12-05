@@ -1,9 +1,10 @@
 import { z } from 'zod/mini';
-import { HomeMonitorStoredDefinitionV1Schema, type HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { HomeMonitorStoredAutomationDefinitionV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
+import type { HomeMonitorDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { HEALTH_CHECK_STATUS_VALUES, HOME_MONITOR_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 
 const storedMonitorSchema = z.strictObject({
-    ...HomeMonitorStoredDefinitionV1Schema.shape,
+    ...HomeMonitorStoredAutomationDefinitionV1Schema.shape,
     previousStatus: z.optional(z.enum(HEALTH_CHECK_STATUS_VALUES)),
     consecutiveFailures: z.int().check(z.nonnegative()),
     pending: z.optional(z.strictObject({

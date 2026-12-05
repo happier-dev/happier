@@ -82,7 +82,7 @@ import { HEALTH_CHECK_EVENT_REFS_V1 } from '../../deployments/healthCheckV1.js';
 import {
   createSavedHealthTransitionSourceInstanceIdV1,
   HealthCheckSourceConfigV1Schema,
-  isHealthCheckEventSourceV1,
+  isMachineHealthCheckEventSourceV1,
   SavedHealthTransitionSourceV1Schema,
 } from '../../deployments/healthCheckSourceV1.js';
 import { canonicalizeAutomationSessionLifecycleStructuralConfiguration, projectAutomationSessionLifecycleStructuralConfiguration } from '../../automations/automationSessionLifecycle.js';
@@ -100,7 +100,7 @@ function unavailable(code = 'content_unavailable', details?: unknown): never {
 
 function bindSavedHealthTransitionHome<T extends AutomationTriggerDefinition>(trigger: T): T {
   if (trigger.kind !== 'pluginEvent' || 'triggerDefinitionEnvelope' in trigger || !trigger.subject
-    || !isHealthCheckEventSourceV1(trigger)) return trigger;
+    || !isMachineHealthCheckEventSourceV1(trigger)) return trigger;
   const selected = SavedHealthTransitionSourceV1Schema.safeParse(trigger.sourceConfig);
   if (!selected.success || selected.data.serverId === trigger.subject.serverId) return trigger;
   // The watcher reads this Account's saved transitions. Its emitted subject must use the Link's portable Home.
@@ -698,7 +698,7 @@ const storedSessionLifecycle = (row: AutomationDefinitionDetail, triggerId: stri
     trigger: AutomationTriggerDefinitionInput, display: AutomationDefinitionDisplayV1,
     current: AvailableAutomationAccountEncryptionV1): AutomationTriggerDefinitionInput => {
     if (trigger.kind !== 'pluginEvent') unavailable('invalid_input');
-    const eventRef = isHealthCheckEventSourceV1(trigger) ? HEALTH_CHECK_EVENT_REFS_V1.status : trigger.eventRef;
+    const eventRef = isMachineHealthCheckEventSourceV1(trigger) ? HEALTH_CHECK_EVENT_REFS_V1.status : trigger.eventRef;
     if (!('triggerDefinitionEnvelope' in trigger)) {
       return AutomationPluginEventDefinitionTriggerInputSchema.parse({ ...trigger, eventRef, automationDisplay: display });
     }
@@ -919,7 +919,7 @@ if (trigger.kind === 'sessionLifecycle') {
         const environment = input.observationOnly?.deploymentEnvironment;
         const requested = triggers.length === 1 ? triggers[0]!.trigger : undefined;
         const savedHealthCheck = input.observationOnly !== undefined && requested?.kind === 'pluginEvent'
-          && !('triggerDefinitionEnvelope' in requested) && isHealthCheckEventSourceV1(requested)
+          && !('triggerDefinitionEnvelope' in requested) && isMachineHealthCheckEventSourceV1(requested)
           && HealthCheckSourceConfigV1Schema.safeParse(requested.sourceConfig).success;
         const reuse = current && environment && requested?.kind === 'pluginEvent' && !('triggerDefinitionEnvelope' in requested)
           ? (row: AutomationDefinitionDetail) => {

@@ -188,6 +188,8 @@ export const AlwaysOnOfferV1Schema = lazyZodSchema(() => {
     homeName: z.nullable(z.string()),
     alwaysOn: z.object({
       status: z.enum(['available', 'active', 'included']),
+      /** The priced catalog entry. Older Homes omit this. */
+      planId: z.optional(PlanDefinitionV1Schema.shape.id),
       monthlyPriceCents: z.nullable(count),
       currency: z.nullable(z.string().check(z.minLength(1))),
     }),

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isHomeMonitorEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 
 import { useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import { MachineManagedInventorySection } from '@/components/machines/page/MachineManagedInventorySection';
@@ -11,6 +12,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { isPluginEventAutomationTrigger } from '@/sync/domains/automations/automationTypes';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { t } from '@/text';
 
@@ -74,7 +76,7 @@ export function ServiceCheckPage() {
         return (
           <ItemList testID="services.check.page">
             {selection.kind === 'found' ? (
-              <ServiceCheckPageBody key={JSON.stringify([selection.row.key, checkId])} row={selection.row} {...(checkId === undefined ? {} : { checkId })} />
+              <ServiceCheckPageBody key={JSON.stringify([selection.row.key, checkId])} row={selection.row} {...(selection.checkId === undefined ? {} : { checkId: selection.checkId })} />
             ) : (
               <MainScreenHeader
                 testID="services.check.page.header"
@@ -114,19 +116,25 @@ export function ServiceCheckPage() {
 
 /** Settings addresses one check, while older links and source list rows can still open the whole source. */
 function selectServiceCheckPageRow(row: ManagedConfiguredCheckRow | null, checkId: string | undefined):
-  | Readonly<{ kind: 'found'; row: ManagedConfiguredCheckRow }>
+  | Readonly<{ kind: 'found'; row: ManagedConfiguredCheckRow; checkId?: string }>
   | Readonly<{ kind: 'loading' | 'unavailable' | 'notFound' }> {
   if (!row) return { kind: 'notFound' };
   if (checkId === undefined) return { kind: 'found', row };
   const { definitionFacts, lastResults } = row;
   if (definitionFacts.kind !== 'available') return { kind: definitionFacts.kind };
-  const definition = definitionFacts.checks.find(check => check.checkId === checkId);
+  const exact = definitionFacts.checks.find(check => check.checkId === checkId);
+  const [soleCheck] = definitionFacts.checks;
+  // Older Home records retain the trigger identity alone. That trigger still identifies one check.
+  const legacyHome = !exact && definitionFacts.checks.length === 1 && soleCheck?.checkId === row.triggerId
+    && row.native.triggers.some(trigger => trigger.id === row.triggerId
+      && isPluginEventAutomationTrigger(trigger) && isHomeMonitorEventSourceV1(trigger));
+  const definition = exact ?? (legacyHome ? soleCheck : undefined);
   if (!definition) return { kind: 'notFound' };
-  return { kind: 'found', row: {
+  return { kind: 'found', checkId: definition.checkId, row: {
     ...row,
     definitionFacts: { ...definitionFacts, checks: [definition] },
     lastResults: lastResults.kind === 'available'
-      ? { ...lastResults, checks: lastResults.checks.filter(check => check.checkId === checkId) }
+      ? { ...lastResults, checks: lastResults.checks.filter(check => check.checkId === definition.checkId) }
       : lastResults,
   } };
 }

@@ -7,8 +7,7 @@ import {
     buildHealthCheckMonitorPlacementInputV1,
     HomeMonitorPlacementSetResultV1Schema,
 } from '@happier-dev/protocol/automations/automationApiV3';
-import type { AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
-import { AlwaysOnAddOnSetResultV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema } from '@happier-dev/protocol/plans/accountPlanV1';
+import { AlwaysOnAddOnSetResultV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema, type AlwaysOnAddOnV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { resolveManagedServerBilling, type AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -62,6 +61,33 @@ async function openAlwaysOnPlanCheckout(scope: ServerAccountScope, offer: Always
     return opened === 'opened' ? CHECKOUT : opened === 'unavailable' ? CHECKOUT_UNAVAILABLE : refused(null);
 }
 
+async function addAlwaysOnUnit(scope: ServerAccountScope, addOn: AlwaysOnAddOnV1,
+    units: number): Promise<AlwaysOnLookAfterOutcome> {
+    const added = await runTeamAction({ scope, actionId: ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, approval: 'surface_confirmed',
+        input: { addOn, units }, outputSchema: AlwaysOnAddOnSetResultV1Schema });
+    if (added.kind === 'failed') return refused(added.failure);
+    if (added.value.kind === 'updated') return DONE;
+    if (!supportsHostedCheckout()) return CHECKOUT_UNAVAILABLE;
+    return await openExternalUrl(added.value.url) ? CHECKOUT : refused(null);
+}
+
+/** The confirmed purchase step for one additional monthly cloud-check pack. */
+export async function buyServerMonitorPack(params: Readonly<{
+    scope: ServerAccountScope;
+    offer: AlwaysOnOffer;
+}>): Promise<AlwaysOnLookAfterOutcome> {
+    const { scope, offer } = params;
+    if (offer.kind !== 'hosted' || offer.status !== 'active' || !offer.checkPack) return refused(null);
+    try {
+        return await addAlwaysOnUnit(scope, 'serverMonitors', offer.serverMonitorAddOnUnits + 1);
+    } catch (error) {
+        if (isTeamActionApprovalPendingError(error)) return APPROVAL_PENDING;
+        throw error;
+    } finally {
+        void refreshAccountPlan();
+    }
+}
+
 /**
  * The one sequence behind every "Looked after by" control: the person's press is the confirmation, so each Action
  * runs through the shared front door as surface-confirmed. A Home selling Always-On to an Account without it opens
@@ -82,15 +108,8 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
             const billing = resolveManagedServerBilling({ offer, activeManagedServers: offer.kind === 'hosted' ? offer.activeManagedServers ?? 0 : 0 });
             if (billing.kind === 'requiresAlwaysOn') return await openAlwaysOnPlanCheckout(scope, offer);
             if (billing.kind === 'extraServer' && offer.kind === 'hosted') {
-                const added = await runTeamAction({ scope, actionId: ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1, approval: 'surface_confirmed',
-                    input: { addOn: 'managedServers', units: offer.managedServerAddOnUnits + 1 },
-                    outputSchema: AlwaysOnAddOnSetResultV1Schema });
-                if (added.kind === 'failed') return refused(added.failure);
-                if (added.value.kind === 'checkout') {
-                    // The purchase owner's platform rule: only web and desktop open a hosted checkout.
-                    if (!supportsHostedCheckout()) return CHECKOUT_UNAVAILABLE;
-                    return await openExternalUrl(added.value.url) ? CHECKOUT : refused(null);
-                }
+                const added = await addAlwaysOnUnit(scope, 'managedServers', offer.managedServerAddOnUnits + 1);
+                if (added.kind !== 'done') return added;
                 addedServer = true;
             }
         }
@@ -110,7 +129,7 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
 /**
  * Where one saved check runs ("Check from"): a Machine, or Always-On on the Home. A Home that sells Always-On to an
  * Account without it opens that plan's checkout first. Otherwise the placement Action moves the check: to the Home
- * from its saved Machine check, back to a Machine only with that Machine's own trigger (the Home keeps none). The Home
+ * from its saved Machine check, back to its retained Machine trigger, when one exists. The Home
  * decides everything else (limits, observation-only Automations, intervals) and says so with a typed refusal.
  */
 export async function setHealthCheckMonitorPlacement(params: Readonly<{
@@ -118,8 +137,6 @@ export async function setHealthCheckMonitorPlacement(params: Readonly<{
     offer: AlwaysOnOffer;
     seed: HealthCheckMonitorPlacementEditSeed;
     placement: 'home' | 'machine';
-    /** The Machine trigger this check ran on before it moved to the Home, when this surface still holds it. */
-    machineTrigger: AutomationPluginEventDefinitionTrigger | null;
 }>): Promise<AlwaysOnLookAfterOutcome> {
     const { scope, offer, seed, placement } = params;
     if (offer.kind === 'unavailable') return refused(null);
@@ -131,8 +148,8 @@ export async function setHealthCheckMonitorPlacement(params: Readonly<{
         input = buildHealthCheckMonitorPlacementInputV1({ ...target, placement: 'home', check: seed.check });
         if (!input) return HOME_UNSUPPORTED;
     } else {
-        if (!params.machineTrigger) return NEEDS_MACHINE;
-        input = buildHealthCheckMonitorPlacementInputV1({ ...target, placement: 'machine', trigger: params.machineTrigger });
+        if (!seed.machineTrigger) return NEEDS_MACHINE;
+        input = buildHealthCheckMonitorPlacementInputV1({ ...target, placement: 'machine', trigger: seed.machineTrigger });
         if (!input) return refused(null);
     }
     try {

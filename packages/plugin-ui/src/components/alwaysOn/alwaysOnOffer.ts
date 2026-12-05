@@ -31,7 +31,7 @@ export type AlwaysOnOffer =
       kind: 'hosted';
       homeName: string;
       status: 'available' | 'active';
-      /** The monthly price of the lowest plan that includes Always-On; null when it lists no monthly price. */
+      /** The monthly price of the Home’s configured Always-On plan; null when it lists no monthly price. */
       price: AlwaysOnPrice | null;
       includedManagedServers: number;
       includedServerMonitors: number;
@@ -46,6 +46,10 @@ export type AlwaysOnOffer =
       extraServerPrice: AlwaysOnPrice | null;
       /** Managed servers bought on top of the plan's included ones; an add-on change sets this total. */
       managedServerAddOnUnits: number;
+      /** Standalone Home checks in use, or null when the Home does not report it. */
+      activeServerMonitors: number | null;
+      /** Purchased packs on top of the included checks. An add-on change sets this total. */
+      serverMonitorAddOnUnits: number;
       /** One pack of cloud checks per month, from the Home's add-on config; null when not sold. */
       checkPack: Readonly<{ checks: number; price: AlwaysOnPrice }> | null;
       /** The plan's other advantages, from its limits; a fact the plan does not set is left out. */
@@ -134,10 +138,14 @@ export function resolveAlwaysOnOffer(
   if (homeOffer?.homeKind === 'self_hosted') return { kind: 'selfHosted', homeName, ...enrollment };
   const plans = plan.offers?.plans ?? [];
   if (!homeOffer && plans.length === 0) return { kind: 'selfHosted', homeName };
-  // Older Homes publish the plan catalog without the typed offer.
-  const offered = plans.find((definition) =>
-    includesAlwaysOn(definition.limits),
-  );
+  // Older typed offers identify the checkout by their published monthly price only.
+  const offerId = homeOffer?.alwaysOn.planId;
+  const legacyMatches = offerId === undefined ? plans.filter(definition => includesAlwaysOn(definition.limits)
+    && (!homeOffer || definition.prices.some(price => price.interval === 'month'
+      && price.amountMinor === homeOffer.alwaysOn.monthlyPriceCents
+      && price.currency === homeOffer.alwaysOn.currency))) : [];
+  const offered = offerId !== undefined ? plans.find(definition => definition.id === offerId)
+    : homeOffer && legacyMatches.length !== 1 ? undefined : legacyMatches[0];
   // `included` (a Team or grant carries it) reads as Active: nothing is for sale.
   const active = homeOffer ? homeOffer.alwaysOn.status !== 'available' : includesAlwaysOn(plan.limits);
   if (!homeOffer && !offered && !active) return ALWAYS_ON_OFFER_UNAVAILABLE;
@@ -165,6 +173,8 @@ export function resolveAlwaysOnOffer(
     activeManagedServers: homeOffer ? homeOffer.managedServers.active : null,
     extraServerPrice: minorPrice(homeOffer?.managedServers.unitPriceCents, currency, input.locale),
     managedServerAddOnUnits: homeOffer?.managedServers.addOnUnits ?? 0,
+    activeServerMonitors: homeOffer?.serverMonitors.active ?? null,
+    serverMonitorAddOnUnits: homeOffer?.serverMonitors.addOnUnits ?? 0,
     checkPack: (() => {
       const packPrice = minorPrice(homeOffer?.serverMonitors.packPriceCents, currency, input.locale);
       return homeOffer && packPrice ? { checks: homeOffer.serverMonitors.addOnPackSize, price: packPrice } : null;

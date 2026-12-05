@@ -1,12 +1,12 @@
 import * as React from 'react';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
-import { isHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
-import { readServiceCheckDefinitions, type ServiceCheckDefinitionFacts } from '@/components/projects/deployments/serviceCheckPresentation';
+import { isHomeMonitorEventSourceV1, isMachineHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { projectHomeServiceCheckDefinition, readServiceCheckDefinitions, type ServiceCheckDefinitionFacts } from '@/components/projects/deployments/serviceCheckPresentation';
 import { useDeploymentAccountController } from '@/components/projects/deployments/useDeploymentProject';
 import { useDeploymentCollection, useDeploymentDomainPage } from '@/components/projects/deployments/useDeploymentReads';
 import { resolveAutomationRunDetailAccountMaterial } from '@/sync/domains/automations/automationRunDetailInspection';
 import { retainAutomationDefinitionDetailsDemand } from '@/sync/domains/automations/automationReadDemand';
-import { readPluginEventAutomationPrivateDetail, type PluginEventAutomationStoredContentAccess } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
+import { readHealthCheckMonitorPlacementEditSeed, readPluginEventAutomationPrivateDetail, type PluginEventAutomationStoredContentAccess } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { isPluginEventAutomationTrigger, type AutomationDefinition } from '@/sync/domains/automations/automationTypes';
 import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { resolvePluginLocalizedText } from '@/sync/domains/plugins/ui/i18n';
@@ -93,8 +93,10 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
     const [opened, setOpened] = React.useState<Readonly<{
         lifetime: ServerAccountScopeLifetime; access: PluginEventAutomationStoredContentAccess | null;
     }> | null>(null);
+    const needsPrivateContent = needsContent && automations.some(definition => definition.triggers.some(trigger =>
+        isPluginEventAutomationTrigger(trigger) && isMachineHealthCheckEventSourceV1(trigger)));
     React.useEffect(() => {
-        if (!needsContent || !lifetime?.isCurrent()) return;
+        if (!needsPrivateContent || !lifetime?.isCurrent()) return;
         const active = captureActiveServerAccountScopeLifetime();
         if (!active || !areServerAccountScopesEqual(active.scope, lifetime.scope)) return;
         const controller = new AbortController();
@@ -103,14 +105,21 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
             if (!controller.signal.aborted && lifetime.isCurrent()) setOpened({ lifetime, access });
         }).catch(() => { if (!controller.signal.aborted && lifetime.isCurrent()) setOpened({ lifetime, access: null }); });
         return () => { controller.abort(); retirement.dispose(); setOpened(null); };
-    }, [lifetime, needsContent]);
+    }, [lifetime, needsPrivateContent]);
     const sources = React.useMemo(() => {
         if (!presented || read?.kind !== 'available' || !lifetime?.isCurrent()) return [];
         return automations.flatMap(definition => definition.triggers.flatMap(trigger => {
-            if (!isPluginEventAutomationTrigger(trigger) || !isHealthCheckEventSourceV1(trigger)) return [];
+            if (!isPluginEventAutomationTrigger(trigger)) return [];
+            const key = configuredCheckDefinitionKey(definition.id, trigger.id);
+            if (isHomeMonitorEventSourceV1(trigger)) {
+                const seed = readHealthCheckMonitorPlacementEditSeed(definition, trigger.id, { mode: 'plain' });
+                return [{ key, home: seed?.placement === 'home' ? seed : null,
+                    source: null, observation: null, loading: definition.detail.kind === 'unloaded' }];
+            }
+            if (!isMachineHealthCheckEventSourceV1(trigger)) return [];
             const privateDetail = opened?.lifetime === lifetime && opened.access
                 ? readPluginEventAutomationPrivateDetail(definition, trigger.id, opened.access) : null;
-            return [{ key: configuredCheckDefinitionKey(definition.id, trigger.id),
+            return [{ key, home: null,
                 source: privateDetail?.storedDefinition ?? null,
                 observation: privateDetail?.trigger.observation ?? null,
                 loading: definition.detail.kind === 'unloaded' || opened?.lifetime !== lifetime }];
@@ -141,6 +150,7 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
         const installed = reader?.readInstalledPlugins();
         const projection = reader?.readAccountUiProjection();
         return new Map<string, ConfiguredCheckDefinitionFacts>(base.map(entry => {
+            if (entry.home) return [entry.key, { kind: 'available', checks: [projectHomeServiceCheckDefinition(entry.home)], observerMachineId: null }];
             if (!entry.source) return [entry.key, entry.loading ? CONFIGURED_CHECK_DEFINITION_LOADING : UNAVAILABLE];
             const observer = entry.observation?.kind === 'durablePush' ? entry.observation.endpointMaterializationRef
                 : entry.observation?.watcher;

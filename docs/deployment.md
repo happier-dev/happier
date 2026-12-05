@@ -26,13 +26,17 @@ with `fieldPath` and optional `query` and `cursor`. Home returns `options` and
 an optional `nextCursor`. Option values retain the provider's native shape,
 including Railway service coordinates and Cloudflare Worker selections.
 
+On metered Homes, the free tier can use this API-only path within its monthly
+hosted ingress allowance. Target checks and option reads are free. The path
+requires no Machine enrollment and uses no Managed Server slot.
+
 The compact deploy Action takes `serverId`, `environmentId`, `targetLinkId`,
 and `hostedCredential`. The branch, commit SHA, reason, and request key are
 optional. Home checks the credential revision and consent before admitting one
-Receipt and waking the deployment worker. Metered Homes debit one hosted ingress
-event per admitted request. Retries with the original request key return the
-same Receipt. Approved Session Actions carry the requester's signed Account
-context into this admission.
+Receipt and waking the deployment worker. A newly queued deploy or eligible
+prepared rollback debits one hosted ingress event on metered Homes. Retries with
+the original request key return the same Receipt without another debit. Approved
+Session Actions carry the requester's signed Account context into this admission.
 
 Redeploy and Deploy Again use the runtime link's credential pin and the source
 ref from the prior Receipt. Hosted rollback passes the same four required

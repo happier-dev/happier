@@ -10,7 +10,7 @@ import { AutomationV3RunMutationResponseSchema, type AutomationV3RunMutationResp
 import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
 import { validateAutomationActionOccurrenceFilterV1 } from '../../automations/automationActionOccurrenceV1.js';
 import { isDeploymentReceiptEventSourceV1, readDeploymentReceiptEventSubjectV1 } from '../../deployments/deploymentReceiptEventsV1.js';
-import { HealthCheckSourceConfigV1Schema, isHealthCheckEventSourceV1, readHealthCheckEventSubjectV1 } from '../../deployments/healthCheckSourceV1.js';
+import { HealthCheckSourceConfigV1Schema, isMachineHealthCheckEventSourceV1, readHealthCheckEventSubjectV1 } from '../../deployments/healthCheckSourceV1.js';
 import type { AutomationEventTriggerDefinitionStoredPayloadV1 } from '../../automations/automationEventV1.js';
 import { createActionAutomationPrivateMatchingV1 } from './actionAutomationPrivateMatching.js';
 import type { ActionAutomationPrepareMatchingV1 } from './actionAutomationAdmission.js';
@@ -389,7 +389,7 @@ async function* readSavedHealthCheckCandidates(deps: SavedHealthCheckReadDeps,
   if (!deps.openPluginEventTrigger) refuse('source_unavailable');
   for (const row of await automationRows(deps.automations.listDetails, { healthCheckSources: selection })) {
     for (const trigger of row.triggers) {
-      if (trigger.kind !== 'pluginEvent' || !isHealthCheckEventSourceV1(trigger)) continue;
+      if (trigger.kind !== 'pluginEvent' || !isMachineHealthCheckEventSourceV1(trigger)) continue;
       const definition = await deps.openPluginEventTrigger(row, trigger);
       // Transition listeners use these Events without defining saved probes.
       const source = HealthCheckSourceConfigV1Schema.safeParse(definition.sourceConfig);
@@ -848,7 +848,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     for (const trigger of row.triggers) {
       const readSubject = trigger.kind !== 'pluginEvent' ? null
         : isDeploymentReceiptEventSourceV1(trigger) ? readDeploymentReceiptEventSubjectV1
-        : isHealthCheckEventSourceV1(trigger) ? readHealthCheckEventSubjectV1 : null;
+        : isMachineHealthCheckEventSourceV1(trigger) ? readHealthCheckEventSubjectV1 : null;
       if (trigger.kind === 'sessionLifecycle') {
         if (!deps.openSessionLifecycleTrigger) refuse('target_unavailable');
         const definition = await deps.openSessionLifecycleTrigger(row, trigger);

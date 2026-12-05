@@ -98,14 +98,18 @@ describe("Account plan state on a real database", () => {
         const sandbox = AccountPlanResponseV1Schema.parse((await getPlan(account.id)).json());
         expect(sandbox.offers).toMatchObject({ billingReference: "account" });
         expect(JSON.stringify(sandbox)).not.toContain("test-sandbox-token");
+    });
 
     it("advertises the configured monthly Always-On offer and resolves its status on the Home", async () => {
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` } });
         process.env.HAPPIER_HOME_DISPLAY_NAME = "Field Station";
         const config = {
             v: 1, graceDays: 0, teams: null, supporter: null,
-            plans: [{ ...PLUS, name: 'Pro · Always-On', prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }],
-                limits: { ...PLUS.limits, includedManagedServers: 3, includedServerMonitors: 25 } }],
+            plans: [
+                { ...LITE, limits: { ...LITE.limits, includedManagedServers: 1, includedServerMonitors: 10 } },
+                { ...PLUS, name: 'Pro · Always-On', prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }],
+                    limits: { ...PLUS.limits, includedManagedServers: 3, includedServerMonitors: 25 } },
+            ],
             alwaysOn: {
                 planId: PLUS.id,
                 managedServers: { polarProductId: randomUUID(), amountMinor: 417 },
@@ -117,7 +121,7 @@ describe("Account plan state on a real database", () => {
         const first = await read();
         expect(first).toMatchObject({ offers: { alwaysOn: {
             homeKind: "cloud", homeName: "Field Station",
-            alwaysOn: { status: "available", monthlyPriceCents: 1900, currency: "usd" },
+            alwaysOn: { status: "available", planId: PLUS.id, monthlyPriceCents: 1900, currency: "usd" },
             managedServers: { active: 0, included: 0, addOnUnits: 0, unitPriceCents: 417 },
             serverMonitors: { active: 0, included: 0, addOnPackSize: 25, addOnUnits: 0, packPriceCents: 913 },
         } } });
@@ -148,8 +152,6 @@ describe("Account plan state on a real database", () => {
         try {
             expect(await read()).toMatchObject({ offers: { alwaysOn: { homeKind: "self_hosted", homeName: null } } });
         } finally { delete process.env.HAPPIER_CANONICAL_SERVER_URL; }
-    });
-
     });
 
     it("accountTierWhere selects exactly the rows resolveAccountPlan puts in each tier", async () => {
@@ -209,7 +211,9 @@ describe("Account plan state on a real database", () => {
         expect(body.supporter).toEqual({ active: true, since: grantedAt.getTime(), number: 7, recurringSince: null });
         expect(body.offers?.plans.map((plan) => plan.id)).toEqual(["lite", "plus"]);
         expect(body.offers?.baseLimits).toEqual({ sessionRetentionDays: 60, subagentRetentionDays: 7, toolOutputRetentionDays: null,
-            pinnedSessions: 50, artifactStorageBytes: null, includedManagedServers: 0, includedServerMonitors: 0 });
+            pinnedSessions: 50, artifactStorageBytes: null, includedManagedServers: 0, includedServerMonitors: 0,
+            automationConcurrentRuns: 3, concurrentInteractiveRuns: 30, hostedIngressEventsPerMonth: 1000,
+            registeredPersistentMachinesMax: 15, growthCrawlPagesPerMonth: 0, growthGscSyncsPerMonth: 0, growthSocialJobsPerMonth: 0 });
         expect(body.offers?.supporter?.minimumMinor).toBe(300);
         expect(body.offers?.graceDays).toBe(90);
     });

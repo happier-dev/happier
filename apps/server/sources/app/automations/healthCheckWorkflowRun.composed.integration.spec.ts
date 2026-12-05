@@ -20,6 +20,10 @@ import { manifest } from "../../../../../packages/plugins/machine-services/src/m
 import { createHealthCheckSourceAdapter } from "../../../../../packages/plugins/machine-services/src/healthObserver";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
+import { HomeMonitorStoredAutomationDefinitionV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
+import { setHomeMonitor } from '@/app/workers/homeMonitorPlacement';
+import { getAutomation } from './automationCrudService';
 import { admitAutomationEventV1 } from "./automationEventAdmissionService";
 
 const serverIdentityId = "srv_healthWorkflowComposed1";
@@ -167,4 +171,37 @@ it("admits failed and recovered health transitions as ordinary Workflow runs and
     adapter = createHealthCheckSourceAdapter(() => now);
     await cycle();
     expect(await db.automationRun.count({ where: { automationId: automation.id } })).toBe(2);
+
+    // Move one saved status check through the real placement owner, then return using the freshly read trigger.
+    const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+    const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse(randomUUID());
+    const eventRef = HEALTH_CHECK_EVENT_REFS_V1.status;
+    const saved = { sourceInstanceId, sourceConfig: source, displayLabel: "Web health",
+        filter: null, maximumObservationAgeMs: null };
+    await db.automationTrigger.create({ data: { id: triggerId, automationId: automation.id, kind: "pluginEvent",
+        enabled: true, revision: 1, eventPluginId: eventRef.pluginId, eventLocalId: eventRef.localId,
+        sourceSelectorId, sourceContractVersion: 1, observationTransport: "checkpointedPull",
+        watcherMachineId: machineId, watcherMachineInstallationId: installationId,
+        watcherPluginId: manifest.id, watcherMaterializationId: materialization.materializationId,
+        definitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: "plain",
+            binding: { v: 1, automationId: automation.id, triggerId, triggerRevision: 1, triggerKind: "pluginEvent", eventRef, sourceSelectorId },
+            definition: { v: 1, ...saved } })) } });
+    const placement = { accountId: account.id, automationId: automation.id, triggerId };
+    expect(await setHomeMonitor({ accountId: placement.accountId, input: {
+        placement: 'server', automationId: placement.automationId, triggerId, expectedRevision: 1, definition: {
+            kind: 'http', target: { endpoint: "https://example.test/private-health", expectStatus: 200 },
+            intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 2,
+        },
+    } })).toEqual({ ok: true, placement: 'server', revision: 2 });
+    const fresh = (await getAutomation(placement))?.triggers.find(row => row.id === triggerId);
+    expect(fresh?.watcherMachineId).toBeNull();
+    const retained = HomeMonitorStoredAutomationDefinitionV1Schema.parse(JSON.parse(fresh!.definitionEnvelope!)).machineTrigger;
+    expect(retained).toEqual({ ...saved, kind: 'pluginEvent', eventRef, sourceContractVersion: 1,
+        observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: materialization } });
+    expect(await setHomeMonitor({ accountId: placement.accountId, input: {
+        placement: 'machine', automationId: placement.automationId, triggerId, expectedRevision: 2, trigger: retained!,
+    } })).toEqual({ ok: true, placement: 'machine', revision: 3 });
+    expect((await getAutomation(placement))?.triggers.find(row => row.id === triggerId)).toMatchObject({
+        watcherMachineId: machineId, eventLocalId: eventRef.localId, scheduledAt: null,
+    });
 });

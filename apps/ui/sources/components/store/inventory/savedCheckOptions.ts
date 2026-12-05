@@ -1,5 +1,5 @@
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { isHealthCheckEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import { isHealthCheckEventSourceV1, isHomeMonitorEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { workflowTriggerDisplayNameV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import type {
   SavedHealthCheckOptionV1,
@@ -7,6 +7,7 @@ import type {
 } from '@happier-dev/protocol/inputs/savedHealthCheckOptions';
 
 import {
+  projectHomeServiceCheckDefinition,
   readServiceCheckDefinitions,
   serviceCheckTitle,
   type ServiceCheckDefinitionFacts,
@@ -18,6 +19,7 @@ import {
   type AutomationDefinition,
 } from '@/sync/domains/automations/automationTypes';
 import {
+  readHealthCheckMonitorPlacementEditSeed,
   readPluginEventAutomationPrivateDetail,
   type PluginEventAutomationStoredContentAccess,
 } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
@@ -43,8 +45,11 @@ function readSavedServiceChecks(
   return automations.flatMap(native =>
     native.triggers.flatMap((trigger): SavedServiceCheck[] => {
       if (!isPluginEventAutomationTrigger(trigger) || !isHealthCheckEventSourceV1(trigger)) return [];
-      const detail = access ? readPluginEventAutomationPrivateDetail(native, trigger.id, access) : null;
-      const definitions = detail ? readServiceCheckDefinitions(detail.storedDefinition) : null;
+      const home = isHomeMonitorEventSourceV1(trigger);
+      const placement = home ? readHealthCheckMonitorPlacementEditSeed(native, trigger.id, { mode: 'plain' }) : null;
+      const detail = !home && access ? readPluginEventAutomationPrivateDetail(native, trigger.id, access) : null;
+      const definitions = placement?.placement === 'home' ? [projectHomeServiceCheckDefinition(placement)]
+        : detail ? readServiceCheckDefinitions(detail.storedDefinition) : null;
       if (definitions?.length === 0) return [];
       return [{
         automationId: native.id,

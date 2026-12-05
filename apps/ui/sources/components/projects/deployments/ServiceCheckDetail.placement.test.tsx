@@ -23,7 +23,9 @@ import {
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+const routerMock = await vi.hoisted(async () =>
+  (await import('@/dev/testkit/mocks/router')).createExpoRouterMock());
+vi.mock('expo-router', () => routerMock.module);
 vi.mock('@/components/ui/popover', async original => (await import('@/dev/testkit/mocks/popover'))
   .createInlinePopoverModuleMock(original));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal'))
@@ -37,11 +39,18 @@ const account = createProviderSettingsAccountHarness();
 await loadSyncSingletonForTests();
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { ServiceCheckDetail } = await import('./ServiceCheckDetail');
+const { ServiceCheckPage } = await import('./ServiceCheckPage');
+const { renderAccountScreen } = await import('@/dev/testkit/render/renderAccountScreen');
+const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArtifactSource');
+const { useManagedInventory } = await import('@/components/store/inventory/useManagedInventory');
+const { renderHook } = await import('@/dev/testkit');
+const { sync } = await import('@/sync/sync');
 const { resetAccountPlanResourceForTests } = await import('@/sync/domains/plans/accountPlanResource');
 const { t } = await import('@/text');
 
 const originalPlatform = Platform.OS;
 afterEach(async () => {
+  routerMock.resetParams();
   Platform.OS = originalPlatform;
   vi.unstubAllGlobals();
   resetAccountPlanResourceForTests();
@@ -78,10 +87,11 @@ function plan(state: HomeState): AccountPlanResponseV1 {
     supporter: { active: false, since: null, number: null, recurringSince: null },
     supporterRing: false,
     offers: {
-      baseLimits: BASE_LIMITS, graceDays: 0, plans: state === 'selfHosted' ? [] : [PRO], teams: null, supporter: null, portalUrl: null,
+      baseLimits: BASE_LIMITS, graceDays: 0, plans: state === 'selfHosted' ? [] : [{ ...PRO, id: 'alternate', name: 'Alternate',
+        prices: [{ interval: 'month', amountMinor: 3900, currency: 'USD' }] }, PRO], teams: null, supporter: null, portalUrl: null,
       ...(state === 'selfHosted' ? {} : { billingReference: 'account' as const, alwaysOn: {
         homeKind: 'cloud' as const, homeName: HOME,
-        alwaysOn: { status: active ? 'active' as const : 'available' as const, monthlyPriceCents: 1900, currency: 'USD' },
+        alwaysOn: { status: active ? 'active' as const : 'available' as const, monthlyPriceCents: 1900, currency: 'USD', planId: PRO.id },
         managedServers: { active: 0, included: 3, addOnUnits: 0, unitPriceCents: 400, enrolledMachines: [] },
         serverMonitors: { active: 0, included: 25, addOnPackSize: 25 as const, addOnUnits: 0, packPriceCents: 500 },
       } }),
@@ -113,7 +123,15 @@ function trigger(placement: 'machine' | 'home', revision: number) {
     observation: { kind: 'checkpointedPull', watcher } };
 }
 
-function detail(placement: 'machine' | 'home', revision: number) {
+const MACHINE_TRIGGER = {
+  kind: 'pluginEvent', eventRef: HEALTH_CHECK_EVENT_REFS_V1.status, sourceContractVersion: 1,
+  sourceInstanceId: 'storefront-source', displayLabel: 'Storefront checks', filter: null, maximumObservationAgeMs: null,
+  sourceConfig, observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+    machineId: watcher.machineId, pluginId: watcher.pluginId, materializationId: watcher.materializationId,
+  } },
+} as const;
+
+function detail(placement: 'machine' | 'home', revision: number, movedFromMachine = false) {
   const summary = AutomationDefinitionListItemSchema.parse({
     id, name: 'Storefront', description: null, enabled: true, targetType: 'newSession', existingSessionId: null,
     templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
@@ -121,7 +139,7 @@ function detail(placement: 'machine' | 'home', revision: number) {
     triggers: [trigger(placement, revision)],
   });
   const triggerDefinitionEnvelope = placement === 'home'
-    ? JSON.stringify({ v: 1, definition: HOME_DEFINITION, consecutiveFailures: 0 })
+    ? JSON.stringify({ v: 1, definition: HOME_DEFINITION, consecutiveFailures: 0, ...(movedFromMachine ? { machineTrigger: MACHINE_TRIGGER } : {}) })
     : JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
       mode: 'plain',
       binding: { v: 1, automationId: id, triggerId, triggerRevision: revision, triggerKind: 'pluginEvent',
@@ -146,14 +164,18 @@ async function mount(state: HomeState, placement: 'machine' | 'home', placementA
   const scope = await account.restore({ machines: [observer], httpAnswers: {
     ['GET /v3/automations/' + id]: { select: () => ({ body: current.detail }) },
     '/v1/account/plan': { body: plan(state) },
-    'POST /v1/billing/checkout': { body: { url: CHECKOUT_URL } },
+    'GET /v3/automations': { select: () => ({ body: { automations: [current.summary], nextCursor: null } }) },
+    'POST /v3/automations/query': { select: () => ({ body: { automations: [current.detail], nextCursor: null } }) },
+    'POST /v1/billing/checkout': { select: input => ({
+      body: { url: (input as { product: string }).product === 'plan:always-on:month' ? CHECKOUT_URL : 'https://checkout.example/alternate' },
+    }) },
     [`POST ${PLACEMENT_PATH}`]: { select: (input: unknown) => {
       const request = input as HomeMonitorPlacementSetInputV1;
       placements.push(request);
       const answer = placementAnswer?.(request);
       if (answer) return answer;
       const next = request.placement === 'server' ? 'home' : 'machine';
-      current = detail(next, request.expectedRevision === null ? 1 : request.expectedRevision + 1);
+      current = detail(next, request.expectedRevision === null ? 1 : request.expectedRevision + 1, request.placement === 'server');
       return { body: { ok: true, placement: request.placement, revision: current.summary.triggers[0]!.revision } };
     } },
   } });
@@ -201,11 +223,48 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       await act(async () => view.apply()!.props.onPress());
       await vi.waitFor(() => expect(view.placements).toHaveLength(2));
       expect(view.placements[1]).toEqual({ placement: 'machine', automationId: id, triggerId, expectedRevision: 2,
-        trigger: { kind: 'pluginEvent', eventRef: HEALTH_CHECK_EVENT_REFS_V1.status, sourceContractVersion: 1,
-          sourceInstanceId: 'storefront-source', displayLabel: 'Storefront checks', filter: null, maximumObservationAgeMs: null,
-          sourceConfig, observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
-            machineId: watcher.machineId, pluginId: watcher.pluginId, materializationId: watcher.materializationId } } } });
+        trigger: MACHINE_TRIGGER });
     } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('keeps the moved check in refreshed Services inventory and opens its saved address on a fresh page', async () => {
+    const view = await mount('pro', 'machine');
+    const query = { scope: view.scope, machine: null, projectKey: null, presented: true, kinds: ['configuredCheck'] as const };
+    const inventory = await renderHook(() => useManagedInventory(query), { wrapper: InboxArtifactSourceBoundary });
+    try {
+      await act(async () => { await sync.refreshAutomations(); });
+      await vi.waitFor(() => expect(inventory.getCurrent().operationalFamilies.configuredCheck.rows.map(row => row.automationId)).toEqual([id]));
+      await view.choose('alwaysOn');
+      await act(async () => view.apply()!.props.onPress());
+      await vi.waitFor(() => expect(view.placements.map(request => request.placement)).toEqual(['server']));
+      await act(async () => { await sync.refreshAutomations(); });
+      await vi.waitFor(() => expect(inventory.getCurrent().operationalFamilies.configuredCheck.rows).toEqual([
+        expect.objectContaining({ automationId: id, triggerId, native: expect.objectContaining({
+          triggers: [expect.objectContaining({ eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor })],
+        }) }),
+      ]));
+      routerMock.module.router.setParams({ automation: id, trigger: triggerId, check: check.checkId });
+      const page = await renderAccountScreen(<ServiceCheckPage />);
+      try {
+        await vi.waitFor(() => expect(page.findHostByTestId('services.check.settings.placement')).toBeTruthy());
+        expect(page.findHostByTestId('services.check.page.missing')).toBeNull();
+        const placement = page.root.findAll(node => node.props.testIDPrefix === 'services.check.settings.placement'
+          && typeof node.props.onChange === 'function')[0];
+        expect(placement?.props.value).toBe('alwaysOn');
+        await act(async () => placement!.props.onChange('machine'));
+        const save = page.root.findAll(node => node.props.testID === 'services.check.settings.placement.apply'
+          && typeof node.props.onPress === 'function')[0];
+        await act(async () => save!.props.onPress());
+        await vi.waitFor(() => expect(view.placements.at(-1)).toEqual({
+          placement: 'machine', automationId: id, triggerId, expectedRevision: 2, trigger: MACHINE_TRIGGER,
+        }));
+      } finally {
+        await page.unmount();
+      }
+    } finally {
+      await inventory.unmount();
       await view.screen.unmount();
     }
   });
@@ -218,6 +277,13 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       await act(async () => view.apply()!.props.onPress());
       await vi.waitFor(() => expect(view.notice()).toBe(t('alwaysOnLookAfter.monitorNeedsMachine', { home: HOME })));
       expect(view.placements).toEqual([]);
+      routerMock.module.router.setParams({ automation: id, trigger: triggerId, check: check.checkId });
+      const page = await renderAccountScreen(<ServiceCheckPage />);
+      try {
+        await vi.waitFor(() => expect(page.findHostByTestId('services.check.settings.placement')).toBeTruthy());
+      } finally {
+        await page.unmount();
+      }
     } finally {
       await view.screen.unmount();
     }
@@ -238,6 +304,28 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
     } finally {
       await view.screen.unmount();
     }
+  });
+
+  it('buys one more monthly cloud-check pack through the verified units Action', async () => {
+    Platform.OS = 'web';
+    const open = vi.fn();
+    vi.stubGlobal('open', open);
+    const raw = plan('pro');
+    const offer = raw.offers!.alwaysOn!;
+    const scope = await account.restore({ httpAnswers: {
+      'POST /v1/billing/always-on/add-ons/set': { select: input => ({
+        body: (input as { addOn: string; units: number }).addOn === 'serverMonitors'
+          && (input as { units: number }).units === 3 ? { ok: true, kind: 'checkout', url: CHECKOUT_URL }
+          : { ok: false, error: 'provider_unavailable' },
+      }) },
+    } });
+    const { resolveAlwaysOnOffer } = await import('@happier-dev/plugin-ui/components');
+    const { buyServerMonitorPack } = await import('@/sync/ops/plans/alwaysOnLookAfter');
+    const resolved = resolveAlwaysOnOffer({ homeName: HOME, plan: { ...raw, offers: { ...raw.offers!, alwaysOn: {
+      ...offer, serverMonitors: { ...offer.serverMonitors, addOnUnits: 2 },
+    } } } });
+    await expect(buyServerMonitorPack({ scope, offer: resolved })).resolves.toEqual({ kind: 'checkout' });
+    expect(open).toHaveBeenCalledWith(CHECKOUT_URL, '_blank', 'noopener,noreferrer');
   });
 
   it('self-hosted (plans: []): the Home is offered with no price and its press places the check there', async () => {
