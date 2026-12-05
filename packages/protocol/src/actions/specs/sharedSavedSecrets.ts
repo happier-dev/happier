@@ -9,6 +9,7 @@ import {
   SHARED_SAVED_SECRET_ACTION_PATHS_V1,
 } from '../../account/settings/savedSecretResourceActionsV1.js';
 import { isSharedSavedSecretClientReadActionIdV1 } from '../../account/settings/savedSecretResourceActionIdsV1.js';
+import { HostedWorkerSecretConsentV1Schema } from '../../account/settings/savedSecretResourceContentSchemaV1.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
 
@@ -63,7 +64,10 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
           expectedSettingsVersion: SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id].shape.expectedSettingsVersion,
         }))
         : id === 'secrets.shared.update'
-          ? lazyZodSchema(() => z.omit(SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id], { storedContent: true, keyEnvelopes: true }))
+          ? lazyZodSchema(() => z.extend(
+            z.omit(SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id], { storedContent: true, keyEnvelopes: true }),
+            { hostedWorkerConsents: z.optional(z.array(HostedWorkerSecretConsentV1Schema)) },
+          ))
           : undefined;
     const observationSchema = reviewSchema ?? (id === 'secrets.shared.grants.set'
       ? lazyZodSchema(() => z.omit(SHARED_SAVED_SECRET_ACTION_INPUT_SCHEMAS_V1[id], { keyEnvelopes: true }))
@@ -73,9 +77,16 @@ export const SHARED_SAVED_SECRET_ACTION_SPECS: readonly PreNormalizedActionSpec[
       if (!parsed.success) return {};
       // Project only declared review operands. Absent optional operands have
       // no JSON value in approval previews and public receipts.
-      return Object.fromEntries(Object.entries(parsed.data).filter(
+      const projection = Object.fromEntries(Object.entries(parsed.data).filter(
         ([key, value]) => value !== undefined && Object.hasOwn(observationSchema.shape, key),
       ));
+      if (id === 'secrets.shared.update' && 'storedContent' in parsed.data) {
+        const content = parsed.data.storedContent;
+        if (content.t === 'plain' && content.v.v === 1 && content.v.hostedWorkerConsents !== undefined) {
+          projection.hostedWorkerConsents = content.v.hostedWorkerConsents;
+        }
+      }
+      return projection;
     });
     const row = homeDomainActionRow({
       mcp: true,

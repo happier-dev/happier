@@ -39,7 +39,11 @@ const cases = [
     return [
       { actionId: 'secrets.shared.create' as const, mode, input: create },
       { actionId: 'secrets.shared.update' as const, mode, input: { resourceId: shared.resourceId,
-        expectedRevision: 3, displayName: shared.displayName, kind: shared.kind, storedContent, toMode: mode } },
+        expectedRevision: 3, displayName: shared.displayName, kind: shared.kind, toMode: mode,
+        storedContent: storedContent.t === 'plain'
+          ? { t: 'plain', v: { ...storedContent.v,
+            hostedWorkerConsents: [{ service: 'always_on', purpose: 'channel_status_notice' }] } }
+          : storedContent } },
       { actionId: 'secrets.shared.promote' as const, mode, input: { ...create, expectedSettingsVersion: 2,
         nextSettings: { t: 'plain', v: {} },
         referenceCensus: { accountMode: 'plain', profiles: { referenceGuardRevision: 'absent', rows: [] } } } },
@@ -55,6 +59,7 @@ const cases = [
 describe('confidential Action review declarations', () => {
   it.each(cases)('reviews $actionId ($mode) without displaying material or losing executable operands', async ({ actionId, mode, input: rawInput }) => {
     const input = getActionSpec(actionId).inputSchema.parse(rawInput);
+    const workerConsent = actionId === 'secrets.shared.update' && mode === 'plain';
     const liveInput = actionId === 'identity.providers.create' || actionId === 'identity.providers.secret.replace'
       || actionId === 'home.settings.set';
     let stored: ApprovalRequestV2 | undefined;
@@ -87,7 +92,8 @@ describe('confidential Action review declarations', () => {
         stored = structuredClone(next);
         return { ok: true };
       },
-      readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: [context.surface] } } }),
+      readActionsSettings: context => ActionsSettingsV1Schema.parse({ v: 1, actions: workerConsent
+        ? {} : { [actionId]: { approvalRequiredSurfaces: [context.surface] } } }),
       isApprovalExecutionOriginCurrent: async () => true,
       homeDomainAction: async request => {
         effects.push(request.input);
@@ -100,9 +106,9 @@ describe('confidential Action review declarations', () => {
     });
     const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
       serverId: 'home', serverIdentityId: 'stable-home', runtimeAccountId: 'account', actionRequestId: 'review-request' } as const;
-    // CLI policy review exercises both durable operands and live-only custody;
-    // the person's own UI press uses its separate native confirmation.
-    const invokingContext = { ...context, surface: 'cli', authority: 'account_automation',
+    // Worker custody uses default Agent approval. CLI review covers the other
+    // cases with durable operands or live-only custody.
+    const invokingContext = { ...context, surface: workerConsent ? 'agent' : 'cli', authority: 'account_automation',
       defaultSessionMachineId: 'controller' } as const;
     const initial = await executor.execute(actionId, input, invokingContext);
     expect(initial, initial.ok ? undefined : initial.errorCode).toMatchObject(liveInput ? { ok: true } : { ok: true, result: { kind: 'approval_request_created' } });
@@ -112,6 +118,12 @@ describe('confidential Action review declarations', () => {
     const admission = resolveApprovalRequestApproveAdmission(request);
     expect(admission).toMatchObject({ status: 'available' });
     const visiblePaths = admission.presentation.rows.map(row => row.path);
+    if (workerConsent) {
+      const grant = admission.presentation.rows.find(row => row.path === 'hostedWorkerConsents');
+      expect(grant).toMatchObject({ kind: 'value' });
+      expect(JSON.stringify(grant)).toContain('always_on');
+      expect(JSON.stringify(grant)).toContain('channel_status_notice');
+    }
     if (actionId === 'secrets.shared.grants.set') {
       for (const path of ['accountGrants', 'teamGrants', 'groupGrants']) {
         expect(admission.presentation.rows).toContainEqual(expect.objectContaining({ kind: 'value', path,
