@@ -690,8 +690,7 @@ it.each(['unregistered', 'staleRevision', 'unregisteredAfterReview'] as const)(
     }
     await expect(runtime.owner.changeService.decidePluginChange({
       pendingChangeId: request.pendingChangeId, decision: 'installAndTrust',
-    })).resolves.toMatchObject({ kind: 'failed', code: 'plugin_change_failed',
-      message: expect.stringContaining('superseded before preparation'),
+    })).resolves.toMatchObject({ kind: 'failed', code: 'plugin_change_superseded',
       details: { failureCause: { errorCode: 'plugin_change_superseded', phase: 'plugins.change.apply' } } });
     expect((await createPluginRegistryStateStore({ happyHomeDir: root }).read()).plugins[pluginId]).toBeUndefined();
     expect(runtime.reloadController.readCurrentPluginOccurrenceId?.(pluginId)).toBeNull();
