@@ -195,9 +195,11 @@ describe('MachinePageTabBodies', () => {
             id: 'processes', titleKey: 'machineDetailPage.tabs.overview', parseParams: () => ({ id: 'processes' }) as MachinePageTabParams,
             Body: () => <HappierSurfaceStateFrame size="page" testID="tab-state">{null}</HappierSurfaceStateFrame>,
         };
-        const tree = await renderScreen(<MachinePageTabBodies tabs={[entry]} active={{ entry, params: { id: 'processes' } }}
-            body={{ serverId: 'home-a', machineId: 'm1', machineName: 'Studio', setParams: () => {} }}
-            barAccessoriesInBar={false} footer={<TrackedAsk name="page-ask" />} footerShown scrollOwned={scrollOwned} />);
+        const tree = await renderScreen(<MachinePagePresenceProvider serverId="home-a" machineId="m1">
+            <MachinePageTabBodies tabs={[entry]} active={{ entry, params: { id: 'processes' } }}
+                body={{ serverId: 'home-a', machineId: 'm1', machineName: 'Studio', setParams: () => {} }}
+                barAccessoriesInBar={false} footer={<TrackedAsk name="page-ask" />} footerShown scrollOwned={scrollOwned} />
+        </MachinePagePresenceProvider>);
         try {
             const frame = StyleSheet.flatten(tree.findHostByTestId('tab-state')?.props.style) ?? {};
             // In the page scroll the body is its content's height: the state's room ends where it does, Ask right after.
