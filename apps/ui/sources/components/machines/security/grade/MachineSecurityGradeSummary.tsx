@@ -8,15 +8,19 @@ import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/reboot
 
 import type { MachineSecurityRepairControls } from '@/components/machines/security/MachineSecuritySection';
 import { describeMachineSetupReason, type MachineSetupObservationReason } from '@/components/machines/setup/machineSetupReasonText';
+import { HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { Item } from '@/components/ui/lists/Item';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
+import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
@@ -148,15 +152,34 @@ function GradeCard(
   }>,
 ) {
   const { theme } = useUnistyles();
+  const reducedMotion = useReducedMotionPreference();
   const { state } = props;
   if (state.kind === 'reading') {
+    // Reading (lab Q10): the card holds its place, its tile and lines as placeholders, so the grade that lands
+    // replaces them in place and nothing below moves. Nothing pretends to a grade.
+    const skeleton = theme.colors.surface.skeleton;
+    const tilePx = theme.space.s48 + theme.space.s16;
     return (
-      <SurfaceStateCard
-        testID={`${props.testID}.reading`}
-        kind="loading"
-        size="line"
-        title={t('common.loading')}
-      />
+      <ItemGroup testID={props.testID}>
+        <BareSectionContent>
+          <View style={styles.card} testID={`${props.testID}.reading`}>
+            <View accessible accessibilityRole="image" accessibilityLabel={t('common.loading')}
+              testID={`${props.testID}.tile`} style={styles.tileSlot}>
+              <HappierSkeletonBlock width={tilePx} height={tilePx} radius={theme.borderRadius.lg} color={skeleton}
+                reducedMotion={reducedMotion} />
+            </View>
+            <View style={styles.cardText}>
+              <SkeletonTitle lineHeight={Typography.variant('heading').lineHeight as number} />
+              <SkeletonTitle lineHeight={Typography.variant('body').lineHeight as number} line="whole" />
+              <View style={styles.bar}>
+                <HappierSkeletonBlock width={theme.space.s24 * 6 + theme.space.s4 * 5} height={theme.space.s6}
+                  color={skeleton} reducedMotion={reducedMotion} />
+              </View>
+              <SkeletonTitle lineHeight={Typography.variant('meta').lineHeight as number} line="meta" />
+            </View>
+          </View>
+        </BareSectionContent>
+      </ItemGroup>
     );
   }
   if (state.kind === 'failed') {
@@ -513,6 +536,7 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  tileSlot: { width: theme.space.s48 + theme.space.s16, height: theme.space.s48 + theme.space.s16 },
   cardText: { flex: 1, minWidth: 0, gap: theme.space.s4 },
   bar: {
     flexDirection: 'row',

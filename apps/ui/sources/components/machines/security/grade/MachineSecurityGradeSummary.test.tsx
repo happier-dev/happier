@@ -222,4 +222,15 @@ describe('Machine Security grade summary', () => {
       failed.screen.findByTestId('machine-security-grade.failed'),
     ).toBeTruthy();
   });
+
+  it('holds the grade card’s place while reading, with no letter and no grade words (lab Q10 Reading)', async () => {
+    const { screen } = await render({ kind: 'reading' });
+    // The card that lands replaces the held one in place: same page block, same tile slot.
+    const card = screen.findByTestId('machine-security-grade');
+    expect(card).toBeTruthy();
+    const tile = screen.findByTestId('machine-security-grade.tile');
+    expect(tile?.props.accessibilityLabel).toBe(t('common.loading'));
+    const words = screen.findAll((node) => typeof node.props?.children === 'string').map((node) => node.props.children as string);
+    expect(words.filter((word) => ['A', 'B', 'C', 'D', 'F', '?'].includes(word))).toEqual([]);
+  });
 });
