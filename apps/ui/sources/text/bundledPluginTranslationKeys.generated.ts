@@ -3558,6 +3558,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.approval.configured.body'
     | 'plugins.triage.approval.configured.compose'
     | 'plugins.triage.approval.configured.confirm'
+    | 'plugins.triage.approval.configured.createWithInstructions'
     | 'plugins.triage.approval.configured.default'
     | 'plugins.triage.approval.configured.delivery'
     | 'plugins.triage.approval.configured.destination'
@@ -3840,6 +3841,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.sessionLinks.linkedAge'
     | 'plugins.triage.sessionLinks.loading'
     | 'plugins.triage.sessionLinks.more.description'
+    | 'plugins.triage.sessionLinks.nativeReadFailed'
+    | 'plugins.triage.sessionLinks.nativeReadSource'
     | 'plugins.triage.sessionLinks.needsYouCount'
     | 'plugins.triage.sessionLinks.noSession.description'
     | 'plugins.triage.sessionLinks.noSession.title'
@@ -3880,12 +3883,17 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.sessionLinks.unlinkNamed'
     | 'plugins.triage.sessionLinks.unreadable'
     | 'plugins.triage.sourceFailure.code'
+    | 'plugins.triage.sourceFailure.collectionUpdateInstructions'
+    | 'plugins.triage.sourceFailure.collectionUpdateRecovery'
+    | 'plugins.triage.sourceFailure.collectionUpdateRequired'
+    | 'plugins.triage.sourceFailure.connectedAccounts'
     | 'plugins.triage.sourceFailure.effectAttempted'
     | 'plugins.triage.sourceFailure.phase'
     | 'plugins.triage.sourceFailure.posthog/not-found'
     | 'plugins.triage.sourceFailure.reason'
     | 'plugins.triage.sourceFailure.requestId'
     | 'plugins.triage.sourceFailure.scope-outside-binding'
+    | 'plugins.triage.sourceFailure.signInAgain'
     | 'plugins.triage.sourceFailure.team_authentication_required'
     | 'plugins.triage.sourcePanel.insertConfirmation'
     | 'plugins.triage.sourcePanel.insertTitle'
@@ -4016,6 +4024,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.actions.moveUp'
     | 'plugins.triage.surface.actions.noLongerAvailable'
     | 'plugins.triage.surface.actions.pluginUnavailable'
+    | 'plugins.triage.surface.actions.profileReadFailed'
+    | 'plugins.triage.surface.actions.promptReadFailed'
     | 'plugins.triage.surface.actions.reapply'
     | 'plugins.triage.surface.actions.refresh'
     | 'plugins.triage.surface.actions.rejected.appliesTo'
@@ -4141,6 +4151,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.detail.fixPr.reading'
     | 'plugins.triage.surface.detail.fixPr.retry'
     | 'plugins.triage.surface.detail.fixPr.title'
+    | 'plugins.triage.surface.detail.fixPr.unavailable'
     | 'plugins.triage.surface.detail.fixPr.unlink'
     | 'plugins.triage.surface.detail.lastKnown'
     | 'plugins.triage.surface.detail.lastRead'
@@ -8451,6 +8462,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.approval.configured.body",
   "plugins.triage.approval.configured.compose",
   "plugins.triage.approval.configured.confirm",
+  "plugins.triage.approval.configured.createWithInstructions",
   "plugins.triage.approval.configured.default",
   "plugins.triage.approval.configured.delivery",
   "plugins.triage.approval.configured.destination",
@@ -8733,6 +8745,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.sessionLinks.linkedAge",
   "plugins.triage.sessionLinks.loading",
   "plugins.triage.sessionLinks.more.description",
+  "plugins.triage.sessionLinks.nativeReadFailed",
+  "plugins.triage.sessionLinks.nativeReadSource",
   "plugins.triage.sessionLinks.needsYouCount",
   "plugins.triage.sessionLinks.noSession.description",
   "plugins.triage.sessionLinks.noSession.title",
@@ -8773,12 +8787,17 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.sessionLinks.unlinkNamed",
   "plugins.triage.sessionLinks.unreadable",
   "plugins.triage.sourceFailure.code",
+  "plugins.triage.sourceFailure.collectionUpdateInstructions",
+  "plugins.triage.sourceFailure.collectionUpdateRecovery",
+  "plugins.triage.sourceFailure.collectionUpdateRequired",
+  "plugins.triage.sourceFailure.connectedAccounts",
   "plugins.triage.sourceFailure.effectAttempted",
   "plugins.triage.sourceFailure.phase",
   "plugins.triage.sourceFailure.posthog/not-found",
   "plugins.triage.sourceFailure.reason",
   "plugins.triage.sourceFailure.requestId",
   "plugins.triage.sourceFailure.scope-outside-binding",
+  "plugins.triage.sourceFailure.signInAgain",
   "plugins.triage.sourceFailure.team_authentication_required",
   "plugins.triage.sourcePanel.insertConfirmation",
   "plugins.triage.sourcePanel.insertTitle",
@@ -8909,6 +8928,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.actions.moveUp",
   "plugins.triage.surface.actions.noLongerAvailable",
   "plugins.triage.surface.actions.pluginUnavailable",
+  "plugins.triage.surface.actions.profileReadFailed",
+  "plugins.triage.surface.actions.promptReadFailed",
   "plugins.triage.surface.actions.reapply",
   "plugins.triage.surface.actions.refresh",
   "plugins.triage.surface.actions.rejected.appliesTo",
@@ -9034,6 +9055,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.detail.fixPr.reading",
   "plugins.triage.surface.detail.fixPr.retry",
   "plugins.triage.surface.detail.fixPr.title",
+  "plugins.triage.surface.detail.fixPr.unavailable",
   "plugins.triage.surface.detail.fixPr.unlink",
   "plugins.triage.surface.detail.lastKnown",
   "plugins.triage.surface.detail.lastRead",
