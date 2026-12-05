@@ -456,8 +456,13 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
             try {
                 await missingIdentityRepair.persistAfterMaterialization();
             } catch (error) {
-                const cleanup = auth?.cleanupOnFailure ?? null;
-                await Promise.resolve(cleanup?.());
+                try {
+                    await auth?.cleanupOnFailure?.();
+                } catch (cleanupError) {
+                    logger.warn('[DAEMON RUN] Connected-service materialization cleanup failed after identity repair refusal', {
+                        reason: sanitizeConnectedServiceDiagnosticError(cleanupError),
+                    });
+                }
                 logger.warn('[DAEMON RUN] Failed to persist repaired connected-service materialization identity after exact existing-session materialization', {
                     reason: sanitizeConnectedServiceDiagnosticError(error),
                 });
