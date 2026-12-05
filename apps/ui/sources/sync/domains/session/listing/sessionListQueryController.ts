@@ -475,6 +475,7 @@ export function createSessionListQueryHomeController(params: Readonly<{
                 let readAttention = false;
                 const pageLimit = requestedLimit ?? SESSION_LIST_PAGE_DEFAULT_LIMIT;
                 if (followCoverage) {
+                    console.warn('[sync] Coverage miss → full read.', { owner: 'activity-follow' });
                     syncPerformanceTelemetry.recordAppPhase('session-follow-coverage-miss');
                     syncPerformanceTelemetry.recordAppPhase('session-follow-full-walk');
                 }
@@ -602,6 +603,7 @@ export function createSessionListQueryHomeController(params: Readonly<{
                     return;
                 }
             } catch (error) {
+                // fallback: a superseded request cannot publish, and a current failure surfaces as an error state.
                 if (!isRequestCurrent(requestRevision, abortController.signal)) return;
                 const failure = classifySessionListFailure(error);
                 publish({

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { copyFile, mkdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import ts from 'typescript';
 
 import { createTempFixture } from '../apps/stack/scripts/testkit/core/temp_fixture.mjs';
 import { runNodeCapture } from '../apps/stack/scripts/testkit/core/run_node_capture.mjs';
@@ -126,4 +127,68 @@ export function Example() {
   });
   assert.equal(green.code, 0, green.stdout + green.stderr);
   assert.deepEqual(JSON.parse(green.stdout).diagnostics, []);
+});
+
+// Focus on the owners that discard warm projections, walk the Follow corpus, and decode batch reads.
+const syncFallbackOwners = [
+  'domains/session/listing/sessionListQueryController.ts',
+  'domains/state/browserRecordStorage.ts',
+  'domains/state/warmCachePersistence.ts',
+  'runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority.ts',
+];
+
+function findSilentSyncCatches(path, text) {
+  const source = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
+  const hits = [];
+  function signalsFailure(node) {
+    if (ts.isThrowStatement(node)) return true;
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression.getText(source);
+      if (['console.warn', 'console.error', 'reject', 'warnBrowserFollowCoverageFailure', 'warnDerivedCacheDropped'].includes(callee)) {
+        return true;
+      }
+    }
+    return !ts.isFunctionLike(node) && ts.forEachChild(node, signalsFailure);
+  }
+  function visit(node) {
+    let handler;
+    if (ts.isCatchClause(node)) handler = node.block;
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && node.expression.name.text === 'catch') {
+      const callback = node.arguments[0];
+      if (callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))) handler = callback.body;
+    }
+    if (handler) {
+      const start = node.getStart(source);
+      const fullText = node.getFullText(source);
+      if (!/\/\/ fallback: \S/.test(fullText) && !signalsFailure(handler)) {
+        hits.push(source.getLineAndCharacterOfPosition(start).line + 1);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  return hits;
+}
+
+test('sync fallback check distinguishes silent empty returns from reported recovery and propagation', () => {
+  const hits = findSilentSyncCatches('fixture.ts', [
+    'try {} catch { return undefined; }',
+    'read().catch(() => null);',
+    'try {} catch { console.warn("read failed"); return undefined; }',
+    'try {} catch (error) { throw error; }',
+    'try {} catch { // fallback: this cancel leaves retained state untouched',
+    '  return;',
+    '}',
+  ].join('\n'));
+  assert.deepEqual(hits, [1, 2]);
+});
+
+test('sync fallback owners report failures or explain why their recovery is observable or lossless', async () => {
+  const findings = [];
+  for (const owner of syncFallbackOwners) {
+    const path = `apps/ui/sources/sync/${owner}`;
+    const content = await readFile(join(repoRoot, path), 'utf8');
+    for (const line of findSilentSyncCatches(path, content)) findings.push(`${path}:${line}`);
+  }
+  assert.deepEqual(findings, [], 'report these fallbacks or add a reasoned // fallback: annotation');
 });

@@ -174,8 +174,7 @@ function purgeLegacyPlaintextWarmCache(storageScope: string | null): void {
             legacyStorage.trim();
         }
     } catch {
-        // Nothing to purge is indistinguishable from nothing readable, and neither is worth a boot
-        // failure over derived state.
+        console.warn('[warm-cache] Could not retire legacy plaintext derived records.');
     }
 }
 
@@ -860,15 +859,21 @@ function loadScopedRecord<T>(
         const parsedJson = deserialize(raw);
         const parsed = createStoredReadSchema(schema).safeParse(parsedJson);
         if (!parsed.success) {
+            warnDerivedCacheDropped(key);
             forgetScopedRecord(key);
             return null;
         }
         warmCacheSavedValueByKey.set(key, { raw, value: parsed.data as Record<string, unknown> });
         return parsed.data;
     } catch {
+        warnDerivedCacheDropped(key);
         forgetScopedRecord(key);
         return null;
     }
+}
+
+function warnDerivedCacheDropped(key: string): void {
+    console.warn('[warm-cache] Derived cache dropped.', { recordKey: key.split(':', 1)[0], reason: 'invalid_record' });
 }
 
 function forgetScopedRecord(key: string): void {
@@ -1012,6 +1017,7 @@ export async function saveCoveredSessionListQueryWarmCacheEntry(
     if (!key || usesVolatileBrowserStorage() || !isCurrent()) return;
     if (isWebRuntime()) {
         let attemptedRecord: string | undefined;
+        let replacedInvalid = false;
         try {
             await updateBrowserRecords([key], current => {
                 // Credential retirement may have queued deletion while the database was opening.
@@ -1021,7 +1027,8 @@ export async function saveCoveredSessionListQueryWarmCacheEntry(
                 try {
                     entries = parseBrowserFollowCoverage(raw);
                 } catch {
-                    // This is a derived projection. A complete replacement can recover it.
+                    // fallback: warn after the transaction commits the replacement or deletion.
+                    replacedInvalid = true;
                     entries = {};
                 }
                 if (entry) entries[queryKey] = entry;
@@ -1029,6 +1036,7 @@ export async function saveCoveredSessionListQueryWarmCacheEntry(
                 attemptedRecord = hasAnyOwnEntries(entries) ? JSON.stringify(entries) : undefined;
                 return { values: attemptedRecord === raw ? new Map() : new Map([[key, attemptedRecord]]), result: undefined };
             });
+            if (replacedInvalid) warnDerivedCacheDropped(key);
         } catch {
             warnBrowserFollowCoverageFailure('write', attemptedRecord);
         }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 // The app entry creates the store before any listing module; this suite loads in the same order.
 import { storage } from '@/sync/domains/state/storageStore';
@@ -98,6 +98,35 @@ describe('SessionListQueryHomeController', () => {
         } finally {
             controller.dispose();
             syncPerformanceTelemetry.configure({ enabled: wasEnabled });
+        }
+    });
+
+    it('reports the full Follow fallback once before paging with performance capture disabled', async () => {
+        const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const wasEnabled = syncPerformanceTelemetry.isEnabled();
+        syncPerformanceTelemetry.configure({ enabled: false });
+        const warningsAtFirstPage: unknown[][] = [];
+        const controller = createSessionListQueryHomeController({
+            serverId: 'home-a',
+            openCompleteQueryCoverage: async () => null,
+            fetchPage: async request => {
+                if (request.cursor) return result(['last']);
+                warningsAtFirstPage.push(...warning.mock.calls);
+                return result(['first'], { hasNext: true, nextCursor: 'next' });
+            },
+        });
+        try {
+            await controller.update({
+                query: { ...QUERY_ORDINARY, scope: 'all_accessible', includeAttention: false, accountFollowCandidates: true },
+                selected: true, supported: true, online: true, queryMembership: 'rowOnly', readMode: 'complete',
+            });
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual(['first', 'last']);
+            expect(warningsAtFirstPage).toContainEqual(['[sync] Coverage miss → full read.', { owner: 'activity-follow' }]);
+            expect(warning.mock.calls.filter(([message]) => message === '[sync] Coverage miss → full read.')).toHaveLength(1);
+        } finally {
+            controller.dispose();
+            syncPerformanceTelemetry.configure({ enabled: wasEnabled });
+            warning.mockRestore();
         }
     });
 

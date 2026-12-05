@@ -84,7 +84,10 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
                         const input = SessionReadBatchRequestV1Schema.parse({ ...emptyBody, sessionIds });
                         const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input), signal };
                         const consume = async (response: Response) => {
-                            const payload: unknown = await response.json().catch(() => null);
+                            const payload: unknown = await response.json().catch(() => {
+                                // fallback: the status or schema check below rejects an unreadable response.
+                                return null;
+                            });
                             if (!response.ok) {
                                 const requirement = OperationUpdateRequiredV1Schema.safeParse(payload);
                                 throw new SessionPartsHttpError(response.status, payload, requirement.success ? requirement.data

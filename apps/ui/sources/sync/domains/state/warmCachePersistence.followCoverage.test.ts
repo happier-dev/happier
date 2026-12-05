@@ -86,3 +86,23 @@ it('reports unavailable IndexedDB as a miss without falling back to Web Storage'
         recordKey: 'session-list-query-warm-cache-v1', operation: 'read',
     });
 });
+
+it.each(['{invalid', '{"query":{"serverId":0}}'])('reports and discards an invalid derived record %s without printing its contents', async (invalid) => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const home = 'private-home';
+    const cache = await import('./warmCachePersistence');
+    cache.saveSessionListQueryMembershipWarmCacheEntries(home, account, {
+        ordinary: { serverId: home, sessionIds: ['ordinary-session'] },
+    });
+    const [key] = [...webStorage.keys()];
+    expect(key).toBeDefined();
+    webStorage.set(key!, invalid);
+
+    expect(cache.loadSessionListQueryMembershipWarmCacheEntries(home, account)).toEqual({});
+    expect(cache.loadSessionListQueryMembershipWarmCacheEntries(home, account)).toEqual({});
+    expect(webStorage.has(key!)).toBe(false);
+    expect(warning.mock.calls).toEqual([[
+        '[warm-cache] Derived cache dropped.',
+        { recordKey: 'session-list-query-warm-cache-v1', reason: 'invalid_record' },
+    ]]);
+});
