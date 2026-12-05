@@ -63,12 +63,17 @@ function frozen(repo, rev) {
   }
 }
 
+export function changesCommitDependencyInputs({ repo, base, tree }) {
+  return execFileSync('git', ['diff', '--no-renames', '--name-only', '-z', base, tree],
+    { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 28 }).split('\0').some(path => DEPENDENCY_INPUT.test(path));
+}
+
 /** Report newly introduced lockfile drift. A frozen check without a verdict must be retried. */
 export function commitLockfile({ repo, base, tree }) {
+  if (!changesCommitDependencyInputs({ repo, base, tree })) {
+    return { findings: [], note: 'the packet changes no dependency input' };
+  }
   const git = args => execFileSync('git', args, { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 28 });
-  const changed = git(['diff', '--no-renames', '--name-only', '-z', base, tree])
-    .split('\0').filter(path => path && DEPENDENCY_INPUT.test(path));
-  if (!changed.length) return { findings: [], note: 'the packet changes no dependency input' };
   const untracked = untrackedImporters(git, tree);
   if (untracked.length) {
     const inherited = new Set(untrackedImporters(git, base));

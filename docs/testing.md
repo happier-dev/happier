@@ -823,6 +823,10 @@ statically known missing exports, and catches an unbound call to an export of a
 changed module the file already imports. It reuses the producer closure resolver
 without scanning untouched importers or consulting checkout files.
 
+A dependency-changing packet takes its own turn in the commit queue. The
+frozen pnpm check reads the packet's exact rebased Git tree. Source-only
+packets bypass pnpm and can still be published as a group in arrival order.
+
 When a packet touches bundled plugin source or its committed manifest asset,
 the structural gate runs the manifest publisher's scoped check against the
 candidate Git tree. It renders the selected assets from authored declarations

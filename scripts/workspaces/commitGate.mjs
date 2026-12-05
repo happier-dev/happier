@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { clearsWorkingDependencyInputDrift, RELOAD_DEPENDENCY_INPUTS } from '../../apps/stack/scripts/runtime/launch/reloadDependencyInputs.mjs';
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { commitPluginManifests } from './commitPluginManifests.mjs';
-import { commitLockfile } from './commitLockfile.mjs';
+import { changesCommitDependencyInputs, commitLockfile } from './commitLockfile.mjs';
 import { commitChangedPaths, commitLocalImportClosure, commitProducerClosure, createRevisionViewReader, gitIn, restoresHeadImports as verifyHeadImportRepair } from './commitProducerClosure.mjs';
 import { commitPrismaRuntimeImports } from './commitPrismaRuntimeImports.mjs';
 import { commitExtensionBoundaries } from './commitExtensionBoundaries.mjs';
@@ -339,11 +339,13 @@ export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, c
     const plan = async (head, queued) => {
       assertCommitGateDisk(process.env, repo, replayScratchRoot, process.env.P03_GATE_CACHE);
       const writers = [self];
-      if (queued && !priority && !dry) {
+      // pnpm can be unavailable for an otherwise valid dependency packet. Keep its verdict out of source writers' cohorts.
+      if (queued && !priority && !dry && !changesCommitDependencyInputs({ repo, ...packet })) {
         for await (const { id, packet: waiting, restoresHead, saveLanding } of queued()) {
           if (restoresHead) break;
           if (!waiting) continue;
           const packet = frozenCandidate(git, waiting.candidate);
+          if (changesCommitDependencyInputs({ repo, ...packet })) break;
           writers.push({ id, packet, message: waiting.message, saveLanding,
             createCommit: exact => createGroupedCommit(git, waiting.candidate, exact, packet, waiting.message) });
         }
