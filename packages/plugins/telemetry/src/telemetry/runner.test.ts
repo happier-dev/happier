@@ -7,7 +7,13 @@ import { createCanonicalJsonSigningInput, PluginError } from '@happier-dev/plugi
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
 import { PRODUCTION_CAPTURE_FINDING_EVENT_REF_V1, selectUniqueCaptureDatabaseBindings } from '@happier-dev/database-protocol';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
-import { TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX, TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1 } from '../exceptions/issueRecord.js';
+import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/event-setup-result';
+import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { TriageScanResultV1Schema } from '@happier-dev/triage-protocol/v1';
+import { activate as activateAccount } from '../exceptions/accountRuntime.js';
+import { TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1 } from '../exceptions/issueRecord.js';
+import { TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1, TELEMETRY_EXCEPTION_SOURCE_V1 } from '../exceptions/source.js';
 import { createCaptureBackgroundOwner } from '../background.js';
 import { captureMigrations, createCaptureStore } from '../store/capture.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
@@ -314,6 +320,15 @@ it('projects production exceptions with zero unarmed finding admissions and one 
     const eventRef = PRODUCTION_CAPTURE_FINDING_EVENT_REF_V1;
     const issues = createInMemoryAccountCollection({ definition: TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
         pluginId: materialization.pluginId });
+    const { activate, PLUGIN_MANIFEST } = await import('../manifest.js');
+    const scan = PLUGIN_MANIFEST.contributes.targetedPluginContributions
+        .find(contribution => contribution.id === TELEMETRY_EXCEPTION_SOURCE_V1.localId)?.operations.scan;
+    const instanceConfig = TELEMETRY_EXCEPTION_SOURCE_DESCRIPTOR_V1.accountDataInstance;
+    if (!scan || !instanceConfig) throw new Error('Production Exceptions source is unavailable');
+    const { sourceInstanceId: exceptionSourceId, draft } = instanceConfig;
+    const instance = { v: 1, instance: { source: TELEMETRY_EXCEPTION_SOURCE_V1, sourceInstanceId: exceptionSourceId },
+        localInstanceKey: draft.localInstanceKey, configuration: draft.configuration, binding: draft.binding } as const;
+    const accountStorage = { collection: () => issues.collection };
     let endpoint: (() => string | null) | undefined;
     let invalidate: (() => void) | undefined;
     let definitions: readonly PluginCheckpointedEventSourceDefinitionV1[] = [];
@@ -349,7 +364,7 @@ it('projects production exceptions with zero unarmed finding admissions and one 
             storage: { daemon: { async database(_name: string, options: Parameters<DaemonDatabaseService['database']>[1]) {
                 for (const migration of options?.migrations ?? []) await migration.up(fixture.db);
                 return fixture.db;
-            } }, account: { collection: () => issues.collection } },
+            } }, account: accountStorage },
             deploymentTelemetry: {
                 serverId: subject.serverId,
                 async readAssignments() { return [
@@ -399,6 +414,13 @@ it('projects production exceptions with zero unarmed finding admissions and one 
             } },
         },
     } as unknown as BackgroundServiceContext;
+    const host = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount },
+        services: { storage: { account: accountStorage } as unknown as BackgroundServiceContext['services']['storage'],
+            deploymentDatabases: { async admitTelemetryRead(address: { serverId: string; environmentId: string }) {
+                expect(address).toMatchObject({ serverId: subject.serverId, environmentId: subject.environmentId });
+                return { environment: { ...address, revision: 1 }, collectorMachineId: materialization.machineId,
+                    capabilities: resolveDeploymentTelemetryCapabilitiesV1({ exceptions: true }) };
+            } } as BackgroundServiceContext['services']['deploymentDatabases'] } });
     const running = telemetryCollectorRunner(context);
     let sequence = 0;
     async function sendTrace(exporter: string, serviceName = 'web', parameters?: readonly number[],
@@ -469,25 +491,34 @@ it('projects production exceptions with zero unarmed finding admissions and one 
         }
         await vi.waitFor(() => expect(databaseFindings).toHaveLength(1));
         expect(selectedBindingReads).toBe(1);
-        const readIssues = () => issues.collection.query({ index: TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX,
-            prefixes: [[subject.environmentId]], order: 'asc', limit: 10 });
+        const readIssues = async () => {
+            const result = TriageScanResultV1Schema.parse(await host.invokeAction(scan, {
+                v: 1, instance, page: { kind: 'initial', limit: 10 },
+            }, { surface: 'plugin', accountScope: { serverId: subject.serverId, accountId: 'owner' } }));
+            if (result.kind === 'failed') throw new Error(`Triage rejected native Exceptions: ${result.failure.code}`);
+            return result.observations;
+        };
+        const issueWithCount = (value: number) => expect.objectContaining({ kind: 'present',
+            snapshot: expect.objectContaining({ scopeUnitId: subject.environmentId, title: expect.stringContaining('OrderError'),
+                state: expect.objectContaining({ presentation: 'active' }), facts: expect.arrayContaining([
+                    expect.objectContaining({ id: 'events', value: expect.objectContaining({ kind: 'number', value }) }),
+                ]) }),
+        });
+        expect(await readIssues()).toEqual([]);
         await sendTrace(token);
-        await vi.waitFor(async () => expect((await readIssues()).rows.map(row => row.value)).toEqual([
-            expect.objectContaining({ type: 'OrderError', status: 'open', count: 1 }),
-        ]));
+        await vi.waitFor(async () => expect(await readIssues()).toEqual([issueWithCount(1)]));
+        const [issue] = await readIssues();
+        if (issue?.kind !== 'present') throw new Error('Expected the projected Exception');
         expect(admissions).toEqual([]);
-        const { PLUGIN_MANIFEST } = await import('../manifest.js');
         const event = PLUGIN_MANIFEST.contributes.events.find(candidate => candidate.id === eventRef.localId);
         expect(event?.automation?.subjectKinds).toEqual(['environment']);
         const setup = event?.automation?.source?.setupActionRef;
-        expect(setup).toMatchObject({ pluginId: materialization.pluginId });
-        // AE passes the stable installation and the Environment input returned by the setup Action.
-        if (!setup) throw new Error('Production finding setup is unavailable');
-        const { computeCanonicalDomainSeparatedDigest } = await import('@happier-dev/plugin-sdk');
-        const sourceInstanceId = computeCanonicalDomainSeparatedDigest('happier.telemetry.production-finding-source.v1', [subject.serverId, subject.environmentId]);
+        if (setup?.pluginId !== materialization.pluginId) throw new Error('Production finding setup is unavailable');
+        const { sourceInstanceId, sourceContractVersion, sourceConfig } = PluginEventAutomationSetupResultV1Schema.parse(
+            await host.invokeAction(setup.localId, { v: 1, source: subject }));
         definitions = [{ automationId: '11111111-1111-4111-8111-111111111111', triggerId: 'trigger',
             triggerRevision: 1, eventRef, sourceInstanceId, sourceSelectorId: '22222222-2222-4222-8222-222222222222',
-            sourceContractVersion: 1, sourceConfig: { v: 1, subject },
+            sourceContractVersion, sourceConfig,
             observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: materialization },
             filter: null, maximumObservationAgeMs: null }];
         invalidate?.();
@@ -497,7 +528,8 @@ it('projects production exceptions with zero unarmed finding admissions and one 
         const productionScanStart = fixture.statements.length;
         await sendTrace(token, 'web', undefined, undefined, 49);
         await vi.waitFor(() => expect(admissions).toHaveLength(1));
-        await vi.waitFor(async () => expect((await readIssues()).rows.map(row => row.value.count)).toEqual([2]));
+        await vi.waitFor(async () => expect(await readIssues()).toEqual([issueWithCount(2)]));
+        expect(await readIssues()).toMatchObject([{ localRef: issue.localRef }]);
         const productionReads = fixture.statements.slice(productionScanStart).filter(sql =>
             /SELECT[\s\S]+FROM captureSummaries/.test(sql) && !sql.includes('databaseTraces'));
         expect(productionReads).toHaveLength(1);
@@ -591,7 +623,10 @@ it('projects production exceptions with zero unarmed finding admissions and one 
     } finally {
         lifetime.abort();
         try { await running; }
-        finally { fixture.close(); }
+        finally {
+            try { await host.dispose(); }
+            finally { fixture.close(); }
+        }
     }
 }, 60_000);
 
