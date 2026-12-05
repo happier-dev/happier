@@ -87,16 +87,20 @@ test('Workbench journeys reach the dynamically loaded UI, daemon and collector',
     const browser = 'packages/tests/suites/ui-e2e/databaseWorkbench.desktop.composed.spec.ts';
     const native = 'packages/tests/suites/core-layer/databaseWorkbench.agent.F10.composed.test.ts';
     const capture = 'packages/tests/suites/core-layer/databaseWorkbench.capture.F7.composed.test.ts';
-    for (const file of [browser, native, capture]) {
+    const console = 'packages/tests/suites/core-layer/databaseWorkbench.console.F2.composed.test.ts';
+    const environment = 'packages/tests/suites/core-layer/databaseWorkbench.environment.F9.composed.test.ts';
+    const insights = 'packages/tests/suites/core-layer/databaseWorkbench.insights.F6.composed.test.ts';
+    for (const file of [browser, native, capture, console, environment, insights]) {
       await mkdir(join(root, file, '..'), { recursive: true });
       await writeFile(join(root, file), 'export {};');
     }
     await cp('packages/tests/fixtures/cli-backends', join(root, 'packages/tests/fixtures/cli-backends'), { recursive: true });
     const select = (file: string) => selectAffectedTests(root, [file], { journeysOnly: true });
-    assert.deepEqual((await select('packages/plugins/database-workbench/src/ui/surface/mount.ts')).journeyFiles,
-      [browser, capture, native]);
-    assert.deepEqual((await select('apps/cli/src/databases/removed.ts')).journeyFiles, [browser, capture, native]);
+    const workbench = [browser, capture, console, insights, native, environment];
+    assert.deepEqual((await select('packages/plugins/database-workbench/src/ui/surface/mount.ts')).journeyFiles, workbench);
+    assert.deepEqual((await select('apps/cli/src/databases/removed.ts')).journeyFiles, workbench);
     assert.deepEqual((await select('packages/plugins/telemetry/src/exceptions/issueWriter.ts')).journeyFiles, [capture]);
+    assert.deepEqual((await select('apps/server/sources/app/deployments/deploymentReadService.ts')).journeyFiles, [environment]);
     assert.deepEqual((await select('packages/plugins/database-workbench/src/actions.test.ts')).journeyFiles, []);
     assert.deepEqual((await select('packages/plugins/database-workbench/README.md')).journeyFiles, []);
   } finally {

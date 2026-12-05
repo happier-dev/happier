@@ -252,7 +252,8 @@ export async function selectAffectedTests(rootDir: string, changedFiles: readonl
   const workbenchJourneys = [
     ...(workbenchChanged ? [DBW_BROWSER_JOURNEY] : []),
     ...(workbenchChanged || collectorChanged ? [DBW_CORE_LAYER + 'capture.F7.composed.test.ts'] : []),
-    ...(workbenchChanged ? ['agent.F10.composed.test.ts', 'brief.F8.composed.test.ts'].map(file => DBW_CORE_LAYER + file) : []),
+    ...(workbenchChanged ? ['console.F2.composed.test.ts', 'insights.F6.composed.test.ts',
+      'agent.F10.composed.test.ts', 'brief.F8.composed.test.ts'].map(file => DBW_CORE_LAYER + file) : []),
     ...(workbenchChanged || deploymentDatabaseChanged ? ['environment.F9.composed.test.ts', 'access.F3.composed.test.ts'].map(file => DBW_CORE_LAYER + file) : []),
   ];
   for (const file of workbenchJourneys) {
