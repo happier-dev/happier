@@ -819,7 +819,7 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         return input as MachinePresetActionInputV1<T>;
     }
 
-    async function executeMapped<T extends MachinePresetHttpActionIdV1, Value>(actionId: T, input: MachinePresetClientInput<T>,
+    async function executeMapped<T extends MachinePresetHttpActionIdV1, Value extends object>(actionId: T, input: MachinePresetClientInput<T>,
         options: MachinePresetCollectionOptions<Value> | undefined,
         open: (value: MachinePresetActionOutputV1<T>) => Promise<Value | typeof MACHINE_PRESET_TEAM_KEY_PENDING | null>,
     ): Promise<MachinePresetCollectionResult<Value>> {
@@ -832,7 +832,7 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         const complete = async (value: MachinePresetActionOutputV1<T>): Promise<MachinePresetCollectionSettledResult<Value>> => {
             const opened = await open(value);
             if (opened === null || opened === MACHINE_PRESET_TEAM_KEY_PENDING) {
-                return { kind: 'failed', code: opened ?? 'content_unavailable' };
+                return { kind: 'failed', code: opened === null ? 'content_unavailable' : MACHINE_PRESET_TEAM_KEY_PENDING };
             }
             return { kind: 'succeeded', value: opened };
         };
@@ -871,13 +871,13 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         return executeMapped(actionId, input, options, value => openActionOutput(actionId, value, options?.signal));
     }
 
-    function readMapped<T extends 'machines.presets.get' | 'machines.presets.list', Value>(actionId: T, input: MachinePresetClientInput<T>,
+    function readMapped<T extends 'machines.presets.get' | 'machines.presets.list', Value extends object>(actionId: T, input: MachinePresetClientInput<T>,
         options: MachinePresetCollectionOptions<Value> | undefined,
         open: (value: MachinePresetActionOutputV1<T>) => Promise<Value | typeof MACHINE_PRESET_TEAM_KEY_PENDING | null>) {
         let awaitingApproval = false;
         return awaitActionApprovalResult<Value, MachinePresetCollectionSettledResult<Value>>({
             execute: async callbacks => {
-                const result = await executeMapped(actionId, input, { ...options, ...callbacks, onApprovalPending: approval => {
+                const result = await executeMapped<T, Value>(actionId, input, { ...options, ...callbacks, onApprovalPending: approval => {
                     awaitingApproval = true;
                     options?.onApprovalPending?.(approval);
                 } }, open);

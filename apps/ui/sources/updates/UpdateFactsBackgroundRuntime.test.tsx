@@ -231,9 +231,9 @@ describe('Updates cold fleet capability demand', () => {
             await act(async () => storage.getState().applyMachines([arrival], false, source));
             expect(boundary.rpc).toHaveBeenCalledTimes(101);
             expect(pending.get(arrival.id)?.aborted).toBe(false);
-            await act(async () => vi.advanceTimersByTime(readMachineOnlineGraceMsFromEnv() - 1));
+            await act(async () => { vi.advanceTimersByTime(readMachineOnlineGraceMsFromEnv() - 1); });
             expect(pending.get(arrival.id)?.aborted).toBe(false);
-            await act(async () => vi.advanceTimersByTime(1));
+            await act(async () => { vi.advanceTimersByTime(1); });
             expect(pending.get(arrival.id)?.aborted).toBe(true);
             expect(machines.every(machine => pending.get(machine.id)?.aborted === false)).toBe(true);
             expect(boundary.rpc).toHaveBeenCalledTimes(101);

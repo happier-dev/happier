@@ -48,7 +48,10 @@ export function reconcileActiveSessionMachines(
         if (after > 0) counts.set(machineId, after);
         else counts.delete(machineId);
         if ((before > 0) === (after > 0)) continue;
-        members ??= Object.setPrototypeOf({ ...activeSessionMachinesById }, null);
+        if (!members) {
+            members = { ...activeSessionMachinesById };
+            Object.setPrototypeOf(members, null);
+        }
         if (after > 0) members[machineId] = true;
         else delete members[machineId];
         changedMachineIds.push(machineId);

@@ -173,7 +173,7 @@ export function useManagedProvisioners(serverId: string, onApprovalPending?: (re
                         : accountResult?.kind === 'failed' && !isAccountProvisionerAvailabilityPending(accountResult) ? accountResult.code : null });
             });
         };
-        const selectedRead = reads.read('selected', selectedController, contribution);
+        const selectedRead = reads.read('selected', selectedController, contribution ?? undefined);
         void selectedRead.then(async result => {
             if (!isCurrent()) return;
             if (isAccountProvisionerAvailabilityPending(result)) awaitingAccountAvailabilityRef.current = true;

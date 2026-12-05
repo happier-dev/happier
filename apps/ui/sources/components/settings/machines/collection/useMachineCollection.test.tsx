@@ -299,10 +299,10 @@ it('projects only changed roster keys and counts on Machine activity and expiry'
         ]);
 
         classify.mockClear();
-        await act(async () => vi.advanceTimersByTime(base + readMachineOnlineGraceMsFromEnv() + 1 - Date.now()));
+        await act(async () => { vi.advanceTimersByTime(base + readMachineOnlineGraceMsFromEnv() + 1 - Date.now()); });
         expect(classify).not.toHaveBeenCalled();
         expect(hook.getCurrent().counts).toBe(crossed.counts);
-        await act(async () => vi.advanceTimersByTime(1));
+        await act(async () => { vi.advanceTimersByTime(1); });
         expect(new Set(classifiedKeys())).toEqual(new Set([machines[0]!.id]));
         expect(hook.getCurrent().counts).toEqual({ online: 68, offline: 32, unknown: 0 });
         expect(hook.getCurrent().rows.filter((row, index) => row !== lastSeenChanged.rows[index]).map(row => row.machineId)).toEqual([machines[0]!.id]);

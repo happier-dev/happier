@@ -43,6 +43,7 @@ import type { SessionListRenderableDelta } from './domains/sessionListIndexFinal
 import type { TranscriptLoadingDomain } from './domains/transcriptLoading';
 import type { ProjectAuthoringSessionInputs } from './domains/projectAuthoringSessions';
 import type { SessionsDomain, SessionListRowPatchOperation } from './domains/sessions';
+import type { ActiveSessionMachineState } from './domains/activeSessionMachines';
 
 export type SessionModelMode = NonNullable<Session['modelMode']>;
 
@@ -70,7 +71,7 @@ export interface ProfileDomainSlice {
     applyProfileForScope: (scope: ServerAccountScope, profile: Profile) => void;
 }
 
-export interface SessionsDomainSlice extends Pick<SessionsDomain,
+export interface SessionsDomainSlice extends ActiveSessionMachineState, Pick<SessionsDomain,
     'sessionArchiveOperations' | 'beginSessionArchive' | 'finishSessionArchive' | 'clearSessionArchiveOperations' | 'sessionListBotRowsByServerId' | 'sessionRelationsByServerId'> {
     sessions: Record<string, Session>;
     projectAuthoringSessions: ProjectAuthoringSessionInputs;
