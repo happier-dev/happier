@@ -23,6 +23,7 @@ import { SessionReadStateSetResultV1Schema } from '@happier-dev/protocol/session
 import { SessionQuestionContextV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1,
     AccountSignInsRevokeInputSchema, type AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
+import { MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, type ManagedMachineSignInOccurrenceV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { createDeferred, createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createSessionFixture, createSessionViewerFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -155,6 +156,9 @@ let model: InboxModel | null = null;
 let executionRunCount: number | null = null;
 let managedMachines: ManagedMachineV1[] = [];
 let managedMachineReads = 0;
+let exactManagedMachineReads: unknown[] = [];
+let managedSignInOccurrences: ManagedMachineSignInOccurrenceV1[] = [];
+let pendingSignInMachine: ManagedMachineV1 | null = null;
 const readExecutor = createActionExecutor(createActionExecutorBoundaryFixture({ appShellAction: invokeMountedWorkRead }));
 function readInbox(accountId = 'account-a') {
     return readExecutor.execute('inbox.get', {}, { surface: 'agent', authority: 'account_automation',
@@ -387,6 +391,25 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             await screen.update(view(true));
             expect(hookErrors).toEqual([]);
         } finally { await screen.unmount(); errorSpy.mockRestore(); }
+    });
+
+    it('reads the addressed sign-in Machine even when it is outside the deletion inventory', async () => {
+        listRuns.mockResolvedValue(page([]));
+        pendingSignInMachine = ManagedMachineV1Schema.parse({ id: 'guest-box', homeId: 'srv_inbox_home',
+            custodianAccountId: 'other-account', enrollmentAccountId: 'account-a',
+            launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest box', choices: {} },
+            resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'native-box' } },
+            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+        });
+        managedSignInOccurrences = [{ homeId: pendingSignInMachine.homeId, managedId: pendingSignInMachine.id,
+            requesterAccountId: 'account-a', operationId: 'guest-operation', taskId: 'guest-task',
+            promptKind: 'auth.approveRemoteProvisioning', state: 'pending' }];
+        await renderModel();
+        await vi.waitFor(() => expect(model!.items.find(item => item.source.kind === 'managed_machine_sign_in'))
+            .toMatchObject({ sourceLabel: 'Guest box' }));
+        expect(exactManagedMachineReads).toEqual([{ homeId: 'srv_inbox_home', managedId: 'guest-box' }]);
+        expect(managedMachineReads).toBe(1); // The deletion reminder still owns its inventory demand.
     });
 
     it('renders a due provider deletion reminder from the pushed managed inventory and removes a withdrawn deadline', async () => {
@@ -1199,6 +1222,9 @@ describe('useInboxModel work groups (ORC R-10)', () => {
     beforeEach(async () => {
         managedMachines = [];
         managedMachineReads = 0;
+        exactManagedMachineReads = [];
+        managedSignInOccurrences = [];
+        pendingSignInMachine = null;
         clearPluginAccountAvailabilityProjection();
         const runtime = await import('@/sync/domains/server/serverRuntime');
         appliedSnapshot = runtime.getActiveServerSnapshot;
@@ -1260,6 +1286,13 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 const input = AccountSignInsRevokeInputSchema.parse(JSON.parse(String(init?.body)));
                 executed.push({ actionId: ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, input });
                 return Response.json({ status: 'signed_out' });
+            }
+            if (path === MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1) {
+                return Response.json({ occurrences: managedSignInOccurrences });
+            }
+            if (path === '/v1/machines/managed/actions/get') {
+                exactManagedMachineReads.push(JSON.parse(String(init?.body)));
+                return pendingSignInMachine ? Response.json(pendingSignInMachine) : new Response(null, { status: 404 });
             }
             if (path === '/v1/machines/managed/actions/list') {
                 managedMachineReads += 1;

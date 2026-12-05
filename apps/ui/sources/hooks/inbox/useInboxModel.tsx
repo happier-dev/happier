@@ -46,8 +46,8 @@ import type { AutomationDefinitionRun } from '@/sync/domains/automations/automat
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { registerMountedInboxReadOwner, type InboxActionReadSnapshot } from '@/sync/ops/actions/mountedWorkReadAction';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
@@ -68,7 +68,8 @@ import { useManagedMachineDeletionAttention } from '@/activity/source/useManaged
 import { projectExpectedHealthNotice } from '@/sync/domains/artifacts/projectExpectedHealthNotice';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { openInboxMachineSignInTarget, useInboxMachineSignInItems } from './useInboxMachineSignInItems';
-import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
+import { retainManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { readManagedLaunchName } from '@/components/approvals/approvalReferenceReading';
 import type { InboxMachineSignInItem, InboxMachineSignInTarget } from '@/components/inbox/inboxItems';
 import { createActionExecuteFailureError, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -162,21 +163,41 @@ const executeInboxTriage = (actionId: Parameters<typeof executeInboxAction>[0], 
 
 const NO_SIGN_IN_ROWS: readonly Readonly<{ item: InboxMachineSignInItem; name: string | null }>[] = Object.freeze([]);
 
-/** Each pending sign-in with its managed Machine's name, from the inventory the deletion reminders already read. */
-function useInboxMachineSignInRows(items: readonly InboxMachineSignInItem[]) {
-    const serverIds = React.useMemo(() => [...new Set(items.map(item => item.openTarget.serverId))], [items]);
-    const inventory = useManagedMachineInventory(serverIds, undefined, undefined, true);
+/** Sign-in occurrences carry an exact address. The inventory owner can reuse an already admitted row. */
+function useInboxMachineSignInRows(items: readonly InboxMachineSignInItem[], lifetime: ServerAccountScopeLifetime | null) {
+    const presented = useLayoutPresentationActive();
+    const serverId = lifetime?.scope.serverId;
+    const scopeServerId = serverId && (resolveServerProfileScopeIdForIdentifier(serverId) || serverId);
+    const homeId = scopeServerId ? getServerProfileById(scopeServerId)?.serverIdentityId : undefined;
+    const managedIdsKey = JSON.stringify([...new Set(items.flatMap(item =>
+        item.machine.homeId === homeId ? [item.machine.id] : []))].sort());
+    const [names, setNames] = React.useState<Readonly<{
+        lifetime: ServerAccountScopeLifetime;
+        homeId: string;
+        byManagedId: ReadonlyMap<string, string | null>;
+    }> | null>(null);
+    React.useEffect(() => {
+        if (!presented || !homeId || !lifetime?.isCurrent()) return;
+        const managedIds: string[] = JSON.parse(managedIdsKey);
+        const reads = managedIds.map(managedId => retainManagedMachineInventory(lifetime, entry => {
+            const machine = entry.machines.find(row => row.id === managedId && row.homeId === homeId);
+            const name = readManagedLaunchName(machine) ?? null;
+            setNames(previous => {
+                const priorNames = previous?.lifetime === lifetime && previous.homeId === homeId ? previous.byManagedId : undefined;
+                if (priorNames?.get(managedId) === name) return previous;
+                return { lifetime, homeId, byManagedId: new Map(priorNames).set(managedId, name) };
+            });
+        }, { managedId }));
+        return () => { for (const read of reads) read.dispose(); };
+    }, [presented, lifetime, homeId, managedIdsKey]);
     const previous = React.useRef(NO_SIGN_IN_ROWS);
     return React.useMemo(() => {
         if (items.length === 0) return previous.current = NO_SIGN_IN_ROWS;
-        const rows = items.map(item => {
-            const machine = inventory.entries[item.openTarget.serverId]?.machines.find(row =>
-                row.id === item.machine.id && row.homeId === item.machine.homeId);
-            return { item, name: readManagedLaunchName(machine) ?? null };
-        });
+        const currentNames = names && names.lifetime === lifetime && names.homeId === homeId ? names.byManagedId : null;
+        const rows = items.map(item => ({ item, name: item.machine.homeId === homeId ? currentNames?.get(item.machine.id) ?? null : null }));
         previous.current = retainKeyedRows(previous.current, rows, row => `${row.item.key}:${row.name ?? ''}`);
         return previous.current;
-    }, [items, inventory.entries]);
+    }, [items, names, lifetime, homeId]);
 }
 
 const InboxModelContext = React.createContext<InboxModel | null>(null);
@@ -262,7 +283,7 @@ function useCreateInboxModel(
     const machineReachabilityEntries = useInboxMachineReachability(captureActiveServerAccountScopeLifetime());
     const machineDeletionEntries = useManagedMachineDeletionAttention(profileScope?.serverId ?? null);
     const signInLifetime = useActiveServerAccountScopeLifetime();
-    const machineSignIns = useInboxMachineSignInRows(useInboxMachineSignInItems(signInLifetime));
+    const machineSignIns = useInboxMachineSignInRows(useInboxMachineSignInItems(signInLifetime), signInLifetime);
     const confirmMachineSignIn = React.useCallback(async (target: InboxMachineSignInTarget): Promise<ActionExecuteResult> => signInLifetime
         ? openInboxMachineSignInTarget({ target, binding: signInLifetime })
         : { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' }, [signInLifetime]);
