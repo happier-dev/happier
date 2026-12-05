@@ -2,7 +2,6 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { expect, it } from 'vitest';
 import axios from 'axios';
-import nacl from 'tweetnacl';
 import { createActionExecutor } from '@happier-dev/protocol';
 import { createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -136,28 +135,6 @@ it.each(['mode', 'key', 'epoch'] as const)('freshly admits a KV write after a co
     } finally { await fixture.close(); }
 });
 
-it.each(['mode', 'key', 'epoch'] as const)('refuses legacy lazy re-sealing after a committed %s change while the row read is held', async change => {
-    const fixture = await accountKvAuthorityFixture();
-    const row = legacyAccountKvVectors[0];
-    try {
-        await fixture.seed(row.key, row.encoded);
-        await fixture.warm();
-        fixture.holdRead();
-        const read = fixture.transport(row.key).read();
-        const refused = expect(read).rejects.toMatchObject({
-            code: change === 'mode' ? 'account_mode_downgrade_unverified'
-                : change === 'epoch' ? 'account_encryption_currentness_unavailable' : 'account_storage_currentness_unavailable',
-        });
-        await fixture.rowRequested.promise;
-        fixture.change(change);
-        fixture.releaseRow.resolve();
-        await refused;
-        expect(fixture.storage.read(row.key)).toMatchObject({ value: row.encoded, version: 0 });
-        expect(fixture.storage.readRequests().filter(request => request.method === 'POST')).toHaveLength(1);
-        expect(fixture.currentnessReads()).toBe(2);
-    } finally { await fixture.close(); }
-});
-
 it.each(['cli', 'agent'] as const)('persists a %s Usage Sources dismissal through the credentialed dispatcher without an App', async surface => {
     const serverId = 'usage-sources-home';
     const machineId = 'usage-sources-machine';
@@ -224,9 +201,8 @@ it.each(['cli', 'agent'] as const)('persists a %s Usage Sources dismissal throug
     }
 });
 
-it('UI legacy read re-seals real HTTP rows consumed by the paired CLI tasks.internal.list Action', async () => {
+it('UI and recovery-bearing CLI open predecessor rows without changing the HTTP store', async () => {
     const secret = new Uint8Array(32).fill(7);
-    const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
     const scope = { serverId: 'fx51-home', accountId: 'fx51-account' };
     const token = `header.${Buffer.from(JSON.stringify({ sub: scope.accountId })).toString('base64url')}.signature`;
     const fingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
@@ -252,16 +228,17 @@ it('UI legacy read re-seals real HTTP rows consumed by the paired CLI tasks.inte
         for (const row of legacyAccountKvVectors) {
             const ui = createAccountKvJsonTransport({ key: row.key, credentials: { token, secret: encodeBase64(secret, 'base64url') },
                 encryption, request: (path, init) => fetch(`${base}${path}`, init), shouldContinue: () => true });
-            await expect(ui.read()).resolves.toEqual({ value: row.value, version: 1 });
-            await expect(ui.read()).resolves.toEqual({ value: row.value, version: 1 });
+            await expect(ui.read()).resolves.toEqual({ value: row.value, version: 0 });
+            await expect(ui.read()).resolves.toEqual({ value: row.value, version: 0 });
         }
-        const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: { type: 'dataKey', machineKey,
-            publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey } }, sessionId: 'cli-global', mode: 'e2ee',
-            ctx: { encryptionKey: machineKey, encryptionVariant: 'dataKey' }, serverId: scope.serverId, serverHttpBaseUrl: base }));
+        const executor = createActionExecutor(createCliActionDeps({ token, credentials: { token, encryption: { type: 'legacy', secret } },
+            sessionId: 'cli-global', mode: 'e2ee', ctx: { encryptionKey: secret, encryptionVariant: 'legacy' },
+            serverId: scope.serverId, serverHttpBaseUrl: base }));
         expect(await executor.execute('tasks.internal.list', {}, { surface: 'agent', authority: 'account_automation', bypassApprovals: true }))
             .toMatchObject({ ok: true, result: { status: 'ok', scope, undoneOrder: ['fx51-legacy'], todos: [{ id: 'fx51-legacy',
                 title: legacyAccountKvVectors[0].value.title, linkedSessions: legacyAccountKvVectors[0].value.linkedSessions }] } });
-        for (const row of legacyAccountKvVectors) expect(storage.read(row.key)?.version).toBe(1);
+        for (const row of legacyAccountKvVectors) expect(storage.read(row.key)).toMatchObject({ value: row.encoded, version: 0 });
+        expect(storage.readRequests().filter(request => request.method === 'POST' && request.path === '/v1/kv')).toHaveLength(1);
     } finally {
         server.closeAllConnections();
         await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

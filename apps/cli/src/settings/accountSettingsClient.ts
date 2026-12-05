@@ -14,6 +14,7 @@ function isAccountSettingsDebugEnabled(): boolean {
 export async function decryptAccountSettingsCiphertext(params: Readonly<{
   credentials: Credentials;
   ciphertext: string;
+  source?: 'trusted_stored_field';
 }>): Promise<Record<string, unknown> | null> {
   const { credentials, ciphertext } = params;
   const opened = openAccountScopedBlobCiphertext({
@@ -23,6 +24,7 @@ export async function decryptAccountSettingsCiphertext(params: Readonly<{
         ? { type: 'legacy', secret: credentials.encryption.secret }
         : { type: 'dataKey', machineKey: credentials.encryption.machineKey },
     ciphertext,
+    ...(params.source ? { source: params.source } : {}),
   });
   if (opened?.value && typeof opened.value === 'object' && !Array.isArray(opened.value)) {
     if (isAccountSettingsDebugEnabled()) {
@@ -35,8 +37,5 @@ export async function decryptAccountSettingsCiphertext(params: Readonly<{
     return opened.value as Record<string, unknown>;
   }
 
-  // Historical untagged settings/templates shared the same raw key and carried
-  // no authenticated domain. Admitting any raw object here would allow an
-  // automation payload to be interpreted as account settings.
   return null;
 }

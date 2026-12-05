@@ -19,7 +19,7 @@ export function createTodoAccountKvTransport(args: Readonly<{
       const row = await kvGet(args.credentials, key, { request: args.request, retry: 'none' });
       args.requireCurrent();
       if (!row) return { value: null, version: -1 };
-      const opened = await openUiAccountKvJsonRow({ credentials: args.credentials, row, context: admitted, request: args.request, requireCurrent: args.requireCurrent });
+      const opened = await openUiAccountKvJsonRow({ credentials: args.credentials, row, context: admitted, requireCurrent: args.requireCurrent });
       return { ...opened, value: opened.tombstone ? null : parseTodoStoredContent(key, opened.value, true).value };
     },
     list: async prefix => {
@@ -33,7 +33,7 @@ export function createTodoAccountKvTransport(args: Readonly<{
         for (const row of page.items) {
           if (!row.key.startsWith(prefix) || seen.has(row.key)) throw new Error('task_content_invalid');
           seen.add(row.key);
-          const opened = await openUiAccountKvJsonRow({ credentials: args.credentials, row, context: admitted, request: args.request, requireCurrent: args.requireCurrent });
+          const opened = await openUiAccountKvJsonRow({ credentials: args.credentials, row, context: admitted, requireCurrent: args.requireCurrent });
           if (!opened.tombstone) rows.push({ key: row.key, version: opened.version, value: parseTodoStoredContent(row.key, opened.value, true).value });
         }
         if (page.items.length < 1000) return rows;
@@ -51,7 +51,7 @@ export function createTodoAccountKvTransport(args: Readonly<{
       if (result.success) return result;
       args.requireCurrent();
       return { success: false, errors: await Promise.all(result.errors.map(async row => {
-        const opened = await openUiAccountKvJsonRow({ credentials: args.credentials, row, context: admitted, request: args.request, requireCurrent: args.requireCurrent });
+        const opened = await openUiAccountKvJsonRow({ credentials: args.credentials, row, context: admitted, requireCurrent: args.requireCurrent });
         return { key: row.key, version: opened.version, value: opened.tombstone ? null : parseTodoStoredContent(row.key, opened.value, true).value };
       })) };
     },

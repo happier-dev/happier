@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
 import {
-  getAccountScopedBlobCiphertextBase64LengthV1,
+  getAccountScopedBlobCiphertextLengthV2,
   isAccountScopedBlobCiphertextForKind,
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
@@ -59,7 +59,7 @@ export const AUTOMATION_SESSION_START_REQUEST_MAX_RAW_UTF8_BYTES_V1 =
   + INITIAL_INPUT_TEXT_JSON_STRING_MAX_UTF8_BYTES_V1;
 
 export const AUTOMATION_SESSION_START_REQUEST_MAX_ENCRYPTED_CIPHERTEXT_UTF8_BYTES_V1 =
-  getAccountScopedBlobCiphertextBase64LengthV1(
+  getAccountScopedBlobCiphertextLengthV2(
     AUTOMATION_SESSION_START_REQUEST_MAX_RAW_UTF8_BYTES_V1,
   );
 

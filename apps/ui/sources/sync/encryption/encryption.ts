@@ -226,7 +226,6 @@ export class Encryption {
     private readonly fallbackEncryption: Encryptor & Decryptor;
     // Automation templates must be decryptable by the daemon across credential modes.
     // We always seal them with secretbox using the master secret (legacy) or machine key (dataKey).
-    private readonly automationTemplateEncryption: Encryptor & Decryptor;
     private readonly contentKeyPair: LibsodiumKeyPair;
     // The secret behind `fallbackEncryption`. Sessions opened without their own
     // data key are sealed with it, so it is also their input-equality material.
@@ -288,7 +287,6 @@ export class Encryption {
             : new SecretBoxEncryption(masterSecret, {
                 nativeCryptoWorker: this.createNativeJsonDecryptWorkerBinding(),
             });
-        this.automationTemplateEncryption = new SecretBoxEncryption(masterSecret);
         this.cache = new EncryptionCache();
         this.contentDataKey = contentKeyPair.publicKey;
     }
@@ -387,9 +385,19 @@ export class Encryption {
         return this.contentKeyPair.privateKey;
     }
 
+    openStoredAccountSettings(ciphertext: string) {
+        return openAccountScopedBlobCiphertext({
+            kind: 'account_settings',
+            source: 'trusted_stored_field',
+            material: this.accountScopedCryptoMaterial,
+            ciphertext,
+        });
+    }
+
     openActionOperationSnapshotRaw(ciphertext: string): unknown | null {
         return openAccountScopedBlobCiphertext({
             kind: 'action_operation_snapshot',
+            source: 'trusted_stored_field',
             material: this.accountScopedCryptoMaterial,
             ciphertext,
         })?.value ?? null;
@@ -800,26 +808,12 @@ export class Encryption {
         return syncPerformanceTelemetry.measureAsync(
             'sync.encryption.account.decryptAutomationTemplateRaw',
             { items: 1 },
-            async () => {
-                const machineKey = this.getContentPrivateKey();
-                const opened = openAccountScopedBlobCiphertext({
-                    kind: 'automation_template_payload',
-                    material: { type: 'dataKey', machineKey },
-                    ciphertext: encrypted,
-                });
-                if (opened) return opened.value ?? null;
-
-                try {
-                    const encryptedData = decodeBase64(encrypted, 'base64');
-                    const machineDecrypted = await new SecretBoxEncryption(machineKey).decrypt([encryptedData]);
-                    if (machineDecrypted[0]) return machineDecrypted[0];
-
-                    const decrypted = await this.automationTemplateEncryption.decrypt([encryptedData]);
-                    return decrypted[0] || null;
-                } catch {
-                    return null;
-                }
-            },
+            async () => openAccountScopedBlobCiphertext({
+                kind: 'automation_template_payload',
+                material: this.accountScopedCryptoMaterial,
+                ciphertext: encrypted,
+                source: 'trusted_stored_field',
+            })?.value ?? null,
         );
     }
 

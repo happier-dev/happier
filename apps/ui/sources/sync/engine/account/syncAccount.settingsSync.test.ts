@@ -1,3 +1,4 @@
+import { Encryption } from '@/sync/encryption/encryption';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 import { profileDefaults } from '@/sync/domains/profiles/profile';
@@ -251,12 +252,7 @@ describe('handleUpdateAccountSocketUpdate settings merge', () => {
             payload: { analyticsOptOut: true },
             randomBytes: () => new Uint8Array(24).fill(1),
         });
-        const encryption = {
-            getContentPrivateKey: () => machineKey,
-            decryptRaw: vi.fn().mockResolvedValue({
-                analyticsOptOut: true,
-            }),
-        } as any;
+        const encryption = await Encryption.createFromContentKeyPair({ machineKey, publicKey: new Uint8Array(32) });
 
         await handleUpdateAccountSocketUpdate({
             accountUpdate: {
@@ -275,7 +271,6 @@ describe('handleUpdateAccountSocketUpdate settings merge', () => {
             log: { log: vi.fn() },
         });
 
-        expect(encryption.decryptRaw).not.toHaveBeenCalled();
         expect(applySettings).toHaveBeenCalledWith(
             expect.objectContaining({
                 analyticsOptOut: true,

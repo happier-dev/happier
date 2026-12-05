@@ -131,29 +131,7 @@ export function createCliAccountKvJsonCollectionTransport(params: Omit<CliAccoun
     return mutationResponse.parse(response.data);
   };
   const openRow = (row: { key: string; value: string | null; version: number }, admitted: Context) => openAccountKvJsonRow({
-    row, cipher: {
-      open: cipher(admitted).open,
-      seal: async value => {
-        // Legacy reads become writes here. A socket identity cannot authorize a
-        // re-seal after a committed change whose publication is still pending.
-        const current = await context('fresh-authority');
-        if (current.mode !== admitted.mode) {
-          throw new AccountKvJsonTransportError('account_storage_currentness_unavailable', 'Account encryption mode changed before re-sealing');
-        }
-        return await cipher(current).seal(value);
-      },
-    }, requireCurrent: check,
-    compareAndSet: async (value, version) => {
-      const result = await mutateEncoded([{ key: row.key, value, version }]);
-      if (result.success) {
-        const stored = result.results.find(item => item.key === row.key);
-        if (!stored) throw new AccountKvJsonTransportError('account_kv_unavailable', 'Account KV re-seal omitted its result');
-        return { success: true, version: stored.version };
-      }
-      const conflict = result.errors.find(item => item.key === row.key);
-      if (!conflict) throw new AccountKvJsonTransportError('account_kv_unavailable', 'Account KV re-seal omitted its conflict');
-      return { success: false, value: conflict.value, version: conflict.version };
-    },
+    row, cipher: cipher(admitted), requireCurrent: check,
   });
   let rowAdmission: Promise<Context> | undefined;
   return {

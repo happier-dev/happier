@@ -280,7 +280,7 @@ export async function applyAccountSettingsV2Update(params: Readonly<{
   const nowMs = params.nowMs ?? Date.now();
   const resolveCachePath = params.deps?.resolveCachePath ?? resolveAccountSettingsCachePath;
   const decryptCiphertext = params.deps?.decryptCiphertext ?? (async ({ credentials, ciphertext }) => (
-    decryptAccountSettingsCiphertext({ credentials, ciphertext })
+    decryptAccountSettingsCiphertext({ credentials, ciphertext, source: 'trusted_stored_field' })
   ));
   const cachePath = resolveCachePath(params.credentials);
   const scopeKey = createAccountSettingsScopeKey({ cachePath, token: params.credentials.token });
@@ -652,7 +652,7 @@ export async function bootstrapAccountSettingsContext(params: Readonly<{
       }
     }),
     decryptCiphertext: params.deps?.decryptCiphertext ?? (async ({ credentials, ciphertext }) => {
-      return decryptAccountSettingsCiphertext({ credentials, ciphertext });
+      return decryptAccountSettingsCiphertext({ credentials, ciphertext, source: 'trusted_stored_field' });
     }),
     applySideEffects: params.deps?.applySideEffects ?? (({ settings, agentId, backendTarget }) => {
       if (agentId || backendTarget) {

@@ -59,7 +59,7 @@ describe('applyTodoSocketUpdates Account storage at the Home boundary', () => {
     let prior: ReturnType<typeof retainedState>;
     let publications: unknown[];
     let unsubscribe: (() => void) | undefined;
-    let mutations: Array<{ key: string; value: string; version: number }>;
+    let mutations: KvMutateRequest['mutations'];
 
     const apply = (changes: KvSocketChange[], mode: 'plain' | 'e2ee' = 'plain') => applyTodoSocketUpdates({
         changes, credentials: mode === 'plain' ? plainCredentials : encryptedCredentials,
@@ -86,19 +86,7 @@ describe('applyTodoSocketUpdates Account storage at the Home boundary', () => {
             if (url.pathname === '/v1/kv' && init?.method === 'POST') {
                 // The HTTP fixture consumes the real client's published KV request shape.
                 const parsed = JSON.parse(String(init.body)) as KvMutateRequest;
-                // A read-triggered migration must preserve the complete legacy
-                // JSON and use the real predecessor row revision for its CAS.
-                const paired = await Encryption.createFromContentKeyPair({
-                    machineKey: encryption.getContentPrivateKey(), publicKey: encryption.contentDataKey,
-                });
-                for (const row of parsed.mutations) {
-                    expect(row.version).toBe(6);
-                    const vector = legacyAccountKvVectors.find(vector => vector.key === row.key);
-                    expect(vector).toBeDefined();
-                    if (row.value === null) throw new Error('Expected a resealed legacy row');
-                    await expect(paired.decryptRaw(row.value)).resolves.toEqual(vector!.value);
-                    mutations.push({ ...row, value: row.value });
-                }
+                mutations.push(...parsed.mutations);
                 return Response.json({ success: true, results: parsed.mutations.map(row => ({ key: row.key, version: 7 })) });
             }
             return null;
@@ -124,14 +112,14 @@ describe('applyTodoSocketUpdates Account storage at the Home boundary', () => {
         expect(mutations).toEqual([]);
     });
 
-    it('re-seals legacy socket rows before applying the new storage revisions', async () => {
+    it('applies legacy socket rows at their original revisions without a write', async () => {
         await apply(legacyAccountKvVectors.map(row => ({ key: row.key, value: row.encoded, version: 6 })), 'e2ee');
         expect(storage.getState().todoState).toMatchObject({
             todos: { 'fx51-legacy': legacyAccountKvVectors[0].value },
             undoneOrder: ['fx51-legacy'], doneOrder: [],
-            versions: { 'todo.fx51-legacy': 7, 'todo.index': 7 },
+            versions: { 'todo.fx51-legacy': 6, 'todo.index': 6 },
         });
-        expect(mutations.map(row => row.key)).toEqual(['todo.fx51-legacy', 'todo.index']);
+        expect(mutations).toEqual([]);
         expect(publications).toHaveLength(1);
     });
 

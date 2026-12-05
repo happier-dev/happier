@@ -1,0 +1,98 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  deriveAutomationTriggerEvidenceEqualityKeyV1,
+  deriveDeploymentEnvironmentCreateCommitmentV1,
+  derivePluginCollectionIdentityTagV1,
+  deriveReviewCommentMutationCommitmentV1,
+  deriveReviewCommentPublicationIdentityV1,
+  openAccountScopedBlobCiphertext,
+  readAccountScopedCiphertextKindByte,
+  sealAccountScopedBlobCiphertext,
+} from './accountScopedCipher.js';
+import { encodeBase64 } from './base64.js';
+
+const secret = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
+const legacy = { type: 'legacy', secret } as const;
+const material = { ...legacy, contentRoot: new Uint8Array(32).fill(0x42) };
+const payload = { current: true };
+const randomBytes = (length: number) => Uint8Array.from({ length }, (_, index) => index);
+
+// Fixed nonce and root, computed with Python HMAC-SHA-512 and libsodium crypto_secretbox_easy.
+const settingsV2 = 'pqc2:ogEAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhccmFDBZHvylW8bS4ColvZXBt4K6sirIHo0Y3mE2+YEEQ==';
+
+describe('Account-scoped ciphertext dispatch', () => {
+  it('admits only canonical v2 framing and its allocated kind', () => {
+    expect(readAccountScopedCiphertextKindByte(settingsV2, 'canonical')).toBe(1);
+    expect(readAccountScopedCiphertextKindByte(settingsV2.replace('==', ''))).toBeNull();
+    expect(readAccountScopedCiphertextKindByte('pqc2:ogE=')).toBeNull();
+    expect(readAccountScopedCiphertextKindByte(settingsV2.replace('pqc2:ogE', 'pqc2:oQE'))).toBeNull();
+  });
+
+  it('opens the v2 vector without regard to the Account write policy', () => {
+    const open = (ciphertext: string) => openAccountScopedBlobCiphertext({
+      kind: 'account_settings', material, ciphertext,
+    });
+    expect(open(settingsV2)).toEqual({ format: 'account_scoped_v2', kindTag: 'canonical', value: payload });
+    expect(open(settingsV2.replace('+YEEQ==', '+YEEA=='))).toBeNull();
+    expect(open(settingsV2.replace('==', ''))).toBeNull();
+    expect(openAccountScopedBlobCiphertext({
+      kind: 'automation_template_payload', material, ciphertext: settingsV2,
+    })).toBeNull();
+    expect(() => openAccountScopedBlobCiphertext({
+      kind: 'account_settings', material: legacy, ciphertext: settingsV2,
+    })).toThrow(expect.objectContaining({ code: 're_link_required' }));
+  });
+
+  it('keeps the predecessor writer until the Account policy switches', () => {
+    const input = { kind: 'account_settings' as const, material, payload, randomBytes };
+    expect(sealAccountScopedBlobCiphertext(input)).not.toMatch(/^pqc2:/);
+    expect(sealAccountScopedBlobCiphertext({ ...input, accountScopedWriteV2At: 1 })).toBe(settingsV2);
+    expect(() => sealAccountScopedBlobCiphertext({ ...input, material: legacy, accountScopedWriteV2At: 1 }))
+      .toThrow(expect.objectContaining({ code: 're_link_required' }));
+  });
+
+  it('opens released Settings and Automation bytes only through trusted stored fields', () => {
+    // The 0.2 secretbox reader tries L and then S for a recovery holder.
+    // These nonces begin with 0xa2. Both plaintexts intentionally have the same shape.
+    const settings = 'ogECAwQFBgcICQoLDA0ODxAREhMUFRYXpaOeso2+fVt2pYSto8FEj4v2/XsrX5YZV2jWDQRTUAs=';
+    const automation = 'ogECAwQFBgcICQoLDA0ODxAREhMUFRYXDJz/MNcUX+So4IbqtQOjuJjI9QhN6Vy4t+fkNALy8p8=';
+    for (const [kind, ciphertext] of [
+      ['account_settings', settings],
+      ['automation_template_payload', automation],
+    ] as const) {
+      expect(openAccountScopedBlobCiphertext({ kind, ciphertext, material })).toBeNull();
+      const stored = { kind, ciphertext, material, source: 'trusted_stored_field' as const };
+      expect(openAccountScopedBlobCiphertext(stored)).toEqual({
+        format: 'legacy_secretbox', kindTag: 'untagged_legacy', value: payload,
+      });
+      expect(openAccountScopedBlobCiphertext({ ...stored, ciphertext: `pqc2:${ciphertext}` })).toBeNull();
+    }
+  });
+
+  it('opens released Action snapshots with their original authenticated byte and purpose', () => {
+    const ciphertext = 'oQkAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcxwrLzCUja6yOamXE3ADapM0LslY3VWIehebr9ZSnWkw==';
+    expect(openAccountScopedBlobCiphertext({ kind: 'action_operation_snapshot', material, ciphertext, source: 'trusted_stored_field' })?.value)
+      .toEqual(payload);
+    expect(openAccountScopedBlobCiphertext({ kind: 'qualified_connected_account_configuration', material, ciphertext }))
+      .toBeNull();
+  });
+});
+
+it('keeps all five pre-PQC identity and commitment outputs keyed to L', () => {
+  const account = { accountId: 'account', mode: 'e2ee' as const, components: ['file', 'é'] };
+  for (const custody of [legacy, material, { ...material, contentRoot: new Uint8Array(32).fill(0x43) }]) {
+    expect(deriveReviewCommentPublicationIdentityV1({ ...account, material: custody, purpose: 'target' }))
+      .toBe('jpGxDivym29IN3FvdgE9u26ixrBjiyHD6Vu3_qPT-8c');
+    expect(deriveReviewCommentMutationCommitmentV1({ ...account, material: custody, purpose: 'effect' }))
+      .toBe('h8rLqTmVV90vEmEh6mul_sLdKuKpeVEYBYVMHlTak_U');
+    expect(deriveDeploymentEnvironmentCreateCommitmentV1({ ...account, material: custody, intent: { name: 'copy' } }))
+      .toBe('-5pY4qXV-8fW8-dB4ud14ikcQMMNDr-nbIkga1mFMus');
+    expect(encodeBase64(deriveAutomationTriggerEvidenceEqualityKeyV1({ material: custody }), 'base64url'))
+      .toBe('QvP1O_K720TGVjjEeaNt1yfYIo0Y92vmt10xFN_oePI');
+    expect(derivePluginCollectionIdentityTagV1({
+      accountEncryptionMode: 'e2ee', material: custody,
+      pluginId: 'plugin', collectionId: 'collection', field: 'field', components: account.components,
+    })).toBe('LVXYva5k_P-rFPsdSWmXhJZvdbiLmUnuJBIXQ_0sHgo');
+  }
+});

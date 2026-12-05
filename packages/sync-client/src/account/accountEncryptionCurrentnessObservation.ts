@@ -15,7 +15,8 @@ export function projectAccountEncryptionIdentity(currentness: AccountEncryptionC
 
 export function sameAccountEncryptionIdentity(a: AccountEncryptionIdentity, b: AccountEncryptionIdentity): boolean {
     return a.mode === b.mode && a.updatedAt === b.updatedAt
-        && a.signingKeyFingerprint === b.signingKeyFingerprint && a.contentKeyFingerprint === b.contentKeyFingerprint;
+        && a.signingKeyFingerprint === b.signingKeyFingerprint && a.contentKeyFingerprint === b.contentKeyFingerprint
+        && (a.accountScopedWriteV2At ?? null) === (b.accountScopedWriteV2At ?? null);
 }
 
 export { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED };

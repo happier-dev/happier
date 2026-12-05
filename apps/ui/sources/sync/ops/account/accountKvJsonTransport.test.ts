@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import nacl from 'tweetnacl';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
 import { encodeBase64StoredJsonContentEnvelope } from '@/sync/encryption/base64StoredJsonContent';
@@ -154,38 +153,6 @@ describe('Account KV JSON transport', () => {
         } finally { admission.dispose(); await boundary.close(); }
     });
 
-    it('refuses a legacy re-seal after private opening when a committed mode change has no socket publication yet', async () => {
-        const account = await encryptedAccount();
-        const fixture = legacyAccountKvVectors[0];
-        const boundary = await observedKvBoundary(account.credentials, { ...account.currentness, mode: 'e2ee' });
-        const open = nacl.secretbox.open;
-        // This external crypto boundary still performs real authentication. Home
-        // commits after the plaintext opens, before the lazy writer can seal it.
-        const opened = vi.spyOn(nacl.secretbox, 'open').mockImplementation((...args) => {
-            const plaintext = open(...args);
-            if (plaintext) boundary.commitModeWithoutPush({ ...currentness, mode: 'plain', version: 2, updatedAt: 2 });
-            return plaintext;
-        });
-        try {
-            await boundary.seed(fixture.key, fixture.encoded);
-            const transport = createAccountKvJsonTransport({ key: fixture.key, credentials: account.credentials,
-                request: boundary.request, encryption: account.encryption, shouldContinue: () => true });
-            // Downgrade pin A′ refuses the Home's plain report while these keys remain active,
-            // before the re-seal writer can compare admitted modes (OWNER-RULINGS 2026-10-30).
-            await expect(transport.read()).rejects.toMatchObject({
-                code: 'account_storage_currentness_unavailable', reason: 'encryption-material-unavailable',
-                cause: { code: 'account_mode_downgrade_unverified' },
-            });
-            expect(opened).toHaveBeenCalled();
-            expect(boundary.kv.read(fixture.key)).toEqual({ key: fixture.key, value: fixture.encoded, version: 0 });
-            expect(boundary.kv.readRequests().filter(request => request.path === '/v1/kv' && request.method === 'POST')).toHaveLength(1);
-            expect(boundary.readCount()).toBe(2);
-        } finally {
-            opened.mockRestore();
-            await boundary.close();
-        }
-    });
-
     it('round-trips E2EE reads and CAS writes with the mounted real Account cipher', async () => {
         const account = await encryptedAccount();
         const encrypted = await account.encryption.encryptRaw({ tabs: ['remote'] });
@@ -200,23 +167,19 @@ describe('Account KV JSON transport', () => {
         await expect(account.encryption.decryptRaw(body.mutations[0].value)).resolves.toEqual({ tabs: ['local', 'é🚀'], future: [null, false, 0, ''] });
     });
 
-    it('re-seals a pinned predecessor row once through the real Account JSON transport', async () => {
+    it('opens a pinned predecessor row without fetching fresh write authority or mutating storage', async () => {
         const account = await encryptedAccount();
         const fixture = legacyAccountKvVectors[0];
-        let row = { key: fixture.key, value: fixture.encoded as string, version: 6 };
-        const request: ServerFetch = async (path, init) => {
-            if (path.endsWith('/currentness')) return json(account.currentness);
-            if (path === '/v1/kv/bulk') return json({ values: [row] });
-            const body = JSON.parse(String(init?.body));
-            expect(body.mutations[0].version).toBe(row.version);
-            row = { ...row, value: body.mutations[0].value, version: row.version + 1 };
-            return json({ success: true, results: [{ key: row.key, version: row.version }] });
-        };
-        const transport = createAccountKvJsonTransport({ key: fixture.key, credentials: account.credentials, request, shouldContinue: () => true });
-        await expect(transport.read()).resolves.toEqual({ value: fixture.value, version: 7 });
-        const reader = await Encryption.createFromContentKeyPair({ machineKey: account.encryption.getContentPrivateKey(), publicKey: account.encryption.contentDataKey });
-        await expect(reader.decryptRaw(row.value)).resolves.toEqual(fixture.value);
-        await expect(transport.read()).resolves.toEqual({ value: fixture.value, version: 7 });
+        const boundary = await observedKvBoundary(account.credentials, { ...account.currentness, mode: 'e2ee' });
+        try {
+            await boundary.seed(fixture.key, fixture.encoded);
+            const transport = createAccountKvJsonTransport({ key: fixture.key, credentials: account.credentials,
+                request: boundary.request, encryption: account.encryption, shouldContinue: () => true });
+            await expect(transport.read()).resolves.toEqual({ value: fixture.value, version: 0 });
+            expect(boundary.kv.read(fixture.key)).toEqual({ key: fixture.key, value: fixture.encoded, version: 0 });
+            expect(boundary.kv.readRequests().filter(request => request.path === '/v1/kv' && request.method === 'POST')).toHaveLength(1);
+            expect(boundary.readCount()).toBe(1);
+        } finally { await boundary.close(); }
     });
 
     it('uses the explicitly captured E2EE Account cipher while another Home is mounted', async () => {

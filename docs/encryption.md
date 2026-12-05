@@ -1287,10 +1287,10 @@ change Account mode nor create, require or upload Account key material for a
 plain Account. The private physical file backend is a custody boundary, not
 proof that these deliberately disclosed bytes are client E2EE.
 
-### Raw Account-KV cipher and lazy re-seal (0.3 development)
+### Raw Account-KV cipher (0.3 development)
 
 `packages/protocol/src/crypto/accountKvCipher.ts` owns raw Account-KV cipher
-selection and lazy re-sealing for UI and CLI/daemon. Persisted Account mode
+selection for the app, CLI and daemon. Persisted Account mode
 selects the representation: plain Accounts keep explicit `{ t: 'plain', v }`
 envelopes without creating or requiring any Account key. E2EE writers use the
 Account content private key with the existing AES-GCM V0 frame, including when
@@ -1304,23 +1304,11 @@ secretbox rows: the derived key cannot recover the recovery secret. Explicit
 plain/encrypted envelopes are parsed and checked against Account mode; failed
 opening never becomes plaintext or empty/default content.
 
-An ordinary raw-JSON KV read that authenticates a legacy secretbox row re-seals
-the complete opened JSON under the data key with the observed row-version CAS,
-before domain projection. A successful re-seal returns its new revision. A CAS
-conflict returns the winner's value and matching revision, including deletion,
-without replaying the stale plaintext. Concurrent readers can attempt the same
-CAS, but only one changes that revision; later canonical reads do not re-seal.
-Authentication failure leaves the stored row untouched. A transport failure
-reports failure without replaying stale plaintext; the CAS may already have
-committed, and a later read can resume safely.
-
-Todos/internal Tasks, workspace tabs/handoff, Coach finding suppressions, and SCM reviewed marks share this
-owner. Opaque low-level KV APIs and unencrypted navigation metadata are unchanged.
-The explicit Account-mode transition inventories original bytes/revisions and
-uses its own atomic migration, without lazy writes during inventory. Typed,
-domain-separated Account ciphers and Session/Machine fallback encryption retain
-their own contracts. This is an owner-approved one-way 0.3 raw-KV transition;
-it does not promise that an older secretbox-only writer can read new AES rows.
+An ordinary raw JSON KV read returns the authenticated value with the observed
+row revision. Reads leave the Home's ciphertext and revision intact. This
+applies to Todos and internal Tasks, workspace tabs and handoff, Coach finding
+suppressions, and SCM reviewed marks. Explicit Account mode conversion uses its
+own atomic migration with the original bytes and revisions.
 
 ### Account pet library (unreleased 0.3)
 
@@ -3178,6 +3166,35 @@ and checks exact source envelopes and currentness before rewriting it in the
 Account transition transaction. Comment and event counts have no separate
 ceiling; the containing Account transition retains its existing
 8,000,000-byte UTF-8 request boundary.
+
+### Account-scoped ciphertext in 0.3 development
+
+Account-scoped ciphertext readers dispatch on `pqc2:` before trying the released
+format. Typed v2 records use strict padded Base64 over the header `a2 || kind`, a
+24-byte nonce, and an authenticated JSON secretbox. Raw Account KV reserves kind
+byte `0` and uses its existing JSON serializer. The KV transport carries the tagged
+ciphertext in its explicit encrypted wrapper. Nested Settings SecretStrings
+have a separate `enc-v2` format and ciphertext key. All three use purpose keys
+from the current Account content root. Missing current content custody yields
+`re_link_required` at the cipher boundary. Malformed or unauthenticated v2 bytes
+fail within that branch. Released `a1`, raw KV AES/secretbox, field-owned legacy
+Settings and Automation secretboxes, and `enc-v1` secrets remain readable. An
+untagged secretbox establishes integrity under the legacy key. Its purpose comes
+from the trusted Home storage field. Structural admission requires a typed header.
+
+The `accountScopedWriteV2At` Account currentness fact selects the E2EE writer.
+An absent or null value uses the predecessor writer. The 0.3 cipher and currentness
+reader have landed independently of the own-Machine durable readiness flow that
+will publish this fact. The selected Settings and connected-service re-seal uses
+the existing revisioned mutation owners after activation. Ordinary KV opens
+preserve the observed revision and perform no write.
+
+Review publication identities, review mutation commitments, deployment create
+commitments, Automation evidence equality keys, and plugin collection identity
+tags retain the released inputs and legacy key. A party that recovers that key
+can test low-entropy inputs against these tags, including newly generated tags.
+Keep credentials and other secrets out of their inputs, including plugin-defined
+collection identities.
 
 ### Terminology and rollout status
 
@@ -6794,7 +6811,7 @@ context can carry an already admitted Workflow tuple without serializing it.
 - `kvMutate` expects base64 strings; `kvGet/list/bulk` return base64 strings.
 - Each domain using KV owns its content contract. For example, Todo owns its explicit
   plain/encrypted envelope; KV must not guess by attempting decryption. Raw Account
-  JSON consumers share the [Account-KV cipher and re-seal owner](#raw-account-kv-cipher-and-lazy-re-seal-03-development).
+  JSON consumers share the [Account-KV cipher owner](#raw-account-kv-cipher-03-development).
 
 The development `todo.*` and `workspace:*` namespaces share one Account-json KV
 mode admission and Account-transition fence. Ordinary reads and CAS writes must
@@ -7065,7 +7082,7 @@ lifetime. This describes development source behavior, not release certification.
 The CLI's `api/client/accountKvJsonTransport.ts` supplies the same opaque JSON
 read/CAS boundary for internal Task and SCM reviewed-mark Actions at their captured Home. It admits persisted
 Account mode and the canonical content-key fingerprint before opening or writing
-KV bytes, delegates cipher selection and legacy re-sealing to the Protocol owner,
+KV bytes, delegates cipher selection to the Protocol owner,
 and preserves tombstone versions. Domain parsing and conflict rebase remain in
 the shared Protocol domain ports.
 

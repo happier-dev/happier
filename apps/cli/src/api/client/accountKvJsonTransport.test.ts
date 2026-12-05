@@ -162,14 +162,13 @@ function accountKvHttp(initial: readonly { key: string; encoded: string }[]) {
     return { rows, post, transport };
 }
 
-it('opens pinned legacy item/index, re-seals once, and exposes identical JSON to a data-key-only reader', async () => {
+it('opens pinned predecessor rows at their existing revisions without posting a mutation', async () => {
     const http = accountKvHttp(legacyAccountKvVectors);
     for (const row of legacyAccountKvVectors) {
-        await expect(http.transport(legacy, row.key).read()).resolves.toEqual({ value: row.value, version: 7 });
-        await expect(http.transport(dataKey, row.key).read()).resolves.toEqual({ value: row.value, version: 7 });
-        await expect(http.transport(legacy, row.key).read()).resolves.toEqual({ value: row.value, version: 7 });
+        await expect(http.transport(legacy, row.key).read()).resolves.toEqual({ value: row.value, version: 6 });
+        expect(http.rows.get(row.key)).toEqual({ value: row.encoded, version: 6 });
     }
-    expect(http.post).toHaveBeenCalledTimes(2);
+    expect(http.post).not.toHaveBeenCalled();
 });
 
 it('writes from recovery-secret credentials using the data key', async () => {
@@ -195,35 +194,12 @@ it('keeps retained Machine outcomes encrypted across the existing Account KV wri
         .rejects.toMatchObject({ code: 'account_storage_currentness_unavailable' });
 });
 
-it('does not overwrite a concurrent winner while re-sealing and returns its value/version', async () => {
-    const row = legacyAccountKvVectors[0];
-    const http = accountKvHttp([row]);
-    const winner = { ...row.value, title: 'QA FX51 concurrent edit', extraFutureField: { retained: true } };
-    http.post.mockImplementationOnce(async () => {
-        const value = encodeBase64(encrypt(machineKey, 'dataKey', winner));
-        http.rows.set(row.key, { value, version: 7 });
-        return { status: 409, data: { success: false, errors: [{ key: row.key, error: 'version-mismatch', value, version: 7 }] } };
-    });
-    await expect(http.transport(legacy, row.key).read()).resolves.toEqual({ value: winner, version: 7 });
-    expect(decryptResult(machineKey, 'dataKey', decodeBase64(http.rows.get(row.key)!.value))).toEqual({ status: 'authenticated', value: winner });
-    expect(http.post).toHaveBeenCalledTimes(1);
-});
-
 it('keeps legacy ciphertext intact when only data-key custody is available', async () => {
     const row = legacyAccountKvVectors[0];
     const http = accountKvHttp([row]);
     await expect(http.transport(dataKey, row.key).read()).rejects.toMatchObject({ code: 'account_kv_content_unreadable' });
     expect(http.rows.get(row.key)).toEqual({ value: row.encoded, version: 6 });
     expect(http.post).not.toHaveBeenCalled();
-});
-
-it('coalesces the persisted effect of concurrent secret-holding readers with version CAS', async () => {
-    const row = legacyAccountKvVectors[0];
-    const http = accountKvHttp([row]);
-    const reads = await Promise.all([http.transport(legacy, row.key).read(), http.transport(legacy, row.key).read()]);
-    expect(reads).toEqual([{ value: row.value, version: 7 }, { value: row.value, version: 7 }]);
-    expect(http.rows.get(row.key)?.version).toBe(7);
-    await expect(http.transport(dataKey, row.key).read()).resolves.toEqual({ value: row.value, version: 7 });
 });
 
 it('leaves plain Account rows keyless and unchanged on read', async () => {

@@ -16,7 +16,7 @@ import { accountSettingsParse } from '@happier-dev/protocol/account/settings/acc
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2UpdateRequestSchema, AccountSettingsV2UpdateResponseSchema,
   type AccountSettingsV2UpdateRequest } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { AccountSettingsPersistedObjectSchema } from '@happier-dev/protocol/account/settings/accountSettingsPersistedObject';
-import { openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resealSecretsDeepV1, unsealSecretsDeepWithKeysV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import type { AccountSettings, AccountSettingMutationV1, AccountSettingsMutationResult, AccountSettingsPersistedObject, AccountSettingsStoredContentEnvelope, AccountSettingsV2UpdateResponse } from '@happier-dev/protocol';
 
@@ -233,16 +233,9 @@ export async function parseSettingsFromContent(params: Readonly<{
 
   const ciphertext = params.content.c;
   const encryptionCredentials = requireAccountSettingsEncryptionCredentials(params.credentials);
-  const opened = openAccountScopedBlobCiphertext({
-    kind: 'account_settings',
-    material: resolveMaterial(encryptionCredentials),
-    ciphertext,
+  const decrypted = await decryptAccountSettingsCiphertext({
+    credentials: encryptionCredentials, ciphertext, source: 'trusted_stored_field',
   });
-  if (opened?.value && typeof opened.value === 'object' && !Array.isArray(opened.value)) {
-    return { raw: parsePersistedAccountSettingsObject(opened.value), envelopeKind: 'encrypted' };
-  }
-
-  const decrypted = await decryptAccountSettingsCiphertext({ credentials: encryptionCredentials, ciphertext });
   if (decrypted && typeof decrypted === 'object' && !Array.isArray(decrypted)) {
     return { raw: parsePersistedAccountSettingsObject(decrypted), envelopeKind: 'encrypted' };
   }

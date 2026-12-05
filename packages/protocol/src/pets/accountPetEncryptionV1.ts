@@ -10,7 +10,7 @@ import {
   ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES,
   ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES,
   ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES,
-  getAccountScopedBlobCiphertextBase64LengthV1,
+  getAccountScopedBlobCiphertextLengthV2,
   getAccountScopedBlobKindByte,
   isAccountScopedBlobCiphertextForKind,
   readAccountScopedCiphertextKindByte,
@@ -86,7 +86,7 @@ export function deriveAccountPetEncryptedLimitsV1(limits: AccountPetEncryptionLi
   const maxSpritesheetBytes = limits.maxSpritesheetBytes ?? PET_PACKAGE_LIMITS_V1.maxCanonicalSpritesheetBytes;
   return {
     maxSealedMetadataBytes,
-    maxContentCiphertextChars: getAccountScopedBlobCiphertextBase64LengthV1(maxSealedMetadataBytes),
+    maxContentCiphertextChars: getAccountScopedBlobCiphertextLengthV2(maxSealedMetadataBytes),
     maxSpritesheetCiphertextBytes: SECRETBOX_FRAME_BYTES + sealedSpritesheetPlaintextBytes(maxSpritesheetBytes),
   };
 }

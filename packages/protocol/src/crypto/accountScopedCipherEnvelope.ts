@@ -59,6 +59,10 @@ export type AccountScopedBlobKind =
   | 'workflow_checkpoint'
   | 'workflow_final_result';
 
+export const ACCOUNT_SCOPED_BLOB_V2_PREFIX = 'pqc2:';
+export const ACCOUNT_SCOPED_BLOB_V2_MAGIC = 0xa2;
+export const ACCOUNT_SCOPED_RAW_KV_KIND_BYTE = 0;
+
 export const ACCOUNT_SCOPED_BLOB_V1_MAGIC = 0xa1;
 export const ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES = 2;
 export const ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES = 24;
@@ -145,6 +149,21 @@ export function getAccountScopedBlobKindByte(kind: AccountScopedBlobKind): numbe
   return ACCOUNT_SCOPED_KIND_BYTE[kind];
 }
 
+/** The largest current representation includes the v2 string discriminator. */
+export function getAccountScopedBlobCiphertextLengthV2(plaintextUtf8Bytes: number): number {
+  return ACCOUNT_SCOPED_BLOB_V2_PREFIX.length + getAccountScopedBlobCiphertextBase64LengthV1(plaintextUtf8Bytes);
+}
+
+/** Byte 9 was released for Action snapshots in 0.2. Only an authenticated open may use that alias. */
+export function matchesAccountScopedBlobV1KindByte(
+  kind: AccountScopedBlobKind,
+  byte: number,
+  trustedStoredField: boolean,
+): boolean {
+  return byte === getAccountScopedBlobKindByte(kind)
+    || (trustedStoredField && kind === 'action_operation_snapshot' && byte === 9);
+}
+
 /** Canonical admission shares the length scan; retained callers default to lenient decoding. */
 export function readAccountScopedCiphertextKindByte(
   ciphertext: string,
@@ -153,21 +172,22 @@ export function readAccountScopedCiphertextKindByte(
   const minimumBytes = ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES
     + ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES
     + ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES;
-  const canonicalLength = typeof ciphertext === 'string'
-    ? readCanonicalPaddedBase64DecodedLength(ciphertext)
-    : null;
+  if (typeof ciphertext !== 'string') return null;
+  const isV2 = ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX);
+  const offset = isV2 ? ACCOUNT_SCOPED_BLOB_V2_PREFIX.length : 0;
+  const canonicalLength = readCanonicalPaddedBase64DecodedLength(isV2 ? ciphertext.slice(offset) : ciphertext);
   if (canonicalLength !== null) {
     if (canonicalLength < minimumBytes) return null;
     // Structural admission only needs the first two bytes. The complete string
     // has already passed canonical alphabet, length and padding-bit validation.
     const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-    const first = alphabet.indexOf(ciphertext[0]);
-    const second = alphabet.indexOf(ciphertext[1]);
-    const third = alphabet.indexOf(ciphertext[2]);
-    if (((first << 2) | (second >> 4)) !== ACCOUNT_SCOPED_BLOB_V1_MAGIC) return null;
+    const first = alphabet.indexOf(ciphertext[offset]);
+    const second = alphabet.indexOf(ciphertext[offset + 1]);
+    const third = alphabet.indexOf(ciphertext[offset + 2]);
+    if (((first << 2) | (second >> 4)) !== (isV2 ? ACCOUNT_SCOPED_BLOB_V2_MAGIC : ACCOUNT_SCOPED_BLOB_V1_MAGIC)) return null;
     return ((second & 15) << 4) | (third >> 2);
   }
-  if (base64 === 'canonical') return null;
+  if (isV2 || base64 === 'canonical') return null;
   // This reader historically accepts lenient Base64. Preserve that contract
   // for noncanonical spellings when canonical admission was not requested.
   let bytes: Uint8Array;

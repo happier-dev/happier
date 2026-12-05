@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 
-import { getAccountScopedBlobCiphertextBase64LengthV1 } from '../crypto/accountScopedCipherEnvelope.js';
+import { getAccountScopedBlobCiphertextLengthV2 } from '../crypto/accountScopedCipherEnvelope.js';
 import {
   StrictJsonValueSchema,
   type JsonValue as StrictJsonValue,
@@ -18,7 +18,7 @@ import {
 export const SESSION_DRAFT_MAX_ID_UTF8_BYTES = 256;
 export const SESSION_DRAFT_MAX_FIELDS = 256;
 export const SESSION_DRAFT_MAX_PRIVATE_PAYLOAD_BYTES = 512 * 1024;
-export const SESSION_DRAFT_MAX_CIPHERTEXT_LENGTH = getAccountScopedBlobCiphertextBase64LengthV1(
+export const SESSION_DRAFT_MAX_CIPHERTEXT_LENGTH = getAccountScopedBlobCiphertextLengthV2(
   SESSION_DRAFT_MAX_PRIVATE_PAYLOAD_BYTES,
 );
 export const SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1 = 'new-session/' as const;

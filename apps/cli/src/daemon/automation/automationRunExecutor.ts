@@ -305,7 +305,7 @@ export async function executeClaimedRun(params: {
         const openedContent = isAvailableE2eeAutomationAccountEncryptionV1(encryption)
           && recipe.template.t === 'encrypted'
           ? {
-            template: openAccountScopedBlobCiphertext({ kind: 'automation_template_payload',
+            template: openAccountScopedBlobCiphertext({ kind: 'automation_template_payload', source: 'trusted_stored_field',
               material: encryption.material.material, ciphertext: recipe.template.c })?.value,
             triggerEvidence: recipe.triggerEvidence?.t === 'encrypted'
               ? openAccountScopedBlobCiphertext({ kind: 'automation_trigger_evidence',

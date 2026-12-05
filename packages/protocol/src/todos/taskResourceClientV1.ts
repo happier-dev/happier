@@ -24,7 +24,7 @@ export type TaskResourceClientOptionsV1 = Readonly<{
   openAccountRow?: (row: Readonly<{ key: string; value: string; version: number }>) => Promise<Readonly<{ value: unknown; version: number }>>;
   crypto: Readonly<{
     randomBytes: (length: number) => Uint8Array;
-    openAccount: (ciphertext: string) => Promise<Readonly<{ value: unknown; needsReseal: boolean }>>;
+    openAccount: (ciphertext: string) => Promise<Readonly<{ value: unknown }>>;
     sealAccount: (value: unknown) => Promise<string>;
     openKey: (envelope: string) => Promise<Uint8Array | null>;
     open: (ciphertext: string, key: Uint8Array) => Promise<unknown>;

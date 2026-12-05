@@ -1,4 +1,4 @@
-import { getAccountScopedBlobCiphertextBase64LengthV1 } from '../crypto/accountScopedCipherEnvelope.js';
+import { getAccountScopedBlobCiphertextLengthV2 } from '../crypto/accountScopedCipherEnvelope.js';
 import { measureSerializedValidatedStrictPluginJsonUtf8Bytes } from '../plugins/contributions/strictJsonValue.js';
 
 /** Shared finite HTTP request ceiling for both public Action API origins. */
@@ -98,7 +98,7 @@ const maximumResponseOuterFixedBytes = measureJsonUtf8Bytes({
 
 export const EXTERNAL_ACTION_ENCRYPTED_REQUEST_WITHOUT_RESET_ADMISSION_MAX_BYTES_V2 =
   maximumRequestOuterFixedBytes
-  + getAccountScopedBlobCiphertextBase64LengthV1(
+  + getAccountScopedBlobCiphertextLengthV2(
     EXTERNAL_ACTION_ENCRYPTED_REQUEST_PLAINTEXT_MAX_BYTES_V2,
   );
 const maximumPendingResetStartAdmission = {
@@ -113,7 +113,7 @@ export const EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES_V2 = EXTERNAL_ACTION_ENCRYPTE
   + measureJsonUtf8Bytes({ pendingResetStartAdmission: maximumPendingResetStartAdmission }) - 2;
 export const EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES_V2 =
   maximumResponseOuterFixedBytes
-  + getAccountScopedBlobCiphertextBase64LengthV1(
+  + getAccountScopedBlobCiphertextLengthV2(
     EXTERNAL_ACTION_ENCRYPTED_RESPONSE_PLAINTEXT_MAX_BYTES_V2,
   );
 export const EXTERNAL_ACTION_RELAY_REQUEST_SOCKET_MIN_BUFFER_BYTES_V2 = EXTERNAL_ACTION_HTTP_BODY_LIMIT_BYTES_V2

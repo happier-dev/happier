@@ -29,6 +29,19 @@ describe('portable Account encryption observation', () => {
         } finally { release(); observation.dispose(); }
     });
 
+    it('retires the pre-switch write policy on existing Account push', async () => {
+        const observation = createAccountEncryptionCurrentnessObservation({ accountId: 'account',
+            accountE2eeCustody: () => 'active', readFresh: async () => encrypted, unavailable });
+        try {
+            observation.connected({ refresh: false });
+            const previous = await observation.read();
+            const current = { ...encrypted, version: 3, accountScopedWriteV2At: 5 };
+            observation.update(update(current));
+            expect(observation.isCurrent(previous)).toBe(false);
+            expect(await observation.read()).toEqual(projectAccountEncryptionIdentity(current));
+        } finally { observation.dispose(); }
+    });
+
     it('shares one fresh admission witness with retained identity readers', async () => {
         let settingsVersion = 1;
         const readFresh = vi.fn(async () => ({ ...plain, settingsVersion }));

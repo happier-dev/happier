@@ -116,7 +116,6 @@ describe('Task keys for later Team members', () => {
         randomBytes: tweetnacl.randomBytes,
         openAccount: async (ciphertext) => ({
           value: unbox(ciphertext, accountBoxKey),
-          needsReseal: false,
         }),
         sealAccount: async (value) => box(value, accountBoxKey),
         openKey: async (envelope) =>

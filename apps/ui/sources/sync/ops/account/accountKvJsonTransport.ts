@@ -1,6 +1,6 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { kvGet, kvMutate, type KvItem } from '@/sync/api/account/apiKv';
-import { AccountStoredJsonContentModeMismatchError, encodeAccountStoredJsonContent } from '@/sync/encryption/accountStoredJsonContent';
+import { encodeAccountStoredJsonContent } from '@/sync/encryption/accountStoredJsonContent';
 import { AccountKvReadUnavailableError, openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
 import { createUiAccountKvCipher } from '@/sync/encryption/accountKvCipher';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
@@ -25,43 +25,19 @@ export class AccountKvScopeRetiredError extends Error {
     }
 }
 
-/** All ordinary raw-JSON KV readers share lossless, version-CAS legacy re-sealing. */
+/** Opens a raw JSON row in its captured Account scope. */
 export async function openUiAccountKvJsonRow(params: Readonly<{
     credentials: AuthCredentials;
     context: AccountStorageContext;
-    row: Readonly<{ key: string; value: string | null; version: number }>;
-    request: ServerFetch;
+    row: Readonly<{ value: string | null; version: number }>;
     requireCurrent: () => void;
 }>): Promise<AccountKvJsonSnapshot> {
-    const cipher = (context: AccountStorageContext) => createUiAccountKvCipher(context.mode, context.mode === 'plain' ? null
-        : resolveAccountScopedCryptoMaterialFromCredentials(params.credentials));
-    return await openAccountKvJsonRow({ row: params.row,
-        cipher: {
-            open: cipher(params.context).open,
-            seal: async value => {
-                // A legacy read becomes a write here. Its fresh sealing
-                // authority cannot come from a still-unpublished socket fact.
-                params.requireCurrent();
-                const current = await resolveAccountStorageContext(params.credentials, {
-                    request: params.request, encryption: params.context.encryption, usage: 'fresh-authority',
-                });
-                params.requireCurrent();
-                if (current.mode !== params.context.mode) throw new AccountStoredJsonContentModeMismatchError();
-                return await cipher(current).seal(value);
-            },
-        },
+    const mode = params.context.mode;
+    const material = mode === 'plain' ? null : resolveAccountScopedCryptoMaterialFromCredentials(params.credentials);
+    return await openAccountKvJsonRow({
+        row: params.row,
+        cipher: createUiAccountKvCipher(mode, material),
         requireCurrent: params.requireCurrent,
-        compareAndSet: async (value, version) => {
-            const result = await kvMutate(params.credentials, [{ key: params.row.key, value, version }], { request: params.request, retry: 'none' });
-            if (result.success) {
-                const row = result.results.find(row => row.key === params.row.key);
-                if (!row) throw new Error('KV re-seal omitted its result');
-                return { success: true, version: row.version };
-            }
-            const row = result.errors.find(row => row.key === params.row.key);
-            if (!row) throw new Error('KV re-seal omitted its conflict');
-            return { success: false, value: row.value, version: row.version };
-        },
     });
 }
 
@@ -72,7 +48,7 @@ export function createAccountKvJsonTransport(params: Readonly<{
     request: ServerFetch;
     shouldContinue: () => boolean;
     encryption?: AccountStorageContext['encryption'];
-    /** Share the containing read's identity; CAS and legacy re-sealing always acquire fresh authority. */
+    /** Share the containing read's identity; CAS always acquires fresh authority. */
     readIdentity?: () => Promise<AccountEncryptionIdentity>;
 }>): AccountKvJsonTransport {
     const checkCurrent = () => {
@@ -86,7 +62,7 @@ export function createAccountKvJsonTransport(params: Readonly<{
     const request: ServerFetch = (path, init, options) => whileCurrent(() => params.request(path, init, options));
     const requestOptions = { request, retry: 'none' as const };
     const decode = (row: Pick<KvItem, 'key' | 'version'> & Readonly<{ value: string | null }>, context: AccountStorageContext) =>
-        openUiAccountKvJsonRow({ credentials: params.credentials, row, context, request, requireCurrent: checkCurrent });
+        openUiAccountKvJsonRow({ credentials: params.credentials, row, context, requireCurrent: checkCurrent });
     return {
         async read() {
             checkCurrent();

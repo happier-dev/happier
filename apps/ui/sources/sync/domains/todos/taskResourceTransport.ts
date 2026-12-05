@@ -27,7 +27,7 @@ export function createUiTaskResourceOptions(args: Readonly<{
   return {
     accountId: args.accountId, requireCurrent: args.requireCurrent, signal: args.signal,
     openAccountRow: async row => openUiAccountKvJsonRow({ credentials: args.credentials, row,
-      context: await accountCipher('identity'), request: args.request, requireCurrent: args.requireCurrent }),
+      context: await accountCipher('identity'), requireCurrent: args.requireCurrent }),
     crypto: { ...crypto,
       openAccount: async ciphertext => { await accountCipher('identity'); return createUiAccountKvCipher('e2ee', resolveAccountScopedCryptoMaterialFromCredentials(args.credentials)).open(ciphertext); },
       sealAccount: async value => { await accountCipher('fresh-authority'); return crypto.sealAccount(value); },

@@ -5,7 +5,7 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { asProtocolZod } from "../plugins/actions/internalProtocolZodAdapter.js";
 
 import {
-  getAccountScopedBlobCiphertextBase64LengthV1,
+  getAccountScopedBlobCiphertextLengthV2,
   isAccountScopedBlobCiphertextForKind,
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
@@ -46,7 +46,7 @@ export type AutomationRunFailureDetailStoredPayloadV1 = z.infer<
 >;
 
 export const AUTOMATION_RUN_FAILURE_DETAIL_MAX_ENCRYPTED_CIPHERTEXT_UTF8_BYTES_V1 =
-  getAccountScopedBlobCiphertextBase64LengthV1(
+  getAccountScopedBlobCiphertextLengthV2(
     MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES,
   );
 

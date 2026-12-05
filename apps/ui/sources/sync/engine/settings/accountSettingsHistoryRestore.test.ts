@@ -4,7 +4,7 @@ import tweetnacl from 'tweetnacl';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import type { Encryption } from '@/sync/encryption/encryption';
+import { Encryption } from '@/sync/encryption/encryption';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { createDefaultCollectionSpaceV1, reduceCollectionSpacesV1 } from '@happier-dev/protocol/collections/spaces/collectionSpacesV1';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -229,9 +229,10 @@ const credentials: AuthCredentials = {
     },
 };
 
-const ENCRYPTION_STUB = {
-    getContentPrivateKey: () => TEST_MACHINE_KEY,
-} as unknown as Encryption;
+const HISTORY_ENCRYPTION = await Encryption.createFromContentKeyPair({
+    machineKey: TEST_MACHINE_KEY,
+    publicKey: tweetnacl.box.keyPair.fromSecretKey(TEST_MACHINE_KEY).publicKey,
+});
 const SETTINGS_SCOPE = { serverId: 'server-a', accountId: 'account-a' } as const;
 
 /** Legacy entity root (classification `legacy`) must survive restore unchanged. */
@@ -420,7 +421,7 @@ describe('classification-aware account settings history restore', () => {
             if (path === '/v2/account/settings/history/6/mutate') return jsonResponse({ status: 'applied' });
             throw new Error(`Unexpected request ${path}`);
         });
-        expect(await normalizeAccountSettingsHistoryAfterTransfer({ credentials, encryption: ENCRYPTION_STUB,
+        expect(await normalizeAccountSettingsHistoryAfterTransfer({ credentials, encryption: HISTORY_ENCRYPTION,
             settingsScope: SETTINGS_SCOPE, destinationAuthority: { activeTransferredRoots: ['profiles'] } })).toEqual({ status: 'complete' });
         const post = mocks.serverFetch.mock.calls.find(([path]) => path === '/v2/account/settings/history/6/mutate');
         const body = JSON.parse(String(post?.[1]?.body));
@@ -445,7 +446,7 @@ describe('classification-aware account settings history restore', () => {
             }
             throw new Error(`Unexpected request ${path}`);
         });
-        const trigger = () => normalizeAccountSettingsHistoryAfterTransfer({ credentials, encryption: ENCRYPTION_STUB,
+        const trigger = () => normalizeAccountSettingsHistoryAfterTransfer({ credentials, encryption: HISTORY_ENCRYPTION,
             settingsScope: SETTINGS_SCOPE, destinationAuthority: { activeTransferredRoots: [] } });
         const first = trigger();
         await vi.waitFor(() => expect(listReads).toBe(1));
@@ -478,7 +479,7 @@ describe('classification-aware account settings history restore', () => {
             throw new Error(`Unexpected request ${path}`);
         });
         const trigger = (legacyRoleArtifactTransfers?: []) => normalizeAccountSettingsHistoryAfterTransfer({ credentials,
-            encryption: ENCRYPTION_STUB, settingsScope: SETTINGS_SCOPE,
+            encryption: HISTORY_ENCRYPTION, settingsScope: SETTINGS_SCOPE,
             destinationAuthority: { activeTransferredRoots: [], ...(legacyRoleArtifactTransfers ? { legacyRoleArtifactTransfers } : {}) } });
         const running = trigger();
         await vi.waitFor(() => expect(listReads).toBe(1));
@@ -534,7 +535,7 @@ describe('classification-aware account settings history restore', () => {
             if (path === '/v2/account/settings/history/6/mutate') return jsonResponse({ status: 'applied' });
             throw new Error(`Unexpected request ${path}`);
         });
-        expect(await normalizeAccountSettingsHistoryAfterTransfer({ credentials: encryptedCredentials, encryption: ENCRYPTION_STUB,
+        expect(await normalizeAccountSettingsHistoryAfterTransfer({ credentials: encryptedCredentials, encryption: HISTORY_ENCRYPTION,
             settingsScope: SETTINGS_SCOPE, destinationAuthority: { activeTransferredRoots: ['profiles'] } })).toEqual({ status: 'complete' });
         const post = mocks.serverFetch.mock.calls.find(([path]) => path === '/v2/account/settings/history/6/mutate');
         expect(JSON.parse(String(post?.[1]?.body)).operation).toEqual({ kind: 'normalize',

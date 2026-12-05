@@ -5,28 +5,35 @@ import { sha512 } from '@noble/hashes/sha512';
 import {
   ACCOUNT_SCOPED_BLOB_V1_MAGIC,
   ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES,
+  ACCOUNT_SCOPED_BLOB_V2_PREFIX,
+  ACCOUNT_SCOPED_BLOB_V2_MAGIC,
+  ACCOUNT_SCOPED_RAW_KV_KIND_BYTE,
   ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES,
   ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES,
   getAccountScopedBlobKindByte,
+  matchesAccountScopedBlobV1KindByte,
+  readAccountScopedCiphertextKindByte,
   type AccountScopedBlobKind,
 } from './accountScopedCipherEnvelope.js';
 import { decodeBase64, encodeBase64 } from './base64.js';
 import { computeCanonicalDomainSeparatedDigest, encodeCanonicalLengthDelimited } from './canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from './canonicalJson.js';
-import { deriveKey } from './keyDerivation.js';
+import { deriveAccountScopedCipherKeyV2, deriveKey, type AccountScopedCipherKindV2 } from './keyDerivation.js';
 import { parseSerializedJsonValue } from './serializedJsonValue.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 
 export {
   getAccountScopedBlobCiphertextBase64LengthV1,
+  getAccountScopedBlobCiphertextLengthV2,
   isAccountScopedBlobCiphertextForKind,
   readAccountScopedCiphertextKindByte,
 } from './accountScopedCipherEnvelope.js';
 export type { AccountScopedBlobKind } from './accountScopedCipherEnvelope.js';
 
-export type AccountScopedCryptoMaterial =
+export type AccountScopedCryptoMaterial = Readonly<{ contentRoot?: Uint8Array }> & (
   | Readonly<{ type: 'legacy'; secret: Uint8Array }>
-  | Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>;
+  | Readonly<{ type: 'dataKey'; machineKey: Uint8Array }>
+);
 
 export type AccountScopedCryptoMaterialSnapshotV1 = Readonly<{
   accountEncryptionMode: 'e2ee';
@@ -34,13 +41,39 @@ export type AccountScopedCryptoMaterialSnapshotV1 = Readonly<{
   contentPublicKeyFingerprint: string;
 }>;
 
-export type AccountScopedCiphertextFormat = 'account_scoped_v1' | 'legacy_secretbox';
+export type AccountScopedCiphertextFormat = 'account_scoped_v1' | 'account_scoped_v2' | 'legacy_secretbox';
+
+export type AccountScopedWritePolicy = Readonly<{ accountScopedWriteV2At?: number | null }>;
+
+export function usesAccountScopedV2Writes(policy: AccountScopedWritePolicy): boolean {
+  const at = policy.accountScopedWriteV2At;
+  if (at === undefined || at === null) return false;
+  if (!Number.isSafeInteger(at) || at < 0) throw new Error('Invalid Account-scoped write policy');
+  return true;
+}
+
+export class AccountScopedContentRootRequiredError extends Error {
+  readonly code = 're_link_required';
+
+  constructor() {
+    super('Account content root is required');
+    this.name = 'AccountScopedContentRootRequiredError';
+  }
+}
+
+export function resolveAccountScopedCipherKeyV2(
+  material: AccountScopedCryptoMaterial,
+  kind: AccountScopedCipherKindV2,
+): Uint8Array {
+  if (!material.contentRoot) throw new AccountScopedContentRootRequiredError();
+  return deriveAccountScopedCipherKeyV2(material.contentRoot, kind);
+}
 
 export type AccountScopedKindTag = 'canonical' | 'untagged_legacy';
 
 export type AccountScopedOpenResult =
   | Readonly<{
-      format: 'account_scoped_v1';
+      format: 'account_scoped_v1' | 'account_scoped_v2';
       kindTag: 'canonical';
       value: unknown;
     }>
@@ -94,6 +127,8 @@ export function createAccountScopedCryptoMaterialSnapshotV1(params: Readonly<{
     throw new Error('Account-scoped crypto material requires E2EE Account mode');
   }
 
+  const root = params.material.contentRoot;
+  const contentRoot = root === undefined ? {} : { contentRoot: clone32ByteKey('Account content root', root) };
   let material: AccountScopedCryptoMaterial;
   let contentPublicKey: Uint8Array;
   if (params.material.type === 'legacy') {
@@ -102,7 +137,7 @@ export function createAccountScopedCryptoMaterialSnapshotV1(params: Readonly<{
     }
     const secret = clone32ByteKey('Account recovery secret', params.material.secret);
     const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
-    material = { type: 'legacy', secret };
+    material = { type: 'legacy', secret, ...contentRoot };
     contentPublicKey = new Uint8Array(
       tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
     );
@@ -123,7 +158,7 @@ export function createAccountScopedCryptoMaterialSnapshotV1(params: Readonly<{
         'Account data-key public key does not match its private machine key',
       );
     }
-    material = { type: 'dataKey', machineKey };
+    material = { type: 'dataKey', machineKey, ...contentRoot };
     contentPublicKey = derivedPublicKey;
   }
 
@@ -323,34 +358,80 @@ function tryParseJson(value: Uint8Array): Readonly<{ value: unknown }> | null {
   }
 }
 
-function sealAccountScopedBlobCiphertextWithKindByte(params: {
-  kind: AccountScopedBlobKind;
+function sealAccountScopedFrame(params: {
+  magic: number;
   kindByte: number;
-  material: AccountScopedCryptoMaterial;
-  payload: unknown;
+  key: Uint8Array;
+  serialized: string;
   randomBytes: (length: number) => Uint8Array;
 }): string {
-  if (!Number.isFinite(params.kindByte)) {
-    throw new Error(`Unsupported account-scoped blob kind: ${String(params.kind)}`);
-  }
-
-  const machineKey = resolveSharedAccountContentSecretKey(params.material);
-  const key = deriveAccountScopedSecretboxKey({ machineKey, kind: params.kind });
   const nonce = params.randomBytes(ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES);
   if (nonce.length !== ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES) {
     throw new Error(`Invalid nonce length: ${nonce.length}`);
   }
-
-  const plaintextBytes = encodeUtf8(JSON.stringify(params.payload));
-  const boxed = tweetnacl.secretbox(plaintextBytes, nonce, key);
-
+  const boxed = tweetnacl.secretbox(encodeUtf8(params.serialized), nonce, params.key);
   const out = new Uint8Array(ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES + nonce.length + boxed.length);
-  out[0] = ACCOUNT_SCOPED_BLOB_V1_MAGIC;
+  out[0] = params.magic;
   out[1] = params.kindByte;
   out.set(nonce, ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES);
   out.set(boxed, ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES + nonce.length);
-
   return encodeBase64(out, 'base64');
+}
+
+type AccountScopedFramedKind = AccountScopedBlobKind | 'raw_kv';
+
+function framedKindByte(kind: AccountScopedFramedKind): number {
+  return kind === 'raw_kv' ? ACCOUNT_SCOPED_RAW_KV_KIND_BYTE : getAccountScopedBlobKindByte(kind);
+}
+
+/** Shared by the typed Account format and its reserved raw KV domain. */
+export function sealAccountScopedJsonFrameV2(params: {
+  kind: AccountScopedFramedKind;
+  key: Uint8Array;
+  serialized: string;
+  randomBytes: (length: number) => Uint8Array;
+}): string {
+  const kindByte = framedKindByte(params.kind);
+  if (!Number.isFinite(kindByte)) throw new Error(`Unsupported account-scoped blob kind: ${String(params.kind)}`);
+  return ACCOUNT_SCOPED_BLOB_V2_PREFIX + sealAccountScopedFrame({ ...params, kindByte, magic: ACCOUNT_SCOPED_BLOB_V2_MAGIC });
+}
+
+export function openAccountScopedJsonFrameV2(
+  kind: AccountScopedFramedKind,
+  ciphertext: string,
+  readKey: () => Uint8Array,
+): Readonly<{ value: unknown }> | null {
+  if (!ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)
+    || readAccountScopedCiphertextKindByte(ciphertext, 'canonical') !== framedKindByte(kind)) return null;
+  const bytes = decodeBase64(ciphertext.slice(ACCOUNT_SCOPED_BLOB_V2_PREFIX.length));
+  return openAccountScopedSecretboxJson(bytes.subarray(ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES), readKey());
+}
+
+function openAccountScopedSecretboxJson(bytes: Uint8Array, key: Uint8Array): Readonly<{ value: unknown }> | null {
+  if (key.length !== tweetnacl.secretbox.keyLength
+    || bytes.length < ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES + ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES) return null;
+  const nonce = bytes.subarray(0, ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES);
+  const boxed = bytes.subarray(ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES);
+  const opened = tweetnacl.secretbox.open(boxed, nonce, key);
+  return opened ? tryParseJson(opened) : null;
+}
+
+function sealAccountScopedV1(params: {
+  kind: AccountScopedBlobKind;
+  material: AccountScopedCryptoMaterial;
+  payload: unknown;
+  randomBytes: (length: number) => Uint8Array;
+}): string {
+  const kindByte = getAccountScopedBlobKindByte(params.kind);
+  if (!Number.isFinite(kindByte)) throw new Error(`Unsupported account-scoped blob kind: ${String(params.kind)}`);
+  const machineKey = resolveSharedAccountContentSecretKey(params.material);
+  return sealAccountScopedFrame({
+    magic: ACCOUNT_SCOPED_BLOB_V1_MAGIC,
+    kindByte,
+    key: deriveAccountScopedSecretboxKey({ machineKey, kind: params.kind }),
+    serialized: JSON.stringify(params.payload),
+    randomBytes: params.randomBytes,
+  });
 }
 
 export function sealAccountScopedBlobCiphertext(params: {
@@ -358,15 +439,19 @@ export function sealAccountScopedBlobCiphertext(params: {
   material: AccountScopedCryptoMaterial;
   payload: unknown;
   randomBytes: (length: number) => Uint8Array;
-}): string {
+} & AccountScopedWritePolicy): string {
   if (LEGACY_READ_ONLY_ACCOUNT_SCOPED_BLOB_KINDS.has(params.kind)) {
     throw new Error(`Account-scoped blob kind ${params.kind} is legacy read-only and cannot be sealed`);
   }
-  const kindByte = getAccountScopedBlobKindByte(params.kind);
-  return sealAccountScopedBlobCiphertextWithKindByte({
-    ...params,
-    kindByte,
-  });
+  if (usesAccountScopedV2Writes(params)) {
+    return sealAccountScopedJsonFrameV2({
+      kind: params.kind,
+      key: resolveAccountScopedCipherKeyV2(params.material, params.kind),
+      serialized: JSON.stringify(params.payload),
+      randomBytes: params.randomBytes,
+    });
+  }
+  return sealAccountScopedV1(params);
 }
 
 /**
@@ -379,9 +464,8 @@ export function sealLegacyQuotaSnapshotAccountScopedCiphertext(params: {
   payload: unknown;
   randomBytes: (length: number) => Uint8Array;
 }): string {
-  return sealAccountScopedBlobCiphertextWithKindByte({
+  return sealAccountScopedV1({
     kind: 'connected_service_quota_snapshot',
-    kindByte: getAccountScopedBlobKindByte('connected_service_quota_snapshot'),
     material: params.material,
     payload: params.payload,
     randomBytes: params.randomBytes,
@@ -392,6 +476,7 @@ export function openAccountScopedBlobCiphertext(params: {
   kind: AccountScopedBlobKind;
   material: AccountScopedCryptoMaterial;
   ciphertext: string;
+  source?: 'trusted_stored_field';
 }): AccountScopedOpenResult {
   return createAccountScopedBlobOpener(params)(params.ciphertext);
 }
@@ -408,20 +493,32 @@ export function openAccountScopedBlobCiphertext(params: {
 export function createAccountScopedBlobOpener(params: {
   kind: AccountScopedBlobKind;
   material: AccountScopedCryptoMaterial;
+  source?: 'trusted_stored_field';
 }): (ciphertext: string) => AccountScopedOpenResult {
   const kind = params.kind;
   const material = params.material;
-  let key: Uint8Array | undefined;
-  return (ciphertext) => openWithKindKey(kind, ciphertext, () => key ??= deriveAccountScopedSecretboxKey({
-    machineKey: resolveSharedAccountContentSecretKey(material),
-    kind,
-  }));
+  let v1Key: Uint8Array | undefined;
+  let v2Key: Uint8Array | undefined;
+  const trustedMaterial = params.source === 'trusted_stored_field' ? material : undefined;
+  return (ciphertext) => {
+    if (typeof ciphertext !== 'string') return null;
+    if (ciphertext.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX)) {
+      const parsed = openAccountScopedJsonFrameV2(kind, ciphertext,
+        () => v2Key ??= resolveAccountScopedCipherKeyV2(material, kind));
+      return parsed ? { format: 'account_scoped_v2', kindTag: 'canonical', value: parsed.value } : null;
+    }
+    return openWithKindKey(kind, ciphertext, () => v1Key ??= deriveAccountScopedSecretboxKey({
+      machineKey: resolveSharedAccountContentSecretKey(material),
+      kind,
+    }), trustedMaterial);
+  };
 }
 
 function openWithKindKey(
   kind: AccountScopedBlobKind,
   ciphertext: string,
   readKey: () => Uint8Array,
+  trustedMaterial: AccountScopedCryptoMaterial | undefined,
 ): AccountScopedOpenResult {
   const kindByte = getAccountScopedBlobKindByte(kind);
   if (!Number.isFinite(kindByte)) {
@@ -434,9 +531,6 @@ function openWithKindKey(
   } catch {
     return null;
   }
-  // Material is admitted where it always was: after the ciphertext decodes.
-  const key = readKey();
-
   if (
     bytes.length >= (
       ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES
@@ -445,27 +539,25 @@ function openWithKindKey(
     )
     && bytes[0] === ACCOUNT_SCOPED_BLOB_V1_MAGIC
   ) {
-    if (bytes[1] !== kindByte) {
+    if (!matchesAccountScopedBlobV1KindByte(kind, bytes[1], trustedMaterial !== undefined)) {
       return null;
     }
-    const nonce = bytes.slice(
-      ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES,
-      ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES + ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES,
-    );
-    const boxed = bytes.slice(
-      ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES + ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES,
-    );
-    const opened = tweetnacl.secretbox.open(boxed, nonce, key);
-    const parsed = opened ? tryParseJson(new Uint8Array(opened)) : null;
+    const parsed = openAccountScopedSecretboxJson(bytes.subarray(ACCOUNT_SCOPED_BLOB_V1_PREFIX_BYTES), readKey());
     if (parsed !== null) {
       return { format: 'account_scoped_v1', kindTag: 'canonical', value: parsed.value };
     }
   }
 
-  // Untagged historical secretboxes carry no authenticated kind/domain.
-  // Account settings and automation templates shared the same released key and
-  // admit overlapping JSON, so generic or owner-local raw fallback would permit
-  // cross-domain substitution. Reject them here; any future recovery mechanism
-  // requires an explicit, independently authenticated owner discriminator.
+  // The trusted field supplies purpose for released untagged Settings and Automation.
+  if (!trustedMaterial || (kind !== 'account_settings' && kind !== 'automation_template_payload')
+    || bytes.length < ACCOUNT_SCOPED_SECRETBOX_NONCE_BYTES + ACCOUNT_SCOPED_SECRETBOX_OVERHEAD_BYTES) {
+    return null;
+  }
+  const machineKey = resolveSharedAccountContentSecretKey(trustedMaterial);
+  const keys = trustedMaterial.type === 'legacy' ? [machineKey, trustedMaterial.secret] : [machineKey];
+  for (const key of keys) {
+    const parsed = openAccountScopedSecretboxJson(bytes, key);
+    if (parsed) return { format: 'legacy_secretbox', kindTag: 'untagged_legacy', value: parsed.value };
+  }
   return null;
 }

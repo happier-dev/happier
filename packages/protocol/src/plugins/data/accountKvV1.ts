@@ -3,7 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 
 import {
-  getAccountScopedBlobCiphertextBase64LengthV1,
+  getAccountScopedBlobCiphertextLengthV2,
   isAccountScopedBlobCiphertextForKind,
   openAccountScopedBlobCiphertext,
   sealAccountScopedBlobCiphertext,
@@ -40,7 +40,7 @@ export type {
 
 export const PLUGIN_ACCOUNT_STORAGE_LIMITS_V1 = Object.freeze({
   ...PLUGIN_ACCOUNT_STORAGE_BROWSER_NEUTRAL_LIMITS_V1,
-  maximumEncryptedCiphertextUtf8Bytes: getAccountScopedBlobCiphertextBase64LengthV1(
+  maximumEncryptedCiphertextUtf8Bytes: getAccountScopedBlobCiphertextLengthV2(
     PLUGIN_ACCOUNT_STORAGE_BROWSER_NEUTRAL_LIMITS_V1.maximumRowEncodedBytes,
   ),
 } as const);

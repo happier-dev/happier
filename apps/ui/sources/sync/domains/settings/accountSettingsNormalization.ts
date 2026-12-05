@@ -89,22 +89,21 @@ export function openAccountSettingsStoredContent(
     if (content.t === 'plain') {
         return { mode, raw: content.v, format: 'plain' };
     }
-    const material = params.material ?? (params.encryption ? {
-        type: 'dataKey' as const,
-        machineKey: params.encryption.getContentPrivateKey(),
-    } : null);
-    if (!material) {
+    if (!params.material && !params.encryption) {
         throw new AccountSettingsStoredContentUnavailableError(
             'account_settings_encryption_material_unavailable',
             'Account settings encryption material is unavailable',
         );
     }
 
-    const opened = openAccountScopedBlobCiphertext({
-        kind: 'account_settings',
-        material,
-        ciphertext: content.c,
-    });
+    const opened = params.material
+        ? openAccountScopedBlobCiphertext({
+            kind: 'account_settings',
+            source: 'trusted_stored_field',
+            material: params.material,
+            ciphertext: content.c,
+        })
+        : params.encryption?.openStoredAccountSettings(content.c);
     if (!opened?.value || typeof opened.value !== 'object' || Array.isArray(opened.value)) {
         throw new AccountSettingsStoredContentUnavailableError(
             'account_settings_content_unreadable',

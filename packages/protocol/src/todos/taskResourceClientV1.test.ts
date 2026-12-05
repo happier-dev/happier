@@ -43,7 +43,7 @@ function fixture(mode: 'plain' | 'e2ee') {
     content: mode === 'plain' ? { t: 'plain', v: todo } : { t: 'encrypted', c: await seal(todo, accountKey) },
     access: 'owner', encryptionMode: mode, encryptedDataKey: null }); })();
   const options = (accountId: 'owner' | 'peer'): TaskResourceClientOptionsV1 => ({ accountId, requireCurrent: () => {},
-    crypto: { randomBytes, seal, open, openAccount: async ciphertext => ({ value: await open(ciphertext, accountKey), needsReseal: false }), sealAccount: value => seal(value, accountKey),
+    crypto: { randomBytes, seal, open, openAccount: async ciphertext => ({ value: await open(ciphertext, accountKey) }), sealAccount: value => seal(value, accountKey),
       openKey: async envelope => openEncryptedDataKeyEnvelopeV1({ envelope: decodeBase64(envelope), recipientSecretKeyOrSeed: accountId === 'owner' ? owner.secret : peer.secret }) },
     request: async request => {
       await initialized;

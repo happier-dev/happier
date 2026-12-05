@@ -78,7 +78,7 @@ export async function applyTodoSocketUpdates(params: {
         const key = change.key;
         let opened;
         try {
-            opened = await openUiAccountKvJsonRow({ credentials: params.credentials, row: change, context, request, requireCurrent });
+            opened = await openUiAccountKvJsonRow({ credentials: params.credentials, row: change, context, requireCurrent });
         } catch (error) { throw toTodoStoredContentUnavailableError(key, error); }
         updatedVersions[key] = opened.version;
         if (opened.tombstone) {

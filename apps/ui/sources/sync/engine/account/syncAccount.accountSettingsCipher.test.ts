@@ -41,12 +41,9 @@ describe('handleUpdateAccountSocketUpdate account settings ciphertext', () => {
             randomBytes: () => new Uint8Array(24).fill(1),
         });
 
-        const encryption = {
-            getContentPrivateKey: () => machineKey,
-            decryptRaw: vi.fn(async () => {
-                throw new Error('decryptRaw should not be used for canonical ciphertext');
-            }),
-        } as any;
+        const encryption = await Encryption.createFromContentKeyPair({ machineKey, publicKey: new Uint8Array(32) });
+        const decryptRaw = vi.spyOn(encryption, 'decryptRaw');
+
 
         await handleUpdateAccountSocketUpdate({
             accountUpdate: {
@@ -64,7 +61,7 @@ describe('handleUpdateAccountSocketUpdate account settings ciphertext', () => {
             log: { log: vi.fn() },
         });
 
-        expect(encryption.decryptRaw).not.toHaveBeenCalled();
+        expect(decryptRaw).not.toHaveBeenCalled();
         expect(applySettings).toHaveBeenCalledWith(expect.objectContaining({ analyticsOptOut: true }), 7);
     });
 
@@ -112,12 +109,9 @@ describe('handleUpdateAccountSocketUpdate account settings ciphertext', () => {
             randomBytes: () => new Uint8Array(24).fill(1),
         });
 
-        const encryption = {
-            getContentPrivateKey: () => machineKey,
-            decryptRaw: vi.fn(async () => {
-                throw new Error('decryptRaw should not be used for canonical ciphertext');
-            }),
-        } as any;
+        const encryption = await Encryption.createFromContentKeyPair({ machineKey, publicKey: new Uint8Array(32) });
+        const decryptRaw = vi.spyOn(encryption, 'decryptRaw');
+
 
         await handleUpdateAccountSocketUpdate({
             accountUpdate: {
@@ -135,17 +129,36 @@ describe('handleUpdateAccountSocketUpdate account settings ciphertext', () => {
             log: { log: vi.fn() },
         });
 
-        expect(encryption.decryptRaw).not.toHaveBeenCalled();
+        expect(decryptRaw).not.toHaveBeenCalled();
         expect(applySettings).toHaveBeenCalledWith(expect.objectContaining({ analyticsOptOut: true }), 11);
+    });
+
+    it('opens recovery-key secretbox history from the stored Settings socket field', async () => {
+        const { handleUpdateAccountSocketUpdate } = await import('./syncAccount');
+        const encryption = await Encryption.create(secret);
+        const ciphertext = encryptSecretStringV1(JSON.stringify({ analyticsOptOut: true }), secret,
+            () => new Uint8Array(24).fill(0xa2)).c;
+        const applySettings = vi.fn();
+
+        await handleUpdateAccountSocketUpdate({
+            accountUpdate: { settings: { value: ciphertext, version: 12 } },
+            updateCreatedAt: 123,
+            currentProfile: { ...profileDefaults },
+            credentials,
+            encryption,
+            applyProfile: vi.fn(),
+            applySettings,
+            log: { log: vi.fn() },
+        });
+
+        expect(applySettings).toHaveBeenCalledWith(expect.objectContaining({ analyticsOptOut: true }), 12);
     });
 
     it('rejects a raw cross-domain object without calling the ambiguous decryptor', async () => {
         const { handleUpdateAccountSocketUpdate } = await import('./syncAccount');
         const applySettings = vi.fn();
-        const decryptRaw = vi.fn(async () => ({
-            name: 'automation',
-            prompt: 'not account settings',
-        }));
+        const encryption = await Encryption.create(secret);
+        const decryptRaw = vi.spyOn(encryption, 'decryptRaw');
         const log = vi.fn();
 
         await handleUpdateAccountSocketUpdate({
@@ -158,11 +171,7 @@ describe('handleUpdateAccountSocketUpdate account settings ciphertext', () => {
             updateCreatedAt: 123,
             currentProfile: { ...profileDefaults },
             credentials,
-            encryption: {
-                getContentPrivateKey: () =>
-                    new Uint8Array(32).fill(7),
-                decryptRaw,
-            } as any,
+            encryption,
             applyProfile: vi.fn(),
             applySettings,
             log: { log },
@@ -242,9 +251,7 @@ describe('handleUpdateAccountSocketUpdate account settings ciphertext', () => {
             updateCreatedAt: 123,
             currentProfile: { ...profileDefaults },
             credentials,
-            encryption: {
-                getContentPrivateKey: () => machineKey,
-            } as any,
+            encryption: await Encryption.createFromContentKeyPair({ machineKey, publicKey: new Uint8Array(32) }),
             settingsSecretsKey: currentSettingsKey,
             settingsSecretsReadKeys: [previousSettingsKey],
             applyProfile: vi.fn(),

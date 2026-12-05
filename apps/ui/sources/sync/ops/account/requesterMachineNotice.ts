@@ -75,7 +75,7 @@ export function observeRequesterMachineNotices(account: NoticeAccount): () => vo
                 prefix: REQUESTER_MACHINE_NOTICE_PREFIX, afterKey, limit: REQUESTER_MACHINE_NOTICE_PAGE_LIMIT, request, retry: 'none',
             });
             for (const row of items) {
-                await claim(row.key, await openUiAccountKvJsonRow({ credentials, context, row, request, requireCurrent }));
+                await claim(row.key, await openUiAccountKvJsonRow({ credentials, context, row, requireCurrent }));
             }
             afterKey = items.at(-1)?.key;
             if (!afterKey || items.length < REQUESTER_MACHINE_NOTICE_PAGE_LIMIT) return;

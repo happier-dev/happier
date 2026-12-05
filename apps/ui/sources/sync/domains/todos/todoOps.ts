@@ -115,7 +115,7 @@ export async function fetchTodos(
         const index = await kvGet(credentials, TODO_INDEX_KEY, { request, retry: opts.retry ?? 'none' });
         requireCurrent();
         if (index) {
-            const opened = await openUiAccountKvJsonRow({ credentials, context, row: index, request, requireCurrent });
+            const opened = await openUiAccountKvJsonRow({ credentials, context, row: index, requireCurrent });
             state.versions[TODO_INDEX_KEY] = opened.version;
             if (!opened.tombstone) {
                 const content = parseTodoStoredContent(TODO_INDEX_KEY, opened.value, true);
@@ -143,7 +143,7 @@ export async function fetchTodos(
         for (const item of response.items) {
             let opened;
             try {
-                opened = await openUiAccountKvJsonRow({ credentials, context, row: item, request, requireCurrent });
+                opened = await openUiAccountKvJsonRow({ credentials, context, row: item, requireCurrent });
             } catch (error) {
                 throw toTodoStoredContentUnavailableError(item.key, error);
             }

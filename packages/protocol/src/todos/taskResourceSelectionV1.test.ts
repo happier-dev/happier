@@ -66,7 +66,7 @@ describe('Task resource selected reads', () => {
       randomBytes: () => new Uint8Array(32), openKey: async () => null,
       seal: async () => { throw new Error('Read must not seal'); }, sealAccount: async () => { throw new Error('Read must not seal'); },
       open: async () => { throw new Error('Account ciphertext uses Account crypto'); },
-      openAccount: async ciphertext => { opened.push(ciphertext); return { value: createTodoItemV1({ id: `task-${ciphertext}`, title: 'Selected' }, 1), needsReseal: false }; },
+      openAccount: async ciphertext => { opened.push(ciphertext); return { value: createTodoItemV1({ id: `task-${ciphertext}`, title: 'Selected' }, 1) }; },
     };
     const client = createTaskResourceClientV1({ accountId: 'owner', requireCurrent() {}, crypto,
       request: async request => { paths.push(request.path);
