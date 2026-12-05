@@ -269,6 +269,24 @@ describe('useDaemonMergedProjectionInputs', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('uses the controller answer already published for the pushed revision', async () => {
+        await primeCache(7);
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        const target = { serverId, machineId: 'machine-1' };
+        const hook = await renderHook(() => useDaemonMergedProjectionInputs({ ...target, accountLifetime, sections: 'complete' }));
+        try {
+            daemonDescribe.mockResolvedValue(readyResponse(8));
+            await act(async () => {
+                publishMachineContributionRegistryProjectionInvalidation(target, 'refresh');
+                await loadDaemonMergedProjectionCacheEntry({ ...target, accountLifetime, sections: 'complete', reuseFreshReady: true });
+            });
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({
+                phase: 'ready', inputs: { pluginProjectionV2: { generation: 8 } },
+            }));
+            expect(daemonDescribe).toHaveBeenCalledTimes(1);
+        } finally { await hook.unmount(); }
+    });
+
     it('keeps the held ready answer while a content refresh revalidates, and still withdraws it for authority', async () => {
         await primeCache(7);
         const accountLifetime = captureActiveServerAccountScopeLifetime();

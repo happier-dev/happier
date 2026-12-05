@@ -92,6 +92,7 @@ const PICKER_SECTIONS = ['familiesById.pluginUi', 'familiesById.machineProvision
 // A mark alone reads the provisioner's descriptor (its icon) and its installed package, which every
 // manifest carries: a row or rail mark never hydrates translations, credential titles or repair Actions.
 const MARK_SECTIONS = ['familiesById.machineProvisioners'] as const;
+const RECEIPT_SECTIONS = [...PICKER_SECTIONS, 'actionsById'] as const;
 // An offer reads the options declaration in the same projection request as its identity.
 const OFFER_SECTIONS = [...MARK_SECTIONS, 'actionsById'] as const;
 /**
@@ -194,7 +195,7 @@ export function useManagedProvisionerPresentation(input: Readonly<{
     /** Changes when the person asks to read again: the projection is read anew. */
     refreshKey?: number;
     /** Only repair surfaces activate client Actions; picker/marks demand only the sections they draw. */
-    purpose?: 'presentation' | 'picker' | 'mark' | 'offer' | 'repair';
+    purpose?: 'presentation' | 'picker' | 'mark' | 'offer' | 'receipt' | 'repair';
     /** Preset authoring consumes the catalog's declarations without demanding executable availability. */
     declarationsOnly?: boolean;
     onApprovalPending?: (registration: ActionApprovalRegistration) => void;
@@ -213,6 +214,7 @@ export function useManagedProvisionerPresentation(input: Readonly<{
         accountLifetime: controllerAccountLifetime,
         sections: input.purpose === 'mark' ? MARK_SECTIONS
             : input.purpose === 'offer' ? OFFER_SECTIONS
+            : input.purpose === 'receipt' ? RECEIPT_SECTIONS
             : input.purpose === 'picker' ? PICKER_SECTIONS
             : PRESENTATION_SECTIONS,
         ...(input.refreshKey === undefined ? {} : { refreshKey: input.refreshKey }) });

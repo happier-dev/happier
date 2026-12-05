@@ -219,9 +219,7 @@ export function useDaemonMergedProjectionInputs(params: Readonly<{
         const sameAuthority = !refreshRequested && localeRef.current === locale
             && authorityRevisionRef.current === authorityRevision;
         authorityRevisionRef.current = authorityRevision;
-        const forceReload = refreshRequested
-            || projectionRevisionRef.current !== projectionRevision
-            || localeRef.current !== locale;
+        const forceReload = refreshRequested || localeRef.current !== locale;
         const scopeChanged = hasProjectionScopeRef.current !== hasProjectionScope
             || machineIdRef.current !== machineId
             || serverIdRef.current !== serverId

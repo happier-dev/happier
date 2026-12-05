@@ -200,7 +200,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     const providerKey = creation ? buildQualifiedPluginContributionKey(creation.launch.provider) : null;
     const provisioner = catalog.provisioners.find(row => buildQualifiedPluginContributionKey(row.contribution) === providerKey);
     const presentation = useManagedProvisionerPresentation({ serverId: props.serverId, controller: privateController, accountScope: catalog.binding?.scope, provisioner,
-        provider: creation?.launch.provider, schemaVersion: creation?.launch.schemaVersion });
+        provider: creation?.launch.provider, schemaVersion: creation?.launch.schemaVersion, purpose: 'receipt' });
     const optionsInput = useManagedProvisionerOptionsInput({ binding: catalog.binding, controller: privateController, provisioner: delegated ? undefined : provisioner });
     const team = useTeamBinding(props.serverId, preset?.owner.kind === 'team' ? preset.owner.teamId : '');
     const teamState = team.kind === 'bound' && team.state.kind === 'ready' ? team.state : null;

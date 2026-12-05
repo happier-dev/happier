@@ -183,7 +183,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
         ? { ...controller, online: controllerPresence.online } : undefined);
     const requiredController = machine.controller && controller?.installationId === machine.controller.installationId ? controller : null;
     const provisionerPresentation = useManagedProvisionerPresentation({ serverId: props.serverId, controller: machine.controller,
-        accountScope: reachabilityScope, provider: machine.launch.provider, schemaVersion: machine.launch.schemaVersion });
+        accountScope: reachabilityScope, provider: machine.launch.provider, schemaVersion: machine.launch.schemaVersion, purpose: 'picker' });
     // The controller is a machine of yours: it keeps the device glyph, never the provider's mark.
     const machineMark = <Icon name="desktop" />;
     const [pending, setPending] = React.useState<ManagedSectionActionId | null>(null);
@@ -1170,7 +1170,7 @@ export function useManagedMachineHeaderIdentity(machine: ManagedMachineReadSnaps
     const enrolledMachine = useServerScopedMachine(serverId, machine?.enrolledMachineId ?? '');
     const fullMachine = machine && !isManagedOpaquePresetMachineV1(machine) ? machine : undefined;
     const presentation = useManagedProvisionerPresentation({ serverId, controller: machine?.controller,
-        provider: fullMachine?.launch.provider, schemaVersion: fullMachine?.launch.schemaVersion });
+        provider: fullMachine?.launch.provider, schemaVersion: fullMachine?.launch.schemaVersion, purpose: 'picker' });
     // Owner decision D: a Machine made from a preset whose image was rebuilt since says so beside "Made from", through
     // the preset owner's ready summary (no second freshness check).
     const olderImage = useManagedMachineOlderPresetImage(fullMachine, serverId);
