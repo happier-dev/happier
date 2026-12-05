@@ -25,7 +25,7 @@ const target = (machineId: string) => ({ homeId: 'home', machineId, scope: 'secu
   plan: createMachineSetupEffectPlan({ basis: { kind: 'updates', machineId, scope: 'security' }, steps: [], nativeFacts: [] }) });
 
 describe('fleet update Workflow composition', () => {
-  it.each(['interrupted', 'refused', 'disconnected', 'stopped', 'terminal_refusal'] as const)(
+  it.each(['interrupted', 'stale_plan', 'refused', 'disconnected', 'stopped', 'terminal_refusal'] as const)(
     'retains the rollout and its wait cause when observation is %s', async observation => {
     const input = { homeId: 'home', machineId: 'guest', batches: [[target('guest')]], failurePolicy: 'fail_stop' as const };
     const accountId = 'person', requestId = 'rollout-request';
@@ -59,6 +59,10 @@ describe('fleet update Workflow composition', () => {
           return { observation: 'terminal', matchedCondition: 'terminal',
             run: { ...storage.run(), state: 'failed', workflowCustodyState: 'settled', errorCode: 'machine_offline' } };
         }
+        if (operation.operation === 'wait' && observation === 'stale_plan') {
+          return { observation: 'waiting',
+            run: { ...storage.run(), errorCode: 'plan_changed', attentionRequired: true, invocationAttentionRequired: true } };
+        }
         if (operation.operation === 'wait' && observation === 'disconnected') {
           throw Object.assign(new Error('Home storage unavailable'), { response: { status: 503 } });
         }
@@ -78,6 +82,10 @@ describe('fleet update Workflow composition', () => {
     expect(await storage.execute({ operation: 'wait', runId, conditions: ['terminal', 'attention'] }))
       .toMatchObject({ observation: 'waiting', run: { state: 'interrupted', workflowCustodyState: 'pending', attentionRequired: false } });
     const result = await deps.machineSetupUpdatesRollout!({ input, context });
+    if (observation === 'stale_plan') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'plan_changed', details: { runId } });
+      return;
+    }
     if (observation === 'terminal_refusal') {
       expect(result).toMatchObject({ ok: false, errorCode: 'machine_offline', details: { runId } });
       return;

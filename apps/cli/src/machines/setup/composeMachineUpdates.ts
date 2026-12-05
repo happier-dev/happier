@@ -49,9 +49,12 @@ export function createMachineUpdatesRolloutActionDeps(host: Readonly<{
     if (waitFailure.success) return { ...failure(context.signal?.aborted ? 'stop_unconfirmed' : 'outcome_uncertain', runId),
       failureCause: waitFailure.data.failureCause ?? projectActionFailureCauseV1(waitFailure.data, 'workflow.run.wait') };
     const settled = WorkflowRunWaitSnapshotV1Schema.safeParse(observed);
-    if (!settled.success || settled.data.run.workflowCustodyState !== 'settled' || settled.data.run.state === 'interrupted')
-      return failure(context.signal?.aborted ? 'stop_unconfirmed' : 'outcome_uncertain', runId);
+    if (!settled.success) return failure(context.signal?.aborted ? 'stop_unconfirmed' : 'outcome_uncertain', runId);
     const run = settled.data.run;
+    // A changed package plan needs a fresh review even while the Workflow retains the failed invocation for recovery.
+    if (run.state === 'interrupted' && run.errorCode === 'plan_changed') return failure(run.errorCode, runId);
+    if (run.workflowCustodyState !== 'settled' || run.state === 'interrupted')
+      return failure(context.signal?.aborted ? 'stop_unconfirmed' : 'outcome_uncertain', runId);
     if (run.state === 'succeeded') return receipt;
     if (run.state === 'cancelled') return failure('cancelled', runId);
     return failure(run.errorCode ?? 'machine_setup_child_failed', runId);
