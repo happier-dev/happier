@@ -9430,12 +9430,12 @@ settingsSession: {
           hoverWebAlwaysMobileSubtitle:
             "Mostra le marche temporali con le azioni del messaggio sul web e mantienile visibili su mobile.",
           alwaysTitle: "Sempre visibile",
-        hideSuggestedRepliesTitle: "Nascondi le risposte suggerite dopo aver risposto",
-        hideSuggestedRepliesSubtitle: "Rimuove i pulsanti di risposta di un agente quando invii un messaggio successivo. Disattiva per mantenerli tutti visibili.",
           alwaysSubtitle: "Mostra sempre le marche temporali sotto i messaggi della trascrizione.",
           neverTitle: "Mai",
           neverSubtitle: "Nascondi le marche temporali sotto i messaggi della trascrizione.",
         },
+        hideSuggestedRepliesTitle: "Nascondi le risposte suggerite dopo aver risposto",
+        hideSuggestedRepliesSubtitle: "Rimuove i pulsanti di risposta di un agente quando invii un messaggio successivo. Disattiva per mantenerli tutti visibili.",
         messageActions: {
           groupTitle: 'Azioni messaggio',
           groupFooter: 'Configura la selezione dei messaggi e le azioni di inoltro nella trascrizione.',

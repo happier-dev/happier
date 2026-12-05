@@ -8638,9 +8638,9 @@ settingsSession: {
                   alwaysSubtitle: 'Mostra sempre marques temporals sota els missatges de la transcripcio.',
                   neverTitle: 'Mai',
                   neverSubtitle: 'Amaga les marques temporals sota els missatges de la transcripcio.',
+              },
               hideSuggestedRepliesTitle: "Amaga les respostes suggerides quan responguis",
               hideSuggestedRepliesSubtitle: "Treu els botons de resposta d’un agent quan hi envies un missatge després. Desactiva-ho per mantenir-los tots visibles.",
-              },
               messageActions: {
             groupTitle: 'Accions de missatge',
             groupFooter: 'Configura la selecció de missatges i les accions de reenviament a la transcripció.',

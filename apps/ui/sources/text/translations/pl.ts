@@ -9096,12 +9096,12 @@ settingsSession: {
           hoverWebAlwaysMobileSubtitle:
             "Pokazuj znaczniki czasu z akcjami wiadomości w webie i zawsze pokazuj je na telefonie.",
           alwaysTitle: "Zawsze widoczne",
-        hideSuggestedRepliesTitle: "Ukryj sugerowane odpowiedzi po odpowiedzi",
-        hideSuggestedRepliesSubtitle: "Usuwa przyciski odpowiedzi agenta, gdy wyślesz po nich wiadomość. Wyłącz, aby wszystkie pozostały widoczne.",
           alwaysSubtitle: "Zawsze pokazuj znaczniki czasu pod wiadomościami transkryptu.",
           neverTitle: "Nigdy",
           neverSubtitle: "Ukrywaj znaczniki czasu pod wiadomościami transkryptu.",
         },
+        hideSuggestedRepliesTitle: "Ukryj sugerowane odpowiedzi po odpowiedzi",
+        hideSuggestedRepliesSubtitle: "Usuwa przyciski odpowiedzi agenta, gdy wyślesz po nich wiadomość. Wyłącz, aby wszystkie pozostały widoczne.",
         messageActions: {
           groupTitle: 'Akcje wiadomości',
           groupFooter: 'Skonfiguruj zaznaczanie wiadomości i akcje przekazywania w transkrypcie.',
