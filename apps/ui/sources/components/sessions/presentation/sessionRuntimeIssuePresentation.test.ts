@@ -395,6 +395,23 @@ describe('closed startup-failure recovery copy', () => {
         }
     });
 
+    it('presents the signed Team credential incompatibility on Session start and in the retained issue', async () => {
+        await useLanguage('en');
+        const code = 'broker_unavailable';
+        const failureCause = { code, phase: 'authentication' as const, failureReason: 'unknown' as const, actionCause: {
+            phase: 'providers.team_credential.readiness', errorClass: 'Error' as const,
+            errorCode: code, httpStatus: null, nativeErrorReason: 'incompatible',
+        } };
+        const composer = resolveSessionSpawnNewResultFailureMessage({
+            type: 'error', code: 'spawn_failed', retryable: false,
+            launchError: { kind: 'launch_error', code, message: 'private broker diagnostic', failureCause },
+        });
+        const cause = t('settingsProviders.errors.incompatibleTitle');
+        expect(composer).toContain(cause);
+        expect(presentSessionRuntimeIssue(issue({ code, failureCause })).message).toContain(cause);
+        expect(composer).not.toContain(t('teams.credentials.recovery.ownerHandoff'));
+    });
+
     it.each(['daemon_draining', 'daemon_shutting_down'])('presents the %s launch refusal without private upstream prose', async code => {
         await useLanguage('en');
         const message = resolveSessionSpawnNewResultFailureMessage({

@@ -164,6 +164,10 @@ function resolveSessionStartupFailureCause(
         if (failureCause?.actionCause?.errorCode === 'initiator_endpoint_missing') {
             return t('teams.credentials.errors.brokerInitiatorUnavailable');
         }
+        if (failureCause?.actionCause?.nativeErrorReason === 'incompatible') {
+            const presented = presentProviderError('provider_incompatible_with_agent');
+            return `${t(presented.titleKey)}\n${t(presented.descriptionKey)}`;
+        }
         return [
             t('teams.credentials.errors.brokerUnavailable'),
             t('teams.credentials.recovery.ownerHandoff'),
