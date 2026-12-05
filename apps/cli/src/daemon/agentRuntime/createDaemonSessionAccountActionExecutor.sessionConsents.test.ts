@@ -8,9 +8,9 @@ import {
   type ActionsSettingsV1,
 } from '@happier-dev/protocol/actions/actionSettings';
 import {
-  ArtifactReadBatchInputV1Schema,
-  ArtifactReadBatchResponseV1Schema,
-} from '@happier-dev/protocol/artifacts/artifactAccessV1';
+  ArtifactJsonCreateHttpInputV1Schema,
+  artifactIdScopeMatchesAccountV1,
+} from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import {
   buildSessionApprovalConsentsHeaderV1,
   SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1,
@@ -20,12 +20,16 @@ import {
   encodePlainArtifactStoredContent,
 } from '@happier-dev/protocol/storage/artifactStoredContent';
 
+import { createHappierActionIngressExecutor } from '@/agent/permissions/happierActionPermission';
+import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { AgentRuntimeDaemonServiceRequestV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { artifactKindListResponse } from '@/testkit/http/artifactHome';
+import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 import { createDaemonSessionAccountActionExecutor } from './createDaemonSessionAccountActionExecutor';
@@ -35,10 +39,33 @@ type Operation = Extract<
   { kind: 'action.execute' }
 >;
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 const serverHttpBaseUrl = 'https://session-consents-forwarded.test';
 const sessionId = 'forwarded-session';
+const pendingSend = 'session.pending.sendNow';
+const teamGuestId = 'team-guest';
+
+function credentialsFor(accountId: string, salt: string) {
+  return {
+    token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId, salt })).toString('base64url')}.signature`,
+    encryption: null,
+  };
+}
+
+function accountFromBearer(authorization: unknown) {
+  return typeof authorization === 'string'
+    ? readAccountIdFromToken(authorization.replace(/^Bearer /, ''))
+    : null;
+}
+const heldInput = {
+  sessionId: 'distinct-team-session',
+  localId: 'held-input',
+  deliveryIntent: 'deliver_and_resume',
+};
 const accountAskFirst = normalizeActionsSettingsV1({
   v: 1,
   actions: { 'machines.list': { approvalRequiredSurfaces: ['agent'] } },
@@ -52,13 +79,17 @@ const descriptor: ActionDefinitionV1 = {
   inputSchema: { type: 'object' },
 };
 
-/** HTTP is the only replaced boundary: the daemon executor, the consent owner and the ladder stay real. */
+/** In-memory HTTP Home for Session consent and Account-private approval artifacts. */
 function serveSession(
-  record: Readonly<{ boundSessionId: string; mode: 'allowed' | 'ask_first' }>,
+  record: Readonly<{
+    boundSessionId: string;
+    mode: 'allowed' | 'ask_first';
+    actionId?: typeof pendingSend;
+  }>,
 ) {
   const stored = () => ({
     id: 'consents-1',
-    ownerAccountId: 'owner',
+    ownerAccountId: record.actionId ? teamGuestId : 'owner',
     access: 'owner',
     encryptionMode: 'plain',
     publicAudience: 'none',
@@ -73,7 +104,7 @@ function serveSession(
         kind: SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1,
         sessionId: record.boundSessionId,
         rows: [
-          { actionId: 'machines.list', audience: 'agent', mode: record.mode },
+          { actionId: record.actionId ?? 'machines.list', audience: 'agent', mode: record.mode },
         ],
       }),
     }),
@@ -84,13 +115,21 @@ function serveSession(
     createdAt: 1,
     updatedAt: 1,
   });
-  vi.spyOn(axios, 'get').mockImplementation(async (input) => {
+  const consent = stored();
+  const { kind: _consentKind, kindHint: _consentKindHint, ...storedArtifact } = consent;
+  const approvalArtifacts = new Map<string, typeof storedArtifact>();
+  vi.stubGlobal('fetch', async () => new Response(null, { status: 404 }));
+  vi.spyOn(axios, 'get').mockImplementation(async (input, config) => {
     const url = new URL(String(input));
     if (url.pathname === `/v2/sessions/${sessionId}`)
       return {
         status: 200,
         data: {
-          session: createSessionRecordFixture({ id: sessionId, share: null }),
+          session: createSessionRecordFixture({
+            id: sessionId,
+            share: null,
+            ...(record.actionId ? { primaryTeamId: 'team' } : {}),
+          }),
         },
       };
     if (url.pathname === '/v1/account/encryption/currentness')
@@ -112,33 +151,51 @@ function serveSession(
       const queried = JSON.parse(
         url.searchParams.get('approvalSessionIds') ?? '[]',
       ) as string[];
-      const { body: _body, ...header } = stored();
+      const accountId = accountFromBearer(config?.headers?.Authorization);
+      const visible = [
+        ...(queried.includes(record.boundSessionId) ? [consent] : []),
+        ...approvalArtifacts.values(),
+      ].filter(row => row.ownerAccountId === accountId);
       return {
         status: 200,
-        data: artifactKindListResponse(
-          queried.includes(record.boundSessionId) ? [header] : [],
-        ),
+        data: artifactListResponse(String(input), visible.map(({ body: _body, ...header }) => header)),
       };
+    }
+    const artifactId = url.pathname.match(/^\/v1\/artifacts\/([^/]+)$/)?.[1];
+    if (artifactId) {
+      const row = approvalArtifacts.get(artifactId);
+      return row?.ownerAccountId === accountFromBearer(config?.headers?.Authorization)
+        ? { status: 200, data: row }
+        : { status: 404, data: { error: 'artifact_not_found' } };
     }
     throw new Error(`Unexpected forwarded consent GET ${url.pathname}`);
   });
-  vi.spyOn(axios, 'post').mockImplementation(async (input, body) => {
+  vi.spyOn(axios, 'post').mockImplementation(async (input, body, config) => {
     const path = new URL(String(input)).pathname;
-    if (path !== '/v1/artifacts/read')
-      throw new Error(`Unexpected forwarded consent POST ${path}`);
-    return {
-      status: 200,
-      data: ArtifactReadBatchResponseV1Schema.parse({
-        items: ArtifactReadBatchInputV1Schema.parse(body).artifactIds.map(
-          (artifactId) => ({
-            artifactId,
-            ok: true,
-            artifact: stored(),
-            recipientCensus: null,
-          }),
-        ),
-      }),
-    };
+    const ownerAccountId = accountFromBearer(config?.headers?.Authorization);
+    if (path === '/v1/artifacts/read') {
+      return artifactReadResponse(body, artifactId => {
+        const row = artifactId === consent.id ? consent : approvalArtifacts.get(artifactId);
+        return row?.ownerAccountId === ownerAccountId ? row : null;
+      });
+    }
+    if (path === '/v1/artifacts' && ownerAccountId) {
+      const request = ArtifactJsonCreateHttpInputV1Schema.parse(body);
+      if (!artifactIdScopeMatchesAccountV1({ artifactId: request.id, accountId: ownerAccountId, idScope: request.idScope })) {
+        return { status: 400, data: { error: 'invalid_artifact_scope' } };
+      }
+      const row = {
+        ...storedArtifact,
+        id: request.id,
+        ownerAccountId,
+        header: request.header,
+        body: request.body,
+        dataEncryptionKey: request.dataEncryptionKey,
+      };
+      approvalArtifacts.set(row.id, row);
+      return { status: 200, data: row };
+    }
+    throw new Error(`Unexpected forwarded consent POST ${path}`);
   });
 }
 
@@ -150,14 +207,13 @@ function serveSession(
 async function forwardSessionAction(
   settings: ActionsSettingsV1,
   tokenSalt: string,
-  action: 'machines.list' | 'action.invoke' = 'machines.list',
+  action: 'machines.list' | 'action.invoke' | typeof pendingSend = 'machines.list',
+  permissionMode: 'default' | 'read-only' = 'default',
 ) {
-  const credentials = {
-    token: `fixture.${Buffer.from(JSON.stringify({ sub: 'owner', salt: tokenSalt })).toString('base64url')}.signature`,
-    encryption: null,
-  };
+  const credentials = credentialsFor(action === pendingSend ? teamGuestId : 'owner', tokenSalt);
   const approvals: unknown[] = [];
   let listed = 0;
+  const deliveries: unknown[] = [];
   const execute = createDaemonSessionAccountActionExecutor({
     serverId: 'consent-home',
     serverHttpBaseUrl,
@@ -182,9 +238,15 @@ async function forwardSessionAction(
       const executor = createActionExecutor({
         readActionsSettings: () => settings,
         readSessionApprovalConsents: cliDeps.readSessionApprovalConsents,
-        approvalsCreate: async ({ request }) => {
-          approvals.push(request);
-          return { artifactId: 'consent-approval' };
+        approvalsCreate: action === pendingSend
+          ? approvalStore(credentials).approvalsCreate
+          : async ({ request }) => {
+            approvals.push(request);
+            return { artifactId: 'consent-approval' };
+          },
+        clientActionExecute: async ({ input }) => {
+          deliveries.push(input);
+          return { ok: true, result: { type: 'retry_scheduled' } };
         },
         machinesList: async () => {
           listed++;
@@ -223,13 +285,22 @@ async function forwardSessionAction(
       },
     },
   };
-  const outcome = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
-    execute(operation, {
-      sessionId,
-      isCurrent: async () => true,
-    }),
-  );
-  return { outcome, approvals, listed };
+  const authority = { sessionId, isCurrent: async () => true };
+  const outcome = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => {
+    if (action !== pendingSend) return execute(operation, authority);
+    const ingress = createHappierActionIngressExecutor({
+      callerSession: { sessionId, serverId: 'consent-home' },
+      readPermission: () => ({ mode: permissionMode, witness: null }),
+      executor: { execute: (actionId, input) => execute({ ...operation, actionId, input }, authority) },
+    });
+    const bridge = createActionToolExecutorBridge({
+      executor: ingress,
+      surface: 'agent',
+      actionsSettings: settings,
+    });
+    return bridge.executeActionByToolName('session_pending_send_now', heldInput, sessionId);
+  });
+  return { outcome, approvals, listed, deliveries };
 }
 
 describe('Session approval rows on Actions the Session forwards to the daemon', () => {
@@ -284,5 +355,71 @@ describe('Session approval rows on Actions the Session forwards to the daemon', 
     });
     expect(approvals).toHaveLength(1);
     expect(listed).toBe(0);
+  });
+});
+
+function approvalStore(credentials: ReturnType<typeof credentialsFor>) {
+  return createCliApprovalsArtifactStore({
+    credentials,
+    serverHttpBaseUrl,
+    getAccountEncryptionMode: async () => 'plain',
+  });
+}
+
+function listPendingApprovals(accountId: string) {
+  return runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
+    approvalStore(credentialsFor(accountId, 'approver')).approvalsList({ actionId: pendingSend, status: 'open' }),
+  );
+}
+
+describe('Team guest forwarding held Pending delivery to the shared approval owner', () => {
+  const pendingToolSettings = normalizeActionsSettingsV1({
+    v: 1,
+    actions: { [pendingSend]: { toolExposureModes: { agent: 'direct' } } },
+  });
+
+  it('holds a Pending delivery for the proposing Team guest when the source Session asks first', async () => {
+    serveSession({ boundSessionId: sessionId, actionId: pendingSend, mode: 'ask_first' });
+    const { outcome, deliveries } = await forwardSessionAction(pendingToolSettings, 'pending-ask', pendingSend);
+    const { items } = await listPendingApprovals(teamGuestId);
+    expect(items).toMatchObject([{ actionId: pendingSend, status: 'open' }]);
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({
+      ok: true,
+      result: { kind: 'approval_request_created', artifactId: items[0]?.artifactId },
+    });
+    const request = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
+      approvalStore(credentialsFor(teamGuestId, 'approver')).approvalsGet({ artifactId: items[0]!.artifactId }),
+    );
+    expect(request).toMatchObject({
+      status: 'open',
+      actionId: pendingSend,
+      actionArgs: heldInput,
+      approval: { flow: 'deferred' },
+      executionOriginV1: {
+        accountId: teamGuestId,
+        caller: { kind: 'session', sessionId },
+        sessionInputSource: { sourceSessionId: sessionId, sourceTurnId: 'turn-1', sourceInputId: 'input-1' },
+      },
+    });
+    expect((await listPendingApprovals('unrelated-account')).items).toEqual([]);
+    expect(deliveries).toEqual([]);
+  });
+
+  it('runs a Pending delivery without creating an approval when the source Session allows it', async () => {
+    serveSession({ boundSessionId: sessionId, actionId: pendingSend, mode: 'allowed' });
+    const { outcome, deliveries } = await forwardSessionAction(pendingToolSettings, 'pending-allow', pendingSend);
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, result: { type: 'retry_scheduled' } });
+    expect((await listPendingApprovals(teamGuestId)).items).toEqual([]);
+    expect(deliveries).toEqual([heldInput]);
+  });
+
+  it('preserves the read-only ceiling used by the signed Team guest replay', async () => {
+    serveSession({ boundSessionId: sessionId, actionId: pendingSend, mode: 'ask_first' });
+    const { outcome, deliveries } = await forwardSessionAction(
+      pendingToolSettings, 'pending-read-only', pendingSend, 'read-only',
+    );
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+    expect((await listPendingApprovals(teamGuestId)).items).toEqual([]);
+    expect(deliveries).toEqual([]);
   });
 });
