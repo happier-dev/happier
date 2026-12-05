@@ -215,10 +215,10 @@ export function LocalServiceCaptureView(
   }, [lifetime, reads, requestApproval, retry, turningOn]);
 
   // Turning capture off and clearing it live here, in the view's "…": capture has one control owner on the page.
-  const reconfigure = React.useCallback(async (enabled: boolean, failure: string, options?: Readonly<{ retry: true }>) => {
+  const turnOff = React.useCallback(async () => {
     if (!reads) return;
     try {
-      const outcome = await reads.configure(enabled, options);
+      const outcome = await reads.configure(false);
       if (!lifetime?.isCurrent()) return;
       if (outcome.kind === 'approval_pending')
         requestApproval(outcome.artifactId);
@@ -226,13 +226,9 @@ export function LocalServiceCaptureView(
     } catch (error) {
       const code = telemetryCaptureFailureCode(error);
       if (lifetime?.isCurrent() && code !== 'approval_canceled' && code !== PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE)
-        alertCaptureFailure(error, failure);
+        alertCaptureFailure(error, t('deploymentTelemetry.local.turnOffFailed'));
     }
   }, [lifetime, reads, requestApproval, retry]);
-  const turnOff = React.useCallback(
-    () => reconfigure(false, t('deploymentTelemetry.local.turnOffFailed')), [reconfigure]);
-  const retryCapture = React.useCallback(
-    () => reconfigure(true, t('deploymentTelemetry.local.turnOnFailed'), { retry: true }), [reconfigure]);
   const clear = React.useCallback(async () => {
     if (!reads) return;
     try {
@@ -451,7 +447,7 @@ export function LocalServiceCaptureView(
             emphasis={t('deploymentTelemetry.local.gaps')}
             // The line's owner draws `emphasis` inside `reason`: the state leads, then what it cost.
             reason={[t('deploymentTelemetry.local.gaps'), gaps].filter(Boolean).join(' · ')}
-            action={{ label: t('common.retry'), onPress: () => { void retryCapture(); } }}
+            action={{ label: t('common.retry'), onPress: retry }}
           />
         ) : null}
         {stale ? (

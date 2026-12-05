@@ -600,10 +600,12 @@ describe('LocalServiceCaptureView', () => {
       expect(line).not.toBeNull();
       expect(screen.getTextContent()).not.toMatch(/store.busy/);
       expect(screen.findByTestId('capture-status')?.props.children ?? null).toBeNull();
+      const requestCount = calls.length;
       await screen.pressByTestIdAsync('capture-gaps-action');
       await settle();
-      expect(calls.filter((call) => call.actionId.endsWith('/capture/configure')).map((call) => call.input))
-        .toEqual([expect.objectContaining({ enabled: true, retry: true })]);
+      const retried = calls.slice(requestCount);
+      expect(retried.some(call => call.actionId.endsWith('/capture/status'))).toBe(true);
+      expect(retried.some(call => call.actionId.endsWith('/capture/configure'))).toBe(false);
     } finally { await screen.unmount(); }
   });
 

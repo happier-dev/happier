@@ -42,7 +42,7 @@ export function createCaptureActionProducers(options: Readonly<{
         async clear(input: Pick<CaptureListInput, 'worktree'>) {
             await runtime.clear(input.worktree);
         },
-        async configure(input: Readonly<{ project: CaptureProjectScope; enabled: boolean; retry?: true }>) {
+        async configure(input: Readonly<{ project: CaptureProjectScope; enabled: boolean }>) {
             await configureCapturePreference(options.accountStorage, input.project, input.enabled);
             if (!input.enabled) await options.stopProjectCapture(input.project);
             return { enabled: input.enabled };

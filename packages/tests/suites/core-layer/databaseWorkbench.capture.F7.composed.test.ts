@@ -362,8 +362,6 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
       try { captureStore.exec('DROP TRIGGER IF EXISTS f7_reject_wire'); }
       finally { captureStore.close(); }
     }
-    expect(DatabaseCaptureConfigureResultV1Schema.parse(await capture(DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1,
-      { project, enabled: true, retry: true }))).toMatchObject({ ok: true, enabled: true });
     const beforeRecovery = await wireRows();
     const recovered = await fetch(workloadUrl);
     expect(recovered.status).toBe(200);
@@ -436,7 +434,7 @@ it('P5-F7-known-good-capture records a Happier-started service query and turns r
     }, { presentUserConfirmation: { actionId: 'localServices.actions.stopManaged' } });
     if (!stopped.ok) throw new Error(`F7 Stop refused (${stopped.errorCode})`);
     expect(LocalServiceActionResultV1Schema.parse(stopped.result).status).toBe('succeeded');
-    expect(await executeSession(DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, { project, enabled: true, retry: true }))
+    expect(await executeSession(DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, { project, enabled: true }))
       .toMatchObject({ ok: true, result: { ok: true, enabled: true } });
     console.info('F7 selected Session Configure and Clear passed with unrelated-scope refusals');
     const restarted = await fixture.owner.executeReviewed('localServices.launcher.start', { machineId: project.machineId,

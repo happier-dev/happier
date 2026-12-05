@@ -15,9 +15,15 @@ in `workspaces` (R22); its background owner admits local listeners. The
 service-launch contribution checks the capture
 preference, requests worktree listener ports, then binds loopback proxies and an
 OTLP receiver through `launch.ts`. Project still owns environment composition.
-Existing explicit OTLP endpoints are preserved. P6's standalone telemetry
-collector helpers use the same runtime with assignment-token admission; their
-host activation is separate from the local role and remains integration work.
+Existing explicit OTLP endpoints are preserved. An unsupported database URL or
+OTLP transport leaves that input in place with a coverage reason. Other eligible
+inputs can still bind. In the Worktree view, Retry rereads status and the selected
+list after a gap. Restart a service through the existing reviewed action when it
+needs to rebind an unavailable listener.
+
+The standalone Telemetry role uses the same runtime with assignment-token
+admission. On startup it reads retained Environment partition keys to reconcile
+assignments withdrawn while the collector was offline.
 
 Both OTLP encodings normalize byte values to the same stored representation. A
 log with an emitter-supplied `log.record.uid` uses the same stored ID on replay

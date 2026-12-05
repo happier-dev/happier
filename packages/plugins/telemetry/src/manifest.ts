@@ -85,13 +85,13 @@ const capture = createCapturePublicActionProducers({
  readWorktreeLaunchStatus: localCaptureBackground.readWorktreeLaunchStatus,
  admitSource: admitActionCaptureSource,
  analyticsStore: localCaptureBackground.analyticsStore,
- async configureCapture({ project, enabled, retry }, context) {
+ async configureCapture({ project, enabled }, context) {
   const ownerAccountId = localCaptureOwner(project.machineId, context);
   const lease = await localCaptureBackground.acquireRuntime(context);
   try {
    const { configure } = createCaptureActionProducers({ runtime: lease.runtime, accountStorage: context.services.storage.account,
     stopProjectCapture: scope => localCaptureBackground.stopProjectCapture(scope, ownerAccountId) });
-   return { ok: true as const, ...await configure({ project, enabled, ...(retry ? { retry } : {}) }) };
+   return { ok: true as const, ...await configure({ project, enabled }) };
   } finally { await lease.release(); }
  },
 });

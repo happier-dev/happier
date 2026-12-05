@@ -1,9 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import * as capture from './databaseCapture.js';
+import { DatabaseCaptureCostsReadInputV1Schema, DatabaseCaptureCostOperandV1Schema } from './databaseCaptureCosts.js';
 
 const source = { kind: 'worktree', serverId: 'home', machineId: 'machine', projectId: 'project', workspaceId: 'workspace' };
 
 describe('canonical capture transport', () => {
+    it('preserves nonempty cost windows and the canonical nullable token facts', () => {
+        const input = { source, since: 0, until: 1 };
+        expect(DatabaseCaptureCostsReadInputV1Schema.parse(input)).toEqual(input);
+        expect(DatabaseCaptureCostsReadInputV1Schema.safeParse({ ...input, since: 1 }).success).toBe(false);
+        expect(DatabaseCaptureCostsReadInputV1Schema.safeParse({ ...input, since: 2 }).success).toBe(false);
+        const tokens = { input: null, output: 3, reasoning: null, cacheRead: null, cacheWrite: null, total: 3 };
+        const operand = { bucketStartMs: 0, provider: null, modelId: null, requestedModel: null, operation: null,
+            callCount: 1, tokens, tokenCategories: null, reportedCost: null, firstSeenMs: 0, lastSeenMs: 1 };
+        expect(DatabaseCaptureCostOperandV1Schema.parse(operand)).toEqual(operand);
+        expect(DatabaseCaptureCostOperandV1Schema.safeParse({ ...operand, tokens: { ...tokens, output: -1 } }).success).toBe(false);
+    });
+
     it('admits explicit source/page operands and rejects caller-supplied partition and authority', () => {
         const input = { source, page: { limit: 2, before: { at: 10, id: 'query' } }, since: 0 };
         expect(capture.DatabaseCaptureQueriesListInputV1ProtocolSchema.parse(input)).toEqual(input);
@@ -41,5 +54,7 @@ describe('canonical capture transport', () => {
         expect(capture.DatabaseCaptureConfigureInputV1Schema.parse({ project: { serverId: 'home', machineId: 'machine', projectId: 'project' }, enabled: false }))
             .toEqual({ project: { serverId: 'home', machineId: 'machine', projectId: 'project' }, enabled: false });
         expect(capture.DatabaseCaptureConfigureInputV1Schema.safeParse({ source, enabled: false }).success).toBe(false);
+        const project = { serverId: 'home', machineId: 'machine', projectId: 'project' };
+        expect(capture.DatabaseCaptureConfigureInputV1Schema.safeParse({ project, enabled: true, retry: true }).success).toBe(false);
     });
 });

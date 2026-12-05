@@ -122,7 +122,7 @@ export const DatabaseCaptureEndpointsListResultV1Schema = z.union([DatabaseFailu
 export const DatabaseCaptureClearInputV1Schema = z.strictObject(sourceInput);
 export const DatabaseCaptureClearResultV1Schema = z.union([DatabaseFailureV1Schema, z.strictObject({ ok: z.literal(true) })]);
 export const DatabaseCaptureConfigureInputV1Schema = z.strictObject({
-    project: DatabaseCaptureProjectV1Schema, enabled: z.boolean(), retry: z.optional(z.literal(true)),
+    project: DatabaseCaptureProjectV1Schema, enabled: z.boolean(),
 });
 export const DatabaseCaptureConfigureResultV1Schema = z.union([DatabaseFailureV1Schema, z.strictObject({ ok: z.literal(true), enabled: z.boolean() })]);
 

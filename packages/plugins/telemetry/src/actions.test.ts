@@ -204,10 +204,8 @@ describe('capture Action producer bindings', () => {
             await runtime.ingest.settled();
             fixture.failWrites(null);
             expect(runtime.ingest.coverage('selected').reason).toBe('SQLITE_IOERR');
-            await producers.configure({ project, enabled: true });
             expect(await (await send(3)).json()).toEqual({});
             expect(runtime.ingest.coverage('selected').reason).toBe('SQLITE_IOERR');
-            await producers.configure({ project, enabled: true, retry: true });
             expect(await (await send(4)).json()).toEqual({});
             await runtime.ingest.settled();
             expect(await runtime.store.list({ worktree: 'selected', kind: 'log', limit: 10 })).toHaveLength(3);
