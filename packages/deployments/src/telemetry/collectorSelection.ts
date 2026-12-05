@@ -18,7 +18,7 @@ export type TelemetryCollectorSelectionV1 =
 export function resolveTelemetryCollectorSelectionV1(input: TelemetryCollectorSelectionInputV1): TelemetryCollectorSelectionV1 {
     if (input.collector !== undefined) return { kind: 'selected', machineId: input.collector?.machineId ?? null };
     const previousMachineId = input.environment.telemetryMachineId ?? null;
-    if (previousMachineId !== null && (input.rotate || input.environment.owner.kind === 'team')) {
+    if (previousMachineId !== null) {
         return { kind: 'selected', machineId: previousMachineId };
     }
     if (input.environment.owner.kind === 'team') {

@@ -291,4 +291,104 @@ describe('Cloudflare collector exporter', () => {
     await expect(result).resolves.toMatchObject({ ok: false, errorCode: 'collector_public_domain_required' });
     expect(invoked).toEqual([]);
   });
+
+  it('retains the admitted personal collector and hosted endpoint on capability-only updates without reading project default', async () => {
+    const detail = createDeploymentEnvironmentDetailV1();
+    detail.environment.owner = { kind: 'account', accountId: 'owner' };
+    detail.environment.telemetryMachineId = 'selected';
+    detail.environment.runtimeTargetLinkId = 'platform-link';
+    detail.targetLinks = [{ targetLink: createDeploymentTargetLinkHeaderV1({
+      id: 'platform-link',
+      environmentId: detail.environment.id,
+      targetKind: 'cloudflare-workers',
+      machines: [],
+      members: [],
+      source: { kind: 'plugin', contribution: { pluginId: 'happier.deploy.cloudflare', localId: 'workers' } },
+    }) }];
+    const content = DeploymentEnvironmentContentV1Schema.parse({
+      ...detail.content,
+      bindings: [
+        {
+          ...createDeploymentVariableBindingV1({
+            phase: 'runtime',
+            name: 'OTEL_EXPORTER_OTLP_ENDPOINT',
+            source: { kind: 'value', value: 'https://collector.example.test/' },
+          }),
+          managedBy: 'telemetry',
+        },
+        {
+          ...createDeploymentVariableBindingV1({
+            phase: 'runtime',
+            name: 'OTEL_EXPORTER_OTLP_HEADERS',
+            source: { kind: 'secret', ref: 'happier:shared-secret:v1:resource-id', resourceRevision: 37 },
+          }),
+          managedBy: 'telemetry',
+          valueFormat: 'otelAuthorizationHeader',
+        },
+      ],
+    });
+    const invoked: unknown[] = [];
+    const readProjectCalls: boolean[] = [];
+    const set = createEnvironmentTelemetrySetForHost({
+      credentials: { token: 't', encryption: null, credentialProvenance: 'stored_session' } as never,
+      serverId: 'home',
+      serverHttpBaseUrl: 'https://home.test',
+      readEnvironment: async () => ({
+        environment: detail.environment,
+        content,
+        targetLinks: detail.targetLinks.map(link => link.targetLink),
+      }),
+      readProject: async (_env, _ctx, readDefault) => {
+        readProjectCalls.push(readDefault);
+        return { name: 'Project', telemetryMachineId: 'project-default' };
+      },
+      readMachine: async machineId => {
+        expect(machineId).toBe('selected');
+        return {
+          encryptionMode: 'plain',
+          deploymentApp: collectorApp,
+          installationPublicKey: Buffer.from(rowKey).toString('base64'),
+          metadata: { rolesV1: { active: ['happier.telemetry/telemetry'] } },
+        };
+      },
+    });
+    const context = {
+      hostReviewedChild: {
+        invoke: async (call: { input?: unknown }) => {
+          invoked.push(call.input);
+          return {
+            ok: true,
+            result: {
+              ok: true,
+              environmentId: detail.environment.id,
+              revision: detail.environment.revision + 1,
+              providerVariables: {
+                v: 1,
+                persisted: true,
+                variables: [],
+                failures: [],
+                telemetryDestination: { owned: [], configured: [], failures: [] },
+              },
+            },
+          };
+        },
+      },
+    } as unknown as ActionExecutorContext;
+
+    const result = await set({
+      serverId: 'home',
+      environmentId: detail.environment.id,
+      expectedRevision: detail.environment.revision,
+      capabilities: { metrics: true },
+    }, context);
+    expect(result).toMatchObject({ ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1 });
+    expect(readProjectCalls).toEqual([false]);
+    expect(invoked).toEqual([expect.objectContaining({
+      telemetryMachineId: 'selected',
+      set: expect.arrayContaining([
+        expect.objectContaining({ name: 'OTEL_EXPORTER_OTLP_ENDPOINT', managedBy: 'telemetry',
+          source: { kind: 'value', value: 'https://collector.example.test/' } }),
+      ]),
+    })]);
+  });
 });

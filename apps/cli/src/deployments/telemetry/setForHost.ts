@@ -62,7 +62,7 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
             const success = (revision: number, eventsPublicKey?: string): DeploymentEnvironmentTelemetrySetSuccessV1 => ({ ok: true,
                 environmentId: input.environmentId, revision, state: 'redeploy_required',
                 ...(eventsPublicKey ? { eventsPublicKey } : {}) });
-            const keepCollector = input.rotate && input.collector === undefined && previousMachineId !== null;
+            const keepCollector = input.collector === undefined && previousMachineId !== null;
             const project = input.collector === null ? undefined : await host.readProject(current, context, input.collector === undefined && !keepCollector);
             const selection = resolveTelemetryCollectorSelectionV1({ environment: current.environment,
                 targetLinks: current.targetLinks.map(targetLink => ({ targetLink })),
@@ -102,7 +102,7 @@ export function createEnvironmentTelemetrySetForHost(host: Host) {
                 if (worker || runtimeLink?.source.kind === 'plugin' && runtimeLink.targetKind === 'vercel') {
                     const selected = input.publicCollectorDomain;
                     if (!selected) {
-                        // Rotate carries the endpoint from the admitted collector binding into the existing CAS.
+                        // Capability-only updates and rotates carry the endpoint from the admitted collector binding into the existing CAS.
                         const retained = owned.find(binding => binding.phase === 'runtime' && binding.name === 'OTEL_EXPORTER_OTLP_ENDPOINT')?.source;
                         if (!keepCollector || retained?.kind !== 'value') return refuse('collector_public_domain_required');
                         exporterEndpoint = retained;

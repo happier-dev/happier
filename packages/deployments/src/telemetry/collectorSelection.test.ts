@@ -31,4 +31,12 @@ it('keeps the deliberate Project default and own-server runtime preselection for
     expect(resolveTelemetryCollectorSelectionV1(input)).toEqual({ kind: 'selected', machineId: 'runtime' });
     expect(resolveTelemetryCollectorSelectionV1({ ...input, targetLinks: [] }))
         .toEqual({ kind: 'collector_required', recovery: 'choose_collector' });
+    // An already-pinned personal Environment retains its admitted collector on capability-only updates,
+    // while explicit Move and Off still override it.
+    const pinned = { ...input, environment: { ...input.environment, telemetryMachineId: 'selected' }, projectDefaultMachineId: 'default' };
+    expect(resolveTelemetryCollectorSelectionV1(pinned)).toEqual({ kind: 'selected', machineId: 'selected' });
+    expect(resolveTelemetryCollectorSelectionV1({ ...pinned, collector: { machineId: 'other' } }))
+        .toEqual({ kind: 'selected', machineId: 'other' });
+    expect(resolveTelemetryCollectorSelectionV1({ ...pinned, collector: null }))
+        .toEqual({ kind: 'selected', machineId: null });
 });
