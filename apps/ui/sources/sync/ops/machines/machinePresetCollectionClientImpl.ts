@@ -60,7 +60,7 @@ import {
 } from './managedMachinePresetCustody';
 import {
     awaitActionApprovalResult,
-    type ActionApprovalContinuation, type ActionApprovalRegistration,
+    type ActionApprovalContinuation, type ActionApprovalRegistration, type ActionApprovalResultCallbacks,
 } from '@/components/approvals/actionApprovalContinuation';
 import {
     machinePresetEditDraftContent, machinePresetEditDraftUpdatePatch,
@@ -161,7 +161,7 @@ export type MachinePresetCollectionOptions<T> = Readonly<{
     onApprovalPending?: (approval: ActionApprovalRegistration) => void;
     onApprovalSettled?: () => void;
     onApprovalSucceeded?: (value: T) => void | Promise<void>;
-    onApprovalFailed?: (code: string, failure?: Parameters<typeof homeDomainFailureFromActionFailure>[0]) => void;
+    onApprovalFailed?: ActionApprovalResultCallbacks<T>['onApprovalFailed'];
 }>;
 
 type MachinePresetListPageOptions = MachinePresetCollectionFilter
