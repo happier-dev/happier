@@ -66,17 +66,19 @@ describe('managed database read role setup', () => {
 
     it('applies only regenerated reviewed SQL and keeps an unproven MySQL account locked', async () => {
         const query = vi.fn(async (sql: string) => {
+            if (sql.startsWith('SELECT VERSION(),@@SESSION.sql_mode')) {
+                return nativeFrame(['version', 'sql_mode', 'database', 'current_user', 'server_hostname', 'server_port', 'autocommit', 'transaction_read_only'],
+                    [['8.4.7', 'NO_BACKSLASH_ESCAPES,ANSI_QUOTES', 'native_fixture', 'writer@localhost', 'native-server', 3306, 1, 0]]);
+            }
             if (sql.startsWith('SELECT @@GLOBAL.partial_revokes')) return nativeFrame(['partial_revokes', 'mandatory_roles'], [[0, '']]);
             if (sql.startsWith('CREATE USER')) return nativeFrame(['user', 'host', 'generated password', 'auth_factor'], [[role, '%', 'fixture-private-result', 1]]);
             if (sql.startsWith('SHOW GRANTS FOR')) return nativeFrame(['Grants'], [[`GRANT ALL PRIVILEGES ON *.* TO \`${role}\`@\`%\``]]);
             if (sql.startsWith('GRANT SELECT')) return [{ affectedRows: 0 }, []];
             throw new Error('The account must remain locked');
         });
-        const execute = vi.fn(async () => nativeFrame(['version', 'sql_mode', 'database', 'current_user', 'server_hostname', 'server_port'],
-            [['8.4.7', 'NO_BACKSLASH_ESCAPES,ANSI_QUOTES', 'native_fixture', 'writer@localhost', 'native-server', 3306]]));
         driver.createConnection.mockReturnValue(Object.assign(new EventEmitter(), {
             connect(callback: (error: Error | null) => void) { callback(null); },
-            promise() { return { query, execute }; },
+            promise() { return { query }; },
             destroy() {},
         }));
         const connection = await openMysqlConnection('mysql://writer:private@unreachable.invalid/native_fixture');

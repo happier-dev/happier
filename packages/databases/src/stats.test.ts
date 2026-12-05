@@ -1,11 +1,11 @@
-import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
+import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { describe, expect, it } from 'vitest';
 import { compilePostgresqlStatsV1 } from './postgresql/stats.js';
 import { compileMysqlStatsV1 } from './mysql/stats.js';
 import { compileSqliteStatsV1 } from './sqlite/stats.js';
 import type { DatabaseStatsNativeRowV1, DatabaseStatsSqlPlanV1 } from './stats.js';
-import { executeSqliteOperation } from './sqlite/operations.js';
+import { executeSqliteOperation, type SqliteNativeValue } from './sqlite/operations.js';
 
 const context = { observedAtMs: 1000, database: 'main', intervalBasis: { bindingKey: 'one', databaseIdentity: 'main', selectionKey: 'size' } };
 function compiled(plan: DatabaseStatsSqlPlanV1) {
@@ -76,25 +76,25 @@ describe('shared stats dialects', () => {
     it('executes SQLite stats through the shared operation owner and preserves typed unsupported groups', () => {
         const target = { kind: 'manual', accountId: 'a', installationId: 'i', projectKey: 'p', savedSecretId: 's',
             workspace: { serverId: 'h', machineId: 'm', workspaceId: 'w', rootPath: '/project' } } as const;
-        const query: Parameters<typeof executeSqliteOperation>[1] = statement => {
-            const bindings = statement.values.flatMap((value, index) => ['-cmd', `.parameter set ?${index + 1} '${String(value).replaceAll("'", "''")}'`]);
-            const objects = JSON.parse(execFileSync('sqlite3', [...bindings, ':memory:', '-json', `CREATE TABLE selected(id INTEGER); ${statement.text}`], { encoding: 'utf8' })) as Record<string, unknown>[];
-            const columns = Object.keys(objects[0] ?? {}).map(name => ({ name, type: null }));
-            return { columns, rows: objects.map(row => columns.map(column => row[column.name] as string | number | null)), changes: null };
-        };
-        const options = { stats: { database: 'main', intervalBasis: context.intervalBasis } };
-        expect(executeSqliteOperation({ operation: 'stats.read', target, request: { kind: 'stats.read', group: 'size', selection: {} } }, query, options))
-            .toMatchObject({ ok: true, operation: 'stats.read', observation: { status: 'available', data: { bytes: '8192', measurement: 'page_allocation' } } });
-        expect(executeSqliteOperation({ operation: 'stats.read', target, request: { kind: 'stats.read', group: 'statements', selection: { page: { rows: 1 }, order: 'calls' } } }, query, options))
-            .toMatchObject({ ok: true, operation: 'stats.read', observation: { status: 'unavailable', reason: 'unsupported_group' } });
+        const database = openSqliteDatabaseSync(':memory:');
+        try {
+            database.exec('CREATE TABLE selected(id INTEGER)');
+            const query: Parameters<typeof executeSqliteOperation>[1] = statement => {
+                const prepared = database.prepare(statement.text, statement);
+                return { columns: prepared.columns(), rows: prepared.values(...statement.values) as SqliteNativeValue[][], changes: null };
+            };
+            const options = { stats: { database: 'main', intervalBasis: context.intervalBasis } };
+            expect(executeSqliteOperation({ operation: 'stats.read', target, request: { kind: 'stats.read', group: 'size', selection: {} } }, query, options))
+                .toMatchObject({ ok: true, operation: 'stats.read', observation: { status: 'available', data: { bytes: '8192', measurement: 'page_allocation' } } });
+            expect(executeSqliteOperation({ operation: 'stats.read', target, request: { kind: 'stats.read', group: 'statements', selection: { page: { rows: 1 }, order: 'calls' } } }, query, options))
+                .toMatchObject({ ok: true, operation: 'stats.read', observation: { status: 'unavailable', reason: 'unsupported_group' } });
+        } finally { database.close(); }
     });
     it('reads allocated SQLite bytes in one statement while unsupported statement counters stay unavailable', () => {
         const plan = compiled(compileSqliteStatsV1({ kind: 'stats.read', group: 'size', selection: {} }));
         expect(plan.statements).toHaveLength(1);
-        const sql = plan.statements[0]!;
-        const bindings = sql.parameters.flatMap((value, index) => ['-cmd', `.parameter set ?${index + 1} '${String(value).replaceAll("'", "''")}'`]);
-        const rows = JSON.parse(execFileSync('sqlite3', [...bindings, ':memory:', '-json', `CREATE TABLE sample(id INTEGER PRIMARY KEY); ${sql.sql}`], { encoding: 'utf8' })) as DatabaseStatsNativeRowV1[];
-        expect(plan.decode([rows], context)).toMatchObject({ status: 'available', group: 'size', data: { measurement: 'page_allocation', bytes: '8192' } });
+        expect(executeSqlite(plan, 'CREATE TABLE sample(id INTEGER PRIMARY KEY)'))
+            .toMatchObject({ status: 'available', group: 'size', data: { measurement: 'page_allocation', bytes: '8192' } });
         expect(compileSqliteStatsV1({ kind: 'stats.read', group: 'statements', selection: { page: { rows: 20 }, order: 'totalTime' } }))
             .toEqual({ status: 'unavailable', reason: 'unsupported_group' });
     });
