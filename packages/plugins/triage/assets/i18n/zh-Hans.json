@@ -1083,5 +1083,14 @@
   "plugins.triage.sourceFailure.signInAgain": "重新登录",
   "plugins.triage.surface.actions.profileReadFailed": "无法读取启动配置文件。",
   "plugins.triage.surface.actions.promptReadFailed": "无法读取提示词库条目。",
-  "plugins.triage.surface.detail.fixPr.unavailable": "部分拉取请求无法检查。"
+  "plugins.triage.surface.detail.fixPr.unavailable": "部分拉取请求无法检查。",
+  "plugins.triage.preview.badge.ready": "预览已就绪",
+  "plugins.triage.preview.badge.needsApproval": "预览需要你处理",
+  "plugins.triage.preview.badge.deploying": "预览部署中",
+  "plugins.triage.preview.badge.removing": "正在移除预览",
+  "plugins.triage.preview.badge.failed": "预览失败",
+  "plugins.triage.preview.badge.cleanupStopped": "预览清理已停止",
+  "plugins.triage.preview.badge.removed": "预览已移除",
+  "plugins.triage.preview.badge.outdated": "预览已落后",
+  "plugins.triage.preview.badge.unavailable": "预览不可用"
 }

@@ -244,7 +244,7 @@ describe('PR preview list badges', () => {
 
         const { shell } = await mountShell(harness);
         await expect(shell.getByText('A PR without a preview')).resolves.toBeDefined();
-        await expect(shell.getByText('Deployed aaaaaaa')).resolves.toBeDefined();
+        await expect(shell.getByText('Preview ready')).resolves.toBeDefined();
         expect(harness.homeReads).toHaveLength(previewRepos);
         expect(harness.homeReads).toContainEqual(expect.objectContaining({
             previewRepository: repository('repository'), previewPullRequestIds: ['17', '18'],
@@ -252,13 +252,13 @@ describe('PR preview list badges', () => {
         if (previewRepos === 2) expect(harness.homeReads).toContainEqual(expect.objectContaining({
             previewRepository: repository('another'), previewPullRequestIds: ['17'],
         }));
-        expect(document.body.textContent?.split('Deployed aaaaaaa')).toHaveLength(2);
+        expect(document.body.textContent?.split('Preview ready')).toHaveLength(2);
     });
 
     it('shows the same outdated state as PR detail when the serving receipt has an older head', async () => {
         const { shell } = await mountShell(createHarness({ previewRepos: 1, receiptSha: 'c'.repeat(40) }));
-        await expect(shell.getByText('Serving an older commit')).resolves.toBeDefined();
-        await expect(shell.queryByText('Deployed ccccccc')).resolves.toBeUndefined();
+        await expect(shell.getByText('Preview behind')).resolves.toBeDefined();
+        await expect(shell.queryByText('Preview ready')).resolves.toBeUndefined();
     });
 
     it('leaves an admitted GitHub row visible without a badge when Home returns no Environment', async () => {
@@ -266,7 +266,7 @@ describe('PR preview list badges', () => {
         const { shell } = await mountShell(harness);
         await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
         expect(harness.homeReads).toHaveLength(1);
-        await expect(shell.queryByText('Deployed aaaaaaa')).resolves.toBeUndefined();
+        await expect(shell.queryByText('Preview ready')).resolves.toBeUndefined();
     });
 });
 

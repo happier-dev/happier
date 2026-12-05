@@ -36,6 +36,7 @@ afterEach(async () => {
 });
 
 const SHA = OBSERVED_HEAD.slice(0, 7);
+const PR_NUMBER = previewStatusInput().localRef.entryId;
 
 /** The PR Overview, mounted over the real plugin Actions; only GitHub HTTP and Home Actions are stubbed. */
 async function mountOverview(
@@ -87,6 +88,7 @@ async function mountOverview(
           baseSha: 'a'.repeat(40),
           nativeRevision: OBSERVED_HEAD,
         },
+        branches: { head: 'keep-cart-sign-in', base: 'main' },
       },
       viewer: { involvement: [] },
     },
@@ -247,11 +249,21 @@ describe('the PR Overview Preview step', () => {
     await expect(detail.getByText(lastPreviewRequestId())).resolves.toBeDefined();
   });
 
+  it('reads a ready Preview as its address with Logs and Open, and says what a push and the close do', async () => {
+    const { detail, opened } = await mountOverview({ operation: 'deploy', domainState: 'active' });
+    await vi.waitFor(() => detail.getByText('pr-1284.example.test'));
+    await expect(detail.getByText(`Every push to keep-cart-sign-in redeploys it · removed when #${PR_NUMBER} closes`)).resolves.toBeDefined();
+    await expect(detail.getByRole('button', { name: 'Open' })).resolves.toBeDefined();
+    await expect(detail.getByRole('button', { name: 'Copy URL' })).rejects.toThrow();
+    await detail.press(await detail.getByRole('button', { name: 'Logs' }));
+    expect(opened.at(-1)).toMatchObject({ receiptId: expect.any(String) });
+  });
+
   it.each(['permission', 'transport', 'malformed'] as const)('keeps a ready Preview when its publication read fails (%s) and exposes that refusal in Details', async (failure) => {
     const { detail, agentRead, changed, lastPreviewRequestId } = await mountOverview({
       operation: 'deploy', domainState: 'active',
     });
-    await vi.waitFor(() => detail.getByText('https://pr-1284.example.test/'));
+    await vi.waitFor(() => detail.getByText('pr-1284.example.test'));
     await changed(failure === 'permission'
       ? { publicationReadDenied: true } : { publicationReadFailure: failure });
     const result = GithubPreviewResultV1Schema.parse(await agentRead(lastPreviewRequestId()));
@@ -265,7 +277,7 @@ describe('the PR Overview Preview step', () => {
     await expect(detail.getByText(result.previews[0].publication.failure.code)).resolves.toBeDefined();
     await expect(detail.getByText('Request ID')).resolves.toBeDefined();
     await expect(detail.getByText(lastPreviewRequestId())).resolves.toBeDefined();
-    expect(await detail.getByText('https://pr-1284.example.test/')).toBeDefined();
+    expect(await detail.getByText('pr-1284.example.test')).toBeDefined();
   });
 
   it('shows a paused controller separately from the ready app and opens its existing settings', async () => {
@@ -274,7 +286,7 @@ describe('the PR Overview Preview step', () => {
     });
     await vi.waitFor(() => detail.getByText(`Deployed ${SHA}`));
     await vi.waitFor(() => detail.getByText('Controller paused'));
-    expect(await detail.getByText('https://pr-1284.example.test/')).toBeDefined();
+    expect(await detail.getByText('pr-1284.example.test')).toBeDefined();
     expect(await agentRead()).toMatchObject({ kind: 'preview', previews: [{ state: 'ready',
       controller: { machineId: 'preview-controller', state: 'paused' } }] });
     await detail.press(await detail.getByRole('button', { name: 'Choose another controller' }));
@@ -282,7 +294,7 @@ describe('the PR Overview Preview step', () => {
     await changed({ controllerState: 'available' });
     await vi.waitFor(async () => { await expect(detail.getByText('Controller paused')).rejects.toThrow(); });
     expect(await agentRead()).toMatchObject({ previews: [{ state: 'ready', controller: { state: 'available' } }] });
-    expect(await detail.getByText('https://pr-1284.example.test/')).toBeDefined();
+    expect(await detail.getByText('pr-1284.example.test')).toBeDefined();
     expect(requests.filter(request => request.method === 'POST'
       && new URL(request.url).pathname.endsWith(`/statuses/${OBSERVED_HEAD}`))).toHaveLength(0);
   });
@@ -309,7 +321,7 @@ describe('the PR Overview Preview step', () => {
     await vi.waitFor(() => detail.getByText(`Deployed ${SHA}`));
     await act(() => controls.press('Retry PR update'));
     await vi.waitFor(() => detail.getByText('PR updated'));
-    expect(await detail.getByText('https://pr-1284.example.test/')).toBeDefined();
+    expect(await detail.getByText('pr-1284.example.test')).toBeDefined();
     expect(requests.filter(request => request.method === 'POST'
       && new URL(request.url).pathname.endsWith(`/statuses/${OBSERVED_HEAD}`))).toHaveLength(1);
   });
@@ -330,7 +342,7 @@ describe('the PR Overview Preview step', () => {
     await act(() => controls.press('Retry PR update'));
     await expect(detail.getByText('PR update unavailable')).resolves.toBeDefined();
     await expect(detail.getByText('head_advanced')).resolves.toBeDefined();
-    await expect(detail.getByText('https://pr-1284.example.test/')).resolves.toBeDefined();
+    await expect(detail.getByText('pr-1284.example.test')).resolves.toBeDefined();
   });
 
   it.each([
@@ -341,7 +353,7 @@ describe('the PR Overview Preview step', () => {
     await vi.waitFor(() => detail.getByText('PR update pending'));
     await act(() => controls.press('Retry PR update'));
     await expect(detail.getByText('PR update not confirmed')).resolves.toBeDefined();
-    await expect(detail.getByText('https://pr-1284.example.test/')).resolves.toBeDefined();
+    await expect(detail.getByText('pr-1284.example.test')).resolves.toBeDefined();
     if (!settlement.ok) {
       await detail.press(await detail.getByRole('button', { name: 'Details' }));
       await expect(detail.getByText('preview-status-uncertain')).resolves.toBeDefined();
@@ -401,7 +413,7 @@ describe('the PR Overview Preview step', () => {
       domainPath: '/app',
     });
     await vi.waitFor(() => detail.getByText(`Deployed ${SHA}`));
-    await vi.waitFor(() => detail.getByText('https://pr-1284.example.test/app'));
+    await vi.waitFor(() => detail.getByText('pr-1284.example.test/app'));
     expect(previewReads).toHaveLength(1);
     expect(await agentRead()).toMatchObject({ kind: 'preview', previews: [{ state: 'ready', targetUrl: 'https://pr-1284.example.test/app' }] });
   });
@@ -414,7 +426,7 @@ describe('the PR Overview Preview step', () => {
     });
     await vi.waitFor(() => detail.getByText(`Deploying ${SHA}`));
     await expect(
-      detail.getByText('https://pr-1284.example.test'),
+      detail.getByText('pr-1284.example.test'),
     ).rejects.toThrow();
     expect(await agentRead()).toMatchObject({ kind: 'preview', previews: [{ state: 'deploying', targetUrl: null }] });
   });
@@ -438,7 +450,7 @@ describe('the PR Overview Preview step', () => {
     const { detail, agentRead } = await mountOverview({ operation: 'deploy', domainState: 'active',
       multiplePreviews: true, unavailableFirstPreview: true });
     await vi.waitFor(() => detail.getByText('2 previews'));
-    await vi.waitFor(() => detail.getByText('https://second.example.test/'));
+    await vi.waitFor(() => detail.getByText('second.example.test'));
     await vi.waitFor(() => detail.getByText('Unavailable'));
     expect(await agentRead()).toMatchObject({ kind: 'preview', previews: [{ kind: 'unavailable' }, { state: 'ready' }] });
   });
@@ -453,13 +465,13 @@ describe('the PR Overview Preview step', () => {
       operation: 'deploy', domainState: 'active',
       multiplePreviews, unavailableFirstPreview: multiplePreviews,
     });
-    await detail.press(await vi.waitFor(() => detail.getByRole('button', { name: 'Open receipt' })));
+    await detail.press(await vi.waitFor(() => detail.getByRole('button', { name: 'Logs' })));
     expect(opened).toEqual([{ environmentId, receiptId, serverId: 'srv_preview' }]);
   });
 
   it('opens a failed deploy\'s receipt in Happier', async () => {
     const { detail, opened } = await mountOverview({ operation: 'deploy', receiptState: 'failed' });
-    await detail.press(await vi.waitFor(() => detail.getByRole('button', { name: 'Open receipt' })));
+    await detail.press(await vi.waitFor(() => detail.getByRole('button', { name: 'Logs' })));
     expect(opened).toEqual([{ environmentId: 'preview-child', receiptId: 'preview-teardown', serverId: 'srv_preview' }]);
   });
 
@@ -477,10 +489,11 @@ describe('the PR Overview Preview step', () => {
     expect(opened).toEqual([{ environmentId: 'preview-child', serverId: 'srv_preview' }]);
   });
 
-  it('links a removed preview to its History', async () => {
+  it('says when a removed preview went and opens its last deployment', async () => {
     const { detail, opened } = await mountOverview({});
-    await detail.press(await vi.waitFor(() => detail.getByRole('button', { name: 'History' })));
-    expect(opened).toEqual([{ environmentId: 'preview-child', tab: 'history', serverId: 'srv_preview' }]);
+    await vi.waitFor(() => detail.getByText(`Removed when #${PR_NUMBER} closed`));
+    await detail.press(await detail.getByRole('button', { name: 'View last deployment' }));
+    expect(opened).toEqual([{ environmentId: 'preview-child', receiptId: 'preview-teardown', serverId: 'srv_preview' }]);
   });
 
   it('does not read a preview without an active Home', async () => {

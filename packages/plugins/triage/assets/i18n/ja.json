@@ -1083,5 +1083,14 @@
   "plugins.triage.sourceFailure.signInAgain": "再サインイン",
   "plugins.triage.surface.actions.profileReadFailed": "起動プロファイルを読み取れませんでした。",
   "plugins.triage.surface.actions.promptReadFailed": "プロンプトライブラリの項目を読み取れませんでした。",
-  "plugins.triage.surface.detail.fixPr.unavailable": "一部のプルリクエストを確認できませんでした。"
+  "plugins.triage.surface.detail.fixPr.unavailable": "一部のプルリクエストを確認できませんでした。",
+  "plugins.triage.preview.badge.ready": "プレビュー準備完了",
+  "plugins.triage.preview.badge.needsApproval": "プレビューが対応待ち",
+  "plugins.triage.preview.badge.deploying": "プレビューをデプロイ中",
+  "plugins.triage.preview.badge.removing": "プレビューを削除中",
+  "plugins.triage.preview.badge.failed": "プレビュー失敗",
+  "plugins.triage.preview.badge.cleanupStopped": "プレビューのクリーンアップが停止",
+  "plugins.triage.preview.badge.removed": "プレビュー削除済み",
+  "plugins.triage.preview.badge.outdated": "プレビューが古い",
+  "plugins.triage.preview.badge.unavailable": "プレビュー利用不可"
 }

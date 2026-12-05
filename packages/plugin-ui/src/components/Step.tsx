@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import { HappierHeading } from '../presentation/content/Foundation.js';
 import { happierFocusRingStyle } from '../presentation/interaction/focusVisible.js';
 import { HappierPressable } from '../presentation/interaction/Pressable.js';
+import { HappierSectionContentContext } from '../presentation/layout/sectionContent.js';
 import { HAPPIER_PRESS_FEEDBACK_V1 } from '../presentation/interaction/pressFeedback.js';
 import {
   HAPPIER_STEP_STATE_TONE,
@@ -89,7 +90,8 @@ export function Step(props: StepProps): ReactElement {
       theme={theme}
       {...(props.testID === undefined ? {} : { testID: props.testID })}
     >
-      {props.children}
+      {/* The step places its body: a sheet inside starts on the body's edge, right under the step's title. */}
+      <HappierSectionContentContext.Provider value>{props.children}</HappierSectionContentContext.Provider>
     </HappierStep>
   );
 }

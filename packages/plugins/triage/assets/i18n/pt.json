@@ -1083,5 +1083,14 @@
   "plugins.triage.sourceFailure.signInAgain": "Entrar novamente",
   "plugins.triage.surface.actions.profileReadFailed": "Não foi possível ler os perfis de inicialização.",
   "plugins.triage.surface.actions.promptReadFailed": "Não foi possível ler as entradas da biblioteca de prompts.",
-  "plugins.triage.surface.detail.fixPr.unavailable": "Não foi possível verificar algumas pull requests."
+  "plugins.triage.surface.detail.fixPr.unavailable": "Não foi possível verificar algumas pull requests.",
+  "plugins.triage.preview.badge.ready": "Pré-visualização pronta",
+  "plugins.triage.preview.badge.needsApproval": "A pré-visualização precisa de você",
+  "plugins.triage.preview.badge.deploying": "Implantando pré-visualização",
+  "plugins.triage.preview.badge.removing": "Removendo pré-visualização",
+  "plugins.triage.preview.badge.failed": "Pré-visualização falhou",
+  "plugins.triage.preview.badge.cleanupStopped": "Limpeza da pré-visualização parada",
+  "plugins.triage.preview.badge.removed": "Pré-visualização removida",
+  "plugins.triage.preview.badge.outdated": "Pré-visualização desatualizada",
+  "plugins.triage.preview.badge.unavailable": "Pré-visualização indisponível"
 }

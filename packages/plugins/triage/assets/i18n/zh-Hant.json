@@ -1083,5 +1083,14 @@
   "plugins.triage.sourceFailure.signInAgain": "重新登入",
   "plugins.triage.surface.actions.profileReadFailed": "無法讀取啟動設定檔。",
   "plugins.triage.surface.actions.promptReadFailed": "無法讀取提示詞庫項目。",
-  "plugins.triage.surface.detail.fixPr.unavailable": "部分拉取請求無法檢查。"
+  "plugins.triage.surface.detail.fixPr.unavailable": "部分拉取請求無法檢查。",
+  "plugins.triage.preview.badge.ready": "預覽已就緒",
+  "plugins.triage.preview.badge.needsApproval": "預覽需要你處理",
+  "plugins.triage.preview.badge.deploying": "預覽部署中",
+  "plugins.triage.preview.badge.removing": "正在移除預覽",
+  "plugins.triage.preview.badge.failed": "預覽失敗",
+  "plugins.triage.preview.badge.cleanupStopped": "預覽清理已停止",
+  "plugins.triage.preview.badge.removed": "預覽已移除",
+  "plugins.triage.preview.badge.outdated": "預覽已落後",
+  "plugins.triage.preview.badge.unavailable": "預覽無法使用"
 }

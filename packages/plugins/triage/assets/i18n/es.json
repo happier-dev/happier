@@ -1083,5 +1083,14 @@
   "plugins.triage.sourceFailure.signInAgain": "Inicia sesión de nuevo",
   "plugins.triage.surface.actions.profileReadFailed": "No se pudieron leer los perfiles de inicio.",
   "plugins.triage.surface.actions.promptReadFailed": "No se pudieron leer las entradas de la biblioteca de prompts.",
-  "plugins.triage.surface.detail.fixPr.unavailable": "No se pudieron comprobar algunas pull requests."
+  "plugins.triage.surface.detail.fixPr.unavailable": "No se pudieron comprobar algunas pull requests.",
+  "plugins.triage.preview.badge.ready": "Vista previa lista",
+  "plugins.triage.preview.badge.needsApproval": "La vista previa te necesita",
+  "plugins.triage.preview.badge.deploying": "Desplegando vista previa",
+  "plugins.triage.preview.badge.removing": "Eliminando vista previa",
+  "plugins.triage.preview.badge.failed": "Vista previa fallida",
+  "plugins.triage.preview.badge.cleanupStopped": "Limpieza de vista previa detenida",
+  "plugins.triage.preview.badge.removed": "Vista previa eliminada",
+  "plugins.triage.preview.badge.outdated": "Vista previa atrasada",
+  "plugins.triage.preview.badge.unavailable": "Vista previa no disponible"
 }

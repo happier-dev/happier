@@ -125,7 +125,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import { DeploymentPlatformTargetEditor, showDeploymentPlatformTargetSheet, useDeploymentPlatformTargets } from './DeploymentPlatformTargetSheet';
 import { DeploymentWhereFooter, DeploymentAccountPlanCost, DeploymentOwnMachineCost, DeploymentTargetPlans, DeploymentTargetPlansForAccount } from './DeploymentTargetPlans';
-import { FieldCardRowsContext } from '@/components/ui/lists/listPresentation';
+import { FieldCardRowsContext, useContainedPageGutterPx } from '@/components/ui/lists/listPresentation';
 import { ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX } from '@/components/ui/lists/itemGroupSpacing';
 import { describeDeploymentPlatformRefusal } from './deploymentPlatformRefusal';
 import { buildPlatformTargetCreateLinkInput, buildPlatformTargetLinkInput, describePreparedPlatformSetup, readPreparedPlatformAccount, readPreparedPlatformResourceName,
@@ -384,6 +384,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     const sourceId = props.projectChoice ? (projectSelection && 'projectSourceId' in projectSelection ? projectSelection.projectSourceId : null) : props.sourceId;
     const { theme } = useUnistyles();
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
+    const mapFieldStyle = useMapFieldStyle();
     const projectSourceRead = useProjectSource(props.source ? null : props.lifetime, props.source ? null : sourceId);
     const source = props.source ?? projectSourceRead.source?.source ?? null;
     const resolveSource = projectSourceRead.resolveSource;
@@ -1544,15 +1545,23 @@ export const DeploymentEnvironmentDraft = React.memo(
                 onChange={setRetention}
               />
             );
-    const machineEmpty = machines.length === 0 && machineId === null ? (
+    const noMachine = machines.length === 0 && machineId === null;
+    const createMachineRow = (
+      <Item testID="project-deployments.draft.noMachine.create" title={t('managedMachines.add.createPath')}
+        subtitle={t('projects.deployments.noMachineBody')} onPress={() => setCreatingMachine(true)} disabled={!props.lifetime} />
+    );
+    const machineEmpty = noMachine ? (
       <DeploymentMachinesEmpty serverId={props.lifetime?.scope.serverId ?? ''} testID="project-deployments.draft" empty={
         <>
-          <Item testID="project-deployments.draft.noMachine.create" title={t('managedMachines.add.createPath')}
-            subtitle={t('projects.deployments.noMachineBody')} onPress={() => setCreatingMachine(true)} disabled={!props.lifetime} />
+          {createMachineRow}
           <Item testID="project-deployments.draft.noMachine.connect" title={t('projects.deployments.overviewStatus.connectServerTitle')}
             subtitle={t('projects.deployments.overviewStatus.connectServerSubtitle')} onPress={openConnectMachine} disabled={!props.lifetime} />
         </>} />
     ) : null;
+    // Where already offers "Your own server" as its own choice, so its Machine follow-up only creates one.
+    const whereMachineEmpty = noMachine && props.lifetime ? (
+      <DeploymentMachinesEmpty serverId={props.lifetime.scope.serverId} testID="project-deployments.draft" empty={createMachineRow} />
+    ) : machineEmpty;
     const soleTarget = props.platformAvailable && targetTiles.length === 1 && targetTiles[0]?.id === OWN_SERVER_TARGET
       ? targetTiles[0] : null;
     // Where a platform's deploys come from: one of the person's Machines, or the Home (no Machine, around the clock).
@@ -1640,7 +1649,7 @@ export const DeploymentEnvironmentDraft = React.memo(
             ...(tile.disabled ? { disabled: true } : {}),
             ...(isSelected && !tile.disabled ? {
               detail: isOwnServer
-                ? <View testID={`project-deployments.draft.target:${tile.id}:footer`}>{machineEmpty ?? controllerField}</View>
+                ? <View testID={`project-deployments.draft.target:${tile.id}:footer`}>{whereMachineEmpty ?? controllerField}</View>
                 : target
                   ? <View testID={`project-deployments.draft.target:${tile.id}:footer`}>
                       <DeployWherePlatformFooter lifetime={props.lifetime} target={target}
@@ -1656,16 +1665,18 @@ export const DeploymentEnvironmentDraft = React.memo(
         description: t('projects.deployments.overviewStatus.connectServerSubtitle'),
         leading: <Icon name="laptop" size={16} color={theme.colors.text.secondary} />,
       }] : []),
-      ...repositoryOnlyPlatforms.map((target): HappierRadioChoiceOption<string> => ({
+      // One sentence for the dimmed platforms ("These platforms …"), under the first of them, not repeated per row.
+      ...repositoryOnlyPlatforms.map((target, index): HappierRadioChoiceOption<string> => ({
         id: target.key,
         title: target.title,
         disabled: true,
         leading: <PluginMark title={target.title} pluginId={target.pluginId} size="glyph" dimmed />,
-        ...(repositoryOnlyReason ? { description: repositoryOnlyReason } : {}),
+        ...(repositoryOnlyReason && index === 0 ? { description: repositoryOnlyReason } : {}),
       })),
     ] : [];
     const stepWhere = stepped ? <>
-          <ItemGroup surface="none">
+          {/* The places start right under the question head, which spaces itself (deploy-flow-final f-c1). */}
+          <ItemGroup surface="none" header="none">
             <BareSectionContent>
               <HappierRadioChoiceList<string>
                 presentation="rows"
@@ -2164,7 +2175,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           <View key="code" testID="project-deployments.draft.map.code" style={styles.setupSection}>
             <FieldCardRowsContext.Provider value>
             {source?.repository && !steppedRailpack ? (
-              <View style={styles.mapField}>
+              <View style={mapFieldStyle}>
                 <FieldLayout label={t('projects.sources.repositoryTitle')} columns={false}>
                   <FieldValue value={source.repository.repository.nameWithOwner} />
                 </FieldLayout>
@@ -2419,6 +2430,11 @@ function DeploymentRailpackAuthorFields({ lifetime, sourceId, hint, ...fields }:
   return <DeploymentRailpackFields {...fields} testID="project-deployments.draft.railpack" recognized={hint ?? recognized.read} />;
 }
 
+/** Free content in Setup stands on its field rows' edge: the flow sheet's gutter, or a page row's inset. */
+function useMapFieldStyle() {
+  return useContainedPageGutterPx() === null ? styles.mapField : null;
+}
+
 function SteppedRailpackBuildFields(props: Omit<
   React.ComponentProps<typeof DeploymentRailpackFields>, 'testID' | 'recognized' | 'fields' | 'showFoundHeader'
 > & Readonly<{
@@ -2431,6 +2447,7 @@ function SteppedRailpackBuildFields(props: Omit<
 }>) {
   const { lifetime, sourceId, hint, builderCustomized, builderField, reviewSetupItem, ...fields } = props;
   const { theme } = useUnistyles();
+  const mapFieldStyle = useMapFieldStyle();
   const checkout = useOwnSourceCheckout(sourceId, lifetime?.scope.serverId ?? '');
   const recognizedRead = useRecognizedApplications(lifetime, checkout, hint === null);
   const recognized = hint ?? recognizedRead.read;
@@ -2498,7 +2515,7 @@ function SteppedRailpackBuildFields(props: Omit<
         ]}
       </HappierFieldRow>
       {hints.framework ? (
-        <View style={styles.mapField}>
+        <View style={mapFieldStyle}>
           <Text variant="meta" testID="project-deployments.draft.railpack.foundCaption" style={{ color: theme.colors.text.tertiary }}>
             {t('projects.deployments.preparation.railpack.foundFramework', { framework: hints.framework })}
           </Text>
@@ -2509,7 +2526,7 @@ function SteppedRailpackBuildFields(props: Omit<
         accessibilityRole="button"
         expanded={moreOpen}
         onPress={() => setMoreBuildSettingsOpen(open => !open)}
-        style={[styles.mapField, styles.moreBuildSettingsToggle]}
+        style={[mapFieldStyle, styles.moreBuildSettingsToggle]}
       >
         <Icon name={moreOpen ? 'caret-down' : 'caret-right'} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
         <Text variant="meta" style={{ color: theme.colors.text.secondary }}>

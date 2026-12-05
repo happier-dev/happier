@@ -1083,5 +1083,14 @@
   "plugins.triage.sourceFailure.signInAgain": "Accedi di nuovo",
   "plugins.triage.surface.actions.profileReadFailed": "Impossibile leggere i profili di avvio.",
   "plugins.triage.surface.actions.promptReadFailed": "Impossibile leggere le voci della libreria di prompt.",
-  "plugins.triage.surface.detail.fixPr.unavailable": "Impossibile verificare alcune pull request."
+  "plugins.triage.surface.detail.fixPr.unavailable": "Impossibile verificare alcune pull request.",
+  "plugins.triage.preview.badge.ready": "Anteprima pronta",
+  "plugins.triage.preview.badge.needsApproval": "L’anteprima ha bisogno di te",
+  "plugins.triage.preview.badge.deploying": "Anteprima in distribuzione",
+  "plugins.triage.preview.badge.removing": "Rimozione anteprima",
+  "plugins.triage.preview.badge.failed": "Anteprima non riuscita",
+  "plugins.triage.preview.badge.cleanupStopped": "Pulizia anteprima interrotta",
+  "plugins.triage.preview.badge.removed": "Anteprima rimossa",
+  "plugins.triage.preview.badge.outdated": "Anteprima indietro",
+  "plugins.triage.preview.badge.unavailable": "Anteprima non disponibile"
 }

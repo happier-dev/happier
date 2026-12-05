@@ -1083,5 +1083,14 @@
   "plugins.triage.sourceFailure.signInAgain": "Erneut anmelden",
   "plugins.triage.surface.actions.profileReadFailed": "Startprofile konnten nicht gelesen werden.",
   "plugins.triage.surface.actions.promptReadFailed": "Einträge der Prompt-Bibliothek konnten nicht gelesen werden.",
-  "plugins.triage.surface.detail.fixPr.unavailable": "Einige Pull Requests konnten nicht geprüft werden."
+  "plugins.triage.surface.detail.fixPr.unavailable": "Einige Pull Requests konnten nicht geprüft werden.",
+  "plugins.triage.preview.badge.ready": "Vorschau bereit",
+  "plugins.triage.preview.badge.needsApproval": "Vorschau braucht dich",
+  "plugins.triage.preview.badge.deploying": "Vorschau wird bereitgestellt",
+  "plugins.triage.preview.badge.removing": "Vorschau wird entfernt",
+  "plugins.triage.preview.badge.failed": "Vorschau fehlgeschlagen",
+  "plugins.triage.preview.badge.cleanupStopped": "Vorschau-Bereinigung angehalten",
+  "plugins.triage.preview.badge.removed": "Vorschau entfernt",
+  "plugins.triage.preview.badge.outdated": "Vorschau veraltet",
+  "plugins.triage.preview.badge.unavailable": "Vorschau nicht verfügbar"
 }

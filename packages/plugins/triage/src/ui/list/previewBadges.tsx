@@ -150,8 +150,9 @@ const TriagePreviewStatus = React.memo(function TriagePreviewStatus({ query, pre
     [preview.key],
   );
   const { value } = useLivePluginResourceProjection(query, previews, select);
+  const previewText = React.useCallback<PluginTranslate>((key, fallback, params) => text(`plugins.triage.${key}`, fallback, params), [text]);
   return value === undefined || value.length === 0 ? null : (
-    <PullRequestPreviewSection presentation="badge" closed={false} serverId={query.input.serverId} retry={() => {}} text={text}
+    <PullRequestPreviewSection presentation="badge" closed={false} serverId={query.input.serverId} retry={() => {}} text={previewText}
       result={{ kind: 'preview', headSha: preview.headSha, previews: value.map(child => ({
         ...child, ...applyDeploymentPreviewHeadV1(child, preview.headSha),
       })) }} />

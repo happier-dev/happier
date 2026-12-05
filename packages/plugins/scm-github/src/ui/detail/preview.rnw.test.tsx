@@ -57,7 +57,7 @@ describe('preview receipt publication to the PR Overview', () => {
     await vi.waitFor(async () => {
       await act(async () => {});
       await expect(detail.getByText('Preview')).resolves.toBeDefined();
-      await expect(detail.getByText('https://pr-1284.example.test/app')).resolves.toBeDefined();
+      await expect(detail.getByText('pr-1284.example.test/app')).resolves.toBeDefined();
     });
     expect(transport.requests.filter(request => request.method === 'POST' && new URL(request.url).pathname !== '/graphql')).toHaveLength(1);
   });

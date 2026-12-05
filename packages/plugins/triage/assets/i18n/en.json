@@ -1083,5 +1083,14 @@
   "plugins.triage.sourceFailure.signInAgain": "Sign in again",
   "plugins.triage.surface.actions.profileReadFailed": "Could not read Launch Profiles.",
   "plugins.triage.surface.actions.promptReadFailed": "Could not read Prompt Library entries.",
-  "plugins.triage.surface.detail.fixPr.unavailable": "Some pull requests could not be checked."
+  "plugins.triage.surface.detail.fixPr.unavailable": "Some pull requests could not be checked.",
+  "plugins.triage.preview.badge.ready": "Preview ready",
+  "plugins.triage.preview.badge.needsApproval": "Preview needs you",
+  "plugins.triage.preview.badge.deploying": "Preview deploying",
+  "plugins.triage.preview.badge.removing": "Removing preview",
+  "plugins.triage.preview.badge.failed": "Preview failed",
+  "plugins.triage.preview.badge.cleanupStopped": "Preview cleanup stopped",
+  "plugins.triage.preview.badge.removed": "Preview removed",
+  "plugins.triage.preview.badge.outdated": "Preview behind",
+  "plugins.triage.preview.badge.unavailable": "Preview unavailable"
 }

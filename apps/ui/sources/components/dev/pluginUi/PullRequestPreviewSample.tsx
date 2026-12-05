@@ -14,6 +14,7 @@ const text: PluginTranslate = (_key, fallback, params) =>
   );
 
 const HEAD = '7f3e2b14c09d';
+const PULL_REQUEST = { number: '142', branch: 'keep-cart-sign-in' } as const;
 const preview = (
   environmentId: string,
   state: Extract<PullRequestPreviewChild, { kind: 'preview' }>['state'],
@@ -27,7 +28,7 @@ const preview = (
   state,
   targetUrl:
     state === 'ready'
-      ? `https://pr-142-${environmentId}.preview.happier.dev`
+      ? `https://pr-142${environmentId === 'web' ? '' : `-${environmentId}`}.preview.happier.dev`
       : null,
   ...extra,
 });
@@ -110,6 +111,7 @@ export function PluginPullRequestPreviewSample(): React.ReactElement {
             serverId="specimen"
             retry={() => undefined}
             text={text}
+            pullRequest={PULL_REQUEST}
           />
           <PullRequestPreviewSection
             presentation="badge"

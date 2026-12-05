@@ -435,7 +435,7 @@ function createFirstDeployTransport(config: FirstDeploySceneConfig): DeploymentR
           source: {
             kind: 'plugin' as const,
             contribution: {
-              pluginId: 'happier.vercel',
+              pluginId: 'happier.deploy.vercel',
               localId: 'vercel-deploy',
             },
           },
@@ -508,13 +508,13 @@ function createFirstDeployTransport(config: FirstDeploySceneConfig): DeploymentR
             kind: 'account' as const,
             accountId: ACCOUNT_ID,
             purpose: {
-              consumer: { pluginId: 'happier.vercel', localId: 'inspect' },
+              consumer: { pluginId: 'happier.deploy.vercel', localId: 'inspect' },
               purpose: 'deploy',
             },
             target: {
               kind: 'account' as const,
               account: {
-                service: { pluginId: 'happier.vercel', localId: 'account' },
+                service: { pluginId: 'happier.deploy.vercel', localId: 'account' },
                 accountId: 'fathom',
               },
             },
@@ -727,7 +727,7 @@ function FirstDeploySceneModal(
     }
     if (props.scene === 'f-e7') {
       return {
-        leading: <PluginMark title="Vercel" pluginId="happier.vercel" size="glyph" />,
+        leading: <PluginMark title="Vercel" pluginId="happier.deploy.vercel" size="glyph" />,
         text: 'Pushed to Vercel. Vercel builds it on its side; each push to main deploys again.',
         trailing: (
           <TextLinkButton
@@ -1113,7 +1113,7 @@ function WhereSceneModal(props: CustomModalInjectedProps) {
                   </Text>
                   <View style={styles.machineSelect}>
                     <View style={styles.machineSelectLeft}>
-                      <PluginMark title="Hetzner" pluginId="happier.hetzner" size="glyph" />
+                      <PluginMark title="Hetzner" pluginId="happier.machine.hetzner" size="glyph" />
                       <Text variant="body" style={styles.machineSelectName}>
                         vps-1
                       </Text>
@@ -1147,19 +1147,19 @@ function WhereSceneModal(props: CustomModalInjectedProps) {
         id: 'vercel',
         title: 'Vercel',
         description: 'fathom · Hobby plan',
-        leading: <PluginMark title="Vercel" pluginId="happier.vercel" size="glyph" />,
+        leading: <PluginMark title="Vercel" pluginId="happier.deploy.vercel" size="glyph" />,
       },
       {
         id: 'cloudflare',
         title: 'Cloudflare Workers',
         description: 'fathom · Free plan',
-        leading: <PluginMark title="Cloudflare Workers" pluginId="happier.cloudflare" size="glyph" />,
+        leading: <PluginMark title="Cloudflare Workers" pluginId="happier.deploy.cloudflare" size="glyph" />,
       },
       {
         id: 'railway',
         title: 'Railway',
         description: 'fathom · Hobby plan',
-        leading: <PluginMark title="Railway" pluginId="happier.railway" size="glyph" />,
+        leading: <PluginMark title="Railway" pluginId="happier.deploy.railway" size="glyph" />,
       },
     ],
     [selectedTarget, theme.colors.state.success.foreground, theme.colors.text.secondary, theme.colors.text.tertiary],
@@ -1169,7 +1169,7 @@ function WhereSceneModal(props: CustomModalInjectedProps) {
   return (
     <CorePluginUiPresentationScope>
       <ItemList>
-      <ItemGroup surface="none">
+      <ItemGroup surface="none" header="none">
         <BareSectionContent>
           <HappierRadioChoiceList<string>
             presentation="rows"

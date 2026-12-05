@@ -1083,5 +1083,14 @@
   "plugins.triage.sourceFailure.signInAgain": "Torna a iniciar sessió",
   "plugins.triage.surface.actions.profileReadFailed": "No s’han pogut llegir els perfils d’inici.",
   "plugins.triage.surface.actions.promptReadFailed": "No s’han pogut llegir les entrades de la biblioteca d’indicacions.",
-  "plugins.triage.surface.detail.fixPr.unavailable": "No s’han pogut comprovar algunes pull requests."
+  "plugins.triage.surface.detail.fixPr.unavailable": "No s’han pogut comprovar algunes pull requests.",
+  "plugins.triage.preview.badge.ready": "Previsualització a punt",
+  "plugins.triage.preview.badge.needsApproval": "La previsualització et necessita",
+  "plugins.triage.preview.badge.deploying": "Desplegant la previsualització",
+  "plugins.triage.preview.badge.removing": "Eliminant la previsualització",
+  "plugins.triage.preview.badge.failed": "La previsualització ha fallat",
+  "plugins.triage.preview.badge.cleanupStopped": "Neteja de la previsualització aturada",
+  "plugins.triage.preview.badge.removed": "Previsualització eliminada",
+  "plugins.triage.preview.badge.outdated": "Previsualització endarrerida",
+  "plugins.triage.preview.badge.unavailable": "Previsualització no disponible"
 }

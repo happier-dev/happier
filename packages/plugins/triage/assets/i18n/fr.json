@@ -1083,5 +1083,14 @@
   "plugins.triage.sourceFailure.signInAgain": "Se reconnecter",
   "plugins.triage.surface.actions.profileReadFailed": "Impossible de lire les profils de lancement.",
   "plugins.triage.surface.actions.promptReadFailed": "Impossible de lire les entrées de la bibliothèque de prompts.",
-  "plugins.triage.surface.detail.fixPr.unavailable": "Certaines pull requests n’ont pas pu être vérifiées."
+  "plugins.triage.surface.detail.fixPr.unavailable": "Certaines pull requests n’ont pas pu être vérifiées.",
+  "plugins.triage.preview.badge.ready": "Aperçu prêt",
+  "plugins.triage.preview.badge.needsApproval": "L’aperçu vous attend",
+  "plugins.triage.preview.badge.deploying": "Aperçu en déploiement",
+  "plugins.triage.preview.badge.removing": "Suppression de l’aperçu",
+  "plugins.triage.preview.badge.failed": "Échec de l’aperçu",
+  "plugins.triage.preview.badge.cleanupStopped": "Nettoyage de l’aperçu arrêté",
+  "plugins.triage.preview.badge.removed": "Aperçu supprimé",
+  "plugins.triage.preview.badge.outdated": "Aperçu en retard",
+  "plugins.triage.preview.badge.unavailable": "Aperçu indisponible"
 }

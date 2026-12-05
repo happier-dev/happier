@@ -1083,5 +1083,14 @@
   "plugins.triage.sourceFailure.signInAgain": "Войти снова",
   "plugins.triage.surface.actions.profileReadFailed": "Не удалось прочитать профили запуска.",
   "plugins.triage.surface.actions.promptReadFailed": "Не удалось прочитать записи библиотеки промптов.",
-  "plugins.triage.surface.detail.fixPr.unavailable": "Не удалось проверить некоторые pull request."
+  "plugins.triage.surface.detail.fixPr.unavailable": "Не удалось проверить некоторые pull request.",
+  "plugins.triage.preview.badge.ready": "Превью готово",
+  "plugins.triage.preview.badge.needsApproval": "Превью ждёт вас",
+  "plugins.triage.preview.badge.deploying": "Превью развёртывается",
+  "plugins.triage.preview.badge.removing": "Превью удаляется",
+  "plugins.triage.preview.badge.failed": "Превью не удалось",
+  "plugins.triage.preview.badge.cleanupStopped": "Очистка превью остановлена",
+  "plugins.triage.preview.badge.removed": "Превью удалено",
+  "plugins.triage.preview.badge.outdated": "Превью отстаёт",
+  "plugins.triage.preview.badge.unavailable": "Превью недоступно"
 }

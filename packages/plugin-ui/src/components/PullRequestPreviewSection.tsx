@@ -8,9 +8,10 @@ import type {
 import { usePluginHostApi } from '../hostApi/context.js';
 import { Action } from './Action.js';
 import { Button } from './Button.js';
+import { Badge } from './Foundation.js';
 import { Icon } from './Icon.js';
 import { Item, ItemGroup } from './List.js';
-import { Row, Stack } from './Layout.js';
+import { Row } from './Layout.js';
 import type { PluginTranslate } from './PluginUiProvider.js';
 import { Status } from './Status.js';
 import { Step } from './Step.js';
@@ -45,6 +46,8 @@ export type PullRequestPreviewSectionProps<Failure, Child extends PullRequestPre
   describeFailure?: (failure: Failure) => string;
   renderFailureDetails?: (failure: Failure) => React.ReactNode;
   renderPublication?: (child: Child) => React.ReactNode;
+  /** The pull request's number and head branch: the ready preview's redeploy note and the removed preview's sentence. */
+  pullRequest?: Readonly<{ number: string; branch: string | null }>;
 }>;
 
 type PreviewPhase = PreviewState | 'removing' | 'cleanupStopped' | 'unavailable';
@@ -52,7 +55,7 @@ type MarkerState = 'passed' | 'failed' | 'running' | 'open';
 type OpenDeployment = (request: Omit<OpenDeploymentRequest, 'serverId'>) => void;
 type ChildPresentation<Failure, Child extends PullRequestPreviewChild<Failure>> = Pick<
   PullRequestPreviewSectionProps<Failure, Child>, 'closed' | 'text' | 'describeFailure' | 'renderFailureDetails' | 'renderPublication'
-> & Readonly<{ child: Child; headSha: string; open: OpenDeployment | null; grouped: boolean }>;
+  | 'pullRequest'> & Readonly<{ child: Child; headSha: string; open: OpenDeployment | null; grouped: boolean }>;
 
 const shortSha = (sha: string): string => sha.slice(0, 7);
 
@@ -172,6 +175,9 @@ function previewReason<Failure>(
       'preview.closedRunning.reason',
       'This pull request is closed, and its preview is still up.',
     );
+  if (phase === 'failed')
+    return text('preview.failed.reason', '{sha} didn’t deploy. Its log says which step stopped.',
+      { sha: shortSha(child.servingSha) });
   if (phase === 'needsApproval')
     return text(
       'preview.needsApproval.reason',
@@ -204,6 +210,19 @@ function useOpenDeployment(serverId: string | null): OpenDeployment | null {
   );
 }
 
+/** A list row's pill says it is about the preview, in the same words for every source. */
+const BADGE = {
+  ready: ['preview.badge.ready', 'Preview ready', 'neutral'],
+  needsApproval: ['preview.badge.needsApproval', 'Preview needs you', 'warning'],
+  deploying: ['preview.badge.deploying', 'Preview deploying', 'neutral'],
+  removing: ['preview.badge.removing', 'Removing preview', 'neutral'],
+  failed: ['preview.badge.failed', 'Preview failed', 'danger'],
+  cleanupStopped: ['preview.badge.cleanupStopped', 'Preview cleanup stopped', 'danger'],
+  removed: ['preview.badge.removed', 'Preview removed', 'neutral'],
+  outdated: ['preview.badge.outdated', 'Preview behind', 'neutral'],
+  unavailable: ['preview.badge.unavailable', 'Preview unavailable', 'neutral'],
+} as const satisfies Record<PreviewPhase, readonly [string, string, 'neutral' | 'warning' | 'danger']>;
+
 /**
  * Present an admitted PR preview read. Use the badge with the same projection in
  * a list row and the detail section in the selected pull request.
@@ -220,7 +239,8 @@ export function PullRequestPreviewSection<Failure, Child extends PullRequestPrev
   const label = lead ? previewSentence(text, lead) : text('preview.unavailable', 'Unavailable');
   const phase = lead ? childPhase(lead) : 'unavailable';
   if (presentation === 'badge') {
-    return <Status presentation="inline" tone={SENTENCE_TONE[phase]} label={label} />;
+    const [key, fallback, tone] = BADGE[phase];
+    return <Badge variant="tinted" tone={tone} value={text(key, fallback)} />;
   }
   return <PreviewDetail {...props} result={result} phase={phase} label={label} />;
 }
@@ -247,45 +267,67 @@ function PreviewDetail<Failure, Child extends PullRequestPreviewChild<Failure>>(
   }
   const grouped = result.previews.length > 1;
   const trailing = grouped ? text('preview.count', '{count} previews', { count: result.previews.length }) : label;
-  const content = result.previews.map(child => <PreviewBody key={child.environmentId} {...childProps}
-    child={child} grouped={grouped} headSha={result.headSha} text={text} open={open} />);
+  const rows = result.previews.map(child => previewRows({ ...childProps,
+    child, grouped, headSha: result.headSha, text, open }));
+  const details = result.previews.map(child => child.kind === 'unavailable' && childProps.renderFailureDetails
+    ? <React.Fragment key={child.environmentId}>{childProps.renderFailureDetails(child.failure)}</React.Fragment> : null);
+  const redeploys = result.previews.some(child => childPhase(child) === 'ready' && !needsCleanup(child, childProps.closed));
+  const note = redeploys ? redeployNote(text, childProps.pullRequest) : null;
+  // One bordered card per pull request (lab d5d/pr): each preview's rows, then what happens next, inside one edge.
+  const card = rows.some(row => row !== null) || note !== null;
   return (
     <Step title={title} marker={{ kind: 'state', state: MARKER_STATE[phase], label }}
       trailing={<Text variant="meta" tone={grouped ? 'secondary' : SENTENCE_TONE[phase]} value={trailing} />}>
-      {grouped ? <ItemGroup>{content}</ItemGroup> : content}
+      {card ? (
+        <ItemGroup surface="sheet">
+          {rows}
+          {note === null ? null : <Item title={note} icon={<Icon name="check" size="small" tone="secondary" />} />}
+        </ItemGroup>
+      ) : null}
+      {details}
     </Step>
   );
 }
 
-function PreviewBody<Failure, Child extends PullRequestPreviewChild<Failure>>({
-  child, grouped, headSha, closed, open, text, describeFailure, renderFailureDetails, renderPublication,
+/** What a push and the close do to a running preview, said once under its address. */
+function redeployNote(text: PluginTranslate, pullRequest: PullRequestPreviewSectionProps<unknown, PullRequestPreviewChild>['pullRequest']): string | null {
+  if (!pullRequest || pullRequest.branch === null) return null;
+  return text('preview.redeployNote', 'Every push to {branch} redeploys it · removed when #{number} closes',
+    { branch: pullRequest.branch, number: pullRequest.number });
+}
+
+/** A preview's rows inside its pull request's card: the address when it is live, else the one sentence that leads; null when it has nothing past the step's sentence. */
+function previewRows<Failure, Child extends PullRequestPreviewChild<Failure>>({
+  child, grouped, headSha, closed, open, text, describeFailure, renderPublication, pullRequest,
 }: ChildPresentation<Failure, Child>): React.ReactElement | null {
   const url = child.kind === 'preview' && child.state === 'ready' ? child.targetUrl : null;
   const cleanup = needsCleanup(child, closed);
-  const reason = previewReason(text, child, headSha, closed, describeFailure);
+  const phase = childPhase(child);
+  const removedReason = phase === 'removed' && pullRequest
+    ? text('preview.removed.reason', 'Removed when #{number} closed', { number: pullRequest.number }) : null;
+  const reason = removedReason ?? previewReason(text, child, headSha, closed, describeFailure);
   const next = previewNextStep(child, cleanup, open, text);
-  const publication = renderPublication?.(child);
-  const controllerUnavailable = child.controller && child.controller.state !== 'available';
-  if (!grouped && url === null && reason === null && next === null && !controllerUnavailable && !publication
-    && (child.kind !== 'unavailable' || !renderFailureDetails)) return null;
-
-  const address = url === null ? null : <PreviewAddressRow url={url} next={cleanup ? null : next} text={text} />;
-  const details = child.kind === 'unavailable' ? renderFailureDetails?.(child.failure) : null;
+  const publication = renderPublication?.(child) ?? null;
+  const controller = <PreviewController child={child} open={open} text={text} />;
+  const controllerUnavailable = child.controller !== undefined && child.controller.state !== 'available';
+  // A single preview with nothing past the step's own sentence draws no card row.
+  const sentence = grouped || reason !== null || next !== null;
+  if (url === null && !sentence && !controllerUnavailable && publication === null) return null;
   return (
-    <Stack gap="small">
-      {grouped
-        ? address && !cleanup ? address : <Item title={url ?? previewSentence(text, child)}
-            {...(reason === null ? {} : { subtitle: reason })} accessoryWraps accessory={next} />
-        : <>
-            {address ? <ItemGroup>{address}</ItemGroup> : null}
-            {reason === null ? null : <Text variant="body" tone="secondary" value={reason} />}
-            {(!address || cleanup) && next ? <Row gap="small">{next}</Row> : null}
-          </>}
-      {details}
-      {grouped ? publication : null}
-      <PreviewController child={child} open={open} text={text} />
-      {grouped ? null : publication}
-    </Stack>
+    <React.Fragment key={child.environmentId}>
+      {url !== null
+        ? <PreviewAddressRow url={url} logs={cleanup ? null : next} text={text} />
+        : sentence
+          ? <Item title={grouped ? previewSentence(text, child) : reason ?? previewSentence(text, child)}
+              {...(grouped && reason !== null ? { subtitle: reason } : {})} accessoryWraps
+              {...(next === null ? {} : { accessory: next })} />
+          : null}
+      {url !== null && cleanup
+        ? <Item title={reason ?? previewSentence(text, child)} accessoryWraps {...(next === null ? {} : { accessory: next })} />
+        : null}
+      {publication}
+      {controller}
+    </React.Fragment>
   );
 }
 
@@ -301,7 +343,7 @@ function PreviewController({ child, open, text }: Readonly<{ child: PullRequestP
       onPress={() => open({ environmentId: child.environmentId, tab: 'settings' })} />} />;
 }
 
-/** A closed running preview goes to its cleanup controls. An exact receipt opens the native receipt viewer. */
+/** A closed running preview goes to its cleanup controls. An exact receipt opens the native receipt viewer, its log first. */
 function previewNextStep(
   child: PullRequestPreviewChild, cleanup: boolean, open: OpenDeployment | null, text: PluginTranslate,
 ): React.ReactElement | null {
@@ -309,8 +351,8 @@ function previewNextStep(
   const { environmentId, deploymentId: receiptId } = child;
   const phase = childPhase(child);
   const receipt = { environmentId, receiptId };
-  const button = (title: string, request: Omit<OpenDeploymentRequest, 'serverId'>, variant: 'primary' | 'secondary' | 'plain') => (
-    <Button variant={variant} size="small" title={title} onPress={() => open(request)} />
+  const button = (title: string, request: Omit<OpenDeploymentRequest, 'serverId'>, variant: 'primary' | 'secondary' | 'plain', icon?: React.ReactNode) => (
+    <Button variant={variant} size="small" title={title} {...(icon ? { icon } : {})} onPress={() => open(request)} />
   );
   if (phase === 'cleanupStopped') return button(text('preview.retryCleanup', 'Retry cleanup'), { environmentId }, 'primary');
   if (cleanup) return button(text('preview.cleanUp', 'Clean up'), { environmentId }, 'secondary');
@@ -319,34 +361,36 @@ function previewNextStep(
       return button(text('preview.review', 'Review'), receipt, 'secondary');
     case 'ready':
     case 'failed':
-      return button(text('preview.openReceipt', 'Open receipt'), receipt, phase === 'ready' ? 'plain' : 'secondary');
+      return button(text('preview.logs', 'Logs'), receipt, phase === 'ready' ? 'plain' : 'secondary',
+        <Icon name="file" size="small" tone="secondary" />);
     case 'removed':
-      return button(text('preview.history', 'History'), { environmentId, tab: 'history' }, 'plain');
+      return button(text('preview.viewLastDeployment', 'View last deployment'), receipt, 'plain');
     default:
       return null;
   }
 }
 
+/** Strip the scheme and a bare trailing slash: the card names the place, the Open action carries the full URL. */
+function previewHost(url: string): string {
+  return url.replace(/^[a-z][a-z0-9+.-]*:\/\//iu, '').replace(/\/$/u, '');
+}
+
 /** A ready preview's address: the URL comes only from the read owner's ready fact. */
 function PreviewAddressRow({
-  url, next, text,
-}: Readonly<{ url: string; next: React.ReactNode; text: PluginTranslate }>): React.ReactElement {
+  url, logs, text,
+}: Readonly<{ url: string; logs: React.ReactNode; text: PluginTranslate }>): React.ReactElement {
   return (
     <Item
-      title={url}
+      title={previewHost(url)}
       icon={<Icon name="globe" size="small" tone="secondary" />}
       accessoryWraps
       accessory={
-        // One bordered action, the address itself (lab d5d/pr): the receipt and the copy stay quiet beside it.
+        // One bordered action, the address itself (lab d5d/pr): the log stays quiet beside it.
         <Row gap="small">
-          {next}
-          <Action.Copy
-            value={url}
-            variant="plain"
-            title={text('preview.copy', 'Copy URL')}
-          />
+          {logs}
           <Action.OpenExternal
             url={url}
+            variant="secondary"
             icon={<Icon name="external" size="small" />}
             title={text('preview.open', 'Open')}
           />

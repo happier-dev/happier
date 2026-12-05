@@ -60,7 +60,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { DisclosureCaret } from './DisclosureCaret';
 import { ICON_LABEL_OPTICAL_NUDGE_STYLE } from '@/components/ui/icons/iconOpticalAlignment';
 import { SectionRowBleedContext, useSectionRowBleedStyle } from './bareRowBleed';
-import { BareSectionRowsContext, FieldCardRowsContext, MenuSectionRowsContext, PageDirectoryRowsContext, PageFrameWidthsContext, SIDE_PANE_ROW_GLYPH_BOX_PX, SIDE_PANE_ROW_GLYPH_GAP_PX, useFloatingListSurface, useListPresentation, usePageListInsets, useSidePaneTextEdge, useWidgetBodyRowEdge } from './listPresentation';
+import { BareSectionRowsContext, FieldCardRowsContext, MenuSectionRowsContext, PageDirectoryRowsContext, PageFrameWidthsContext, SIDE_PANE_ROW_GLYPH_BOX_PX, SIDE_PANE_ROW_GLYPH_GAP_PX, useContainedPageGutterPx, useFloatingListSurface, useListPresentation, usePageListInsets, useSidePaneTextEdge, useWidgetBodyRowEdge } from './listPresentation';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
 import { GROUPED_SURFACE_RADIUS_PX, PAGE_LIST_METRICS } from './pageListMetrics';
 import { HAPPIER_RADIUS_V1 } from '@happier-dev/plugin-ui/environment';
@@ -878,6 +878,9 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         paddingTop: 0,
         paddingBottom: 0,
     },
+    flowBodyRowEdge: {
+        paddingHorizontal: 0,
+    },
     // The field's label: the quiet line a read-only fact's label is (FieldLayout), above the field.
     fieldCardLabel: {
         ...happierPageTextMetrics('rowDescription'),
@@ -1042,6 +1045,8 @@ function ItemRow(props: ItemProps & Readonly<{
     const rowRole = rowRoleProp ?? (menuSectionRow ? 'menu' : undefined);
     // A form card's rows stand close together on the card, with no hairline between them.
     const fieldCardRows = React.useContext(FieldCardRowsContext);
+    // A flow sheet's body has one edge, its gutter (the footer's): a field row laid flat on it stands on that edge.
+    const flowBodyEdge = useContainedPageGutterPx() !== null;
     const showDivider = fieldCardRows ? false : showDividerProp ?? !menuSectionRow;
     // Leading media is a sized identity mark: it takes the media box in every row style, and the
     // row's leading column (titles, dividers, stacked controls) follows the box's width.
@@ -1534,7 +1539,7 @@ function ItemRow(props: ItemProps & Readonly<{
     // A form card's rows keep the card's own vertical rhythm (FieldCardRowsContext), whatever the page density.
     const containerPadding = fieldCardBare ? styles.fieldCardBare
         : fieldCardRows && pageRowStyles
-        ? [pageRowStyles.padding, styles.fieldCardRowPadding]
+        ? [pageRowStyles.padding, styles.fieldCardRowPadding, flowBodyEdge && pageSheet?.framed !== true ? styles.flowBodyRowEdge : null]
         : pageRowStyles
         ? pageRowStyles.padding
         : isMenuRow

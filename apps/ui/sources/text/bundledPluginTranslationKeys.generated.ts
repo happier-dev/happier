@@ -2741,15 +2741,14 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.preview.controllerPaused'
     | 'plugins.github.ui.preview.controllerRecovery'
     | 'plugins.github.ui.preview.controllerUnknown'
-    | 'plugins.github.ui.preview.copy'
     | 'plugins.github.ui.preview.count'
     | 'plugins.github.ui.preview.deploying'
     | 'plugins.github.ui.preview.failed'
-    | 'plugins.github.ui.preview.history'
+    | 'plugins.github.ui.preview.failed.reason'
+    | 'plugins.github.ui.preview.logs'
     | 'plugins.github.ui.preview.needsApproval'
     | 'plugins.github.ui.preview.needsApproval.reason'
     | 'plugins.github.ui.preview.open'
-    | 'plugins.github.ui.preview.openReceipt'
     | 'plugins.github.ui.preview.outdated'
     | 'plugins.github.ui.preview.outdated.reason'
     | 'plugins.github.ui.preview.prUpdatePending'
@@ -2759,7 +2758,9 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.preview.prUpdating'
     | 'plugins.github.ui.preview.readFailed'
     | 'plugins.github.ui.preview.ready'
+    | 'plugins.github.ui.preview.redeployNote'
     | 'plugins.github.ui.preview.removed'
+    | 'plugins.github.ui.preview.removed.reason'
     | 'plugins.github.ui.preview.removing'
     | 'plugins.github.ui.preview.retry'
     | 'plugins.github.ui.preview.retryCleanup'
@@ -2767,6 +2768,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.github.ui.preview.review'
     | 'plugins.github.ui.preview.title'
     | 'plugins.github.ui.preview.unavailable'
+    | 'plugins.github.ui.preview.viewLastDeployment'
     | 'plugins.github.ui.primaryWrite.archived'
     | 'plugins.github.ui.primaryWrite.blocked'
     | 'plugins.github.ui.primaryWrite.cancelAutoMerge'
@@ -3805,6 +3807,15 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.prWatch.stopPullRequest'
     | 'plugins.triage.prWatch.theAgent'
     | 'plugins.triage.prWatch.unlink'
+    | 'plugins.triage.preview.badge.cleanupStopped'
+    | 'plugins.triage.preview.badge.deploying'
+    | 'plugins.triage.preview.badge.failed'
+    | 'plugins.triage.preview.badge.needsApproval'
+    | 'plugins.triage.preview.badge.outdated'
+    | 'plugins.triage.preview.badge.ready'
+    | 'plugins.triage.preview.badge.removed'
+    | 'plugins.triage.preview.badge.removing'
+    | 'plugins.triage.preview.badge.unavailable'
     | 'plugins.triage.readPartial'
     | 'plugins.triage.resource.onGithub'
     | 'plugins.triage.resource.open'
@@ -7646,15 +7657,14 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.preview.controllerPaused",
   "plugins.github.ui.preview.controllerRecovery",
   "plugins.github.ui.preview.controllerUnknown",
-  "plugins.github.ui.preview.copy",
   "plugins.github.ui.preview.count",
   "plugins.github.ui.preview.deploying",
   "plugins.github.ui.preview.failed",
-  "plugins.github.ui.preview.history",
+  "plugins.github.ui.preview.failed.reason",
+  "plugins.github.ui.preview.logs",
   "plugins.github.ui.preview.needsApproval",
   "plugins.github.ui.preview.needsApproval.reason",
   "plugins.github.ui.preview.open",
-  "plugins.github.ui.preview.openReceipt",
   "plugins.github.ui.preview.outdated",
   "plugins.github.ui.preview.outdated.reason",
   "plugins.github.ui.preview.prUpdatePending",
@@ -7664,7 +7674,9 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.preview.prUpdating",
   "plugins.github.ui.preview.readFailed",
   "plugins.github.ui.preview.ready",
+  "plugins.github.ui.preview.redeployNote",
   "plugins.github.ui.preview.removed",
+  "plugins.github.ui.preview.removed.reason",
   "plugins.github.ui.preview.removing",
   "plugins.github.ui.preview.retry",
   "plugins.github.ui.preview.retryCleanup",
@@ -7672,6 +7684,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.github.ui.preview.review",
   "plugins.github.ui.preview.title",
   "plugins.github.ui.preview.unavailable",
+  "plugins.github.ui.preview.viewLastDeployment",
   "plugins.github.ui.primaryWrite.archived",
   "plugins.github.ui.primaryWrite.blocked",
   "plugins.github.ui.primaryWrite.cancelAutoMerge",
@@ -8710,6 +8723,15 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.prWatch.stopPullRequest",
   "plugins.triage.prWatch.theAgent",
   "plugins.triage.prWatch.unlink",
+  "plugins.triage.preview.badge.cleanupStopped",
+  "plugins.triage.preview.badge.deploying",
+  "plugins.triage.preview.badge.failed",
+  "plugins.triage.preview.badge.needsApproval",
+  "plugins.triage.preview.badge.outdated",
+  "plugins.triage.preview.badge.ready",
+  "plugins.triage.preview.badge.removed",
+  "plugins.triage.preview.badge.removing",
+  "plugins.triage.preview.badge.unavailable",
   "plugins.triage.readPartial",
   "plugins.triage.resource.onGithub",
   "plugins.triage.resource.open",

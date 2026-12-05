@@ -238,8 +238,11 @@ export function GithubPullRequestPreviewStep({
 }: Readonly<{ input: TriageDetailSurfaceInputV1; closed: boolean }>): React.ReactElement {
   const text = usePluginTranslation();
   const { result, serverId, retry } = useGithubPullRequestPreview(input);
+  const number = input.observation.entryRef.entryId;
+  const branch = input.observation.snapshot.branches?.head ?? null;
+  const pullRequest = React.useMemo(() => ({ number, branch }), [number, branch]);
   return <PullRequestPreviewSection<TriageSourceFailureV1, PreviewChild>
-    result={result} serverId={serverId} retry={retry} closed={closed}
+    result={result} serverId={serverId} retry={retry} closed={closed} pullRequest={pullRequest}
     text={(key, fallback, params) => text(`plugins.github.ui.${key}`, fallback, params)}
     describeFailure={failure => failureText(text, failure)}
     renderFailureDetails={failure => <GithubReadFailureDetails failures={[failure]} />}
