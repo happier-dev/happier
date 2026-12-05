@@ -749,6 +749,7 @@ export async function fetchAndApplyArtifactsList(params: {
         let cursor: string | null = null;
         let decryptedArtifacts: DecryptedArtifact[] | null = null;
         let retained: ArtifactInventoryWarmCache | null = null;
+        let coverageLoss: 'cursor_rewound' | 'cursor_gone' | undefined;
         let persistedHeaders: ArtifactInventoryWarmCache['artifacts'] | null = null;
         try { retained = scope && binding ? loadArtifactInventoryWarmCache(scope.serverId, scope.accountId, binding) : null; }
         catch { /* Unreadable device storage means an unknown cursor and a cold listing. */ }
@@ -777,7 +778,10 @@ export async function fetchAndApplyArtifactsList(params: {
             const frontier = await fetchCurrentChangesCursor({ credentials, request: params.request });
             if (!shouldContinue()) return;
             if (frontier.status !== 'ok') throw new Error('Artifact inventory changes are unavailable');
-            if (Number(frontier.cursor) < Number(cursor)) cursor = null;
+            if (Number(frontier.cursor) < Number(cursor)) {
+                coverageLoss = 'cursor_rewound';
+                cursor = null;
+            }
             const changedIds = new Set<string>();
             // Private attribution is demanded only by the open Artifact browser;
             // it is deliberately absent from the device header projection.
@@ -788,7 +792,11 @@ export async function fetchAndApplyArtifactsList(params: {
                 const page = await fetchChanges({ credentials, request: params.request, serverId: params.serverId ?? scope?.serverId, afterCursor: cursor,
                     limit: params.changesPageLimit ?? loadSyncTuning().changesPageLimit });
                 if (!shouldContinue()) return;
-                if (page.status === 'cursor-gone') { cursor = null; break; }
+                if (page.status === 'cursor-gone') {
+                    coverageLoss = 'cursor_gone';
+                    cursor = null;
+                    break;
+                }
                 if (page.status !== 'ok') throw new Error('Artifact inventory changes are unavailable');
                 for (const change of page.changes) if (change.kind === 'artifact') changedIds.add(change.entityId);
                 if (Number(page.nextCursor) <= Number(cursor)) throw new Error('Artifact inventory cursor did not reach its frontier');
@@ -841,6 +849,9 @@ export async function fetchAndApplyArtifactsList(params: {
                 const current = await fetchCurrentChangesCursor({ credentials, request: params.request });
                 if (!shouldContinue()) return;
                 cursor = current.status === 'ok' ? current.cursor : null;
+            }
+            if (coverageLoss) {
+                console.warn('[sync] Coverage miss → full read.', { owner: 'artifact-inventory', reason: coverageLoss });
             }
             log.log('📦 fetchArtifactsList: Fetching artifacts from server');
             const unreadable: DecryptedArtifact[] = [];
