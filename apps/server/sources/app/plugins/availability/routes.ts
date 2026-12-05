@@ -452,6 +452,7 @@ export function registerPluginAvailabilityRoutes(
                 request,
                 path: materializationsReportPath,
                 required: true,
+                cooperativeBodyBinding: true,
             });
             if (!publisher) {
                 throw new PluginAvailabilityOperationError(

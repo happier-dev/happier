@@ -239,17 +239,24 @@ export function readDeploymentTargetActionRolesV1(descriptor: DeploymentTargetCo
         ? [{ role: binding.role, action: binding.reference, path: binding.path, readOnly: binding.readOnly }] : []);
 }
 
+type DeploymentTargetContributions = Readonly<{
+    deploymentTargets: readonly DeploymentTargetContributionV1[];
+    actions: readonly PluginActionContributionV2[];
+    resources: readonly PluginResourceContributionV2[];
+}>;
+type DeploymentRoleIssue = { code: 'custom'; path: (string | number)[]; message: string };
+
 /** Declaration admission grants no invocation authority; installation and role custody remain host-owned. */
-export function validateDeploymentTargetContributionsV1(
-    value: Readonly<{ deploymentTargets: readonly DeploymentTargetContributionV1[]; actions: readonly PluginActionContributionV2[];
-        resources: readonly PluginResourceContributionV2[] }>,
-    context: z.core.$RefinementCtx,
-): void {
+export function* checkDeploymentTargetContributionsV1(
+    value: DeploymentTargetContributions,
+    context: { addIssue(issue: DeploymentRoleIssue): void },
+): Generator<void> {
     const ids = new Set<string>();
-    value.deploymentTargets.forEach((descriptor, index) => {
+    for (const [index, descriptor] of value.deploymentTargets.entries()) {
         if (ids.has(descriptor.id)) context.addIssue({ code: 'custom', path: ['deploymentTargets', index, 'id'], message: 'Duplicate deployment target id.' });
         ids.add(descriptor.id);
         for (const binding of readDeploymentTargetReferenceRolesV1(descriptor)) {
+            yield;
             // Zod prefixes issue paths in place, so each issue below owns a copy.
             const path = ['deploymentTargets', index, ...binding.path];
             if (binding.targetFamily === 'resources') {
@@ -332,5 +339,10 @@ export function validateDeploymentTargetContributionsV1(
                 context.addIssue({ code: 'custom', path: [...path], message: 'Deployment target role effect metadata must match its read or mutation contract.' });
             }
         }
-    });
+    }
+}
+
+export function validateDeploymentTargetContributionsV1(value: DeploymentTargetContributions, context: z.core.$RefinementCtx): void {
+    const roles = checkDeploymentTargetContributionsV1(value, context);
+    while (!roles.next().done) { /* Synchronous callers check every role in the same turn. */ }
 }

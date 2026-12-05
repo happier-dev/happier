@@ -182,6 +182,7 @@ const decodedSchemaAdmission = Symbol('decoded-schema-admission');
 type DecodedSchemaAdmissionContext = z.core.ParseContext<z.core.$ZodIssue> & {
   [decodedSchemaAdmission]?: {
     documents: Map<string, PluginJsonSchemaV2>;
+    yieldToHost: () => Promise<void>;
     enqueue: <T>(admit: () => T | Promise<T>) => Promise<T>;
   };
 };
@@ -194,6 +195,7 @@ export function createDecodedPluginJsonSchemaAdmissionContext(
   return {
     [decodedSchemaAdmission]: {
       documents: new Map(),
+      yieldToHost,
       enqueue(admit) {
         // Zod starts sibling parses eagerly. Start the next document only after
         // the previous one settles so each has its own host event-loop turn.
@@ -206,6 +208,15 @@ export function createDecodedPluginJsonSchemaAdmissionContext(
       },
     },
   };
+}
+
+/** @internal The scheduler belongs to the decoded claim that admitted these documents. */
+export function readDecodedPluginSchemaAdmissionYield(
+  context: Pick<z.core.ParseContextInternal<never>, 'async' | 'skipChecks' | 'direction'>
+    & Pick<DecodedSchemaAdmissionContext, typeof decodedSchemaAdmission>,
+) {
+  return context.async && !context.skipChecks && context.direction !== 'backward'
+    ? context[decodedSchemaAdmission]?.yieldToHost : undefined;
 }
 
 function decodedSchemaText(value: unknown): string | undefined {

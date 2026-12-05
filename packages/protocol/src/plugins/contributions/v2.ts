@@ -8,7 +8,8 @@ import { PluginStoreKindContributionV1Schema, validatePluginStoreKindContributio
 export * from './storeKinds.js';
 export * from './healthCheckKinds.js';
 import { BackupDestinationContributionV1Schema } from './backupDestinations.js';
-import { DeploymentTargetContributionV1Schema, validateDeploymentTargetContributionsV1 } from './deploymentTargets.js';
+import { checkDeploymentTargetContributionsV1, DeploymentTargetContributionV1Schema, validateDeploymentTargetContributionsV1 } from './deploymentTargets.js';
+import { readDecodedPluginSchemaAdmissionYield } from './jsonSchema.js';
 export * from './deploymentTargets.js';
 import { SimulatorPlatformV1Schema } from '../../devices/simulator/v1.js';
 export { DeploymentTargetPreparedNativeV1Schema, DeploymentTargetPreparedNativeV1ProtocolSchema,
@@ -521,7 +522,7 @@ function createPluginContributesV2SchemaWithoutDefault(): z.ZodMiniObject<
   PluginContributesV2ExtendedShape,
   (typeof PluginContributesV2BaseSchema)['_zod']['config']
 > {
-  return lazyZodSchema(() => z.extend(PluginContributesV2BaseSchema, {
+  const contributions = z.extend(PluginContributesV2BaseSchema, {
   mcp: PluginMcpContributesV1Schema,
   ui: PluginUiContributionsV2Schema,
 }).check(z.superRefine((value, ctx) => {
@@ -588,11 +589,27 @@ function createPluginContributesV2SchemaWithoutDefault(): z.ZodMiniObject<
   validatePluginSearchProviderContributionsV1(value, ctx);
   validateMachineProvisionerContributionsV1(value, ctx);
   validateAccessProviderContributionsV1(value, ctx);
-  validateDeploymentTargetContributionsV1(value, ctx);
   validateHealthCheckKindContributionsV1(value, ctx);
   validatePluginStoreKindContributionsV1(value, ctx);
   validateTargetedContributionEnvelopeBoundsV1(value, ctx);
-})));
+}));
+  const checked = contributions.check(z.superRefine(validateDeploymentTargetContributionsV1));
+  const run = checked._zod.run;
+  checked._zod.run = (payload, context) => {
+    const yieldToHost = readDecodedPluginSchemaAdmissionYield(context);
+    if (!yieldToHost) return run(payload, context);
+    return Promise.resolve(contributions._zod.run(payload, context)).then(async parsed => {
+      if (parsed.issues.length > 0) return parsed;
+      // The Zod internals expose a raw payload after parsing this concrete object.
+      const value = parsed.value as z.output<typeof contributions>;
+      const roles = checkDeploymentTargetContributionsV1(value, {
+        addIssue(issue) { parsed.issues.push({ ...issue, input: value, continue: true }); },
+      });
+      while (!roles.next().done) await yieldToHost();
+      return parsed;
+    });
+  };
+  return checked;
 }
 type PluginContributesV2ShapeDefinition = ReturnType<typeof createPluginContributesV2SchemaWithoutDefault>['shape'];
 export interface PluginContributesV2Shape extends PluginContributesV2ShapeDefinition {}

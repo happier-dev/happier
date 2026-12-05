@@ -2195,8 +2195,12 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 ...replacement.changedPluginIds,
                 ...unreadablePluginIds,
             ]);
-            for (const pluginId of [...changedPluginIds].sort(comparePluginIds)) {
-                await markAvailabilityChangedTx(tx, params.accountId, pluginId);
+            const orderedChanges = [...changedPluginIds].sort(comparePluginIds);
+            if (getDbProviderFromEnv(process.env, "postgres") === "sqlite") {
+                await yieldToEventLoop();
+                markSqlitePluginAvailabilityChanges(tx, params.accountId, orderedChanges.map(availabilityChangeHint));
+            } else {
+                for (const pluginId of orderedChanges) await markAvailabilityChangedTx(tx, params.accountId, pluginId);
             }
             return { revision: nextRevision, outcome: "replaced" };
         });

@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { defineProtocolObject, defineProtocolString } from '../actions/protocolComposableSchema.js';
+import * as protocolSchemas from '../actions/protocolComposableSchema.js';
+import { DeploymentTargetPreparationBaseV1ProtocolSchema, deploymentTargetRoleWithNativeSelectorV1 } from '../contributions/deploymentTargets.js';
 import { PluginJsonValueV2Schema } from '../contributions/jsonSchema.js';
 import { preparePluginContributionPointDeclarationsV1, rehydratePluginContributionPointSemanticsV1 } from '../contributions/targetedContributions.js';
 import { parsePluginAvailabilityCollectionWritersClaimBatchV1 } from './actions.js';
@@ -111,6 +113,38 @@ it('allows other work between schema documents in one decoded declaration', asyn
     expect(observed).toContainEqual(['first']);
   } finally {
     parse.mockRestore();
+  }
+});
+
+it('allows other work between Deployment role checks and still rejects mismatched custody fields', async () => {
+  const closed = { type: 'object', properties: {}, additionalProperties: false } as const;
+  const action = (id: string, inputSchema: unknown) => ({
+    id, title: id, scopes: ['global'], surfaces: ['plugin'], execution: { target: 'daemon' },
+    dangerLevel: 'safe', readOnly: true, inputSchema, resultSchema: closed,
+  });
+  const input = deploymentTargetRoleWithNativeSelectorV1(DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema, closed);
+  const target = { id: 'database', role: 'data', targetKind: 'database', title: 'Database', icon: 'server-outline',
+    targetSchema: closed, linkSchema: closed, nativeSelectorSchema: closed,
+    dataV1: { projects: { listAction: 'list-projects', link: 'link' } } };
+  const claimWithLinkSchema = (linkSchema: unknown) => ({ claims: [{ manifest: manifest({ contributes: {
+    deploymentTargets: [target], actions: [action('list-projects', { ...input, title: 'first role' }), action('link', linkSchema)],
+  } }) }] });
+  const observations: string[][] = [];
+  const normalize = vi.spyOn(protocolSchemas, 'normalizePluginJsonSchema');
+  try {
+    const result = await parsePluginAvailabilityCollectionWritersClaimBatchV1(
+      claimWithLinkSchema({ ...input, title: 'second role' }), async () => {
+        observations.push(normalize.mock.calls.flatMap(([value]) =>
+          'title' in value && (value.title === 'first role' || value.title === 'second role') ? [value.title] : []));
+      }, { decodedJson: true },
+    );
+    expect(result?.claims).toHaveLength(1);
+    expect(observations).toContainEqual(['first role']);
+    await expect(parsePluginAvailabilityCollectionWritersClaimBatchV1(
+      claimWithLinkSchema(closed), async () => {}, { decodedJson: true },
+    )).resolves.toBeNull();
+  } finally {
+    normalize.mockRestore();
   }
 });
 
