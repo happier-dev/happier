@@ -110,6 +110,16 @@ describe('detectClaudeMcpServers', () => {
     expect(result.servers.map((s) => [s.name, s.source.path])).toEqual([['alpha', rootConfigPath]]);
   });
 
+  it('reports an absolute workspaceRoot without trailing separators', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'happier-claude-mcp-home-'));
+    const project = await mkdtemp(join(tmpdir(), 'happier-claude-mcp-project-'));
+    await writeFile(join(project, '.mcp.json'), JSON.stringify({ mcpServers: { docs: { command: 'node' } } }), 'utf8');
+
+    const result = await detectClaudeMcpServers({ directory: `${project}/`, env: { HOME: home } });
+
+    expect(result.servers.map((s) => s.source.workspaceRoot)).toEqual([project]);
+  });
+
   it('reads project scope servers from <directory>/.mcp.json', async () => {
     const home = await mkdtemp(join(tmpdir(), 'happier-claude-mcp-home-'));
     const project = await mkdtemp(join(tmpdir(), 'happier-claude-mcp-project-'));

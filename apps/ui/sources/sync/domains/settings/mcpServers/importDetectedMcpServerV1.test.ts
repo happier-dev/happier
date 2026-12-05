@@ -179,7 +179,7 @@ describe('buildImportedMcpServerFromDetectedV1', () => {
             remote: { url: 'http://localhost:1234/mcp', headers: [] },
             envKeys: [],
             enabled: null,
-            source: { kind: 'project', path: '/home/alice/.claude.json', workspaceRoot: '/work/repo' },
+            source: { kind: 'project', path: '/home/alice/.claude.json', workspaceRoot: '/work/repo/' },
         };
 
         const out = buildImportedMcpServerFromDetectedV1({

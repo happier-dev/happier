@@ -131,7 +131,9 @@ export async function detectClaudeMcpServers(params: Readonly<{
     const root = params.directory.trim();
     // Report the project explicitly: it can't be derived from the shared ~/.claude.json path, and
     // path-based inference misreads dot-prefixed project directories (e.g. /work/.proj/.mcp.json).
-    const project = (path: string, read: Candidate['read']): Candidate => ({ kind: 'project', path, read, workspaceRoot: root });
+    // Settings require an absolute, canonical workspace root (no relative input, no trailing separator).
+    const workspaceRoot = resolve(root);
+    const project = (path: string, read: Candidate['read']): Candidate => ({ kind: 'project', path, read, workspaceRoot });
     candidates.push(project(join(root, '.mcp.json'), readClaudeMcpServersFromSettingsJson));
     candidates.push(project(join(root, '.claude', 'settings.json'), readClaudeMcpServersFromSettingsJson));
     candidates.push(project(join(root, '.claude', 'settings.local.json'), readClaudeMcpServersFromSettingsJson));

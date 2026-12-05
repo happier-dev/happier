@@ -45,14 +45,20 @@ function inferWorkspaceRootFromDetectedProjectPath(sourcePath: string): string |
     return workspaceRoot || (normalized.startsWith('/') ? '/' : null);
 }
 
+// Same normalization as path inference, so both forms of one workspace compare equal.
+function normalizeExplicitWorkspaceRoot(raw: unknown): string {
+    if (typeof raw !== 'string') return '';
+    const normalized = raw.trim().replace(/\\/g, '/');
+    const stripped = normalized.replace(/\/+$/, '');
+    return stripped || (normalized.startsWith('/') ? '/' : '');
+}
+
 function buildBindingTargetFromDetected(params: Readonly<{
     detected: DetectedMcpServerV1;
     machineId: string;
 }>): McpServerBindingTargetV1 {
     if (params.detected.source.kind === 'project') {
-        const explicitRoot = typeof params.detected.source.workspaceRoot === 'string'
-            ? params.detected.source.workspaceRoot.trim()
-            : '';
+        const explicitRoot = normalizeExplicitWorkspaceRoot(params.detected.source.workspaceRoot);
         const workspaceRoot = explicitRoot || inferWorkspaceRootFromDetectedProjectPath(params.detected.source.path);
         if (workspaceRoot) {
             return { t: 'workspace', machineId: params.machineId, workspaceRoot };
