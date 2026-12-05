@@ -21,7 +21,7 @@ Root `AGENTS.md` "Product priorities" points here. These rules apply to every ch
 - User-initiated recovery (Retry, reconnect, foreground) must be able to supersede in-flight work promptly: reads keep cancellation through body completion, a superseded run's waits are cancellable, and an unbounded retry or backoff cycle never holds a fresh user-initiated attempt.
 - A performance optimization is incomplete if it regresses user-visible behavior, freshness, continuity, accessibility, responsive layout, platform behavior, or failure/recovery UX.
 
-## 1. Five invariants
+## 1. Six invariants
 
 A violation is a defect even when every correctness test passes.
 
@@ -30,6 +30,10 @@ A violation is a defect even when every correctness test passes.
 3. **Idle ≈ 0.** On a settled Home, server or daemon, nothing runs except **named liveness**: a presence heartbeat, a real deadline, an opted-in alert, each with its contract written beside it. Closed surfaces don't load. Never-presented tabs don't mount. Hidden documents don't animate.
 4. **Fix the producer; don't guard the consumer.** An equality guard, compare-before-publish, memo, cache, WeakMap reuse, digest, `setImmediate`/yield, coalescing timer, retry or slower interval is a **band-aid** unless the producer has been shown to emit only real changes. Fix the producer, then delete the guard. Yield only for fairness during real, necessary work outside held resources; never inside a DB transaction or lock, and never to mask cost. Usage's per-row yield inside a capture transaction lengthened transaction tenure (2026-11).
 5. **Bounds come from real boundaries.** Pool sizes, batch sizes, page sizes and limits are derived from an external contract: the DB `connection_limit`, Postgres's 32,767 bind parameters, a platform limit, a protocol budget. Never from host core count, a nearby number or a guess. Root `AGENTS.md` "Risk-weighted execution" owns the rules for any new limit.
+6. **Owned state, not re-reads and not ad-hoc caches.** Each Account, Machine or app-level fact (settings, features, profile, encryption mode, catalogs) is read once per process or app lifetime by its one canonical owner. It's kept current by server push or explicit change events and retired on sign-out, revocation and Account or Home switch. It's handed between processes, never re-fetched by each one.
+   - "Re-read before each action" is a mechanism that must name its reason. Live authorization belongs at its single decision point, not in every helper.
+   - Never add independent per-call-site caches, and never use a cache to hide a request that shouldn't exist. First ask whether the flow needs it at all; if not, refactor it away.
+   - Origin (2026-12-05): a Session birth made 27–52 currentness reads, about 60 settings-history row reads and about 12 features/profile reads, because each helper re-read "to be safe" and each process re-established context on its own.
 
 ## 2. Twenty-five patterns to check, with where each one bit us
 
