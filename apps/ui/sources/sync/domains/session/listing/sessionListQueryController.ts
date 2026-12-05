@@ -4,6 +4,7 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import type { SessionListFetchResult, fetchAndApplySessions } from '@/sync/engine/sessions/sessionSnapshot';
 import type { SessionListPageSource } from '@/sync/engine/sessions/sessionHttpCompat';
+import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { classifySessionListFailure, type SessionListQueryFailureReason } from './sessionListFailure';
 export type { SessionListQueryFailureReason } from './sessionListFailure';
 
@@ -441,8 +442,9 @@ export function createSessionListQueryHomeController(params: Readonly<{
         let promise: Promise<void> | undefined;
         promise = (async () => {
             try {
-                const coverage = complete && plan.source.kind === 'query' && plan.membership === 'rowOnly'
-                    && requestInput.query.accountFollowCandidates === true && isSessionListQueryRowPlaceable(requestInput.query)
+                const followCoverage = complete && plan.source.kind === 'query' && plan.membership === 'rowOnly'
+                    && requestInput.query.accountFollowCandidates === true && isSessionListQueryRowPlaceable(requestInput.query);
+                const coverage = followCoverage
                     ? await params.openCompleteQueryCoverage?.({
                         query: requestInput.query,
                         queryKey: requestQueryKey,
@@ -472,6 +474,10 @@ export function createSessionListQueryHomeController(params: Readonly<{
                 let readOrdinary = false;
                 let readAttention = false;
                 const pageLimit = requestedLimit ?? SESSION_LIST_PAGE_DEFAULT_LIMIT;
+                if (followCoverage) {
+                    syncPerformanceTelemetry.recordAppPhase('session-follow-coverage-miss');
+                    syncPerformanceTelemetry.recordAppPhase('session-follow-full-walk');
+                }
                 while (true) {
                     if (!isRequestCurrent(requestRevision, abortController.signal)) return;
                     const result = await params.fetchPage({

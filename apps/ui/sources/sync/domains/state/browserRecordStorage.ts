@@ -1,5 +1,6 @@
 /** Device-local large records. A successful write means the IndexedDB transaction committed. */
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import { usesVolatileBrowserStorage } from '@/sync/domains/state/persistenceStorage';
 
 const STORE = 'records';
 
@@ -222,6 +223,23 @@ function browserRecordPrefixRange(prefix: string): IDBKeyRange {
     }
     // The first binary key sorts immediately after the string key space.
     return IDBKeyRange.bound(prefix, new ArrayBuffer(0), false, true);
+}
+
+export async function deleteBrowserRecordsByPrefix(prefix: string): Promise<void> {
+    if (usesVolatileBrowserStorage()) {
+        for (const key of memoryRecords.keys()) {
+            if (key.startsWith(prefix)) memoryRecords.delete(key);
+        }
+        return;
+    }
+    const database = await openBrowserRecordDatabase();
+    return new Promise((resolve, reject) => {
+        const transaction = database.transaction(STORE, 'readwrite', { durability: 'strict' });
+        transaction.objectStore(STORE).delete(browserRecordPrefixRange(prefix));
+        transaction.oncomplete = () => resolve();
+        transaction.onabort = () => reject(transaction.error ?? new Error('Browser record deletion aborted.'));
+        transaction.onerror = () => reject(transaction.error);
+    });
 }
 
 export async function listBrowserRecords(prefix: string): Promise<Map<string, string>> {

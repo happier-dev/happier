@@ -18,6 +18,7 @@ import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { captureSessionListRetirementFence, wasSessionRetiredSinceFence } from '@/sync/store/domains/sessions';
 import { isSessionListQueryHomeCoverageComplete } from './sessionListHomeObservation';
 import { resolveSessionListQueryPresentation } from './sessionListIndexPresentation';
+import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 
 const QUERY_A: SessionListQueryV1 = {
     v: 1,
@@ -70,6 +71,36 @@ function result(
 }
 
 describe('SessionListQueryHomeController', () => {
+    it('marks a Follow coverage miss before the full fallback walk', async () => {
+        const observed: string[] = [];
+        const wasEnabled = syncPerformanceTelemetry.isEnabled();
+        syncPerformanceTelemetry.configure({ enabled: true });
+        const controller = createSessionListQueryHomeController({
+            serverId: 'home-a',
+            openCompleteQueryCoverage: async () => null,
+            fetchPage: async request => {
+                if (!request.cursor) {
+                    observed.push(...syncPerformanceTelemetry.snapshot().events.map(event => event.name));
+                    return result(['first'], { hasNext: true, nextCursor: 'next' });
+                }
+                return result(['last']);
+            },
+        });
+        try {
+            await controller.update({
+                query: { ...QUERY_ORDINARY, scope: 'all_accessible', includeAttention: false, accountFollowCandidates: true },
+                selected: true, supported: true, online: true, queryMembership: 'rowOnly', readMode: 'complete',
+            });
+            expect(observed.filter(name => name.startsWith('ui.app.phase.session-follow-'))).toEqual([
+                'ui.app.phase.session-follow-coverage-miss', 'ui.app.phase.session-follow-full-walk',
+            ]);
+            expect(controller.getSnapshot().addresses.map(address => address.sessionId)).toEqual(['first', 'last']);
+        } finally {
+            controller.dispose();
+            syncPerformanceTelemetry.configure({ enabled: wasEnabled });
+        }
+    });
+
     // P03 ORCH ruling 2026-12-01 10:50Z: a first view reads one candidate window; every further window is a demand
     // (scroll, Load more, Search older). Filling a page through sparse windows drained whole corpora at boot.
     it('reads one candidate window for a first view and the next window only on demand', async () => {

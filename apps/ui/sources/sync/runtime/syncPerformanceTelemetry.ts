@@ -1,5 +1,6 @@
 type AppPerformancePhase = 'js-start' | 'splash-hidden' | 'rows-committed' | 'session-content-painted'
-    | 'socket-connected' | 'sync-live' | 'app-background' | 'app-active';
+    | 'socket-connected' | 'sync-live' | 'app-background' | 'app-active'
+    | 'session-follow-coverage-miss' | 'session-follow-full-walk';
 
 export type SyncPerformanceTelemetryFields = Readonly<Record<string, unknown>>;
 

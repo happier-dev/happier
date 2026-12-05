@@ -304,9 +304,9 @@ import {
 import { loadProfile as loadPersistedProfile } from './domains/state/profilePersistence';
 import {
     clearWarmCacheAccountScope,
+    loadCoveredSessionListQueryWarmCacheEntry,
     loadMachineDisplayWarmCacheEntries,
     loadSessionListWarmCacheEntries,
-    loadSessionListQueryMembershipWarmCacheEntries,
     peekSessionListWarmCacheEntries,
     preparePluginUiProjectionWarmCacheEntries,
     resolveWarmCacheAccountScope,
@@ -8173,8 +8173,10 @@ class Sync {
         const requestOnHome = this.createAppliedTransportRequest(target);
         const request: ServerFetch = (path, init, options) => requestOnHome(path, { ...init, signal: input.signal }, options);
         const binding = resolveAuthCredentialsScopeKey(credentials);
-        const retained = input.restore ? loadSessionListQueryMembershipWarmCacheEntries(serverId, accountId)[input.queryKey] : null;
-        const fresh = await fetchCurrentChangesCursor({ credentials, request });
+        const [retained, fresh] = await Promise.all([
+            input.restore ? loadCoveredSessionListQueryWarmCacheEntry(serverId, accountId, input.queryKey) : undefined,
+            fetchCurrentChangesCursor({ credentials, request }),
+        ]);
         if (!isCurrent()) return null;
         if (fresh.status !== 'ok') {
             if (retained?.coverage?.binding === binding) throw new Error('Session query Changes frontier could not be read');
@@ -8246,8 +8248,8 @@ class Sync {
                             const nextCursor = cursor;
                             return { sessionIds, save: async () => {
                                 if (nextCursor !== coverage.cursor && isCurrent()) {
-                                    saveCoveredSessionListQueryWarmCacheEntry(serverId, accountId, input.queryKey,
-                                        { ...retained, coverage: { ...coverage, cursor: nextCursor } });
+                                    await saveCoveredSessionListQueryWarmCacheEntry(serverId, accountId, input.queryKey,
+                                        { ...retained, coverage: { ...coverage, cursor: nextCursor } }, isCurrent);
                                 }
                             } };
                         }
@@ -8256,7 +8258,7 @@ class Sync {
             }
         }
         if (input.restore && retained && !sessionIds) {
-            saveCoveredSessionListQueryWarmCacheEntry(serverId, accountId, input.queryKey, null);
+            await saveCoveredSessionListQueryWarmCacheEntry(serverId, accountId, input.queryKey, null, isCurrent);
         }
         if (!isCurrent()) return null;
         const checkpoint = cursor;
@@ -8272,9 +8274,9 @@ class Sync {
                 }
                 const projection = encryption ? { t: 'encrypted' as const, c: await encryption.encryptRaw(entries) }
                     : entries.every(row => row.encryptionMode === 'plain') ? { t: 'plain' as const, v: JSON.stringify(entries) } : null;
-                if (projection && isCurrent()) saveCoveredSessionListQueryWarmCacheEntry(serverId, accountId, input.queryKey, {
+                if (projection && isCurrent()) await saveCoveredSessionListQueryWarmCacheEntry(serverId, accountId, input.queryKey, {
                     serverId, sessionIds: [...ids], coverage: { binding, cursor: checkpoint, changesFloor: fresh.changesFloor, projection },
-                });
+                }, isCurrent);
             } catch {
                 log.log('[session-list] Complete query warm-cache projection could not be saved');
             }

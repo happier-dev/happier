@@ -8310,6 +8310,16 @@ Memory-only request identity and Agent target remain absent from persisted
 display. A rendered consumer that needs these private full-document facts must
 request them through the existing scoped readers rather than infer authority
 from a display leaf.
+
+In 0.3 development source, the Account Follow candidate cache stores its
+complete display projection, membership and Changes cursor as one Home- and
+Account-scoped record. On web this covered record uses the existing IndexedDB
+records store so it can exceed the Web Storage quota. Ordinary prepaint
+memberships still load synchronously, and native coverage uses encrypted MMKV.
+The existing envelope keeps E2EE projections encrypted and permits plaintext
+only when every row is plain. Credential removal and Account replacement retire
+the record. A missing or unreadable record, a Changes gap, or a changed pruning
+floor requires a complete candidate read before the client can save new coverage.
 Plain Sessions and Plain Accounts require no recipient-key collection: it settles
 `not_required` before any recipient key work and the editor renders no encryption row.
 An unavailable Account-owned layout-1 envelope can still lock a plain Session's

@@ -2,7 +2,9 @@ import { UsageSummaryCacheV1Schema, type UsageSummaryCacheV1 } from './usageSumm
 export { UsageSummaryCacheV1Schema, type UsageSummaryCacheV1 } from './usageSummaryCache';
 import { MMKV } from 'react-native-mmkv';
 import { ArtifactCoarseKindV1Schema } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { utf8ByteLength } from '@happier-dev/protocol/bugs/reports/utf8';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import { usesVolatileBrowserStorage } from '@/sync/domains/state/persistenceStorage';
 import { MachineKindFromLegacyProjectionSchema } from '@happier-dev/protocol/machines/machineKind';
 import { CompatibleLinkedExternalSessionV1Schema } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { parseSessionRuntimeActivityProjectionFields, SessionRuntimeActivityStateSchema, SessionRuntimeScheduledWakeSchema } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
@@ -35,6 +37,7 @@ import { AccountStatusV1Schema, HomeCapabilitiesV1Schema, HomeGovernanceSetupSta
 
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 import { prepareWarmCacheEncryptionKey, readResolvedWarmCacheEncryptionKey } from './warmCacheEncryptionKey';
+import { deleteBrowserRecord, deleteBrowserRecordsByPrefix, readBrowserRecord, updateBrowserRecords } from './browserRecordStorage';
 import { SESSION_CONTENT_AVAILABILITIES } from '@/sync/domains/session/encryptedContentAvailability';
 import { MachineLockedReasonSchema } from './storageTypes';
 import { homeAccountCredentialScope, subscribeHomeCredentialMutations } from '@/auth/storage/tokenStorage';
@@ -313,12 +316,21 @@ subscribeHomeCredentialMutations(event => {
         const next = homeAccountCredentialScope(event.serverId, event.credentials?.token);
         if (previous && next && previous.accountId !== next.accountId) {
             const key = buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, previous.serverId, previous.accountId);
-            if (key) forgetScopedRecord(key);
+            if (key) {
+                forgetScopedRecord(key);
+                if (isWebRuntime() && !usesVolatileBrowserStorage()) {
+                    void deleteBrowserRecord(key).catch(() => warnBrowserFollowCoverageFailure('delete'));
+                }
+            }
         }
         return;
     }
     const prefixes = [ARTIFACT_INVENTORY_WARM_CACHE_PREFIX, SESSION_LIST_QUERY_WARM_CACHE_PREFIX]
         .map(prefix => `${prefix}:${event.serverId}:`);
+    if (isWebRuntime() && !usesVolatileBrowserStorage()) {
+        void deleteBrowserRecordsByPrefix(`${SESSION_LIST_QUERY_WARM_CACHE_PREFIX}:${event.serverId}:`)
+            .catch(() => warnBrowserFollowCoverageFailure('delete'));
+    }
     const storage = getWarmCacheStorage();
     const storedKeys = attemptWarmCacheStorage('enumerate', () => storage?.getAllKeys() ?? []);
     const keys = new Set([...warmCacheSavedValueByKey.keys(), ...(storedKeys.ok ? storedKeys.value : [])]);
@@ -904,7 +916,10 @@ function persistScopedRecord<T extends Record<string, unknown>>(key: string | nu
         // An atomic rejected replacement leaves the older (potentially origin-filling) cache on
         // disk. Release only this derived record so it cannot crowd out settings, drafts or cursors.
         // The complete latest projection remains in memory above; no size/count cap or retry is needed.
-        attemptWarmCacheStorage('delete', () => storage.delete(key));
+        const retired = attemptWarmCacheStorage('delete', () => storage.delete(key));
+        console.warn('[warm-cache] Derived record exceeded storage quota.', {
+            recordKey: key.split(':', 1)[0], bytes: utf8ByteLength(encoded.value), retired: retired.ok,
+        });
     }
 }
 
@@ -954,15 +969,71 @@ export function saveSessionListQueryMembershipWarmCacheEntries(
     entries: Record<string, SessionListQueryMembershipCacheEntryV1>,
 ): void {
     const key = buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, serverId, accountId);
+    if (isWebRuntime()) {
+        saveScopedRecord(key, entries);
+        return;
+    }
     const previous = loadSessionListQueryMembershipWarmCacheEntries(serverId, accountId);
     const covered = Object.fromEntries(Object.entries(previous).filter(([, entry]) => entry.coverage));
     saveScopedRecord(key, { ...entries, ...covered });
 }
 
-export function saveCoveredSessionListQueryWarmCacheEntry(
-    serverId: string, accountId: string, queryKey: string, entry: SessionListQueryMembershipCacheEntryV1 | null,
-): void {
+function warnBrowserFollowCoverageFailure(operation: 'read' | 'write' | 'delete', attemptedRecord?: string): void {
+    console.warn('[warm-cache] Browser Follow coverage unavailable.', {
+        recordKey: SESSION_LIST_QUERY_WARM_CACHE_PREFIX, operation,
+        ...(attemptedRecord !== undefined ? { bytes: utf8ByteLength(attemptedRecord) } : {}),
+    });
+}
+
+function parseBrowserFollowCoverage(raw: string | undefined): Record<string, SessionListQueryMembershipCacheEntryV1> {
+    if (raw === undefined) return {};
+    return createStoredReadSchema(SessionListQueryMembershipCacheEntriesSchema).parse(JSON.parse(raw));
+}
+
+export async function loadCoveredSessionListQueryWarmCacheEntry(
+    serverId: string, accountId: string, queryKey: string,
+): Promise<SessionListQueryMembershipCacheEntryV1 | undefined> {
+    if (!isWebRuntime()) return loadSessionListQueryMembershipWarmCacheEntries(serverId, accountId)[queryKey];
     const key = buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, serverId, accountId);
+    if (!key || usesVolatileBrowserStorage()) return undefined;
+    try {
+        return parseBrowserFollowCoverage(await readBrowserRecord(key))[queryKey];
+    } catch {
+        warnBrowserFollowCoverageFailure('read');
+        return undefined;
+    }
+}
+
+export async function saveCoveredSessionListQueryWarmCacheEntry(
+    serverId: string, accountId: string, queryKey: string, entry: SessionListQueryMembershipCacheEntryV1 | null,
+    isCurrent: () => boolean,
+): Promise<void> {
+    const key = buildScopedKey(SESSION_LIST_QUERY_WARM_CACHE_PREFIX, serverId, accountId);
+    if (!key || usesVolatileBrowserStorage() || !isCurrent()) return;
+    if (isWebRuntime()) {
+        let attemptedRecord: string | undefined;
+        try {
+            await updateBrowserRecords([key], current => {
+                // Credential retirement may have queued deletion while the database was opening.
+                if (!isCurrent()) return { values: new Map(), result: undefined };
+                const raw = current.get(key);
+                let entries: Record<string, SessionListQueryMembershipCacheEntryV1>;
+                try {
+                    entries = parseBrowserFollowCoverage(raw);
+                } catch {
+                    // This is a derived projection. A complete replacement can recover it.
+                    entries = {};
+                }
+                if (entry) entries[queryKey] = entry;
+                else delete entries[queryKey];
+                attemptedRecord = hasAnyOwnEntries(entries) ? JSON.stringify(entries) : undefined;
+                return { values: attemptedRecord === raw ? new Map() : new Map([[key, attemptedRecord]]), result: undefined };
+            });
+        } catch {
+            warnBrowserFollowCoverageFailure('write', attemptedRecord);
+        }
+        return;
+    }
     const entries = { ...loadSessionListQueryMembershipWarmCacheEntries(serverId, accountId) };
     if (entry) entries[queryKey] = entry;
     else delete entries[queryKey];
