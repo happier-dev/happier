@@ -140,6 +140,23 @@ async function expectStoredCredentials(serverUrl: string, credentials: AuthCrede
 }
 
 describe('resolveBootCredentials', () => {
+    it.each([
+        '2026-12-05T11-43-17-542Z-dbw-desktop-b3a7c904-f2-console',
+        '2026-12-05T11-43-17-542Z-dbw-desktop-b3a7c904-f6-statement-console',
+    ])('reads DBW browser fixture credentials with storage scope %s', async (storageScope) => {
+        const { buildCredentialsAuthBootstrapStorageSnapshot } = await import('../../../../packages/tests/src/testkit/uiE2e/buildAuthBootstrapStorageSnapshot');
+        // The F6 fixture passes the complete run id plus its case name to Metro.
+        vi.stubEnv('EXPO_PUBLIC_HAPPY_STORAGE_SCOPE', storageScope);
+        const serverUrl = 'http://127.0.0.1:53288';
+        const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'dbw-account' })).toString('base64url')}.signature`, secret: legacySecret };
+        const snapshot = buildCredentialsAuthBootstrapStorageSnapshot({ serverUrl, credentials,
+            serverIdentityId: 'srv_dbw_boot', storageScope });
+        for (const [key, value] of Object.entries(snapshot.localStorage)) runtime.backend.setItem(key, value);
+        for (const [key, value] of Object.entries(snapshot.sessionStorage)) runtime.sessionStorage.setItem(key, value);
+        resetServerProfilesRuntimeForTests();
+        stubWebRuntime(`http://localhost:19364/terminal/connect#key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&server=${encodeURIComponent(serverUrl)}`);
+        expect(await resolveBootCredentials('web')).toEqual(credentials);
+    });
     it('preserves the exact Home, Account and SCM review when a destination Session is retargeted', async () => {
         const { desktopSessionTargetForDestination } = await import('@/desktop/window/appWindowBoot');
         const target = { kind: 'session', params: { id: 'next-session', serverId: 'other-home',
