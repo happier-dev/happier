@@ -1055,6 +1055,7 @@ export const english = {
             approvalPending: 'Waiting for approval. Your changes are kept until it is decided.',
             approvalDeclined: 'That request was not approved, so nothing changed.',
             sessionDeniedTitle: 'A shared credential refused this request',
+            unnamedCredential: 'a Team credential',
             sharedByYou: 'Shared by you',
             providedByTeams: 'Provided by Teams',
             sharedWithYou: 'Shared with you',

@@ -18182,6 +18182,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             approvalPending: '正在等待审批。在作出决定前会保留更改。',
             approvalDeclined: '该请求未获批准，因此没有任何更改。',
             sessionDeniedTitle: '共享凭据拒绝了此请求',
+            unnamedCredential: '一项团队凭据',
             sharedByYou: '\u7531\u4f60\u5171\u4eab',
             providedByTeams: '\u7531\u56e2\u961f\u63d0\u4f9b',
             sharedWithYou: '\u4e0e\u4f60\u5171\u4eab',

@@ -109,6 +109,13 @@ describe('closed startup-failure recovery copy', () => {
         }));
         expect(presented.summary).toBe(t('session.startFailure.teamCredentialBinding.access_removed'));
     });
+    it('explains an archived Team credential from the signed history reasonCode without a binding projection', () => {
+        // TURN-CAUSE-LIVE-1204/pi-archive-source-ready-28d-cont3.log:39.
+        const archived = issue({ code: 'team_credential', source: 'team_credential',
+            teamCredential: { v: 1, resourceId: 'archived-resource', reasonCode: 'access_removed' },
+            failureCause: { phase: 'turn', failureReason: 'unknown', providerErrorCode: 'access_removed' } });
+        expect(presentSessionRuntimeIssue(archived).summary).toBe(t('session.startFailure.teamCredentialBinding.access_removed'));
+    });
 
     it('shows the requester the conflicting effort sets on a refused Team Session start', () => {
         const code = 'reasoning_effort_not_allowed';

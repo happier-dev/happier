@@ -7650,6 +7650,8 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             },
           },
           startFailure: {
+            sendAgain: '重新傳送',
+            editAndResend: '編輯並重新傳送',
             defaultAccountsUnavailable: '無法載入預設帳戶',
             agentSignInUnavailable: '無法確定代理程式登入狀態',
             phase: { authentication: '無法登入', client_start: '無法啟動代理程式', thread_open: '無法開啟對話', turn_start: '無法開始本輪', turn: '無法完成本輪' , workspace: "無法準備工作區" },

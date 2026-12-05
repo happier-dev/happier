@@ -65,6 +65,7 @@ import { TranscriptEventRow, TranscriptFailureNotice, TranscriptFollowSourceNoti
 import { projectWorkerCardDelivery } from '@/components/sessions/transcript/events/followWorkerCardDelivery';
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
 import { isRuntimeIssueMessageMeta, readRuntimeIssueMessageMeta } from '@/components/sessions/transcript/events/runtimeIssueMessage';
+import { TurnFailureRecovery } from '@/components/sessions/transcript/events/TurnFailureRecovery';
 import { TeamCredentialDenialRecovery } from '@/components/sessions/transcript/events/TeamCredentialDenialRecovery';
 import { AgentAuthRequiredRecovery } from '@/components/sessions/transcript/events/AgentAuthRequiredRecovery';
 import { isRuntimeIssueStatedByStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
@@ -893,7 +894,7 @@ function TranscriptTextNoticeRow(props: Readonly<{
   const runtimeIssue = props.tone === 'failure' && props.message.kind === 'agent-text' ? readRuntimeIssueMessageMeta(props.message.meta) : null;
   const recovery = runtimeIssue?.source === 'team_credential'
     ? <TeamCredentialDenialRecovery issue={runtimeIssue} address={sessionAddress} />
-    : runtimeIssue?.source === 'auth_error' ? <AgentAuthRequiredRecovery issue={runtimeIssue} /> : null;
+    : runtimeIssue?.source === 'auth_error' ? <AgentAuthRequiredRecovery issue={runtimeIssue} /> : runtimeIssue?.failureCause?.phase === 'turn' ? <TurnFailureRecovery issue={runtimeIssue} address={sessionAddress} /> : null;
   // A start failure is said once, by the composer notice (with its action and Details) while it stands;
   // the row reads as history once the Session recovers.
   const statedByStartFailureNotice = useSessionSelector(props.sessionId, props.serverId, (session) => (

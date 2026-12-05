@@ -9457,6 +9457,8 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       },
     },
     startFailure: {
+      sendAgain: 'Invia di nuovo',
+      editAndResend: 'Modifica e invia di nuovo',
     defaultAccountsUnavailable: "Account predefiniti non caricati",
     agentSignInUnavailable: "Accesso all’agente non disponibile",
     phase: {"authentication": "Impossibile accedere", "client_start": "Impossibile avviare l’agente", "thread_open": "Impossibile aprire la conversazione", "turn_start": "Impossibile avviare il turno", "turn": "Impossibile completare il turno", workspace: "Impossibile preparare lo spazio di lavoro" },

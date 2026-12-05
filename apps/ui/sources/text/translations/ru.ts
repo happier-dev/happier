@@ -9691,6 +9691,8 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       },
     },
     startFailure: {
+      sendAgain: 'Отправить снова',
+      editAndResend: 'Изменить и отправить снова',
     defaultAccountsUnavailable: "Не удалось загрузить аккаунты",
     agentSignInUnavailable: "Вход агента недоступен",
     phase: {"authentication": "Не удалось войти", "client_start": "Не удалось запустить агента", "thread_open": "Не удалось открыть разговор", "turn_start": "Не удалось начать ход", "turn": "Не удалось завершить ход", workspace: "Не удалось подготовить рабочую область" },

@@ -9068,6 +9068,8 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       },
     },
     startFailure: {
+      sendAgain: 'Wyślij ponownie',
+      editAndResend: 'Edytuj i wyślij ponownie',
     defaultAccountsUnavailable: "Nie wczytano kont domyślnych",
     agentSignInUnavailable: "Logowanie agenta niedostępne",
     phase: {"authentication": "Nie udało się zalogować", "client_start": "Nie udało się uruchomić agenta", "thread_open": "Nie udało się otworzyć rozmowy", "turn_start": "Nie udało się rozpocząć tury", "turn": "Nie udało się ukończyć tury", workspace: "Nie udało się przygotować obszaru roboczego" },

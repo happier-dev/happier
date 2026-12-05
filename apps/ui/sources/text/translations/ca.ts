@@ -8542,6 +8542,8 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
           },
         },
         startFailure: {
+          sendAgain: 'Torna a enviar',
+          editAndResend: 'Edita i torna a enviar',
     defaultAccountsUnavailable: "Comptes per defecte no carregats",
     agentSignInUnavailable: "Accés a l’agent no disponible",
     phase: {"authentication": "No s’ha pogut iniciar la sessió", "client_start": "No s’ha pogut iniciar l’agent", "thread_open": "No s’ha pogut obrir la conversa", "turn_start": "No s’ha pogut iniciar el torn", "turn": "No s’ha pogut completar el torn", workspace: "No s’ha pogut preparar l’espai de treball" },

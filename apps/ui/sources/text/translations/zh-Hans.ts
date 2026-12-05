@@ -8915,6 +8915,8 @@ export const zhHans: TranslationStructure = {
       },
     },
     startFailure: {
+      sendAgain: '重新发送',
+      editAndResend: '编辑并重新发送',
     defaultAccountsUnavailable: "无法加载默认账户",
     agentSignInUnavailable: "无法确定智能体登录状态",
     phase: {"authentication": "无法登录", "client_start": "无法启动智能体", "thread_open": "无法打开对话", "turn_start": "无法开始本轮", "turn": "无法完成本轮", workspace: "无法准备工作区" },

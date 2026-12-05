@@ -18242,6 +18242,7 @@ const spanish: TeamsTranslationRoot = {
             approvalPending: 'Esperando aprobación. Los cambios se conservan hasta que se decida.',
             approvalDeclined: 'Esa solicitud no se aprobó, así que no cambió nada.',
             sessionDeniedTitle: 'Una credencial compartida rechazó esta solicitud',
+            unnamedCredential: 'una credencial de equipo',
             sharedByYou: 'Compartido por ti',
             providedByTeams: 'Proporcionado por equipos',
             sharedWithYou: 'Compartido contigo',

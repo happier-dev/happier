@@ -9250,6 +9250,8 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
           },
         },
         startFailure: {
+          sendAgain: 'Erneut senden',
+          editAndResend: 'Bearbeiten und erneut senden',
     defaultAccountsUnavailable: "Standardkonten nicht geladen",
     agentSignInUnavailable: "Agent-Anmeldung nicht verfügbar",
     phase: {"authentication": "Anmeldung fehlgeschlagen", "client_start": "Agent konnte nicht gestartet werden", "thread_open": "Unterhaltung konnte nicht geöffnet werden", "turn_start": "Durchgang konnte nicht gestartet werden", "turn": "Durchgang konnte nicht abgeschlossen werden", workspace: "Der Arbeitsbereich konnte nicht vorbereitet werden" },

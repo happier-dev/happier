@@ -9537,6 +9537,8 @@ localTailscale: {
       },
     },
     startFailure: {
+      sendAgain: '再送信',
+      editAndResend: '編集して再送信',
     defaultAccountsUnavailable: "既定のアカウントを読み込めませんでした",
     agentSignInUnavailable: "エージェントのサインインを確認できませんでした",
     phase: {"authentication": "サインインできませんでした", "client_start": "エージェントを起動できませんでした", "thread_open": "会話を開けませんでした", "turn_start": "ターンを開始できませんでした", "turn": "ターンを完了できませんでした", workspace: "ワークスペースを準備できませんでした" },

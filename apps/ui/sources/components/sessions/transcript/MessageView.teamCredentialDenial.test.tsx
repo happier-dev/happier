@@ -46,8 +46,8 @@ vi.mock('@expo/vector-icons', async () => {
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 await import('./MessageView');
-const { applyTeamCredentialResourceCatalog, resetTeamsSnapshotsForTests } =
-  await import('@/sync/store/teams/teamsSnapshots');
+const teamsSnapshots = await import('@/sync/store/teams/teamsSnapshots');
+const { applyTeamCredentialResourceCatalog, resetTeamsSnapshotsForTests } = teamsSnapshots;
 const { registerSessionComposerPresentationTarget } =
   await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
 const { SESSION_MODEL_PICKER_CHIP_KEY } =
@@ -183,6 +183,22 @@ function mountComposer(offered: boolean) {
 }
 
 describe('MessageView Team credential denial row', () => {
+  it('names an archived credential neutrally when the label owner has no authorized name', async () => {
+    seedCatalog(viewers['read-only'].accountId);
+    // Instrument the real owner without replacing it: withdrawal must perform zero catalog reads.
+    const catalogReads = vi.spyOn(teamsSnapshots, 'readTeamCredentialResourceCatalogs');
+    const meta = { ...teamIssueMeta, runtimeIssueV1: { ...teamIssueMeta.runtimeIssueV1,
+      teamCredential: { v: 1, resourceId: RESOURCE_ID, reasonCode: 'access_removed' },
+      failureCause: { phase: 'turn', failureReason: 'unknown', providerErrorCode: 'access_removed' },
+    } };
+    const screen = await renderRow(projectFailure(meta), 'read-only');
+    expect(screen.getTextContent()).toMatch(/session\.startFailure\.teamCredentialBinding\.access_removed/i);
+    expect(screen.getTextContent()).toContain('teams.credentials.unnamedCredential');
+    expect(screen.getTextContent()).not.toContain(RESOURCE_ID);
+    expect(screen.getTextContent()).not.toContain(CREDENTIAL_NAME);
+    expect(catalogReads).not.toHaveBeenCalled();
+    expect(screen.findByTestId(RECOVERY)).toBeNull();
+  });
   beforeEach(() => resetTeamsSnapshotsForTests());
   afterEach(() => {
     resetTeamsSnapshotsForTests();

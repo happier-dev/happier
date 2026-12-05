@@ -10227,6 +10227,8 @@ const enSession = {
     },
   },
   startFailure: {
+    sendAgain: 'Send again',
+    editAndResend: 'Edit and resend',
     defaultAccountsUnavailable: "Couldn’t load default accounts",
     agentSignInUnavailable: "Couldn’t resolve agent sign-in",
     phase: {"authentication": "Couldn’t sign in", "client_start": "Couldn’t start the agent", "thread_open": "Couldn’t open the conversation", "turn_start": "Couldn’t start the turn", "turn": "Couldn’t complete the turn", workspace: "Couldn’t prepare the workspace" },

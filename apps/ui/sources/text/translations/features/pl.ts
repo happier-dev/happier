@@ -18334,6 +18334,7 @@ const polish: TeamsTranslationRoot = {
             approvalPending: 'Czekamy na zatwierdzenie. Zmiany są zachowane do czasu decyzji.',
             approvalDeclined: 'Ta prośba nie została zatwierdzona, więc nic się nie zmieniło.',
             sessionDeniedTitle: 'Współdzielone poświadczenie odrzuciło to żądanie',
+            unnamedCredential: 'dane uwierzytelniające zespołu',
             sharedByYou: 'Udost\u0119pnione przez Ciebie',
             providedByTeams: 'Dostarczone przez zespo\u0142y',
             sharedWithYou: 'Udost\u0119pnione Tobie',

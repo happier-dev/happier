@@ -147,6 +147,9 @@ function resolveSessionStartupFailureCause(
     }
     const reconnect = teamCredentialReconnectPresentation(code);
     if (reconnect) return reconnect.message;
+    if (issue?.teamCredential?.reasonCode === 'access_removed') {
+        return presentSessionTeamCredentialBindingRejection(issue.teamCredential.reasonCode);
+    }
     if (code === 'update_required') return resourceStateLabel('update_required');
     if (code === 'ACP_CATALOG_UNAVAILABLE') return t('settings.acpCatalogUnavailable');
     if (code === 'machine_target_not_current') return t('session.startFailure.cause.admission_unavailable');

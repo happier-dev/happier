@@ -18338,6 +18338,7 @@ const russian: TeamsTranslationRoot = {
             approvalPending: 'Ожидаем подтверждения. Изменения сохранятся до решения.',
             approvalDeclined: 'Запрос не подтвердили, поэтому ничего не изменилось.',
             sessionDeniedTitle: 'Общие учётные данные отклонили этот запрос',
+            unnamedCredential: 'учётные данные команды',
             sharedByYou: '\u041e\u0442\u043a\u0440\u044b\u0442\u043e \u0432\u0430\u043c\u0438',
             providedByTeams: '\u041f\u0440\u0435\u0434\u043e\u0441\u0442\u0430\u0432\u043b\u0435\u043d\u043e \u043a\u043e\u043c\u0430\u043d\u0434\u0430\u043c\u0438',
             sharedWithYou: '\u0414\u043e\u0441\u0442\u0443\u043f\u043d\u043e \u0432\u0430\u043c',

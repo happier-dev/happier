@@ -9068,6 +9068,8 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       },
     },
     startFailure: {
+      sendAgain: 'Renvoyer',
+      editAndResend: 'Modifier et renvoyer',
     defaultAccountsUnavailable: "Comptes par défaut indisponibles",
     agentSignInUnavailable: "Connexion à l’agent indisponible",
     phase: {"authentication": "Impossible de se connecter", "client_start": "Impossible de démarrer l’agent", "thread_open": "Impossible d’ouvrir la conversation", "turn_start": "Impossible de démarrer le tour", "turn": "Impossible de terminer le tour", workspace: "Impossible de préparer l’espace de travail" },

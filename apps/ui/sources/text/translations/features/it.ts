@@ -18306,6 +18306,7 @@ const italian: TeamsTranslationRoot = {
             approvalPending: 'In attesa di approvazione. Le modifiche restano salvate fino alla decisione.',
             approvalDeclined: 'La richiesta non è stata approvata, quindi non è cambiato nulla.',
             sessionDeniedTitle: 'Una credenziale condivisa ha rifiutato questa richiesta',
+            unnamedCredential: 'una credenziale del team',
             sharedByYou: 'Condivisa da te',
             providedByTeams: 'Fornito dai team',
             sharedWithYou: 'Condiviso con te',

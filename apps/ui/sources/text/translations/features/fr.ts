@@ -18363,6 +18363,7 @@ const french: TeamsTranslationRoot = {
             approvalPending: 'En attente d’approbation. Les modifications sont conservées jusqu’à la décision.',
             approvalDeclined: 'Cette demande n’a pas été approuvée, donc rien n’a changé.',
             sessionDeniedTitle: 'Un identifiant partagé a refusé cette requête',
+            unnamedCredential: 'un identifiant d’équipe',
             sharedByYou: 'Partag\u00e9 par toi',
             providedByTeams: 'Fourni par les \u00e9quipes',
             sharedWithYou: 'Partag\u00e9 avec toi',

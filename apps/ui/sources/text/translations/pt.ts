@@ -9334,6 +9334,8 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       },
     },
     startFailure: {
+      sendAgain: 'Enviar novamente',
+      editAndResend: 'Editar e reenviar',
     defaultAccountsUnavailable: "Contas padrão não carregadas",
     agentSignInUnavailable: "Login do agente indisponível",
     phase: {"authentication": "Não foi possível iniciar sessão", "client_start": "Não foi possível iniciar o agente", "thread_open": "Não foi possível abrir a conversa", "turn_start": "Não foi possível iniciar o turno", "turn": "Não foi possível concluir o turno", workspace: "Não foi possível preparar o espaço de trabalho" },

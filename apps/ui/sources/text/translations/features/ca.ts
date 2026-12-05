@@ -18320,6 +18320,7 @@ const catalan: TeamsTranslationRoot = {
             approvalPending: 'A l’espera d’aprovació. Els canvis es conserven fins que es decideixi.',
             approvalDeclined: 'Aquesta sol·licitud no s’ha aprovat, així que no ha canviat res.',
             sessionDeniedTitle: 'Una credencial compartida ha rebutjat aquesta sol·licitud',
+            unnamedCredential: 'una credencial d’equip',
             sharedByYou: 'Compartida per tu',
             providedByTeams: 'Proporcionat pels equips',
             sharedWithYou: 'Compartit amb tu',

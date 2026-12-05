@@ -20,6 +20,11 @@ function issue(overrides: Partial<SessionRuntimeIssueV1>): SessionRuntimeIssueV1
 }
 
 describe('resolveSessionStartFailureNotice', () => {
+    it('leaves a failed accepted turn to its transcript recovery even when the cause is known', () => {
+        const failed = issue({ code: 'provider_model_not_found',
+            failureCause: { phase: 'turn', failureReason: 'unknown', providerErrorCode: 'model_not_found' } });
+        expect(resolveSessionStartFailureNotice({ issue: failed, sessionActive: false })).toBeNull();
+    });
     const appliedProviderBinding = {
         connectionId: 'pc_work',
         displaySnapshot: { providerName: 'Gateway', connectionName: 'Work', connectionRole: 'named', connectionDisplayNameMode: 'custom' },

@@ -9228,6 +9228,8 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       },
     },
     startFailure: {
+      sendAgain: 'Enviar de nuevo',
+      editAndResend: 'Editar y reenviar',
     defaultAccountsUnavailable: "Cuentas predeterminadas sin cargar",
     agentSignInUnavailable: "Acceso al agente no disponible",
     phase: {"authentication": "No se pudo iniciar sesión", "client_start": "No se pudo iniciar el agente", "thread_open": "No se pudo abrir la conversación", "turn_start": "No se pudo iniciar el turno", "turn": "No se pudo completar el turno", workspace: "No se pudo preparar el espacio de trabajo" },

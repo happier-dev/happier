@@ -18118,6 +18118,7 @@ const german: TeamsTranslationRoot = {
             approvalPending: 'Warten auf Freigabe. Die Änderungen bleiben erhalten, bis entschieden ist.',
             approvalDeclined: 'Diese Anfrage wurde nicht freigegeben, es hat sich also nichts geändert.',
             sessionDeniedTitle: 'Geteilte Zugangsdaten haben diese Anfrage abgelehnt',
+            unnamedCredential: 'ein Team-Zugang',
             sharedByYou: 'Von dir geteilt',
             providedByTeams: 'Von Teams bereitgestellt',
             sharedWithYou: 'Mit dir geteilt',

@@ -58,6 +58,55 @@ function projectPersistedRows(rows: readonly Readonly<{ id: string; data: Record
 const runtimeMeta = { source: 'runtime', runtimeIssueCode: 'acp_turn_failed', runtimeIssueSource: 'agent_session_error' };
 
 describe('MessageView runtime failure rows', () => {
+    it.each([
+        ['opencode_provider_session_error', 'model_not_found'],
+        ['codex_request_failed', 'permission_denied'],
+        ['agent_session_error', 'permission_denied'],
+    ])('recovers the committed input for %s only on an explicit action', async (code, providerErrorCode) => {
+        const { MessageView } = await import('./MessageView');
+        const { registerSessionComposerPresentationTarget } = await import('../presentation/sessionComposerPresentationTargets');
+        const { SESSION_MODEL_PICKER_CHIP_KEY } = await import('../presentation/useSessionModelPickerEntry');
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', code, source: 'agent_session_error',
+            occurredAt: 1_000, failureCause: { phase: 'turn', failureReason: 'unknown', providerErrorCode } } as const;
+        const failure = projectPersistedRows([{ id: 'failure', data: { type: 'message', message: 'Provider failed' },
+            meta: { source: 'runtime', runtimeIssueV1: issue } }])[0]!;
+        const input: Message = { kind: 'user-text', id: 'committed', seq: 1, localId: 'original', createdAt: 1,
+            text: 'Keep my exact committed input' };
+        const queued: Message = { ...input, id: 'queued', seq: 2, localId: 'later', text: 'A different queued input' };
+        const source = { ...createTestSessionTranscriptSource({ sessionId: 's1', serverId: 'home-a', messages: [input, queued, failure],
+            interaction: { canSendMessages: true, canApprovePermissions: true } }),
+            useSessionTurns: () => [{ turnId: 'accepted', status: 'failed' as const, startedAt: 1, updatedAt: 1_000,
+                lastRuntimeIssue: issue, transcriptAnchors: { startUserMessageSeq: 1, userMessageSeqs: [1] } }],
+        };
+        let draft = '';
+        const submitted: string[] = [];
+        const openActionChip = vi.fn(() => true);
+        const unregister = registerSessionComposerPresentationTarget({ serverId: 'home-a', sessionId: 's1' }, {
+            readRevision: () => 0, replace: text => { draft = text; return 1; },
+            // The mounted input is the UI boundary; its real submission owner is unchanged.
+            submitDraft: async () => { submitted.push(draft); draft = ''; return { ok: true, result: {} }; },
+            openActionChip, hasActionChip: key => key === SESSION_MODEL_PICKER_CHIP_KEY,
+        });
+        try {
+            const screen = await renderScreen(<MessageView message={failure} metadata={null} sessionId="s1" serverId="home-a" />, source);
+            expect(draft).toBe('');
+            const modelNotFound = providerErrorCode === 'model_not_found';
+            const changeModel = screen.findAllByType(RoundButton).find(button => button.props.testID === 'transcript-turn-failure-change-model');
+            expect(changeModel?.props.display).toBe(modelNotFound ? 'default' : undefined);
+            expect(screen.findAllByType(RoundButton).find(button => button.props.testID === 'transcript-turn-failure-retry')?.props.display).toBe(modelNotFound ? 'secondary' : 'default');
+            if (modelNotFound) {
+                await screen.pressByTestIdAsync('transcript-turn-failure-change-model');
+                expect(openActionChip).toHaveBeenCalledWith(SESSION_MODEL_PICKER_CHIP_KEY, undefined);
+            }
+            await screen.pressByTestIdAsync('transcript-turn-failure-edit');
+            expect(draft).toBe(input.text);
+            await screen.pressByTestIdAsync('transcript-turn-failure-retry');
+            expect(submitted).toEqual([input.text]);
+            expect(draft).toBe('');
+            expect(screen.findByTestId('transcript-event-runtime-issue')).not.toBeNull();
+        } finally { await act(() => unregister()); }
+    });
     afterEach(async () => {
         await act(() => clearTranscriptJumpHighlight());
         vi.useRealTimers();

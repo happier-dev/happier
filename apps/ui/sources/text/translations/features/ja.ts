@@ -18242,6 +18242,7 @@ const japanese: TeamsTranslationRoot = {
             approvalPending: '承認待ちです。決定されるまで変更は保持されます。',
             approvalDeclined: 'このリクエストは承認されなかったため、何も変更されていません。',
             sessionDeniedTitle: '共有認証情報がこのリクエストを拒否しました',
+            unnamedCredential: 'チームの認証情報',
             sharedByYou: '\u3042\u306a\u305f\u304c\u5171\u6709',
             providedByTeams: '\u30c1\u30fc\u30e0\u304b\u3089\u63d0\u4f9b',
             sharedWithYou: '\u3042\u306a\u305f\u3068\u5171\u6709',

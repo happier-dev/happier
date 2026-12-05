@@ -37,6 +37,7 @@ export function resolveSessionStartFailureNotice(input: Readonly<{
 }>): SessionStartFailureNotice | null {
     const { issue } = input;
     if (input.sessionActive || !issue || issue.scope !== 'primary_session' || issue.status !== 'failed') return null;
+    if (issue.failureCause?.phase === 'turn') return null;
     const queuedStepKey = input.queuedInputDeliverable ? QUEUED_INPUT_CAUSE_KEYS[issue.code] : undefined;
     const message = queuedStepKey ? t(queuedStepKey)
         : presentSessionStartupFailureRecovery([issue.code])?.message ?? presentSessionStartupFailureCause(issue.code, issue);
