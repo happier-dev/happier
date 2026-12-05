@@ -12453,12 +12453,15 @@ distinct sample counts and exclusion reasons. A summary-only read leaves these
 unrequested exact facts `not_loaded`; it never substitutes endpoint estimates.
 No migration, new store, wire epoch or predecessor adapter is added.
 
-Unreleased 0.3 Usage can read day summaries for already addressed provider
-accounts with one Account-authenticated POST to
+Unreleased 0.3 Usage can read day summaries for the selected provider accounts
+with one Account-authenticated POST to
 `/v4/connect/qualified/provider-account-usage/day-summaries/read-batch`.
-Results follow request order and carry each record's summary content and
-coverage or its typed refusal. Newly resolved addresses, standalone reads and
-producer callers use the singleton read. Usage can send selected sources in one POST to
+Indexed NDJSON frames publish each source resolution, summary coverage and
+eligible initial exact projection as they resolve. A known record's projection
+read follows its coverage read and carries the same validator as the singleton.
+The client still opens protected coverage and selects the required history.
+Reads against held validators, changed records, raw suffixes, standalone reads
+and producer callers use the existing singleton routes. Usage can send selected sources in one POST to
 `/v2/pending/reset-starts/read-batch`. The reset read retains bound rows the
 requester can see through shared Sessions and returns Account-owner unbound
 rows once. The existing singleton read uses the same server owner. Matching

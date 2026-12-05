@@ -7,13 +7,21 @@ export async function consumeProviderAccountUsageHistoryStream(response: Respons
     onPage: (page: ReturnType<typeof QualifiedProviderAccountUsageHistoryResponseV4Schema.parse>) => Promise<void>,
     options: Readonly<{ signal?: AbortSignal; assertCurrent?: () => void }>): Promise<void> {
     let complete = false;
-    const admit = async (line: string) => {
-        throwIfAborted(options.signal); options.assertCurrent?.();
-        if (!/\S/.test(line)) return;
+    await consumeProviderAccountUsageNdjson(response, options, async value => {
         if (complete) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
-        const page = QualifiedProviderAccountUsageHistoryResponseV4Schema.parse(JSON.parse(line));
+        const page = QualifiedProviderAccountUsageHistoryResponseV4Schema.parse(value);
         await onPage(page);
         complete = page.nextCursor === null;
+    });
+    if (!complete) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
+}
+
+export async function consumeProviderAccountUsageNdjson(response: Response,
+    options: Readonly<{ signal?: AbortSignal; assertCurrent?: () => void }>,
+    onValue: (value: unknown) => void | Promise<void>): Promise<void> {
+    const admit = (line: string) => {
+        throwIfAborted(options.signal); options.assertCurrent?.();
+        if (/\S/.test(line)) return onValue(JSON.parse(line));
     };
     const reader = typeof response.body?.getReader === 'function' ? response.body.getReader() : undefined;
     const framer = createUsageNdjsonFramer();
@@ -40,5 +48,4 @@ export async function consumeProviderAccountUsageHistoryStream(response: Respons
         }
     }
     throwIfAborted(options.signal); options.assertCurrent?.();
-    if (!complete) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
 }

@@ -213,18 +213,51 @@ async function context(route: Parameters<typeof serveAccountHomes>[0]['route'],
       if (request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) {
         const path = PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH.replace(/\/read-batch$/, '');
         const { queries } = ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(request.body);
-        const results = await Promise.all(queries.map(async query => {
-          const url = new URL(path, request.url);
-          url.searchParams.set('query', JSON.stringify(query));
-          const selected = await route({ ...request, path, url, method: 'GET', body: undefined });
-          if (!selected || selected.status === 404) return { recordId: query.recordId, status: 'not_found' };
-          if (selected.status === 409) return { recordId: query.recordId, status: 'storage_mode_mismatch' };
-          if (!selected.ok) throw new Error(`Unexpected summary fixture status ${selected.status}`);
-          const { summaries, missingDays } = ProviderAccountUsageDaySummaryResponseV1Schema.parse(await selected.json());
-          return { recordId: query.recordId, status: 'resolved',
-            summaries: summaries.map(({ dayStartAtMs, payload: { content, coverage } }) => ({ dayStartAtMs, content, coverage })), missingDays };
-        }));
-        return Response.json({ results });
+        const encoder = new TextEncoder();
+        let cancelled = false;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            const read = (path: string, key: string, value: unknown) => {
+              const url = new URL(path, request.url);
+              url.searchParams.set(key, JSON.stringify(value));
+              return route({ ...request, path, url, method: 'GET', body: undefined });
+            };
+            const send = (index: number, kind: string, value: unknown) => {
+              if (!cancelled) controller.enqueue(encoder.encode(JSON.stringify({ index, kind, value }) + '\n'));
+            };
+            void Promise.all(queries.map(async (query, index) => {
+              let recordId: string;
+              if ('source' in query) {
+                const resolved = await read('/v4/connect/qualified/provider-account-usage/sources/resolve', 'source', query.source);
+                const value = resolved && resolved.status !== 404 ? await resolved.json() : null;
+                send(index, 'source', value);
+                if (!resolved?.ok || !value) return;
+                recordId = value.recordId;
+              } else recordId = query.recordId;
+              const selected = await read(path, 'query', { recordId, includeCoverage: true, range: query.range });
+              if (!selected || selected.status === 404) send(index, 'summary', { status: 'not_found' });
+              else if (selected.status === 409) send(index, 'summary', { status: 'storage_mode_mismatch' });
+              else {
+                const { summaries, missingDays } = ProviderAccountUsageDaySummaryResponseV1Schema.parse(await selected.json());
+                send(index, 'summary', { status: 'resolved',
+                  summaries: summaries.map(({ dayStartAtMs, payload: { content, coverage } }) => ({ dayStartAtMs, content, coverage })), missingDays });
+              }
+              if ('projection' in query && query.projection) {
+                if (selected?.status === 409) send(index, 'projection', { status: 'storage_mode_mismatch' });
+                else {
+                  const exact = await read('/v4/connect/qualified/provider-account-usage/history', 'query', { recordId, projection: query.projection });
+                  const projection = projections.get(recordId) ?? null;
+                  const value = exact?.ok ? await exact.json() : undefined;
+                  const parsed = ProviderAccountUsagePageProjectionReadV1Schema.safeParse(value);
+                  send(index, 'projection', { status: 'resolved', etag: exact?.headers.get('etag') ?? null,
+                    body: parsed.success ? parsed.data : { projection, complete: projection !== null } });
+                }
+              }
+            })).then(() => { if (!cancelled) controller.close(); }, error => { if (!cancelled) controller.error(error); });
+          },
+          cancel() { cancelled = true; },
+        });
+        return new Response(body, { headers: { 'content-type': 'application/x-ndjson' } });
       }
       const machineRead = createPlainMachineReadHttpResponseFixture(request.path, {
         method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
@@ -7800,7 +7833,10 @@ describe('usage query captured Resource adapter', () => {
     } finally { heldAccounting?.resolve(); release(); }
   });
 
-  it.each([1, 12])('reads day summaries and reset starts once for %i already addressed connected accounts', async count => {
+  it.each([[1, true, false], [12, true, false], [12, false, false], [1, true, true], [12, true, true]] as const)(
+    'reads day summaries and reset starts once for %i connected accounts (addressed=%s, exact=%s)', async (count, addressed, exact) => {
+    const { buildProviderAccountUsagePageProjectionV1, packProviderAccountUsagePageProjectionV1 } =
+      await import('@happier-dev/protocol/connect/providerAccountUsagePageProjection');
     const now = Date.now();
     const refs = Array.from({ length: count }, (_, index) => ({
       service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: `fanout-${index}`,
@@ -7813,6 +7849,8 @@ describe('usage query captured Resource adapter', () => {
         staleAfterMs: 60_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', meters: [] });
     });
     const unboundEntries = [{ sessionId: 'waiting-session', localId: 'waiting-input', authorityCurrent: true }];
+    const slowSummary = createDeferred<void>();
+    const slowRecordId = addressed ? undefined : snapshots.at(-1)?.recordId;
     const captured = await context(request => {
       if (request.path === '/v4/connect/qualified/quotas') {
         const requestedRef = JSON.parse(request.url.searchParams.get('ref')!);
@@ -7834,8 +7872,25 @@ describe('usage query captured Resource adapter', () => {
         return Response.json({ content: { t: 'plain', v: snapshots[index] },
           metadata: { fetchedAt: now, staleAfterMs: 60_000, status: 'ok' }, sources: [sources[index]] });
       }
-      if (request.path.endsWith('/day-summaries')) return Response.json({ summaries: [], missingDays: [] });
-      if (request.path.endsWith('/history')) return Response.json({ projection: null, complete: false });
+      if (request.path.endsWith('/day-summaries')) {
+        const answer = () => Response.json({ summaries: [], missingDays: [] });
+        if (slowRecordId && JSON.parse(request.url.searchParams.get('query')!).recordId === slowRecordId) {
+          return slowSummary.promise.then(answer);
+        }
+        return answer();
+      }
+      if (request.path.endsWith('/history')) {
+        const demand = parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedProviderAccountUsageHistoryRequestV4Schema,
+          request.url.searchParams.get('query'));
+        if ('projection' in demand) {
+          const projection = buildProviderAccountUsagePageProjectionV1({ recordId: demand.recordId, range: demand.projection.range,
+            history: { entries: [], nextCursor: null } });
+          return Response.json({ projection: { recordId: demand.recordId, demand: demand.projection, frontier: null, observationCount: 0,
+            content: { t: 'plain', v: packProviderAccountUsagePageProjectionV1(projection) } }, complete: true },
+          { headers: { etag: '"fanout-projection"' } });
+        }
+        return Response.json({ entries: [], nextCursor: null });
+      }
       if (request.path.includes('/pending/reset-starts/read')) return Response.json({ entries: [], unboundEntries });
       return undefined;
     }, { connectedAccountsV4: refs.map(ref => ({ ref, status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
@@ -7844,17 +7899,35 @@ describe('usage query captured Resource adapter', () => {
     const credentialScope = [basis.serverId, String(basis.generation), resolveAuthCredentialsScopeKey(captured.credentials)].join('\u0000');
     const quotaContexts = refs.map(ref => ({ credentials: captured.credentials, ref,
       serverBasis: { serverId: basis.serverId, generation: basis.generation }, credentialScope }));
-    for (const quotaContext of quotaContexts) loadQualifiedQuotaSnapshotOnce(buildQualifiedQuotaSnapshotScopeKey(quotaContext), quotaContext);
-    await expect.poll(() => quotaContexts.every(quotaContext => getQualifiedQuotaSnapshotEntry(buildQualifiedQuotaSnapshotScopeKey(quotaContext)).usageRecordId)).toBe(true);
+    if (addressed) {
+      for (const quotaContext of quotaContexts) loadQualifiedQuotaSnapshotOnce(buildQualifiedQuotaSnapshotScopeKey(quotaContext), quotaContext);
+      await expect.poll(() => quotaContexts.every(quotaContext => getQualifiedQuotaSnapshotEntry(buildQualifiedQuotaSnapshotScopeKey(quotaContext)).usageRecordId)).toBe(true);
+    }
     const query = normalizeUsageQuery({ period: { relative: 'year' }, includeQuota: true, includeQuotaHistory: true,
-      includeQuotaExactHistory: false, includeAccounting: false, includeCoach: false,
+      includeQuotaExactHistory: exact, includeAccounting: false, includeCoach: false,
       includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false });
-    const batch = await readUiUsageQueryBatch(captured, { queries: [query] });
+    const settledSources = new Set<string>();
+    const reading = readUiUsageQueryBatch(captured, { queries: [query] }, undefined, undefined, { onProgress: (project) => {
+      for (const source of project().results[0]?.sources ?? []) {
+        if (source.source.startsWith('quota:') && source.status === 'available') settledSources.add(source.source);
+      }
+    } });
+    try {
+      if (slowRecordId) await expect.poll(() => settledSources.size).toBe(count - 1);
+    } finally { slowSummary.resolve(); }
+    const batch = await reading;
     const quota = batch.results[0]?.quota ?? [];
     expect(quota).toHaveLength(count);
     expect(quota.map(read => read.waitingWork)).toEqual(sources.map(() => ({ status: 'available', entries: [], unboundEntries })));
     expect(home!.requests.filter(request => request.path.includes('/pending/reset-starts/read'))).toHaveLength(1);
     expect(home!.requests.filter(request => request.path.includes('/provider-account-usage/day-summaries'))).toHaveLength(1);
+    if (exact) {
+      const historyAcquisitions = home!.requests.filter(request => request.method !== 'PUT' &&
+        (request.path.endsWith('/provider-account-usage/history')
+          || (request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH
+            && ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(request.body).queries.some(query => 'projection' in query && query.projection))));
+      expect(historyAcquisitions).toHaveLength(1);
+    }
   });
 
   it.each(['ready', 'partial'] as const)('recalculates plan fit from %s persisted prices across shared allowance reads without reacquiring A or B', async catalogStatus => {

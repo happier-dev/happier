@@ -5,7 +5,8 @@ import { withAuthenticatedTestApp } from '../../../testkit/sqliteFastify';
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from './registerQualifiedConnectedAccountCredentialRoutesV4';
 import { createUsageSnapshot } from '../providerAccountUsageTestkit';
 import { buildProviderAccountUsageDaySummaryV1, packProviderAccountUsageDaySummaryV1,
-    PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING, sealProviderAccountUsageDaySummaryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+    PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING, ProviderAccountUsageDaySummaryBatchFrameV1Schema,
+    sealProviderAccountUsageDaySummaryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { sealProviderAccountUsageSnapshot } from '@happier-dev/protocol/connect/accountUsage';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
@@ -94,13 +95,23 @@ describe('qualified usage day summaries', () => {
             expect(singleton.json().summaries).toHaveLength(1);
             const { dayStartAtMs, payload: { content, coverage } } = singleton.json().summaries[0];
             const missing = { ...query, recordId: 'paug_v1_nonexistent-record' };
-            const batch = await app.inject({ method: 'POST', url: `${accepted}/day-summaries/read-batch`, headers, payload: { queries: [query, missing] } });
+            const warm = { ...query, projection: { range: { startAtMs: firstDay, endAtMs: nextDay }, resolution: 'accepted_observations' } };
+            const cold = { source: { ref, bindingKind: 'account' }, includeCoverage: true };
+            const batch = await app.inject({ method: 'POST', url: `${accepted}/day-summaries/read-batch`, headers, payload: { queries: [warm, missing, cold] } });
             expect(batch.statusCode, batch.body).toBe(200);
-            expect(batch.json()).toEqual({ results: [
-                { recordId: query.recordId, status: 'resolved', summaries: [{ dayStartAtMs, content, coverage }], missingDays: singleton.json().missingDays },
-                { recordId: missing.recordId, status: 'not_found' },
-            ] });
-            expect(Buffer.byteLength(JSON.stringify(batch.json().results[0].summaries)))
+            expect(batch.headers['content-type']).toContain('application/x-ndjson');
+            const frames = batch.body.trim().split('\n').map(line => ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(JSON.parse(line)));
+            const resolved = { status: 'resolved', summaries: [{ dayStartAtMs, content, coverage }], missingDays: singleton.json().missingDays };
+            expect(frames.filter(frame => frame.index === 0)).toEqual([
+                { index: 0, kind: 'summary', value: resolved },
+                { index: 0, kind: 'projection', value: { status: 'resolved', body: { projection: null, complete: false }, etag: null } },
+            ]);
+            expect(frames.filter(frame => frame.index === 1)).toEqual([{ index: 1, kind: 'summary', value: { status: 'not_found' } }]);
+            expect(frames.filter(frame => frame.index === 2)).toEqual([
+                { index: 2, kind: 'source', value: expect.objectContaining({ source: cold.source, recordId: query.recordId }) },
+                { index: 2, kind: 'summary', value: resolved },
+            ]);
+            expect(Buffer.byteLength(JSON.stringify(resolved.summaries)))
                 .toBeLessThan(Buffer.byteLength(JSON.stringify(singleton.json().summaries)));
             const rewritten = await read(coalesced.nextCursor);
             expect(readProviderAccountUsageDayChangeV1(rewritten.changes)).toEqual({ recordId: first.recordId, dayStartAtMs: firstDay,

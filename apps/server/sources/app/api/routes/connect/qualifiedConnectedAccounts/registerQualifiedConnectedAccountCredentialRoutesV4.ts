@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import { QualifiedProviderAccountUsageHistoryRequestV4Schema, QualifiedProviderAccountUsageHistoryResponseV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { ProviderAccountUsagePageProjectionReadV1Schema, ProviderAccountUsagePageProjectionWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
 import { ProviderAccountUsageDaySummaryReadV1Schema, ProviderAccountUsageDaySummaryWriteV1Schema,
-    ProviderAccountUsageDaySummaryBatchReadV1Schema, ProviderAccountUsageDaySummaryBatchResponseV1Schema,
+    ProviderAccountUsageDaySummaryBatchReadV1Schema, type ProviderAccountUsageDaySummaryBatchFrameV1,
     ProviderAccountUsageDaySummaryResponseV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { projectProviderAccountUsageRecordV4 } from '../providerAccountUsage/recordStorage';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -1411,18 +1411,53 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
 
     app.post(PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, {
         preHandler: app.authenticate,
-        schema: { body: ProviderAccountUsageDaySummaryBatchReadV1Schema, response: { 200: ProviderAccountUsageDaySummaryBatchResponseV1Schema } },
+        schema: { body: ProviderAccountUsageDaySummaryBatchReadV1Schema },
     }, async (request, reply) => {
-        const results = await Promise.all(request.body.queries.map(async query => {
-            const result = await readQualifiedProviderAccountUsageDaySummaries({ accountId: request.userId, ...query });
-            if (result.status !== 'resolved') return { recordId: query.recordId, status: result.status };
-            return { recordId: query.recordId, status: result.status,
-                summaries: result.summaries.map(({ dayStartAtMs, payload: { content, coverage } }) => ({ dayStartAtMs, content, coverage })),
-                missingDays: result.missingDays.map(({ dayStartAtMs, coverage }) => ({ dayStartAtMs, coverage })),
-            };
-        }));
+        const accountId = request.userId;
+        const stream = new Readable({ read() {} });
+        const send = (frame: ProviderAccountUsageDaySummaryBatchFrameV1) => {
+            if (!stream.destroyed) stream.push(JSON.stringify(frame) + '\n');
+        };
+        void Promise.all(request.body.queries.map(async (query, index) => {
+            try {
+                let recordId: string;
+                if ('recordId' in query) {
+                    recordId = query.recordId;
+                } else {
+                    const source = await readExactQualifiedConnectedServiceUsageSource({ accountId, source: query.source });
+                    send({ index, kind: 'source', value: source && ('status' in source ? { error: source.status } : source) });
+                    if (!source || 'status' in source || stream.destroyed) return;
+                    recordId = source.recordId;
+                }
+                const result = await readQualifiedProviderAccountUsageDaySummaries({ accountId, recordId,
+                    range: query.range, includeCoverage: query.includeCoverage });
+                send({ index, kind: 'summary', value: result.status === 'resolved' ? {
+                    status: result.status,
+                    summaries: result.summaries.map(({ dayStartAtMs, payload: { content, coverage } }) => ({ dayStartAtMs, content, coverage })),
+                    missingDays: result.missingDays.map(({ dayStartAtMs, coverage }) => ({ dayStartAtMs, coverage })),
+                } : { status: result.status } });
+                if (!('projection' in query) || !query.projection || stream.destroyed) return;
+                if (result.status !== 'resolved') {
+                    send({ index, kind: 'projection', value: { status: result.status } });
+                    return;
+                }
+                // Acquire coverage before its corresponding exact projection,
+                // as the scalar reader does. Each source makes progress on its own.
+                const history = await readQualifiedProviderAccountUsageHistory({ accountId, recordId, projection: query.projection });
+                if (history.status !== 'resolved') {
+                    send({ index, kind: 'projection', value: { status: history.status } });
+                } else if ('projection' in history) {
+                    send({ index, kind: 'projection', value: { status: 'resolved',
+                        body: { projection: history.projection, complete: history.complete },
+                        etag: history.projection ? providerAccountUsageProjectionEtag(history.projection, history.complete) : null } });
+                }
+            } catch {
+                request.log.error({ index }, 'Qualified Usage batch read failed');
+                send({ index, kind: 'read_failed' });
+            }
+        })).then(() => { if (!stream.destroyed) stream.push(null); });
         reply.header('cache-control', 'no-store');
-        return reply.send({ results });
+        return reply.type('application/x-ndjson').send(stream);
     });
 
     app.put('/v4/connect/qualified/provider-account-usage/day-summaries', {

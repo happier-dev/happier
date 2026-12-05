@@ -1,5 +1,5 @@
 import { isTokenOnlyAuthCredentials, type AuthCredentials } from '@/auth/storage/tokenStorage';
-import { consumeProviderAccountUsageHistoryStream } from './providerAccountUsageHistoryStream';
+import { consumeProviderAccountUsageHistoryStream, consumeProviderAccountUsageNdjson } from './providerAccountUsageHistoryStream';
 import {
     createServerFetchForActiveServer,
     type ExpectedActiveServerFetchBasis,
@@ -43,7 +43,7 @@ import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/doma
 import { resolveActiveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { PROVIDER_ACCOUNT_USAGE_DAY_MS,
-    type ProviderAccountUsageDaySummaryBatchReadV1Schema, ProviderAccountUsageDaySummaryBatchResponseV1Schema,
+    ProviderAccountUsageDaySummaryBatchFrameV1Schema, type ProviderAccountUsageDaySummaryBatchFrameV1, type ProviderAccountUsageDaySummaryBatchQueryV1,
     ProviderAccountUsageDaySummaryReadV1Schema, ProviderAccountUsageDaySummaryResponseV1Schema,
     buildProviderAccountUsageDaySummaryV1, openProviderAccountUsageDaySummaryV1, type ProviderAccountUsageDaySummaryV1,
     type StoredProviderAccountUsageDaySummaryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
@@ -143,8 +143,8 @@ export type ProviderAccountUsageQuotaReadOptions = Readonly<{
     expectedActiveServer?: ExpectedActiveServerFetchBasis; targets?: UsagePacingTargetsV1;
     includePendingWork?: boolean;
     readResetStarts?: typeof readProviderAccountPendingResetStarts;
-    readDaySummaryBody?: (credentials: AuthCredentials, query: DaySummaryBatchQuery,
-        options: UsageReadTransportOptions) => Promise<DaySummaryBody | null>;
+    readCoverageBatch?: ReturnType<typeof createProviderAccountDaySummaryBatch>;
+    readBatchProjection?: CoverageBatchRead['projection'];
     /** Day facts and current-window operands; exact observations are acquired only when separately demanded. */
     historyView?: 'daily';
     exactHistoryRange?: Readonly<{ startAtMs: number; endAtMs: number }>;
@@ -165,7 +165,7 @@ export type ProviderAccountUsageQuotaReadOptions = Readonly<{
 }>;
 
 export type ProviderAccountUsageQuotaActionOptions = Pick<ProviderAccountUsageQuotaReadOptions,
-    'readAllHistory' | 'projectionDocuments' | 'includePendingWork' | 'readResetStarts' | 'readDaySummaryBody' |
+    'readAllHistory' | 'projectionDocuments' | 'includePendingWork' | 'readResetStarts' | 'readCoverageBatch' |
     'historyView' | 'exactHistoryRange' | 'dayChange' | 'changesCursor' | 'addressedReads'>;
 
 function subtractHistoryRange(range: HistoryRange, removed: HistoryRange): HistoryRange[] {
@@ -183,6 +183,7 @@ export async function getProviderAccountUsageQuota(credentials: AuthCredentials,
     const transportOptions = { ...inputOptions, request: inputOptions.request ?? createServerFetchForActiveServer(inputOptions.expectedActiveServer) };
     const request = ConnectedServiceQuotaGetInputV1Schema.parse(input);
     const addressed = inputOptions.addressedReads?.get(createCanonicalJsonSigningInput(request.source));
+    const coverage = inputOptions.readCoverageBatch?.(request.source, credentials, transportOptions);
     const readRecord = (recordId: ProviderAccountUsageRecordId) => {
         const record = requestProviderAccountUsageRead(credentials, providerAccountUsageRecordPath(recordId), transportOptions);
         const history = request.history;
@@ -191,9 +192,8 @@ export async function getProviderAccountUsageQuota(credentials: AuthCredentials,
         const summaryQuery = request.projection ? !inputOptions.dayChange ? {
             recordId, includeCoverage: true as const, ...(inputOptions.historyView === 'daily' ? {} : { range: request.projection.range }),
         } : undefined : history ? { recordId, range: history.range } : undefined;
-        const summaryBody = summaryQuery && (inputOptions.readDaySummaryBody && summaryQuery.includeCoverage === true
-            ? inputOptions.readDaySummaryBody(credentials, summaryQuery, transportOptions)
-            : requestProviderAccountUsageDaySummaryBody(credentials, summaryQuery, transportOptions));
+        const summaryBody = summaryQuery && (coverage?.summary(summaryQuery)
+            ?? requestProviderAccountUsageDaySummaryBody(credentials, summaryQuery, transportOptions));
         // Keep early transport failures settled while record identity and Account mode are admitted.
         void historyPage?.catch(() => {});
         void summaryBody?.catch(() => {});
@@ -232,8 +232,8 @@ export async function getProviderAccountUsageQuota(credentials: AuthCredentials,
             const recordRead = record && read ? { json: record, etag: read.etag } : null;
             return { resolution, recordRead, retainedCurrent: null, publication: recordId === day?.recordId ? publication : undefined, reads };
         }
-        const sourceJson = (await requestProviderAccountUsageRead(credentials, `/v4/connect/qualified/provider-account-usage/sources/resolve?${new URLSearchParams({ source: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedServiceUsageSourceResolveV4Schema, request.source) }).toString()}`, transportOptions))?.json ?? null;
-        const resolution = sourceJson === null ? null : QualifiedConnectedServiceUsageSourceResolutionV4Schema.parse(sourceJson);
+        const resolution = coverage?.resolution ? await coverage.resolution
+            : await requestProviderAccountUsageSource(credentials, request.source, transportOptions);
         const reads = resolution ? readRecord(resolution.recordId) : undefined;
         const recordRead = reads ? await reads.record : null;
         return { resolution, recordRead, retainedCurrent: null, publication: resolution?.recordId === day?.recordId ? publication : undefined, reads };
@@ -241,6 +241,7 @@ export async function getProviderAccountUsageQuota(credentials: AuthCredentials,
     // Addressed reads belong to the mounted Usage Resource. Its independent
     // catalog subscription supplies current entered prices during composition.
     let options: ProviderAccountUsageQuotaReadOptions = { ...transportOptions, accountMode,
+        readBatchProjection: coverage?.projection,
         ...(addressed ? { readEnteredMonthlyPrice: undefined } : {}) };
     throwIfAborted(options.signal); options.assertCurrent?.();
     const material = options.accountMode === 'e2ee' ? options.material ?? resolveAccountScopedCryptoMaterialFromCredentials(credentials) : undefined;
@@ -801,7 +802,7 @@ async function requestProviderAccountUsageProjection(credentials: AuthCredential
         query: encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedProviderAccountUsageHistoryRequestV4Schema,
             { ...query, ...(heldCoverage ? { heldProjection: heldCoverage } : {}) }),
     }).toString()}`;
-    const response = await acquireProviderUsageHttp(credentials, path, {
+    const response = await (!held ? options.readBatchProjection?.(query) : undefined) ?? await acquireProviderUsageHttp(credentials, path, {
         method: 'GET', signal: options.signal, headers: {
             Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json',
             'X-Happier-Request-Purpose': 'connected-accounts:quota-qualification',
@@ -1016,6 +1017,14 @@ async function requestProviderAccountUsageRead(credentials: AuthCredentials, pat
     return admitProviderAccountUsageRead(response);
 }
 
+async function requestProviderAccountUsageSource(credentials: AuthCredentials, source: ConnectedServiceQuotaGetInputV1['source'],
+    options: UsageReadTransportOptions) {
+    const query = encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedServiceUsageSourceResolveV4Schema, source);
+    const read = await requestProviderAccountUsageRead(credentials,
+        `/v4/connect/qualified/provider-account-usage/sources/resolve?${new URLSearchParams({ source: query })}`, options);
+    return read && QualifiedConnectedServiceUsageSourceResolutionV4Schema.parse(read.json);
+}
+
 function admitProviderAccountUsageRead(response: UsageHttpObservation): Readonly<{ json: unknown; etag: string | null }> | null {
     if (response.status === 404) return null;
     if (response.status === 401 || response.status === 403) {
@@ -1083,39 +1092,127 @@ async function requestProviderAccountUsageDaySummaries(credentials: AuthCredenti
 }
 
 type DaySummaryQuery = z.infer<typeof ProviderAccountUsageDaySummaryReadV1Schema>;
-type DaySummaryBatchQuery = z.infer<typeof ProviderAccountUsageDaySummaryBatchReadV1Schema>['queries'][number];
-type DaySummaryBatchRecord = z.infer<typeof ProviderAccountUsageDaySummaryBatchResponseV1Schema>['results'][number];
-type DaySummaryBody = Pick<Extract<DaySummaryBatchRecord, { status: 'resolved' }>, 'summaries' | 'missingDays'>;
+type CoverageBatchFrame<K extends ProviderAccountUsageDaySummaryBatchFrameV1['kind']> =
+    Extract<ProviderAccountUsageDaySummaryBatchFrameV1, { kind: K }>;
+type DaySummaryBody = Pick<Extract<CoverageBatchFrame<'summary'>['value'], { status: 'resolved' }>, 'summaries' | 'missingDays'>;
+type CoverageBatchRead = Readonly<{
+    resolution?: Promise<z.infer<typeof QualifiedConnectedServiceUsageSourceResolutionV4Schema> | null>;
+    summary(query: DaySummaryQuery): Promise<DaySummaryBody | null> | undefined;
+    projection(query: Readonly<{ recordId: string; projection: NonNullable<ConnectedServiceQuotaGetInputV1['projection']> }>):
+        Promise<UsageHttpObservation> | undefined;
+}>;
 
-/** Batch known addresses without holding one history behind another source's resolution. */
-export function createProviderAccountDaySummaryBatch(queries: readonly DaySummaryBatchQuery[]) {
-    const queriesByKey = new Map(queries.map(query => [createCanonicalJsonSigningInput(query), query]));
-    const acquire = async (credentials: AuthCredentials, options: UsageReadTransportOptions) => {
-        const requested = [...queriesByKey.values()];
-        const response = await acquireProviderUsageHttp(credentials, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, {
-            method: 'POST', signal: options.signal,
-            headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ queries: requested }),
-        }, options);
-        const read = admitProviderAccountUsageRead(response);
-        if (read === null) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
-        const { results } = ProviderAccountUsageDaySummaryBatchResponseV1Schema.parse(read.json);
-        if (results.length !== requested.length || results.some((result, index) => result.recordId !== requested[index]?.recordId)) {
-            throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
+function awaitCoverageFrame<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<T>((accept, fail) => { resolve = accept; reject = fail; });
+    // The branch can be unused if resolution changed or the Account retired.
+    void promise.catch(() => {});
+    return { promise, resolve, reject };
+}
+
+/** A finite Usage read shares delivery. Each source admits its own coverage and projection. */
+export function createProviderAccountDaySummaryBatch(inputs: readonly Readonly<{
+    source: ConnectedServiceQuotaGetInputV1['source']; query: ProviderAccountUsageDaySummaryBatchQueryV1;
+}>[]): (source: ConnectedServiceQuotaGetInputV1['source'], credentials: AuthCredentials, options: UsageReadTransportOptions) => CoverageBatchRead | undefined {
+    const indices = new Map(inputs.map(({ source }, index) => [createCanonicalJsonSigningInput(source), index]));
+    const slots = inputs.map(({ query }) => ({
+        recordId: 'recordId' in query ? query.recordId : undefined,
+        source: awaitCoverageFrame<CoverageBatchFrame<'source'>['value']>(),
+        summary: awaitCoverageFrame<CoverageBatchFrame<'summary'>['value']>(),
+        projection: awaitCoverageFrame<CoverageBatchFrame<'projection'>['value']>(),
+        projectionTaken: false,
+        received: new Set<ProviderAccountUsageDaySummaryBatchFrameV1['kind']>(),
+    }));
+    let issued = false;
+    let issuedRevision: string | undefined;
+    async function acquire(credentials: AuthCredentials, options: UsageReadTransportOptions) {
+        const path = PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH;
+        const init = { method: 'POST', signal: options.signal, headers: { Authorization: `Bearer ${credentials.token}`,
+            'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+            body: JSON.stringify({ queries: inputs.map(({ query }) => query) }) };
+        const fetchOptions = { includeAuth: false, ...(options.expectedActiveServer ? { expectedActiveServer: options.expectedActiveServer } : {}) };
+        const consume = async (response: Response) => {
+            if (!response.ok) {
+                admitProviderAccountUsageRead(await observeProviderUsageHttp(response));
+                return;
+            }
+            await consumeProviderAccountUsageNdjson(response, options, raw => {
+                const frame = ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(raw);
+                const slot = slots[frame.index];
+                if (!slot || slot.received.has(frame.kind)) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
+                slot.received.add(frame.kind);
+                switch (frame.kind) {
+                    case 'read_failed': {
+                        const error = new HappyError('Provider account usage read failed', false,
+                            { status: 500, kind: 'server', code: 'provider_account_usage_read_failed' });
+                        slot.source.reject(error); slot.summary.reject(error); slot.projection.reject(error);
+                        return;
+                    }
+                    case 'source':
+                        if (frame.value && 'recordId' in frame.value) {
+                            if ('recordId' in inputs[frame.index]!.query) {
+                                throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
+                            }
+                            slot.recordId = frame.value.recordId;
+                        }
+                        slot.source.resolve(frame.value);
+                        return;
+                    case 'summary': slot.summary.resolve(frame.value); return;
+                    case 'projection': slot.projection.resolve(frame.value); return;
+                }
+            });
+        };
+        try {
+            if (options.readTransport) await options.readTransport.read(path, init, fetchOptions, consume);
+            else await consume(await (options.request ?? createServerFetchForActiveServer(options.expectedActiveServer))(path, init, fetchOptions));
+            // A missing frame is incomplete. Earlier completed sources stay admitted.
+            throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
+        } catch (error) {
+            for (const slot of slots) {
+                slot.source.reject(error); slot.summary.reject(error); slot.projection.reject(error);
+            }
         }
-        return new Map([...queriesByKey.keys()].map((key, index) => [key, results[index]!] as const));
+    }
+    return (source, credentials, options) => {
+        const index = indices.get(createCanonicalJsonSigningInput(source));
+        if (index === undefined) return undefined;
+        const { query } = inputs[index]!;
+        const slot = slots[index]!;
+        if (!issued) {
+            issued = true;
+            issuedRevision = options.readTransport?.key;
+            void acquire(credentials, options);
+        }
+        return {
+            ...('source' in query ? { resolution: slot.source.promise.then(value => {
+                if (value && 'error' in value) throw new ConnectedServiceApiError({ code: value.error, status: 409 });
+                return value;
+            }) } : {}),
+            summary: requested => {
+                if (requested.recordId !== slot.recordId || !requested.includeCoverage
+                    || !sameStrictJsonValue(requested.range ?? null, query.range ?? null)) return undefined;
+                return slot.summary.promise.then(result => {
+                    if (result.status === 'not_found') return null;
+                    if (result.status !== 'resolved') throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_mode_mismatch');
+                    return result;
+                });
+            },
+            projection: requested => {
+                if (slot.projectionTaken || !('projection' in query) || !query.projection || requested.recordId !== slot.recordId
+                    || !sameStrictJsonValue(requested.projection, query.projection)
+                    || issuedRevision !== options.readTransport?.key) return undefined;
+                // Use the finite acquisition once. Conflict recovery and changed
+                // coverage use the scalar request and its current validator.
+                slot.projectionTaken = true;
+                return slot.projection.promise.then(result => ({
+                    status: result.status === 'resolved' ? 200 : result.status === 'not_found' ? 404 : 409,
+                    ok: result.status === 'resolved', json: result.status === 'resolved' ? result.body : null,
+                    etag: result.status === 'resolved' ? result.etag : null, complete: null, prefix: null,
+                }));
+            },
+        };
     };
-    let acquired: ReturnType<typeof acquire> | undefined;
-    const read: NonNullable<ProviderAccountUsageQuotaReadOptions['readDaySummaryBody']> = async (credentials, query, options) => {
-        const key = createCanonicalJsonSigningInput(query);
-        if (!queriesByKey.has(key)) return requestProviderAccountUsageDaySummaryBody(credentials, query, options);
-        const result = (await (acquired ??= acquire(credentials, options))).get(key)!;
-        if (result.status === 'not_found') return null;
-        if (result.status === 'storage_mode_mismatch') throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_mode_mismatch');
-        const { summaries, missingDays } = result;
-        return { summaries, missingDays };
-    };
-    return read;
 }
 
 async function requestProviderAccountUsageDaySummaryBody(credentials: AuthCredentials, query: DaySummaryQuery, options: UsageReadTransportOptions): Promise<DaySummaryBody | null> {

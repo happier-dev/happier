@@ -5,6 +5,9 @@ import { PROVIDER_ACCOUNT_USAGE_DAY_MS, ProviderAccountUsageRecordIdSchema } fro
 import { PackedProviderAccountUsageDaySummaryV1Schema, packProviderAccountUsageDaySummaryV1,
   unpackProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING } from './providerAccountUsageDaySummaryEncoding.js';
 import { ProviderAccountUsageDaySummaryV1Schema, matchesProviderAccountUsageDaySummaryIdentityV1, type ProviderAccountUsageDaySummaryV1 } from './providerAccountUsageDaySummaryModel.js';
+import { QualifiedConnectedServiceUsageSourceV4Schema } from './qualifiedConnectedAccountProjectionsV4.js';
+import { QualifiedConnectedServiceUsageSourceResolutionV4Schema, QualifiedProviderAccountUsageOwnershipErrorV4Schema } from './qualifiedConnectedAccountsV4.js';
+import { ProviderAccountUsagePageProjectionDemandV1Schema, ProviderAccountUsagePageProjectionReadV1Schema } from './providerAccountUsagePageProjection.js';
 
 export { packProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING } from './providerAccountUsageDaySummaryEncoding.js';
 
@@ -45,19 +48,33 @@ export const ProviderAccountUsageDaySummaryResponseV1Schema = lazyZodSchema(() =
     precedingSummary: z.optional(z.strictObject({ dayStartAtMs: Day, payload: StoredProviderAccountUsageDaySummaryV1Schema })) })),
 }));
 export const ProviderAccountUsageDaySummaryBatchReadV1Schema = lazyZodSchema(() => z.strictObject({
-  queries: z.array(z.strictObject({ recordId: ProviderAccountUsageRecordIdSchema,
-    range: ProviderAccountUsageDaySummaryReadV1Schema.shape.range, includeCoverage: z.literal(true) })).check(z.minLength(1)),
+  queries: z.array(z.union([
+    z.strictObject({ recordId: ProviderAccountUsageRecordIdSchema, range: ProviderAccountUsageDaySummaryReadV1Schema.shape.range,
+      includeCoverage: z.literal(true), projection: z.optional(ProviderAccountUsagePageProjectionDemandV1Schema) }),
+    z.strictObject({ source: QualifiedConnectedServiceUsageSourceV4Schema, range: ProviderAccountUsageDaySummaryReadV1Schema.shape.range,
+      includeCoverage: z.literal(true) }),
+  ])).check(z.minLength(1)),
 }));
-export const ProviderAccountUsageDaySummaryBatchResponseV1Schema = lazyZodSchema(() => z.strictObject({
-  results: z.array(z.discriminatedUnion('status', [
-    z.strictObject({ recordId: ProviderAccountUsageRecordIdSchema, status: z.literal('resolved'),
+const batchIndex = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
+export const ProviderAccountUsageDaySummaryBatchFrameV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ index: batchIndex, kind: z.literal('source'), value: z.union([
+    QualifiedConnectedServiceUsageSourceResolutionV4Schema, QualifiedProviderAccountUsageOwnershipErrorV4Schema, z.null(),
+  ]) }),
+  z.strictObject({ index: batchIndex, kind: z.literal('summary'), value: z.union([
+    z.strictObject({ status: z.literal('resolved'),
       summaries: z.array(z.strictObject({ dayStartAtMs: Day, content: ProviderAccountUsageDaySummaryContentV1Schema,
         coverage: ProviderAccountUsageDaySummaryCoverageV1Schema })),
       missingDays: z.array(z.strictObject({ dayStartAtMs: Day, coverage: ProviderAccountUsageDaySummaryCoverageV1Schema })) }),
-    z.strictObject({ recordId: ProviderAccountUsageRecordIdSchema, status: z.literal('not_found') }),
-    z.strictObject({ recordId: ProviderAccountUsageRecordIdSchema, status: z.literal('storage_mode_mismatch') }),
-  ])),
-}));
+    z.strictObject({ status: z.enum(['not_found', 'storage_mode_mismatch']) }),
+  ]) }),
+  z.strictObject({ index: batchIndex, kind: z.literal('projection'), value: z.union([
+    z.strictObject({ status: z.literal('resolved'), body: ProviderAccountUsagePageProjectionReadV1Schema, etag: z.nullable(z.string()) }),
+    z.strictObject({ status: z.enum(['not_found', 'storage_mode_mismatch']) }),
+  ]) }),
+  z.strictObject({ index: batchIndex, kind: z.literal('read_failed') }),
+]));
+export type ProviderAccountUsageDaySummaryBatchFrameV1 = z.infer<typeof ProviderAccountUsageDaySummaryBatchFrameV1Schema>;
+export type ProviderAccountUsageDaySummaryBatchQueryV1 = z.infer<typeof ProviderAccountUsageDaySummaryBatchReadV1Schema>['queries'][number];
 export const ProviderAccountUsageDaySummaryWriteV1Schema = lazyZodSchema(() => z.strictObject({
   recordId: ProviderAccountUsageRecordIdSchema, dayStartAtMs: Day, payload: StoredProviderAccountUsageDaySummaryV1Schema,
 }));

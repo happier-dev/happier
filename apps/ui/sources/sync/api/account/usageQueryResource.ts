@@ -666,18 +666,23 @@ async function readOpenedQuotaHistory(context: UsageQueryAccountContext,
             ? await import('./apiProviderAccountUsage') : undefined;
         const batchSources = requestedIndices.map(index => admissions[index]!.source);
         const readResetStarts = batchApi?.createProviderAccountPendingResetStartsBatch(batchSources);
-        const summaryQueries = range && !dayChange ? requestedIndices.flatMap(index => {
+        const documents = accountStores.get(resolveUsageOwnerLifetime(context))?.projectionDocuments;
+        const summaryQueries = range && !dayChange && !targets ? requestedIndices.map(index => {
+            const { source } = admissions[index]!;
             const recordId = recordIds[index];
-            return recordId ? [{ recordId, includeCoverage: true as const, ...(daily ? {} : { range }) }] : [];
+            const projection = recordId && exactHistoryRange && !documents?.get(recordId)?.exact
+                ? { range: exactHistoryRange, resolution: 'accepted_observations' as const } : undefined;
+            return { source, query: { ...(recordId ? { recordId, ...(projection ? { projection } : {}) } : { source }),
+                includeCoverage: true as const, ...(daily ? {} : { range }) } };
         }) : [];
-        const readDaySummaryBody = summaryQueries.length > 1 ? batchApi?.createProviderAccountDaySummaryBatch(summaryQueries) : undefined;
+        const readCoverageBatch = summaryQueries.length > 1 ? batchApi?.createProviderAccountDaySummaryBatch(summaryQueries) : undefined;
         await withUiConnectedServiceReader(context, signal, async read => Promise.all(requestedIndices.map(async index => {
             const { source } = scope.sources[index]!;
             try {
                 await read({ source, ...(range ? { projection: { range, resolution: 'accepted_observations' as const } } : {}) });
                 publishProgress(index, undefined, true);
             } catch (error) { failSource(index, error); }
-        })), { includePendingWork: !!range, readResetStarts, readDaySummaryBody,
+        })), { includePendingWork: !!range, readResetStarts, readCoverageBatch,
             changesCursor, dayChange, addressedReads, ...(daily ? { historyView: 'daily', exactHistoryRange } : {}), readAllHistory: {
             views,
             onProgress: (value, projectedViews) => publishProgress(indexForSource(value.source), projectedViews),
