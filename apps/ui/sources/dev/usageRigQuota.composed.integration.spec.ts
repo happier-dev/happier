@@ -83,6 +83,7 @@ const isResetStartRead = (path: string) => path === RESET_START_READ_PATH || pat
 type SummaryTransmission = Readonly<{
     recordId?: string;
     bytes: number;
+    frameOverhead?: number;
     days?: readonly { dayStartAtMs: number; packed: boolean; windows: number }[];
     missingDays?: SummaryResponse['missingDays'];
 }>;
@@ -164,7 +165,7 @@ function assertQuotaViewAcquisition(plans: ReturnType<typeof projectUsagePlans>,
     expect(acquired(reads.filter(row => row.path.endsWith('/record')))).toEqual(expectedRecordIds);
     expect(reads.filter(row => row.kind === 'projection')).toEqual([]);
     expect(batches).toHaveLength(history ? 1 : 0);
-    const summaries = [...reads.filter(row => row.kind === 'summary'), ...batches.flatMap(batch => batch.summaries)];
+    const summaries: readonly SummaryTransmission[] = [...reads.filter(row => row.kind === 'summary'), ...batches.flatMap(batch => batch.summaries)];
     const recent = reads.filter(row => row.kind === 'exact');
     expect(acquired(summaries)).toEqual(history ? expectedRecordIds : []);
     const series = history ? projectUsageDailyQuotaHistory(plans.accounts) : [];
@@ -179,7 +180,8 @@ function assertQuotaViewAcquisition(plans: ReturnType<typeof projectUsagePlans>,
         expect(summary.days?.toSorted((left, right) => left.dayStartAtMs - right.dayStartAtMs), `${summary.recordId} transferred days and windows`).toEqual([...windows].sort(([left], [right]) => left - right)
             .map(([dayStartAtMs, windows]) => ({ dayStartAtMs, packed: true, windows })));
         const expandedBytes = Buffer.byteLength(JSON.stringify({ summaries: facts, missingDays: summary.missingDays ?? [] }));
-        expect(summary.bytes, `${summary.recordId} wire bytes versus rendered day facts`).toBeLessThanOrEqual(expandedBytes);
+        expect(summary.bytes - (summary.frameOverhead ?? 0),
+            `${summary.recordId} projected bytes versus rendered day facts`).toBeLessThanOrEqual(expandedBytes);
         const selection = resolveProviderAccountUsageRecentHistoryRangesV1({ current: read.current, daySummaries: facts,
             missingDays: summary.missingDays, nowMs });
         if (selection.status === 'available') for (const range of selection.ranges) expectedRecent.push({ recordId: summary.recordId!, range });
@@ -316,7 +318,11 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
                             batchRecordIds[frame.index] = frame.value.recordId;
                         }
                         if (frame.kind === 'summary' && frame.value.status === 'resolved') {
+                            const emptyProjection = { summaries: [], missingDays: [] };
+                            const emptyFrame = { index: frame.index, kind: frame.kind, value: { status: frame.value.status, ...emptyProjection } };
+                            const frameOverhead = Buffer.byteLength(JSON.stringify(emptyFrame)) + 1 - Buffer.byteLength(JSON.stringify(emptyProjection));
                             coverageBatch.summaries.push({ recordId: batchRecordIds[frame.index], bytes: Buffer.byteLength(line) + 1,
+                                frameOverhead,
                                 days: frame.value.summaries.map(({ dayStartAtMs, content }) => ({ dayStartAtMs,
                                     packed: content.t === 'plain' && 'encoding' in content.v,
                                     windows: content.t === 'plain' ? content.v.windows.length : 0 })),
