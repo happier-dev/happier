@@ -3809,10 +3809,16 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     const pluginId = DATABASE_FINDING_EVENT_REF.pluginId;
                     const materialization = resolveCurrentPluginMaterializationRef(pluginId);
                     const occurrence = readCurrentPluginOccurrenceId(pluginId);
-                    const adopted = materialization && occurrence
-                        ? resolveAutomationEventAdoptedDefinitionSet(materialization, occurrence, { kind: 'checkpointedPull' })?.readPublicProjection()
+                    const owner = materialization && occurrence
+                        ? resolveAutomationEventAdoptedDefinitionSet(materialization, occurrence, { kind: 'checkpointedPull' })
                         : null;
-                    if (adopted?.kind !== 'available') return [];
+                    if (!owner) return [];
+                    let adopted = owner.readPublicProjection();
+                    if (adopted.kind === 'initializing') {
+                        await owner.reconcileCatalog(signal);
+                        adopted = owner.readPublicProjection();
+                    }
+                    if (adopted.kind !== 'available') return [];
                     const demand = projectCollectorDatabaseFindingDemand(adopted.definitions, home, telemetryMachineId);
                     if (demand !== true && !demand.size) return [];
                     const reader = await readDeploymentTargetRoleAdmissionHost({ signal });
