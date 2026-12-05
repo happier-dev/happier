@@ -1642,10 +1642,24 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     }
   });
 
-  it('injects the production workflow coordinator into the existing Automation worker after Machine sync exists', async () => {
+  it.each([false, true])('holds the admitted requester transport until coordination and optional summary finish (%s)', async (postsSummary) => {
+    const home = await mkdtemp(join(tmpdir(), 'workflow-summary-requester-'));
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    envScope.patch({ HAPPIER_HOME_DIR: home });
+    reloadConfiguration();
+    onTestFinished(async () => {
+      envScope.restore();
+      reloadConfiguration();
+      await rm(home, { recursive: true, force: true });
+    });
+    const { installationId } = await readOrCreateInstallationIdentity();
     const enqueueSessionPendingByMachine = vi.fn();
     const apiMachine = { enqueueSessionPendingByMachine, dispatchSessionServerStart: vi.fn() } as never;
-    const coordinateWorkflowRun = vi.fn();
+    const summary = createDeferred();
+    const coordinateWorkflowRun = vi.fn(async (claim: { onSummaryDelivery?: (delivery: Promise<void>) => void }) => {
+      if (postsSummary) claim.onSummaryDelivery?.(summary.promise);
+      return { state: 'succeeded' as const };
+    });
     const createWorkflowRunCoordinatorForMachine = vi.fn(() => coordinateWorkflowRun);
     automationWorkerMocks.startAutomationWorker.mockReturnValueOnce({
       stop: vi.fn(), catchUp: async () => {}, refreshAssignments: vi.fn(), pause: vi.fn(), resume: vi.fn(), handleServerUpdate: vi.fn(),
@@ -1666,15 +1680,23 @@ describe('createDaemonMachineBootstrapRuntime', () => {
     await expect(workerParams?.coordinateWorkflowRun?.({} as never)).rejects.toMatchObject({ code: 'source_unavailable' });
     expect(createWorkflowRunCoordinatorForMachine).not.toHaveBeenCalled();
 
-    const { savedSecretOperationContext, requester } = admitWorkflowRequester();
+    const { savedSecretOperationContext, requester: fixture } = admitWorkflowRequester();
+    const requester = { ...fixture, attribution: { ...fixture.attribution, installationId } };
     try {
-      await expect(workerParams?.coordinateWorkflowRun?.({ runId: 'run_1' } as never, requester as never)).resolves.toBeUndefined();
-    } finally { homeAdmission.admitted = null; }
+      await expect(workerParams?.coordinateWorkflowRun?.({ runId: 'run_1' } as never, requester as never))
+        .resolves.toEqual({ state: 'succeeded' });
+      expect(homeAdmission.cleanupOnFailure).toHaveBeenCalledTimes(postsSummary ? 0 : 1);
+    } finally {
+      summary.resolve();
+      await new Promise<void>(resolve => setImmediate(resolve));
+      homeAdmission.admitted = null;
+    }
     expect(createWorkflowRunCoordinatorForMachine).toHaveBeenCalledWith({
       machineId: 'machine_1',
       requesterCredentials: requester.credentials,
       savedSecretOperationContext,
       requesterWorkAttributionV1: requester.attribution,
+      onCommittedTransition: expect.any(Function),
       machineAdmissionTransport: expect.any(Function),
       machineActionDirectTargetTransport: expect.objectContaining({
         machineId: 'machine_1',
@@ -1684,7 +1706,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       resolveActionRequesterContext: expect.any(Function),
     });
     expect(coordinateWorkflowRun).toHaveBeenCalledOnce();
-    // The claim's requester custody is released when the claim settles.
+    // Summary delivery releases the same admitted requester transport.
     expect(homeAdmission.cleanupOnFailure).toHaveBeenCalledOnce();
   });
 

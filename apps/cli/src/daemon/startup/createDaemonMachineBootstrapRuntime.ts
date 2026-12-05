@@ -706,11 +706,12 @@ export function createDaemonMachineBootstrapRuntime(
             && connectedApiMachine === automationApiMachine && !params.isShuttingDown()
             && configuration.activeServerId === automationHomeId
             && !claim.signal?.aborted);
+          const happyHomeDir = configuration.happyHomeDir;
           const requesterTransport = createWorkflowRunMachineTransport({ runId: claim.runId,
             machineAdmission: claim.machineAdmission,
             credentials: selectedCredentials, requesterWorkAttributionV1: selectedAttribution, isCurrent,
             boundary: { serverId: automationHomeId, serverHttpBaseUrl: readMachineSkillHomeUrl(),
-              happyHomeDir: configuration.happyHomeDir,
+              happyHomeDir,
               getObservedServerIdentityId: async () => await params.resolveCurrentServerIdentityId?.() ?? null },
             ...(claim.signal ? { signal: claim.signal } : {}),
             transport: { machineId: runtimeMachineId,
@@ -719,6 +720,22 @@ export function createDaemonMachineBootstrapRuntime(
               invoke: (method, request, options) => automationApiMachine.invokeLocalMachineAction(method, request, options) },
             runActionOperation: request => automationApiMachine.runActionOperation(request),
           });
+          let summaryDelivery: Promise<void> | undefined;
+          const releaseRequester = async () => {
+            try {
+              await requesterTransport.dispose();
+            } catch {
+              logger.warnLocalFile('[Workflow] Requester transport cleanup failed', { runId: claim.runId });
+            } finally {
+              if (selectedAttribution) await retireWorkflowRequesterCredentials({ scopeId: claim.runId,
+                ...selectedAttribution, happyHomeDir,
+                serverHttpBaseUrl: readMachineSkillHomeUrl() }).catch(() => {
+                  // Retirement intent is already private and durable. Home
+                  // unavailability cannot change the admitted Run's result.
+                  logger.warnLocalFile('[Workflow] Requester custody retirement deferred', { runId: claim.runId });
+                });
+            }
+          };
           try {
             const savedSecretOperationContext = await requesterTransport.resolveSavedSecretOperationContext();
             if (!savedSecretOperationContext) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
@@ -726,7 +743,7 @@ export function createDaemonMachineBootstrapRuntime(
             // edits, using the existing direct-Run custody and retirement owner.
             if (selectedAttribution) await retainWorkflowRequesterCredentials({ scopeId: claim.runId,
               credentials: selectedCredentials, attribution: selectedAttribution,
-              happyHomeDir: configuration.happyHomeDir,
+              happyHomeDir,
               homeServerIdentityId: await params.resolveCurrentServerIdentityId?.() ?? undefined,
               fromRunClaim: true, machineAdmission: claim.machineAdmission });
             const coordinate = await params.createWorkflowRunCoordinatorForMachine!({
@@ -744,16 +761,16 @@ export function createDaemonMachineBootstrapRuntime(
               runActionOperation: requesterTransport.runActionOperation,
               resolveActionRequesterContext: requesterTransport.resolveActionRequesterContext,
             });
-            return await coordinate(claim);
+            return await coordinate({ ...claim, onSummaryDelivery: delivery => { summaryDelivery = delivery; } });
           } finally {
-            await requesterTransport.dispose();
-            if (selectedAttribution) await retireWorkflowRequesterCredentials({ scopeId: claim.runId,
-              ...selectedAttribution, happyHomeDir: configuration.happyHomeDir,
-              serverHttpBaseUrl: readMachineSkillHomeUrl() }).catch(() => {
-                // Retirement intent is already private and durable. Home
-                // unavailability cannot change the admitted Run's result.
-                logger.warnLocalFile('[Workflow] Requester custody retirement deferred', { runId: claim.runId });
+            if (summaryDelivery) {
+              // The summary uses the admitted requester's transport after the worker releases this claim.
+              void summaryDelivery.finally(releaseRequester).catch(() => {
+                logger.warnLocalFile('[Workflow] Summary delivery cleanup failed', { runId: claim.runId });
               });
+            } else {
+              await releaseRequester();
+            }
           }
         }
         : null;

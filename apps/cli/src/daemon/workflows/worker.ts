@@ -42,7 +42,9 @@ export type WorkflowClaimForCoordination = Readonly<{
   registerLiveWorkProducer?: (producer: LiveWorkProducerV1) => () => void;
   /** Reserve the incumbent Machine budget. The worker reports a full budget before waiting. */
   acquireMachineStartCapacity?: (signal: AbortSignal | undefined, onFull: () => Promise<void>) => Promise<void>;
-  /** Worker lifetime; unlike Stop, shutdown also cancels terminal storage. */
+  /** The claim's transport owner keeps custody until this optional delivery settles. */
+  onSummaryDelivery?: (delivery: Promise<void>) => void;
+  /** Worker lifetime; unlike Stop, shutdown also cancels terminal storage and summary delivery. */
   storageSignal?: AbortSignal;
   signal?: AbortSignal;
 }>;

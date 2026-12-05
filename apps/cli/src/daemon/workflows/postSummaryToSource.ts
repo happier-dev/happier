@@ -2,6 +2,8 @@ import type { ActionExecutor, ActionExecutorContext, JsonValue } from '@happier-
 import { resolveGithubPostSummaryTargetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerPostSummaryV1';
 import {
   TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1,
+  TriageSourceFailureV1Schema,
+  TriageSourceInstanceIdV1Schema,
   TriageReadConfiguredSourceInstancesResultV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 
@@ -48,6 +50,12 @@ export async function postWorkflowRunSummaryToAuthorizedSource(input: Readonly<{
   const body = formatSummaryBody(input.finalResult);
   if (!body) return { kind: 'skipped', reason: 'empty_summary' };
 
+  // GitHub Event source identities need not be addresses in the Triage catalog.
+  if (!TriageSourceInstanceIdV1Schema.safeParse(target.sourceInstanceId).success) {
+    return { kind: 'failed', code: 'source_unavailable' };
+  }
+
+  input.context.signal?.throwIfAborted();
   const configuredRead = await input.actionExecutor.execute('action.invoke', {
     action: TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1,
     input: { v: 1 },
@@ -64,6 +72,7 @@ export async function postWorkflowRunSummaryToAuthorizedSource(input: Readonly<{
   );
   if (!matched) return { kind: 'failed', code: 'source_unavailable' };
 
+  input.context.signal?.throwIfAborted();
   const posted = await input.actionExecutor.execute('action.invoke', {
     action: { pluginId: target.pluginId, localId: target.actionLocalId },
     input: {
@@ -74,5 +83,15 @@ export async function postWorkflowRunSummaryToAuthorizedSource(input: Readonly<{
       body,
     },
   }, input.context);
-  return posted.ok ? { kind: 'posted' } : { kind: 'failed', code: posted.errorCode };
+  if (!posted.ok) return { kind: 'failed', code: posted.errorCode };
+
+  // The Action transport can succeed while the provider reports a refusal.
+  const result = posted.result;
+  if (!result || typeof result !== 'object' || !('kind' in result)) {
+    return { kind: 'failed', code: 'invalid_action_output' };
+  }
+  if (result.kind === 'applied') return { kind: 'posted' };
+  const failure = 'failure' in result ? TriageSourceFailureV1Schema.safeParse(result.failure) : undefined;
+  if (failure?.success) return { kind: 'failed', code: failure.data.code };
+  return { kind: 'failed', code: result.kind === 'uncertain' ? 'outcome_uncertain' : 'invalid_action_output' };
 }

@@ -49,7 +49,23 @@ describe('postWorkflowRunSummaryToAuthorizedSource (Q11)', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it('posts the run summary via the authorized GitHub comment Action when enabled on a GitHub issue/PR trigger', async () => {
+  it('skips the configured-source list when the GitHub event ID cannot address a Triage instance', async () => {
+    const execute = vi.fn(async () => ({ ok: true as const, result: { kind: 'read', status: 'complete', instances: [] } }));
+    const outcome = await postWorkflowRunSummaryToAuthorizedSource({
+      enabled: true,
+      occurrence: { ...githubOccurrence, sourceInstanceId: 'github:repository:777' },
+      finalResult: 'Done.',
+      actionExecutor: { execute },
+      context: baseContext,
+    });
+    expect(outcome).toEqual({ kind: 'failed', code: 'source_unavailable' });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { kind: 'applied', effect: 'changed', comment: { id: '1', body: 'Summary: fixed the root cause.' } },
+    { kind: 'failed', failure: { class: 'permission', code: 'github_permission_denied' } },
+  ] as const)('reports the GitHub comment Action outcome ($kind)', async commentResult => {
     const configured = {
       v: 1,
       instance: {
@@ -70,7 +86,7 @@ describe('postWorkflowRunSummaryToAuthorizedSource (Q11)', () => {
           result: { kind: 'read', status: 'complete', instances: [{ v: 1, lifecycle: 'active', configured }] },
         };
       }
-      return { ok: true as const, result: { kind: 'applied', effect: 'changed' } };
+      return { ok: true as const, result: commentResult };
     });
 
     const outcome = await postWorkflowRunSummaryToAuthorizedSource({
@@ -81,7 +97,8 @@ describe('postWorkflowRunSummaryToAuthorizedSource (Q11)', () => {
       context: baseContext,
     });
 
-    expect(outcome).toEqual({ kind: 'posted' });
+    expect(outcome).toEqual(commentResult.kind === 'applied'
+      ? { kind: 'posted' } : { kind: 'failed', code: commentResult.failure.code });
     expect(execute).toHaveBeenCalledTimes(2);
     expect(execute).toHaveBeenNthCalledWith(2, 'action.invoke', {
       action: { pluginId: 'happier.scm.github', localId: 'github/comment/create' },

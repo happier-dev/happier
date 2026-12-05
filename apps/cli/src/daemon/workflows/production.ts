@@ -13,6 +13,7 @@ import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1 } from '@happier-dev/protoc
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { getWorkflowActionOutputKindV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
 import { AutomationStoredContentEnvelopeV1ReadSchema } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
@@ -3252,30 +3253,33 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         }
       }
       durableStore.applyParentTransition(committed, rootTerminal);
-      if (terminalState === 'succeeded' && postSummaryRequest?.enabled) {
-        try {
+      await params.onCommittedTransition?.({ run: committed, result });
+      if (committed.state === 'succeeded' && postSummaryRequest?.enabled) {
+        const { occurrence } = postSummaryRequest;
+        const signal = claim.signal && claim.storageSignal
+          ? AbortSignal.any([claim.signal, claim.storageSignal])
+          : claim.signal ?? claim.storageSignal;
+        const delivery = (async () => {
           const context = buildWorkflowActionContext({ ...accepted, runId: claim.runId }, params.requesterWorkAttributionV1);
           const outcome = await postWorkflowRunSummaryToAuthorizedSource({
             enabled: true,
-            occurrence: postSummaryRequest.occurrence,
+            occurrence,
             finalResult: result.finalResult,
             actionExecutor: params.execution.detachedRun.actionExecutor,
-            context: { ...context, ...(claim.signal ? { signal: claim.signal } : {}) },
+            context: { ...context, ...(signal ? { signal } : {}) },
           });
           if (outcome.kind === 'failed') {
             logger.warnLocalFile('[WORKFLOW] Post summary to source failed', {
               runId: claim.runId, code: outcome.code,
             });
           }
-        } catch (error) {
-          if (!claim.signal?.aborted) {
-            logger.warnLocalFile('[WORKFLOW] Post summary to source threw', {
-              runId: claim.runId, error: error instanceof Error ? error.message : String(error),
-            });
-          }
-        }
+        })().catch((error: unknown) => {
+          logger.warnLocalFile('[WORKFLOW] Post summary to source threw', {
+            runId: claim.runId, code: readActionErrorCodeV1(error) ?? (signal?.aborted ? 'aborted' : 'action_failed'),
+          });
+        });
+        claim.onSummaryDelivery?.(delivery);
       }
-      await params.onCommittedTransition?.({ run: committed, result });
       return result;
     }
   };

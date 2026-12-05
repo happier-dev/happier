@@ -4757,6 +4757,112 @@ describe('production workflow coordinator', () => {
     );
   });
 
+  it('publishes the Workflow completion and returns to the worker while GitHub delivery is pending', async () => {
+    const triggerId = AutomationTriggerIdSchema.parse('github-summary-trigger');
+    const occurrence = {
+      v: 1 as const, kind: 'pluginEvent' as const, occurredAt: 1, occurrenceId: 'issue-42-labeled',
+      eventRef: { pluginId: 'happier.scm.github', localId: 'automation/issue-labeled-v1' },
+      sourceSelectorId: '9d5af559-2c82-4c22-b6a0-ecabce38a631',
+      payload: { repository: { repositoryId: '777', nameWithOwner: 'acme/widgets' }, issue: { number: 42 } },
+    };
+    const evidence = { ...occurrence, sourceInstanceId: '11111111-1111-4111-8111-111111111111',
+      sourceContractVersion: 1, observationReceivedAt: 1, filter: { version: null, result: 'matched' } };
+    const cause = AutomationRunCauseSchema.parse({
+      kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1, occurredAt: 1,
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: occurrence }),
+      evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId },
+    });
+    const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId,
+      origin: { kind: 'automation', automationId: 'automation-1' } });
+    const workerLifetime = new AbortController();
+    const commentStarted = createDeferred();
+    let deliverySignal: AbortSignal | undefined;
+    let publicationsAtLookup: number | undefined;
+    const commentResponse = createDeferred();
+    const warning = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+    const onCommittedTransition = vi.fn();
+    const execution = productionExecution({
+      enqueue: async () => ({ status: 'accepted', localId: 'local-1' }),
+      observe: async () => ({ ok: true, sessionId: 'session-1', localId: 'local-1',
+        result: { kind: 'final_text', text: 'Finished' } }),
+    });
+    const coordinate = createProductionWorkflowRunCoordinator({
+      token: 'token', accountId, machineId, storage, onCommittedTransition,
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      resolveMaterializationHost: productionMaterializationHost,
+      prepareAcceptedWorkspaceTarget: async () => ({ ok: true,
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+      execution: { ...execution, detachedRun: { ...execution.detachedRun, actionExecutor: {
+        execute: async (_id, input, context) => {
+          const request = input as { action: { pluginId: string; localId: string } };
+          if (request.action.pluginId === 'happier.triage') {
+            publicationsAtLookup = onCommittedTransition.mock.calls.length;
+            return { ok: true, result: { kind: 'read', status: 'complete', instances: [{
+              v: 1, lifecycle: 'active', configured: {
+                v: 1, instance: { source: { pluginId: evidence.eventRef.pluginId, localId: 'github-triage' },
+                  sourceInstanceId: evidence.sourceInstanceId },
+                binding: { purpose: 'triage-source', account: { service: { pluginId: evidence.eventRef.pluginId,
+                  localId: 'github-account' }, accountId: 'acct-gh' } },
+                localInstanceKey: 'github/acme/widgets', configuration: { v: 1, token: 'fixture' },
+              },
+            }] } };
+          }
+          expect(request.action).toEqual({ pluginId: evidence.eventRef.pluginId, localId: 'github/comment/create' });
+          deliverySignal = context?.signal;
+          commentStarted.resolve();
+          await commentResponse.promise;
+          return { ok: false, errorCode: 'github_comment_refused', error: 'GitHub refused the comment' };
+        },
+      } } },
+    });
+    const released = vi.fn();
+    const running = executeClaimedRun({
+      machineId, coordinateWorkflowRun: claim => coordinate({ ...claim, storageSignal: workerLifetime.signal }),
+      claimClient: { startRun: vi.fn(), heartbeatRun: vi.fn(), succeedRun: vi.fn(), failRun: vi.fn() },
+      heartbeatMs: 60_000, leaseDurationMs: 120_000,
+      claimed: {
+        protocol: 'v3', accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+        automation: { id: 'automation-1' },
+        run: { id: runId, automationId: 'automation-1', attempt: 0, revision: 0, leaseExpiresAt: Date.now() + 120_000,
+          origin: { kind: 'automation', automationId: 'automation-1' }, recipeKind: 'workflow-v2', causeWorkDepth: 0,
+          cause, triggerId, automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+          executionInputEnvelope: JSON.stringify({ t: 'plain', v: { postSummaryToSource: true,
+            workspace: { directory: '/repo' }, executionTarget: { kind: 'session' }, inlineDefinition: {
+              version: 1, inputs: [], defaults: {
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+                conversation: { kind: 'existing_session', sessionId: 'session-1', machineId },
+              }, blocks: [onlyStep], finalOutput: { kind: 'result', producer: { blockId: onlyStep.id, scope: { kind: 'current' } }, path: [] },
+            },
+          } }),
+        },
+      } as never,
+    }).then(released);
+    try {
+      await Promise.race([commentStarted.promise, running]);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(storage.run()).toMatchObject({ state: 'succeeded', workflowCustodyState: 'settled' });
+      expect.soft(publicationsAtLookup).toBe(1);
+      expect.soft(onCommittedTransition).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        run: expect.objectContaining({ state: 'succeeded' }),
+      }));
+      expect.soft(released).toHaveBeenCalledExactlyOnceWith({ custodySettled: true });
+      expect(deliverySignal?.aborted).toBe(false);
+      workerLifetime.abort();
+      expect(deliverySignal?.aborted).toBe(true);
+    } finally {
+      commentResponse.resolve();
+      await running;
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    expect(warning).toHaveBeenCalledWith('[WORKFLOW] Post summary to source failed', {
+      runId, code: 'github_comment_refused',
+    });
+    expect(storage.run().state).toBe('succeeded');
+  });
+
   it('freezes an Automation definition and evidence before durable row admission, Session execution, and parent settlement', async () => {
     const definition = {
       version: 1 as const,
