@@ -72,6 +72,7 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import { classifyActionTransportFailure, classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
 import { configuration } from '@/configuration';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { normalizeServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import {
   materializeSessionAccessGrantEnvelope,
@@ -1278,6 +1279,9 @@ export function createAccountServerActionDeps(input: Readonly<{
             body: ManagedMachineActionInputSchemasV1[MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1].parse(body),
             credentials: requester?.credentials ?? credentials, context: actionContext,
             serverUrl: requester?.serverHttpBaseUrl ?? serverHttpBaseUrl, signal, post,
+            ...(!requester || (requester.credentials.token === credentials.token
+              && normalizeServerHttpBaseUrl(requester.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(serverHttpBaseUrl))
+              ? { resolveServerFeaturesSnapshot: input.resolveServerFeaturesSnapshot } : {}),
           });
         } catch (error) {
           if (error instanceof ManagedMachineControllerError) return error.toActionFailure(actionId);

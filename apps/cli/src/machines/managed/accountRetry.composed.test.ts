@@ -25,10 +25,11 @@ import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import { fixture as managedFixture } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 
 const execFileAsync = promisify(execFile);
 
-it.skipIf(process.platform === 'win32')('replays signed Agent Retry using requester custody and replaces the same guest without allocating', async () => {
+it.skipIf(process.platform === 'win32').each(['installed', 'separate'] as const)('replays signed Agent Retry with %s requester custody without allocating a new guest', async custody => {
     const app = fastify();
     const serverHttpBaseUrl = 'https://retained-retry.test';
     const serverId = 'route-home';
@@ -36,7 +37,7 @@ it.skipIf(process.platform === 'win32')('replays signed Agent Retry using reques
     const actionId = MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1;
     const token = (sub: string) => `header.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.signature`;
     const requester = { token: token('requester'), encryption: null };
-    const custodian = { token: token('installed-account'), encryption: null };
+    const custodian = custody === 'installed' ? requester : { token: token('installed-account'), encryption: null };
     const keys = tweetnacl.sign.keyPair();
     const target = { kind: 'machine', machineId: 'session-host' } as const;
     const actionCaller = { kind: 'session', sessionId: 'source-session', starterDepth: 0, turnDepth: 0 } as const;
@@ -113,7 +114,9 @@ it.skipIf(process.platform === 'win32')('replays signed Agent Retry using reques
                 packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } }, uiArtifacts: [], packageAssets: [],
         };
     });
-    app.addHook('onRequest', async request => { expect(request.headers.authorization).not.toBe(`Bearer ${custodian.token}`); });
+    if (custody === 'separate') app.addHook('onRequest', async request => {
+        expect(request.headers.authorization).not.toBe(`Bearer ${custodian.token}`);
+    });
     let allocations = 0;
     app.post('/v1/machines/managed/controller/submit', async () => { allocations++; return { machine }; });
     const restoreAxios = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
@@ -134,12 +137,11 @@ it.skipIf(process.platform === 'win32')('replays signed Agent Retry using reques
         'exit 97',
         '',
     ].join('\n');
+    const featureReads: (string | null)[] = [];
     const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) => {
         const url = new URL(request instanceof Request ? request.url : String(request));
         expect(url.origin).toBe(serverHttpBaseUrl);
-        if (url.pathname === '/v1/features/authenticated') {
-            expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${requester.token}`);
-        }
+        if (url.pathname.startsWith('/v1/features')) featureReads.push(new Headers(init?.headers).get('authorization'));
         return Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId },
             guestCli: { source: 'home-payload', line: '0.3', channel: 'stable' } },
             homeConnectionDescriptor: { v: 1, homeServerIdentityId: homeId, canonicalServerUrl: serverHttpBaseUrl, revision: 1,
@@ -188,13 +190,17 @@ it.skipIf(process.platform === 'win32')('replays signed Agent Retry using reques
                     stdoutBase64: Buffer.from(result.stdout).toString('base64'), stderrBase64: Buffer.from(result.stderr).toString('base64'),
                     stdoutTruncated: false, stderrTruncated: false } };
             } });
+        const features = createServerUrlServerFeaturesSnapshotStore({ serverUrl: serverHttpBaseUrl, token: custodian.token });
+        await features.refresh();
         const deps = createAccountServerActionDeps({ credentials: custodian, token: custodian.token, serverId, serverIdentityId: homeId, serverHttpBaseUrl,
+            resolveServerFeaturesSnapshot: features.getSnapshot,
             externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: authorization.binding.installationId });
         const execute = deps.managedMachineAction!;
         expect(await execute({ actionId, input, context: { ...context, externalActionExecutionAuthorization: authorization, hostReviewedChild: port } }))
             .toMatchObject({ ok: false, effectAttempted: false, failureCause: { errorCode: 'requester_account_custody_mismatch' } });
         expect(paths).toEqual([]);
         expect(native).toEqual([]);
+        const beforeRetry = featureReads.length;
         const success = await execute({ actionId, input, context: { ...context, hostReviewedChild: port } });
         expect(success, JSON.stringify(success)).toEqual({ managedId: machine.id });
         expect(await readFile(join(guestHome, '.happier/cli/current/happier'), 'utf8')).toBe(executable);
@@ -202,6 +208,9 @@ it.skipIf(process.platform === 'win32')('replays signed Agent Retry using reques
         expect(native).toContain('bootstrap');
         expect(native).not.toContain('acquire');
         expect(allocations).toBe(0);
+        const retryReads = featureReads.slice(beforeRetry);
+        expect(retryReads.filter(header => header === `Bearer ${requester.token}`)).toHaveLength(custody === 'installed' ? 0 : 1);
+        if (custody === 'separate') expect(retryReads).not.toContain(`Bearer ${custodian.token}`);
     } finally {
         fetchBoundary.mockRestore();
         vi.unstubAllEnvs();

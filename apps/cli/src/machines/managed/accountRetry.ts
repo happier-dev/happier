@@ -9,7 +9,7 @@ import { resolveManagedMachineEnrollmentAdminAccessV1,
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { readMachineProvisionerAgentNativeSandboxSupportV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { resolveAuthenticatedExactHomeConnectionDescriptorObservation } from '@/auth/terminalAuthEnrollmentClient';
-import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readCurrentAccountPluginExecutionSelection } from '@/plugins/runtime/accountPluginActivationSource';
 import { logger } from '@/ui/logger';
 import { openCliManagedAccountControllerContext } from './accountInspect';
@@ -19,7 +19,10 @@ import { runManagedMachineEnrollment } from './enrollment';
 import { materializeBootstrapCredential, readBootstrapCredentialValue } from './reconcile';
 
 export async function executeCliManagedAccountRetry(input: Parameters<typeof openCliManagedAccountControllerContext>[0]
-    & Readonly<{ body: ManagedMachineActionInputV1<typeof MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1> }>) {
+    & Readonly<{
+        body: ManagedMachineActionInputV1<typeof MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1>;
+        resolveServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined | Promise<CliServerFeaturesSnapshot | undefined>;
+    }>) {
     const { credentials, context, serverUrl, signal } = input;
     const { homeId, managedId, expectedIntentRevision } = input.body;
     const { retained, hydrator, home } = await openCliManagedAccountControllerContext(input, { homeId, managedId, expectedIntentRevision });
@@ -72,9 +75,14 @@ export async function executeCliManagedAccountRetry(input: Parameters<typeof ope
                     || resolveManagedMachineEnrollmentAgentIsolationV1(current.enrollmentIdentity))) {
                     throw new ManagedMachineControllerError('admission_unavailable');
                 }
-                const features = await fetchServerFeaturesSnapshot({ serverUrl, token: credentials.token, signal });
-                const observed = resolveAuthenticatedExactHomeConnectionDescriptorObservation({ snapshot: features,
+                const held = await input.resolveServerFeaturesSnapshot?.();
+                const heldDescriptor = held && resolveAuthenticatedExactHomeConnectionDescriptorObservation({ snapshot: held,
                     expectedHomeServerIdentityId: homeId });
+                const observed = heldDescriptor?.kind === 'available' ? heldDescriptor
+                    : resolveAuthenticatedExactHomeConnectionDescriptorObservation({
+                        snapshot: await fetchServerFeaturesSnapshot({ serverUrl, token: credentials.token, signal }),
+                        expectedHomeServerIdentityId: homeId,
+                    });
                 if (observed.kind !== 'available') throw new ManagedMachineControllerError('home_identity_mismatch');
                 const target = resolveHomeTargetFromDescriptor({ descriptor: observed.descriptor, authority: 'current_connection' });
                 const preset = hydrator.readPresetDefinition(current);
