@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { commitProducerClosure } from './commitProducerClosure.mjs';
+import { commitLocalImportClosure, commitProducerClosure, createRevisionViewReader } from './commitProducerClosure.mjs';
 
 // IMPL-MODEL 2026-11-16 20:22Z: require('@/assets/fonts/*.ttf') of tracked HEAD fonts was
 // refused as "missing module": TypeScript resolution knows only modules, while the bundler
@@ -36,4 +36,38 @@ test('a tracked asset imported by path or path alias is present, an untracked on
   const tree = git('rev-parse', 'HEAD').trim();
   const { findings } = commitProducerClosure({ repo, base, tree });
   assert.deepEqual(findings, ['missing module: src/fonts.ts -> @/assets/fonts/Absent.ttf']);
+});
+
+test('the commit fast path names a dirty producer when the packet uses its new field or bare export', async t => {
+  const repo = await mkdtemp(join(tmpdir(), 'happier-closure-stranded-'));
+  t.after(() => rm(repo, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const write = (file, content) => writeFile(join(repo, file), content);
+  git('init', '--quiet');
+  git('config', 'user.name', 'Closure Test');
+  git('config', 'user.email', 'closure@example.invalid');
+  await write('producer.ts', 'export interface Environment { name: string }\nexport const existing = 1;\n');
+  await write('barrel.ts', 'export type { Environment } from "./producer";\n');
+  git('add', '-A');
+  git('commit', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  await write('producer.ts', 'export interface Environment { name: string; eventsPublicKey?: string }\nexport const existing = 1;\nexport function registerManagedRelay() {}\n');
+  await write('consumer.ts', [
+    'import { existing } from "./producer";',
+    'import type { Environment as Config } from "./barrel";',
+    'export function relay(next: Config, unrelated: { eventsPublicKey: string }) {',
+    '  registerManagedRelay();',
+    '  return [existing, next.eventsPublicKey, unrelated.eventsPublicKey];',
+    '}',
+  ].join('\n'));
+  git('add', 'consumer.ts');
+  git('commit', '-qm', 'consumer only');
+  const tree = git('rev-parse', 'HEAD');
+  const { findings } = commitLocalImportClosure({ repo, base, tree, readView: createRevisionViewReader(repo, { trackedOnly: true }) });
+  assert.equal(findings.length, 2, JSON.stringify(findings));
+  assert.match(findings[0], /consumer\.ts.*registerManagedRelay.*producer\.ts/u);
+  assert.match(findings[1], /consumer\.ts.*eventsPublicKey.*producer\.ts/u);
+  await write('consumer.ts', 'import { registerManagedRelay } from "./producer";\nexport const relay = registerManagedRelay;');
+  git('add', 'producer.ts', 'consumer.ts');
+  assert.deepEqual(commitLocalImportClosure({ repo, base, tree: git('write-tree'), readView: createRevisionViewReader(repo, { trackedOnly: true }) }).findings, []);
 });

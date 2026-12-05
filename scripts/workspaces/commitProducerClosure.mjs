@@ -1,7 +1,8 @@
 // Commit producer closure: every module and named export a packet's sources import must exist in the
-// packet's own tree. Textual (AST + module resolution over Git objects), no compiler program.
+// packet's own tree. Use AST and Git-object resolution, with a small type probe for dirty producers.
 // Post-commit reports attribute only findings added relative to the exact parent.
 import { execFileSync } from 'node:child_process';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, posix, relative, resolve, sep } from 'node:path';
 import { SOURCE_CONDITION } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
@@ -48,14 +49,16 @@ function readBlobs(git, oids) {
 export function createRevisionViewReader(repo, { trackedOnly = false } = {}) {
   const git = gitIn(repo);
   const views = new Map();
+  let checkoutChanges;
+  const changedOnDisk = file => (checkoutChanges ??= new Set(nul(git(['diff', '--name-only', '-z', 'HEAD', '--'])))).has(file);
   return rev => {
     const tree = git(['rev-parse', '--verify', `${rev}^{tree}`]).trim();
-    if (!views.has(tree)) views.set(tree, buildRevisionView(repo, git, tree, trackedOnly));
+    if (!views.has(tree)) views.set(tree, buildRevisionView(repo, git, tree, trackedOnly, changedOnDisk));
     return views.get(tree);
   };
 }
 
-function buildRevisionView(repo, git, rev, trackedOnly) {
+function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
   ts ??= require('typescript');
   const blobs = new Map();
   for (const record of nul(git(['ls-tree', '-r', '-z', '--full-tree', rev]))) {
@@ -150,7 +153,7 @@ function buildRevisionView(repo, git, rev, trackedOnly) {
       const target = resolved && repoPath(resolved.resolvedFileName);
       if (!resolved) result = trackedAsset(file, specifier, options) || (!trackedOnly && ignoredOnDisk(file, specifier, options))
         ? { kind: 'external' } : { kind: 'missing' };
-      else if (blobs.has(target)) result = { kind: 'file', path: target };
+      else if (blobs.has(target)) result = { kind: 'file', path: target, extension: resolved.extension };
       else if (trackedOnly) result = { kind: 'missing' };
     }
     resolutions.set(key, result);
@@ -186,14 +189,19 @@ function buildRevisionView(repo, git, rev, trackedOnly) {
     }
   };
   const kindOf = file => /\.tsx$/u.test(file) ? ts.ScriptKind.TSX : /\.[cm]?jsx?$/u.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
-  // Export tables read top-level statements only; parent links are needed only for import roots.
+  // The same parser handles both committed export tables and the dirty producer probe.
+  const sourceFile = (file, text, parents = false) => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, parents, kindOf(file));
   const ownTables = new Map();
   const ownExports = file => {
     if (ownTables.has(file)) return ownTables.get(file);
-    const own = { names: new Set(), stars: [], unknown: !EXPORT_PARSED.test(file) };
+    const own = exportTable(file, read(file));
     ownTables.set(file, own);
+    return own;
+  };
+  const exportTable = (file, text) => {
+    const own = { names: new Set(), stars: [], reexports: new Map(), unknown: !EXPORT_PARSED.test(file) };
     if (own.unknown) return own;
-    for (const statement of ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, false, kindOf(file)).statements) {
+    for (const statement of sourceFile(file, text).statements) {
       const modifiers = statement.modifiers ?? [];
       const exported = modifiers.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword);
       if (ts.isExportDeclaration(statement)) {
@@ -202,7 +210,12 @@ function buildRevisionView(repo, git, rev, trackedOnly) {
           if (target?.kind === 'file') own.stars.push(target.path);
           else own.unknown = true;
         } else if (ts.isNamespaceExport(statement.exportClause)) own.names.add(statement.exportClause.name.text);
-        else for (const element of statement.exportClause.elements) own.names.add(element.name.text);
+        else for (const element of statement.exportClause.elements) {
+          own.names.add(element.name.text);
+          if (!statement.moduleSpecifier) continue;
+          const target = resolveImport(file, statement.moduleSpecifier.text);
+          if (target.kind === 'file') own.reexports.set(element.name.text, [target.path, (element.propertyName ?? element.name).text]);
+        }
       } else if (ts.isExportAssignment(statement)) {
         if (statement.isExportEquals) own.unknown = true;
         else own.names.add('default');
@@ -280,7 +293,7 @@ function buildRevisionView(repo, git, rev, trackedOnly) {
   };
   // Imports that must resolve, with the named bindings they read from their module.
   const importsOf = file => {
-    const source = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true, kindOf(file));
+    const source = sourceFile(file, read(file), true);
     const imports = [];
     // A locally bound require (notably createRequire(new URL(...))) has its own base.
     // Only Node's implicit module require resolves from this file.
@@ -345,17 +358,137 @@ function buildRevisionView(repo, git, rev, trackedOnly) {
     visit(source);
     return { source, imports };
   };
+  const checkoutText = new Map();
+  const checkoutRoot = realpathSync(repo);
+  const dirtyText = file => {
+    if (!changedOnDisk(file)) return undefined;
+    if (!checkoutText.has(file)) {
+      let text;
+      try {
+        const path = resolve(repo, file);
+        if (lstatSync(path).isFile() && realpathSync(path) === resolve(checkoutRoot, file)) text = readFileSync(path, 'utf8');
+      } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+      }
+      checkoutText.set(file, text === read(file) ? undefined : text);
+    }
+    return checkoutText.get(file);
+  };
+
+  // Compile a closed, changed-consumer probe only when one of its imported producers differs
+  // on disk. Include the named re-export chain, so a barrel never owns a member's verdict.
+  const findStrandedMembers = (source, imports, found) => {
+    if (!/\.[cm]?tsx?$/u.test(source.fileName)) return;
+    const files = new Set([source.fileName]);
+    const dirty = new Map();
+    const seen = new Set();
+    const follow = (file, name) => {
+      const key = `${file}\0${name}`;
+      if (seen.has(key) || !EXPORT_PARSED.test(file)) return;
+      seen.add(key);
+      files.add(file);
+      const text = dirtyText(file);
+      if (text !== undefined) dirty.set(file, text);
+      if (!name) return;
+      const table = ownExports(file);
+      const forwarded = table.reexports.get(name);
+      if (forwarded) follow(...forwarded);
+      else if (!table.names.has(name) && name !== 'default') {
+        for (const star of table.stars) if (exportsName(star, name) === true) follow(star, name);
+      }
+    };
+    for (const { target, names } of imports) {
+      if (target.kind !== 'file') continue;
+      if (!names.length) follow(target.path, '');
+      for (const name of names) follow(target.path, name);
+    }
+    if (!dirty.size) return;
+    const propertyName = node => ts.isPropertyAccessExpression(node) ? node.name
+      : ts.isElementAccessExpression(node) && ts.isStringLiteral(node.argumentExpression) ? node.argumentExpression
+      : ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) ? node.propertyName ?? node.name
+      : ts.isIndexedAccessTypeNode(node) && ts.isLiteralTypeNode(node.indexType) ? node.indexType.literal
+      : (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) ? node.name : undefined;
+    const probes = new Map();
+    const collect = node => {
+      const name = propertyName(node);
+      if (name && (ts.isIdentifier(name) || ts.isStringLiteral(name))
+          && [...dirty.values()].some(text => text.includes(name.text))) probes.set(node.pos, { node, name });
+      ts.forEachChild(node, collect);
+    };
+    collect(source);
+    if (!probes.size) return;
+
+    const options = { ...optionsFor(source.fileName), noResolve: true, noLib: true, types: [], strict: true };
+    const roots = new Map([...files].map(file => [resolve(repo, file), file]));
+    const check = (overlay, visit) => {
+      const host = ts.createCompilerHost(options);
+      host.getCurrentDirectory = () => repo;
+      host.getSourceFile = path => {
+        const file = roots.get(path);
+        return file ? sourceFile(path, overlay.get(file) ?? read(file), true) : undefined;
+      };
+      host.resolveModuleNames = (names, path) => names.map(name => {
+        const file = roots.get(path);
+        if (!file) return undefined;
+        const target = resolveImport(file, name);
+        if (target.kind !== 'file' || !files.has(target.path)) return undefined;
+        return { resolvedFileName: resolve(repo, target.path), extension: target.extension };
+      });
+      const program = ts.createProgram([...roots.keys()], options, host);
+      const checker = program.getTypeChecker();
+      const walk = node => {
+        if (probes.get(node.pos)?.node.kind === node.kind) {
+          const name = propertyName(node);
+          const type = ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node) ? checker.getTypeAtLocation(node.expression)
+            : ts.isIndexedAccessTypeNode(node) ? checker.getTypeFromTypeNode(node.objectType)
+            : ts.isBindingElement(node) ? checker.getTypeAtLocation(node.parent)
+            : checker.getContextualType(node.parent);
+          const member = type && checker.getPropertyOfType(checker.getNonNullableType(type), name.text);
+          visit(node.pos, type, member);
+        }
+        ts.forEachChild(node, walk);
+      };
+      walk(program.getSourceFile(resolve(repo, source.fileName)));
+    };
+    const missing = new Set();
+    check(new Map(), (position, type, member) => {
+      if (type && !(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown)) && !member) missing.add(position);
+    });
+    if (!missing.size) return;
+    check(dirty, (position, _type, member) => {
+      if (!missing.has(position)) return;
+      const producer = member?.declarations?.map(declaration => roots.get(declaration.getSourceFile().fileName)).find(file => dirty.has(file));
+      if (!producer) return;
+      const name = probes.get(position).name.text;
+      found.set(`${source.fileName}\0member\0${name}\0${producer}`,
+        `uncommitted producer member: ${label(`${source.fileName} uses ${name} from ${producer}`)}`);
+    });
+  };
+
   // Check bare calls only when the packet also changes an imported local producer.
   // A one-file binder distinguishes an omitted import from a local or parameter shadow.
-  const findMissingBindings = (source, imports, changed, found) => {
-    const producers = imports.filter(({ target }) => target.kind === 'file' && changed.has(target.path));
+  const findMissingBindings = (source, imports, changed, found, checkUncommitted) => {
+    const producers = imports.filter(({ target }) => target.kind === 'file' && (changed.has(target.path) || checkUncommitted && dirtyText(target.path) !== undefined));
+    const liveTables = new Map();
     if (!producers.length) return;
     const candidates = new Map();
     const visit = node => {
       if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
         const name = node.expression.text;
-        const producer = producers.find(({ target }) => exportsName(target.path, name) === true);
-        if (producer) candidates.set(node.expression, producer.specifier);
+        for (const { target, specifier } of producers) {
+          if (changed.has(target.path) && exportsName(target.path, name) === true) {
+            candidates.set(node.expression, { specifier, path: target.path, dirty: false });
+            break;
+          }
+          if (!checkUncommitted) continue;
+          const text = dirtyText(target.path);
+          if (!text?.includes(name)) continue;
+          if (!liveTables.has(target.path)) liveTables.set(target.path, exportTable(target.path, text));
+          if (liveTables.get(target.path).names.has(name) && exportsName(target.path, name) === false) {
+            candidates.set(node.expression, { specifier, path: target.path, dirty: true });
+            break;
+          }
+        }
       }
       ts.forEachChild(node, visit);
     };
@@ -365,14 +498,16 @@ function buildRevisionView(repo, git, rev, trackedOnly) {
     const host = ts.createCompilerHost(options);
     host.getSourceFile = name => name === source.fileName ? source : undefined;
     const checker = ts.createProgram([source.fileName], options, host).getTypeChecker();
-    for (const [identifier, specifier] of candidates) {
+    for (const [identifier, { specifier, path, dirty }] of candidates) {
       if (checker.getSymbolAtLocation(identifier)) continue;
       const name = identifier.text;
-      found.set(`${source.fileName}\0binding\0${name}\0${specifier}`, `missing binding: ${label(`${source.fileName} calls ${name} from ${specifier}`)}`);
+      found.set(`${source.fileName}\0binding\0${name}\0${specifier}`,
+        dirty ? `uncommitted producer export: ${label(`${source.fileName} calls ${name} from ${path}`)}`
+          : `missing binding: ${label(`${source.fileName} calls ${name} from ${specifier}`)}`);
     }
   };
   // Findings keyed per missing name, so an inherited break never masks a new one in the same import.
-  const findings = (roots, { localOnly = false, changed = new Set() } = {}) => {
+  const findings = (roots, { localOnly = false, changed = new Set(), checkUncommitted = false } = {}) => {
     const found = new Map();
     prefetch(roots);
     const planned = roots.filter(file => blobs.has(file)).map(file => {
@@ -380,10 +515,14 @@ function buildRevisionView(repo, git, rev, trackedOnly) {
       const resolved = [];
       for (const { specifier, names, typeNames } of imports) {
         const local = specifier.startsWith('.') || specifier.startsWith('@/');
-        if (localOnly && !local && (!typeNames || !hasWorkspaceTypeSource(specifier))) continue;
+        if (localOnly && !local && (!typeNames || !hasWorkspaceTypeSource(specifier))) {
+          if (checkUncommitted) resolved.push({ specifier, names: [], target: resolveImport(file, specifier), scanOnly: true, probeNames: names });
+          continue;
+        }
         resolved.push({ specifier, names: localOnly && !local ? typeNames : names, target: resolveImport(file, specifier) });
       }
-      if (localOnly) findMissingBindings(source, resolved, changed, found);
+      if (localOnly) findMissingBindings(source, resolved, changed, found, checkUncommitted);
+      if (checkUncommitted) findStrandedMembers(source, resolved.map(edge => edge.probeNames ? { ...edge, names: edge.probeNames } : edge), found);
       // The broad scope may visit most of the tree. Retain the import edges,
       // but release each parent-linked AST as soon as its edges are extracted.
       return [file, resolved];
@@ -391,7 +530,8 @@ function buildRevisionView(repo, git, rev, trackedOnly) {
     prefetchExportClosure([...new Set(planned.flatMap(([, imports]) => imports
       .filter(({ target, names }) => target.kind === 'file' && names.length).map(({ target }) => target.path)))]);
     for (const [file, imports] of planned) {
-      for (const { specifier, names, target } of imports) {
+      for (const { specifier, names, target, scanOnly } of imports) {
+        if (scanOnly) continue;
         if (target.kind === 'missing') {
           found.set(`${file}\0${specifier}\0`, `missing module: ${label(`${file} -> ${specifier}`)}`);
           continue;
@@ -417,14 +557,14 @@ export function commitChangedPaths({ repo, base, tree }) {
 
 /** Check only packet sources here. Reverse-importer discovery stays in the post-commit report. */
 export function commitLocalImportClosure({ repo, base, tree, readView }) {
-  const faults = localImportFaults({ repo, base, tree, readView });
+  const faults = localImportFaults({ repo, base, tree, readView, checkUncommitted: true });
   return { findings: [...faults.keys.values()].sort() };
 }
 
-function localImportFaults({ repo, base, tree, readView }) {
+function localImportFaults({ repo, base, tree, readView, checkUncommitted = false }) {
   const roots = commitChangedPaths({ repo, base, tree })
     .filter(({ status, path }) => status !== 'D' && COMMIT_SOURCE_PATH.test(path)).map(({ path }) => path);
-  const options = { localOnly: true, changed: new Set(roots) };
+  const options = { localOnly: true, changed: new Set(roots), checkUncommitted };
   const keys = roots.length ? readView(tree).findings(roots, options) : new Map();
   if (keys.size) for (const key of readView(base).findings(roots, options).keys()) keys.delete(key);
   return { roots, options, keys };
