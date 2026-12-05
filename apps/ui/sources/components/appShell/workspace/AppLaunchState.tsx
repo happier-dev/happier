@@ -5,11 +5,13 @@ import { createLoadingMarkScene, loadingMarkSize } from '@happier-dev/brand/glyp
 
 import type { GlyphMotion, GlyphSurfaceProps } from '@/components/atmosphere/glyph/glyphSurfaceTypes';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
+import { STILL_WAITING_AFTER_MS } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useSurfaceStateElapsedSeconds } from '@/components/ui/surfaces/useSurfaceStateElapsedSeconds';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
 
 import { hideAppSplash } from '@/boot/hideAppSplash';
-import { finishLaunchCurtain, markLaunchPlanet, useLaunchCurtainHold, useLaunchCurtainState } from '@/boot/launchCurtain';
+import { finishLaunchCurtain, useLaunchCurtainHold, useLaunchCurtainState } from '@/boot/launchCurtain';
 
 /** Above the app's own surfaces, below the step stage's frozen and painted layers. */
 const CURTAIN_Z = 999;
@@ -37,11 +39,25 @@ export const AppLaunchState = React.memo(function AppLaunchState(
   );
 });
 
-/** The Loading mark: live (breathing, digits gathering) unless reduced motion keeps its Still frame. */
-function LaunchMark() {
+/**
+ * The Loading mark: live (breathing, digits gathering) unless reduced motion keeps its Still frame. The web curtain
+ * (`whenStillWaiting`) starts on its Still frame, because the page is loading and rendering the app behind it and a
+ * mark redrawn every frame takes the main thread from that work; it goes live only once the launch is still waiting.
+ */
+function LaunchMark({ whenStillWaiting = false }: Readonly<{ whenStillWaiting?: boolean }>) {
   const { theme } = useUnistyles();
   const colourScheme = theme.dark ? 'dark' : 'light';
-  return useReducedMotionPreference() ? <StillMark theme={colourScheme} /> : <LiveMark theme={colourScheme} />;
+  if (useReducedMotionPreference()) return <StillMark theme={colourScheme} />;
+  return whenStillWaiting ? <StillWaitingLiveMark theme={colourScheme} /> : <LiveMark theme={colourScheme} live />;
+}
+
+/**
+ * A launch that outlasts the app's one "still waiting" point (the surface states' own) shows it is alive: the mark
+ * starts moving. A leaf, so the wait clock rerenders only the mark.
+ */
+function StillWaitingLiveMark({ theme }: Readonly<{ theme: 'light' | 'dark' }>) {
+  const stillWaiting = useSurfaceStateElapsedSeconds() >= STILL_WAITING_AFTER_MS / 1_000;
+  return <LiveMark theme={theme} live={stillWaiting} />;
 }
 
 /** The native splash's poster is this frame: once it is on screen the splash fades and the mark carries on. */
@@ -51,9 +67,9 @@ function releaseNativeSplash() {
 
 /**
  * The launch curtain (web): the Loading mark over the app, from the first React frame until the first destination
- * has drawn. It carries the HTML shell's mark (drawn from the same scene on the same clock) in the same rect, swaps to
- * the live mark once that has painted the same frame, and fades out when nothing holds it. Boot and Account restore
- * mount it once. Reduced motion keeps the Still frame and loads no renderer.
+ * has drawn. It carries the HTML shell's Still frame in the same rect and fades out when nothing holds it. Boot and
+ * Account restore mount it once. It loads no renderer and draws no frames of its own unless the launch is still
+ * waiting; reduced motion keeps the Still frame throughout.
  */
 export function LaunchCurtain() {
   const state = useLaunchCurtainState();
@@ -80,15 +96,15 @@ function CurtainLayer({ leaving }: Readonly<{ leaving: boolean }>) {
   return (
     <View ref={layer} testID="launch-curtain" style={styles.curtain} pointerEvents="none"
       aria-hidden importantForAccessibility="no-hide-descendants" {...{ inert: true }}>
-      <LaunchMark />
+      <LaunchMark whenStillWaiting />
     </View>
   );
 }
 
 /**
- * The Still frame. Web: the HTML shell's mark (`#launch-planet`, its poster until it has drawn and under reduced
- * motion), carried into the curtain so it fades with it and stays under its words; the poster itself when there is no
- * shell mark. Phones: the Expo splash's image in the same rect, which releases the splash once it has loaded.
+ * The Still frame. Web: the HTML shell's mark (`#launch-planet`, the poster), carried into the curtain so it fades
+ * with it and stays under its words; the poster itself when there is no shell mark. Phones: the Expo splash's image
+ * in the same rect, which releases the splash once it has loaded.
  */
 function StillMark({ theme }: Readonly<{ theme: 'light' | 'dark' }>) {
   const host = React.useRef<HTMLDivElement>(null);
@@ -108,27 +124,34 @@ const loadGlyphSurface = () => Platform.OS === 'web'
   ? import('@/components/atmosphere/glyph/GlyphSurface.web')
   : import('@/components/atmosphere/glyph/GlyphSurface');
 
-/** The live Loading mark, on the page's clock (the sequence default) like the HTML shell's, so the swap keeps the frame. */
-function LiveMark({ theme }: Readonly<{ theme: 'light' | 'dark' }>) {
+/**
+ * The live Loading mark, over its Still frame until it has painted. Its renderer loads once it is `live`; its scene
+ * starts from the Still frame's moment, so the swap keeps the frame whenever it happens.
+ */
+function LiveMark({ theme, live }: Readonly<{ theme: 'light' | 'dark'; live: boolean }>) {
   const [surface, setSurface] = React.useState<React.ComponentType<GlyphSurfaceProps> | null>(null);
   const [ready, setReady] = React.useState(false);
   React.useEffect(() => {
+    if (!live) return;
     let mounted = true;
     void loadGlyphSurface().then(({ GlyphSurface }) => {
       if (mounted) setSurface(() => GlyphSurface);
     }, () => {});
     return () => { mounted = false; };
-  }, []);
+  }, [live]);
   const scene = React.useMemo<GlyphSurfaceProps['scene']>(() => {
     const load = createLoadingMarkScene();
-    return (seconds, readiness) => load(readiness === 'still' ? 0 : seconds);
+    let startedAt: number | null = null;
+    return (seconds, readiness) => {
+      if (readiness === 'still') return load(0);
+      startedAt ??= seconds;
+      return load(seconds - startedAt);
+    };
   }, []);
   const motion = React.useMemo<GlyphMotion>(() => ({ kind: 'sequence', continues: () => true }), []);
   const onReady = React.useCallback<NonNullable<GlyphSurfaceProps['onReady']>>((status) => {
     setReady(status === 'ready');
     if (Platform.OS !== 'web') releaseNativeSplash();
-    // A live mark on its Still frame (no GPU) settles the shell's too.
-    markLaunchPlanet(status);
   }, []);
   const Surface = surface;
   return <>

@@ -25,10 +25,6 @@ vi.mock(
   async () =>
     (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
 );
-// The platform's reduced-motion setting: the curtain shows its Still frame, so no WebGL surface loads.
-vi.mock('@/hooks/ui/useReducedMotionPreference', () => ({
-  useReducedMotionPreference: () => true,
-}));
 
 /** The first frame owns launch while the lazy pane loads independently. */
 type Stage = 'boot' | 'restore' | 'home-loading' | 'home';
@@ -107,8 +103,8 @@ describe('launch curtain', () => {
     expect(readCurtain()).toBe('up');
     expect(pendingPane()).not.toBeNull();
     await screen.update(<App stage="home" paneLoading />);
-    await frame();
-    expect(curtain()).toHaveLength(1);
+    expect(readCurtain()).toBe('up');
+    // One frame: the curtain leaves on the frame that first draws the destination with no holder.
     await frame();
     // The DOM has no Web Animations, so LaunchCurtain completes its fade at once.
     expect(readCurtain()).toBe('gone');

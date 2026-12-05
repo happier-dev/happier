@@ -34,9 +34,9 @@ export function resolveLaunchShellTheme(
 }
 
 /**
- * The HTML shell's theme (`public/index.html`, inlined there by `tools/launch/buildLaunchShellPlanet.mjs`): runs in
+ * The HTML shell's theme (`public/index.html`, inlined there by `tools/launch/buildLaunchShellTheme.mjs`): runs in
  * the head before the first frame and marks the document `data-launch-theme`, which the shell's canvas colour,
- * poster and Loading mark (`launchShellPlanet.web.ts`) follow. It keeps the browser chrome colour for that theme and
+ * and the Loading mark's poster follow. It keeps the browser chrome colour for that theme and
  * preloads that theme's poster.
  */
 export function applyLaunchShellTheme(): void {

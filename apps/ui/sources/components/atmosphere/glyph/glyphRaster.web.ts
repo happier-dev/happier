@@ -16,8 +16,7 @@ import {
 
 /*
  * The glyph planet's CPU raster on canvas 2D: the atlas from a typeface and a frame from the brand's sampler. The still
- * painter (no GPU, Home re-entry) and the HTML shell's Loading planet (`boot/launchShellPlanet.web.ts`, built before the
- * app's code) draw through it, so it imports nothing from the app's runtime.
+ * painter (no GPU, Home re-entry) draws through it.
  */
 
 export type GlyphAtlasPixels = ReturnType<typeof packGlyphAtlas>;

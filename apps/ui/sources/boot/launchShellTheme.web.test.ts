@@ -52,11 +52,10 @@ function openShell({
   };
   const document = window.document;
   const mark = document.getElementById('launch-planet')!;
-  const posterUnderMark = window.getComputedStyle(mark).backgroundImage;
-  mark.setAttribute('data-drawn', '');
   return {
-    posterUnderMark,
-    posterOnceDrawn: window.getComputedStyle(mark).backgroundImage,
+    posterUnderMark: window.getComputedStyle(mark).backgroundImage,
+    // Every script the shell runs or fetches for its first frame.
+    fetchedScripts: [...document.querySelectorAll('script[src]')].map((script) => script.getAttribute('src')),
     canvas: window
       .getComputedStyle(document.documentElement)
       .getPropertyValue('--launch-canvas')
@@ -77,6 +76,13 @@ const canvas = {
 };
 
 describe('the launch shell’s first frame', () => {
+  it('shows the Loading mark as its poster and fetches no script to draw it', () => {
+    const shell = openShell({ stored: { themePreference: 'dark' }, systemDark: false });
+    // The poster is the mark for the whole cold start, so the page's frames go to loading the app.
+    expect(shell.posterUnderMark).toContain('/launch-planet-dark.png');
+    expect(shell.fetchedScripts).toEqual([]);
+  });
+
   it('is dark when the device prefers dark on a light system', () => {
     const shell = openShell({
       stored: { themePreference: 'dark' },
@@ -84,9 +90,7 @@ describe('the launch shell’s first frame', () => {
     });
     expect(shell.canvas).toBe(canvas.dark);
     expect(shell.poster).toEqual(['/launch-planet-dark.png']);
-    // The dark poster sits under the mark until it has drawn, then leaves.
     expect(shell.posterUnderMark).toContain('/launch-planet-dark.png');
-    expect(shell.posterOnceDrawn).not.toContain('launch-planet');
     expect(shell.themeColor).toHaveLength(1);
     expect(shell.themeColor[0]?.toLowerCase()).not.toBe('#f5f5f5');
   });

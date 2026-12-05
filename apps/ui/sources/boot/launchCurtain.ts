@@ -6,9 +6,9 @@ import * as React from 'react';
  * pane or Home still coming, the opening still preparing) holds it while it is mounted; the curtain leaves
  * once nothing holds it across a painted frame, and never comes back for this page.
  *
- * The HTML shell starts it: `public/index.html` marks the document with `launch-planet` and draws the Loading planet on
- * `#launch-planet` (`launchShellPlanet.web.ts`) on the page's clock. The curtain's Still frame carries that canvas until
- * its live mark, on the same clock, draws the same frame.
+ * The HTML shell starts it: `public/index.html` marks the document with `launch-planet` and shows the Loading mark's
+ * Still frame on `#launch-planet`, a poster no script draws. The curtain carries that same frame until it leaves, so a
+ * cold start requests no animation frame for its mark while the app's code loads and its first destination renders.
  */
 export type LaunchCurtainState = 'up' | 'leaving' | 'gone';
 
@@ -26,15 +26,6 @@ function current(): LaunchCurtainState {
       ? 'up'
       : 'gone';
   return state;
-}
-
-/**
- * Tells the HTML shell's planet how the live planet has drawn (`data-launch-planet` on the document): painted (`ready`),
- * or settled on its Still frame (`still`, no GPU), where the shell's mark settles on its first frame too and stops.
- */
-export function markLaunchPlanet(drawn: 'ready' | 'still'): void {
-  if (typeof document === 'undefined') return;
-  document.documentElement.dataset.launchPlanet = drawn;
 }
 
 function publish(next: LaunchCurtainState) {
@@ -57,12 +48,11 @@ export function holdLaunchCurtain(): () => void {
     holds--;
     if (holds > 0 || current() !== 'up') return;
     // A loading surface hands over to the next one in the same commit, or in the commit its layout
-    // effects schedule: leave only when no holder has taken over across the next painted frame.
+    // effects schedule, and both land before this frame is drawn: leave on the frame that first
+    // draws with no holder, so the fade starts over the destination's first painted frame.
     pendingRelease = requestAnimationFrame(() => {
-      pendingRelease = requestAnimationFrame(() => {
-        pendingRelease = null;
-        if (holds === 0 && current() === 'up') publish('leaving');
-      });
+      pendingRelease = null;
+      if (holds === 0 && current() === 'up') publish('leaving');
     });
   };
 }
