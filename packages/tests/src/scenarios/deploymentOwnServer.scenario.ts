@@ -1,14 +1,19 @@
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { expect } from 'vitest';
 import { connectUiPersonActionClient } from '@happier-tests/ui-action-client';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { DeploymentReceiptGetResultV1Schema, DeploymentReceiptResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentActionOutputSchemasV1, DeploymentReceiptGetResultV1Schema, DeploymentReceiptResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createOwnServerDockerBoundary } from '../../../../apps/cli/src/deployments/targets/ownServer/ownServerDeployment.testkit';
 import { prepareAutomationsEverywhereDeployment } from '../testkit/automationsEverywhereDeployment';
 import type { TeamSetupFFixture } from '../testkit/teamSetupF';
 import { runDeploymentOwnServerBackup } from '../testkit/deploymentOwnServerBackup';
+import { fetchAccountId } from '../testkit/socialFriends';
 import { runFreshDeploymentSourceSmoke } from './deployments.scenario';
 
 /** Real Account, Source and enrolled daemon setup belongs to the journey's fixture lifetime. */
@@ -59,6 +64,73 @@ export async function runOwnServerDeploymentJourney(fixture: TeamSetupFFixture, 
   }));
   expect(receipt).toMatchObject({ ok: true, deployment: { state: 'succeeded' } });
   await runDeploymentOwnServerBackup({ fixture, account, machine, docker, tools, ...input, deploymentId: deployed.deploymentId });
+  const firstImage = await docker.readRunningImageConfig('app');
+  expect(firstImage, 'the first receipt must correspond to a running app').toEqual(expect.any(String));
+  const address = { serverId: input.serverId, environmentId: input.environmentId };
+  const invokeFromSettings = async (actionId: ActionId, body: unknown) => {
+    const result = await account.executeAsPerson(actionId, body, {
+      externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
+    });
+    if (!result.ok) throw new Error(`${actionId} refused (${result.errorCode})`);
+    return result.result;
+  };
+  const current = DeploymentActionOutputSchemasV1['deployments.environments.get'].parse(await invoke('deployments.environments.get', address));
+  if (!current.ok) throw new Error(`Environment unavailable (${current.error})`);
+  const resourceId = randomUUID();
+  const runtimeValue = randomUUID();
+  const accountId = await fetchAccountId(fixture.server.baseUrl, account.credentials.token);
+  const encryption = account.credentials.encryption;
+  if (encryption?.type !== 'dataKey') throw new Error('Own-server fixture requires an enrolled Account content key');
+  const resourceDataKey = Uint8Array.from(randomBytes(32));
+  const secretName = 'Journey app credential';
+  const secret = await (async () => {
+    try {
+      return SharedSavedSecretMutationOutputV1Schema.parse(await invoke('secrets.shared.create', {
+        resourceId, displayName: secretName, kind: 'token', encryptionMode: 'e2ee',
+        storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
+          content: { v: 1, name: secretName, kind: 'token', value: runtimeValue }, randomBytes }),
+        keyEnvelopes: [{ recipientAccountId: accountId, ...sealSavedSecretResourceRecipientEnvelopeV1({
+          resourceDataKey, recipientContentPublicKey: encryption.publicKey, randomBytes }) }],
+      }));
+    } finally { resourceDataKey.fill(0); }
+  })();
+  const bound = DeploymentActionOutputSchemasV1['deployments.bindings.set'].parse(await invokeFromSettings('deployments.bindings.set', {
+    ...address, expectedRevision: current.environment.revision,
+    set: [{ purpose: 'variable', name: 'APP_CREDENTIAL', phase: 'runtime',
+      source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(secret.resourceId), resourceRevision: secret.revision } }],
+    remove: [],
+  }));
+  if (!bound.ok) throw new Error(`Environment binding refused (${bound.error})`);
+  if (!bound.preparedArtifact) throw new Error('Environment binding omitted its prepared content reference');
+  const nextImage = await docker.registerImage('app', 'upgrade');
+  const document = JSON.stringify({
+    services: { app: { image: nextImage.registryReference, volumes: ['data:/data'], environment: { APP_CREDENTIAL: '${APP_CREDENTIAL:?}' } } },
+    volumes: { data: {} },
+  });
+  const updated = DeploymentActionOutputSchemasV1['deployments.environments.update'].parse(await invokeFromSettings('deployments.environments.update', {
+    ...address, expectedRevision: bound.revision, ...bound.preparedArtifact,
+    patch: { definition: { from: 'compose', document, profiles: [], services: ['app'] } },
+  }));
+  expect(updated).toMatchObject({ ok: true });
+  const upgraded = DeploymentReceiptResultV1Schema.parse(await invoke('deployments.deploy', { ...input, requestKey: randomUUID() }));
+  expect(upgraded).toMatchObject({ ok: true, state: 'succeeded' });
+  if (!upgraded.ok || !('deploymentId' in upgraded)) throw new Error('Second own-server deploy did not settle');
+  expect(upgraded.deploymentId).not.toBe(deployed.deploymentId);
+  expect(await docker.readRunningImageConfig('app')).toBe(nextImage.configDigest);
+  expect((await docker.readRuntimeEnvironment('app')).APP_CREDENTIAL === runtimeValue, 'the runtime received the bound Saved Secret').toBe(true);
+
+  const rolledBack = DeploymentReceiptResultV1Schema.parse(await invoke('deployments.rollback', {
+    ...address, deploymentId: deployed.deploymentId, requestKey: randomUUID(),
+  }));
+  expect(rolledBack).toMatchObject({ ok: true, state: 'succeeded' });
+  if (!rolledBack.ok || !('deploymentId' in rolledBack)) throw new Error('Own-server rollback did not settle');
+  const rollbackReceipt = DeploymentReceiptGetResultV1Schema.parse(await invoke('deployments.receipts.get', {
+    ...address, deploymentId: rolledBack.deploymentId,
+  }));
+  expect(rollbackReceipt).toMatchObject({ ok: true, deployment: { id: rolledBack.deploymentId,
+    state: 'succeeded', rollbackOfDeploymentId: deployed.deploymentId } });
+  expect(await docker.readRunningImageConfig('app')).toBe(firstImage);
+
   const teardown = DeploymentReceiptResultV1Schema.parse(await invoke('deployments.teardown', {
     ...input, reason: 'manual',
   }));

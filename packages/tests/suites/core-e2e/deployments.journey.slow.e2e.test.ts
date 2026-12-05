@@ -60,7 +60,7 @@ describe('deployment journeys through CLI Actions, PostgreSQL Home and native da
     it('own-server deploy settles and teardown retains verification proof', async () => {
       if (!fixture) throw new Error('Deployment journey fixture did not start');
       await runOwnServerDeploymentJourney(fixture, prepared);
-    });
+    }, 0);
     it('own-server Environment Delete retires unreferenced holder archives and keeps a promoted origin', async () => {
       if (!fixture) throw new Error('Deployment journey fixture did not start');
       await runOwnServerEnvironmentDeleteArchiveJourney(fixture, prepared);
