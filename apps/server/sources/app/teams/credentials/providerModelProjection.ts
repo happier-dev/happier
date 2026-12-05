@@ -229,7 +229,7 @@ export function projectAdmittedTeamCredentialProviderModels(
                     : "available",
             });
             if (!candidate.success) return [];
-            if (authority) sourcePresentation ??= { kind: 'provider', provider: authority.provider };
+            if (authority?.provider) sourcePresentation ??= { kind: 'provider', provider: authority.provider };
             return [candidate.data];
     });
     if (admitted.rows.length > 0 && sourceRowCount === 0) {

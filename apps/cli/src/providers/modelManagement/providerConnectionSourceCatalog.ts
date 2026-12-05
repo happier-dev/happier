@@ -124,8 +124,11 @@ export function projectProviderConnectionSourceCatalog(input: Readonly<{
         favoriteSelections: input.request.favoriteSelections }).groups.flatMap(group => group.rows);
       const sourceRows = new Map(catalog.rows.map(row => [row.descriptor.id, row]));
       return { ...groupBase,
-      ...(record.source.kind === 'contribution' ? { sourceAuthority: { provider: { identity: { pluginId: record.source.pluginId,
-        localId: record.source.definition.id }, definitionRevision: 1 }, connectionSecurityFingerprint: input.observation.sourceFingerprints.connectionSecurityFingerprint } } : {}),
+      sourceAuthority: {
+        connectionSecurityFingerprint: input.observation.sourceFingerprints.connectionSecurityFingerprint,
+        ...(record.source.kind === 'contribution' ? { provider: { identity: { pluginId: record.source.pluginId,
+          localId: record.source.definition.id }, definitionRevision: 1 } } : {}),
+      },
       sourceRevision: catalog.sourceRevision, authorization: { authorized: true },
       rows: visible.map(row => ({ ...sourceRows.get(row.descriptor.id)!, ref: row.ref })),
     }; }), currentSelectionRecovery: null });

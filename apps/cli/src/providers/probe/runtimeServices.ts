@@ -1303,8 +1303,8 @@ export function createRuntimeProviderServices(input: Readonly<{
         || group.connectionRevision !== connection.connection.revision
         || group.sourceAuthority?.connectionSecurityFingerprint !== connection.connectionSecurityFingerprint
         || connection.deployment.kind !== 'managedLocal'
-        || group.sourceAuthority?.provider.identity.pluginId !== connection.deployment.implementationIdentity.pluginId
-        || group.sourceAuthority?.provider.identity.localId !== connection.deployment.implementationIdentity.localId
+        || group.sourceAuthority?.provider?.identity.pluginId !== connection.deployment.implementationIdentity.pluginId
+        || group.sourceAuthority?.provider?.identity.localId !== connection.deployment.implementationIdentity.localId
         || group.rows.some(row => readSessionModelRefProviderConnectionId(row.ref) !== identity.connectionId
           || row.ref.agentTargetKey !== result.agentTargetKey || row.descriptor.id !== row.ref.modelId)
       ))) {

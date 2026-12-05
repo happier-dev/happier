@@ -149,6 +149,7 @@ async function readProviderRuntimeCatalogSelectionProjection(
   if (response.agentTargetKey !== input.selection.ref.agentTargetKey) throw unavailable();
   const group = response.groups.find(candidate => candidate.connectionId === connectionId
     && (record.source.kind !== 'contribution' || (candidate.sourceAuthority?.connectionSecurityFingerprint === record.connectionSecurityFingerprint
+      && candidate.sourceAuthority.provider !== undefined
       && pluginJsonValuesEqual(candidate.sourceAuthority.provider.identity, { pluginId: record.source.pluginId, localId: record.source.definition.id }))));
   if (!group) throw unavailable();
   if (!group.authorization.authorized) throw group.authorization.error;

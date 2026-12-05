@@ -1011,16 +1011,15 @@ export const DaemonProviderModelProjectionGroupV1Schema = lazyZodSchema(() => z.
   connectionDisplayNameMode: z.enum(['automatic', 'custom']),
   connectionRevision: z.number().check(z.int(), z.nonnegative()),
   /**
-   * Current source-owned Provider identity and security binding. This is
-   * intentionally absent for custom-template connections: consumers that
-   * require a first-party Provider identity must fail closed rather than infer
-   * one from the executable application.
+   * Security binding observed by the connection owner. Only contributed
+   * sources have a Provider identity. Consumers that require it fail closed
+   * when it is absent.
    */
   sourceAuthority: z.optional(z.strictObject({
-    provider: z.strictObject({
+    provider: z.optional(z.strictObject({
       identity: asProtocolZod(PluginContributionIdentityV1Schema),
       definitionRevision: z.literal(1),
-    }),
+    })),
     connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema,
   })),
   sourceRevision: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),

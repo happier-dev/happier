@@ -123,6 +123,7 @@ export function createAccountConnectionManagedConsumerSourceOpen(input: AccountC
       || !projection.groups.some(group => group.connectionId === payload.source.connectionId
       && group.authorization.authorized
       && group.sourceAuthority?.connectionSecurityFingerprint === source.securityFingerprint
+      && group.sourceAuthority.provider !== undefined
       && pluginJsonValuesEqual(group.sourceAuthority.provider.identity, source.identity)
       && group.rows.some(row => row.compatibility.result.status !== 'incompatible'
         && !row.catalog.stale && row.application !== undefined

@@ -34,6 +34,7 @@ import {
   sealSavedSecretResourceStoredContentV1, splitProviderSettingsV1,
 } from '@happier-dev/protocol';
 import type { ProviderSettingsV1 } from '@happier-dev/protocol';
+import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { ProviderContributionRegistryView } from '@/providers/registry';
 import { resolveProviderConnectionForMachine } from '@/providers/registry';
@@ -62,7 +63,8 @@ function throughJsonTransport<T>(value: T): T {
 }
 
 async function sourceFixture(sourceMachineId = machineId, encrypted = false, registerAgent: boolean | 'two' = true,
-  sourceProtocol: 'openai-responses' | 'openai-chat' | 'anthropic' = 'openai-responses') {
+  sourceProtocol: 'openai-responses' | 'openai-chat' | 'anthropic' = 'openai-responses',
+  sourceKind: 'contribution' | 'custom' = 'contribution') {
   const machineId = sourceMachineId;
   const sourceUrl = sourceProtocol === 'anthropic' ? 'https://gateway.ai.cloudflare.com/v1/account/gateway/anthropic'
     : sourceProtocol === 'openai-chat' ? 'https://api.cloudflare.com/client/v4/accounts/account/ai/v1' : baseUrl;
@@ -84,9 +86,14 @@ async function sourceFixture(sourceMachineId = machineId, encrypted = false, reg
   };
   const dnsEvidenceByEndpointUrl = new Map([[sourceUrl, ['1.1.1.1']]]);
   let settings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
-    v: 1, id: connectionId, source: { kind: 'contribution', contributionKey },
-    role: 'default', displayName: 'Cloudflare', displayNameMode: 'automatic', revision: 1, createdAt: 1, updatedAt: 1,
-    endpointOverrides: [{ endpointTemplateId: sourceEndpointId, baseUrl: sourceUrl,
+    v: 1, id: connectionId, source: sourceKind === 'custom'
+      ? { kind: 'custom', template: normalizeCustomProviderTemplateV1({
+        name: 'Custom Responses', protocol: 'openai-responses', baseUrl: sourceUrl, credentialStyle: 'bearer', catalog: 'manual',
+      }) }
+      : { kind: 'contribution', contributionKey },
+    role: sourceKind === 'custom' ? 'named' : 'default', displayName: 'Cloudflare',
+    displayNameMode: sourceKind === 'custom' ? 'custom' : 'automatic', revision: 1, createdAt: 1, updatedAt: 1,
+    endpointOverrides: sourceKind === 'custom' ? [] : [{ endpointTemplateId: sourceEndpointId, baseUrl: sourceUrl,
       ...(sourceProtocol === 'openai-chat' ? { publicHeaders: { 'cf-aig-gateway-id': 'gateway' } } : {}) }],
   }], manualModelsByConnectionId: { [connectionId]: [{ id: sourceProtocol === 'anthropic' ? 'claude-sonnet'
     : sourceProtocol === 'openai-chat' ? 'workers/model' : 'gpt-5.1', addedAt: 1 }] },
@@ -311,7 +318,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     expect(await materialize()).toMatchObject({ ok: false });
   });
 
-  it('uses the custodian source after real Home admission and refuses withdrawn audience before another upstream request', async () => {
+  it.each(['contribution', 'custom'] as const)('opens the exact %s source for a different Account through Home admission', async sourceKind => {
     const server = '../../../../server/sources/';
     const { createLightSqliteHarness }: typeof import('../../../../server/sources/testkit/lightSqliteHarness') = await import(server + 'testkit/lightSqliteHarness');
     const { db }: typeof import('../../../../server/sources/storage/db') = await import(server + 'storage/db');
@@ -343,7 +350,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     const worker = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: home.creator.id,
       active: true, kind: 'persistent', metadata: '{}', operationProtocolCapabilitiesRevision: 1,
       operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId: 'a'.repeat(64) } } } });
-    const fixture = await sourceFixture(home.broker.id);
+    const fixture = await sourceFixture(home.broker.id, false, true, 'openai-responses', sourceKind);
     const shared = await inTx(tx => createTeamCredentialResourceInTx(tx, { actorAccountId: home.custodian.id,
       authentication: teamAuthentication, resourceId: crypto.randomUUID(), teamId: home.team.id,
       displayName: plainPrivateLabel('Cloudflare source'), source: fixture.source, deliveryPolicy: { preferredAllowedModes: ['brokered'] },
@@ -366,7 +373,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     if (!catalog) throw new Error('Expected Cloudflare source catalog');
     const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(43));
     const brokerPresence = () => ({ state: 'partial' as const, machineIds: new Set([home.broker.id]) });
-    const opened = await openTeamCredentialProviderBroker({ actorAccountId: home.creator.id,
+    const openInput: Parameters<typeof openTeamCredentialProviderBroker>[0] = { actorAccountId: home.creator.id,
       authentication: { ...TEST_AUTHENTICATION, tokenEpoch: 0 },
       request: { v: 1, resourceId: resource.id, expectedResourceRevision: resource.revision,
         modelId: 'gpt-5.1', sourceRevision: catalog.sourceRevision, initiatorMachineId: worker.id,
@@ -375,12 +382,29 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
       nowMs: 100, grantId: crypto.randomUUID(), signingKey: { keyId: 'cf-u3-home', secretKey: signingKey.secretKey },
       readProviderProjection: async () => fixture.projectModels({ machineId: home.broker.id, agentTargetKey, application,
         sourceCatalog: true, providerConnection: { connectionId, expectedConnectionSecurityFingerprint: fixture.source.connectionSecurityFingerprint } }),
-    });
+    };
+    const opened = await openTeamCredentialProviderBroker(openInput);
     expect(opened).toMatchObject({ ok: true });
     if (!opened.ok) throw new Error(opened.reasonCode);
     expect(opened.authority.payload.initiator.accountId).toBe(home.creator.id);
     expect(opened.authority.payload.target.custodianAccountId).toBe(home.custodian.id);
     expect(JSON.stringify(opened)).not.toContain(token);
+    if (sourceKind === 'custom') {
+      const { id: outsiderId } = await db.account.create({ data: {} });
+      const outsiderMachine = await db.machine.create({ data: {
+        accountId: outsiderId, id: crypto.randomUUID(), kind: 'persistent', active: true, metadata: '{}',
+      } });
+      const outsiderSession = await db.session.create({ data: {
+        accountId: outsiderId, id: crypto.randomUUID(), tag: crypto.randomUUID(), metadata: '{}', active: true,
+      } });
+      await db.accessKey.create({ data: { accountId: outsiderId, machineId: outsiderMachine.id, sessionId: outsiderSession.id, data: '{}' } });
+      await expect(openTeamCredentialProviderBroker({
+        ...openInput,
+        actorAccountId: outsiderId,
+        request: { ...openInput.request, initiatorMachineId: outsiderMachine.id, consumer: { kind: 'session', sessionId: outsiderSession.id } },
+      })).resolves.toMatchObject({ ok: false, reasonCode: 'resource_forbidden' });
+      return;
+    }
 
     const upstreamRequests: PinnedHttpStreamRequest[] = [];
     let upstreamStatus = 200;
