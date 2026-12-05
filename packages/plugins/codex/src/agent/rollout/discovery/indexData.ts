@@ -37,7 +37,9 @@ type ScanOptions = {
 const CODEX_SESSION_META_CLOCK_SKEW_MS = 2_000;
 
 const CODEX_ROLLOUT_SUFFIX_PATTERN = /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl(?:\.zst)?$/i;
-const CODEX_ROLLOUT_ID_PATTERN = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?$/i;
+const CODEX_UUID_SOURCE = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const CODEX_UUID_PATTERN = new RegExp(`^${CODEX_UUID_SOURCE}$`, 'i');
+const CODEX_ROLLOUT_ID_PATTERN = new RegExp(`^(${CODEX_UUID_SOURCE})(?:_(${CODEX_UUID_SOURCE}))?$`, 'i');
 
 export type CodexRolloutFilename = Readonly<{
     sessionId: string;
@@ -91,10 +93,11 @@ export async function resolveExistingCodexRolloutPath(path: string): Promise<str
 
 /** Matches rollout identities exactly, with case folding only for UUIDs. */
 export function isMatchingCodexRolloutIdentity(candidateId: string | undefined, requestedId: string): boolean {
-    const uuid = (value: string | undefined): value is string => typeof value === 'string'
-        && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
-    return candidateId === requestedId
-        || (uuid(candidateId) && uuid(requestedId) && candidateId.toLowerCase() === requestedId.toLowerCase());
+    return normalizeCodexRolloutIdentity(candidateId) === normalizeCodexRolloutIdentity(requestedId);
+}
+
+function normalizeCodexRolloutIdentity(id: string | undefined): string | undefined {
+    return id !== undefined && CODEX_UUID_PATTERN.test(id) ? id.toLowerCase() : id;
 }
 
 /** Parses a rollout suffix while identifying the thread represented by a composite continuation. */
@@ -113,7 +116,7 @@ export function parseCodexRolloutFilename(filePath: string): CodexRolloutFilenam
 /** HistoryPosition and the native history index identify the physical segment. */
 export function readCodexPhysicalRolloutId(filePath: string): string | undefined {
     const filename = parseCodexRolloutFilename(filePath);
-    return filename?.turnId ?? filename?.sessionId;
+    return normalizeCodexRolloutIdentity(filename?.turnId ?? filename?.sessionId);
 }
 
 export function parseCodexRolloutSessionIdFromFilename(filePath: string): string | null {

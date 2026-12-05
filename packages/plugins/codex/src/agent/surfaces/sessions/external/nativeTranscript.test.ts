@@ -106,8 +106,8 @@ describe('pageCodexNativeTranscript', () => {
       mkdirSync(sessions);
       mkdirSync(archive);
       const ancestor = rollout({ id: ancestorThread, history_mode: 'paginated', history_base: null });
-      const head = join(sessions, `rollout-2026-03-08T10-00-00-${logicalId}_${headId}.jsonl`);
-      writeFileSync(join(archive, `rollout-2026-03-08T10-00-00-${ancestorThread}_${ancestorId}.jsonl.zst`),
+      const head = join(sessions, `rollout-2026-03-08T10-00-00-${logicalId}_${headId.toUpperCase()}.jsonl`);
+      writeFileSync(join(archive, `rollout-2026-03-08T10-00-00-${ancestorThread}_${ancestorId.toUpperCase()}.jsonl.zst`),
         zstdCompressSync(Buffer.from(ancestor)));
       writeFileSync(head, rollout({ id: logicalId, history_mode: 'paginated', forked_from_id: 'another-fork',
         history_base: { thread_id: ancestorId, end_ordinal_exclusive: 11, end_byte_offset: Buffer.byteLength(ancestor) },
