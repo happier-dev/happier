@@ -625,8 +625,12 @@ export async function prepareMemoryWorker(params: Readonly<{
     signal.throwIfAborted();
     const requests = [];
     for (const change of relevant) {
-      const held = pushedAdmissions.get(change.sessionId);
       const pushedSeq = change.pushed?.transcriptSeq;
+      // An empty transcript cannot add index work. Keep exact reconciliation for
+      // retained or in-flight work, which may still need to be updated or removed.
+      if (pushedSeq === 0 && !startupRetainedSessionIds.has(change.sessionId)
+        && !unappliedRevisionSessionIds.has(change.sessionId) && !hasSessionWork(change.sessionId)) continue;
+      const held = pushedAdmissions.get(change.sessionId);
       if (held && held.basis === desired && pushedSeq !== undefined && change.pushed?.localityUnchanged === true) {
         if (hasAdmittedSessionWork(change.sessionId)) {
           const pending = pendingRevisions.get(change.sessionId);

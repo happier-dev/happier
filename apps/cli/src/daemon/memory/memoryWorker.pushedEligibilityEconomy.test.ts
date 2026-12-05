@@ -22,7 +22,7 @@ describe('memoryWorker pushed eligibility economy', () => {
     }
   });
 
-  it('retains proved eligibility for zero-seq sessions across repeated localityUnchanged wakes without re-fetching GET /v2/sessions/:id', async () => {
+  it('skips empty Session reads when the feed proves transcript seq zero and admits the first message', async () => {
     homeDir = await createTempDir('memory-pushed-economy-');
     const sessionId = 'cmv3zero00000000000000001';
     let sessionSeq = 0;
@@ -107,13 +107,17 @@ describe('memoryWorker pushed eligibility economy', () => {
       machineId: 'machine_1',
     });
     try {
-      // 4 repeated zero-seq wakes with localityUnchanged: true should fetch GET /v2/sessions/:id ONCE, not 4 times.
+      // Creation and metadata changes can carry zero even without a locality proof.
       for (let i = 0; i < 4; i++) {
         await worker.noteSessionChanged!({
           sessionId,
-          pushed: { transcriptSeq: 0, localityUnchanged: true },
+          pushed: { transcriptSeq: 0 },
         });
       }
+      expect(fetchByIdCount).toBe(0);
+
+      // A predecessor row without a seq still follows the exact eligibility path.
+      await worker.noteSessionChanged!({ sessionId });
       expect(fetchByIdCount).toBe(1);
 
       // Once a real message arrives (transcriptSeq: 1 > 0), it MUST fetch/observe the new message!
