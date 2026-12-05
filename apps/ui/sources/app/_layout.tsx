@@ -828,6 +828,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
                         serverId: browserAppWindow.homeId, accountId: browserAppWindow.accountId,
                     }),
             prepareWarmCache: prepareWarmCacheStorage,
+            waitForWarmCache: Platform.OS === 'ios' || Platform.OS === 'android',
             prepareSessionDrafts: prepareSessionDraftPersistenceStorage,
             prepareTranslations: () => preloadTranslations(),
             restoreSync: isDesktopOverlayWindow ? null : restoreConnectionToActiveServer,

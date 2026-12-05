@@ -432,6 +432,35 @@ describe('runAppBootSequence', () => {
         expect(console.error).not.toHaveBeenCalled();
     });
 
+    it('hydrates a native returning account after its warm-cache key is available', async () => {
+        const key = createDeferred<void>();
+        const warmReads: string[] = [];
+        const ready: AppBootReadyState[] = [];
+        let cachedLayout: string | null = null;
+        const run = runAppBootSequence({
+            prepareTranslations: async () => {},
+            loadFonts: async () => {},
+            sodiumReady: Promise.resolve(),
+            resolveCredentials: async () => CREDENTIALS,
+            waitForWarmCache: true,
+            prepareWarmCache: async () => {
+                await key.promise;
+                cachedLayout = 'retained layout';
+            },
+            prepareSessionDrafts: async () => {},
+            restoreSync: async () => { warmReads.push(cachedLayout ?? 'miss'); },
+            onReady: state => ready.push(state),
+        });
+        await flushMicrotasks();
+        const readsBeforeKey = warmReads.slice();
+        key.resolve();
+        await run;
+
+        expect(readsBeforeKey).toEqual([]);
+        expect(warmReads).toEqual(['retained layout']);
+        expect(ready).toEqual([{ credentials: CREDENTIALS }]);
+    });
+
     it('boots when sync restore rejects', async () => {
         const ready: AppBootReadyState[] = [];
 
