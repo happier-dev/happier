@@ -508,7 +508,8 @@ describe('voice provider registry', () => {
     const services = registry.list().filter((entry): entry is Exclude<VoiceProviderRegistryEntry, { kind: 'voice.turn-support.v1' }> => entry.kind !== 'voice.turn-support.v1' && entry.source.kind === 'bundled');
     const settings = { providerId: 'happier.voice.openai/realtime-openai', providers: {} };
     const discoveryRows = projectVoiceProviderSelectionRows(settings, registry);
-    expect(discoveryRows).toHaveLength(6);
+    expect(discoveryRows.filter((row) => row.providerId === settings.providerId).map((row) => row.modeId))
+      .toEqual(['byo', 'custom']);
     const token = Object.freeze({});
     try {
       for (const service of services) {
