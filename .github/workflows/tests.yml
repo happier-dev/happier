@@ -3551,6 +3551,9 @@ jobs:
         run: |
           docker build --tag "$HAPPIER_TEST_SANDBOX_IMAGE" --file packages/tests/fixtures/machines/Dockerfile packages/tests/fixtures/machines
           read -r -a files <<< "$FILES"
+          if [[ " $FILES " == *' suites/core-e2e/providers.teamDirect.slow.e2e.test.ts '* ]]; then
+            export HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS="${HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS:+$HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS,}happier.provider.openai"
+          fi
           pnpm --dir packages/tests exec node scripts/run-vitest-with-heartbeat.mjs --config vitest.core.slow.config.ts "${files[@]}"
 
       - name: Install browser for Triage regression journeys
@@ -3647,6 +3650,7 @@ jobs:
           HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: "1"
         run: |
           docker build --tag "$HAPPIER_TEST_SANDBOX_IMAGE" --file packages/tests/fixtures/machines/Dockerfile packages/tests/fixtures/machines
+          export HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS="${HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS:+$HAPPIER_E2E_SOURCE_PLUGIN_ARTIFACTS,}happier.provider.openai"
           pnpm run test:e2e:core:slow
 
       - name: Upload e2e artifacts (on failure)
