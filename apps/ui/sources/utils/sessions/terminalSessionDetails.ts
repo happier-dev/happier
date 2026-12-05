@@ -13,7 +13,8 @@ export function getAttachCommandForSession(params: {
     } else if (terminal.mode === 'herdr') {
         if (!terminal.herdr?.sessionName || !terminal.herdr.socketPath || !terminal.herdr.terminalId) return null;
     } else if (terminal.mode === 'herdr_core') {
-        if (!terminal.herdrCore?.socketPath || !terminal.herdrCore.terminalId) return null;
+        const identity = terminal.herdrCore;
+        if (!identity?.sessionName || !identity.socketPath || !identity.terminalId) return null;
     } else if (terminal.mode === 'agent_manager') {
         const identity = terminal.agentManager;
         if (!identity?.sessionName || !identity.socketPath || !identity.terminalId) return null;

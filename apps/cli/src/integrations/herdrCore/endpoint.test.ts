@@ -4,7 +4,7 @@ import { resolveHerdrCoreSocketPath, type HerdrCoreEndpointRuntime } from './end
 
 function runtime(overrides: Partial<HerdrCoreEndpointRuntime> & { sockets: readonly string[] }): HerdrCoreEndpointRuntime {
   const { sockets, ...rest } = overrides;
-  return { env: {}, platform: 'linux', uid: 1000, homeDir: '/home/dev', exists: (path) => sockets.includes(path), ...rest };
+  return { env: {}, platform: 'linux', uid: 1000, homeDir: '/home/dev', cwd: '/work', exists: (path) => sockets.includes(path), ...rest };
 }
 
 describe('herdr-core endpoint resolution', () => {
@@ -32,6 +32,12 @@ describe('herdr-core endpoint resolution', () => {
       env: { HC_TERMINAL_SOCKET: '/tmp/b.sock' }, sockets: ['/tmp/b.sock', fallback],
     }))).toBe('/tmp/b.sock');
     expect(resolveHerdrCoreSocketPath(runtime({ env: { HC_SOCKET: '/tmp/gone.sock' }, sockets: [fallback] }))).toBeNull();
+  });
+
+  it('records a relative explicit endpoint as an absolute path, so attach works from another directory', () => {
+    expect(resolveHerdrCoreSocketPath(runtime({
+      env: { HC_SOCKET: 'core.sock' }, sockets: ['/work/core.sock'],
+    }))).toBe('/work/core.sock');
   });
 
   it('resolves nothing when no core socket exists or on Windows, whose pipe names are unpublished', () => {

@@ -395,15 +395,18 @@ export function createHerdrCoreTerminalHostAdapter(params: Readonly<{
           try {
             // The core holds a send while a person has an unsent draft (up to 60 s), so the prompt
             // write budget bounds it, not the per-action timeout. Closing the connection cancels a
-            // send that is still held (observed on 0.1.22).
+            // send that is still held (observed on 0.1.22), so the session's end cancels it too.
             await clientFor(handle).send(
-              address, input.text, remainingTimeoutMs ?? resolveTerminalPromptWriteTimeoutMs(input.text),
+              address, input.text, remainingTimeoutMs ?? resolveTerminalPromptWriteTimeoutMs(input.text), input.signal,
             );
             return 'success';
           } catch (error) {
             if (error instanceof HerdrCoreApiError && error.kind === 'blocked') refusal = 'blocked';
             if (terminalGone(error)) refusal = 'gone';
-            return error instanceof HerdrCoreApiError && error.kind === 'timeout' ? 'timeout' : 'failed';
+            // A cancelled send may already have been accepted, so its delivery is as unknown as a timeout's.
+            return error instanceof HerdrCoreApiError && (error.kind === 'timeout' || error.kind === 'aborted')
+              ? 'timeout'
+              : 'failed';
           }
         },
       });

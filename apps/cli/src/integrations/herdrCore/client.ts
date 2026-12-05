@@ -5,7 +5,7 @@ type JsonRecord = Record<string, unknown>;
 /**
  * herdr-core's JSON-RPC API (protocol generation 1; `hc schema` is the contract).
  * `kind` is the core's stable `error.data.kind`, or a local transport kind:
- * `timeout`, `unreachable`, `connection_closed`, `invalid_response`.
+ * `timeout`, `unreachable`, `connection_closed`, `invalid_response`, `aborted`.
  */
 export class HerdrCoreApiError extends Error {
   constructor(readonly kind: string, message = `herdr-core request failed: ${kind}`) {
@@ -115,19 +115,29 @@ function encodeFrame(channel: number, kind: number, payload: Buffer): Buffer {
 }
 
 /** One plain-mode connection per request: one JSON-RPC message per line. */
-function request(socketPath: string, method: string, params: JsonRecord, timeoutMs: number): Promise<JsonRecord> {
+function request(
+  socketPath: string, method: string, params: JsonRecord, timeoutMs: number, signal?: AbortSignal,
+): Promise<JsonRecord> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new HerdrCoreApiError('aborted'));
+      return;
+    }
     const socket = createConnection(socketPath);
     socket.setEncoding('utf8');
     let settled = false;
     let buffer = '';
+    const onAbort = () => finish(new HerdrCoreApiError('aborted'));
     const finish = (error: Error | null, result?: JsonRecord) => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener('abort', onAbort);
       socket.destroy();
       if (error) reject(error);
       else resolve(result ?? {});
     };
+    // Closing the connection is how a request still held by the core is cancelled.
+    signal?.addEventListener('abort', onAbort, { once: true });
     socket.setTimeout(timeoutMs, () => finish(new HerdrCoreApiError('timeout')));
     socket.on('error', () => finish(new HerdrCoreApiError('unreachable')));
     socket.on('connect', () => socket.write(`${encodeRequest(1, method, params)}\n`));
@@ -189,8 +199,11 @@ function writeFramedInput(params: Readonly<{
         socket.write(encodeFrame(channel, FRAME_CLOSE, Buffer.alloc(0)));
         return;
       }
-      // The core answers a viewer's CLOSE with its own once the input is consumed.
-      if (frameChannel === channel && kind === FRAME_CLOSE) finish(null);
+      if (frameChannel !== channel || kind !== FRAME_CLOSE) return;
+      // An empty CLOSE answers the viewer's own once the input is consumed. A CLOSE carrying a
+      // JSON reason means the program ended first, so the input was not delivered.
+      if (payload.length === 0) finish(null);
+      else finish(new HerdrCoreApiError('finished', `herdr-core terminal ended: ${payload.toString('utf8')}`));
     };
     const drain = () => {
       if (!framed) {
@@ -233,8 +246,8 @@ export function createHerdrCoreClient(params: Readonly<{
   socketPath: string;
   actionTimeoutMs: number;
 }>) {
-  const api = (method: string, values: JsonRecord = {}, timeoutMs = params.actionTimeoutMs) => (
-    request(params.socketPath, method, values, timeoutMs)
+  const api = (method: string, values: JsonRecord = {}, timeoutMs = params.actionTimeoutMs, signal?: AbortSignal) => (
+    request(params.socketPath, method, values, timeoutMs, signal)
   );
 
   /** Admit the running core by what it advertises, not by a version number. */
@@ -282,9 +295,12 @@ export function createHerdrCoreClient(params: Readonly<{
     return string((await api('terminal.read', { terminal, lines: 0 })).text) ?? '';
   }
 
-  /** Paste and submit. The core holds delivery for a person's unfinished draft, so this can outlast one action. */
-  async function send(terminal: string, text: string, timeoutMs: number): Promise<HerdrCoreSendResult> {
-    const result = await api('terminal.send', { terminal, text }, timeoutMs);
+  /**
+   * Paste and submit. The core holds delivery for a person's unfinished draft, so this can outlast
+   * one action; aborting `signal` closes the connection, which cancels a send still held.
+   */
+  async function send(terminal: string, text: string, timeoutMs: number, signal?: AbortSignal): Promise<HerdrCoreSendResult> {
+    const result = await api('terminal.send', { terminal, text }, timeoutMs, signal);
     return { started: typeof result.started === 'boolean' ? result.started : null };
   }
 

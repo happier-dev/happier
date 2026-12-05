@@ -113,7 +113,7 @@ With it selected and the unified runtime enabled, a Claude session started from 
 What it does not do:
 
 - Happier never starts herdr-core. If it is not running, the session is refused with a setup message. Start it with `hc server start` and try again.
-- Only the Claude unified terminal is hosted. While Herdr Core is selected, a Claude session without the unified runtime, and a provider that would open its own terminal client (such as Codex app-server), are refused with a message. Providers that run without a terminal start as usual, outside herdr-core.
+- Only the Claude unified terminal is hosted. While Herdr Core is selected, a Claude session without the unified runtime, and an agent that would open its own terminal client (such as Codex app-server), are refused with a message. Agents that run without a terminal start as usual, outside herdr-core.
 - Running `happier claude` yourself inside an `hc` terminal does not adopt that terminal as the session's host.
 - The daemon finds herdr-core through its default socket, or `HC_SOCKET` / `HC_SESSION` in the daemon's environment. A `socket` set only in herdr-core's `config.toml` is not read; export `HC_SOCKET` for the daemon instead.
 - macOS has not been validated, and native Windows is unsupported.

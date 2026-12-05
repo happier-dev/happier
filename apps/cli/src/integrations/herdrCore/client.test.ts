@@ -64,6 +64,17 @@ describe.skipIf(process.platform === 'win32')('herdr-core client', () => {
     });
   });
 
+  it('reports input as undelivered when the program ends instead of the core acknowledging the detach', async () => {
+    await withHerdrCoreApi(async (api) => {
+      const client = clientFor(api.socketPath);
+      const terminal = api.addTerminal({ address: 't1' });
+      const record = (await client.get(terminal.address))!;
+      // The program exits while attached: the core closes the stream with its reason.
+      api.endProgramOnAttach.add('t1');
+      await expect(client.writeInput(record, 'y')).rejects.toMatchObject({ kind: 'finished' });
+    });
+  });
+
   it('closes a terminal by ending its program and removing its record, tolerating one already gone', async () => {
     await withHerdrCoreApi(async (api) => {
       const client = clientFor(api.socketPath);

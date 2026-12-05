@@ -227,6 +227,25 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
     });
   });
 
+  it('cancels a send the core is still holding when the session ends, reporting delivery as unknown', async () => {
+    await withHerdrCoreApi(async (api) => {
+      const adapter = adapterFor(api.socketPath);
+      api.addTerminal({ address: 't1', labels: { 'happier.session': 's' } });
+      const handle = { kind: 'herdr_core' as const, sessionName: 's', terminalId: 't1', socketPath: api.socketPath,
+        attachMetadata: { attachStrategy: 'terminal_host' as const, topology: 'shared' as const, locality: 'same_machine' as const, maxClients: null, requiresLocalAttachmentInfo: true, liveProbe: 'required' as const } };
+      // The core holds `terminal.send` behind a person's unsent draft and does not reply.
+      api.faults.set('terminal.send', 'timeout');
+      const session = new AbortController();
+      const startedAt = Date.now();
+      const pending = adapter.injectUserPrompt(handle, { ...prompt('hi', { timeoutMs: 30_000 }), signal: session.signal });
+      setTimeout(() => session.abort(), 50);
+      const result = await pending;
+      expect(Date.now() - startedAt).toBeLessThan(2_000);
+      expect(result).toMatchObject({ status: 'failed', phase: 'after_enter_unknown' });
+      expect(result).not.toMatchObject({ duplicateRisk: 'none' });
+    });
+  });
+
   it('keeps reporting a prompt the composer still shows as unverified', async () => {
     await withHerdrCoreApi(async (api) => {
       api.addTerminal({ address: 't1', labels: { 'happier.session': 's' } });

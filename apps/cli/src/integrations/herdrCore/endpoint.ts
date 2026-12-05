@@ -1,12 +1,14 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 export type HerdrCoreEndpointRuntime = Readonly<{
   env: NodeJS.ProcessEnv;
   platform: NodeJS.Platform;
   uid: number | null;
   homeDir: string;
+  /** Base for a relative `HC_SOCKET`, so the recorded endpoint does not depend on a later directory. */
+  cwd: string;
   exists: (path: string) => boolean;
 }>;
 
@@ -16,6 +18,7 @@ function defaultRuntime(): HerdrCoreEndpointRuntime {
     platform: process.platform,
     uid: typeof process.getuid === 'function' ? process.getuid() : null,
     homeDir: homedir(),
+    cwd: process.cwd(),
     exists: existsSync,
   };
 }
@@ -44,7 +47,10 @@ export function resolveHerdrCoreSocketPath(
   const runtime = { ...defaultRuntime(), ...overrides };
   if (runtime.platform === 'win32') return null;
   const explicit = nonEmpty(runtime.env.HC_SOCKET) ?? nonEmpty(runtime.env.HC_TERMINAL_SOCKET);
-  if (explicit) return runtime.exists(explicit) ? explicit : null;
+  if (explicit) {
+    const socketPath = resolve(runtime.cwd, explicit);
+    return runtime.exists(socketPath) ? socketPath : null;
+  }
 
   const session = nonEmpty(runtime.env.HC_SESSION) ?? 'default';
   const socketName = `${session}.sock`;

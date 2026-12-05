@@ -34,6 +34,8 @@ export type HerdrCoreApi = Readonly<{
   typedFrameKinds: number[];
   sendResult: { started: boolean | null };
   screen: { text: string };
+  /** Terminals whose program ends once a viewer attaches: the core then closes the stream with its reason. */
+  endProgramOnAttach: Set<string>;
   addTerminal(terminal: Partial<FakeHerdrCoreTerminal> & Pick<FakeHerdrCoreTerminal, 'address'>): FakeHerdrCoreTerminal;
   stop(): Promise<void>;
 }>;
@@ -66,6 +68,7 @@ export async function withHerdrCoreApi<T>(run: (api: HerdrCoreApi) => Promise<T>
     const typedFrameKinds: number[] = [];
     const sendResult: HerdrCoreApi['sendResult'] = { started: true };
     const screen = { text: '' };
+    const endProgramOnAttach = new Set<string>();
     const sockets = new Set<Socket>();
     let nextAddress = 1;
     const addTerminal: HerdrCoreApi['addTerminal'] = (terminal) => {
@@ -171,7 +174,12 @@ export async function withHerdrCoreApi<T>(run: (api: HerdrCoreApi) => Promise<T>
             typedFrameKinds.push(kind);
             typed.set(attached, (typed.get(attached) ?? '') + payload.toString('utf8'));
           } else if (attached && kind === 2) {
-            socket.write(frame(channel, 2, Buffer.alloc(0)));
+            // Published frame rule: an empty CLOSE answers a viewer's detach; a program that ended
+            // closes the stream with a JSON reason instead.
+            const ended = endProgramOnAttach.has(attached);
+            socket.write(frame(channel, 2, ended
+              ? Buffer.from(JSON.stringify({ reason: 'exited', exit_code: 0, signal: null }), 'utf8')
+              : Buffer.alloc(0)));
           }
         }
       });
@@ -185,7 +193,7 @@ export async function withHerdrCoreApi<T>(run: (api: HerdrCoreApi) => Promise<T>
       if (server.listening) await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
     };
     try {
-      return await run({ socketPath, faults, terminals, requests, typed, typedFrameKinds, hello, sendResult, screen, addTerminal, stop });
+      return await run({ socketPath, faults, terminals, requests, typed, typedFrameKinds, hello, sendResult, screen, endProgramOnAttach, addTerminal, stop });
     } finally {
       await stop();
     }
