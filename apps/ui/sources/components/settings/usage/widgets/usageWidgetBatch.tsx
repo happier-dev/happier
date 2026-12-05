@@ -50,7 +50,7 @@ import {
 
 type Registration = Readonly<{ query: UsageQuery; key: string }>;
 type UsageWidgetBatchClauses = UsageWidgetQueryOverrides & Readonly<{ metric?: UsageAccountingMetric }>;
-type BoundRegistration = Registration & Readonly<{ clauses: UsageWidgetBatchClauses; projectSlice?: UsageWidgetSliceProjection }>;
+type BoundRegistration = Registration & Readonly<{ clauses: UsageWidgetBatchClauses; projectSlice?: UsageWidgetSliceProjection; style?: string }>;
 // Each body declares the facts it renders. Unlisted accounting output sections
 // remain undemanded; style-specific consumers refine this at resolveQuery.
 const USAGE_WIDGET_DEMAND = {
@@ -115,6 +115,7 @@ type UsageWidgetBatch = Readonly<{
   resource: UsageWidgetResource;
   inventoryQuery: UsageQuery | undefined;
   inventoryCollecting: boolean;
+  placementRows: ReadonlyMap<string, BoundRegistration>;
 }>;
 
 const UsageWidgetBatchContext = React.createContext<UsageWidgetBatch | null>(
@@ -167,6 +168,8 @@ export function UsageWidgetBatchProvider(
     inventoryOnly?: boolean;
     /** The admitted layout names query frames before groups finish mounting their children. */
     queryWidgetIds?: readonly string[];
+    /** A dependency-only frame can leave the grid while its admitted query remains a source of evidence. */
+    retainedWidgetIds?: ReadonlySet<string>;
     children: React.ReactNode;
   }>,
 ) {
@@ -205,6 +208,7 @@ export function UsageWidgetBatchProvider(
     (id: string, registration: BoundRegistration) => {
       setRows((current) =>
         current.get(id)?.key === registration.key && current.get(id)?.clauses === registration.clauses
+          && current.get(id)?.style === registration.style
           ? current
           : new Map(current).set(id, registration),
       );
@@ -228,17 +232,26 @@ export function UsageWidgetBatchProvider(
   const inventoryQuery = React.useMemo(() => props.inventoryQuery
     ? buildUsageChartInventoryQuery(props.inventoryQuery) : undefined, [props.inventoryQuery]);
   // A visible frame can still be binding its inputs after its neighbours mount.
-  // Admit their complete cohort, using the frame and binder owners' facts, once.
   const collecting = props.queryWidgetIds?.some(id => !placements.has(id)) === true
     || [...rows.values()].some(row => row.clauses !== props.clauses)
     || [...placements].some(([id, placement]) => placement.builtinId !== undefined && isUsageQueryWidget(placement.builtinId)
     && (placement.visible === null || placement.visible && !rows.has(id) && !refusals.has(id)));
-  const plannedInventory = rows.size > 0 || props.inventoryOnly || placements.size > 0 ? inventoryQuery : undefined;
-  // While a cohort collects, the plan keeps the rows it last admitted (none on a cold open): its identity stays put as
-  // bodies mount, and choices read from those rows (the cost bases) are not withdrawn by a period change and reminted.
+  // Keep the admitted cohort while visible bindings collect. A dependency-only frame can leave the grid
+  // while its current registration stays in that cohort and receives evidence updates.
   const admittedRows = React.useRef<ReadonlyMap<string, BoundRegistration>>(EMPTY_WIDGET_ROWS);
-  if (!collecting) admittedRows.current = rows;
-  const planRows = collecting ? admittedRows.current : rows;
+  const { retainedWidgetIds, clauses } = props;
+  const demandRows = React.useMemo(() => {
+    if (!retainedWidgetIds?.size) return rows;
+    const admitted = new Map(rows);
+    for (const id of retainedWidgetIds) {
+      const row = admittedRows.current.get(id);
+      if (row?.clauses === clauses && !admitted.has(id)) admitted.set(id, row);
+    }
+    return admitted;
+  }, [rows, clauses, retainedWidgetIds]);
+  const plannedInventory = demandRows.size > 0 || props.inventoryOnly || placements.size > 0 ? inventoryQuery : undefined;
+  if (!collecting) admittedRows.current = demandRows;
+  const planRows = collecting ? admittedRows.current : demandRows;
   const planInventory = collecting ? undefined : plannedInventory;
   const plan = React.useMemo(() => buildUsageWidgetQueryPlan(scope, planRows, planInventory, collecting),
     [scope, planRows, planInventory, collecting]);
@@ -252,8 +265,8 @@ export function UsageWidgetBatchProvider(
   });
   const inventoryCollecting = collecting && scope !== null && props.enabled !== false && auth.credentials != null;
   const value = React.useMemo(
-    () => ({ resource, inventoryQuery, inventoryCollecting }),
-    [resource, inventoryQuery, inventoryCollecting],
+    () => ({ resource, inventoryQuery, inventoryCollecting, placementRows: planRows }),
+    [resource, inventoryQuery, inventoryCollecting, planRows],
   );
   const { entry, lifetime } = resource;
   // Bodies already own their registration. Only batch admission changes their shared Resource.
@@ -400,7 +413,7 @@ export function resolveUsageWidgetQuery(
       : widgetId === 'usage_recap' && style === 'personalRecords' ? projectRecordFacts
       : widgetId === 'usage_human_loop' && style === 'tide'
         || widgetId === 'usage_rhythm' && style === 'daylight' ? projectUsageWidgetHowSources : undefined;
-    return { query, key: getUsageQueryKey(query), clauses, projectSlice };
+    return { query, key: getUsageQueryKey(query), clauses, projectSlice, ...(typeof style === 'string' ? { style } : {}) };
   } catch {
     return null;
   }
@@ -518,6 +531,35 @@ export function useUsageWidgetBatchSelection<T>(select: (slices: readonly UsageQ
     const selectDisplayed = React.useCallback((slices: readonly UsageQueryResultSlice[]) => select(
         slices.filter(slice => [...(plan?.widgets.values() ?? [])].some(widget => widget.key === slice.key))), [select, plan]);
     return useDecodedUsageWidgetBatchSelection(selectDisplayed, equal);
+}
+
+export type UsageWidgetPlacementRead = (id: string) => Readonly<{ slice: UsageQueryResultSlice; style?: string }> | undefined;
+
+/** Select presentation facts against the query the widget binder admitted for that placement. */
+export function useUsageWidgetPlacementSelection<T>(select: (read: UsageWidgetPlacementRead) => T,
+    equal: (left: T, right: T) => boolean): T {
+    const batch = React.useContext(UsageWidgetBatchContext);
+    const widgets = batch?.placementRows;
+    const lifetime = batch?.resource.lifetime;
+    const clauses = React.useContext(UsageWidgetBodyBatchContext)?.clauses;
+    const selectPlacements = React.useCallback((slices: readonly UsageQueryResultSlice[]) => {
+        const byKey = new Map(slices.map(slice => [slice.key, slice]));
+        return select(id => {
+            const row = widgets?.get(id);
+            if (!row || row.clauses !== clauses) return undefined;
+            const slice = byKey.get(row.key);
+            return slice ? { slice, ...(row.style === undefined ? {} : { style: row.style }) } : undefined;
+        });
+    }, [select, widgets, clauses]);
+    const value = useDecodedUsageWidgetBatchSelection(selectPlacements, equal);
+    const admitted = React.useRef<Readonly<{ value: T; select: typeof select; clauses: typeof clauses; lifetime: typeof lifetime }>>(null);
+    // Folding a group child can rebind its siblings. While their already-admitted
+    // layout collects again, keep its decision until that cohort can be read.
+    const previous = admitted.current;
+    if (batch?.inventoryCollecting && previous && previous.select === select
+        && previous.clauses === clauses && previous.lifetime === lifetime) return previous.value;
+    admitted.current = { value, select, clauses, lifetime };
+    return value;
 }
 
 const selectSlices = (slices: readonly UsageQueryResultSlice[]) => slices;

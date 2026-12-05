@@ -44,7 +44,7 @@ import { formatUsageObservedAt, isUsageObservationFromEarlierDay } from '@/sync/
 import { t } from '@/text';
 import { usageCostBasisLabel } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { UsageFilterBar, usageTokensCostMetricOptions } from './UsageFilterBar';
-import { omitUsagePlanDependentPlacements, readUsagePagePlansFold } from './widgets/plans/usagePlansPagePlacements';
+import { omitUsagePlanDependentPlacements, readUsagePagePlansFold, readUsageOutcomesPlacementAbsence, readUsagePlanFitPlacementAbsence, usagePagePlacementAbsenceReason, type UsagePagePlacementAbsence } from './widgets/plans/usagePlansPagePlacements';
 import { createUsageAgentSeriesColor, readUsageChartAgentIds, UsageAgentColorProvider } from './usageAccent';
 import { isUsageScopeFilterNarrowed, clearedUsageScope, USAGE_SCOPE_CLEAR_COMMAND, USAGE_SCOPE_FILTER_ALL, USAGE_SESSION_CLEAR_COMMAND, useUsageWidgetPageFilters, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
 import { useUsageAppEnvironments } from './useUsageAppEnvironments';
@@ -78,6 +78,8 @@ import {
   useUsageWidgetPageRetry,
   readUsagePageNothingRecorded,
   useUsageWidgetBatchSelection,
+  useUsageWidgetPlacementSelection,
+  type UsageWidgetPlacementRead,
   useUsageWidgetBatchInventorySelection,
   useUsageWidgetBatchCostBasis,
   useUsageWidgetBatchHistory,
@@ -237,13 +239,23 @@ function UsagePageDocument(props: UsagePageDocumentProps) {
   const inventoryQuery = props.sessionId === undefined ? admittedQuery : undefined;
   const readyItems = layout.state.status === 'ready' ? layout.state.items : null;
   // Cards the shown view leaves out (Plans with no plan connected) are not part of the batch's cohort.
-  const [omittedWidgets, setOmittedWidgets] = React.useState('');
+  const [placementOmissions, setPlacementOmissions] = React.useState<Readonly<{
+    items: typeof readyItems;
+    omitted: readonly string[];
+    retained: ReadonlySet<string>;
+  }> | null>(null);
+  const omissions = placementOmissions?.items === readyItems ? placementOmissions : null;
   const queryWidgetIds = React.useMemo(() => {
-    const omitted = new Set(omittedWidgets ? omittedWidgets.split('\n') : []);
+    const omitted = new Set(omissions?.omitted);
     return readyItems ? flattenWidgetLayoutWidgetsV1(readyItems)
       .filter(row => row.instance.definition.kind === 'builtin' && isUsageQueryWidget(row.instance.definition.id) && !omitted.has(row.instance.id))
       .map(row => row.instance.id) : undefined;
-  }, [readyItems, omittedWidgets]);
+  }, [readyItems, omissions]);
+  const setOmittedWidgets = React.useCallback((omitted: readonly string[], retained: readonly string[]) => {
+    setPlacementOmissions(previous => previous && previous.items === readyItems && sameStrictJsonValue(previous.omitted, omitted)
+      && previous.retained.size === retained.length && retained.every(id => previous.retained.has(id)) ? previous
+      : { items: readyItems, omitted, retained: new Set(retained) });
+  }, [readyItems]);
   const inventoryOnly = queryWidgetIds?.length === 0;
   // The pending context still renders the admitted layout. Its cached batch must
   // not consume the new selection's caller before that context is admitted.
@@ -253,7 +265,7 @@ function UsagePageDocument(props: UsagePageDocumentProps) {
   const clauses = React.useMemo(() => visitMetric === undefined ? queryOverrides : { ...queryOverrides, metric: visitMetric },
     [queryOverrides, visitMetric]);
   return <UsageWidgetBatchProvider enabled={layout.state.status === 'ready'} clauses={clauses} inventoryQuery={inventoryQuery} inventoryOnly={inventoryOnly} callerContext={callerContext} callerQuery={callerContext ? props.page.callerQuery : undefined}
-    queryWidgetIds={queryWidgetIds}>
+    queryWidgetIds={queryWidgetIds} retainedWidgetIds={omissions?.retained}>
     {/* The route's Session is the host fact bodies read; a widget's Session pin is not (J-B58). */}
     <UsageSessionPageHost value={props.sessionId ?? null}><UsagePageDocumentContent {...props} layout={layout} admittedPeriod={admittedQuery?.period}
       onOmittedWidgets={setOmittedWidgets} /></UsageSessionPageHost>
@@ -263,8 +275,8 @@ function UsagePageDocument(props: UsagePageDocumentProps) {
 function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   layout: ReturnType<typeof useWidgetAreaLayout>;
   admittedPeriod?: UsageWidgetPageContextState['scope']['period'];
-  /** The ids the shown view leaves out, newline-joined, so the batch stops waiting for them. */
-  onOmittedWidgets: (ids: string) => void;
+  /** The shown view's omitted frames and the admitted queries that still supply those decisions. */
+  onOmittedWidgets: (ids: readonly string[], retained: readonly string[]) => void;
 }>) {
   const { binding, page } = props;
   const layout = props.layout;
@@ -309,7 +321,6 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
       return next;
     });
   }, []);
-  const dependencyReasons = React.useMemo(() => [...dependencies.keys()].sort().map(usagePageDependencyReason), [dependencies]);
   const selectPageFacts = React.useCallback((slices: readonly UsageQueryResultSlice[]) =>
     readUsagePageFacts(slices, needsFilterFallback, leaderBySource, appsShown),
   [needsFilterFallback, leaderBySource, appsShown]);
@@ -322,17 +333,37 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   const [plansFold, setPlansFold] = React.useState<'noPlans' | 'noProjection' | 'keep'>('keep');
   if (plansReading !== 'unknown' && plansReading !== plansFold) setPlansFold(plansReading);
   const holdsLimits = rows.some(row => row.instance.definition.kind === 'builtin' && row.instance.definition.id === 'usage_capacity');
+  const costsView = ready?.preset?.id === 'costs';
+  const selectPlacementAbsences = React.useCallback(
+    (read: UsageWidgetPlacementRead): UsagePagePlacementAbsence[] => rows.flatMap(({ instance }) => {
+      if (instance.definition.kind !== 'builtin' || (instance.definition.id !== 'usage_outcomes'
+        && !(instance.definition.id === 'usage_plan_fit' && costsView))) return [];
+      const admitted = read(instance.id);
+      if (!admitted) return [];
+      const reason = instance.definition.id === 'usage_outcomes'
+        ? readUsageOutcomesPlacementAbsence(admitted.slice, admitted.style === 'shipped')
+        : readUsagePlanFitPlacementAbsence(admitted.slice);
+      return reason ? [{ id: instance.id, reason }] : [];
+    }), [rows, costsView]);
+  const absent = useUsageWidgetPlacementSelection(selectPlacementAbsences, sameStrictJsonValue);
   const shownLayout = React.useMemo(() => {
-    if (plansFold === 'keep' || !holdsLimits || layout.state.status !== 'ready') return layout;
-    const items = omitUsagePlanDependentPlacements(layout.state.items, plansFold);
+    if (layout.state.status !== 'ready' || (absent.length === 0 && (plansFold === 'keep' || !holdsLimits))) return layout;
+    const items = omitUsagePlanDependentPlacements(layout.state.items, holdsLimits ? plansFold : 'keep', absent);
     return flattenWidgetLayoutWidgetsV1(items).length === rows.length ? layout : { ...layout, state: { ...layout.state, items } };
-  }, [plansFold, holdsLimits, layout, rows.length]);
-  // The batch admits the cards the view shows, so it never waits for one that left (it would hold its cohort open).
-  const shownIds = shownLayout === layout || shownLayout.state.status !== 'ready' ? null
-    : new Set(flattenWidgetLayoutWidgetsV1(shownLayout.state.items).map(row => row.instance.id));
-  const omittedKey = shownIds ? rows.filter(row => !shownIds.has(row.instance.id)).map(row => row.instance.id).join('\n') : '';
+  }, [plansFold, holdsLimits, layout, rows.length, absent]);
+  const omittedIds = React.useMemo(() => {
+    if (shownLayout === layout || shownLayout.state.status !== 'ready') return [];
+    const shownIds = new Set(flattenWidgetLayoutWidgetsV1(shownLayout.state.items).map(row => row.instance.id));
+    return rows.filter(row => !shownIds.has(row.instance.id)).map(row => row.instance.id);
+  }, [shownLayout, layout, rows]);
   const { onOmittedWidgets } = props;
-  React.useEffect(() => { onOmittedWidgets(omittedKey); }, [onOmittedWidgets, omittedKey]);
+  React.useLayoutEffect(() => {
+    onOmittedWidgets(omittedIds, absent.map(entry => entry.id));
+  }, [onOmittedWidgets, omittedIds, absent]);
+  const dependencyReasons = React.useMemo(() => [...new Set([
+    ...[...dependencies.keys()].sort().map(usagePageDependencyReason),
+    ...absent.map(entry => usagePagePlacementAbsenceReason(entry.reason)),
+  ])], [dependencies, absent]);
   const { facts, agentIds: resultAgents } = pageRead;
   const filterSlices = React.useMemo(() => pageRead.filterFallback ?? [], [pageRead.filterFallback]);
   const session = props.sessionId !== undefined;

@@ -17,7 +17,7 @@ import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFo
 import { projectProviderAccountSubscriptionMonetaryFacts } from '@happier-dev/protocol/connect/accountSubscription';
 import type { UsagePlanInsights } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { UsageBodyReading, usageDimensionLabel, useUsagePluginTheme, type UsageBodyProps } from './usageBodyKit';
-import { isUsagePlanAccountFirstReading, summarizeUsagePlanFit, type UsagePlanAccount, type UsagePlanFit } from './plans/usagePlansModel';
+import { isUsagePlanAccountFirstReading, readUsagePlanFitAccountInsight, summarizeUsagePlanFit, usagePlanFitHasOnlyPriceDisclosure, type UsagePlanAccount, type UsagePlanFit } from './plans/usagePlansModel';
 import { readUsagePersonalPaceTarget } from './plans/usagePacingTarget';
 import { UsageBillingButton, UsageSubscriptionPriceEditor } from './plans/UsagePlanActions';
 import {
@@ -80,19 +80,17 @@ export function UsagePlanFitWidget(props: UsageBodyProps) {
         onRetry={props.model.refresh} testID={`${props.testID}.state`} pendingInHeadline />
     </View>;
   }
-  const insightsOf = (account: UsagePlanAccount) => props.slice.planInsights?.accounts.find(entry => entry.source.ref.accountId === account.accountId
-    && entry.source.ref.service.pluginId === account.service.pluginId && entry.source.ref.service.localId === account.service.localId);
+  const insightsOf = (account: UsagePlanAccount) => readUsagePlanFitAccountInsight(account, props.slice.planInsights);
   // Never-read accounts are one quiet line, not rows (R1), and a first read in flight is said by the state line under
   // the rows; a missing price shared by every row is said once (R9).
   const drawn = projection.accounts.filter(isUsagePlanAccountDrawn);
-  const noPriceOnce = drawn.length > 1 && drawn.every((account) => readPlanKeyFact(account, insightsOf(account), nowMs) === null);
+  const noPriceOnce = usagePlanFitHasOnlyPriceDisclosure(drawn, props.slice.planInsights);
   // Rows with no ended window yet say so once under the list, not on every row (sweep 1110 item 19).
   const noneEndedOnce = drawn.filter((account) => account.read?.current
     && summarizeUsagePlanFit(account, target).reason === 'none_ended').length > 1;
   // While no plan has a price, an ended window or known terms, every row would say only that it has nothing yet:
   // the widget says it once and keeps the plans (price editor, billing) one press away (acceptance 11-18 #7).
-  const nothingYet = drawn.length > 1 && drawn.every((account) => readPlanKeyFact(account, insightsOf(account), nowMs) === null
-    && summarizeUsagePlanFit(account, target).observed === 0 && !isPlanRenewalKnown(account));
+  const nothingYet = noPriceOnce && drawn.every((account) => summarizeUsagePlanFit(account, target).observed === 0 && !isPlanRenewalKnown(account));
   // The one line names why there is nothing to compare: ended windows not loaded or unavailable, else none ended yet.
   const sharedFitReason = nothingYet
     ? drawn.map((account) => summarizeUsagePlanFit(account, target).reason)
@@ -199,14 +197,6 @@ function UsagePlanFitCaveatLine({ testID, caveats, expanded, onToggle }: Readonl
     reason={expanded ? caveats.join('\n') : caveats[0]!}
     {...(hasDetails ? { action: { label: expanded ? t('usage.showLess') : detailsLabel,
       testID: `${testID}.detail`, onPress: onToggle } } : {})} />;
-}
-
-/** The row's one figure: value as a multiple of the price, else the known price; null when neither is known. */
-function readPlanKeyFact(account: UsagePlanAccount, insights: UsagePlanInsights['accounts'][number] | undefined, nowMs: number): string | null {
-  const value = insights?.value;
-  if (value?.status === 'available' && value.priceMultiple.status === 'available') return 'multiple';
-  const price = projectProviderAccountSubscriptionMonetaryFacts({ subscription: account.subscription, nowMs, tier: account.planLabel });
-  return account.subscription?.enteredMonthlyPrice || price.paid || price.list ? 'price' : null;
 }
 
 /** The plan says when it renews or ends. */

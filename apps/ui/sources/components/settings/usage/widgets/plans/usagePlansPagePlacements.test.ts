@@ -48,6 +48,13 @@ describe('Plans placements on the Usage page (82 follow-up: one connect scene, n
       .toEqual(['limits', 'fit']);
   });
 
+  it('drops a dependency-only Outcomes placement and leaves other placements in its group', () => {
+    const group: WidgetLayoutItemV1 = { kind: 'group', id: 'group', width: 'full', frameStyle: 'card', dividers: 'hairline',
+      children: [widget('ledger', 'usage_project_ledger'), widget('outcomes', 'usage_outcomes')] };
+    const kept = omitUsagePlanDependentPlacements([group], 'keep', [{ id: 'outcomes', reason: 'workUnavailable' }]);
+    expect(kept).toMatchObject([{ kind: 'group', children: [{ instance: { id: 'ledger' } }] }]);
+  });
+
   it('leaves Projections, Plan fit and Resets out of the placements and keeps Limits and every other card', () => {
     const items: WidgetLayoutItemV1[] = [
       widget('limits', 'usage_capacity'),

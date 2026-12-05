@@ -613,6 +613,18 @@ it('shows offline Work in the Usage header without Retry', async () => {
   await waitForHomeGovernance(() => expect(header()?.props.reason).toContain(t('usage.board.page.workMachinesOffline')));
   const actions = [header()?.props.action, ...(header()?.props.actions ?? [])];
   expect(actions.map(action => action?.label)).not.toContain(t('common.retry'));
+  const ledger = 'usage-area.widget.work:group:0:widget:0';
+  const outcomes = 'usage-area.widget.work:group:0:widget:2';
+  await waitForHomeGovernance(() => {
+    expect(phone.findByTestId(ledger)).not.toBeNull();
+    expect(phone.findByTestId(outcomes)).toBeNull();
+  });
+  const dependency = t('usage.board.page.workAppearsWhenOnline');
+  expect(header()?.props.reason).not.toContain(dependency);
+  const details = header()?.props.actions?.find((action: { label: string }) => action.label === t('common.details'));
+  expect(details).toBeDefined();
+  await act(async () => { details.onPress(); });
+  expect(header()?.props.reason.split(dependency)).toHaveLength(2);
 });
 
 it('dates the header by the read and shows the older source date in Details', async () => {

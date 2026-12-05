@@ -8,7 +8,7 @@ import {
 } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import type { ConnectedServiceQuotaMeterV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { projectUsageScheduledEvents } from '@happier-dev/protocol/usage/usageCalendarExport';
-import type { UsageQueryPoolSnapshot, UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import type { UsagePlanInsights, UsageQueryPoolSnapshot, UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { QualifiedConnectedServiceUsageSourceV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { PendingResetStartBindingV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { evaluatePendingResetStartAdmissionV1 } from '@happier-dev/protocol/sessions/pending/pendingResetStartReadinessV1';
@@ -325,6 +325,20 @@ export function projectUsagePlans(
   return { accounts, readAccounts, unreadAccounts, readAccountCount: readAccounts.length, noPlansConnected,
     projectionReading: projectUsageProjectionReading(accounts),
     pools: qualifiedPools ?? [...pools.values()], tightest, events };
+}
+
+export function readUsagePlanFitAccountInsight(account: UsagePlanAccount, insights: UsagePlanInsights | undefined) {
+  return insights?.accounts.find(entry => entry.source.ref.accountId === account.accountId
+    && entry.source.ref.service.pluginId === account.service.pluginId && entry.source.ref.service.localId === account.service.localId);
+}
+
+/** The collapsed price disclosure has no plan money when every drawn account lacks its own money fact. */
+export function usagePlanFitHasOnlyPriceDisclosure(drawn: readonly UsagePlanAccount[], insights: UsagePlanInsights | undefined): boolean {
+  return drawn.length > 1 && drawn.every(account => {
+    const value = readUsagePlanFitAccountInsight(account, insights)?.value;
+    return !(value?.status === 'available' && value.priceMultiple.status === 'available')
+      && !account.subscription?.enteredMonthlyPrice && !account.prices.paid && !account.prices.list;
+  });
 }
 
 export function isUsagePlanAccountFirstReading(account: UsagePlanAccount): boolean {

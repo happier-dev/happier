@@ -1519,27 +1519,27 @@ describe('mounted Usage page scope commands', () => {
                 expect(ledger()?.props.slice.sources).toContainEqual(expect.objectContaining({
                     source: 'work', status: noLinkedOutcomes ? 'partial' : 'error',
                 }));
-                expect(outcomes()).toBeDefined();
+                expect(outcomes()).toBeUndefined();
+                expect(screen.findByTestId('usage-page.header.failed.detail')).not.toBeNull();
             });
             expect(retries()).toEqual(['usage-page.header.retry']);
-            const outcomesLine = screen.findAllByType(SurfaceStateCard)
-                .find(node => node.props.testID === `${outcomes()!.props.testID}.workUnavailable`);
+            const dependency = t('usage.board.page.workAppearsWhenRead');
+            expect(screen.getTextContent()).not.toContain(dependency);
             const total = screen.findByTestId(`${ledger()!.props.testID}.conservation`)?.props.accessibilityLabel;
             if (!noLinkedOutcomes) {
                 expect(ledger()!.props.slice.workSummary).toBeUndefined();
                 expect(total).toContain(t('usage.board.charts.coveragePartialShort'));
                 expect(total).not.toContain(t('usage.board.page.notReadTitle'));
-                // The header says the read failed; the card keeps what it will show (82B B2).
-                expect(outcomesLine?.props.title).toBe(t('usage.board.page.workAppearsWhenRead'));
+                await screen.pressByTestIdAsync('usage-page.header.failed.detail');
+                expect(screen.getTextContent()).toContain(dependency);
                 return;
             }
             const missingTurn = t('usage.board.work.reason_missing_turn');
             expect(ledger()!.props.slice.work?.allocations.map(row => row.reason)).toContain('missing_turn');
             expect(total).toContain(t('usage.board.charts.coveragePartialShort'));
-            expect.soft(outcomesLine?.props.title).toBe(t('usage.board.page.workAppearsWhenRead'));
             expect(screen.getTextContent()).not.toContain(missingTurn);
-            expect(screen.findByTestId('usage-page.header.failed.detail')).not.toBeNull();
             await screen.pressByTestIdAsync('usage-page.header.failed.detail');
+            expect(screen.getTextContent()).toContain(dependency);
             expect(screen.getTextContent()).toContain(missingTurn);
             expect(screen.getTextContent()).toContain(t('usage.board.work.workUnreadOther', { count: 1, formattedCount: '1' }));
             return;

@@ -1,7 +1,12 @@
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import type { WidgetLayoutItemV1 } from '@happier-dev/protocol/widgets';
+import { t } from '@/text';
+import { readUsageWorkOutcomesEvidence, readUsageWorkOutcomesPresentation, usageWorkPageEmptyLine } from '../usageWorkPresentation';
+import { readUsagePageWorkOffline, readUsageSourceNeedsNewerServer } from '../usageBodyKit';
+import { projectUsageShippedModel } from '../usageChartModels';
 
-import { projectUsagePlans } from './usagePlansModel';
+import { isUsagePlanAccountFirstReading, projectUsagePlans, usagePlanFitHasOnlyPriceDisclosure } from './usagePlansModel';
+import { isUsagePlanAccountDrawn } from './UsagePlanParts';
 
 /** Plans cards that only speak about connected plans; with none connected they have nothing of their own to say. */
 const USAGE_PLAN_DEPENDENT_WIDGETS: ReadonlySet<string> = new Set(['usage_projections', 'usage_plan_fit', 'usage_resets']);
@@ -9,6 +14,38 @@ const USAGE_PLAN_DEPENDENT_WIDGETS: ReadonlySet<string> = new Set(['usage_projec
 const USAGE_PROJECTION_WIDGETS: ReadonlySet<string> = new Set(['usage_projections']);
 
 export type UsagePagePlansFold = 'noPlans' | 'noProjection' | 'keep' | 'unknown';
+
+export type UsagePagePlacementAbsence = Readonly<{
+  id: string;
+  reason: 'workUnavailable' | 'workOffline' | 'planPricesMissing';
+}>;
+
+export function usagePagePlacementAbsenceReason(reason: UsagePagePlacementAbsence['reason']): string {
+  return reason === 'planPricesMissing' ? t('usage.board.plans.planNoPriceShort')
+    : usageWorkPageEmptyLine(reason === 'workOffline');
+}
+
+export function readUsagePlanFitPlacementAbsence(slice: UsageQueryResultSlice): UsagePagePlacementAbsence['reason'] | null {
+  if (slice.planInsights?.recordedWeek.status === 'available' || slice.sources.some(source => source.source === 'quota'
+    && (source.status === 'pending' || source.status === 'not_loaded'))) return null;
+  const { accounts } = projectUsagePlans(slice.quota, Date.now(), slice.pools, slice.sources);
+  return !accounts.some(isUsagePlanAccountFirstReading)
+    && usagePlanFitHasOnlyPriceDisclosure(accounts.filter(isUsagePlanAccountDrawn), slice.planInsights)
+    ? 'planPricesMissing' : null;
+}
+
+export function readUsageOutcomesPlacementAbsence(slice: UsageQueryResultSlice, shipped: boolean): UsagePagePlacementAbsence['reason'] | null {
+  const source = slice.sources.find(entry => entry.source === 'work');
+  // A read with no Work turns may report unknown before it can classify a dependency.
+  if (!source || (!source.errorCode && !source.unreadSessions) || readUsageSourceNeedsNewerServer(slice, 'work')) return null;
+  const evidence = shipped ? readUsageWorkOutcomesEvidence(slice, 'mergedOutcomes') : readUsageWorkOutcomesPresentation(slice).kind;
+  if (evidence !== 'partial' && evidence !== 'unavailable') return null;
+  if (shipped) {
+    const model = projectUsageShippedModel(slice);
+    if (model && model.total !== 0) return null;
+  }
+  return readUsagePageWorkOffline([slice]) ? 'workOffline' : 'workUnavailable';
+}
 
 /**
  * What the plans owner's settled facts leave for the plan cards, over every displayed read that asked for quota:
@@ -31,10 +68,12 @@ export function readUsagePagePlansFold(slices: readonly UsageQueryResultSlice[])
  * it once with its connect scene and the cards that depend on a plan leave (82 follow-up); with no window paced,
  * Projections folds into Limits (82B B3). A group whose children all leave goes with them.
  */
-export function omitUsagePlanDependentPlacements(items: readonly WidgetLayoutItemV1[], fold: 'noPlans' | 'noProjection' = 'noPlans'): readonly WidgetLayoutItemV1[] {
-  const ids = fold === 'noPlans' ? USAGE_PLAN_DEPENDENT_WIDGETS : USAGE_PROJECTION_WIDGETS;
+export function omitUsagePlanDependentPlacements(items: readonly WidgetLayoutItemV1[], fold: Exclude<UsagePagePlansFold, 'unknown'> = 'noPlans',
+  absent: readonly UsagePagePlacementAbsence[] = []): readonly WidgetLayoutItemV1[] {
+  const ids = fold === 'noPlans' ? USAGE_PLAN_DEPENDENT_WIDGETS : fold === 'noProjection' ? USAGE_PROJECTION_WIDGETS : undefined;
+  const absentIds = new Set(absent.map(entry => entry.id));
   const dependent = (item: Extract<WidgetLayoutItemV1, { kind: 'widget' }>) =>
-    item.instance.definition.kind === 'builtin' && ids.has(item.instance.definition.id);
+    absentIds.has(item.instance.id) || (item.instance.definition.kind === 'builtin' && ids?.has(item.instance.definition.id) === true);
   return items.flatMap((item): WidgetLayoutItemV1[] => {
     if (item.kind === 'widget') return dependent(item) ? [] : [item];
     const children = item.children.filter((child) => !dependent(child));

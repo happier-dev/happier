@@ -950,7 +950,7 @@ describe('Usage page batch', () => {
     } finally { await screen.unmount(); }
   });
 
-  it('recovers mounted Work witnesses after a daemon failure and authenticated Machine recovery without Refresh', async () => {
+  it.each(['visible', 'folded'] as const)('recovers %s Work witnesses after a daemon failure and authenticated Machine recovery without Refresh', async (placement) => {
     const [{ installSessionActionRpcBoundary }, { createHydratedPlainMachineFixture, createPlainMachineReadHttpResponseFixture },
       { publishMachineInventoryForTest }, { clearMachineRequestReachabilityForMachine },
       { ScmWorkEvidenceReadRequestSchema, ScmWorkEvidenceReadResponseSchema }, { RetryableServerResponseError },
@@ -1009,13 +1009,29 @@ describe('Usage page batch', () => {
       return model.slice && query ? <UsageOutcomesWidget id="usage_outcomes" model={model} slice={model.slice} query={query}
         serverId={server.id} testID="work-recovery" /> : null;
     }
-    const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
-      <UsageWidgetBatchProvider clauses={clauses}><Work /></UsageWidgetBatchProvider>
-    </InjectedAuthProvider>);
+    const placementId = 'outcomes';
+    const retained = new Set([placementId]);
+    let recoveredOutcomes = 0;
+    function PageRead() {
+      const slices = useUsageWidgetBatchSlices();
+      recoveredOutcomes = Math.max(0, ...slices.map(slice => slice.work?.outcomes.length ?? 0));
+      return null;
+    }
+    const page = (visible: boolean) => <InjectedAuthProvider credentials={credentials}>
+      <UsageWidgetBatchProvider clauses={clauses} retainedWidgetIds={visible ? undefined : retained}>
+        <PageRead />
+        {visible ? <WidgetFrameInstanceIdContext.Provider value={placementId}><Work /></WidgetFrameInstanceIdContext.Provider> : null}
+      </UsageWidgetBatchProvider>
+    </InjectedAuthProvider>;
+    const screen = await renderScreen(page(true));
     try {
       await expect.poll(() => daemonReads > 0 && observed?.slice != null && observed.pending === false).toBe(true);
       expect(observed?.slice?.sources).toContainEqual(expect.objectContaining({ source: 'work', errorCode: 'work_evidence_failed' }));
       expect(observed?.slice?.work?.outcomes ?? []).toHaveLength(0);
+      if (placement === 'folded') {
+        await screen.update(page(false));
+        expect(screen.findAllByType(UsageOutcomesWidget)).toHaveLength(0);
+      }
       const beforeRecovery = daemonReads;
       const accountingReads = home.requests.filter(request => request.path === '/v2/usage/query').length;
       await act(async () => {
@@ -1025,6 +1041,8 @@ describe('Usage page batch', () => {
         await publishMachineInventoryForTest(accountScope, [machine]);
         clearMachineRequestReachabilityForMachine(accountScope, machineId);
       });
+      await expect.poll(() => recoveredOutcomes).toBe(1);
+      if (placement === 'folded') await screen.update(page(true));
       await expect.poll(() => observed?.slice?.work?.outcomes.length).toBe(1);
       await expect.poll(() => observed?.pending).toBe(false);
       expect(daemonReads).toBeGreaterThan(beforeRecovery);
