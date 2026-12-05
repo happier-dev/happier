@@ -107,6 +107,7 @@
   "plugins.database.connect.description": "Choisissez le secret enregistré d’un serveur de base de données ou un fichier SQLite de ce checkout. Happier le teste, puis l’ouvre.",
   "plugins.database.connect.footnote": "L’adresse reste dans vos secrets enregistrés.",
   "plugins.database.insights.activity": "Activité",
+  "plugins.database.insights.automateStatement": "Automatiser…",
   "plugins.database.insights.createWorkflow": "Créer un flux de travail à partir du constat",
   "plugins.database.insights.dismissFailed": "Impossible d’ignorer ce constat.",
   "plugins.database.insights.dismissFinding": "Ignorer le constat",

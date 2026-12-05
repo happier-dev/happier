@@ -1740,6 +1740,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.adviceTransport": "この確認には PostgreSQL 16 以降への直接接続が必要です。",
   "plugins.database.insights.adviceUnavailable": "インデックスの候補を利用できません。",
   "plugins.database.insights.askInvestigation": "調査を依頼",
+  "plugins.database.insights.automateStatement": "自動化…",
   "plugins.database.insights.briefUnavailable": "検出事項の要約を作成できませんでした。",
   "plugins.database.insights.composerUnavailable": "Composer で要約を開けませんでした。",
   "plugins.database.insights.createWorkflow": "検出結果からワークフローを作成",

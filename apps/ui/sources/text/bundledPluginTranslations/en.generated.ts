@@ -1740,6 +1740,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.adviceTransport": "This check needs a direct connection to PostgreSQL 16 or later.",
   "plugins.database.insights.adviceUnavailable": "Index suggestions are unavailable.",
   "plugins.database.insights.askInvestigation": "Ask for investigation",
+  "plugins.database.insights.automateStatement": "Automate…",
   "plugins.database.insights.briefUnavailable": "The finding brief could not be prepared.",
   "plugins.database.insights.composerUnavailable": "The brief could not be opened in the Composer.",
   "plugins.database.insights.createWorkflow": "Create workflow from finding",

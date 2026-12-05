@@ -1740,6 +1740,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.adviceTransport": "此檢查需要直接連線至 PostgreSQL 16 或更新版本。",
   "plugins.database.insights.adviceUnavailable": "索引建議目前無法使用。",
   "plugins.database.insights.askInvestigation": "要求調查",
+  "plugins.database.insights.automateStatement": "自動化…",
   "plugins.database.insights.briefUnavailable": "無法準備發現摘要。",
   "plugins.database.insights.composerUnavailable": "無法在 Composer 中開啟摘要。",
   "plugins.database.insights.createWorkflow": "根據發現建立工作流程",

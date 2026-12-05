@@ -107,6 +107,7 @@
   "plugins.database.connect.description": "Tria el secret desat d’un servidor de bases de dades o un fitxer SQLite d’aquest checkout. Happier el prova i després l’obre.",
   "plugins.database.connect.footnote": "L’adreça es queda als teus secrets desats.",
   "plugins.database.insights.activity": "Activitat",
+  "plugins.database.insights.automateStatement": "Automatitza…",
   "plugins.database.insights.createWorkflow": "Crea un flux de treball a partir de la troballa",
   "plugins.database.insights.dismissFailed": "No s’ha pogut descartar la troballa.",
   "plugins.database.insights.dismissFinding": "Descarta la troballa",

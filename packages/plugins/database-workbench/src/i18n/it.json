@@ -107,6 +107,7 @@
   "plugins.database.connect.description": "Scegli il segreto salvato di un server di database o un file SQLite in questo checkout. Happier lo verifica e poi lo apre.",
   "plugins.database.connect.footnote": "L’indirizzo resta nei tuoi segreti salvati.",
   "plugins.database.insights.activity": "Attività",
+  "plugins.database.insights.automateStatement": "Automatizza…",
   "plugins.database.insights.createWorkflow": "Crea un flusso di lavoro da questo risultato",
   "plugins.database.insights.dismissFailed": "Impossibile ignorare il risultato.",
   "plugins.database.insights.dismissFinding": "Ignora il risultato",

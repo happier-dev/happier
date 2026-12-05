@@ -1740,6 +1740,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.adviceTransport": "Для проверки требуется прямое подключение к PostgreSQL 16 или новее.",
   "plugins.database.insights.adviceUnavailable": "Рекомендации по индексам недоступны.",
   "plugins.database.insights.askInvestigation": "Запросить расследование",
+  "plugins.database.insights.automateStatement": "Автоматизировать…",
   "plugins.database.insights.briefUnavailable": "Не удалось подготовить сводку по результату.",
   "plugins.database.insights.composerUnavailable": "Не удалось открыть сводку в Composer.",
   "plugins.database.insights.createWorkflow": "Создать рабочий процесс по результату анализа",

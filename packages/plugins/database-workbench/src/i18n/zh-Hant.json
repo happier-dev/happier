@@ -107,6 +107,7 @@
   "plugins.database.connect.description": "選擇資料庫伺服器的已儲存密鑰，或此簽出中的 SQLite 檔案。Happier 會先測試再開啟。",
   "plugins.database.connect.footnote": "位址保留在你的已儲存密鑰中。",
   "plugins.database.insights.activity": "活動",
+  "plugins.database.insights.automateStatement": "自動化…",
   "plugins.database.insights.createWorkflow": "根據發現建立工作流程",
   "plugins.database.insights.dismissFailed": "無法忽略這項發現。",
   "plugins.database.insights.dismissFinding": "忽略這項發現",

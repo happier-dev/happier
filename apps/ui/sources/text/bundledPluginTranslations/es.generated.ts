@@ -1740,6 +1740,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.insights.adviceTransport": "Esta comprobación requiere una conexión directa a PostgreSQL 16 o posterior.",
   "plugins.database.insights.adviceUnavailable": "Las sugerencias de índices no están disponibles.",
   "plugins.database.insights.askInvestigation": "Solicitar una investigación",
+  "plugins.database.insights.automateStatement": "Automatizar…",
   "plugins.database.insights.briefUnavailable": "No se ha podido preparar el resumen del hallazgo.",
   "plugins.database.insights.composerUnavailable": "No se ha podido abrir el resumen en el Composer.",
   "plugins.database.insights.createWorkflow": "Crear un flujo de trabajo a partir del hallazgo",

@@ -107,6 +107,7 @@
   "plugins.database.connect.description": "Escolha o segredo guardado de um servidor de banco de dados ou um arquivo SQLite deste checkout. O Happier testa e depois abre.",
   "plugins.database.connect.footnote": "O endereço fica nos seus segredos guardados.",
   "plugins.database.insights.activity": "Atividade",
+  "plugins.database.insights.automateStatement": "Automatizar…",
   "plugins.database.insights.createWorkflow": "Criar fluxo de trabalho a partir da constatação",
   "plugins.database.insights.dismissFailed": "Não foi possível dispensar a constatação.",
   "plugins.database.insights.dismissFinding": "Dispensar constatação",

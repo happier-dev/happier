@@ -107,6 +107,7 @@
   "plugins.database.connect.description": "Wybierz zapisany sekret serwera bazy danych albo plik SQLite w tym checkoucie. Happier go przetestuje, a potem otworzy.",
   "plugins.database.connect.footnote": "Adres zostaje w Twoich zapisanych sekretach.",
   "plugins.database.insights.activity": "Aktywność",
+  "plugins.database.insights.automateStatement": "Automatyzuj…",
   "plugins.database.insights.createWorkflow": "Utwórz przepływ pracy na podstawie ustalenia",
   "plugins.database.insights.dismissFailed": "Nie udało się odrzucić ustalenia.",
   "plugins.database.insights.dismissFinding": "Odrzuć ustalenie",

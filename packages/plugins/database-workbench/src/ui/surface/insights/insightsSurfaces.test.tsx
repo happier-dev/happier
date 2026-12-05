@@ -1598,7 +1598,7 @@ describe('Database Insights surfaces', () => {
         expect(content?.textContent).toContain('Open in Console');
         expect(content?.contains(sql)).toBe(false);
         // One lead, then the brief, then the quiet actions, in that order.
-        const order = ['Open in Console', 'Ask for investigation', 'Send brief', 'Create workflow from finding', 'Check for index suggestions'];
+        const order = ['Open in Console', 'Ask for investigation', 'Send brief', 'Automate…', 'Check for index suggestions'];
         expect(names.filter(name => name !== undefined && order.includes(name))).toEqual(order);
       } else {
         // No text to open: no Console action, and no promise of an Explain this detail cannot reach.
@@ -1772,7 +1772,7 @@ describe('Database Insights surfaces', () => {
     try {
       await settle();
       expect(findingCalls()).toHaveLength(0);
-      const workflow = await details.findByRole('button', { name: 'Create workflow from finding' });
+      const workflow = await details.findByRole('button', { name: 'Automate…' });
       await act(async () => { await details.press(workflow); });
       expect(findingCalls().at(-1)).toMatchObject({ action: readId, input: { target: descriptor.target, recordKey: 'q-slow' } });
       expect(openAutomationEvent.mock.lastCall?.[0]).toMatchObject({

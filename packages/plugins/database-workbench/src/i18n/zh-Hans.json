@@ -107,6 +107,7 @@
   "plugins.database.connect.description": "选择数据库服务器的已保存密钥，或此检出中的 SQLite 文件。Happier 会先测试再打开。",
   "plugins.database.connect.footnote": "地址保留在你的已保存密钥中。",
   "plugins.database.insights.activity": "活动",
+  "plugins.database.insights.automateStatement": "自动化…",
   "plugins.database.insights.createWorkflow": "根据发现创建工作流",
   "plugins.database.insights.dismissFailed": "无法忽略此发现。",
   "plugins.database.insights.dismissFinding": "忽略发现",

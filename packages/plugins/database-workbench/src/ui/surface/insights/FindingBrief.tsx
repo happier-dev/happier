@@ -135,7 +135,9 @@ export function FindingBrief({ target, recordKey, sourceSelection, request, find
         {...openDraft({ v: 1, sessionChoice, delivery: 'compose' })}
         title={t('plugins.database.insights.sendBrief', 'Send brief')} variant="secondary" /> : null}
       {!sourceSelection ? <Button size="small" variant="plain" busy={read.execution.status === 'pending'}
-        title={t('plugins.database.insights.createWorkflow', 'Create workflow from finding')} onPress={createWorkflow} /> : null}
+        title={finding
+          ? t('plugins.database.insights.createWorkflow', 'Create workflow from finding')
+          : t('plugins.database.insights.automateStatement', 'Automate…')} onPress={createWorkflow} /> : null}
     </Row>
     {error && ('status' in error ? <Action.Failure execution={error} /> : <ErrorState layout="line" {...error} />)}
   </Stack>;

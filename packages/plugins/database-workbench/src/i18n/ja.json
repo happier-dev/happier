@@ -107,6 +107,7 @@
   "plugins.database.connect.description": "データベースサーバーの保存済みシークレットか、このチェックアウト内の SQLite ファイルを選びます。Happier がテストしてから開きます。",
   "plugins.database.connect.footnote": "アドレスは保存済みシークレットに保管されます。",
   "plugins.database.insights.activity": "アクティビティ",
+  "plugins.database.insights.automateStatement": "自動化…",
   "plugins.database.insights.createWorkflow": "検出結果からワークフローを作成",
   "plugins.database.insights.dismissFailed": "検出結果を非表示にできませんでした。",
   "plugins.database.insights.dismissFinding": "検出結果を非表示にする",

@@ -1738,6 +1738,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.database.insights.adviceTransport'
     | 'plugins.database.insights.adviceUnavailable'
     | 'plugins.database.insights.askInvestigation'
+    | 'plugins.database.insights.automateStatement'
     | 'plugins.database.insights.briefUnavailable'
     | 'plugins.database.insights.composerUnavailable'
     | 'plugins.database.insights.createWorkflow'
@@ -6642,6 +6643,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.database.insights.adviceTransport",
   "plugins.database.insights.adviceUnavailable",
   "plugins.database.insights.askInvestigation",
+  "plugins.database.insights.automateStatement",
   "plugins.database.insights.briefUnavailable",
   "plugins.database.insights.composerUnavailable",
   "plugins.database.insights.createWorkflow",

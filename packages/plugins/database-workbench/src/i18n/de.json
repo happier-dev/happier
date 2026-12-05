@@ -107,6 +107,7 @@
   "plugins.database.connect.description": "Wähle das gespeicherte Geheimnis eines Datenbankservers oder eine SQLite-Datei in diesem Checkout. Happier testet sie und öffnet sie dann.",
   "plugins.database.connect.footnote": "Die Adresse bleibt in deinen gespeicherten Geheimnissen.",
   "plugins.database.insights.activity": "Aktivität",
+  "plugins.database.insights.automateStatement": "Automatisieren…",
   "plugins.database.insights.createWorkflow": "Workflow aus dem Befund erstellen",
   "plugins.database.insights.dismissFailed": "Der Befund konnte nicht ausgeblendet werden.",
   "plugins.database.insights.dismissFinding": "Befund ausblenden",

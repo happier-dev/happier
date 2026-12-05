@@ -107,6 +107,7 @@
   "plugins.database.connect.description": "Выберите сохранённый секрет сервера базы данных или файл SQLite в этой рабочей копии. Happier проверит его, а затем откроет.",
   "plugins.database.connect.footnote": "Адрес остаётся в ваших сохранённых секретах.",
   "plugins.database.insights.activity": "Активность",
+  "plugins.database.insights.automateStatement": "Автоматизировать…",
   "plugins.database.insights.createWorkflow": "Создать рабочий процесс по результату анализа",
   "plugins.database.insights.dismissFailed": "Не удалось скрыть результат анализа.",
   "plugins.database.insights.dismissFinding": "Скрыть результат анализа",
