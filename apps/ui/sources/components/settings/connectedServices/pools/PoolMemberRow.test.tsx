@@ -5,6 +5,11 @@ import { renderScreen } from '@/dev/testkit';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 
+// test-policy-boundary: Radix's DOM adapter can load a separate React instance in Test Renderer.
+vi.mock('@/utils/web/radixCjs', async () =>
+    (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock(),
+);
+
 const platformState = vi.hoisted(() => ({ os: 'web' as 'web' | 'ios' | 'android' }));
 installSettingsViewCommonModuleMocks({
     storage: 'real',
