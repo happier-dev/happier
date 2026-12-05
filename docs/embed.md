@@ -167,6 +167,12 @@ app sync. It must not bootstrap Account settings, use a user-scoped socket, read
 stored app credentials, or compete with the Session transcript or capability owners.
 The Session detail response owns the frame's capability projection; shared room
 updates cannot replace it with another viewer's access.
+
+If reconnect repairs the Changes cursor during initial admission, the frame waits
+for the replacement Session snapshot before becoming ready. Credential retirement
+cancels the outstanding reads. The Changes reader checkpoints only after the
+replacement snapshot is applied.
+
 Model options come from the scoped credential's grant and `action.options.resolve`;
 the optional Account Team credential catalog is not discovered in the frame.
 

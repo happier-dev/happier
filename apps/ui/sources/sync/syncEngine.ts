@@ -1428,6 +1428,7 @@ class Sync {
         private appliedServerTarget: SyncServerTarget | null = null;
         private embedSessionScope: (Omit<SyncEmbedSessionOptions, 'composerOptionsInput'> & {
             composerOptionsInput?: ComposerOptionsInputV1 | null;
+            fullSnapshot?: Promise<'applied' | 'superseded' | 'stopped'>;
         } & Readonly<{
             request: ServerResponseRequest;
             controller: AbortController;
@@ -3088,23 +3089,48 @@ class Sync {
             } };
     }
 
-    private async refreshEmbedSessionSnapshot(options?: Readonly<{ detailOnly?: boolean }>): Promise<void> {
+    private async refreshEmbedSessionSnapshot(options?: Readonly<{
+        detailOnly?: boolean;
+        followReplacement?: boolean;
+        signal?: AbortSignal;
+    }>): Promise<void> {
         const scope = this.embedSessionScope;
         if (!scope || !scope.isCurrent()) return;
-        const shouldContinue = () => this.embedSessionScope === scope && scope.isCurrent() && !this.pauseController.isPaused();
+        const shouldContinue = () => this.embedSessionScope === scope && scope.isCurrent()
+            && !this.pauseController.isPaused() && !options?.signal?.aborted;
         if (!shouldContinue()) return;
         const sessionId = scope.scope.sessionId;
-        const hydration = await this.ensureSessionVisibleForMessageRoute(sessionId, {
-            fresh: true, includeTurnsProjection: options?.detailOnly !== true, hydrateMessages: false,
-            scopeCurrentness: shouldContinue,
-        });
-        if (!shouldContinue()) return;
-        if (hydration.kind !== 'available') throw new Error(hydration.errorCode ?? 'Embed Session is unavailable');
-        const session = storage.getState().sessions[sessionId];
-        if (options?.detailOnly !== true && session && isSessionContentReadable(readSessionContentAvailability(session))) {
-            await this.getOrCreateMessagesSync(sessionId).invalidateAndAwait();
-            if (!shouldContinue()) return;
-            await this.fetchPendingMessages(sessionId);
+        const detailOnly = options?.detailOnly === true;
+        const snapshot = (async () => {
+            const hydration = await this.ensureSessionVisibleForMessageRoute(sessionId, {
+                fresh: true, includeTurnsProjection: !detailOnly, hydrateMessages: false,
+                scopeCurrentness: shouldContinue, signal: options?.signal,
+            });
+            if (!shouldContinue()) return 'stopped' as const;
+            if (hydration.kind === 'awaiting_push') return 'superseded' as const;
+            if (hydration.kind !== 'available') throw new Error(hydration.errorCode ?? 'Embed Session is unavailable');
+            const session = storage.getState().sessions[sessionId];
+            if (!detailOnly && session && isSessionContentReadable(readSessionContentAvailability(session))) {
+                await this.getOrCreateMessagesSync(sessionId).invalidateAndAwait({ signal: options?.signal });
+                if (!shouldContinue()) return 'stopped' as const;
+                await this.fetchPendingMessages(sessionId);
+            }
+            return 'applied' as const;
+        })();
+        if (!detailOnly) scope.fullSnapshot = snapshot;
+
+        let attempt = snapshot;
+        for (;;) {
+            const result = await attempt;
+            if (!shouldContinue() || result === 'applied') return;
+            // A cursor repair captures its base before replacing the detail read. Bootstrap
+            // borrows that complete snapshot without reopening the old read or advancing the cursor.
+            const replacement = options?.followReplacement ? scope.fullSnapshot : undefined;
+            if (replacement && replacement !== attempt) {
+                attempt = replacement;
+                continue;
+            }
+            throw new Error(result === 'superseded' ? 'stale_response' : 'Embed Session snapshot was interrupted');
         }
     }
 
@@ -9221,7 +9247,7 @@ class Sync {
                   if (this.bootstrapForegroundReady === initialBaseReady) this.bootstrapForegroundReady = null;
               }
               if (!isCurrent()) return;
-              await this.refreshEmbedSessionSnapshot();
+              await this.refreshEmbedSessionSnapshot({ followReplacement: true });
               // Approval decisions have their own authority. Keep their pushed
               // inventory fresh without withholding Session input admission.
               embedScope.approvalsSync.invalidateCoalesced();
@@ -9349,7 +9375,7 @@ class Sync {
           }
           const embedScope = this.embedSessionScope;
           if (embedScope) {
-              await this.refreshEmbedSessionSnapshot();
+              await this.refreshEmbedSessionSnapshot({ signal: opts.signal });
               return { status: isCurrent() && this.embedSessionScope === embedScope && embedScope.isCurrent() ? 'complete' : 'error' };
           }
           if (isEmbedWindowContext()) return { status: 'error' };

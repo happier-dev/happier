@@ -15,23 +15,23 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
         const { sync } = await import('./syncEngine');
         const owner = sync as unknown as SyncAccountChangeCatchUpHarness;
         const oldDetailStarted = createDeferred<void>();
-        const cursorCaptured = createDeferred<void>();
         const oldDetail = createDeferred<void>();
         const freshDetail = createDeferred<void>();
         const freshDetailStarted = createDeferred<void>();
         let detailReads = 0;
         let cursorReads = 0;
-        vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+        const detailSignals: AbortSignal[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
             const url = new URL(String(input));
             if (url.pathname === '/v1/features') return currentAccountStoredContentCompatibilityFeaturesResponse();
             if (url.pathname === '/v2/cursor') {
                 if (++cursorReads === 1) return new Response(null, { status: 503 });
-                cursorCaptured.resolve();
                 return jsonResponse({ cursor: 9, changesFloor: 0 });
             }
             if (url.pathname === '/v2/changes') return jsonResponse({ changes: [], nextCursor: 9 });
             if (url.pathname === '/v2/sessions/embed') {
                 const read = ++detailReads;
+                if (init?.signal) detailSignals.push(init.signal);
                 const level = read === 1 ? 'view' : 'edit';
                 const response = jsonResponse({ session: {
                     id: 'embed', createdAt: 1, updatedAt: read, seq: 0, active: false, activeAt: 0,
@@ -63,30 +63,28 @@ describe('sync AccountChange catch-up projection · embedded Sessions', () => {
             await oldDetailStarted.promise;
             resumed = sync.resumeSync('socket-reconnect');
             void resumed.catch(() => {});
-            await cursorCaptured.promise;
+            await freshDetailStarted.promise;
+            const { storage } = await import('./domains/state/storage');
+            expect(detailSignals[0]?.aborted).toBe(true);
+            expect(storage.getState().isDataReady).toBe(false);
+            expect(owner.changesCursor).toBeNull();
             if (retired) {
-                await freshDetailStarted.promise;
                 sync.disposeEmbedSession({ preserveSessionState: true });
-                oldDetail.resolve();
-                freshDetail.resolve();
-                await Promise.allSettled([bootstrap, resumed]);
-                const { storage } = await import('./domains/state/storage');
+                // The caller must settle without waiting for either HTTP response.
+                await Promise.all([bootstrap, resumed]);
+                expect(detailSignals[1]?.aborted).toBe(true);
                 expect(storage.getState().sessions.embed).toBeUndefined();
-                expect(detailReads).toBe(2);
+                expect(storage.getState().isDataReady).toBe(false);
                 expect(owner.changesCursor).toBeNull();
             } else {
-                // Reach the hydration owner while the old detail remains held.
-                await new Promise<void>(resolve => setTimeout(resolve, 0));
                 oldDetail.resolve();
-                await bootstrap;
-                await vi.waitFor(() => expect(detailReads).toBe(2));
-                expect(owner.changesCursor).toBeNull();
                 freshDetail.resolve();
-                await resumed;
-                const { storage } = await import('./domains/state/storage');
+                await Promise.all([bootstrap, resumed]);
                 expect(storage.getState().sessions.embed?.access?.capabilities.submitAgentInput).toBe(true);
+                expect(storage.getState().isDataReady).toBe(true);
                 expect(owner.changesCursor).toBe('9');
             }
+            expect(detailReads).toBe(2);
         } finally {
             oldDetail.resolve(); freshDetail.resolve();
             await Promise.allSettled([bootstrap, resumed]);
