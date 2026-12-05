@@ -12,7 +12,7 @@ import {
   KIMI_CODE_API_BASE_ENV,
   GITHUB_CONNECTED_ACCOUNT_SERVICE,
 } from '@happier-dev/plugin-sdk/connected-accounts';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionKey';
 import type { ConnectedAccountRequestAuthUseV1 } from '@happier-dev/protocol/connect/connected-account-request-auth';
 
 export const OPEN_CODE_REQUEST_AUTH_CONSUMER = Object.freeze({

@@ -26,14 +26,16 @@ function importedSpecifiers(source: string): string[] {
 }
 
 /** Only these exact neutral bindings may cross an admitted presentation leaf. */
-function importsOnlyNeutralPresentationContract(source: string, contract: 'field' | 'picker' | 'boardPreview' | 'dropPreview' | 'markdownReview' | 'conditionModel' | 'conditionEditor' | 'conditionJson' | 'themeSurface' | 'themeBinding' = 'field'): boolean {
+function importsOnlyNeutralPresentationContract(source: string, contract: 'field' | 'picker' | 'boardPreview' | 'dropPreview' | 'markdownReview' | 'conditionModel' | 'conditionEditor' | 'conditionJson' | 'themeSurface' | 'themeBinding' | 'pageHeader' | 'icon' = 'field'): boolean {
   if ((contract === 'conditionModel' || contract === 'conditionEditor')
     && !importsOnlyNeutralPresentationContract(source, 'conditionJson')) return false;
   const specifier = contract === 'dropPreview' || contract === 'conditionJson' ? '@happier-dev/plugin-sdk'
     : contract === 'markdownReview' ? '@happier-dev/plugin-sdk/reviews'
       : contract === 'boardPreview' || contract === 'conditionModel' || contract === 'conditionEditor'
-        || contract === 'themeSurface' || contract === 'themeBinding'
-        ? '@happier-dev/plugin-sdk/ui' : '@happier-dev/plugin-sdk/actions';
+        || contract === 'themeSurface'
+        ? '@happier-dev/plugin-sdk/ui'
+        : contract === 'themeBinding' || contract === 'pageHeader' ? '@happier-dev/plugin-sdk/ui/theme-surfaces'
+          : contract === 'icon' ? '@happier-dev/plugin-sdk/ui/icon-tokens' : '@happier-dev/plugin-sdk/actions/input-hints';
   const syntax = ts.createSourceFile('actionInputFields.ts', source, ts.ScriptTarget.Latest, true);
   const imports = syntax.statements.filter((statement): statement is ts.ImportDeclaration =>
     ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)
@@ -61,6 +63,8 @@ function importsOnlyNeutralPresentationContract(source: string, contract: 'field
       : contract === 'themeSurface' ? { PluginUiThemeV1: true, SurfaceAddress: true }
       : contract === 'themeBinding'
         ? { THEME_SURFACE_REGISTRY: false, SurfaceAddress: true, SurfaceId: true, ThemeSurfaceState: true }
+      : contract === 'pageHeader' ? { themeSurfaceDataSet: false }
+      : contract === 'icon' ? { PLUGIN_UI_ICON_TOKENS_V1: false, PluginUiIconTokenV1: true }
       : contract === 'boardPreview' ? { WorkBoardPreviewLayoutV1: true }
       : contract === 'markdownReview' ? { ReviewFinding: true } : { EntityDropPreviewV1: true };
   return bindings.length === Object.keys(allowedBindings).length
@@ -117,7 +121,8 @@ describe('author package boundary', () => {
     const offenders = collectSourceFiles(presentationRoot).flatMap((filePath) => {
       const source = readFileSync(filePath, 'utf8');
       const isTypeOnlyEnvironmentContract = /environment/u.test(filePath);
-      const isCanonicalIconContract = /presentation[\\/]content[\\/]Icon\.ts$/u.test(filePath);
+      const isCanonicalIconContract = /presentation[\\/]content[\\/]Icon\.ts$/u.test(filePath)
+        && importsOnlyNeutralPresentationContract(source, 'icon');
       const isCanonicalRenderableImageContract = /presentation[\\/]content[\\/]renderableImage\.ts$/u.test(filePath);
       const isCanonicalLiveStreamReference = /presentation[\\/]media[\\/]liveStreamReference\.ts$/u.test(filePath);
       const isCanonicalInputFieldContract = /presentation[\\/]form[\\/]actionInputFields\.ts$/u.test(filePath)
@@ -136,20 +141,23 @@ describe('author package boundary', () => {
         && importsOnlyNeutralPresentationContract(source, 'conditionModel')
         || /presentation[\\/]collection[\\/]CollectionConditionEditor\.tsx$/u.test(filePath)
         && importsOnlyNeutralPresentationContract(source, 'conditionEditor');
-      // The theme binding consumes one pure registry; its other SDK bindings are erased types.
+      // The theme binding and page header consume the pure surface registry leaf, never the SDK UI barrel.
       const isCanonicalThemeContract = filePath === join(presentationRoot, 'themeSurface.ts')
-        && importsOnlyNeutralPresentationContract(source, 'themeSurface')
-        || filePath === join(presentationRoot, 'themeSurfaceBinding.ts')
-        && importsOnlyNeutralPresentationContract(source, 'themeBinding');
+        && importsOnlyNeutralPresentationContract(source, 'themeSurface');
+      const isCanonicalThemeSurfaceLeafContract = filePath === join(presentationRoot, 'themeSurfaceBinding.ts')
+        && importsOnlyNeutralPresentationContract(source, 'themeBinding')
+        || filePath === join(presentationRoot, 'layout', 'PageHeader.tsx')
+        && importsOnlyNeutralPresentationContract(source, 'pageHeader');
       return importedSpecifiers(source)
         .filter((specifier) => !allowedPresentationSpecifier(specifier))
         .filter((specifier) => !(isCanonicalThemeContract && specifier === '@happier-dev/plugin-sdk/ui'))
+        .filter((specifier) => !(isCanonicalThemeSurfaceLeafContract && specifier === '@happier-dev/plugin-sdk/ui/theme-surfaces'))
         .filter((specifier) => !(isTypeOnlyEnvironmentContract && specifier === '@happier-dev/plugin-sdk/ui'))
-        .filter((specifier) => !(isCanonicalIconContract && specifier === '@happier-dev/plugin-sdk/ui'))
+        .filter((specifier) => !(isCanonicalIconContract && specifier === '@happier-dev/plugin-sdk/ui/icon-tokens'))
         .filter((specifier) => !(isCanonicalRenderableImageContract && specifier === '@happier-dev/plugin-sdk/ui'))
         .filter((specifier) => !(isCanonicalLiveStreamReference && specifier === '@happier-dev/plugin-sdk/ui'))
-        .filter((specifier) => !(isCanonicalInputFieldContract && specifier === '@happier-dev/plugin-sdk/actions'))
-        .filter((specifier) => !(isCanonicalInputPickerContract && specifier === '@happier-dev/plugin-sdk/actions'))
+        .filter((specifier) => !(isCanonicalInputFieldContract && specifier === '@happier-dev/plugin-sdk/actions/input-hints'))
+        .filter((specifier) => !(isCanonicalInputPickerContract && specifier === '@happier-dev/plugin-sdk/actions/input-hints'))
         .filter((specifier) => !(isCanonicalBoardPreviewContract && specifier === '@happier-dev/plugin-sdk/ui'))
         .filter((specifier) => !(isCanonicalDropPreviewContract && specifier === '@happier-dev/plugin-sdk'))
         .filter((specifier) => !(isCanonicalMarkdownReviewContract && specifier === '@happier-dev/plugin-sdk/reviews'))
@@ -188,17 +196,17 @@ describe('author package boundary', () => {
   });
 
   it('admits only the neutral input path values and erased field type, not an SDK service or transport', () => {
-    const source = "import { readInputPath, writeInputPath, type InputFieldHint } from '@happier-dev/plugin-sdk/actions';";
-    const picker = "import { actionInputOptionValueKey, readActionInputOptionValue } from '@happier-dev/plugin-sdk/actions';";
+    const source = "import { readInputPath, writeInputPath, type InputFieldHint } from '@happier-dev/plugin-sdk/actions/input-hints';";
+    const picker = "import { actionInputOptionValueKey, readActionInputOptionValue } from '@happier-dev/plugin-sdk/actions/input-hints';";
     expect(importsOnlyNeutralPresentationContract(source)).toBe(true);
     expect(importsOnlyNeutralPresentationContract(picker, 'picker')).toBe(true);
     expect(importsOnlyNeutralPresentationContract(source.replace('type InputFieldHint', 'InputFieldHint'))).toBe(false);
     for (const [neutralSource, contract] of [[source, 'field'], [picker, 'picker']] as const) {
       expect(importsOnlyNeutralPresentationContract(neutralSource.replace(' }', ', createActionsService }'), contract)).toBe(false);
       expect(importsOnlyNeutralPresentationContract(neutralSource.replace('import {', 'import actions, {'), contract)).toBe(false);
-      expect(importsOnlyNeutralPresentationContract(neutralSource + "\nimport * as actions from '@happier-dev/plugin-sdk/actions';", contract)).toBe(false);
-      expect(importsOnlyNeutralPresentationContract(neutralSource + "\nexport { createActionsService } from '@happier-dev/plugin-sdk/actions';", contract)).toBe(false);
-      expect(importsOnlyNeutralPresentationContract(neutralSource + "\nimport('@happier-dev/plugin-sdk/actions');", contract)).toBe(false);
+      expect(importsOnlyNeutralPresentationContract(neutralSource + "\nimport * as actions from '@happier-dev/plugin-sdk/actions/input-hints';", contract)).toBe(false);
+      expect(importsOnlyNeutralPresentationContract(neutralSource + "\nexport { createActionsService } from '@happier-dev/plugin-sdk/actions/input-hints';", contract)).toBe(false);
+      expect(importsOnlyNeutralPresentationContract(neutralSource + "\nimport('@happier-dev/plugin-sdk/actions/input-hints');", contract)).toBe(false);
     }
   });
 

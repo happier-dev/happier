@@ -81,6 +81,52 @@
       }
     },
     {
+      "files": ["packages/**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}"],
+      "rules": {
+        "no-restricted-imports": ["error", {
+          "paths": [{
+            "name": "@happier-dev/protocol",
+            "allowTypeImports": true,
+            "message": "Import from an existing published protocol subpath to avoid loading the root barrel."
+          }]
+        }]
+      }
+    },
+    {
+      "files": ["packages/plugin-ui/src/presentation/**/*.{ts,tsx}"],
+      "rules": {
+        "no-restricted-imports": ["error", {
+          "paths": [{
+            "name": "@happier-dev/protocol",
+            "allowTypeImports": true,
+            "message": "Import from an existing published protocol subpath to avoid loading the root barrel."
+          }],
+          "patterns": [{
+            "group": [
+              "@happier-dev/plugin-sdk",
+              "@happier-dev/plugin-sdk/*",
+              "!@happier-dev/plugin-sdk/actions/input-hints",
+              "!@happier-dev/plugin-sdk/ui/icon-tokens",
+              "!@happier-dev/plugin-sdk/ui/theme-surfaces"
+            ],
+            "allowTypeImports": true,
+            "message": "Shared presentation imports SDK values only from leaf subpaths; SDK barrels reach the protocol action catalog."
+          }]
+        }]
+      }
+    },
+    {
+      "files": [
+        "packages/protocol/**",
+        "packages/tests/**",
+        "packages/**/*.{test,spec,test-d,testkit}.{js,jsx,ts,tsx,mjs,cjs,mts,cts}",
+        "packages/**/*.{testSupport,test-support,testHost}.{js,jsx,ts,tsx,mjs,cjs,mts,cts}"
+      ],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    },
+    {
       "files": [
         "apps/ui/sources/**/*.{ts,tsx}",
         "packages/plugins/*/src/ui/**/*.{ts,tsx}"

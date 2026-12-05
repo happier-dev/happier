@@ -3,7 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { BackendTargetRefSchema } from '../../backends/targets/backendTargetRef.js';
 import { readBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
-import { SessionModelRefSchema } from '../../providers/selection/v2.js';
+import { SessionModelRefSchema } from '../../providers/selection/schemas.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { ConnectedServiceBindingsV2Schema } from '../../connect/connectedServiceBindings.js';
 import { AcpConfigOptionOverridesV1Schema } from '../../sessions/metadata/metadataOverridesV1.js';

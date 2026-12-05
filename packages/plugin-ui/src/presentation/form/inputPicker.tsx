@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import { Platform, View } from 'react-native';
-import { actionInputOptionValueKey, readActionInputOptionValue } from '@happier-dev/plugin-sdk/actions';
+import { actionInputOptionValueKey, readActionInputOptionValue } from '@happier-dev/plugin-sdk/actions/input-hints';
 
 import { useOptionalHappierUiAccessibility } from '../../environment/context.js';
 import type { HappierUiTheme } from '../../environment/types.js';

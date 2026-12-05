@@ -173,7 +173,7 @@ export type {
 } from '../ui.js';
 export type { PluginUiSessionCheckoutIntentV1 } from '../ui.js';
 export type { PluginUiSessionPlacementCandidateV1 } from '../ui.js';
-export { PLUGIN_UI_ICON_TOKENS_V1 } from '../ui.js';
+export { PLUGIN_UI_ICON_TOKENS_V1 } from './iconTokens.js';
 export {
     PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1,
     normalizePluginUiSubPathV1,
@@ -185,7 +185,7 @@ export {
     selectTargetedContributionSurface,
 } from './hostApi.js';
 export type { PluginUiTargetedContributionSelectorV1 } from './hostApi.js';
-export type { PluginUiIconTokenV1 } from '../ui.js';
+export type { PluginUiIconTokenV1 } from './publicContract.js';
 export type { InboxItemAttentionTypeV1 } from '../ui.js';
 export type { PluginUiToneV1 } from '../ui.js';
 export type { PluginUiAttachmentToneV1 } from '../ui.js';

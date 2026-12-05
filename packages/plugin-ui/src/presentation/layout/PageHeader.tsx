@@ -1,5 +1,5 @@
 import { createContext, isValidElement, useCallback, useContext, useRef, useState, type ReactNode } from 'react';
-import { themeSurfaceDataSet } from '@happier-dev/plugin-sdk/ui';
+import { themeSurfaceDataSet } from '@happier-dev/plugin-sdk/ui/theme-surfaces';
 import { Dimensions, Platform, Text, View } from 'react-native';
 
 import { useOptionalHappierUiPalette, useOptionalHappierUiTheme, useOptionalHappierUiTypography } from '../../environment/context.js';

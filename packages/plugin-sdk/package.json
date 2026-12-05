@@ -35,6 +35,11 @@
       "types": "./dist/actions/index.d.ts",
       "default": "./dist/actions/index.js"
     },
+    "./actions/input-hints": {
+      "happier-source": "./src/actions/input-hints/index.ts",
+      "types": "./dist/actions/input-hints/index.d.ts",
+      "default": "./dist/actions/input-hints/index.js"
+    },
     "./agents": {
       "happier-source": "./src/agents/index.ts",
       "types": "./dist/agents/index.d.ts",
@@ -299,6 +304,16 @@
         "default": "./dist/ui/client/index.js"
       },
       "default": "./dist/ui/client/index.js"
+    },
+    "./ui/icon-tokens": {
+      "happier-source": "./src/ui/icon-tokens/index.ts",
+      "types": "./dist/ui/icon-tokens/index.d.ts",
+      "default": "./dist/ui/icon-tokens/index.js"
+    },
+    "./ui/theme-surfaces": {
+      "happier-source": "./src/ui/theme-surfaces/index.ts",
+      "types": "./dist/ui/theme-surfaces/index.d.ts",
+      "default": "./dist/ui/theme-surfaces/index.js"
     },
     "./usage": {
       "happier-source": "./src/usage/index.ts",

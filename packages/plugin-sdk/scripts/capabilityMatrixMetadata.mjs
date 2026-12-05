@@ -153,6 +153,7 @@ export const CAPABILITY_MATRIX_DECLARATIONS_V1 = Object.freeze({
   subpaths: Object.freeze({
     '.': available(),
     './actions': available(),
+    './actions/input-hints': available(),
     './access-providers': available(),
     './agents': available(),
     './agents/runtime': available(),
@@ -203,6 +204,8 @@ export const CAPABILITY_MATRIX_DECLARATIONS_V1 = Object.freeze({
     './ui': available(),
     './ui/build': available(),
     './ui/client': available(),
+    './ui/icon-tokens': available(),
+    './ui/theme-surfaces': available(),
     './usage': available(),
     './voice': available(),
     './voice/client': available(),

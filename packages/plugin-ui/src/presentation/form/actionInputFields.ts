@@ -1,4 +1,4 @@
-import { readInputPath, writeInputPath, type InputFieldHint } from '@happier-dev/plugin-sdk/actions';
+import { readInputPath, writeInputPath, type InputFieldHint } from '@happier-dev/plugin-sdk/actions/input-hints';
 
 type InputRecord = Readonly<Record<string, unknown>>;
 

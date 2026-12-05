@@ -1,9 +1,9 @@
 import {
     PluginCollectionQueryRequestV1Schema,
-    type PluginCollectionIndexScalarValueV1,
     comparePluginCollectionIndexSortKeysV1,
     encodePluginCollectionIndexTuplePrefixV1,
-} from '@happier-dev/protocol';
+} from '@happier-dev/protocol/plugins/data/collectionsV1';
+import type { PluginCollectionIndexScalarValueV1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 import type { PluginCollectionQuery } from '../collections.js';
 
 /** Use the host's query page default in an in-memory Collection fixture. */

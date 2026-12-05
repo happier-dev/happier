@@ -36,8 +36,8 @@ export type ProvidersActionInputById = {
             revision: number;
             endpointOverrides?: ActionDtoShape_62ef66ea8ab71b8d;
         };
-        deployment?: ActionDtoShape_8a38464082810d9b;
         roleModels?: Record<string, string> | null | undefined;
+        deployment?: ActionDtoShape_8a38464082810d9b;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
     };
     readonly "providers.connections.create_custom": {
@@ -67,9 +67,9 @@ export type ProvidersActionInputById = {
         expectedRevision: number;
         displayName?: string | undefined;
         action: 'update';
-        deployment?: ActionDtoShape_8a38464082810d9b;
         roleModels?: Record<string, string> | null | undefined;
         connectionId: string;
+        deployment?: ActionDtoShape_8a38464082810d9b;
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
         displayNameMode?: 'automatic' | 'custom' | undefined;
@@ -177,8 +177,8 @@ export type ProvidersActionInputById = {
         machineId?: string | undefined;
     };
     readonly "providers.models.visibility.set": {
-        ref: ActionDtoShape_a38ff1c41c256523;
         hidden: boolean;
+        ref: ActionDtoShape_a38ff1c41c256523;
         action: 'setVisibility';
         machineId?: string | undefined;
     };
@@ -213,8 +213,8 @@ export type ProvidersActionInputById = {
         connectionId: string;
         connectedAccountTarget?: ActionDtoShape_d6cdae8f0954230c;
         compatibilityFingerprint: string;
-        catalogSourceKey?: string | undefined;
         expectedConnectionRevision: number;
+        catalogSourceKey?: string | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.models.load": {

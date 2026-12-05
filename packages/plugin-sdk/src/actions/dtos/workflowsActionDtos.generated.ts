@@ -552,8 +552,8 @@ export type WorkflowsActionInputById = {
             serverId: string;
             machineId: string;
             environmentId: string;
-            deploymentId: string;
             installationId: string;
+            deploymentId: string;
             targetLinkId: string;
             configRevision: number;
         };

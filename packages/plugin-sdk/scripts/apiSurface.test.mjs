@@ -425,6 +425,34 @@ test('the approved errors subpath republishes only the two canonical root error 
   }
 });
 
+test('graph-light leaf entries republish only their barrel\'s exact implementations', () => {
+  const entrypoint = (specifier, directory) => ({
+    ...AUTHOR_ENTRYPOINT, specifier, sourceModule: `src/${directory}index.ts`,
+    conditions: { types: `./dist/${directory}index.d.ts`, default: `./dist/${directory}index.js` },
+  });
+  const symbol = (specifier, exportName) => ({
+    specifier, exportName, sourceExport: exportName, sourceModule: 'src/ui/themeSurfaceRegistry.ts', kind: 'value', realm: 'any',
+  });
+  const inventory = validInventory({
+    entrypoints: [entrypoint('./ui', 'ui/'), entrypoint('./ui/theme-surfaces', 'ui/theme-surfaces/')],
+    symbols: [symbol('./ui', 'THEME_SURFACE_REGISTRY'), symbol('./ui/theme-surfaces', 'THEME_SURFACE_REGISTRY')],
+  });
+  assert.doesNotThrow(() => validateApiSurfaceInventory(inventory));
+  for (const replacement of [{ sourceModule: 'src/ui/otherRegistry.ts' }, { sourceExport: 'OTHER_REGISTRY' }, { kind: 'type' }]) {
+    assert.throws(() => validateApiSurfaceInventory({ ...inventory, symbols: inventory.symbols.map(entry => (
+      entry.specifier === './ui/theme-surfaces' ? { ...entry, ...replacement } : entry
+    )) }), ApiSurfaceValidationError, 'a leaf must retain the exact barrel implementation');
+  }
+  assert.throws(() => validateApiSurfaceInventory({
+    ...inventory, symbols: [...inventory.symbols, symbol('./ui/theme-surfaces', 'LEAF_ONLY_NAME')],
+  }), ApiSurfaceValidationError, 'a leaf never introduces a name of its own');
+  assert.throws(() => validateApiSurfaceInventory({
+    ...inventory,
+    entrypoints: [...inventory.entrypoints, entrypoint('./ui/client', 'ui/client/')],
+    symbols: [...inventory.symbols, symbol('./ui/client', 'THEME_SURFACE_REGISTRY')],
+  }), ApiSurfaceValidationError, 'only declared leaf entries may share a barrel name');
+});
+
 test('the preparation schema leaf preserves its identical public root contract', () => {
   const exportName = 'DeploymentTargetPreparationBaseV1ProtocolSchema';
   const inventory = validInventory({

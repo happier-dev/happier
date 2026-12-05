@@ -1,6 +1,6 @@
 import { createContext, createElement, useContext, useMemo, type ReactNode } from 'react';
 import { Platform } from 'react-native';
-import { THEME_SURFACE_REGISTRY, type SurfaceAddress, type SurfaceId, type ThemeSurfaceState } from '@happier-dev/plugin-sdk/ui';
+import { THEME_SURFACE_REGISTRY, type SurfaceAddress, type SurfaceId, type ThemeSurfaceState } from '@happier-dev/plugin-sdk/ui/theme-surfaces';
 
 import { useOptionalHappierUiPlatform, useOptionalHappierUiTheme } from '../environment/context.js';
 import { resolveHappierThemeSurfaceStyle } from './themeSurface.js';

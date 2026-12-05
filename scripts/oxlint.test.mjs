@@ -17,19 +17,40 @@ async function copyLintConfig(fixture) {
     copyFile(join(repoRoot, file), fixture.path(file))));
 }
 
-test('UI protocol imports use published subpaths while other packages may use the root', async (t) => {
+test('UI and package sources import protocol subpaths and shared presentation imports SDK leaves', async (t) => {
   const fixture = await createTempFixture(t, { prefix: 'happier-protocol-import-policy-' });
   await copyLintConfig(fixture);
-  await mkdir(fixture.path('apps/ui/sources'), { recursive: true });
-  await mkdir(fixture.path('packages/example'), { recursive: true });
-  await writeFile(fixture.path('apps/ui/sources/root.ts'), "import { Value } from '@happier-dev/protocol';\nexport { Value };\n");
-  await writeFile(fixture.path('apps/ui/sources/types.ts'), "import type { Value } from '@happier-dev/protocol';\nexport type { Value };\n");
-  await writeFile(fixture.path('apps/ui/sources/leaf.ts'), "export { Value } from '@happier-dev/protocol/example';\n");
-  await writeFile(fixture.path('packages/example/root.ts'), "export { Value } from '@happier-dev/protocol';\n");
+  const files = {
+    // Flagged: value or type imports of the protocol root from UI sources.
+    'apps/ui/sources/root.ts': "import { Value } from '@happier-dev/protocol';\nexport { Value };\n",
+    'apps/ui/sources/types.ts': "import type { Value } from '@happier-dev/protocol';\nexport type { Value };\n",
+    'apps/ui/sources/leaf.ts': "export { Value } from '@happier-dev/protocol/example';\n",
+    // Package sources may name root types (erased) but not load root values.
+    'packages/example/root.ts': "export { Value } from '@happier-dev/protocol';\n",
+    'packages/example/types.ts': "import type { Value } from '@happier-dev/protocol';\nexport type { Value };\n",
+    'packages/example/leaf.ts': "export { Value } from '@happier-dev/protocol/example';\n",
+    'packages/example/root.test.ts': "export { Value } from '@happier-dev/protocol';\n",
+    'packages/protocol/src/self.ts': "export { Value } from '@happier-dev/protocol';\n",
+    // Shared presentation keeps the package rule and loads SDK values only from leaves.
+    'packages/plugin-ui/src/presentation/protocolRoot.ts': "export { Value } from '@happier-dev/protocol';\n",
+    'packages/plugin-ui/src/presentation/sdkRoot.ts': "import { Value } from '@happier-dev/plugin-sdk';\nexport { Value };\n",
+    'packages/plugin-ui/src/presentation/sdkUi.ts': "import { THEME_SURFACE_REGISTRY } from '@happier-dev/plugin-sdk/ui';\nexport { THEME_SURFACE_REGISTRY };\n",
+    'packages/plugin-ui/src/presentation/sdkTypes.ts': "import type { SurfaceId } from '@happier-dev/plugin-sdk/ui';\nexport type { SurfaceId };\n",
+    'packages/plugin-ui/src/presentation/sdkLeaf.ts': "import { THEME_SURFACE_REGISTRY } from '@happier-dev/plugin-sdk/ui/theme-surfaces';\nexport { THEME_SURFACE_REGISTRY };\n",
+    'packages/plugin-ui/src/components/sdkUi.ts': "import { THEME_SURFACE_REGISTRY } from '@happier-dev/plugin-sdk/ui';\nexport { THEME_SURFACE_REGISTRY };\n",
+  };
+  for (const [file, source] of Object.entries(files)) {
+    await mkdir(dirname(fixture.path(file)), { recursive: true });
+    await writeFile(fixture.path(file), source);
+  }
   const result = await runNodeCapture([oxlint, '--format=json'], { cwd: fixture.root });
   const diagnostics = JSON.parse(result.stdout).diagnostics;
   assert.deepEqual([...new Set(diagnostics.map(diagnostic => diagnostic.filename))].sort(), [
     'apps/ui/sources/root.ts', 'apps/ui/sources/types.ts',
+    'packages/example/root.ts',
+    'packages/plugin-ui/src/presentation/protocolRoot.ts',
+    'packages/plugin-ui/src/presentation/sdkRoot.ts',
+    'packages/plugin-ui/src/presentation/sdkUi.ts',
   ]);
   assert.equal(result.code, 1, result.stdout + result.stderr);
 });

@@ -2,6 +2,8 @@ import * as z from '../../zodRuntimePolicy.js';
 export { classifyManagedMachineAllocationV1, type ManagedMachineAllocationPresentationV1 } from './managedAllocationPresentationV1.js';
 import { ManagedMachineBirthSourceV1Schema } from './birthSourceV1.js';
 import { lazyDefinition } from '../../lazyZodSchema.js';
+import { RetentionV1Schema, ReusableRetentionV1Schema } from './retentionV1.js';
+export { RetentionV1Schema, ReusableRetentionV1Schema, type RetentionV1 } from './retentionV1.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
 import { PluginJsonValueV2Schema } from '../../plugins/contributions/jsonSchema.js';
@@ -66,16 +68,6 @@ export const ManagedMachineSetupV1Schema = lazyDefinition(() => z.strictObject({
   if (value.state !== 'failed' && value.errorCode !== undefined) context.addIssue({ code: 'custom', path: ['errorCode'], message: 'Only failed setup retains an error.' });
 })));
 export type ManagedMachineSetupV1 = z.infer<typeof ManagedMachineSetupV1Schema>;
-export const RetentionV1Schema = lazyDefinition(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('until-delete') }),
-  z.strictObject({ kind: z.literal('unused'), afterMs: z.number().check(z.gte(0)), effect: z.enum(['stop', 'delete']) }),
-  z.strictObject({ kind: z.literal('deadline'), at: z.number().check(z.gte(0)), effect: z.enum(['stop', 'delete']) }),
-]));
-/** Reusable choices cannot carry an absolute time from another allocation. */
-export const ReusableRetentionV1Schema = lazyDefinition(() => z.discriminatedUnion('kind', [
-  RetentionV1Schema.def.options[0],
-  z.strictObject({ ...RetentionV1Schema.def.options[1].def.shape, afterMs: z.number().check(z.gt(0)) }),
-]));
 /** Chosen with acquisition; the existing birth owner binds its exact source once. */
 export const ManagedCreationScopeRetentionChoiceV1Schema = lazyDefinition(() => z.strictObject({ effect: z.enum(['stop', 'delete']) }));
 export const ManagedCreationScopeRetentionV1Schema = lazyDefinition(() => z.strictObject({
@@ -324,7 +316,6 @@ export function readManagedBootstrapRetryRefusalV1(observation: ManagedMachineRe
 export function isManagedOpaquePresetMachineV1(machine: ManagedMachineReadSnapshotV1): machine is ManagedOpaquePresetMachineV1 {
   return machine.launch === undefined;
 }
-export type RetentionV1 = z.infer<typeof RetentionV1Schema>;
 export type ManagedControllerV1 = z.infer<typeof ManagedControllerV1Schema>;
 export type ValidatedLaunchSnapshotV1 = z.infer<typeof ValidatedLaunchSnapshotV1Schema>;
 export type RetainedManagedLaunchSnapshotV1 = z.infer<typeof RetainedManagedLaunchSnapshotV1Schema>;

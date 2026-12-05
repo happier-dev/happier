@@ -57,10 +57,10 @@ export type FilesystemActionInputById = {
             sha256: string;
         } | {
             path: string;
-            sourceId: string;
             serverId: string;
             machineId: string;
             rootPath: string;
+            sourceId: string;
             sizeBytes: number;
             sha256: string;
             kind: 'entry_tree';

@@ -1,5 +1,6 @@
-import { OpenedAccountDirectoryHomeEntryV1Schema, type OpenedAccountDirectoryHomeEntryV1, type HomeConnectionDescriptorV1, type HomeCredentialDestinationSelectionV1, type HomeLoginAssertionV1, type HomeLoginRedemptionResultV1, type HomeSignInServicePolicyV1 } from '@happier-dev/protocol';
-import { createHomeCredentialDestinationDigestV1, createHomeCredentialDestinationV1, isHomeCredentialDestinationAllowedV1, type AccountDirectoryMeResponseV1 } from '@happier-dev/protocol/auth/accountDirectory';
+import { OpenedAccountDirectoryHomeEntryV1Schema, type OpenedAccountDirectoryHomeEntryV1 } from '@happier-dev/protocol/auth/openedAccountDirectoryHome';
+import type { HomeSignInServicePolicyV1 } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { createHomeCredentialDestinationDigestV1, createHomeCredentialDestinationV1, isHomeCredentialDestinationAllowedV1, type AccountDirectoryMeResponseV1, type HomeConnectionDescriptorV1, type HomeCredentialDestinationSelectionV1, type HomeLoginAssertionV1, type HomeLoginRedemptionResultV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import type { HomeTargetInput } from '../homeTarget/homeTarget.js';
 import { CredentialRequestRedirectError } from '../homeTarget/credentialRequestRedirectPolicy.js';
 

@@ -1,0 +1,13 @@
+export { THEME_SURFACE_REGISTRY } from '../themeSurfaceRegistry.js';
+export { themeSurfaceDataSet } from '../themeSurfaceRegistry.js';
+export { isThemeSurfaceAddress } from '../themeSurfaceRegistry.js';
+export { getThemeSurfacePaintMap } from '../themeSurfaceRegistry.js';
+export { getThemeSurfaceReference } from '../themeSurfaceRegistry.js';
+export type { SurfaceId } from '../themeSurfaceRegistry.js';
+export type { SurfacePart } from '../themeSurfaceRegistry.js';
+export type { ThemeSurfaceState } from '../themeSurfaceRegistry.js';
+export type { SurfaceAddress } from '../themeSurfaceRegistry.js';
+export type { ThemeSurfacePaintSource } from '../themeSurfaceRegistry.js';
+export type { ThemeSurfacePaintRole } from '../themeSurfaceRegistry.js';
+export type { ThemeSurfacePaintDescriptor } from '../themeSurfaceRegistry.js';
+export type { ThemeSurfaceReference } from '../themeSurfaceRegistry.js';

@@ -3,7 +3,7 @@ import { PluginIdSchema } from '../../plugins/pluginId.js';
 import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { isJsonObject, normalizeStrictJsonValue, projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
-import { RegistryProvenanceV1Schema } from '../../registries/registryItemsV1.js';
+import { RegistryProvenanceV1Schema } from '../../registries/registryProvenanceV1.js';
 import { isSupportedThemeProfileTokenId, migrateThemeProfileOverrideTokenIds } from './themeProfileTokens.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../../json/storedReadSchema.js';

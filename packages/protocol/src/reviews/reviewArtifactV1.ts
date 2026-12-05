@@ -17,21 +17,16 @@ import { parseQualifiedPluginContributionKey } from '../plugins/contributionIden
 import { ExternalActionTargetV1Schema } from '../actions/externalActionApi.js';
 import { ScmComparisonCaptureInputSchema } from '../scm/diffSummary.js';
 import type { ReviewRoundBindingV1 } from './reviewRoundBindingV1.js';
-import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
-import { defineProtocolLiteral, defineProtocolUnion } from '../plugins/actions/protocolComposableSchema.js';
 export { ReviewRoundBindingV1Schema } from './reviewRoundBindingV1.js';
 export type { ReviewRoundBindingV1 } from './reviewRoundBindingV1.js';
 export { REVIEW_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 
-export const ReviewSubjectKindV1ProtocolSchema = defineProtocolUnion([
-  defineProtocolLiteral('comparison'), defineProtocolLiteral('pull_request'), defineProtocolLiteral('repository'),
-]);
-export const ReviewSubjectKindV1Schema = asProtocolZod(ReviewSubjectKindV1ProtocolSchema);
-export const ReviewSourceKindV1Schema = z.enum(['direct', 'workflow']);
-export const ReviewRoundStateV1Schema = z.enum(['running', 'completed', 'partial', 'failed', 'cancelled']);
-export type ReviewSubjectKindV1 = z.infer<typeof ReviewSubjectKindV1Schema>;
-export type ReviewSourceKindV1 = z.infer<typeof ReviewSourceKindV1Schema>;
-export type ReviewRoundStateV1 = z.infer<typeof ReviewRoundStateV1Schema>;
+import { ReviewRoundStateV1Schema, ReviewSourceKindV1Schema, ReviewSubjectKindV1Schema } from './reviewKindsV1.js';
+import type { ReviewRoundStateV1, ReviewSourceKindV1, ReviewSubjectKindV1 } from './reviewKindsV1.js';
+export {
+  ReviewRoundStateV1Schema, ReviewSourceKindV1Schema, ReviewSubjectKindV1ProtocolSchema, ReviewSubjectKindV1Schema,
+  type ReviewRoundStateV1, type ReviewSourceKindV1, type ReviewSubjectKindV1,
+} from './reviewKindsV1.js';
 /** The original SCM address, sealed with the round; opening it never captures current code. */
 export const ReviewRoundComparisonCaptureV1Schema = lazyZodSchema(() => z.strictObject({
   target: ExternalActionTargetV1Schema._zod.def.options[0],

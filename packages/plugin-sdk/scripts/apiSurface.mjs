@@ -29,6 +29,18 @@ const SYMBOL_KEYS = Object.freeze([
 export const API_SURFACE_REALMS = new Set(['any', 'browser', 'react-native', 'client', 'daemon', 'cli', 'build']);
 const VISIBILITIES = new Set(['author']);
 const SYMBOL_KINDS = new Set(['type', 'value']);
+/**
+ * Graph-light leaf entries republish names their barrel already publishes, so a consumer can
+ * load one small owner without the barrel's dependency graph. A leaf adds no name of its own and
+ * every symbol is the barrel's exact implementation.
+ */
+const LEAF_ENTRY_BARRELS = new Map([
+  ['./actions/input-hints', './actions'],
+  ['./ui/icon-tokens', './ui'],
+  ['./ui/theme-surfaces', './ui'],
+]);
+const isSameImplementation = (left, right) => left.exportName === right.exportName && left.kind === right.kind
+  && left.realm === right.realm && left.sourceModule === right.sourceModule && left.sourceExport === right.sourceExport;
 const RESERVED_AUTHOR_SPECIFIER_NAMESPACES = Object.freeze([
   './experimental',
   './internal',
@@ -297,7 +309,10 @@ export function validateApiSurfaceInventory(input) {
           && candidate.exportName === symbol.exportName && candidate.kind === symbol.kind
           && candidate.realm === symbol.realm && candidate.sourceModule === symbol.sourceModule
           && candidate.sourceExport === symbol.sourceExport);
-      if (existingOwner && existingOwner !== symbol.specifier && !sharedRootError && !sharedRootPreparationSchema) {
+      // The leaf/barrel pairing is checked for exact implementations after this loop.
+      const sharedLeafEntry = existingOwner !== undefined
+        && (LEAF_ENTRY_BARRELS.get(symbol.specifier) === existingOwner || LEAF_ENTRY_BARRELS.get(existingOwner) === symbol.specifier);
+      if (existingOwner && existingOwner !== symbol.specifier && !sharedRootError && !sharedRootPreparationSchema && !sharedLeafEntry) {
         diagnostics.push(
           `author-visible name ${symbol.exportName} appears on both ${existingOwner} and ${symbol.specifier}`,
         );
@@ -319,6 +334,14 @@ export function validateApiSurfaceInventory(input) {
       && (typeof symbol.removalCondition !== 'string' || symbol.removalCondition.length === 0)
     ) {
       diagnostics.push(`${location} deprecation removalCondition must be a non-empty string`);
+    }
+  }
+
+  for (const [index, symbol] of symbols.entries()) {
+    const barrel = isRecord(symbol) ? LEAF_ENTRY_BARRELS.get(symbol.specifier) : undefined;
+    if (barrel !== undefined && !symbols.some(candidate => isRecord(candidate) && candidate.specifier === barrel
+      && isSameImplementation(candidate, symbol))) {
+      diagnostics.push(`symbols[${index}] leaf entry ${symbol.specifier} must republish ${barrel}'s exact ${symbol.exportName}`);
     }
   }
 

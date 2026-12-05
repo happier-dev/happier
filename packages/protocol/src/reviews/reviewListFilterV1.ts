@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { defineStoredReadProjection } from '../json/storedReadSchema.js';
-import { ReviewSourceKindV1Schema, ReviewSubjectKindV1Schema, ReviewRoundStateV1Schema } from './reviewArtifactV1.js';
+import { ReviewSourceKindV1Schema, ReviewSubjectKindV1Schema, ReviewRoundStateV1Schema } from './reviewKindsV1.js';
 import { compileEntityListFilterV1, createEntityListFilterStoredReadSchemaV1, matchEntityFilterKnownV1, matchEntityFilterTimeV1, UpdatedSelectionV1Schema, type UpdatedSelectionV1 } from '../collections/filter/entityListFilterV1.js';
 import { createEntityFilterConditionCodecV1, defineEntityFilterFieldV1, defineEntityFilterUnknownFieldsV1 } from '../collections/filter/fieldRegistryV1.js';
 
