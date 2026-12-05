@@ -583,7 +583,7 @@ export function useCreateNewSession(params: Readonly<{
     retryManagedMachineCreation: () => void;
     retryManagedMachineSetup: () => void;
     continueWithoutManagedMachineSetup: () => void;
-    deleteManagedMachineAfterFailedSetup: () => void;
+    deleteManagedMachineAfterFailedCreation: () => void;
     cancelManagedMachineCreation: () => void;
 }> {
     const openExecutionRunDraft = useOpenExecutionRunLauncherDraft();
@@ -1032,7 +1032,9 @@ export function useCreateNewSession(params: Readonly<{
                         if (isCurrent()) submitted.onManagedMachineAcquisitionChange?.(value);
                     }, onProgress: progress, onApprovalPending: managedApproval.requestApproval,
                 });
-                if (isCurrent() && result.kind === 'delete_requested') {
+                // A failed creation's Cancel whose machine is already gone has nothing left to remove: it retires too.
+                if (isCurrent() && (result.kind === 'delete_requested' || opts.managedMachineSetupRecovery === 'delete'
+                    && result.kind === 'failed' && result.code === 'enrollment_retired')) {
                     // Ordinary Delete owns the resource; retire only this composer's existing continuation.
                     managedAcquisitionRef.current = null;
                     submitted.onManagedMachineAcquisitionChange?.(null);
@@ -2995,7 +2997,7 @@ export function useCreateNewSession(params: Readonly<{
         if (!managedAcquisitionRef.current?.managedId || !latestParamsRef.current.managedMachineSelection) return;
         void handleCreateSession({ ...lastCreateOptionsRef.current, managedMachineRetryInstallation: undefined, managedMachineSetupRecovery: 'skip' });
     }, [handleCreateSession]);
-    const deleteManagedMachineAfterFailedSetup = React.useCallback(() => {
+    const deleteManagedMachineAfterFailedCreation = React.useCallback(() => {
         if (!managedAcquisitionRef.current?.managedId || !latestParamsRef.current.managedMachineSelection) return;
         void handleCreateSession({ ...lastCreateOptionsRef.current, managedMachineRetryInstallation: undefined, managedMachineSetupRecovery: 'delete' });
     }, [handleCreateSession]);
@@ -3043,5 +3045,5 @@ export function useCreateNewSession(params: Readonly<{
 
     return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, providerLaunchError, profileLaunchFailure, retryProviderLaunch, managedMachineCreationProgress, retainedManagedMachine,
         retryManagedMachineInstallation, retryManagedMachineCreation, retryManagedMachineSetup, continueWithoutManagedMachineSetup,
-        deleteManagedMachineAfterFailedSetup, cancelManagedMachineCreation };
+        deleteManagedMachineAfterFailedCreation, cancelManagedMachineCreation };
 }

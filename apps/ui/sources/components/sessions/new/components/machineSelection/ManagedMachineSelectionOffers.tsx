@@ -15,20 +15,16 @@ import { useMachinePresets } from '@/components/settings/machines/managed/useMac
 import { MANAGED_PROVISIONER_MARK_SIZE, ManagedPresetCost, ManagedPresetMark, ManagedPresetOfferLine } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { describeManagedPresetOffer } from '@/components/settings/machines/managed/managedConfigurationPresentation';
 import { describeManagedPresetKeyPending } from '@/components/settings/machines/managed/managedNativeFailurePresentation';
-import type { ManagedProvisionerSelection } from '@/components/settings/machines/managed/MachineProvisionerPicker';
 import { presentManagedOneOffMachineFlow } from '@/components/settings/machines/managed/ManagedOneOffMachineFlow';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+export type { ManagedMachineConfigurationContinuation } from './managedMachineSelection';
 import { t } from '@/text';
-import { buildManagedMachineSelectionOffers, type ManagedMachineDestinationProjection, type ManagedMachineSelectionOffer, type ManagedMachineUse } from './managedMachineSelection';
+import { buildManagedMachineSelectionOffers, type ManagedMachineConfigurationContinuation, type ManagedMachineDestinationProjection, type ManagedMachineSelectionOffer, type ManagedMachineUse } from './managedMachineSelection';
 
-/** A Project may hand off its exact controller/config selectors; ordinary pickers supply none. */
-export type ManagedMachineConfigurationContinuation = ManagedProvisionerSelection & Readonly<{
-    optionsSelectors?: Readonly<Record<string, unknown>>;
-}>;
 /** What the "New machine" review needs: the same body whether it stands alone or a host presents it in place. */
 export type ManagedMachineConfigurationRequest = Readonly<{
     serverId: string;

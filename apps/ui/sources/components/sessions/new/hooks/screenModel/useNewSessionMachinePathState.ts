@@ -30,7 +30,6 @@ import { useStableRecentPathsResolver, type RecentPathSessionsInput } from '@/ut
 import { useNewSessionPlacementSessions } from './useNewSessionPlacementSessions';
 import { useNewSessionMachineDisplay } from './useNewSessionMachineDisplay';
 import type { ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
-import { resolveManagedMachineArchiveChoiceAvailability, type ManagedMachineArchiveChoiceAvailability } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 
 type RecentMachinePathsList = Array<{ machineId: string; path: string }>;
 const NO_MACHINE_DEADLINES: readonly Machine[] = [];
@@ -180,11 +179,9 @@ export function useNewSessionMachinePathState(params: Readonly<{
     /** Which managed layer placed that preset, so the composer can say where the choice came from. */
     managedPlacementSource: ResolvedManagedSessionDefaults['placement']['source'] | null;
     managedMachineSelection: ManagedMachineSelectionDraft | null;
-    managedMachineArchiveChoiceAvailability: ManagedMachineArchiveChoiceAvailability | null;
     setManagedMachineTarget: (draft: ManagedMachineSelectionDraft, serverId?: string) => void;
     /** Enrollment changes execution placement, not the reviewed recipe or authored folder. */
     adoptManagedMachineTarget: (machineId: string) => void;
-    setManagedMachineArchiveEffect: (effect: ManagedMachineSelectionDraft['archiveEffect']) => void;
     cancelManagedMachineTarget: () => void;
     selectedMachineId: string | null;
     selectedMachine: Machine | null;
@@ -364,17 +361,6 @@ export function useNewSessionMachinePathState(params: Readonly<{
         : effectivePlacement?.kind === 'preset' && !matchingReviewedPreset ? null : authoredExecutionTarget;
     const managedPlacementPreset = effectivePlacement?.kind === 'preset' && !matchingReviewedPreset
         ? effectivePlacement : null;
-    const controllerSnapshot = useServerScopedLaunchMachine(params.serverId,
-        liveInventory ? readManagedMachineSelectionReceipt(managedMachineSelectionState)?.controller?.machineId ?? '' : '');
-    const resolveArchiveChoiceAvailability = React.useCallback((draft: ManagedMachineSelectionDraft) => {
-        const pair = readManagedMachineSelectionReceipt(draft)?.controller;
-        return resolveManagedMachineArchiveChoiceAvailability({ draft,
-            controller: pair ? readMachines().find(machine => machine.id === pair.machineId
-                && machine.installationId === pair.installationId) : undefined });
-    }, [readMachines]);
-    const managedMachineArchiveChoiceAvailability = React.useMemo(() => managedMachineSelectionState
-        ? resolveArchiveChoiceAvailability(managedMachineSelectionState) : null,
-    [controllerSnapshot, managedMachineSelectionState, resolveArchiveChoiceAvailability]);
     // Shared controllers carry the offered archive effect (110ac0acf7c); no Keep clamp applies.
     const managedMachineSelection = effectivePlacement
         && placementDecision.source !== 'explicit' && !matchingReviewedPreset ? null : managedMachineSelectionState;
@@ -612,13 +598,6 @@ export function useNewSessionMachinePathState(params: Readonly<{
         }
         setExecutionTarget(machineTarget(machineId));
     }, [applyCommittedSelectedPath, getBestPathForMachine, machineTarget, params.isBot, params.pathParam]);
-    const setManagedMachineArchiveEffect = React.useCallback((archiveEffect: ManagedMachineSelectionDraft['archiveEffect']) => {
-        setManagedMachineSelection(current => {
-            if (!current || isDeferredManagedMachineAuthorPresetDraft(current) || current.archiveEffect === archiveEffect) return current;
-            if (!resolveArchiveChoiceAvailability(current).supportedEffects.includes(archiveEffect)) return current;
-            return { ...current, archiveEffect };
-        });
-    }, [resolveArchiveChoiceAvailability]);
     const cancelManagedMachineTarget = React.useCallback(() => {
         hasUserSelectedMachineRef.current = true;
         hasCommittedExactTargetRef.current = true;
@@ -982,10 +961,8 @@ export function useNewSessionMachinePathState(params: Readonly<{
         managedPlacementPreset,
         managedPlacementSource: managedPlacementPreset ? placementDecision.source : null,
         managedMachineSelection,
-        managedMachineArchiveChoiceAvailability,
         setManagedMachineTarget,
         adoptManagedMachineTarget,
-        setManagedMachineArchiveEffect,
         cancelManagedMachineTarget,
         selectedMachineId,
         selectedMachine,

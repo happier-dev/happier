@@ -144,8 +144,9 @@ import { useNewSessionServerTargetState } from '@/components/sessions/new/hooks/
 import { useNewSessionActiveServerSource } from '@/components/sessions/new/hooks/serverTarget/useNewSessionActiveServerSource';
 import { useNewSessionBackendTargetState } from '@/components/sessions/new/hooks/screenModel/useNewSessionBackendTargetState';
 import { useNewSessionMachinePathState } from '@/components/sessions/new/hooks/screenModel/useNewSessionMachinePathState';
-import { isDeferredManagedMachineAuthorPresetDraft, managedMachineCreationIntent, type ManagedMachineSelectionDraft, type ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { managedMachineCreationIntent, type ManagedMachineSelectionDraft, type ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { useManagedMachineConfigurator } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
+import { managedOneOffEditContinuation } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 import { buildNewSessionLaunchIntentSignature, type NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useMachinePoolGroups } from '@/components/sessions/new/hooks/machines/useMachinePoolGroups';
@@ -373,7 +374,6 @@ import {
     settlePersistedMaterializedTemporaryComputerSession,
 } from '@/components/sessions/new/navigation/settleMaterializedTemporaryComputerSession';
 import { resolveAgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
-import { machineCollectionHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { showAgentSetupSheet } from '@/components/machines/agents/AgentSetupSheet';
 
 // New Session reads its Machine's projection for the composer host, the Agent
@@ -512,12 +512,6 @@ export type NewSessionStatusTrailingActions = (state: Readonly<{
     shouldBottomAnchor: boolean;
     draftAction: Pick<ReturnType<typeof useMountedActionExecution>, 'execute' | 'isCurrent'>;
 }>) => React.ReactNode;
-
-/** A one-off's reviewed launch choices seed its step two again (Edit settings); only an object of choices is a query. */
-function readLaunchChoiceSelectors(choices: unknown): Readonly<{ optionsSelectors?: Readonly<Record<string, unknown>> }> {
-    return typeof choices === 'object' && choices !== null && !Array.isArray(choices)
-        ? { optionsSelectors: choices as Readonly<Record<string, unknown>> } : {};
-}
 
 export function useNewSessionScreenModel(input?: Readonly<{
     /** Exact selected Project identity; directories never infer project authority. */
@@ -1316,10 +1310,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         managedPlacementPreset,
         managedPlacementSource,
         placementForPersistence,
-        managedMachineArchiveChoiceAvailability,
         setManagedMachineTarget,
         adoptManagedMachineTarget,
-        setManagedMachineArchiveEffect,
         cancelManagedMachineTarget,
         selectedMachineId,
         selectedMachine,
@@ -3050,11 +3042,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const useManagedMachine = React.useCallback((draft: ManagedMachineSelectionDraft, options?: NewSessionData['managedMachineUseOptions']) => {
         selectManagedMachine(draft, undefined, options);
     }, [selectManagedMachine]);
-    const updateManagedMachineArchiveEffect = React.useCallback((effect: ManagedMachineSelectionDraft['archiveEffect']) => {
-        managedDraftTouchedRef.current = true;
-        // This local continuation choice must not discard or replace paid acquisition identity.
-        setManagedMachineArchiveEffect(effect);
-    }, [setManagedMachineArchiveEffect]);
     // Recovery beside a failed or empty Pool row calls straight into the existing owners: the
     // canonical Pool projection refresh and the existing Machine Pool settings route.
     const onRefreshMachinePools = React.useCallback((serverId: string) => {
@@ -4350,7 +4337,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         retryManagedMachineCreation,
         retryManagedMachineSetup,
         continueWithoutManagedMachineSetup,
-        deleteManagedMachineAfterFailedSetup,
+        deleteManagedMachineAfterFailedCreation,
         cancelManagedMachineCreation: abortManagedMachineCreation,
     } = useNewSessionCreateSessionAction({
         teamCredentialPresentation,
@@ -4478,6 +4465,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
         // The ordinary draft retires its continuation; the Account row remains resource authority.
         retireManagedMachineCreationDraft();
     }, [abortManagedMachineCreation, retireManagedMachineCreationDraft]);
+    // A failed creation's Cancel (owner ruling 2026-12-05) removes what it allocated through the reviewed Delete, which
+    // retires the draft's machine once accepted; with nothing allocated, the draft just drops the machine. Text stays.
+    const allocatedManagedId = managedMachineAcquisition?.managedId;
+    const cancelFailedManagedMachineCreation = React.useCallback(() => {
+        if (allocatedManagedId) deleteManagedMachineAfterFailedCreation();
+        else cancelManagedMachineCreation();
+    }, [allocatedManagedId, deleteManagedMachineAfterFailedCreation, cancelManagedMachineCreation]);
 
     // Send needs both contracts: a published artifact for the chosen platform
     // (eligibility) and an exact, current, compatible Team credential provider
@@ -4796,12 +4790,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const changeManagedMachine = React.useCallback(() => {
         setComposerPickerRequest({ kind: 'machine', key: randomUUID() });
     }, []);
-    const managedOneOffConfiguration = React.useMemo(() => managedMachineSelection && targetServerId
-        && !isDeferredManagedMachineAuthorPresetDraft(managedMachineSelection) && managedMachineSelection.selection.kind === 'one-off'
-        ? { serverId: targetServerId, provisioner: buildQualifiedPluginContributionKey(managedMachineSelection.receipt.launch.provider),
-            ...(managedMachineSelection.receipt.controller ? { controller: managedMachineSelection.receipt.controller } : {}),
-            ...readLaunchChoiceSelectors(managedMachineSelection.receipt.launch.choices) }
-        : undefined, [managedMachineSelection, targetServerId]);
+    const managedOneOffConfiguration = React.useMemo(() => managedOneOffEditContinuation(managedMachineSelection, targetServerId),
+        [managedMachineSelection, targetServerId]);
     const configureManagedOneOff = useManagedMachineConfigurator({ serverId: targetServerId ?? '',
         binding: temporaryComputerTargetBinding, initialConfiguration: managedOneOffConfiguration,
         onUse: useManagedMachine, startsSession: managedMachineStartsSession });
@@ -5236,13 +5226,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             onAcquisitionChange: onManagedMachineAcquisitionChange,
             select: selectManagedMachine, progress: managedMachineCreationProgress, retryInstallation: retryManagedMachineInstallation,
             retryCreation: retryManagedMachineCreation, changeMachine: changeManagedMachine, editSettings: editManagedMachineSettings,
-            ...(retainedManagedMachine ? { retainedMachine: { machine: retainedManagedMachine.machine,
-                inspect: () => router.push(machineCollectionHref({ kind: 'managed', managedId: retainedManagedMachine.machine.id,
-                    serverId: retainedManagedMachine.serverId }) as never) } } : {}),
+            ...(retainedManagedMachine ? { retainedMachine: { machine: retainedManagedMachine.machine } } : {}),
             retrySetup: retryManagedMachineSetup, continueWithoutSetup: continueWithoutManagedMachineSetup,
-            deleteMachine: deleteManagedMachineAfterFailedSetup,
-            cancel: cancelManagedMachineCreation, updateArchiveEffect: updateManagedMachineArchiveEffect,
-            archiveChoiceAvailability: managedMachineArchiveChoiceAvailability },
+            cancel: cancelManagedMachineCreation, cancelFailedCreation: cancelFailedManagedMachineCreation },
         simplePanelProps,
         checkoutCreationDraft,
         setCheckoutCreationDraft,

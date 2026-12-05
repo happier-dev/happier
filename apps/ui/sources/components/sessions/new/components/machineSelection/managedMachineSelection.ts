@@ -2,11 +2,15 @@ import type { ReactNode } from 'react';
 import type { ManagedCreationSelectionV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 import { hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type OpenedManagedMachinePresetCreationV1, type OpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 
-import { readManagedMachineSelectionReceipt, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { isDeferredManagedMachineAuthorPresetDraft, readManagedMachineSelectionReceipt, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import type { resolveMachineDestinationPurposeEligibility } from './buildMachineDestinationModel';
 import { supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { ManagedProvisionerSelection } from '@/components/settings/machines/managed/MachineProvisionerPicker';
+import type { ManagedConfiguratorDraft } from '@/components/settings/machines/managed/managedConfiguratorModel';
 
 export {
     createManagedMachineSelectionDraft,
@@ -14,6 +18,35 @@ export {
     ManagedMachineSelectionDraftReadSchema,
     type ManagedMachineSelectionDraft,
 } from '@/sync/domains/state/newSessionManagedMachineDraft';
+
+/**
+ * Where a "New machine" review starts. A Project may hand off its exact controller/config selectors; a failed one-off's
+ * Edit settings hands back everything its receipt reviewed (owner ruling 2026-12-05). Ordinary pickers supply none.
+ */
+export type ManagedMachineConfigurationContinuation = ManagedProvisionerSelection & Readonly<{
+    optionsSelectors?: Readonly<Record<string, unknown>>;
+    name?: string;
+    credentials?: ManagedConfiguratorDraft['credentials'];
+    enrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
+    archiveEffect?: ManagedMachineSelectionDraft['archiveEffect'];
+}>;
+
+/** A one-off draft's step two, seeded again with its reviewed provider, controller, choices, name, accounts and Keep it. */
+export function managedOneOffEditContinuation(draft: ManagedMachineSelectionDraft | null | undefined,
+    serverId: string | null | undefined): ManagedMachineConfigurationContinuation | undefined {
+    if (!draft || !serverId || isDeferredManagedMachineAuthorPresetDraft(draft) || draft.selection.kind !== 'one-off') return undefined;
+    const { launch, controller } = draft.receipt;
+    const choices = launch.choices;
+    return { serverId, provisioner: buildQualifiedPluginContributionKey(launch.provider),
+        ...(controller ? { controller } : {}),
+        // Only an object of choices is a query the provider can answer again.
+        ...(typeof choices === 'object' && choices !== null && !Array.isArray(choices)
+            ? { optionsSelectors: choices as Readonly<Record<string, unknown>> } : {}),
+        name: launch.name,
+        ...(launch.credentials?.length ? { credentials: launch.credentials } : {}),
+        ...(draft.enrollmentIdentity ? { enrollmentIdentity: draft.enrollmentIdentity } : {}),
+        archiveEffect: draft.archiveEffect };
+}
 
 /** A reviewed receipt may continue through the composer's ordinary creation owner. */
 export type ManagedMachineUseOptions = Readonly<{ send?: boolean; create?: boolean; prewarmAccountId?: string }>;

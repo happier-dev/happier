@@ -7,6 +7,7 @@ import {
     managedMachineSelectionOptionId,
     buildManagedMachineSelectionOffers,
     resolveManagedMachineArchiveChoiceAvailability,
+    managedOneOffEditContinuation,
 } from './managedMachineSelection';
 import { buildMachineDestinationModel } from './buildMachineDestinationModel';
 import { createMachineFixture } from '@/dev/testkit';
@@ -115,6 +116,21 @@ describe('managed machine selection draft', () => {
         expect(unrelated.soleSelectableDestination?.machine.id).toBe('host');
     });
 
+    it('hands a one-off\'s Edit settings its reviewed provider, controller, choices, name, accounts and Keep it', () => {
+        const credentials = [{ purpose: { consumer: receipt.launch.provider, purpose: 'cloud-api' },
+            account: { service: { pluginId: 'happier.machine.lima', localId: 'account' }, accountId: 'acct-7' } }];
+        const oneOff = createManagedMachineSelectionDraft({
+            selection: { kind: 'one-off', homeId: 'home-a', launch: { ...receipt.launch, name: 'gpu-box', credentials },
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+            receipt: { ...receipt, preset: undefined, launch: { ...receipt.launch, name: 'gpu-box', credentials } },
+            enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' }, archiveEffect: 'delete' });
+        expect(managedOneOffEditContinuation(oneOff, 'server-a')).toEqual({ serverId: 'server-a',
+            provisioner: 'happier.machine.lima/lima', controller: receipt.controller, optionsSelectors: { cores: 2 },
+            name: 'gpu-box', credentials, enrollmentIdentity: { kind: 'guestProcess', role: 'sandbox' }, archiveEffect: 'delete' });
+        // A preset is reviewed in its own editor; a draft with no Home has nothing to reopen.
+        expect(managedOneOffEditContinuation(createManagedMachineSelectionDraft({ selection, receipt }), 'server-a')).toBeUndefined();
+        expect(managedOneOffEditContinuation(oneOff, null)).toBeUndefined();
+    });
     it('keeps the executable reviewed revision separate from the receipt and defaults archive to Keep', () => {
         const draft = createManagedMachineSelectionDraft({ selection, receipt });
         expect(draft).toEqual({ selection, receipt, archiveEffect: 'keep' });

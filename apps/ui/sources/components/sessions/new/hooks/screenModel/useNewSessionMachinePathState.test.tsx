@@ -772,13 +772,11 @@ describe('useNewSessionMachinePathState', () => {
             pathParam: null, requestedManagedMachineSelection: draft });
         try {
             expect(hook.getCurrent().managedMachineSelection).toEqual(draft);
-            expect(hook.getCurrent().managedMachineArchiveChoiceAvailability?.supportedEffects).toEqual(['keep']);
-            await act(async () => hook.getCurrent().setManagedMachineArchiveEffect('stop'));
-            expect(hook.getCurrent().managedMachineSelection).toEqual(draft);
         } finally { await hook.unmount(); }
     });
 
-    it('retains reviewed archive choices for an admitted shared controller and an offline owned controller', async () => {
+    // The archive choice is reviewed with the machine's settings (Keep it, owner ruling 2026-12-05); the draft keeps it.
+    it('retains the reviewed archive choice for an admitted shared controller and an offline owned controller', async () => {
         const draft = createManagedMachineSelectionDraft({
             selection: { kind: 'preset', homeId: 'srv-home-a', id: 'preset-a', revision: 3 },
             receipt: { launch: { provider: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
@@ -793,22 +791,10 @@ describe('useNewSessionMachinePathState', () => {
         const hook = await renderMachinePathState({ machines: [shared], recentMachinePaths: [], machineIdParam: null,
             pathParam: null, requestedManagedMachineSelection: draft });
         expect(hook.getCurrent().managedMachineSelection?.archiveEffect).toBe('stop');
-        expect(hook.getCurrent()).toMatchObject({ managedMachineArchiveChoiceAvailability: {
-            supportedEffects: ['keep', 'stop', 'delete'], controllerMachineId: 'host',
-        } });
-        expect(hook.getCurrent().managedMachineArchiveChoiceAvailability?.reason).toBeUndefined();
-        for (const effect of ['stop', 'delete'] as const) {
-            await act(async () => hook.getCurrent().setManagedMachineArchiveEffect(effect));
-            expect(hook.getCurrent().managedMachineSelection?.archiveEffect).toBe(effect);
-        }
         await hook.unmount();
         const owned = await renderMachinePathState({ machines: [createMachineFixture({ id: 'host', installationId: 'installation', active: false, activeAt: 0 })],
             recentMachinePaths: [], machineIdParam: null, pathParam: null, requestedManagedMachineSelection: draft });
         expect(owned.getCurrent().managedMachineSelection?.archiveEffect).toBe('stop');
-        expect(owned.getCurrent()).toMatchObject({ managedMachineArchiveChoiceAvailability: {
-            supportedEffects: ['keep', 'stop', 'delete'], nativeUnsupportedEffects: [],
-        } });
-        expect(owned.getCurrent().managedMachineArchiveChoiceAvailability?.reason).toBeUndefined();
         await owned.unmount();
     });
 
@@ -867,12 +853,6 @@ describe('useNewSessionMachinePathState', () => {
         await act(async () => hook.getCurrent().adoptManagedMachineTarget('enrolled'));
         expect(hook.getCurrent().selectedMachineId).toBe('enrolled');
         expect(hook.getCurrent().managedMachineSelection).toEqual(draft);
-        expect(hook.getCurrent().selectedPath).toBe('/authored');
-        await act(async () => hook.getCurrent().setManagedMachineArchiveEffect('stop'));
-        expect(hook.getCurrent().managedMachineSelection).toEqual({ ...draft, archiveEffect: 'stop' });
-        // Archive policy edits keep the admitted target and paid selection identity.
-        expect(hook.getCurrent().managedMachineSelection?.selection).toBe(draft.selection);
-        expect(hook.getCurrent().selectedMachineId).toBe('enrolled');
         expect(hook.getCurrent().selectedPath).toBe('/authored');
         await act(async () => hook.getCurrent().cancelManagedMachineTarget());
         expect(hook.getCurrent().managedMachineSelection).toBeNull();

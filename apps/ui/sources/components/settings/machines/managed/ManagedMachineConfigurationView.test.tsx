@@ -441,6 +441,55 @@ describe('mounted managed configurator', () => {
       } finally { await footerScreen.unmount(); }
     } finally { await screen.unmount(); }
   });
+  it('as Edit settings, reopens step two with the reviewed name and archive choice, and Keep it writes the archive effect into Use (owner ruling 2026-12-05)', async () => {
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-edit.example',
+      serverIdentityId: 'srv_one_off_edit', accountId: 'owner', currentAccount: true });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
+    const sandbox = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox' } };
+    for (const [actionId, result] of [
+      ['machines.provisioners.list', { controller: defaultController, provisioners: [sandbox] }],
+      ['machines.provisioners.check', { available: true }],
+      ['machines.provisioners.options', createManagedCpuOptionsFixture([{ id: 'small', title: 'Small', cpu: 2 }])],
+    ] as const) await answerProvisionerAction(serverId, `/v1/actions/${actionId}`, { select: value => {
+      const request = readProvisionerRequest(value);
+      return { body: { v: 1, actionId, requestId: request.requestId, execution: { ok: true, result } } };
+    } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { HappierChoiceField, HappierTextField } = await import('@happier-dev/plugin-ui/presentation');
+    const sheetFooter = vi.fn<(footer: React.ReactNode | null) => void>();
+    const onUse = vi.fn();
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(sandbox.contribution)} initialController={defaultController}
+      initialName="gpu-box" initialArchiveEffect="delete"
+      onUse={onUse} sheetFooter={sheetFooter} flowHeading={() => undefined} onCancel={vi.fn()} />);
+    const keep = () => screen.tree.findAllByType(HappierChoiceField).find(node => node.props.testID === 'managed-config.flow.keep:retention');
+    const use = async () => {
+      const footer = await renderScreen(<>{sheetFooter.mock.calls.at(-1)?.[0]}</>);
+      try { await footer.pressByTestIdAsync('managed-config.use'); } finally { await footer.unmount(); }
+    };
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.flow.size')).not.toBeNull());
+      const { t } = await import('@/text');
+      await act(async () => screen.tree.findAllByType(HappierChoiceField)
+        .find(node => node.props.label === t('managedMachines.config.size'))!.props.onChange('small'));
+      await screen.pressByTestIdAsync('managed-config.flow.more');
+      await waitForHomeGovernance(() => expect(keep()).toBeDefined());
+      expect(screen.tree.findAllByType(HappierTextField).find(node => node.props.testID === 'managed-config.flow.name')?.props.value).toBe('gpu-box');
+      // The archive effect is a Keep it choice, the lab's "Until the Session is archived", and it stays chosen.
+      expect(keep()!.props.options.map((option: { value: string }) => option.value)).toEqual(expect.arrayContaining(['archive:delete', 'archive:stop']));
+      expect(keep()!.props.value).toBe('archive:delete');
+      await waitForHomeGovernance(() => expect(sheetFooter.mock.calls.length).toBeGreaterThan(0));
+      await use();
+      await waitForHomeGovernance(() => expect(onUse).toHaveBeenCalledTimes(1));
+      expect(onUse.mock.calls[0]![0]).toMatchObject({ archiveEffect: 'delete', receipt: { launch: { name: 'gpu-box' } } });
+      // Choosing an ordinary rule takes the archive effect back to Keep.
+      await act(async () => keep()!.props.onChange('until-delete'));
+      expect(keep()!.props.value).not.toMatch(/^archive:/);
+      await use();
+      await waitForHomeGovernance(() => expect(onUse).toHaveBeenCalledTimes(2));
+      expect(onUse.mock.calls[1]![0]).toMatchObject({ archiveEffect: 'keep' });
+    } finally { await screen.unmount(); }
+  });
   it('as the one-off flow\'s second step, says why the Home can\'t start it once, in the footer, when the Home is chosen (lab o-2cloud)', async () => {
     const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-home.example',
       serverIdentityId: 'srv_one_off_home', accountId: 'owner', currentAccount: true });

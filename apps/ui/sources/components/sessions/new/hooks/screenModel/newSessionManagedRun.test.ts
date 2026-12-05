@@ -142,7 +142,6 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
         progress: { kind: 'acquiring', managedId: row.id },
         retainedMachine: {
           machine: { ...row, bootstrapInstalled: true },
-          inspect: () => {},
         },
       }),
     );
@@ -176,7 +175,7 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
     });
     const run = presentNewSessionManagedRun({
       ...base,
-      retainedMachine: { machine: row, inspect: () => {} },
+      retainedMachine: { machine: row },
     });
     expect(run).toMatchObject({
       kind: 'run',
@@ -197,7 +196,6 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
         ...base,
         retainedMachine: {
           machine: { ...row, enrolledMachineId: 'guest-1' },
-          inspect: () => {},
         },
       }),
     ).toBeNull();
@@ -206,10 +204,85 @@ describe('a one-off creation above the composer (owner ruling 2026-12-05)', () =
         ...base,
         retainedMachine: {
           machine: { ...row, allocation: 'may-exist', resource: undefined },
-          inspect: () => {},
         },
       }),
     ).toBeNull();
+  });
+
+  it('offers Continue without setup only when an optional setup stage failed on a usable machine', () => {
+    const continueWithoutSetup = vi.fn();
+    const retrySetup = vi.fn();
+    const setupFailed = presentNewSessionManagedRun(
+      draft({
+        continueWithoutSetup,
+        retrySetup,
+        progress: {
+          kind: 'failed',
+          code: 'setup_failed',
+          managedId: row.id,
+          retrySetupAvailable: true,
+          continueWithoutSetupAvailable: true,
+        },
+      }),
+    );
+    if (setupFailed?.kind !== 'run') throw new Error('Expected the run surface');
+    setupFailed.onContinueWithoutSetup?.();
+    expect(continueWithoutSetup).toHaveBeenCalledOnce();
+    setupFailed.onRetry?.();
+    expect(retrySetup).toHaveBeenCalledOnce();
+    // Bootstrap (installation) and reachability failures leave no usable machine: never offered.
+    for (const progress of [
+      { kind: 'failed', code: 'installation_failed', managedId: row.id, retryInstallationAvailable: true },
+      { kind: 'failed', code: 'home_not_guest_reachable' },
+    ] as const) {
+      const run = presentNewSessionManagedRun(draft({ continueWithoutSetup, progress }));
+      expect(run?.kind === 'run' && run.failure).toBeTruthy();
+      expect(run).not.toHaveProperty('onContinueWithoutSetup');
+    }
+  });
+
+  it('cancels a failed or interrupted creation through the owner that removes what it allocated, keeping the draft', () => {
+    const cancel = vi.fn();
+    const cancelFailedCreation = vi.fn();
+    const failed = presentNewSessionManagedRun(
+      draft({
+        cancel,
+        cancelFailedCreation,
+        progress: { kind: 'failed', code: 'installation_failed', managedId: row.id },
+      }),
+    );
+    if (failed?.kind !== 'run') throw new Error('Expected the run surface');
+    failed.onCancel?.();
+    expect(cancelFailedCreation).toHaveBeenCalledOnce();
+    const interrupted = presentNewSessionManagedRun(
+      draft({ selection: selectionFor(), cancel, cancelFailedCreation, retainedMachine: { machine: row } }),
+    );
+    if (interrupted?.kind !== 'run') throw new Error('Expected the run surface');
+    interrupted.onCancel?.();
+    expect(cancelFailedCreation).toHaveBeenCalledTimes(2);
+    // While it runs, Cancel stops the work; nothing is deleted from the progress surface.
+    const running = presentNewSessionManagedRun(
+      draft({ cancel, cancelFailedCreation, progress: { kind: 'acquiring' } }),
+    );
+    if (running?.kind !== 'run') throw new Error('Expected the run surface');
+    running.onCancel?.();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(cancelFailedCreation).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the owner diagnostic behind the card\'s Technical details, not in the cause', () => {
+    const run = presentNewSessionManagedRun(
+      draft({
+        progress: {
+          kind: 'failed',
+          code: 'action_failed',
+          diagnosticDetail: 'credential_scope_denied · ManagedMachineControllerError',
+        },
+      }),
+    );
+    if (run?.kind !== 'run' || !run.failure) throw new Error('Expected a failed run');
+    expect(run.failure.details).toBe('credential_scope_denied · ManagedMachineControllerError');
+    expect(run.failure.cause).not.toContain('ManagedMachineControllerError');
   });
 
   it('leaves a sandbox Session start to its own surface', () => {

@@ -21,7 +21,6 @@ import type { SessionInstructionsAuthoringResult } from '@/sync/ops/promptLibrar
 import type { SessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import type { PromptDocArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
 import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
-import type { ManagedMachineArchiveChoiceAvailability } from '@/components/sessions/new/components/machineSelection/managedMachineSelection';
 
 export type NewSessionInstructionsCreationModel = Readonly<{
     titleStore: ComposerTextStore;
@@ -57,21 +56,21 @@ export type NewSessionManagedMachineDraftModel = Readonly<{
     creationScope?: 'session' | 'task';
     select: (draft: ManagedMachineSelectionDraft, serverId?: string, options?: import('../components/machineSelection/managedMachineSelection').ManagedMachineUseOptions) => void;
     progress: ManagedMachineCreationProgress;
-    /** The retained resource row while no operation reports for it (its stages, or Setup interrupted), and its page. */
-    retainedMachine?: Readonly<{ machine: ManagedMachineV1; inspect: () => void }>;
+    /** The retained resource row while no operation reports for it (its stages, or Setup interrupted). */
+    retainedMachine?: Readonly<{ machine: ManagedMachineV1 }>;
     retryInstallation: () => void;
     /** Sends the draft again after a failure no same-resource retry covers (nothing was created, or it was refused). */
     retryCreation?: () => void;
     retrySetup?: () => void;
     continueWithoutSetup?: () => void;
-    deleteMachine?: () => void;
+    /** Running: stop the work. */
     cancel?: () => void;
+    /** A failed or interrupted creation's Cancel: removes what it allocated (reviewed Delete), keeps the draft's text. */
+    cancelFailedCreation?: () => void;
     /** Opens the composer's machine picker. */
     changeMachine?: () => void;
     /** Reopens a one-off's step two with the reviewed values kept. */
     editSettings?: () => void;
-    updateArchiveEffect?: (effect: ManagedMachineSelectionDraft['archiveEffect']) => void;
-    archiveChoiceAvailability?: ManagedMachineArchiveChoiceAvailability | null;
 }>;
 
 export type NewSessionSimpleScreenProps = NewSessionSimplePanelProps & Readonly<{

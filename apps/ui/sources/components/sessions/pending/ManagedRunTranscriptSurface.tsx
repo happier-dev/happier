@@ -15,6 +15,8 @@ import {
 } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
+import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
 import { useElapsedTime } from '@/hooks/ui/useElapsedTime';
 import { t } from '@/text';
 
@@ -39,8 +41,8 @@ export type ManagedRunPresentation =
       mark: React.ReactNode;
       steps: readonly DeploymentStepV1[];
       activeStepStartedAtMs: number | null;
-      /** The owner's typed failure, its code kept (`errors.errorWithCode`). */
-      failure: Readonly<{ cause: string }> | null;
+      /** The owner's typed failure, its code kept (`errors.errorWithCode`); the owner's diagnostic behind Technical details. */
+      failure: Readonly<{ cause: string; details?: string }> | null;
       /** A fact the person must act on while it runs ("Keep Happier open until … joins"), with its device glyph. */
       note?: Readonly<{ text: string; icon: 'device-mobile' | 'laptop' | 'globe' }>;
       busy: boolean;
@@ -51,6 +53,8 @@ export type ManagedRunPresentation =
       onChooseAnother?: () => void;
       /** Reopens the machine's settings with its values kept (a one-off's step two). */
       onEditSettings?: () => void;
+      /** Only an optional setup stage failed: go on with the joined machine as it is. */
+      onContinueWithoutSetup?: () => void;
     }>
   | Readonly<{
       kind: 'line';
@@ -123,7 +127,7 @@ function ManagedRunSurface(
           <View style={styles.mark}>
             <Icon name={run.note.icon} size={CAUSE_GLYPH_PX} color={theme.colors.text.secondary} />
           </View>
-          <Text variant="meta" style={styles.causeText}>
+          <Text variant="meta" style={[styles.causeBody, styles.causeText]}>
             {run.note.text}
           </Text>
         </View>
@@ -137,61 +141,24 @@ function ManagedRunSurface(
               color={theme.colors.state.danger.foreground}
             />
           </View>
-          <Text variant="meta" style={styles.causeText}>
-            {run.failure.cause}
-          </Text>
+          <View style={styles.causeBody}>
+            <Text variant="meta" style={styles.causeText}>
+              {run.failure.cause}
+            </Text>
+            {run.failure.details ? (
+              // The cause's own small toggle (the lab's Show log), not a counted row of a section the card sits in.
+              <ItemGroupRowPositionBoundary>
+                <TechnicalDetailsDisclosure
+                  title={t('approvals.technicalDetails')}
+                  lines={[{ key: 'diagnostic', label: t('approvals.details'), value: run.failure.details }]}
+                  testID="pendingMessages.managedRun.details"
+                />
+              </ItemGroupRowPositionBoundary>
+            ) : null}
+          </View>
         </View>
       ) : null}
-      {failed ? (
-        run.onCancel || run.onChooseAnother || run.onEditSettings || run.onRetry ? (
-          <View style={[styles.caption, styles.failureCaption, styles.fitted]}>
-            {/* Leaving is the quiet way out at the leading edge; the ways forward close the trailing edge, Retry last. */}
-            {run.onCancel ? (
-              <View style={[styles.textAction, styles.leading]}>
-                <TextLinkButton
-                  size="meta"
-                  tone="quiet"
-                  label={t('common.cancel')}
-                  disabled={run.busy}
-                  onPress={run.onCancel}
-                  testID="pendingMessages.managedRun.cancel"
-                />
-              </View>
-            ) : null}
-            <View style={styles.forward}>
-              {run.onChooseAnother ? (
-                <RoundButton
-                  size="small"
-                  display="ghost"
-                  disabled={run.busy}
-                  title={t('managedMachines.creation.changeMachine')}
-                  onPress={run.onChooseAnother}
-                  testID="pendingMessages.managedRun.chooseAnother"
-                />
-              ) : null}
-              {run.onEditSettings ? (
-                <RoundButton
-                  size="small"
-                  display="ghost"
-                  disabled={run.busy}
-                  title={t('managedMachines.creation.editSettings')}
-                  onPress={run.onEditSettings}
-                  testID="pendingMessages.managedRun.editSettings"
-                />
-              ) : null}
-              {run.onRetry ? (
-                <RoundButton
-                  size="small"
-                  disabled={run.busy}
-                  title={t('common.retry')}
-                  onPress={run.onRetry}
-                  testID="pendingMessages.managedRun.retry"
-                />
-              ) : null}
-            </View>
-          </View>
-        ) : null
-      ) : run.onCancel ? (
+      {failed ? <ManagedRunFailureActions run={run} /> : run.onCancel ? (
         <View style={[styles.caption, styles.fitted]}>
           <View style={styles.textAction}>
             <TextLinkButton
@@ -205,6 +172,53 @@ function ManagedRunSurface(
           </View>
         </View>
       ) : null}
+    </View>
+  );
+}
+
+/**
+ * A failure's ways on, in one row at a phone's width (lab t-failed): the quiet ways out and back are text at the leading
+ * edge, the ways forward are buttons closing the trailing edge, Retry last. Continue without setup, when the producer
+ * offers it, takes the secondary button and Change machine joins the text.
+ */
+function ManagedRunFailureActions(props: Readonly<{ run: Extract<ManagedRunPresentation, { kind: 'run' }> }>) {
+  const { run } = props;
+  const skip = run.onContinueWithoutSetup;
+  const text = [
+    run.onCancel ? { label: t('common.cancel'), onPress: run.onCancel, testID: 'pendingMessages.managedRun.cancel' } : null,
+    run.onEditSettings ? { label: t('managedMachines.creation.editSettings'), onPress: run.onEditSettings,
+      testID: 'pendingMessages.managedRun.editSettings' } : null,
+    skip && run.onChooseAnother ? { label: t('managedMachines.creation.changeMachine'), onPress: run.onChooseAnother,
+      testID: 'pendingMessages.managedRun.chooseAnother' } : null,
+  ].filter((action) => action !== null);
+  const secondary = skip
+    ? { title: t('managedMachines.creation.skipSetup'), onPress: skip, testID: 'pendingMessages.managedRun.continueWithoutSetup' }
+    : run.onChooseAnother
+      ? { title: t('managedMachines.creation.changeMachine'), onPress: run.onChooseAnother, testID: 'pendingMessages.managedRun.chooseAnother' }
+      : null;
+  if (!text.length && !secondary && !run.onRetry) return null;
+  return (
+    <View style={[styles.caption, styles.failureCaption, styles.fitted]}>
+      {text.length ? (
+        <View style={[styles.textActions, styles.leading]}>
+          {text.map((action) => (
+            <View key={action.testID} style={styles.textAction}>
+              <TextLinkButton size="meta" tone="quiet" label={action.label} disabled={run.busy}
+                onPress={action.onPress} testID={action.testID} />
+            </View>
+          ))}
+        </View>
+      ) : null}
+      <View style={styles.forward}>
+        {secondary ? (
+          <RoundButton size="small" display="ghost" disabled={run.busy} title={secondary.title}
+            onPress={secondary.onPress} testID={secondary.testID} />
+        ) : null}
+        {run.onRetry ? (
+          <RoundButton size="small" disabled={run.busy} title={t('common.retry')} onPress={run.onRetry}
+            testID="pendingMessages.managedRun.retry" />
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -322,9 +336,11 @@ const styles = StyleSheet.create((theme) => ({
     borderTopWidth: 1,
     borderTopColor: theme.colors.border.default,
   },
-  causeText: {
+  causeBody: {
     flex: 1,
     minWidth: 0,
+  },
+  causeText: {
     color: theme.colors.text.secondary,
   },
   caption: {
@@ -346,7 +362,13 @@ const styles = StyleSheet.create((theme) => ({
   leading: {
     marginRight: 'auto',
   },
+  textActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s12,
+  },
   forward: {
+    maxWidth: '100%',
     flexDirection: 'row',
     flexWrap: 'wrap',
     justifyContent: 'flex-end',

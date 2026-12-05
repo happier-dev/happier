@@ -147,6 +147,10 @@ export type ManagedMachineConfigurationViewProps = Readonly<{
     /** Exact caller-supplied native query; never inferred from the viewing device's filesystem. */
     initialOptionsSelectors?: Readonly<Record<string, unknown>>;
     initialEnrollmentIdentity?: ManagedMachineEnrollmentIdentityV1;
+    /** A failed one-off's Edit settings: the name, accounts and archive choice it reviewed before. */
+    initialName?: string;
+    initialCredentials?: ManagedConfiguratorDraft['credentials'];
+    initialArchiveEffect?: ManagedMachineSelectionDraft['archiveEffect'];
     initialConnectPurpose?: string;
     /** A retained creation flow keeps the admitted resource here rather than opening the Machine route. */
     onCreated?: (machine: Readonly<{ serverId: string; managedId: string }>) => void;
@@ -250,6 +254,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const loadedPreset = React.useRef<OpenedManagedMachinePresetV1 | null>(null);
     const [busy, setBusy] = React.useState(false);
     const [prewarm, setPrewarm] = React.useState(false);
+    // What happens to a machine created for this Session once it is archived: one more Keep it choice (owner ruling
+    // 2026-12-05). The reviewed selection carries it into acquisition; Edit settings brings it back.
+    const [archiveEffect, setArchiveEffect] = React.useState<ManagedMachineSelectionDraft['archiveEffect']>(props.initialArchiveEffect ?? 'keep');
     // A flow step's More settings and its "Also save as a preset" (lab machine-pick-1204 o-2).
     const [flowMoreOpen, setFlowMoreOpen] = React.useState(false);
     const [flowSavesPreset, setFlowSavesPreset] = React.useState(false);
@@ -527,14 +534,15 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         const initial = props.presetOnly ? requestedController : catalogController;
         setDraft(current => current ?? createManagedConfiguratorDraft({ provisioner, controller: initial,
             // A new preset started from a Store door has no name yet: it takes the provider's, as Add does.
-            name: continuation?.draft.name || title,
+            name: props.initialName || continuation?.draft.name || title,
+            ...(props.initialCredentials?.length ? { credentials: props.initialCredentials } : {}),
             optionsSelectors: props.initialOptionsSelectors, enrollmentIdentity: props.initialEnrollmentIdentity,
             ...(continuation ? { setup: continuationSeed } : {}) }));
         if (continuation && !continuationEntered.current) {
             continuationEntered.current = true;
             if (continuationSetup?.ok === false) setError('machine_setup_conflict', 'save');
         }
-    }, [props.presetOnly, presetQuery.sameScope, requestedController, catalogController, catalogPlacementAvailable, accountHostPending, accountHostUnreadable, props.presetId, props.initialOptionsSelectors, props.initialEnrollmentIdentity, provisioner, title, continuation, continuationSeed, continuationSetup, setError]);
+    }, [props.presetOnly, presetQuery.sameScope, requestedController, catalogController, catalogPlacementAvailable, accountHostPending, accountHostUnreadable, props.presetId, props.initialOptionsSelectors, props.initialEnrollmentIdentity, props.initialName, props.initialCredentials, provisioner, title, continuation, continuationSeed, continuationSetup, setError]);
     React.useEffect(() => {
         if (!presetQuery.sameScope || !hasOpenedManagedMachinePresetCreationV1(preset) || !provisioner || teamDenied) return;
         // A hand-off for this Preset resumes its unsaved draft at the revision that draft was based on.
@@ -749,6 +757,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const keepPolicy = facts ?? (finiteOnly ? defaultPolicy : null);
     const nativeExpiry = retentionCapabilities?.nativeExpiry;
     const receiptController = receiptFacts?.controller ?? controller;
+    // Only a composer's Use creates for one Session, and only a controller can carry out the archive effect.
+    const archiveEffects = props.onUse && !props.createOnUse && !props.presetOnly && receiptController && retentionCapabilities
+        ? supportedMachineRetentionEffectsV1(retentionCapabilities.supportedIntents) : [];
+    const reviewedArchiveEffect = archiveEffect !== 'keep' && archiveEffects.includes(archiveEffect) ? archiveEffect : 'keep';
     const savedControllerName = receiptController && preset?.controller && preset.controller.machineId === receiptController.machineId
         && preset?.controller?.installationId === receiptController?.installationId ? preset?.controllerDisplayName : undefined;
     const liveControllerName = useServerScopedMachine(props.serverId, receiptController?.machineId,
@@ -959,7 +971,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         if (!facts) return null;
         return createManagedMachineSelectionDraft({ selection: input.selection,
             receipt: 'reviewedFacts' in input && input.reviewedFacts ? input.reviewedFacts : facts,
-            enrollmentIdentity: effectiveDraft?.enrollmentIdentity,
+            enrollmentIdentity: effectiveDraft?.enrollmentIdentity, archiveEffect: reviewedArchiveEffect,
             ...(input.selection.kind === 'preset' && creationPreset ? {
                 ...('presetContentOverride' in input && input.presetContentOverride ? { presetContentOverride: input.presetContentOverride } : {}),
                 presetOrigin: { id: creationPreset.id, homeId: creationPreset.homeId, revision: creationPreset.revision,
@@ -1072,6 +1084,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             ...(nativeExpiry ? { nativeExpiry: t('managedRetention.nativeExpiry', { provider: title,
                 time: nativeExpiry.kind === 'deadline' ? formatAsOfTime(nativeExpiry.at) : formatRetentionDuration(nativeExpiry.afterMs) }) } : {}),
             effects: retentionCapabilities && supportedMachineRetentionEffectsV1(retentionCapabilities.supportedIntents),
+            ...(archiveEffects.length ? { archive: { effect: reviewedArchiveEffect, effects: archiveEffects, onChange: setArchiveEffect } } : {}),
             canWake: retentionCapabilities !== undefined && isMachineRetainedWakeEligibleV1(keepPolicy.retention, retentionCapabilities),
             costs: describeKeepCosts(receiptFacts?.prices),
             consequence: retention => describeRetentionConsequence(retention, { ...(receiptFacts?.billing ?? billing ?? { location: 'unknown', stoppedBilling: 'unknown' }), provider: title }),

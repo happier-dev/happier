@@ -95,6 +95,16 @@ export type ManagedMachineKeepControlProps = Readonly<{
    * always use their sole native Ends control (CD12).
    */
   deadline?: boolean;
+  /**
+   * A machine created for one Session offers keeping it until that Session is archived (owner ruling 2026-12-05, lab
+   * machine-pick-1204 o-2 "Keep it: Until the Session is archived"): the archive effect is one more Keep it choice, written
+   * beside the idle policy, which still applies until then. `flow` only; `effects` are the ones its provider can run.
+   */
+  archive?: Readonly<{
+    effect: 'keep' | RetentionEffect;
+    effects: readonly RetentionEffect[];
+    onChange: (effect: 'keep' | RetentionEffect) => void;
+  }>;
   /** Shows the "Keep it" label above the choices (the receipt); a section already titled Keep it hides it. */
   showLabel?: boolean;
   /** Local edits are synchronous; a live save returns false when it needs another review. */
@@ -171,6 +181,10 @@ export function ManagedMachineKeepWake(props: ManagedMachineKeepControlProps) {
     disabled={props.disabled === true} onChange={setWake} />;
 }
 
+const ARCHIVE_CHOICE_PREFIX = 'archive:';
+const ARCHIVE_TITLE = { delete: 'managedRetention.untilSessionArchived', stop: 'managedRetention.stopWhenSessionArchived' } as const;
+const ARCHIVE_HINT = { delete: 'managedRetention.untilSessionArchivedHint', stop: 'managedRetention.stopWhenSessionArchivedHint' } as const;
+
 /** A flow step's Keep: one field naming the rule, its consequence a small step below the box. */
 function KeepFlowField(props: InnerProps) {
   const { theme } = useUnistyles();
@@ -180,15 +194,34 @@ function KeepFlowField(props: InnerProps) {
     [props.effects, props.parking, props.policy.retention],
   );
   if (props.capabilitiesAvailable === false) return <UnavailableKeepPolicy {...props} />;
+  const archive = props.archive;
+  // Delete first: "Until the Session is archived" is the lab's line, beside "Until I delete it".
+  const archiveEffects = archive ? (['delete', 'stop'] as const).filter((effect) => archive.effects.includes(effect)) : [];
+  const archived = archive && archive.effect !== 'keep' && archiveEffects.includes(archive.effect) ? archive.effect : null;
+  const idle = props.consequence(props.policy.retention);
   return (
-    <HappierField label={t('managedRetention.keepIt')} hint={props.consequence(props.policy.retention)} theme={fieldTheme}
-      testID={`${props.testID}:consequence`}>
+    <HappierField label={t('managedRetention.keepIt')} theme={fieldTheme} testID={`${props.testID}:consequence`}
+      hint={archived ? `${t(ARCHIVE_HINT[archived])} ${idle}` : idle}>
       <HappierChoiceField label={t('managedRetention.keepIt')} theme={fieldTheme} testID={`${props.testID}:retention`}
-        value={retentionChoiceId(props.policy.retention)} disabled={props.disabled}
-        options={choices.map((choice) => ({ value: choice.id, label: choice.title }))}
+        value={archived ? `${ARCHIVE_CHOICE_PREFIX}${archived}` : retentionChoiceId(props.policy.retention)} disabled={props.disabled}
+        options={[
+          ...archiveEffects.map((effect) => ({ value: `${ARCHIVE_CHOICE_PREFIX}${effect}`, label: t(ARCHIVE_TITLE[effect]) })),
+          ...choices.map((choice) => ({ value: choice.id, label: choice.title })),
+        ]}
         onChange={(id) => {
+          const effect = archiveEffects.find((candidate) => id === `${ARCHIVE_CHOICE_PREFIX}${candidate}`);
+          if (effect && archive) {
+            archive.onChange(effect);
+            // Kept until the archive, so an idle rule that would delete it sooner parks it instead.
+            const retention = props.policy.retention;
+            if (retention.kind !== 'until-delete' && retention.effect === 'delete')
+              props.setRetention(props.effects?.includes('stop') === false ? { kind: 'until-delete' } : { ...retention, effect: 'stop' });
+            return;
+          }
           const choice = choices.find((candidate) => candidate.id === id);
-          if (choice) props.setRetention(choice.retention);
+          if (!choice) return;
+          archive?.onChange('keep');
+          props.setRetention(choice.retention);
         }} />
     </HappierField>
   );

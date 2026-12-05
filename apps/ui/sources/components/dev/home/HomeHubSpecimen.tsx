@@ -41,6 +41,7 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { NavigationLargeTitleProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { presentNewSessionManagedRun } from '@/components/sessions/new/hooks/screenModel/newSessionManagedRun';
+import { describeManagedActionFailureDiagnostic } from '@/components/settings/machines/managed/managedNativeFailurePresentation';
 import { NewSessionManagedRunSlot } from '@/components/sessions/new/components/NewSessionManagedRunSlot';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
@@ -206,7 +207,7 @@ const noComposerSuggestions = async () => [];
  * `R` running (Install Happier at 0:09), `F` failed (the provider's typed refusal: Retry, Change machine, Edit settings,
  * Cancel) and `D` ready (every stage done, the moment before the Session opens).
  */
-const CREATE_FRAMES = ['A', 'J', 'Jd', 'Ip', 'Iu', 'R', 'F', 'D'] as const;
+const CREATE_FRAMES = ['A', 'J', 'Jd', 'Ip', 'Iu', 'R', 'F', 'S', 'D'] as const;
 export type HomeCreateFixtureFrame = typeof CREATE_FRAMES[number];
 export function isHomeCreateFixtureFrame(value: unknown): value is HomeCreateFixtureFrame {
     return CREATE_FRAMES.includes(value as HomeCreateFixtureFrame);
@@ -262,7 +263,7 @@ function useCreateFixtureRun(frame: HomeCreateFixtureFrame | null | undefined, h
     return React.useMemo(() => {
         if (!frame || !homeId) return null;
         const fixture = createFixture(providerKey);
-        const controlled = frame === 'R' || frame === 'F' || frame === 'D';
+        const controlled = frame === 'R' || frame === 'F' || frame === 'S' || frame === 'D';
         const selection = createManagedMachineSelectionDraft({ archiveEffect: 'keep',
             selection: { kind: 'preset', homeId, id: `${fixture.launch.provider.localId}-preset`, revision: 1 },
             receipt: { launch: fixture.launch, optionStatus: 'current', prerequisites: [],
@@ -271,17 +272,24 @@ function useCreateFixtureRun(frame: HomeCreateFixtureFrame | null | undefined, h
                 retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
         });
         const row: ManagedMachineV1 = { ...fixture.row, homeId, ...(frame === 'A' || frame === 'Iu' ? {} : { bootstrapInstalled: true }) };
-        const retainedMachine = { machine: row, inspect: NEVER_OPENS };
+        const retainedMachine = { machine: row };
         const creating = frame === 'A' || frame === 'J' || frame === 'Jd';
         const actions = { select: NEVER_OPENS, retryInstallation: NEVER_OPENS, retryCreation: NEVER_OPENS, cancel: NEVER_OPENS,
-            changeMachine: NEVER_OPENS, editSettings: NEVER_OPENS };
+            cancelFailedCreation: NEVER_OPENS, changeMachine: NEVER_OPENS, editSettings: NEVER_OPENS,
+            retrySetup: NEVER_OPENS, continueWithoutSetup: NEVER_OPENS };
         const nowMs = Date.now();
         return presentNewSessionManagedRun({ selection, acquisition: null, retainedMachine, ...actions,
             ...(controlled ? { progress: frame === 'D'
                 ? { kind: 'setup_pending' as const, managedId: row.id, machineId: `guest-${fixture.launch.name}`, state: 'running' as const,
                     machineSetup: { setup: { scripts: [{ body: 'pnpm install' }] }, state: 'succeeded' as const } }
                 : frame === 'F' ? { kind: 'failed' as const, code: 'target_unavailable', managedId: row.id,
-                    operation: createFixtureOperation('F', nowMs) }
+                    operation: createFixtureOperation('F', nowMs),
+                    diagnosticDetail: describeManagedActionFailureDiagnostic('target_unavailable', undefined, 'req_7f3a',
+                        { phase: 'machines.managed.acquire', errorClass: 'Error', errorCode: 'provider_unavailable', httpStatus: null }) }
+                // An optional setup stage failed on the joined machine: it can go on without it.
+                : frame === 'S' ? { kind: 'failed' as const, code: 'setup_failed', managedId: row.id,
+                    machineSetup: { setup: { scripts: [{ body: 'pnpm install' }] }, state: 'failed' as const, errorCode: 'setup_failed' },
+                    retrySetupAvailable: true, continueWithoutSetupAvailable: true }
                 : { kind: 'acquiring' as const, managedId: row.id, operation: createFixtureOperation('R', nowMs) } }
             : joined ? { progress: { kind: 'ready' as const, managedId: row.id, machineId: `guest-${fixture.launch.name}` } }
             : creating ? { progress: { kind: 'acquiring' as const, managedId: row.id } }

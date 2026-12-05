@@ -1251,7 +1251,8 @@ describe('ordinary managed creation continuation', () => {
             machineSetup: { setup: { scripts: [{ body: 'echo ready' }] }, state: 'pending' } });
         expect(await boundary.run()).toEqual({ kind: 'failed', code: 'setup_failed' });
         expect(boundary.progress).toContainEqual(expect.objectContaining({ kind: 'failed', managedId: 'paid',
-            machineSetup: expect.objectContaining({ state: 'failed' }), retrySetupAvailable: true, retryInstallationAvailable: false }));
+            machineSetup: expect.objectContaining({ state: 'failed' }), retrySetupAvailable: true, retryInstallationAvailable: false,
+            continueWithoutSetupAvailable: true }));
     });
     it('retains the offered archive Delete choice on a shared controller without creating a FIN trigger', async () => {
         const created = transport({ custodianAccountId: 'alice' });
@@ -1345,6 +1346,18 @@ describe('ordinary managed creation continuation', () => {
         expect(acquire.input).not.toHaveProperty('agentStart');
     });
 
+    it('removes a failed installation\'s allocated row through the reviewed Delete, so Cancel leaves no paid orphan', async () => {
+        const boundary = transport({ failed: true });
+        expect(await boundary.run()).toEqual({ kind: 'failed', code: 'installation_failed' });
+        const reviewed: MachineReferenceCensusV1[] = [];
+        const result = await boundary.run({ acquisition: boundary.getAcquisition(), setupRecovery: 'delete',
+            reviewDelete: async census => { reviewed.push(census); return true; } });
+        expect(result, JSON.stringify(result)).toEqual({ kind: 'delete_requested', managedId: 'paid' });
+        expect(reviewed).toHaveLength(1);
+        expect(boundary.actions.filter(value => value.actionId === 'machines.managed.delete').map(value => value.input))
+            .toEqual([{ homeId: 'home', managedId: 'paid', when: 'now', expectedRevision: 1, intent: 'delete', reviewedDependencies: true }]);
+        expect(boundary.actions.filter(value => ['machines.managed.bootstrap.retry', 'machines.managed.acquire'].includes(value.actionId))).toHaveLength(1);
+    });
     it('retains the same resource across failed installation and explicit installation retry', async () => {
         const failed = transport({ failed: true });
         expect(await failed.run()).toEqual({ kind: 'failed', code: 'installation_failed' });

@@ -49,7 +49,9 @@ export type ManagedMachineCreationProgress =
     | Readonly<{ kind: 'failed'; code: string; failureCause?: ActionExecuteFailure['failureCause']; diagnosticDetail?: string;
         managedId?: string; operation?: ActionOperationSnapshotV1;
         operationObservation?: ActionOperationObservation; retryInstallationAvailable?: boolean;
-        machineSetup?: NonNullable<ManagedMachineReadSnapshotV1['machineSetup']>; retrySetupAvailable?: boolean }>;
+        machineSetup?: NonNullable<ManagedMachineReadSnapshotV1['machineSetup']>; retrySetupAvailable?: boolean;
+        /** Only an optional setup stage failed: the joined machine is usable without it. */
+        continueWithoutSetupAvailable?: boolean }>;
 
 export type ManagedMachineCreationResult =
     | Readonly<{ kind: 'enrolled'; machine: ManagedMachineReadSnapshotV1 & { enrolledMachineId: string }; agentUpdate?: SessionAgentUpdateNoticeV1 }>
@@ -129,7 +131,8 @@ export async function runManagedMachineCreation(input: Readonly<{
             ...(observedOperation ? { operation: observedOperation } : {}),
             ...(retryInstallationAvailable !== undefined ? { retryInstallationAvailable } : {}),
             ...(setup ? { machineSetup: setupMachine!.machineSetup,
-                retrySetupAvailable: setup.recoveryActions.includes('retrySetup') } : {}),
+                retrySetupAvailable: setup.recoveryActions.includes('retrySetup'),
+                continueWithoutSetupAvailable: setup.recoveryActions.includes('continueWithoutSetup') } : {}),
         });
         const details = observedOperation?.error?.details;
         return { kind: 'failed', code,
@@ -332,7 +335,10 @@ export async function runManagedMachineCreation(input: Readonly<{
     let setup = managedCreationSetup(machine);
     if (input.reviewEnrolledDelete || input.setupRecovery === 'delete') {
         if (input.reviewEnrolledDelete && !machine.enrolledMachineId) return fail('intent_changed');
-        if (!input.reviewEnrolledDelete && !bootstrapFailure && !setup?.recoveryActions.includes('delete')) return fail('setup_recovery_unavailable');
+        // A failed creation's Cancel removes what it allocated (owner ruling 2026-12-05): a failed or cancelled
+        // installation, a failed bootstrap, or a failed setup. A creation still on its way is never deleted from here.
+        if (!input.reviewEnrolledDelete && !bootstrapFailure && !operationError && observedOperation?.state !== 'cancelled'
+            && !setup?.recoveryActions.includes('delete')) return fail('setup_recovery_unavailable');
         const census = await executeApproved('machines.managed.references.get', { homeId: machine.homeId, managedId: machine.id });
         if (!current()) return fail('continuation_retired');
         if (census.kind === 'failed') return fail(census.code, undefined, undefined, census.failure);

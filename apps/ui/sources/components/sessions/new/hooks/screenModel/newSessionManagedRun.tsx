@@ -53,7 +53,8 @@ function rowStages(machine: ManagedMachineV1 | undefined, running: boolean) {
 /**
  * The one-off creation a New Session draft holds, as the run surface directly above its composer (owner ruling
  * 2026-12-05, machine-pick-1204 G visuals). No Session exists until the machine is ready, so the draft keeps its text;
- * a failure offers Retry, Change machine, Edit settings and Cancel. Ready hands off to the ordinary Session (null here).
+ * a failure offers Retry, Change machine, Edit settings and Cancel (which removes what the creation allocated), plus
+ * Continue without setup when only an optional setup stage failed. Ready hands off to the ordinary Session (null here).
  */
 export function presentNewSessionManagedRun(
   draft: NewSessionManagedMachineDraftModel | undefined,
@@ -71,10 +72,11 @@ export function presentNewSessionManagedRun(
   });
   // No controller: the app that pressed Send creates, installs and joins it, so this device must stay open (58d U5).
   const device = receipt && !receipt.controller ? readMachineAddDevice() : null;
+  // A failed or interrupted creation's Cancel removes what it allocated; the draft keeps its text either way.
   const forward = {
     onChooseAnother: draft.changeMachine,
     onEditSettings: draft.editSettings,
-    onCancel: draft.cancel,
+    onCancel: draft.cancelFailedCreation ?? draft.cancel,
   };
   if (progress.kind === 'idle') {
     // A creation retained with nothing running for it (the app that did the work was closed, 58b L4).
@@ -134,15 +136,23 @@ export function presentNewSessionManagedRun(
             progress.retryInstallationAvailable === true
           ? draft.retryInstallation
           : draft.retryCreation;
+    // Only the producer's mark that an optional setup stage failed on a joined machine offers going on without it;
+    // a bootstrap or reachability failure leaves nothing usable.
+    const skipSetup =
+      progress.kind === 'failed' && progress.continueWithoutSetupAvailable === true
+        ? draft.continueWithoutSetup
+        : undefined;
+    const details = progress.kind === 'failed' ? progress.diagnosticDetail : undefined;
     return {
       kind: 'run',
       title: run.title,
       mark,
       steps: run.steps,
       activeStepStartedAtMs: null,
-      failure: run.failure,
+      failure: details ? { ...run.failure, details } : run.failure,
       busy: false,
       onRetry,
+      ...(skipSetup ? { onContinueWithoutSetup: skipSetup } : {}),
       ...forward,
     };
   }

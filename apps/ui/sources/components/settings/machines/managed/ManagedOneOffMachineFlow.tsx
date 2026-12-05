@@ -159,11 +159,16 @@ export function ManagedOneOffMachineFlow(
         initialController={startSelection.controller}
         presetId={props.preset?.id}
         initialConnectPurpose={startSelection.connectPurpose}
-        initialOptionsSelectors={
-          !props.preset && startSelection === props.initialConfiguration
-            ? props.initialConfiguration?.optionsSelectors
-            : undefined
-        }
+        /* Edit settings reopens a failed one-off with everything it reviewed; another kind starts fresh. */
+        {...(!props.preset && startSelection === props.initialConfiguration
+          ? {
+              initialOptionsSelectors: props.initialConfiguration?.optionsSelectors,
+              initialName: props.initialConfiguration?.name,
+              initialCredentials: props.initialConfiguration?.credentials,
+              initialEnrollmentIdentity: props.initialConfiguration?.enrollmentIdentity,
+              initialArchiveEffect: props.initialConfiguration?.archiveEffect,
+            }
+          : {})}
         onUse={use}
         startsSession={props.startsSession}
         allowPrewarm={props.allowPrewarm}

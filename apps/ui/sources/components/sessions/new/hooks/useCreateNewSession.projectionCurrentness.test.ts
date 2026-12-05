@@ -1340,7 +1340,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress)
                 .toMatchObject({ kind: 'failed', code: 'setup_failed' }));
             hook.params.promptStore.setPrompt('Preserve my later edits too');
-            await act(async () => { hook.getCurrent().deleteManagedMachineAfterFailedSetup(); });
+            await act(async () => { hook.getCurrent().deleteManagedMachineAfterFailedCreation(); });
             await vi.waitFor(() => expect(retired, JSON.stringify({
                 progress: hook.getCurrent().managedMachineCreationProgress, requests: managedDeleteRequests,
                 acquisitions, attempts, confirmation: vi.mocked(Modal.confirm).mock.calls,
@@ -1355,7 +1355,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             await act(async () => {
                 hook.getCurrent().retryManagedMachineSetup();
                 hook.getCurrent().continueWithoutManagedMachineSetup();
-                hook.getCurrent().deleteManagedMachineAfterFailedSetup();
+                hook.getCurrent().deleteManagedMachineAfterFailedCreation();
             });
             expect(managedDeleteRequests.filter(request => request.actionId === 'machines.managed.delete')).toHaveLength(1);
             expect(spawnRequests).toEqual([]);

@@ -30,6 +30,7 @@ import { useActionApprovalContinuation } from '@/components/approvals/useActionA
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import type { ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
 import { runNewManagedWorkflowCreation, type AcceptedManagedWorkflowCreation } from '../modules/newManagedWorkflowCreation';
+import { confirmManagedMachineDeleteReview } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import type { NewSessionManagedMachineDraftModel } from './newSessionScreenModelTypes';
 import { presentNewSessionManagedRun } from './screenModel/newSessionManagedRun';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
@@ -154,7 +155,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
     }, [main, props.setSessionPrompt]);
     const submittedValues = React.useRef<Readonly<{ inputs: Readonly<Record<string, JsonValue>> | undefined; roleOverrides?: readonly RoleOverrideV1[]; directory?: string }> | null>(null);
     const submit = React.useCallback(async (inputs: Readonly<Record<string, JsonValue>> | undefined, roleOverrides?: readonly RoleOverrideV1[],
-        recovery?: Readonly<{ retryInstallation?: boolean; setupRecovery?: 'retry' | 'skip' }>, directory?: string) => {
+        recovery?: Readonly<{ retryInstallation?: boolean; setupRecovery?: 'retry' | 'skip' | 'delete' }>, directory?: string) => {
         if (!selection || workflowDecision?.state !== 'enabled' || !targetIsCurrent || managedAbort.current) return;
         const managed = props.managedMachineDraft;
         const draft = selection.repositoryProject ? undefined : managed?.selection;
@@ -212,9 +213,17 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                         if (isCurrent()) managed.onAcquisitionChange?.(value);
                     }, onProgress: progress, onApprovalPending: managedApproval.requestApproval,
                     ...recovery,
+                    reviewDelete: census => confirmManagedMachineDeleteReview(draft, lifetime.scope, census),
                     startRun: (machineId, managedCreation) => startRun({ machineId, directory: props.selectedPath || '~' }, managedCreation),
                     onAccepted: value => { activeAttempt.accepted = value; },
                 });
+                // Cancel after a failed creation: the reviewed Delete was accepted (or the machine was already gone).
+                if (isCurrent() && recovery?.setupRecovery === 'delete' && result.kind === 'failed'
+                    && (result.code === undefined || result.code === 'enrollment_retired')) {
+                    retireManagedAttempt();
+                    managed.cancel?.();
+                    return;
+                }
                 if (!isCurrent() || result.kind !== 'accepted') return;
                 if (result.binding.kind === 'incomplete') {
                     progress({ kind: 'failed', managedId: result.accepted.machine.id, code: result.binding.code });
@@ -239,7 +248,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         pendingRunId.current = null;
         router.push(createWorkflowRunRoute(admitted.run.id, lifetime.scope.serverId) as never);
     }, [props.managedMachineDraft, props.onChangeDirectory, props.selectedMachineId, props.selectedPath, retained, router, runNow, selection,
-        targetIsCurrent, workflowDecision?.state, managedApproval.requestApproval, mounted]);
+        targetIsCurrent, workflowDecision?.state, managedApproval.requestApproval, mounted, retireManagedAttempt]);
     const managedProgress = React.useMemo(() => managedState?.attempt === managedAttempt.current
         && sameStrictJsonValue(managedMachineCreationIntent(managedState?.attempt.draft), managedMachineCreationIntent(props.managedMachineDraft?.selection))
         ? managedState?.progress : undefined, [managedState, props.managedMachineDraft?.selection]);
@@ -250,8 +259,16 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         retryCreation: () => { const values = submittedValues.current; if (values) void submit(values.inputs, values.roleOverrides, undefined, values.directory); },
         retrySetup: () => { const values = submittedValues.current; if (values) void submit(values.inputs, values.roleOverrides, { setupRecovery: 'retry' }, values.directory); },
         continueWithoutSetup: () => { const values = submittedValues.current; if (values) void submit(values.inputs, values.roleOverrides, { setupRecovery: 'skip' }, values.directory); },
-        // Delete remains available through the admitted Machine's canonical detail/review owner.
-        deleteMachine: undefined,
+        // A failed creation's Cancel removes what it allocated through the reviewed Delete (owner ruling 2026-12-05).
+        cancelFailedCreation: () => {
+            const values = submittedValues.current;
+            if (managedAttempt.current?.acquisition.managedId && values) {
+                void submit(values.inputs, values.roleOverrides, { setupRecovery: 'delete' }, values.directory);
+                return;
+            }
+            retireManagedAttempt();
+            props.managedMachineDraft?.cancel?.();
+        },
     } : undefined;
     // The machine this run creates stands above its composer, as a Session draft's does (owner ruling 2026-12-05).
     const managedRun = presentNewSessionManagedRun(managedMachineDraft);
