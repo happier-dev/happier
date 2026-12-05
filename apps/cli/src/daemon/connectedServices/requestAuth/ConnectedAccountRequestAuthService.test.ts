@@ -601,6 +601,46 @@ describe('ConnectedAccountRequestAuthService', () => {
         expect(materializedAccounts).toEqual(['one', 'two']);
     });
 
+    it.each(['cold', 'cached'] as const)('uses the locally current group member after registering a %s credential', async (cache) => {
+        const registrationStarted = deferred<void>();
+        const registrationAcknowledged = deferred<void>();
+        let current = resolved({ accountId: 'one', revision: revision1, generation: 7 });
+        const owner = createConnectedAccountRequestAuthService({
+            resolveCurrentBinding: () => current,
+            materializeHeaders: async ({ resolved: { account } }) => ({
+                headers: { authorization: `Bearer fixture-${account.accountId}` },
+                facts: {},
+            }),
+            refreshAfterAuthFailure: async () => ({ status: 'current_unchanged' }),
+            reportQuotaFailure: async () => ({ status: 'current_unchanged' }),
+        });
+        if (cache === 'cached') {
+            await owner.lookupRequestAuth({ subject: subject(groupBinding()), purpose });
+        }
+        const capability = {
+            ...subject(groupBinding()),
+            registerRedaction: async (values: readonly string[]) => {
+                if (!values.includes('fixture-one')) return;
+                registrationStarted.resolve();
+                await registrationAcknowledged.promise;
+            },
+        };
+
+        const lookup = owner.lookupRequestAuth({ subject: capability, purpose });
+        await registrationStarted.promise;
+        current = resolved({ accountId: 'two', revision: revision2, generation: 8 });
+        registrationAcknowledged.resolve();
+
+        await expect(lookup).resolves.toMatchObject({
+            headers: { authorization: 'Bearer fixture-two' },
+            credentialContext: {
+                account: { accountId: 'two' },
+                credentialRevision: revision2,
+                group: { generation: 8 },
+            },
+        });
+    });
+
     it('restarts an awaited lookup when group generation changes before observing a later member', async () => {
         const oldFill = deferred<HeadersMaterial>();
         let resolutions = 0;
@@ -837,8 +877,9 @@ describe('ConnectedAccountRequestAuthService', () => {
             reportQuotaFailure: async () => ({ status: 'current_unchanged' }),
             nowMs,
         });
+        const groupSubject = subject(groupBinding());
         const lookup = () => owner.lookupRequestAuth({
-            subject: subject(kind === 'group' ? groupBinding() : accountBinding(accountId)),
+            subject: kind === 'group' ? groupSubject : subject(accountBinding(accountId)),
             purpose,
         });
 

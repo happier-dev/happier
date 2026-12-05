@@ -428,7 +428,7 @@ export function createConnectedAccountRequestAuthService(
             ? configuredAuthFailureOperationDeadlineMs
             : DEFAULT_REQUEST_AUTH_RECOVERY_DEADLINE_MS;
     const leases = new Map<string, CachedHeadersMaterial>();
-    const registeredLeases = new WeakMap<CachedHeadersMaterial, WeakMap<ConnectedAccountRequestAuthSubject, Promise<string>>>();
+    const registeredLeases = new WeakMap<CachedHeadersMaterial, WeakMap<ConnectedAccountRequestAuthSubject, string | Promise<string>>>();
     const fills = new Map<string, RequestAuthSharedOperation<CachedHeadersMaterial>>();
     const authFailures = new Map<string, Readonly<{
         kind: 'failure' | 'replacement_freshness';
@@ -634,28 +634,9 @@ export function createConnectedAccountRequestAuthService(
                     );
                     needsGroupReconciliation = true;
                 }
-                if (binding.target.kind === 'group' && needsGroupReconciliation) {
-                    // A Pool may change members during a fill. Keep reconciling
-                    // after a retry even if that retry finds a cached bearer.
-                    phase = 'binding_after';
-                    const after = await resolveAuthorizedBinding(input.subject, input.purpose, lifetime.signal);
-                    if (
-                        leaseKey(after.resolved, after.use.materialization, input.subject) !== key
-                        || !sameResolvedBinding(resolved, after.resolved)
-                    ) {
-                        await startRequestAuthOperation(lifetime.signal, () => setImmediate());
-                        continue;
-                    }
-                    if (isExpired(material, nowMs())) {
-                        if (leases.get(key) === material) leases.delete(key);
-                        await startRequestAuthOperation(lifetime.signal, () => setImmediate());
-                        continue;
-                    }
-                } else {
-                    lifetime.signal.throwIfAborted();
-                    if (!input.subject.isCurrent()) {
-                        throw new ConnectedAccountRequestAuthError('request_auth_not_active');
-                    }
+                lifetime.signal.throwIfAborted();
+                if (!input.subject.isCurrent()) {
+                    throw new ConnectedAccountRequestAuthError('request_auth_not_active');
                 }
 
                 let subjects = registeredLeases.get(material);
@@ -676,13 +657,40 @@ export function createConnectedAccountRequestAuthService(
                                 ? readCredentialRedactionValues({ rawCredential: value }) : []),
                         ]));
                         return materialFingerprint(lease.headers);
-                    })().catch(error => {
+                    })().then(fingerprint => {
+                        registrations.set(input.subject, fingerprint);
+                        return fingerprint;
+                    }, error => {
                         registrations.delete(input.subject);
                         throw error;
                     });
                     registrations.set(input.subject, registration);
                 }
-                const fingerprint = await startRequestAuthOperation(lifetime.signal, () => registration);
+                const fingerprint = typeof registration === 'string'
+                    ? registration
+                    : await startRequestAuthOperation(lifetime.signal, () => registration);
+
+                // A fill or redaction acknowledgement can outlast the selected member.
+                // Reconcile after both, including retries that find a cached bearer.
+                needsGroupReconciliation ||= typeof registration !== 'string';
+                if (binding.target.kind === 'group' && needsGroupReconciliation) {
+                    phase = 'binding_after';
+                    const after = await resolveAuthorizedBinding(input.subject, input.purpose, lifetime.signal);
+                    if (
+                        leaseKey(after.resolved, after.use.materialization, input.subject) !== key
+                        || !sameResolvedBinding(resolved, after.resolved)
+                    ) {
+                        await startRequestAuthOperation(lifetime.signal, () => setImmediate());
+                        continue;
+                    }
+                    if (isExpired(material, nowMs())) {
+                        if (leases.get(key) === material) leases.delete(key);
+                        await startRequestAuthOperation(lifetime.signal, () => setImmediate());
+                        continue;
+                    }
+                }
+
+                lifetime.signal.throwIfAborted();
                 if (!input.subject.isCurrent()) {
                     throw new ConnectedAccountRequestAuthError('request_auth_not_active');
                 }
