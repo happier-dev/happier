@@ -175,8 +175,8 @@ export function SeoKeywordLibrarySurface(
 }
 
 const normalizeKeyword = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ');
-/** The audit names the shared keyword between typographic quotes (escaped so the source stays ASCII). */
-const CANNIBAL_KEYWORD = new RegExp('\\u201C(.+)\\u201D');
+/** Match the straight quotes emitted by the keyword cannibalization owner. */
+const CANNIBAL_KEYWORD = /"([^"]+)"/;
 
 /**
  * A site's Keywords tab as mounted: the lists attached to this site (with this site's target pages) from

@@ -195,7 +195,7 @@ export function SeoSiteSurface(
     site && historyReady
       ? (signal) => exec<SeoAuditRead>(SEO_ACTION_IDS.audit, { siteId }, signal)
       : null,
-    [exec, site?.id, generation],
+    [exec, site?.id, syncedAt, generation],
   );
   const [diffRead, retryDiff] = useSeoRead(
     site && tab === 'audit' && auditMode === 'diff' && diffCrawlId

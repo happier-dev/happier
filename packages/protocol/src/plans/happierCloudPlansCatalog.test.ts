@@ -19,8 +19,8 @@ describe('HAPPIER_CLOUD_PLANS_CATALOG_V1', () => {
     }
     expect(plans.find(({ id }) => id === teams?.limitsFromPlanId)?.limits).toMatchObject({
       growthCrawlPagesPerMonth: 5_000,
-      growthGscSyncsPerMonth: 60,
-      growthSocialJobsPerMonth: 300,
+      growthGscSyncsPerMonth: 31,
+      growthSocialJobsPerMonth: 62,
     });
   });
 

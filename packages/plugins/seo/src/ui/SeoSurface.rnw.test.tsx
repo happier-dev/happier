@@ -256,7 +256,16 @@ describe('the site surface', () => {
     let content = { ...history, digest: `sha256:${'a'.repeat(64)}` };
     const readResource = vi.fn(() => content);
     const executeAction = vi.fn(async (call: { action: unknown }) => {
-      if ((call.action as { localId: string }).localId !== SEO_ACTION_IDS.crawlRun) return boundary.executeAction(call);
+      const localId = (call.action as { localId: string }).localId;
+      if (localId === SEO_ACTION_IDS.gscSync) {
+        content = { ...content, digest: `sha256:${'c'.repeat(64)}`, bytes: new TextEncoder().encode(JSON.stringify({
+          items: [{ ...CRAWLS[0], crawlId: 'new-crawl', state: 'succeeded', pagesTotal: 777 }, ...CRAWLS],
+          searchSyncedAt: NOW + 1,
+        })) };
+        if (live) mounted!.kit.invalidateResource(SEO_HISTORY_RESOURCE, content.digest);
+        return { latestFinalDate: REPORT.latestFinalDate };
+      }
+      if (localId !== SEO_ACTION_IDS.crawlRun) return boundary.executeAction(call);
       content = {
         ...content, digest: `sha256:${'b'.repeat(64)}`,
         bytes: new TextEncoder().encode(JSON.stringify({
@@ -281,6 +290,10 @@ describe('the site surface', () => {
     for (const localId of [SEO_ACTION_IDS.gscReport, SEO_ACTION_IDS.audit]) {
       expect(executeAction.mock.calls.filter(([call]) => (call.action as { localId: string }).localId === localId)).toHaveLength(2);
     }
+    await selectSiteAction(mounted, 'Sync Search Console now');
+    await vi.waitFor(() => expect(readResource.mock.calls.length - initialReads).toBe(2));
+    expect(executeAction.mock.calls.filter(([call]) =>
+      (call.action as { localId: string }).localId === SEO_ACTION_IDS.audit)).toHaveLength(3);
   });
 
   it('loads one report and one audit when the first history snapshot is delayed', async () => {
@@ -687,8 +700,13 @@ describe('the Growth v2 tabs on the mounted site page', () => {
       if (localId === SEO_ACTION_IDS.cwvRead) return json(CWV);
       if (localId === SEO_ACTION_IDS.keywordsList)
         return json({ nextCursor: null, items: [{ id: 'core', name: 'Core product', terms: [
-          { id: 't1', keyword: 'code search', priority: 3, source: 'gsc', targetUrl: 'https://fathom.dev/pricing' },
+          { id: 't1', keyword: 'growth', priority: 3, source: 'gsc', targetUrl: 'https://fathom.dev/pricing' },
         ] }] });
+      if (localId === SEO_ACTION_IDS.audit) return json({ ...AUDIT, findings: [...AUDIT.findings, {
+        code: 'gsc_keyword_cannibalization', kind: 'review', severity: 'Info',
+        message: 'Multiple pages share search impressions for "growth".',
+        urls: ['https://fathom.dev/pricing', 'https://fathom.dev/compare/plans'],
+      }] });
       if (localId === SEO_ACTION_IDS.gscInspect)
         return json({ inspectionResult: { indexStatusResult: { verdict: 'PASS',
           userCanonical: 'https://fathom.dev/pricing', googleCanonical: 'https://fathom.dev/plans',
@@ -707,9 +725,10 @@ describe('the Growth v2 tabs on the mounted site page', () => {
     expect(called(SEO_ACTION_IDS.cwvLabRun)).toBe(false);
 
     await act(async () => mounted!.kit.press(await mounted!.getByRole('tab', { name: 'Keywords' })));
-    await settle(mounted, 'code search');
+    await settle(mounted, 'growth');
+    expect(mounted.text()).toContain('2 pages compete');
     expect(called(SEO_ACTION_IDS.gscInspect)).toBe(false);
-    const row = (await mounted.kit.getAllByRole('button')).find(({ name }) => name?.includes('code search'));
+    const row = (await mounted.kit.getAllByRole('button')).find(({ name }) => name?.includes('growth'));
     expect(row).toBeDefined();
     await act(async () => mounted!.kit.press(row!));
     await settle(mounted, 'Fix canonical with agent');

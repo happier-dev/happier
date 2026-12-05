@@ -47,6 +47,9 @@ For graphics or carousels, resolve the project's `DESIGN.md` through
 `happier.design`. Render the selected frames to Happier Artifacts. Show the
 references for review, then keep the selected slide order and ALT text when
 attaching or publishing. Continue with a text draft if Design is unavailable.
+Instagram accepts JPEG images or MP4 video here; Happier Design image exports are PNG.
+Convert a Design image to JPEG before attaching it to an Instagram post. Social
+rejects PNG for Instagram rather than silently changing the published image.
 
 Use Happier Automations for timed follow-up replies and recurring evergreen
 drafts. Each rewritten evergreen draft goes through the normal publish or
