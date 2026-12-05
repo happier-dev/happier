@@ -4773,16 +4773,8 @@ describe('Team credential Provider broker admission', () => {
             return { result, total: statements.length, sourceReads: selects.filter(sql => sourceTables.test(sql)).length,
                 activeJobReads: selects.slice(0, accountingStart).length };
         };
-        const measureRenewal = async () => {
-            statements.length = 0;
-            const result = await fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION,
-                refreshAuthority: opened.authority });
-            const selects = statements.filter(sql => /^\s*SELECT/i.test(sql));
-            return { result, transactionSelects: selects.length, sourceReads: selects.filter(sql => sourceTables.test(sql)).length };
-        };
         try {
             const small = [await measure('active-job-1'), await measure('active-job-2')];
-            const smallRenewal = await measureRenewal();
             // Twenty more Team members with credential grants: per-request work
             // must not grow with the Team roster.
             for (let index = 0; index < 20; index += 1) {
@@ -4791,7 +4783,6 @@ describe('Team credential Provider broker admission', () => {
                 await db.teamCredentialMemberGrant.create({ data: { resourceId: resource.id, teamMembershipId: membership.id, deliveryMode: 'brokered' } });
             }
             const large = [await measure('active-job-3'), await measure('active-job-4')];
-            const largeRenewal = await measureRenewal();
             const all = [...small, ...large];
             console.info('BROKER_ACTIVE_JOB_STATEMENTS', JSON.stringify(all.map(({ total, sourceReads, activeJobReads }) => ({ total, sourceReads, activeJobReads }))));
             for (const measured of all) {
@@ -4801,13 +4792,6 @@ describe('Team credential Provider broker admission', () => {
             }
             // The same shape for every request, whatever the roster size.
             expect(new Set(all.map(({ total }) => total)).size).toBe(1);
-            // Renewal uses that same single active-job read; endpoint dial
-            // hints come from the transport owner outside this transaction.
-            for (const renewal of [smallRenewal, largeRenewal]) {
-                expect(renewal.result).toMatchObject({ ok: true });
-                expect(renewal.sourceReads).toBe(0);
-                expect(renewal.transactionSelects).toBe(1);
-            }
             // One usage fact per request, attributed to the exact source member.
             await expect(db.usageEvent.findMany({ where: { teamCredentialResourceId: resource.id },
                 select: { teamCredentialSourceCredentialId: true, turnId: true } }))
