@@ -1,5 +1,6 @@
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { LinkedExternalSessionV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { ExternalSessionMaterializeStartInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { ExternalSessionOperationProgressV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -28,9 +29,9 @@ const accountId = 'materialize-account';
 const sessionId = 'materialize-session';
 const serverUrl = 'https://materialize-actions.test';
 const link = {
-    v: 1 as const, agentId: 'codex', machineId, remoteSessionId: 'remote-session',
+    v: 1, agentId: 'codex', machineId, remoteSessionId: 'remote-session',
     source: { kind: 'codexHome', home: 'user' }, linkedAtMs: 1_000,
-};
+} satisfies LinkedExternalSessionV1;
 const progress = ExternalSessionOperationProgressV1Schema.parse({
     v: 1, operationId: 'materialize-operation', revision: 1,
     request: { plan: 'materialize', targetStorageMode: 'external-linked', targetRuntimeMode: null },
@@ -75,7 +76,7 @@ beforeEach(async () => {
     storage.getState().activateProfileScope({ serverId, accountId });
     storage.getState().applyMachines([createHydratedPlainMachineFixture({ id: machineId, accountId })], true, { sourceServerId: serverId });
     installSessionActionFixture({ homes, storage, serverId,
-        session: { id: sessionId, active: false, metadata: { machineId, externalSessionV1: link } } });
+        session: { id: sessionId, active: false, metadata: { path: '/repo', host: 'tester.local', machineId, externalSessionV1: link } } });
     installActionSetting(true);
     answerRpc = (request, context) => {
         expect(context.serverUrl).toBe(serverUrl);

@@ -1,6 +1,7 @@
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { LinkedExternalSessionV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { ExternalSessionTakeoverStartInputV1Schema } from '@happier-dev/protocol/sessions/external/operationActionSchemasV1';
 import { EXTERNAL_SESSION_OPERATION_TIMELINES_V1, ExternalSessionOperationProgressV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -33,13 +34,13 @@ const sessionId = 'takeover-session';
 const serverUrl = 'https://takeover-actions.test';
 const targetDirectory = '/selected/workspace';
 const link = {
-    v: 1 as const, agentId: 'codex', machineId, remoteSessionId: 'remote-session',
+    v: 1, agentId: 'codex', machineId, remoteSessionId: 'remote-session',
     source: { kind: 'codexHome', home: 'user' }, linkedAtMs: 1_000,
     qualifiedIdentity: {
-        v: 1 as const, agent: { pluginId: 'happier.codex', localId: 'codex' },
+        v: 1, agent: { pluginId: 'happier.codex', localId: 'codex' },
         source: { kind: 'codexHome', contractVersion: 1 },
     },
-};
+} satisfies LinkedExternalSessionV1;
 const status = {
     ok: true as const, machineOnline: true, runnerActive: false, activity: 'idle' as const,
     canTakeOverDirect: true, canTakeOverPersist: true, canForceStop: false,
@@ -100,7 +101,7 @@ beforeEach(async () => {
     storage.getState().activateProfileScope({ serverId, accountId });
     storage.getState().applyMachines([createHydratedPlainMachineFixture({ id: machineId, accountId })], true, { sourceServerId: serverId });
     installSessionActionFixture({ homes, storage, serverId,
-        session: { id: sessionId, active: false, metadata: { machineId, externalSessionV1: link } } });
+        session: { id: sessionId, active: false, metadata: { path: '/repo', host: 'tester.local', machineId, externalSessionV1: link } } });
     installActionSetting(true);
     answerRpc = (request, context) => {
         expect(context.serverUrl).toBe(serverUrl);
