@@ -100,7 +100,7 @@ export function createDaemonDeploymentChildExecutor(host: OwnServerDeploymentTar
                 ? await readReviewedDeploymentDeployInput({ authorization, envelope: context.originalActionEnvelope,
                     ...(context.signal ? { signal: context.signal } : {}) }) : undefined;
             if (job.actionId === 'deployments.deploy' && authorization && !templateRoot && !createRoot && !root) return context.signal?.aborted ? failure('cancelled') : deploymentAuthorizationFailure('child_root_not_reviewed');
-            const semanticRoot = root && !('contentArtifactId' in root) ? root : undefined;
+            const semanticRoot = root && !('contentArtifactId' in root) && !('hostedCredential' in root) ? root : undefined;
             const admitSource = async (content: DeploymentContentV1, issued: boolean,
                 suppliedEnvironment?: Awaited<ReturnType<typeof host.readEnvironment>>) => {
                 if (!semanticRoot) return;

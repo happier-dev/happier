@@ -25,7 +25,7 @@ export async function readPendingDeploymentRecoveryAdmission(request: PendingRec
     admission: import('@happier-dev/protocol/deployments/deploymentActionsV1').DeploymentPendingAdmissionV1;
 }> | undefined> {
     const input = DeploymentDeployActionInputV1Schema.safeParse(request.input);
-    if (!input.success || input.data.whenBusy !== 'supersede' || !input.data.requestKey) return undefined;
+    if (!input.success || !('whenBusy' in input.data) || input.data.whenBusy !== 'supersede' || !input.data.requestKey) return undefined;
     const refuse = (code: string): never => { throw new RpcError(code, code); };
     const authorization = request.context.externalActionExecutionAuthorization;
     const requester = readRequesterAccountActionContext(authorization);

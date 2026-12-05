@@ -72,7 +72,7 @@ export async function readPreviewCopyReadinessForHost(
                 if (invocation.index.lifecycle !== 'completed' && invocation.index.lifecycle !== 'failed') continue;
                 const input = DeploymentDeployActionInputV1Schema.safeParse(execution.input);
                 if (input.success && input.data.serverId === child.environment.serverId
-                    && input.data.environmentId === child.environment.id && !input.data.services
+                    && input.data.environmentId === child.environment.id && !('services' in input.data && input.data.services)
                     && input.data.targetLinkId === child.environment.runtimeTargetLinkId) appDeployAdmitted = true;
                 continue;
             }

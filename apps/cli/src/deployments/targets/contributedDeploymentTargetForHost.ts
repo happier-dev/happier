@@ -304,6 +304,7 @@ export function createContributedDeploymentTargetForHost(host: Host) {
             await scope.admit(scope.common, 'preparation');
             if (request.actionId === 'deployments.deploy'
                 && !(candidate.sourceMethod === 'gitIntegration' && scope.gitSource && sourceAdmitted)) {
+                if (candidate.sourceIntent.kind === 'repositoryRef') return failure('unsupported_action');
                 const source = await readSource({ environment, context: request.context, sourceIntent: candidate.sourceIntent,
                     actionId: request.actionId }, scope, candidate.sourceMethod);
                 await source.assertSourceCurrent();
@@ -347,9 +348,11 @@ export function createContributedDeploymentTargetForHost(host: Host) {
                 const source = retainedSource ?? await host.readReceipt({ environmentId: request.input.sourceEnvironmentId,
                     deploymentId: request.input.sourceDeploymentId, context: request.context });
                 if (!source.content.sourceIntent) return failure('deployment_conflict');
+                const revision = projectDeploymentReviewRevisionV1(source.content);
+                if (!revision) return failure('deployment_conflict');
                 const preview = normalizeStrictJsonValue({ ...reviewTitle, providerReview, platformPromotion: {
                     environment: { id: environment.environment.id, name: environment.content.name },
-                    revision: projectDeploymentReviewRevisionV1(source.content.sourceIntent, source.content.commitSubject),
+                    revision,
                     platformName: resolvePluginLocalizedStringV2Text(scope.targetTitle), providerResourceId: scope.common.providerIdentity.providerResourceId,
                     providerEnvironment: scope.common.providerIdentity.providerEnvironment,
                 } });

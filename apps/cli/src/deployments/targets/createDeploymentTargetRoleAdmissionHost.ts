@@ -300,6 +300,9 @@ export function createDeploymentTargetRoleSourceAdmissionForHost(admission: Depl
     return async (_request: import('@happier-dev/plugin-sdk').DeploymentSourceMaterializationRequestV1,
         signal?: AbortSignal): Promise<AdmittedDeploymentSourceV1> => {
         const assertCurrent = async () => { signal?.throwIfAborted(); context.signal?.throwIfAborted(); };
+        if (receipt.content.sourceIntent?.kind === 'repositoryRef') {
+            throw createActionExecuteFailureError({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' });
+        }
         const source = await readDeploymentSourceIntentForHost({ request: { environment, sourceIntent: receipt.content.sourceIntent,
             context, requireWorkspace: true }, host: { credentials: host.credentials, serverId: host.serverId,
             serverHttpBaseUrl: host.serverHttpBaseUrl, machineId: controller.machineId,
