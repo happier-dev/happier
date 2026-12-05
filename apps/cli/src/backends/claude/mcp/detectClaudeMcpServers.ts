@@ -128,7 +128,7 @@ export async function detectClaudeMcpServers(params: Readonly<{
   ];
 
   if (typeof params.directory === 'string' && params.directory.trim().length > 0) {
-    const root = params.directory.trim();
+    const root = params.directory.trimStart(); // a directory name may end with a space
     // Report the project explicitly: it can't be derived from the shared ~/.claude.json path, and
     // path-based inference misreads dot-prefixed project directories (e.g. /work/.proj/.mcp.json).
     // Settings require an absolute, canonical workspace root (no relative input, no trailing separator).

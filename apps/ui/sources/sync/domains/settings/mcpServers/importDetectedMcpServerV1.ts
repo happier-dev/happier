@@ -49,7 +49,9 @@ function inferWorkspaceRootFromDetectedProjectPath(sourcePath: string): string |
 // drop trailing separators, never the one that makes a filesystem root (`/`, `C:\`) absolute.
 function normalizeExplicitWorkspaceRoot(raw: unknown): string {
     if (typeof raw !== 'string') return '';
-    const trimmed = raw.trim();
+    // Only leading whitespace: a directory name may legitimately end with a space.
+    const trimmed = raw.trimStart();
+    if (trimmed === '') return '';
     const stripped = trimmed.replace(/[\\/]+$/, '');
     if (stripped === trimmed) return trimmed;
     if (stripped === '') return trimmed.charAt(0);

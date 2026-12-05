@@ -197,6 +197,7 @@ describe('buildImportedMcpServerFromDetectedV1', () => {
         ['C:\\repo\\', 'C:\\repo'],
         ['C:\\', 'C:\\'],
         ['/', '/'],
+        ['/work/repo /', '/work/repo '],
     ])('keeps native separators and filesystem roots in an explicit workspaceRoot (%s)', (input, expected) => {
         const detected: DetectedMcpServerV1 = {
             provider: 'claude',
