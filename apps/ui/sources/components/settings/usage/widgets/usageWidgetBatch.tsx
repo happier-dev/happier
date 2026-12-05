@@ -116,6 +116,7 @@ type UsageWidgetBatch = Readonly<{
   inventoryQuery: UsageQuery | undefined;
   inventoryCollecting: boolean;
   placementRows: ReadonlyMap<string, BoundRegistration>;
+  retainedWidgetIds: ReadonlySet<string> | undefined;
 }>;
 
 const UsageWidgetBatchContext = React.createContext<UsageWidgetBatch | null>(
@@ -231,24 +232,25 @@ export function UsageWidgetBatchProvider(
   );
   const inventoryQuery = React.useMemo(() => props.inventoryQuery
     ? buildUsageChartInventoryQuery(props.inventoryQuery) : undefined, [props.inventoryQuery]);
-  // A visible frame can still be binding its inputs after its neighbours mount.
-  const collecting = props.queryWidgetIds?.some(id => !placements.has(id)) === true
-    || [...rows.values()].some(row => row.clauses !== props.clauses)
-    || [...placements].some(([id, placement]) => placement.builtinId !== undefined && isUsageQueryWidget(placement.builtinId)
-    && (placement.visible === null || placement.visible && !rows.has(id) && !refusals.has(id)));
   // Keep the admitted cohort while visible bindings collect. A dependency-only frame can leave the grid
   // while its current registration stays in that cohort and receives evidence updates.
   const admittedRows = React.useRef<ReadonlyMap<string, BoundRegistration>>(EMPTY_WIDGET_ROWS);
-  const { retainedWidgetIds, clauses } = props;
+  const { retainedWidgetIds, queryWidgetIds, clauses } = props;
   const demandRows = React.useMemo(() => {
-    if (!retainedWidgetIds?.size) return rows;
-    const admitted = new Map(rows);
-    for (const id of retainedWidgetIds) {
+    let admitted: Map<string, BoundRegistration> | undefined;
+    for (const id of new Set([...(retainedWidgetIds ?? []), ...(queryWidgetIds ?? [])])) {
+      // When evidence restores a folded frame, keep its existing admission until the frame binds again.
+      if (rows.has(id) || refusals.has(id) || (!retainedWidgetIds?.has(id) && placements.get(id)?.visible === false)) continue;
       const row = admittedRows.current.get(id);
-      if (row?.clauses === clauses && !admitted.has(id)) admitted.set(id, row);
+      if (row?.clauses === clauses) (admitted ??= new Map(rows)).set(id, row);
     }
-    return admitted;
-  }, [rows, clauses, retainedWidgetIds]);
+    return admitted ?? rows;
+  }, [rows, clauses, retainedWidgetIds, queryWidgetIds, placements, refusals]);
+  // An admitted binding already owns its demand during a geometry or renderer rebind.
+  const collecting = queryWidgetIds?.some(id => !placements.has(id) && !demandRows.has(id)) === true
+    || [...rows.values()].some(row => row.clauses !== clauses)
+    || [...placements].some(([id, placement]) => placement.builtinId !== undefined && isUsageQueryWidget(placement.builtinId)
+    && !demandRows.has(id) && (placement.visible === null || placement.visible && !refusals.has(id)));
   const plannedInventory = demandRows.size > 0 || props.inventoryOnly || placements.size > 0 ? inventoryQuery : undefined;
   if (!collecting) admittedRows.current = demandRows;
   const planRows = collecting ? admittedRows.current : demandRows;
@@ -265,8 +267,8 @@ export function UsageWidgetBatchProvider(
   });
   const inventoryCollecting = collecting && scope !== null && props.enabled !== false && auth.credentials != null;
   const value = React.useMemo(
-    () => ({ resource, inventoryQuery, inventoryCollecting, placementRows: planRows }),
-    [resource, inventoryQuery, inventoryCollecting, planRows],
+    () => ({ resource, inventoryQuery, inventoryCollecting, placementRows: planRows, retainedWidgetIds }),
+    [resource, inventoryQuery, inventoryCollecting, planRows, retainedWidgetIds],
   );
   const { entry, lifetime } = resource;
   // Bodies already own their registration. Only batch admission changes their shared Resource.
@@ -523,17 +525,29 @@ function useDecodedUsageWidgetBatchSelection<T>(select: (slices: readonly UsageQ
     return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-/** Only mounted widget results feed page totals and freshness; inventory is not a displayed total. */
-export function useUsageWidgetBatchSelection<T>(select: (slices: readonly UsageQueryResultSlice[]) => T,
+/** Supplies admitted widget results and the subset still contributing visible content. */
+export function useUsageWidgetBatchSelection<T>(select: (slices: readonly UsageQueryResultSlice[], visible: readonly UsageQueryResultSlice[]) => T,
     equal: (left: T, right: T) => boolean): T {
     const batch = React.useContext(UsageWidgetBatchContext);
     const plan = batch?.resource.plan;
-    const selectDisplayed = React.useCallback((slices: readonly UsageQueryResultSlice[]) => select(
-        slices.filter(slice => [...(plan?.widgets.values() ?? [])].some(widget => widget.key === slice.key))), [select, plan]);
+    const retainedWidgetIds = batch?.retainedWidgetIds;
+    const { admittedKeys, visibleKeys } = React.useMemo(() => {
+        const admittedKeys = new Set<string>();
+        const visibleKeys = new Set<string>();
+        for (const [id, widget] of plan?.widgets ?? []) {
+            admittedKeys.add(widget.key);
+            if (!retainedWidgetIds?.has(id)) visibleKeys.add(widget.key);
+        }
+        return { admittedKeys, visibleKeys };
+    }, [plan, retainedWidgetIds]);
+    const selectDisplayed = React.useCallback((slices: readonly UsageQueryResultSlice[]) => {
+        const admitted = slices.filter(slice => admittedKeys.has(slice.key));
+        return select(admitted, admittedKeys.size === visibleKeys.size ? admitted : admitted.filter(slice => visibleKeys.has(slice.key)));
+    }, [select, admittedKeys, visibleKeys]);
     return useDecodedUsageWidgetBatchSelection(selectDisplayed, equal);
 }
 
-export type UsageWidgetPlacementRead = (id: string) => Readonly<{ slice: UsageQueryResultSlice; style?: string }> | undefined;
+export type UsageWidgetPlacementRead = (id: string) => Readonly<{ slice: UsageQueryResultSlice | undefined; style?: string }> | undefined;
 
 /** Select presentation facts against the query the widget binder admitted for that placement. */
 export function useUsageWidgetPlacementSelection<T>(select: (read: UsageWidgetPlacementRead) => T,
@@ -548,7 +562,7 @@ export function useUsageWidgetPlacementSelection<T>(select: (read: UsageWidgetPl
             const row = widgets?.get(id);
             if (!row || row.clauses !== clauses) return undefined;
             const slice = byKey.get(row.key);
-            return slice ? { slice, ...(row.style === undefined ? {} : { style: row.style }) } : undefined;
+            return { slice, ...(row.style === undefined ? {} : { style: row.style }) };
         });
     }, [select, widgets, clauses]);
     const value = useDecodedUsageWidgetBatchSelection(selectPlacements, equal);

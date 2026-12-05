@@ -321,8 +321,8 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
       return next;
     });
   }, []);
-  const selectPageFacts = React.useCallback((slices: readonly UsageQueryResultSlice[]) =>
-    readUsagePageFacts(slices, needsFilterFallback, leaderBySource, appsShown),
+  const selectPageFacts = React.useCallback((slices: readonly UsageQueryResultSlice[], visible: readonly UsageQueryResultSlice[]) =>
+    readUsagePageFacts(slices, needsFilterFallback, leaderBySource, appsShown, visible),
   [needsFilterFallback, leaderBySource, appsShown]);
   const pageRead = useUsageWidgetBatchSelection(selectPageFacts, sameUsagePageFacts);
   // With no plan connected, Limits says so once with its connect scene; the cards that depend on a plan leave the view
@@ -342,7 +342,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
       if (!admitted) return [];
       const reason = instance.definition.id === 'usage_outcomes'
         ? readUsageOutcomesPlacementAbsence(admitted.slice, admitted.style === 'shipped')
-        : readUsagePlanFitPlacementAbsence(admitted.slice);
+        : admitted.slice && readUsagePlanFitPlacementAbsence(admitted.slice);
       return reason ? [{ id: instance.id, reason }] : [];
     }), [rows, costsView]);
   const absent = useUsageWidgetPlacementSelection(selectPlacementAbsences, sameStrictJsonValue);
@@ -362,7 +362,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   }, [onOmittedWidgets, omittedIds, absent]);
   const dependencyReasons = React.useMemo(() => [...new Set([
     ...[...dependencies.keys()].sort().map(usagePageDependencyReason),
-    ...absent.map(entry => usagePagePlacementAbsenceReason(entry.reason)),
+    ...absent.flatMap(entry => usagePagePlacementAbsenceReason(entry.reason) ?? []),
   ])], [dependencies, absent]);
   const { facts, agentIds: resultAgents } = pageRead;
   const filterSlices = React.useMemo(() => pageRead.filterFallback ?? [], [pageRead.filterFallback]);
@@ -667,6 +667,7 @@ function readUsagePageFacts(
   needsFilterFallback: boolean,
   leaderBySource?: ReadonlyMap<string, string>,
   appsShown = false,
+  visible = slices,
 ) {
   const accounting = slices.find(slice => slice.accounting)?.accounting;
   const freshness = accounting ? readUsagePageFreshness(slices) : null;
@@ -680,7 +681,7 @@ function readUsagePageFacts(
     filterFallback: needsFilterFallback ? slices : null,
     agentIds: readUsageChartAgentIds(slices),
     facts: {
-      pending: describeUsagePagePendingSources(slices),
+      pending: describeUsagePagePendingSources(visible),
       failure: readUsagePageFailure(slices, appsShown && nothingRecorded ? undefined : leaderBySource),
       newerServer: describeUsagePageNewerServerSources(slices),
       workOffline: readUsagePageWorkOffline(slices),

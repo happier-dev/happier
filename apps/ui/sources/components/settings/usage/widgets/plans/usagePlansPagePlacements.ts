@@ -1,7 +1,7 @@
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import type { WidgetLayoutItemV1 } from '@happier-dev/protocol/widgets';
 import { t } from '@/text';
-import { readUsageWorkOutcomesEvidence, readUsageWorkOutcomesPresentation, usageWorkPageEmptyLine } from '../usageWorkPresentation';
+import { readUsageWorkOutcomesPresentation, usageWorkPageEmptyLine } from '../usageWorkPresentation';
 import { readUsagePageWorkOffline, readUsageSourceNeedsNewerServer } from '../usageBodyKit';
 import { projectUsageShippedModel } from '../usageChartModels';
 
@@ -17,10 +17,11 @@ export type UsagePagePlansFold = 'noPlans' | 'noProjection' | 'keep' | 'unknown'
 
 export type UsagePagePlacementAbsence = Readonly<{
   id: string;
-  reason: 'workUnavailable' | 'workOffline' | 'planPricesMissing';
+  reason: 'workAwaitingEvidence' | 'workUnavailable' | 'workOffline' | 'planPricesMissing';
 }>;
 
-export function usagePagePlacementAbsenceReason(reason: UsagePagePlacementAbsence['reason']): string {
+export function usagePagePlacementAbsenceReason(reason: UsagePagePlacementAbsence['reason']): string | null {
+  if (reason === 'workAwaitingEvidence') return null;
   return reason === 'planPricesMissing' ? t('usage.board.plans.planNoPriceShort')
     : usageWorkPageEmptyLine(reason === 'workOffline');
 }
@@ -34,16 +35,17 @@ export function readUsagePlanFitPlacementAbsence(slice: UsageQueryResultSlice): 
     ? 'planPricesMissing' : null;
 }
 
-export function readUsageOutcomesPlacementAbsence(slice: UsageQueryResultSlice, shipped: boolean): UsagePagePlacementAbsence['reason'] | null {
-  const source = slice.sources.find(entry => entry.source === 'work');
-  // A read with no Work turns may report unknown before it can classify a dependency.
-  if (!source || (!source.errorCode && !source.unreadSessions) || readUsageSourceNeedsNewerServer(slice, 'work')) return null;
-  const evidence = shipped ? readUsageWorkOutcomesEvidence(slice, 'mergedOutcomes') : readUsageWorkOutcomesPresentation(slice).kind;
-  if (evidence !== 'partial' && evidence !== 'unavailable') return null;
+export function readUsageOutcomesPlacementAbsence(slice: UsageQueryResultSlice | undefined, shipped: boolean): UsagePagePlacementAbsence['reason'] | null {
+  if (!slice) return 'workAwaitingEvidence';
+  // The binding keeps its read while folded. Only evidence the body can draw earns a slot.
   if (shipped) {
     const model = projectUsageShippedModel(slice);
     if (model && model.total !== 0) return null;
+  } else if (readUsageWorkOutcomesPresentation(slice).kind === 'ready') {
+    return null;
   }
+  const source = slice.sources.find(entry => entry.source === 'work');
+  if ((!source?.errorCode && !source?.unreadSessions) || readUsageSourceNeedsNewerServer(slice, 'work')) return 'workAwaitingEvidence';
   return readUsagePageWorkOffline([slice]) ? 'workOffline' : 'workUnavailable';
 }
 

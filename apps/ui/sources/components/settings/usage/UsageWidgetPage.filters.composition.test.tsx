@@ -1395,19 +1395,24 @@ describe('mounted Usage page scope commands', () => {
             import('@/dev/testkit/harness/machinePresence'), import('@happier-dev/protocol/scm'),
             import('@/dev/testkit/fixtures/sessionDisplayFixtures'), import('@/dev/testkit/harness/sessionReadBatchHttpBoundary'),
         ]);
+        const deferredWork = layoutId === 'costs' ? createDeferred<void>() : null;
+        if (deferredWork) onTestFinished(() => deferredWork.resolve());
         const machineId = `gap-machine-${layoutId}`;
         const read = `gap-read-${layoutId}`;
         const unread = new Map(failures.map((code, index) => [`gap-unread-${index}`, code]));
         const sessions = [read, ...unread.keys()];
         let layoutArtifact: ReturnType<typeof createLayoutArtifactHttpBoundary<WidgetAreaLayoutV1>> | undefined;
         // The daemon replies with one admitted link and the typed cause for each unread Session.
-        installSessionActionRpcBoundary(request => ScmWorkEvidenceReadResponseSchema.parse({ sessions: ScmWorkEvidenceReadRequestSchema.parse(request.params)
+        const workRequests = installSessionActionRpcBoundary(async request => {
+            if (deferredWork) await deferredWork.promise;
+            return ScmWorkEvidenceReadResponseSchema.parse({ sessions: ScmWorkEvidenceReadRequestSchema.parse(request.params)
             .sessions.map(session => unread.has(session.sessionId) ? { sessionId: session.sessionId, status: 'error', errorCode: unread.get(session.sessionId) }
                 : { sessionId: session.sessionId, status: 'partial', pullRequestsRead: true, branchEvidence: [], evidence: noLinkedOutcomes ? [] : [{ sessionId: session.sessionId,
                     turnId: 'turn', repositoryKey: 'repo', checkpointRef: 'checkpoint', checkpointCommitSha: 'a'.repeat(40), commitSha: 'b'.repeat(40),
                     attributionScope: 'no_happier_checkpoint_overlap_observed', pullRequest: { provider: { id: 'forge', kind: 'github', displayName: 'Forge',
                         baseUrl: 'https://github.com', nameWithOwner: 'owner/repo', urlSafety: { allowedSchemes: ['https:'] } }, number: 1, title: 'Linked',
-                        url: 'https://github.com/owner/repo/pull/1', baseBranch: 'main', headBranch: 'feature', state: 'merged' } }] }) }));
+                        url: 'https://github.com/owner/repo/pull/1', baseBranch: 'main', headBranch: 'feature', state: 'merged' } }] }) });
+        });
         const nowMs = Date.now();
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
         const sessionRecordsByPath = new Map(sessions.map(id => [`/v2/sessions/${id}`,
@@ -1480,6 +1485,20 @@ describe('mounted Usage page scope commands', () => {
                 <UsageWidgetPage initialFilters={{ layoutId, period: '7days', metric: 'tokens', costMode: 'auto', focus: null }} />
             </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
         </InjectedAuthProvider>);
+        if (deferredWork) {
+            const outcomesId = 'usage-area.widget.costs:group:0:widget:5';
+            const { UsageOutcomesWidget } = await import('./widgets/UsageOutcomesWidget');
+            await waitForHomeGovernance(() => {
+                expect(workRequests).toHaveLength(1);
+                expect(screen.findByType(UsageCostFactsWidget).props.slice.accounting?.totals.eventCount).toBeGreaterThan(0);
+                expect(screen.findByTestId(`${outcomesId}.frame`)).toBeNull();
+                expect(screen.findByTestId('usage-page.header.reading')).toBeNull();
+            });
+            deferredWork.resolve();
+            await waitForHomeGovernance(() => expect(screen.findAllByType(UsageOutcomesWidget)[0]?.props.slice.work?.outcomes)
+                .toEqual([expect.objectContaining({ pullRequest: expect.objectContaining({ number: 1 }) })]));
+            expect(workRequests).toHaveLength(1);
+        }
         // Every visible Work Retry, by test ID: the header's, or one at a ledger total.
         const retries = () => [...new Set(screen.findAll(node => typeof node.props?.testID === 'string'
             && (node.props.testID === 'usage-page.header.retry' || node.props.testID.endsWith('.workRetry'))).map(node => node.props.testID as string))];
@@ -2300,7 +2319,7 @@ describe('mounted Usage page scope commands', () => {
         await sync.awaitBootstrapForegroundAcquisition();
         const bar = () => screen.findByType(UsageFilterBar);
         await waitForHomeGovernance(() => {
-            expect(screen.findAllByType(WidgetSurface)).toHaveLength(6);
+            expect(screen.findAllByType(UsageCostFactsWidget)).toHaveLength(1);
             expect(bar().props.metricPending).toBe(false);
         });
         await flushHookEffects({ cycles: 20 });

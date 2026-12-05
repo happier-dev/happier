@@ -955,7 +955,8 @@ describe('usage query captured Resource adapter', () => {
   it('reads zero Coach records for a census-sized Usage open and one scoped cohort when Coach mounts', async () => {
     // USAGE-PAYLOAD-IDLE-1107 measured 3,368 opened compact records.
     const count = 3_368;
-    const facts = Array.from({ length: count }, (_, index) => {
+    const historicalIds = Array.from({ length: 8 }, (_, index) => `scoped-fact-${count + index}`);
+    const facts = Array.from({ length: count + historicalIds.length }, (_, index) => {
       const id = `scoped-fact-${index}`;
       return usageWorkEvidence.createUsageSessionFactRecordsV1({ id, seq: 1, active: false,
         metadataVersion: 1, agentStateVersion: 1, metadata: null, agentState: null }, {
@@ -972,17 +973,22 @@ describe('usage query captured Resource adapter', () => {
     });
     let coachRecords = 0;
     let reads = 0;
+    let includeHistoricalAccounting = false;
+    const caughtUp: string[][] = [];
     const captured = await context(request => {
-      if (request.path === '/v2/usage/query') return Response.json(value);
+      if (request.path === '/v2/usage/query') return Response.json(includeHistoricalAccounting
+        ? { ...value, sessionIds: historicalIds, sessionMembership: { turns: [] } } : value);
       if (request.path !== USAGE_SESSION_EVIDENCE_PATH) return undefined;
       const input = UsageSessionEvidenceRequestSchema.parse(request.body);
       reads++;
-      return Response.json({ requests: input.requests.map(demand => ({ query: demand.query,
-        sessionIds: facts.map((_, index) => `scoped-fact-${index}`) })),
-        results: facts.map((records, index) => {
+      const demand = input.requests[0]!;
+      const ids = demand.sessionIds ?? facts.slice(0, count).map((_, index) => `scoped-fact-${index}`);
+      if (includeHistoricalAccounting && demand.sessionIds) caughtUp.push([...demand.sessionIds].sort());
+      return Response.json({ requests: [{ query: demand.query, sessionIds: ids }],
+        results: ids.map(id => {
+          const records = facts[Number(id.slice('scoped-fact-'.length))]!;
           const selected = records.filter(fact => (input.workFactKinds ?? ['work']).includes(fact.kind));
           coachRecords += selected.filter(fact => fact.kind === 'coach').length;
-          const id = `scoped-fact-${index}`;
           return { sessionId: id, workFacts: { session: { id, seq: 1, createdAt: 0, updatedAt: 900, active: false,
             metadataVersion: 1, agentStateVersion: 1, metadataLayoutVersion: 1, encryptionMode: 'plain',
             dataEncryptionKey: null, viewerRole: 'owner', access: ownerSessionAccess.effectiveAccess },
@@ -1001,12 +1007,17 @@ describe('usage query captured Resource adapter', () => {
     expect(reads, 'One scoped physical read serves the mounted Coach cohort').toBe(2);
     await readUiUsageQueryBatch(captured, { queries: [query] });
     expect(reads, 'Returning to Usage reuses its admitted work records').toBe(2);
-    await readUiUsageQueryBatch(captured, { queries: [
+    includeHistoricalAccounting = true;
+    const mixed = await readUiUsageQueryBatch(captured, { queries: [
       normalizeUsageQuery({ ...query, period: { relative: '90days' } }),
       normalizeUsageQuery({ ...coach, period: { relative: '90days' } }),
     ] });
-    expect(coachRecords, 'Coach joining work-only membership still acquires its private payload').toBe(count * 2);
-    expect(reads, 'simultaneously mounted Activity and Coach share one physical read for their new window').toBe(3);
+    for (const slice of mixed.results) {
+      expect(slice.howYouWork?.sessionCoverage).toMatchObject({ selected: count + historicalIds.length, admitted: count + historicalIds.length });
+    }
+    expect(caughtUp, 'one exact compact read serves the historical members of both slices').toEqual([[...historicalIds].sort()]);
+    expect(coachRecords).toBe(count * 2 + historicalIds.length);
+    expect(reads, 'the mixed window adds one discovery and one exact physical read').toBe(4);
   });
 
   it('reuses one complete transcript conversion across work-only and Coach fact scopes', async () => {

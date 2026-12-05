@@ -783,7 +783,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
     projectSelection: SessionInputSelectionProjector,
     readAccountCurrentnessSource: () => Promise<SessionAccountCurrentnessSource>,
     nowMs: number,
-    includeCoachInDiscovery: boolean,
+    includeCoachInCompactRead: boolean,
     signal?: AbortSignal,
     onProgress?: (snapshots: readonly OpenedHowYouWorkSnapshot[], sources: readonly UsageQuerySourceState[], settled: boolean) => void,
     history?: Readonly<{ readUnconverted?: boolean; coverage(selected: ReadonlySet<string>, notRead: number): void;
@@ -793,6 +793,11 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
     origin?: string): Promise<OpenedHowYouWorkSnapshot[]> {
     const sessionInputs = accountStores.get(resolveUsageOwnerLifetime(context))!.sessionInputs;
     const queries = [query];
+    // Historical Sessions admitted by accounting can be absent from discovery.
+    // Both phases use the same compact demand so siblings share the exact follow-up too.
+    const summaryQuery = normalizeUsageQuery({ ...query, includeTranscriptEvidence: false,
+        ...(includeCoachInCompactRead ? { includeCoach: true } : {}) });
+    const summaryDemandKey = getUsageQuerySessionInputDemand(summaryQuery, nowMs);
     const active = captureActiveServerAccountScopeLifetime();
     const idsByQuery = new Map<string, readonly string[]>();
     const readProjected = async (query: UsageQuery, sessionIds: readonly string[] | undefined,
@@ -968,12 +973,11 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
     for (const query of queries) {
         const key = getUsageQueryKey(query);
         try {
-            const selection = await discoverUsageHistorySelection({ query, accounting, discover: summaryQuery => {
-                const discoveryQuery = includeCoachInDiscovery ? { ...summaryQuery, includeCoach: true } : summaryQuery;
-                const demand = getUsageQuerySessionInputDemand(discoveryQuery, nowMs);
-                return readSelection(demand.key, async (isInputCurrent, ownerSignal, candidates) => {
-                    const summary = await readSummary(discoveryQuery, undefined, ownerSignal, candidates);
-                    return { ids: summary.body.requests[0]!.sessionIds, rows: { inputs: summary.inputs, demand, isInputCurrent } satisfies SelectionInputs };
+            const selection = await discoverUsageHistorySelection({ query, accounting, discover: () => {
+                return readSelection(summaryDemandKey.key, async (isInputCurrent, ownerSignal, candidates) => {
+                    const summary = await readSummary(summaryQuery, undefined, ownerSignal, candidates);
+                    return { ids: summary.body.requests[0]!.sessionIds,
+                        rows: { inputs: summary.inputs, demand: summaryDemandKey, isInputCurrent } satisfies SelectionInputs };
                 }, signal);
             } });
             if (!selection) return [];
@@ -997,10 +1001,6 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
     }
     const selectedIdSet = new Set([...idsByQuery.values()].flat());
     const selectedIds = [...selectedIdSet];
-    const summaryQuery = normalizeUsageQuery({ ...query, includeTranscriptEvidence: false });
-    // The input owner already keys each entry by Session and transcript phase.
-    // The remaining demand is identical for the entire selected range.
-    const summaryDemandKey = getUsageQuerySessionInputDemand(summaryQuery, nowMs);
     // Widget output flags do not override the shared window/history read policy.
     const transcriptQuery = normalizeUsageQuery({ ...query, includeTranscriptEvidence: true });
     // One transcript conversion produces both work and Coach records, regardless of saved-fact read scope.

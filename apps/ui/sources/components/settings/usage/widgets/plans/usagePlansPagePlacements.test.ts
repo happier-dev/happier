@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { ConnectedServiceQuotaGetResultV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 
-import { omitUsagePlanDependentPlacements, readUsagePagePlansFold } from './usagePlansPagePlacements';
+import { omitUsagePlanDependentPlacements, readUsageOutcomesPlacementAbsence, readUsagePagePlansFold } from './usagePlansPagePlacements';
 
 const query = normalizeUsageQuery({});
 const sliceWithQuota = (quota: Parameters<typeof resolveUsagePageAggregation>[0]['quota']) =>
@@ -53,6 +53,29 @@ describe('Plans placements on the Usage page (82 follow-up: one connect scene, n
       children: [widget('ledger', 'usage_project_ledger'), widget('outcomes', 'usage_outcomes')] };
     const kept = omitUsagePlanDependentPlacements([group], 'keep', [{ id: 'outcomes', reason: 'workUnavailable' }]);
     expect(kept).toMatchObject([{ kind: 'group', children: [{ instance: { id: 'ledger' } }] }]);
+  });
+
+  it('keeps Agents Outcomes folded when a refresh publishes pending, unloaded or empty Work evidence', () => {
+    const slice = sliceWithQuota({ status: 'pending' });
+    const withoutEvidence = { ...slice, sources: slice.sources.filter(source => source.source !== 'work') };
+    expect(readUsageOutcomesPlacementAbsence({ ...withoutEvidence, sources: [
+      ...withoutEvidence.sources, { source: 'work', status: 'error', errorCode: 'machine_offline' },
+    ] }, true)).toBe('workOffline');
+    for (const status of ['pending', 'not_loaded', 'available'] as const) {
+      expect.soft(readUsageOutcomesPlacementAbsence({ ...withoutEvidence, sources: [
+        ...withoutEvidence.sources, { source: 'work', status },
+      ] }, true)).toBe('workAwaitingEvidence');
+    }
+    expect.soft(readUsageOutcomesPlacementAbsence(withoutEvidence, true)).toBe('workAwaitingEvidence');
+    expect.soft(readUsageOutcomesPlacementAbsence(undefined, true)).toBe('workAwaitingEvidence');
+    const empty = { period: { startMs: 0, endMs: 1_000 }, timeZoneOffsetMinutes: 0, attributionBasis: 'contribution_count' as const,
+      linkedMergedCount: 0, mergedInPeriodCount: 0, outsidePeriodMergedCount: 0, undatedMergedCount: 0, mergeWeeks: [], outcomes: [] };
+    expect(readUsageOutcomesPlacementAbsence({ ...withoutEvidence, mergedOutcomes: empty }, true)).toBe('workAwaitingEvidence');
+    expect(readUsageOutcomesPlacementAbsence({ ...withoutEvidence, mergedOutcomes: {
+      ...empty, linkedMergedCount: 1, mergedInPeriodCount: 1,
+      mergeWeeks: [{ bucketStartMs: 0, bucketEndMs: 1_000, count: 1 }],
+      outcomes: [{ key: 'repo#1', mergedAtMs: 500, attribution: 'unknown', agentContributions: [], leadingAgentIds: [] }],
+    } }, true)).toBeNull();
   });
 
   it('leaves Projections, Plan fit and Resets out of the placements and keeps Limits and every other card', () => {
