@@ -4379,7 +4379,9 @@ describe('mounted managed configurator', () => {
         expect(vi.mocked(Modal.alert).mock.calls).toHaveLength(alertCount);
         await waitForHomeGovernance(() => expect(vi.mocked(Modal.hide)).toHaveBeenCalled());
         const { t } = await import('@/text');
-        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('connectedServices.detail.actions.reconnect')));
+        // DESIGN-ACCEPT-OWNED-1202 §3 Vercel c, implemented in 6743daed52e:
+        // selecting an account offers another choice; reconnect belongs to a credential refusal.
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('connectedServicesPool.useAnotherAccount')));
         await screen.pressByTestIdAsync('managed-config.connect:cloud-api');
         const selectedSheet = show.mock.calls.at(-1)?.[0];
         expect(selectedSheet?.chrome?.testID).toBe('connect-sheet');
