@@ -32,6 +32,8 @@ const manifest = {
             { id: 'targets-inspect-v1', readOnly: true, hostAccess: ['railway-manage'] },
             { id: 'targets-observe-v1', readOnly: true, hostAccess: ['railway-manage'] },
             { id: 'build-logs-read', readOnly: true, hostAccess: ['railway-manage'] },
+            { id: 'domains-add', hostAccess: ['railway-manage'] },
+            { id: 'domains-remove', hostAccess: ['railway-manage'] },
             { id: 'target-options-read', readOnly: true, hostAccess: ['railway-manage'] },
             { id: 'undeclared-side-action', hostAccess: ['railway-manage'] },
         ],
@@ -45,6 +47,7 @@ const manifest = {
                 deploy: 'targets-deploy-v1',
                 create: 'targets-create-v1',
                 logs: { build: 'build-logs-read' },
+                domains: { add: 'domains-add', remove: 'domains-remove' },
             },
         }],
         inputTypes: [{
@@ -349,6 +352,47 @@ describe('admitTeamCredentialActionDeclarationInTx for deployments.* reviewed ch
                     purpose: { consumer: { pluginId: 'happier.deploy.railway', localId: forbiddenLocalId }, purpose: 'railway-manage' },
                 },
                 rootActionId: 'deployments.receipts.observe',
+                admittedReviewedChildActionId: forbiddenActionId,
+                pluginVersion: '1.0.0',
+                source,
+                preparedDeclaration: mockDeclaration.current as never,
+            }), forbiddenLocalId).resolves.toEqual({ ok: false, reason: 'action_not_declared' });
+        }
+    });
+
+    it('admits declared domains.remove under deployments.teardown and refuses domains.add or deploy', async () => {
+        mockDeclaration.current = { manifest };
+        const removeConsumer = {
+            kind: 'action_operation' as const,
+            operationId: 'op-teardown-domain-remove',
+            actionId: 'happier.deploy.railway/actions/domains-remove',
+            pluginVersion: '1.0.0',
+            purpose: { consumer: { pluginId: 'happier.deploy.railway', localId: 'domains-remove' }, purpose: 'railway-manage' },
+        };
+        await expect(admitTeamCredentialActionDeclarationInTx({} as never, {
+            accountId: 'custodian',
+            machineId: 'broker-machine',
+            consumer: removeConsumer,
+            rootActionId: 'deployments.teardown',
+            admittedReviewedChildActionId: removeConsumer.actionId,
+            pluginVersion: '1.0.0',
+            source,
+            preparedDeclaration: mockDeclaration.current as never,
+        })).resolves.toMatchObject({ ok: true });
+
+        for (const forbiddenLocalId of ['domains-add', 'targets-deploy-v1', 'undeclared-side-action']) {
+            const forbiddenActionId = `happier.deploy.railway/actions/${forbiddenLocalId}`;
+            await expect(admitTeamCredentialActionDeclarationInTx({} as never, {
+                accountId: 'custodian',
+                machineId: 'broker-machine',
+                consumer: {
+                    kind: 'action_operation' as const,
+                    operationId: `op-teardown-forbid-${forbiddenLocalId}`,
+                    actionId: forbiddenActionId,
+                    pluginVersion: '1.0.0',
+                    purpose: { consumer: { pluginId: 'happier.deploy.railway', localId: forbiddenLocalId }, purpose: 'railway-manage' },
+                },
+                rootActionId: 'deployments.teardown',
                 admittedReviewedChildActionId: forbiddenActionId,
                 pluginVersion: '1.0.0',
                 source,

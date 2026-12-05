@@ -106,7 +106,7 @@ const DEPLOYMENT_ROOT_ACTION_ROLES: ReadonlyMap<string, ReadonlySet<string>> = n
     ['deployments.rollback', new Set(['rollback', 'observe'])],
     ['deployments.promote', new Set(['promote', 'observe'])],
     ['deployments.cancel', new Set(['cancel', 'observe'])],
-    ['deployments.teardown', new Set(['teardown', 'observe', 'projects.delete', 'projects.observe', 'branches.delete', 'projects.teardownPreview'])],
+    ['deployments.teardown', new Set(['teardown', 'observe', 'domains.remove', 'projects.delete', 'projects.observe', 'branches.delete', 'projects.teardownPreview'])],
     ['deployments.logs.read', new Set(['logs.build', 'logs.runtime', 'observe'])],
     ['deployments.observation.get', new Set(['observe', 'variables.read', 'projects.observe'])],
     ['deployments.receipts.observe', new Set(['observe'])],
