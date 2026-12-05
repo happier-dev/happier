@@ -348,6 +348,50 @@ test('a non-JSX server consumes its explicit UI declaration boundary without hid
   assert.doesNotMatch(output, /error TS6142:/, 'the server must not consume the UI implementation graph');
 });
 
+test('a CLI-generated Server declaration project keeps its authored UI alias', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'happier-server-projected-ui-boundary-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cli = join(root, 'apps/cli');
+  const server = join(root, 'apps/server/tsconfig.json');
+  const serverProfile = join(root, 'apps/server/profile.ts');
+  const options = { strict: true, types: [], module: 'ESNext', moduleResolution: 'Bundler' };
+  const files = {
+    'apps/cli/package.json': '{"name":"@fixture/cli"}',
+    'apps/ui/package.json': '{"name":"@fixture/ui"}',
+    'apps/server/package.json': '{"name":"@fixture/server"}',
+    'apps/cli/tsconfig.test.json': JSON.stringify({ compilerOptions: { ...options, paths: {
+      '@happier-dev/plugin-ui/profile': ['../../packages/plugin-ui/src/profile.tsx'],
+    } }, files: ['test.ts'] }),
+    'apps/cli/test.ts': 'export { profile } from "../server/profile";',
+    'apps/server/tsconfig.json': JSON.stringify({ compilerOptions: { ...options, paths: {
+      '@happier-dev/plugin-ui/*': ['../../packages/plugin-ui/dist/*.d.ts'],
+    } }, files: ['profile.ts'] }),
+    'apps/server/profile.ts': 'export { profile } from "@happier-dev/plugin-ui/profile";',
+    'packages/plugin-ui/package.json': JSON.stringify({ name: '@happier-dev/plugin-ui', exports: {
+      './profile': { 'happier-source': './src/profile.tsx', types: './dist/profile.d.ts' },
+    } }),
+    'packages/plugin-ui/src/profile.tsx': 'export const profile = { title: "real UI source", element: <panel /> };',
+    'packages/plugin-ui/dist/profile.d.ts': 'export declare const profile: { title: string };',
+  };
+  for (const [path, content] of Object.entries(files)) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
+  }
+  const consumer = join(cli, 'tsconfig.test.json');
+  const [producer] = await prepareReferencedTypecheckDeclarations([{ project: consumer, args: ['--project', consumer] }], cli, {
+    baseline: { configPath: join(cli, 'tsconfig.json') },
+    foreignProjects: [{ configPath: server, files: [serverProfile], workspaceImports: new Set(), references: [] }],
+  });
+  assert.equal(producer.authoredProject, server);
+  const parsed = ts.getParsedCommandLineOfConfigFile(producer.project, {}, {
+    ...ts.sys, onUnRecoverableConfigFileDiagnostic: diagnostic => assert.fail(diagnostic.messageText),
+  });
+  const sources = await readWorkspaceTypecheckSources(cli);
+  const prepared = { ...parsed.options, ...sourceTypecheckCompilerOptions(parsed.options, producer.project, sources) };
+  assert.equal(ts.resolveModuleName('@happier-dev/plugin-ui/profile', serverProfile, prepared, ts.sys)
+    .resolvedModule?.resolvedFileName, join(root, 'packages/plugin-ui/dist/profile.d.ts'));
+});
+
 test('CLI partitions keep nested JSX packages and cross-host alias testkits in their compiler environments', async t => {
   const root = await mkdtemp(join(tmpdir(), 'happier-source-partition-options-'));
   t.after(() => rm(root, { recursive: true, force: true }));

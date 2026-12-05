@@ -75,7 +75,7 @@ function workspaceDeclarationPaths(options, configPath, sources) {
     .filter(([name, targets]) => {
       if (!sources.packageNames.has(packageNameOfSpecifier(name)) || !targets.length) return false;
       if (targets.every(target => resolvePackageDeclarationTarget(target))) return true;
-      const specifiers = Object.keys(sources.paths).filter(specifier => !specifier.includes('*') && matchesPath(specifier, name));
+      const specifiers = Object.keys(sources.paths).filter(specifier => !specifier.includes('*') && matchesTypecheckPath(specifier, name));
       return specifiers.length > 0 && specifiers.every(specifier => {
         const resolved = ts.resolveModuleName(specifier, configPath,
           { ...options, paths: { [name]: targets } }, declarationHost).resolvedModule;
@@ -85,7 +85,7 @@ function workspaceDeclarationPaths(options, configPath, sources) {
     .map(([name, targets]) => [name, targets.map(target => resolve(base, target))]));
 }
 
-function matchesPath(name, pattern) {
+export function matchesTypecheckPath(name, pattern) {
   const wildcard = pattern.indexOf('*');
   return wildcard < 0 ? name === pattern
     : name.startsWith(pattern.slice(0, wildcard)) && name.endsWith(pattern.slice(wildcard + 1));
@@ -129,7 +129,7 @@ export function sourceTypecheckCompilerOptions(options, configPath, sources, { d
         .map(([name, targets]) => [name, targets.map(target => resolve(base, target))])),
       ...Object.fromEntries(Object.entries(paths)
         .filter(([name]) => (options.paths?.[name] && !declarations[name])
-          || !Object.keys(declarations).some(pattern => matchesPath(name, pattern)))),
+          || !Object.keys(declarations).some(pattern => matchesTypecheckPath(name, pattern)))),
       ...declarations,
     },
     // A generated incremental config otherwise infers its cache directory as

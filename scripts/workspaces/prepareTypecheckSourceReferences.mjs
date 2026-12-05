@@ -5,7 +5,7 @@ import { writeJsonAtomic } from '../../apps/stack/scripts/utils/fs/json.mjs';
 import { coerceHappyMonorepoRootFromPath } from '../../apps/stack/scripts/utils/paths/paths.mjs';
 import { readReferencedUiTypecheckProjects, readTypecheckAmbientModules, readTypecheckProject } from './deriveTypecheckProjects.mjs';
 import { resolveTypeScriptCliInvocation } from './resolveTypeScriptCliInvocation.mjs';
-import { resolveTypecheckCacheDirectory } from './workspaceSourceTypecheck.mjs';
+import { matchesTypecheckPath, resolveTypecheckCacheDirectory } from './workspaceSourceTypecheck.mjs';
 
 export function orderTypecheckProjects(projects, cwd = process.cwd()) {
   const byPath = new Map(projects.map(project => [resolve(cwd, project.project), project]));
@@ -121,7 +121,12 @@ export async function prepareReferencedTypecheckDeclarations(projects, cwd, inve
     const source = readTypecheckProject(foreign.configPath);
     // Retain producer strictness and explicit aliases. Host workspace defaults
     // also apply here: author examples may have old installed SDK/UI copies.
-    // Absolute paths preserve each alias's authored base in the cache config.
+    // A consumer's exact source alias would otherwise outrank the producer's
+    // authored wildcard. Retain the producer's module resolution in both cases.
+    const ownerPaths = absoluteTypecheckPaths(source, foreign.configPath);
+    const ownerPatterns = Object.keys(ownerPaths);
+    const fallbackPaths = Object.fromEntries(Object.entries(publicWorkspacePaths)
+      .filter(([name]) => !ownerPatterns.some(pattern => matchesTypecheckPath(name, pattern))));
     await mkdir(cache, { recursive: true });
     await writeJsonAtomic(project, {
       extends: foreign.configPath,
@@ -130,7 +135,7 @@ export async function prepareReferencedTypecheckDeclarations(projects, cwd, inve
         rootDir: workspaceRoot ?? resolve(ownerDir, '../..'), outDir: resolve(cache, 'consumer.declarations'),
         tsBuildInfoFile: resolve(cache, 'consumer.typecheck.tsbuildinfo'), disableSourceOfProjectReferenceRedirect: true,
         ...(Object.keys(publicWorkspacePaths).length ? {
-          paths: { ...publicWorkspacePaths, ...absoluteTypecheckPaths(source, foreign.configPath) },
+          paths: { ...fallbackPaths, ...ownerPaths },
         } : {}) },
       files: foreign.files,
       include: [], exclude: [],
