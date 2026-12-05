@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { flattenTestStyle, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { setPreferredLanguageFromSettings } from '@/text/i18n';
 
@@ -60,23 +60,7 @@ vi.mock('expo-localization', () => ({
 
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit');
-    return createUnistylesMock({
-        theme: {
-            colors: {
-                accent: {
-                    blue: 'usage-accent-blue',
-                    orange: 'usage-accent-orange',
-                },
-                button: {
-                    primary: {
-                        background: 'usage-button-background',
-                        tint: 'usage-button-tint',
-                        disabled: 'usage-button-disabled',
-                    },
-                },
-            },
-        },
-    });
+    return createUnistylesMock();
 });
 
 vi.mock('@/auth/context/AuthContext', () => ({
@@ -87,24 +71,6 @@ vi.mock('@/sync/api/account/apiUsage', () => ({
     getUsageForPeriod: (...args: unknown[]) => usageApiState.getUsageForPeriod(...args),
     calculateTotals: (...args: unknown[]) => usageApiState.calculateTotals(...args),
 }));
-
-function findPressableByText(
-    screen: Parameters<typeof renderScreen>[0] extends never ? never : Awaited<ReturnType<typeof renderScreen>>,
-    text: string,
-) {
-    return screen.findAll((node) => (
-        typeof node.type === 'string' &&
-        String(node.type) === 'Pressable' &&
-        node.findAll((child) => typeof child.type === 'string' && String(child.type) === 'Text' && child.props?.children === text).length > 0
-    ))[0];
-}
-
-function findTextNodeByContent(
-    screen: Awaited<ReturnType<typeof renderScreen>>,
-    text: string,
-) {
-    return screen.findAll((node) => typeof node.type === 'string' && String(node.type) === 'Text' && node.props?.children === text)[0] ?? null;
-}
 
 describe('UsagePanel settings behavior', () => {
     beforeEach(() => {
@@ -207,22 +173,36 @@ describe('UsagePanel settings behavior', () => {
         expect(screen.root.findByType(UsageChart).props.locale).toBe('fr-CH');
     });
 
-    it('uses theme token colors for the active period control', async () => {
+    it('presents the period and chart metric choices as selectable tabs and refetches the chosen period', async () => {
         authState.credentials = { token: 'token-1' };
-        usageApiState.getUsageForPeriod.mockResolvedValue({ usage: [] });
+        usageApiState.getUsageForPeriod.mockResolvedValue({
+            usage: [
+                {
+                    timestamp: Math.floor(new Date('2024-01-02T12:00:00Z').getTime() / 1000),
+                    tokens: { codex: 2500 },
+                    cost: { codex: 1.25 },
+                    reportCount: 1,
+                },
+            ],
+        });
 
         const { UsagePanel } = await import('./UsagePanel');
         const screen = await renderScreen(<UsagePanel />);
         await flushHookEffects();
 
-        const activePeriodButton = findPressableByText(screen, 'Last 7 days');
-        const activePeriodText = findTextNodeByContent(screen, 'Last 7 days');
+        const selectedTabLabels = () => screen
+            .findAll((node) => node.props?.accessibilityRole === 'tab' && node.props?.accessibilityState?.selected === true)
+            .map((node) => node.findAll((child) => typeof child.props?.children === 'string')[0]?.props.children);
 
-        expect(flattenTestStyle(activePeriodButton?.props?.style)).toMatchObject({
-            backgroundColor: 'usage-accent-blue',
-        });
-        expect(flattenTestStyle(activePeriodText?.props?.style)).toMatchObject({
-            color: 'usage-button-tint',
-        });
+        expect(selectedTabLabels()).toEqual(['Last 7 days', 'Tokens']);
+
+        act(() => screen.pressByTestId('settings-usage-period:today'));
+        await flushHookEffects();
+
+        expect(usageApiState.getUsageForPeriod).toHaveBeenLastCalledWith({ token: 'token-1' }, 'today', undefined);
+        expect(selectedTabLabels()).toEqual(['Today', 'Tokens']);
+
+        act(() => screen.pressByTestId('settings-usage-metric:cost'));
+        expect(selectedTabLabels()).toEqual(['Today', 'Cost']);
     });
 });
