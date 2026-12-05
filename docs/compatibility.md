@@ -7915,12 +7915,14 @@ offer and older responders keep the original encoding. An absent or unknown
 offer always gets the unframed response. Nothing in this offer grants authority
 or changes the existing 0.2 → 0.3 encrypted RPC epoch.
 
-A 0.3 daemon can offer registration batch V1 alongside the first method in its
-existing `rpc-register` event. A supporting Home admits every method through
-the existing registration owner and returns one `rpc-registered-batch` with
-per-method receipts or rejections. An older Home reads the first method as
-usual. Its ordinary receipt or rejection causes the daemon to publish the
-remaining methods individually. The offer is scoped to the current connection.
+In 0.3 development, the daemon and Session host offer registration batch V1
+alongside the first method in the existing `rpc-register` event. A supporting
+Home admits each method through the existing registration owner and returns one
+`rpc-registered-batch` with per-method outcomes. A Session host must use its
+Machine access key and can register only methods for its bound Session. Home
+rechecks that binding before joining the batch. An older Home handles the first
+method individually. Its receipt or rejection causes the caller to publish the
+remaining methods individually. The offer applies to the current connection.
 
 The current development structured plugin Action ingress also requires
 content-free `structuredMessageRouting` for encrypted requests, automatically
