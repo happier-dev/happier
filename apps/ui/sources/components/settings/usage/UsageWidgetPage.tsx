@@ -280,7 +280,9 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
 }>) {
   const { binding, page } = props;
   const layout = props.layout;
-  const needsFilterFallback = !useUsageWidgetBatchInventorySelection(Boolean, Object.is);
+  const inventory = useUsageWidgetBatchInventorySelection(readUsagePageInventory, sameStrictJsonValue, { includeUnread: true });
+  const sharedReading = props.sessionId === undefined ? inventory.reading : undefined;
+  const needsFilterFallback = !inventory.answered;
   const appsShown = readUsageAppCallsEnvironmentIds(page.scope.sources) !== null;
   const ready = layout.state.status === 'ready' ? layout.state : null;
   const items = ready?.items;
@@ -492,7 +494,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     filterCommands,
     selectMetric,
     selectLayout: selectAreaLayout,
-    retryRead: facts.failure?.retryable && pageReadRetry ? pageReadRetry : undefined,
+    retryRead: (facts.failure?.retryable || sharedReading?.failure?.retryable) && pageReadRetry ? pageReadRetry : undefined,
     retryLayouts: homeUnavailable ? undefined : bar.readFailure?.retry,
     history: historyRead,
   });
@@ -589,7 +591,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   return (
     <UsageAgentColorProvider value={agentColor}>
       {publication}
-      <UsagePageHeader facts={facts} retry={pageReadRetry ? retryRead : null} history={history}
+      <UsagePageHeader facts={facts} sharedReading={sharedReading} retry={pageReadRetry ? retryRead : null} history={history}
         appsShown={appsShown} pageUnread={pageUnread} dependencies={cardsWithdrawn ? NO_PAGE_DEPENDENCIES : dependencyReasons}
         homeUnavailable={homeUnavailable} outcomesOwnUnreachable={outcomesOwnUnreachable} phone={phone} onChangeScope={changeScopeField ? changeScope : undefined}
         layouts={layoutsFact} {...(props.sessionId
@@ -677,6 +679,18 @@ function readUsagePageFacts(
   appsShown = false,
   visible = slices,
 ) {
+  const reading = readUsagePageReading(slices, visible, leaderBySource, appsShown);
+  return {
+    // Until unfiltered inventory answers, keep the existing displayed-result choices.
+    filterFallback: needsFilterFallback ? slices : null,
+    agentIds: readUsageChartAgentIds(slices),
+    facts: { ...reading, workCauses: readUsagePageWorkCauses(slices),
+      coverageIncomplete: slices.some(slice => readUsageCoverageGaps(slice, ['accounting']).length > 0) },
+  };
+}
+
+function readUsagePageReading(slices: readonly UsageQueryResultSlice[], visible = slices,
+  leaderBySource?: ReadonlyMap<string, string>, appsShown = false) {
   const accounting = slices.find(slice => slice.accounting)?.accounting;
   const freshness = accounting ? readUsagePageFreshness(slices) : null;
   const observedAt = freshness?.asOfMs ?? null;
@@ -685,28 +699,36 @@ function readUsagePageFacts(
   const olderSource = freshness?.olderSource ?? null;
   const nothingRecorded = readUsagePageNothingRecorded(slices);
   return {
-    // Until unfiltered inventory answers, keep the existing displayed-result choices.
-    filterFallback: needsFilterFallback ? slices : null,
-    agentIds: readUsageChartAgentIds(slices),
-    facts: {
-      pending: describeUsagePagePendingSources(visible),
-      failure: readUsagePageFailure(slices, appsShown && nothingRecorded ? undefined : leaderBySource),
-      newerServer: describeUsagePageNewerServerSources(slices),
-      workOffline: readUsagePageWorkOffline(slices),
-      workCauses: readUsagePageWorkCauses(slices),
-      partial: describeUsagePagePartialSources(slices),
-      // The displayed minute, not the raw clock: a refresh within the same minute changes nothing on screen.
-      observedAtMs: observedAt === null ? null : Math.floor(observedAt / 60_000) * 60_000,
-      olderReadAtMs: olderReadAtMs === null ? null : Math.floor(olderReadAtMs / 60_000) * 60_000,
-      olderSource: olderSource ? { ...olderSource, asOfMs: Math.floor(olderSource.asOfMs / 60_000) * 60_000 } : null,
-      machines: accounting?.breakdowns?.machine?.length ?? null,
-      agents: accounting?.breakdowns?.agent?.length ?? null,
-      coverageIncomplete: slices.some(slice => readUsageCoverageGaps(slice, ['accounting']).length > 0),
-      // The displayed accounting's coverage, worded once for the page: the header says "Partial history" and its Details
-      // lists these reasons, so no card repeats them (design clarity 1203 §3.1).
-      historyReasons: readUsagePageHistoryReasons(slices),
-      nothingRecorded,
-    },
+    pending: describeUsagePagePendingSources(visible),
+    failure: readUsagePageFailure(slices, appsShown && nothingRecorded ? undefined : leaderBySource),
+    newerServer: describeUsagePageNewerServerSources(slices),
+    workOffline: readUsagePageWorkOffline(slices),
+    partial: describeUsagePagePartialSources(slices),
+    // The displayed minute, not the raw clock: a refresh within the same minute changes nothing on screen.
+    observedAtMs: observedAt === null ? null : Math.floor(observedAt / 60_000) * 60_000,
+    olderReadAtMs: olderReadAtMs === null ? null : Math.floor(olderReadAtMs / 60_000) * 60_000,
+    olderSource: olderSource ? { ...olderSource, asOfMs: Math.floor(olderSource.asOfMs / 60_000) * 60_000 } : null,
+    machines: accounting?.scopeKeys?.find(row => row.dimension === 'machine')?.keys.length
+      ?? accounting?.breakdowns?.machine?.length ?? null,
+    agents: accounting?.scopeKeys?.find(row => row.dimension === 'agent')?.keys.length
+      ?? accounting?.breakdowns?.agent?.length ?? null,
+    // The displayed accounting's coverage, worded once for the page: the header says "Partial history" and its Details
+    // lists these reasons, so no card repeats them (design clarity 1203 §3.1).
+    historyReasons: readUsagePageHistoryReasons(slices),
+    nothingRecorded,
+  };
+}
+
+type UsagePageReading = ReturnType<typeof readUsagePageReading>;
+
+/** The inventory is admitted for every Account view, independent of which cards are visible. */
+function readUsagePageInventory(slice: UsageQueryResultSlice | null, pending: boolean) {
+  const reading = readUsagePageReading(slice ? [slice] : []);
+  return {
+    answered: slice?.accounting !== undefined,
+    reading: !slice && pending
+      ? { ...reading, pending: t('usage.board.page.coveragePending', { sources: usageSourceTitle('accounting') }) }
+      : reading,
   };
 }
 
@@ -743,15 +765,38 @@ type UsagePageNotice = Readonly<{
 }>;
 
 function resolveUsagePageNotice(
-  facts: ReturnType<typeof readUsagePageFacts>['facts'],
+  facts: UsagePageReading,
   retry: (() => void) | null,
   history: UsagePageHistoryFact | null | undefined,
   layouts: Readonly<{ retry: () => void }> | null | undefined,
   /** Absent on a Session's own page: starting another Session is not that page's next step (r230 #83). */
   startSession: (() => void) | null,
   pageUnread: boolean,
+  shared?: UsagePageReading,
 ): UsagePageNotice | null {
-  if (pageUnread) return null;  // The page's error body owns the failed read and its recovery.
+  // Only the shared reading ranks the Account headline. The selected cards still own their recovery and reasons.
+  const headline = resolveHeadline(shared ?? facts, pageUnread ? null : retry, shared ? null : history,
+    layouts, startSession);
+  if (!shared) return headline;
+  const more = [...new Set([...(headline?.more ?? []), facts.failure?.reason, history?.text, facts.newerServer,
+    facts.pending, ...(facts.partial ?? []), ...facts.historyReasons].filter((line): line is string => !!line && line !== headline?.reason))];
+  const action = !pageUnread && facts.failure?.retryable && retry
+    ? { label: t('common.retry'), onPress: retry, testID: 'usage-page.header.retry' }
+    : headline?.action ?? (history?.label && history.onPress
+      ? { label: history.label, onPress: history.onPress, testID: 'usage-page.header.historyAction' } : undefined);
+  if (!headline && more.length === 0 && !action) return null;
+  return { ...(headline ?? { testID: 'usage-page.header.freshness', reason: '', tone: 'neutral' }),
+    ...(more.length > 0 ? { more } : {}), ...(action ? { action } : {}) };
+}
+
+function resolveHeadline(
+  facts: UsagePageReading,
+  retry: (() => void) | null,
+  history: UsagePageHistoryFact | null | undefined,
+  layouts: Readonly<{ retry: () => void }> | null | undefined,
+  /** Absent on a Session's own page: starting another Session is not that page's next step (r230 #83). */
+  startSession: (() => void) | null,
+): UsagePageNotice | null {
   const { pending, failure, newerServer, partial } = facts;
   // A refusal is disclosed independently. This line owns recovery for the unread data and Views.
   if (failure?.reason) {
@@ -807,6 +852,7 @@ function resolveUsagePageNotice(
 function UsagePageHeader(
   props: Readonly<{
     facts: ReturnType<typeof readUsagePageFacts>['facts'];
+    sharedReading?: UsagePageReading;
     retry: (() => void) | null;
     /** The shared Home line owns this failure and its Retry. */
     homeUnavailable?: boolean;
@@ -836,7 +882,10 @@ function UsagePageHeader(
   const subtitle = props.sessionId && scopeRefusal ? undefined : isRecipient
     ? t('usage.board.page.sessionRecipientSubtitle')
     : t(props.sessionId ? 'usage.board.page.sessionSubtitle' : 'usage.board.page.subtitle');
-  const { observedAtMs, olderReadAtMs, olderSource, workCauses, machines, agents } = props.facts;
+  const { observedAtMs, olderReadAtMs, olderSource: sharedOlderSource, machines, agents } = props.sharedReading ?? props.facts;
+  const { olderSource: viewOlderSource, workCauses } = props.facts;
+  const olderSource = viewOlderSource ?? sharedOlderSource;
+  const hideReading = props.pageUnread === true && (!props.sharedReading || props.sharedReading.failure?.pageUnread === true);
   const dependencies = props.dependencies ?? NO_PAGE_DEPENDENCIES;
   const openNewSession = useOpenNewSession();
   const startSession = React.useCallback(() => { openNewSession(); }, [openNewSession]);
@@ -851,26 +900,27 @@ function UsagePageHeader(
     if (props.homeUnavailable) return (
       <SurfaceFreshnessOnSheetProvider>
         <View style={styles.headerLine}>
-          <HomeReachabilityGate variant="line" presentation="inline" asOf={props.facts.observedAtMs}>{null}</HomeReachabilityGate>
+          <HomeReachabilityGate variant="line" presentation="inline" asOf={observedAtMs}>{null}</HomeReachabilityGate>
         </View>
       </SurfaceFreshnessOnSheetProvider>
     );
-    const resolved = resolveUsagePageNotice(props.appsShown ? { ...props.facts, nothingRecorded: false } : props.facts,
-      retry, history, layouts, props.sessionId ? null : startSession, props.pageUnread === true);
-    const showFreshness = !props.pageUnread && (
-      !!resolved || olderReadAtMs !== null || olderSource !== null || workCauses.length > 0 || dependencies.length > 0
+    const resolved = hideReading ? null : resolveUsagePageNotice(props.appsShown ? { ...props.facts, nothingRecorded: false } : props.facts,
+      retry, history, layouts, props.sessionId ? null : startSession, props.pageUnread === true,
+      props.appsShown && props.sharedReading ? { ...props.sharedReading, nothingRecorded: false } : props.sharedReading);
+    const showFreshness = !hideReading && (
+      !!resolved || observedAtMs !== null || olderReadAtMs !== null || olderSource !== null || workCauses.length > 0 || dependencies.length > 0
     );
     if (!scopeRefusal && !showFreshness) return null;
     const testID = resolved?.testID ?? 'usage-page.header.freshness';
     const noticeKey = `${testID}:${resolved?.reason ?? ''}`;
     const noticeOpen = openNotice === noticeKey;
-    const detail = !props.pageUnread && (resolved?.more || olderReadAtMs !== null || olderSource || workCauses.length > 0 || dependencies.length > 0) ? { label: noticeOpen ? t('usage.showLess') : t('common.details'), testID: `${testID}.detail`,
+    const detail = !hideReading && (resolved?.more || olderReadAtMs !== null || olderSource || workCauses.length > 0 || dependencies.length > 0) ? { label: noticeOpen ? t('usage.showLess') : t('common.details'), testID: `${testID}.detail`,
       onPress: () => setOpenNotice(open => open === noticeKey ? null : noticeKey) } : null;
     const expanded = detail !== null && noticeOpen;
     // At rest the line is "As of … · Partial · Details"; opened, each reason is its own short line beneath it (82B N-F).
     const lead = [
-      resolved?.reason ?? counts.map(count => count.text).join(' · '),
-      !props.pageUnread && olderReadAtMs !== null && !resolved?.more ? t('usage.board.coach.staleEvidence') : null,
+      resolved?.reason || counts.map(count => count.text).join(' · '),
+      !hideReading && olderReadAtMs !== null && !resolved?.reason ? t('usage.board.coach.staleEvidence') : null,
     ].filter(Boolean).join(' · ');
     const details = expanded ? [
       ...(resolved?.more ?? []),
@@ -893,9 +943,9 @@ function UsagePageHeader(
           // A phone's notice is a line, never an ellipsis: its date (and "older reading") and the words share one
           // line when they fit and stack when they do not, so nothing is cut before Details and Retry (#9, 11-21 #17).
           presentation={phone || expanded ? 'line' : 'inline'}
-          {...(expanded && !resolved?.busy ? { glyph: 'clock' as const } : {})}
+          glyph={resolved?.tone === 'warning' ? 'warning' : 'clock'}
           testID={testID}
-          asOf={props.facts.failure?.retainedQuotaAsOfMs ?? props.facts.observedAtMs}
+          asOf={(props.sharedReading ?? props.facts).failure?.retainedQuotaAsOfMs ?? observedAtMs}
           reason={reason}
           tone={resolved?.tone}
           {...(resolved?.busy ? { busy: true } : {})}
@@ -905,7 +955,7 @@ function UsagePageHeader(
         </View>
       </SurfaceFreshnessOnSheetProvider>
     );
-  }, [props.facts, props.homeUnavailable, props.appsShown, props.pageUnread, retry, history, layouts, startSession, phone, openNotice, olderReadAtMs, olderSource, workCauses, props.outcomesOwnUnreachable, counts, scopeRefusal, onChangeScope, dependencies]);
+  }, [props.facts, props.homeUnavailable, props.appsShown, props.pageUnread, props.sharedReading, hideReading, observedAtMs, retry, history, layouts, startSession, phone, openNotice, olderReadAtMs, olderSource, workCauses, props.outcomesOwnUnreachable, counts, scopeRefusal, onChangeScope, dependencies]);
   const facts = React.useMemo((): PageHeaderMetaFact[] => [
     ...(observedAtMs !== null
       ? [{ key: 'asOf', icon: 'clock' as const, text: t('usage.board.page.asOf', { time: formatUsageObservedAt(observedAtMs) }) }]
@@ -920,7 +970,7 @@ function UsagePageHeader(
         title={props.sessionId ? sessionTitle ?? t('usage.sessionUsage') : t('usage.board.page.title')}
         description={subtitle}
         details={notice ?? undefined}
-        meta={notice || props.pageUnread ? undefined : facts}
+        meta={notice || hideReading ? undefined : facts}
         alwaysShowTitle
         // This view already sits in the page's wide column: a second, narrower column would inset the title from the cards.
         columnWidth="pane"

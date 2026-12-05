@@ -606,7 +606,7 @@ export function useUsageWidgetBatchHistory(admittedPeriod?: UsageQuery['period']
 
 /** Select inventory facts before React through the page's canonical request, lifetime and Resource owner. */
 export function useUsageWidgetBatchInventorySelection<T>(select: (slice: UsageQueryResultSlice | null, optionsPending: boolean) => T,
-    equal: (left: T, right: T) => boolean): T {
+    equal: (left: T, right: T) => boolean, options?: Readonly<{ includeUnread: boolean }>): T {
     const batch = React.useContext(UsageWidgetBatchContext);
     const query = batch?.inventoryQuery;
     const rows = React.useMemo(() => query ? [{ query, key: getUsageQueryKey(query) }] : [], [query]);
@@ -614,7 +614,7 @@ export function useUsageWidgetBatchInventorySelection<T>(select: (slice: UsageQu
     const selectInventory = React.useCallback((slice: UsageQueryResultSlice | null, pending: boolean) =>
         select(slice, collecting || pending), [select, collecting]);
     return useUsageWidgetQuerySliceSelection(batch?.resource ?? null, 'inventory', rows, selectInventory, equal,
-        hasAccounting, hasAccountingAnswer);
+        options?.includeUnread ? hasAccountingAnswer : hasAccounting, hasAccountingAnswer);
 }
 
 function readsAgentRecordingCoverage(query: UsageQuery): boolean {

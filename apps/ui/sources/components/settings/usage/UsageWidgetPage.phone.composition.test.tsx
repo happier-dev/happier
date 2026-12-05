@@ -609,8 +609,7 @@ it('shows offline Work in the Usage header without Retry', async () => {
   }, undefined, undefined, undefined, undefined, undefined, { session, machine });
   const header = () => phone.findAllByType(SurfaceFreshnessLine)
     .find(candidate => candidate.props.testID?.startsWith('usage-page.header.'));
-  // Offline Machines stay said at rest beside any partial-history word (design clarity 1203 §3.1).
-  await waitForHomeGovernance(() => expect(header()?.props.reason).toContain(t('usage.board.page.workMachinesOffline')));
+  await waitForHomeGovernance(() => expect(header()?.props.actions?.some((action: { label: string }) => action.label === t('common.details'))).toBe(true));
   const actions = [header()?.props.action, ...(header()?.props.actions ?? [])];
   expect(actions.map(action => action?.label)).not.toContain(t('common.retry'));
   const ledger = 'usage-area.widget.work:group:0:widget:0';
@@ -629,6 +628,35 @@ it('shows offline Work in the Usage header without Retry', async () => {
   expect(header()?.props.reason).toContain(`${outcomesTitle}: ${dependency}`);
   expect(header()?.props.reason.split(dependency)).toHaveLength(2);
   expect(phone.getTextContent().split(dependency)).toHaveLength(2);
+});
+
+it.each(['work', 'plans', 'sources'] as const)('uses the same incomplete accounting headline on %s', async layoutId => {
+  const sessionId = 'common-header-session';
+  const machineId = 'common-header-machine';
+  const session = createPlainSessionWithDisplayRecordFixture({
+    id: sessionId, active: false, seq: 1, createdAt: 1, updatedAt: 1,
+    activeAt: 1, metadataVersion: 1, agentStateVersion: 1,
+    metadata: { machineId, path: '/repo', host: 'test', homeDir: '/home/test' },
+  });
+  const machine = createPlainMachineRowFixture({
+    id: machineId, accountId: 'account-a',
+    machine: createMachineFixture({ id: machineId, active: false, activeAt: 1, presenceProtocolVersion: 1 }),
+  });
+  const screen = await renderUsagePage(layoutId, {
+    ...accounting,
+    coverage: { status: 'partial', reasons: ['incomplete_history'], missingDimensions: [], ranked: [], sources: [],
+      range: { startMs: 1, endMs: Date.now(), complete: false } },
+    sessionMembership: { turns: [{ sessionId, turnId: 'turn', executions: ['happier'] }] },
+  }, undefined, undefined, undefined, undefined, undefined, { session, machine });
+
+  if (layoutId === 'work') await waitForHomeGovernance(() =>
+    expect(screen.findByTestId('usage-area.widget.work:group:0:widget:2')).toBeNull());
+  const notice = () => screen.findAllByType(SurfaceFreshnessLine)
+    .find(candidate => candidate.props.testID?.startsWith('usage-page.header.') && candidate.props.asOf != null);
+  await waitForHomeGovernance(() => {
+    expect(notice()?.props.reason).toBe(t('usage.board.charts.coveragePartialShort'));
+    expect(notice()?.props.glyph).toBe('clock');
+  });
 });
 
 it('dates the header by the read and shows the older source date in Details', async () => {

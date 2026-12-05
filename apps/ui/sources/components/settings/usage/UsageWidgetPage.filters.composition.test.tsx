@@ -15,6 +15,7 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { getUsageQueryBatchKey, getUsageQueryKey, normalizeUsageQuery, normalizeUsageQueryBatchInput } from '@happier-dev/protocol/inputs/usageQuery';
 import { ProviderAccountUsagePageProjectionWriteV1Schema, QualifiedProviderAccountUsageHistoryRequestV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
+import { QualifiedConnectedServiceUsageSourceResolveV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { ArtifactReadBatchHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, WidgetAreaLayoutV1Schema,
@@ -48,6 +49,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { WidgetAreaLayoutBar } from '@/components/widgets/area/WidgetAreaLayoutBar';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { usageSourceTitle } from '@/sync/domains/usage/usageLabels';
+import { SurfaceFreshnessLine, type SurfaceFreshnessAction } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { ItemRowActions, type ItemRowActionsProps } from '@/components/ui/lists/ItemRowActions';
@@ -1502,8 +1504,15 @@ describe('mounted Usage page scope commands', () => {
         // Every visible Work Retry, by test ID: the header's, or one at a ledger total.
         const retries = () => [...new Set(screen.findAll(node => typeof node.props?.testID === 'string'
             && (node.props.testID === 'usage-page.header.retry' || node.props.testID.endsWith('.workRetry'))).map(node => node.props.testID as string))];
+        const notice = () => screen.findAllByType(SurfaceFreshnessLine).find(line =>
+            line.props.testID?.startsWith('usage-page.header.') && line.props.asOf != null);
+        const details = () => notice()?.props.actions?.find((action: SurfaceFreshnessAction) => action.testID?.endsWith('.detail')) as SurfaceFreshnessAction | undefined;
+        const openDetails = async () => {
+            const action = details();
+            expect(action).toBeDefined();
+            await act(async () => { action!.onPress(); });
+        };
         if (overlapping) {
-            const details = 'usage-page.header.failed.detail';
             await waitForHomeGovernance(() => {
                 const ledgers = screen.findAllByType(UsageProjectLedgerWidget);
                 const failedCounts = ledgers.map(ledger => {
@@ -1511,11 +1520,11 @@ describe('mounted Usage page scope commands', () => {
                     return sources.find(source => source.source === 'work')?.unreadSessions?.failed;
                 });
                 expect(failedCounts.sort(), screen.getTextContent()).toEqual([1, 2]);
-                expect(screen.findHostByTestId(details)).not.toBeNull();
+                expect(details()).toBeDefined();
             });
             expect(retries()).toEqual(['usage-page.header.retry']);
-            await screen.pressByTestIdAsync(details);
-            const expanded = screen.findHostByTestId('usage-page.header.failed-text')?.props.accessibilityLabel;
+            await openDetails();
+            const expanded = notice()?.props.reason;
             const missingTurn = t('usage.board.work.reason_missing_turn');
             expect(expanded?.split(missingTurn)).toHaveLength(2);
             for (const count of [1, 2]) {
@@ -1526,7 +1535,10 @@ describe('mounted Usage page scope commands', () => {
         }
         if (targetFailure === 'older-home') {
             const newer = t('usage.board.page.coverageNeedsNewerServer', { sources: usageSourceTitle('work') });
-            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(newer));
+            await waitForHomeGovernance(() => expect(details()).toBeDefined());
+            expect(screen.getTextContent()).not.toContain(newer);
+            await openDetails();
+            expect(screen.getTextContent()).toContain(newer);
             expect(retries()).toEqual([]);
             return;
         }
@@ -1539,7 +1551,7 @@ describe('mounted Usage page scope commands', () => {
                     source: 'work', status: noLinkedOutcomes ? 'partial' : 'error',
                 }));
                 expect(outcomes()).toBeUndefined();
-                expect(screen.findByTestId('usage-page.header.failed.detail')).not.toBeNull();
+                expect(details()).toBeDefined();
             });
             expect(retries()).toEqual(['usage-page.header.retry']);
             const dependency = t('usage.board.page.workAppearsWhenRead');
@@ -1549,7 +1561,7 @@ describe('mounted Usage page scope commands', () => {
                 expect(ledger()!.props.slice.workSummary).toBeUndefined();
                 expect(total).toContain(t('usage.board.charts.coveragePartialShort'));
                 expect(total).not.toContain(t('usage.board.page.notReadTitle'));
-                await screen.pressByTestIdAsync('usage-page.header.failed.detail');
+                await openDetails();
                 expect(screen.getTextContent()).toContain(dependency);
                 return;
             }
@@ -1557,7 +1569,7 @@ describe('mounted Usage page scope commands', () => {
             expect(ledger()!.props.slice.work?.allocations.map(row => row.reason)).toContain('missing_turn');
             expect(total).toContain(t('usage.board.charts.coveragePartialShort'));
             expect(screen.getTextContent()).not.toContain(missingTurn);
-            await screen.pressByTestIdAsync('usage-page.header.failed.detail');
+            await openDetails();
             expect(screen.getTextContent()).toContain(dependency);
             expect(screen.getTextContent()).toContain(missingTurn);
             expect(screen.getTextContent()).toContain(t('usage.board.work.workUnreadOther', { count: 1, formattedCount: '1' }));
@@ -1579,18 +1591,11 @@ describe('mounted Usage page scope commands', () => {
         }
         const witnessed = t('usage.board.page.coverageWitnessed', { sources: usageSourceTitle('work') });
         await waitForHomeGovernance(() => {
-            if (phone) {
-                expect(screen.findByTestId('usage-page.header.failed.detail') ?? screen.findByTestId('usage-page.header.partial.detail'))
-                    .not.toBeNull();
-            } else {
-                expect(screen.getTextContent()).toContain(witnessed);
-            }
+            expect(details()).toBeDefined();
+            expect(retries()).toEqual(retryable ? ['usage-page.header.retry'] : []);
         });
-        expect(retries()).toEqual(retryable ? ['usage-page.header.retry'] : []);
-        if (phone) {
-            await act(async () => screen.findByTestId('usage-page.header.partial.detail')!.props.onPress());
-            expect(screen.getTextContent()).toContain(witnessed);
-        }
+        await openDetails();
+        expect(screen.getTextContent()).toContain(witnessed);
         expect(screen.getTextContent()).not.toContain(t('usage.board.page.workNotRead'));
     });
 
@@ -1879,6 +1884,7 @@ describe('mounted Usage page scope commands', () => {
 
     it.each([
         { cause: 'quota', width: 1440 },
+        { cause: 'one unread allowance among eleven read', width: 1440 },
         { cause: 'quota and accounting', width: 1440 },
         { cause: 'ownership refusal', width: 1440 },
         { cause: 'ownership refusal', width: 390 },
@@ -1887,6 +1893,7 @@ describe('mounted Usage page scope commands', () => {
     ] as const)('owns the Plans read notice for $cause at $width px', async ({ cause, width }) => {
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, scale: 1, fontScale: 1 });
         let failed = true;
+        const partialAllowances = cause === 'one unread allowance among eleven read';
         const accountingFails = cause === 'quota and accounting';
         const viewsFail = cause === 'ownership refusal and saved Views failure';
         const twoLimits = cause === 'ownership refusal with two Limits';
@@ -1902,10 +1909,25 @@ describe('mounted Usage page scope commands', () => {
         const record = ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
             providerId: 'codex', accountSubject: { kind: 'providerSubject', id: ref.accountId }, observedAtMs: nowMs, fetchedAtMs: nowMs,
             staleAfterMs: 600_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_empty', meters: [] });
+        const otherAccounts = partialAllowances ? Array.from({ length: 11 }, (_, i) => {
+            const accountId = `read-${i}`;
+            const accountRef = { ...ref, accountId };
+            const key = { ...recordKey, accountSubjectId: accountId };
+            return {
+                ref: accountRef,
+                source: { ...source, ref: accountRef },
+                record: ProviderAccountUsageSnapshotV1Schema.parse({ ...record, recordKey: key,
+                    recordId: buildProviderAccountUsageRecordId(key), accountSubject: { kind: 'providerSubject', id: accountId },
+                    state: 'loaded_data', meters: [{ meterId: 'weekly', label: 'Weekly', usedPct: 40, utilizationPct: 40,
+                        used: null, limit: null, unit: 'count', status: 'ok', resetsAt: nowMs + 86_400_000,
+                        resetAtMs: nowMs + 86_400_000, windowDurationMs: 7 * 86_400_000 }] }),
+            };
+        }) : [];
         const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-plans-read-retry.test', accountId: 'account-a',
-            profile: { connectedAccountsV4: [{ ref, status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
-                credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] }] } }],
+            profile: { connectedAccountsV4: [ref, ...otherAccounts.map(account => account.ref)].map(accountRef => ({
+                ref: accountRef, status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+                credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] })) } }],
             route: request => {
                 if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
                     features: { connectedServices: { enabled: true, quotas: { enabled: true } } },
@@ -1917,12 +1939,22 @@ describe('mounted Usage page scope commands', () => {
                     return Response.json({ status: 'deleted', revision: 1 });
                 if (request.path === '/v4/connect/qualified/provider-account-usage/sources/resolve') {
                     ownershipReads += 1;
+                    const requested = partialAllowances ? parseQualifiedConnectedAccountV4StructuredQueryValue(
+                        QualifiedConnectedServiceUsageSourceResolveV4Schema, request.url.searchParams.get('source')) : null;
+                    const account = requested?.bindingKind === 'account'
+                        ? otherAccounts.find(candidate => candidate.ref.accountId === requested.ref.accountId) : undefined;
+                    if (account) return Response.json({ source: account.source, recordId: account.record.recordId,
+                        providerAccountId: account.ref.accountId, fetchedAt: nowMs, staleAfterMs: 600_000 });
                     return ownershipRefused ? Response.json({ error: 'ownership_unproven' }, { status: 409 })
                         : Response.json({ source, recordId: record.recordId, providerAccountId: ref.accountId, fetchedAt: nowMs, staleAfterMs: 600_000 });
                 }
-                if (request.path === '/v4/connect/qualified/provider-account-usage/record') return failed
-                    ? Response.json({ error: 'provider_account_usage_read_failed' }, { status: 503 })
-                    : Response.json({ content: { t: 'plain', v: record }, metadata: { fetchedAt: nowMs, staleAfterMs: 600_000, status: 'ok' }, sources: [source] });
+                if (request.path === '/v4/connect/qualified/provider-account-usage/record') {
+                    const account = otherAccounts.find(candidate => candidate.record.recordId === request.url.searchParams.get('recordId'));
+                    return failed && !account
+                        ? Response.json({ error: 'provider_account_usage_read_failed' }, { status: 503 })
+                        : Response.json({ content: { t: 'plain', v: account?.record ?? record },
+                            metadata: { fetchedAt: nowMs, staleAfterMs: 600_000, status: 'ok' }, sources: [account?.source ?? source] });
+                }
                 if (request.path === '/v4/connect/qualified/provider-account-usage/history') {
                     if (request.method === 'PUT') {
                         ProviderAccountUsagePageProjectionWriteV1Schema.parse(request.body);
@@ -2022,6 +2054,25 @@ describe('mounted Usage page scope commands', () => {
             });
             return;
         }
+        if (partialAllowances) {
+            const header = () => {
+                const props = screen.findAllByType(SurfaceFreshnessLine).find(line =>
+                    line.props.testID?.startsWith('usage-page.header.') && line.props.asOf != null)?.props;
+                return props && { reason: props.reason, glyph: props.glyph, tone: props.tone };
+            };
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain(t('usage.board.plans.capacityAccounts', { count: 11 }));
+                expect(retryIds()).toContain('usage-page.header.retry');
+                expect(header()).toBeDefined();
+            });
+            const plansHeader = header();
+            await act(async () => screen.findByType(WidgetAreaLayoutBar).props.onSelect('sources'));
+            await waitForHomeGovernance(() => {
+                expect(screen.findByType(WidgetAreaLayoutBar).props.selectedId).toBe('sources');
+                expect(header()).toEqual(plansHeader);
+            });
+            return;
+        }
         const pageRetry = accountingFails ? 'usage-page.unread.retry' : 'usage-page.header.retry';
         await waitForHomeGovernance(() => {
             if (accountingFails) {
@@ -2030,11 +2081,18 @@ describe('mounted Usage page scope commands', () => {
                 expect(screen.findHostByTestId('usage-page.header.retry')).toBeNull();
                 expect(retryIds()).toContain(pageRetry);
             } else {
-                const diagnosis = screen.findHostByTestId(`${noticeId}-text`)?.props.accessibilityLabel;
-                expect(diagnosis).toContain(usageSourceTitle('quota'));
+                expect(screen.findHostByTestId(noticeId)).toBeNull();
                 expect(retryIds()).toEqual([pageRetry, limitsRetry]);
             }
         });
+        if (!accountingFails) {
+            const notice = () => screen.findAllByType(SurfaceFreshnessLine).find(line =>
+                line.props.testID?.startsWith('usage-page.header.') && line.props.asOf != null);
+            const details = notice()?.props.actions?.find((action: SurfaceFreshnessAction) => action.testID?.endsWith('.detail')) as SurfaceFreshnessAction | undefined;
+            expect(details).toBeDefined();
+            await act(async () => { details!.onPress(); });
+            expect(notice()?.props.reason).toContain(usageSourceTitle('quota'));
+        }
         failed = false;
         await screen.pressByTestIdAsync(pageRetry);
         await waitForHomeGovernance(() => {
