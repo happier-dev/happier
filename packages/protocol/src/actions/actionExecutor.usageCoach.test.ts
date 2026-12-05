@@ -303,7 +303,7 @@ describe('evidence-bound Coach Action admission', () => {
         analyticsAvailable = false;
         analyticsReads = 0;
         expect(await executor.execute('usage.coach.undo', { query, evidenceKey, reversal: nextReceipt.reversal }, context))
-            .toMatchObject({ ok: false, errorCode: 'coach_owner_refused', details: { ok: false, code: 'conflict' } });
+            .toMatchObject({ ok: false, errorCode: 'conflict', details: { ok: false, code: 'conflict' } });
         expect(catalog).toBe(intervening);
         expect(analyticsReads).toBe(0);
         analyticsAvailable = true;
@@ -311,7 +311,7 @@ describe('evidence-bound Coach Action admission', () => {
         catalog = { ...catalog, bindings: original }; usage.bindings[0]!.catalogRevision = revision;
         usage.bindings[0]!.bindingRevision = originalBinding.updatedAt; raceAfterQuery = true;
         expect(await executor.execute('usage.coach.apply', { query, evidenceKey }, context))
-            .toMatchObject({ ok: false, errorCode: 'coach_owner_refused', details: { ok: false, code: 'conflict' } });
+            .toMatchObject({ ok: false, errorCode: 'conflict', details: { ok: false, code: 'conflict' } });
         expect(catalog.bindings).toBe(original);
         // Changing the actual server or rule voids the old witness before mutation.
         catalog = { ...catalog, servers: catalog.servers.map(server => server.id === 'server' ? { ...server, updatedAt: 301 } : server) };

@@ -1,15 +1,12 @@
 import { isUsageCoachUndoActionIdV1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { readEffectiveUsageCoachSnooze, type UsageCoachFinding } from '@happier-dev/protocol/usage/coach/coachFinding';
-import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageCoachController, UsageCoachSnapshot } from './usageCoachController';
 import { USAGE_COACH_PREFERENCES_READ_SOURCE, type UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { readUsageCoverageGaps } from './usageBodyKit';
 
 export function readUsageCoachFailureMessage(error: NonNullable<UsageCoachSnapshot['error']>): 'usage.board.coach.undoConflict' | 'usage.board.coach.actionFailed' {
-  const code = error.failure.errorCode === 'coach_owner_refused'
-    ? readActionErrorCodeV1(error.failure.details) : error.failure.errorCode;
-  return isUsageCoachUndoActionIdV1(error.actionId) && code?.endsWith('conflict')
+  return isUsageCoachUndoActionIdV1(error.actionId) && error.failure.errorCode.endsWith('conflict')
     ? 'usage.board.coach.undoConflict' : 'usage.board.coach.actionFailed';
 }
 

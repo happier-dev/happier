@@ -71,7 +71,7 @@ export async function executeUsageCoachAction(actionId: UsageCoachActionId, valu
         } else {
             const receipt = McpRulesSetOutputV1Schema.safeParse(result);
             if (!receipt.success) return failure('coach_owner_result_invalid');
-            if (!receipt.data.ok) return failure('coach_owner_refused', receipt.data);
+            if (!receipt.data.ok) return failure(receipt.data.code, receipt.data);
         }
         return { ok: true, result: { kind: 'undone', evidenceKey: request.evidenceKey } };
     }
@@ -138,7 +138,7 @@ export async function executeUsageCoachAction(actionId: UsageCoachActionId, valu
     } else if (remedy.kind === 'mcp_binding') {
         const receipt = McpRulesSetOutputV1Schema.safeParse(result);
         if (!receipt.success) return failure('coach_owner_result_invalid');
-        if (!receipt.data.ok) return failure('coach_owner_refused', receipt.data);
+        if (!receipt.data.ok) return failure(receipt.data.code, receipt.data);
         if (receipt.data.items.length !== 1) return failure('coach_owner_result_invalid');
         reversal = { kind: 'mcp_binding', owner: receipt.data.items[0]!, appliedRevision: receipt.data.revision };
     } else if (remedy.kind === 'prepared_session') {

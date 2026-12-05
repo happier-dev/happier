@@ -746,7 +746,7 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(intervening, JSON.stringify(intervening)).toMatchObject({ ok: true, result: { ok: true } });
             const afterIntervening = catalog;
             expect(await executor.execute('usage.coach.undo', { query, evidenceKey: finding.evidenceKey, reversal: staleReversal }, context))
-                .toMatchObject({ ok: false, errorCode: 'coach_owner_refused' });
+                .toMatchObject({ ok: false, errorCode: 'conflict' });
             expect(catalog).toBe(afterIntervening);
             expect(catalog.bindings[0]!.enabled).toBe(true);
             calls = 1;
