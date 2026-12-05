@@ -26,7 +26,7 @@ export async function reconcileSessionManagerNotice(input: Readonly<{
   let observation = input.observation;
   if (!observation) {
     const resolved = await resolveSessionTransportContext({ credentials, idOrPrefix: input.sessionId,
-      exact: true, reason: 'session-control', signal });
+      exact: true, reason: 'session-control', usage: 'read', signal });
     if (!resolved.ok) return resolved.code === 'session_not_found' ? 'settled' : 'unavailable';
     observation = resolved;
   }
@@ -51,7 +51,9 @@ export async function reconcileSessionManagerNotice(input: Readonly<{
   const message = managerSessionId
     ? `Your immediate manager is Session ${managerSessionId}. Report to that Session through the existing Session messaging route (${SESSION_MESSAGE_SEND_ACTION_ID_V1}). Your role, permissions and mode are unchanged.`
     : `You were detached from immediate manager Session ${metadata.lastNotifiedManagerSessionId}. You no longer report to that Session. Your role, permissions and mode are unchanged.`;
+  let admittedAccountCurrentness: AccountEncryptionCurrentnessResponse | undefined;
   const sent = await sendSessionMessage({ credentials, idOrPrefix: rawSession.id, message, localId,
+    onResolvedSessionTarget: target => { admittedAccountCurrentness = target.accountEncryptionCurrentness; },
     wait: false, timeoutMs: resolveSessionMessageAdmissionTimeoutMs(), resumeInactiveSession: false,
     requestedAction: { v: 1, kind: 'enqueue' }, inputAdmission: buildTrustedHostSessionInputAdmissionV1('agent'),
     machineAdmissionTransport: input.machineAdmissionTransport, signal });
@@ -62,7 +64,7 @@ export async function reconcileSessionManagerNotice(input: Readonly<{
     return 'unavailable';
   }
   await updateSessionMetadataWithRetry({ token: credentials.token, credentials, sessionId: rawSession.id, rawSession,
-    accountEncryptionCurrentness, currentness: { signal },
+    accountEncryptionCurrentness: admittedAccountCurrentness, currentness: { signal },
     updater: current => ({ ...current, lastNotifiedManagerSessionId: managerSessionId }),
   });
   await acknowledge();
