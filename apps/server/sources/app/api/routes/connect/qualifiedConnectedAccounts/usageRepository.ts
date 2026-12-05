@@ -1383,7 +1383,13 @@ function daySummaryMatchesRecord(payload: StoredProviderAccountUsageDaySummaryV1
         record.payloadMode === 'plain_json_v1' ? 'plain' : 'encrypted');
 }
 
-export async function readQualifiedProviderAccountUsageDaySummaries(params: Readonly<{ accountId: string }> & ReturnType<typeof ProviderAccountUsageDaySummaryReadV1Schema.parse>) {
+type QualifiedProviderAccountUsageDaySummariesResult =
+    | Exclude<QualifiedProviderAccountUsageAdmission, { status: 'resolved' }>
+    | ({ status: 'resolved' } & Awaited<ReturnType<typeof readProviderAccountUsageDaySummaries>>);
+
+export async function readQualifiedProviderAccountUsageDaySummaries(
+    params: Readonly<{ accountId: string }> & ReturnType<typeof ProviderAccountUsageDaySummaryReadV1Schema.parse>,
+): Promise<QualifiedProviderAccountUsageDaySummariesResult> {
     return await inReadSnapshot(async tx => {
         const admitted = await admitQualifiedProviderAccountUsageRecordInTx(tx, params);
         if (admitted.status !== 'resolved') return admitted;
