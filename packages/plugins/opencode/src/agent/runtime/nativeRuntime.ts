@@ -89,23 +89,20 @@ function readOpenCodeSystemToolId(
   );
 }
 
-async function withOpenCodeConfigLaunchEnvironment<
+function withOpenCodeConfigLaunchEnvironment<
   Request extends AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
->(request: Request): Promise<Request> {
+>(request: Request): Request {
   if (request.configuration?.workspaceWrites === 'deny') {
     throw new PluginError({ code: 'role_policy_unenforceable',
       message: 'OpenCode workspace-write denial requires the server runtime.' });
   }
-  const providerConfigPart = await readOpenCodeProviderConfigPart(request);
+  readOpenCodeProviderConfigPart(request.providerBinding, request.launchEnvironment?.values);
   const mcpRules = buildOpenCodeMcpPermissionRules(request.mcpToolPolicy,
     Object.keys(request.mcpServers ?? {}).map((key) => ({ originalName: key, projectedName: key })));
-  if (providerConfigPart === undefined && mcpRules.length === 0) return request;
+  if (mcpRules.length === 0) return request;
   const values = buildOpenCodeConfigLaunchEnvironment(
     request.launchEnvironment?.values,
-    [
-      ...(providerConfigPart === undefined ? [] : [providerConfigPart]),
-      ...(mcpRules.length === 0 ? [] : [{ permission: Object.fromEntries(mcpRules.map(({ permission, action }) => [permission, action])) }]),
-    ],
+    [{ permission: Object.fromEntries(mcpRules.map(({ permission, action }) => [permission, action])) }],
   );
   return {
     ...request,
@@ -121,7 +118,7 @@ async function openOpenCodeAcpExecutionRun(
   context: AgentExecutionRunRuntimeContextV1,
   catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'],
 ): Promise<AgentExecutionRunRuntime> {
-  const launchRequest = await withOpenCodeConfigLaunchEnvironment(request);
+  const launchRequest = withOpenCodeConfigLaunchEnvironment(request);
   return await context.protocols.acp.openExecutionRunV1(launchRequest, {
     transport: {
       kind: 'stdio',
@@ -158,7 +155,7 @@ async function openOpenCodeAcpSession(
   context: AgentRuntimeContext,
   catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'],
 ) {
-  const launchRequest = await withOpenCodeConfigLaunchEnvironment(request);
+  const launchRequest = withOpenCodeConfigLaunchEnvironment(request);
   return context.protocols.acp.open(launchRequest, {
     transport: {
       kind: 'stdio',

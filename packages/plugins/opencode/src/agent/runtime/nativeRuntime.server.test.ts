@@ -1,4 +1,3 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -286,12 +285,8 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
     expect(openOpenCodeServerSession).not.toHaveBeenCalled();
   });
 
-  it('projects the host-materialized Provider config into the ACP launch environment', async () => {
-    const rootPath = await mkdtemp(join(tmpdir(), 'happier-opencode-acp-provider-'));
-    const relativePath = 'opencode/opencode.json';
+  it('preserves the host-prepared Provider config in the ACP launch environment', async () => {
     const configContent = '{"model":"happier_test/gateway-model"}';
-    await mkdir(join(rootPath, 'opencode'));
-    await writeFile(join(rootPath, relativePath), configContent, 'utf8');
 
     const session = createSession();
     const openAcp = vi.fn(async () => session);
@@ -314,8 +309,8 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       sessionId: 'happier-acp-provider',
       cwd: '/repo',
       launchEnvironment: {
-        values: { HAPPIER_OPENCODE_PROVIDER_API_KEY: 'provider-secret' },
-        unset: ['OPENCODE_CONFIG_CONTENT'],
+        values: { HAPPIER_OPENCODE_PROVIDER_API_KEY: 'provider-secret', OPENCODE_CONFIG_CONTENT: configContent },
+        unset: [],
       },
       configuration: {
         mode: { value: null, updatedAtMs: 0 },
@@ -328,42 +323,33 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       providerBinding: {
         connectionId: ProviderConnectionIdSchema.parse('pc_openrouter_work'),
         model: { id: 'gateway-model', name: 'Gateway model' },
-        materialization: {
-          v: 1,
-          kind: 'configFile',
-          rootPath,
-          relativePaths: [relativePath],
-        },
+        materialization: { v: 1, kind: 'spawnEnv' },
       },
     };
 
-    try {
-      await expect(runtime.sessions.open(request, {
-        protocols: { acp: { open: openAcp } },
-        services: { connectedAccounts: connectedAccounts.connectedAccounts },
-      } as unknown as AgentSessionRuntimeContext)).resolves.toMatchObject({
-        send: session.send,
-      });
+    await expect(runtime.sessions.open(request, {
+      protocols: { acp: { open: openAcp } },
+      services: { connectedAccounts: connectedAccounts.connectedAccounts },
+    } as unknown as AgentSessionRuntimeContext)).resolves.toMatchObject({
+      send: session.send,
+    });
 
-      expect(openAcp).toHaveBeenCalledWith(
-        expect.objectContaining({
-          launchEnvironment: {
-            values: {
-              HAPPIER_OPENCODE_PROVIDER_API_KEY: 'provider-secret',
-              OPENCODE_CONFIG_CONTENT: configContent,
-            },
-            unset: [],
+    expect(openAcp).toHaveBeenCalledWith(
+      expect.objectContaining({
+        launchEnvironment: {
+          values: {
+            HAPPIER_OPENCODE_PROVIDER_API_KEY: 'provider-secret',
+            OPENCODE_CONFIG_CONTENT: configContent,
           },
-        }),
-        expect.any(Object),
-      );
-      expect(openOpenCodeServerSession).not.toHaveBeenCalled();
-      expect(connectedAccounts.connectedAccounts.watch).not.toHaveBeenCalled();
-      expect(connectedAccounts.connectedAccounts.getBinding).not.toHaveBeenCalled();
-      expect(connectedAccounts.connectedAccounts.materialize).not.toHaveBeenCalled();
-    } finally {
-      await rm(rootPath, { recursive: true, force: true });
-    }
+          unset: [],
+        },
+      }),
+      expect.any(Object),
+    );
+    expect(openOpenCodeServerSession).not.toHaveBeenCalled();
+    expect(connectedAccounts.connectedAccounts.watch).not.toHaveBeenCalled();
+    expect(connectedAccounts.connectedAccounts.getBinding).not.toHaveBeenCalled();
+    expect(connectedAccounts.connectedAccounts.materialize).not.toHaveBeenCalled();
   });
 
   it('materializes a direct OpenAI purpose before ACP open with the exact binding and signal', async () => {
@@ -1071,8 +1057,7 @@ describe('createOpenCodeAgentRuntime server dispatch', () => {
       model: { id: 'openai/gpt-5.1', name: 'GPT-5.1' },
       materialization: {
         v: 1 as const,
-        kind: 'engineConfig' as const,
-        engineConfig: { provider: 'openai' },
+        kind: 'spawnEnv' as const,
       },
     };
 

@@ -176,7 +176,7 @@ export const OPENCODE_PLUGIN = definePlugin({
             suppressConnectedServiceIds: [...OPEN_CODE_CONNECTED_ACCOUNT_SERVICE_IDS],
             ownedEnvKeys: [...OPENCODE_PROVIDER_OWNED_ENV_KEYS],
           },
-          materialization: 'configFile',
+          materialization: 'spawnEnv',
           applyPolicy: 'restart_session',
           supportsFreeformModelIds: true,
           supportsReasoningEffort: true,

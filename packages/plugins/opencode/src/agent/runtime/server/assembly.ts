@@ -112,7 +112,7 @@ async function resolveOpenCodeServer(params: Readonly<{
   directory: string;
   endpoint: OpenCodeServerEndpoint;
   env?: Readonly<Record<string, string>>;
-  providerConfigPart?: OpenCodeConfigPart;
+  hasProviderBinding: boolean;
   configParts?: readonly OpenCodeConfigPart[];
   permissionMode?: string | null;
   workspaceWrites?: NonNullable<AgentSessionOpenRequest['configuration']>['workspaceWrites'];
@@ -127,7 +127,7 @@ async function resolveOpenCodeServer(params: Readonly<{
     if (params.requestAuthRequested) {
       throw new Error('OpenCode request authentication requires a managed server');
     }
-    if (params.providerConfigPart !== undefined) {
+    if (params.hasProviderBinding) {
       throw new Error('OpenCode Provider binding requires a managed server');
     }
     if (
@@ -170,10 +170,7 @@ async function resolveOpenCodeServer(params: Readonly<{
     ...(params.permissionMode === undefined
       ? {}
       : { permissionMode: params.permissionMode }),
-    configParts: [
-      ...(params.providerConfigPart === undefined ? [] : [params.providerConfigPart]),
-      ...(params.configParts ?? []),
-    ],
+    configParts: params.configParts,
   });
   const managedService = await params.ctx.managedServices.supervise(
     spec,
@@ -249,7 +246,7 @@ export async function createOpenCodeServerRuntimeAssembly(
   let managedServiceObservation: Disposable | null = null;
   let disposed = false;
   try {
-    const providerConfigPart = await readOpenCodeProviderConfigPart(params.request);
+    const providerConfigPart = readOpenCodeProviderConfigPart(params.request.providerBinding, params.env);
     const launchValues: Readonly<Record<string, unknown>> = {
       ...(params.ctx.config?.values ?? {}),
       ...(params.env ?? {}),
@@ -268,7 +265,7 @@ export async function createOpenCodeServerRuntimeAssembly(
       directory: params.directory,
       endpoint: params.endpoint,
       env: params.env,
-      providerConfigPart,
+      hasProviderBinding: params.request.providerBinding !== undefined,
       configParts: [
         ...(params.configParts ?? []),
         ...(noTools ? [{ default_agent: noToolsAgentId,

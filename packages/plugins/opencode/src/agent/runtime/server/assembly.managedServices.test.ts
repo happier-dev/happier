@@ -1,11 +1,11 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHappierMcpToolNamingResolver } from '../../../../../../../apps/cli/src/mcp/runtime/projectMcpToolNames';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 
 import { buildOpenCodeSessionMcpProjection } from './mcpRegistration.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -860,7 +860,6 @@ describe('OpenCode server managed-service assembly', () => {
   });
 
   it.each(['openai-chat', 'openai-responses'] as const)('loads the produced Muse gateway family through the generic %s Provider launch', async protocol => {
-    const rootPath = await mkdtemp(join(tmpdir(), 'happier-opencode-provider-'));
     const requests: Array<{ path: string; authorization: string | undefined; body: Record<string, unknown> }> = [];
     const gateway = createServer(async (request, response) => {
       let bytes = '';
@@ -898,13 +897,8 @@ describe('OpenCode server managed-service assembly', () => {
         runtimeCredentialTransport: transport, compatibilityFingerprint: 'pcf1:muse-gateway-fixture' },
       credential: { kind: 'apiKey', transport, value: 'fixture-downstream-bearer' },
     });
-    if (output.kind !== 'configFile') throw new Error('Expected OpenCode private config');
-    for (const file of output.files) {
-      const path = join(rootPath, file.relativePath);
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, file.utf8, 'utf8');
-    }
-    const configContent = output.files[0]!.utf8;
+    if (output.kind !== 'spawnEnv') throw new Error('Expected OpenCode prepared environment');
+    const env = Object.fromEntries(output.env.flatMap(({ name, value }) => value === null ? [] : [[name, value]]));
 
     const ctx = createContextFixture({
       managedServerBaseUrl: 'http://127.0.0.1:49199',
@@ -916,10 +910,7 @@ describe('OpenCode server managed-service assembly', () => {
         directory: '/repo',
         happierSessionId: 'happy-session-provider',
         endpoint: { mode: 'managed-spawn' },
-        env: {
-          ...Object.fromEntries(output.env.map(row => [row.name, row.value ?? ''])),
-          OPENCODE_CONFIG_CONTENT: '{"provider":{"ambient":{}}}',
-        },
+        env,
         request: {
           kind: 'create',
           sessionId: 'happy-session-provider',
@@ -927,22 +918,14 @@ describe('OpenCode server managed-service assembly', () => {
           providerBinding: {
             connectionId,
             model,
-            materialization: {
-              v: 1,
-              kind: 'configFile',
-              rootPath,
-              relativePaths: output.files.map(file => file.relativePath),
-            },
+            materialization: { v: 1, kind: 'spawnEnv' },
           },
         },
       });
 
       const superviseSpec = vi.mocked(ctx.managedServices.supervise).mock.calls[0]?.[0];
       const launchEnv = superviseSpec?.mode.kind === 'spawn' ? superviseSpec.mode.launch.env : undefined;
-      expect(JSON.parse(launchEnv?.OPENCODE_CONFIG_CONTENT ?? '{}')).toEqual({
-        ...JSON.parse(configContent),
-        provider: { ambient: {}, ...JSON.parse(configContent).provider },
-      });
+      expect(launchEnv?.OPENCODE_CONFIG_CONTENT).toBe(env.OPENCODE_CONFIG_CONTENT);
       expect(launchEnv?.HAPPIER_OPENCODE_PROVIDER_API_KEY).toBe('fixture-downstream-bearer');
       expect(launchEnv?.OPENCODE_CONFIG_CONTENT).not.toContain('fixture-downstream-bearer');
       expect(JSON.parse(launchEnv?.OPENCODE_CONFIG_CONTENT ?? '{}')).toMatchObject({
@@ -1016,12 +999,10 @@ describe('OpenCode server managed-service assembly', () => {
     } finally {
       await assembly?.dispose();
       await new Promise<void>((resolve, reject) => gateway.close(error => error ? reject(error) : resolve()));
-      await rm(rootPath, { recursive: true, force: true });
     }
   });
 
   it.each(['same-binding', 'replaced-binding'] as const)('does not report pre-restart model history as replacement runtime evidence (%s)', async binding => {
-    const rootPath = await mkdtemp(join(tmpdir(), 'happier-opencode-rebound-'));
     const agentTargetKey = 'agent:happier.agent.opencode/opencode';
     const connectionId = ProviderConnectionIdSchema.parse('pc_restart');
     const model = { id: 'muse-spark-1.3-contributor', name: 'Contributor' };
@@ -1030,11 +1011,8 @@ describe('OpenCode server managed-service assembly', () => {
       binding: { v: 1, agentTargetKey, selection: { connectionId, model }, contributionKey: 'fixture/provider',
         endpoint: { endpointTemplateId: 'chat', protocol: 'openai-chat', normalizedUrl: 'http://127.0.0.1:49199/v1', publicHeaders: {} },
         runtimeCredentialTransport: null, compatibilityFingerprint: 'pcf1:restart' }, credential: { kind: 'none' } });
-    if (output.kind !== 'configFile') throw new Error('Expected config-file materialization');
-    for (const file of output.files) {
-      await mkdir(dirname(join(rootPath, file.relativePath)), { recursive: true });
-      await writeFile(join(rootPath, file.relativePath), file.utf8);
-    }
+    if (output.kind !== 'spawnEnv') throw new Error('Expected OpenCode prepared environment');
+    const env = Object.fromEntries(output.env.flatMap(({ name, value }) => value === null ? [] : [[name, value]]));
     const providerID = prepared.adapterBindingKey!;
     let events: ReadableStreamDefaultController<Uint8Array> | undefined;
     const snapshots: AgentSessionModelsSnapshot[] = [];
@@ -1059,12 +1037,11 @@ describe('OpenCode server managed-service assembly', () => {
     } });
     let assembly: Awaited<ReturnType<typeof createOpenCodeServerRuntimeAssembly>> | undefined;
     try {
-      assembly = await createOpenCodeServerRuntimeAssembly({ ctx, directory: '/repo', happierSessionId: 'happy-rebound',
+      assembly = await createOpenCodeServerRuntimeAssembly({ ctx, directory: '/repo', happierSessionId: 'happy-rebound', env,
         endpoint: { mode: 'managed-spawn' }, models: { bind(source) {
           snapshots.push(source.read()); return source.subscribe(snapshot => snapshots.push(snapshot));
         } }, request: { kind: 'resume', sessionId: 'happy-rebound', providerSessionId: 'oc-rebound', cwd: '/repo',
-          providerBinding: { connectionId, model, materialization: { v: 1, kind: 'configFile', rootPath,
-            relativePaths: output.files.map(file => file.relativePath) } } } });
+          providerBinding: { connectionId, model, materialization: { v: 1, kind: 'spawnEnv' } } } });
       await vi.waitFor(() => expect(events).toBeDefined());
       events!.enqueue(new TextEncoder().encode('data: {"type":"server.connected","properties":{}}\n\n'));
       await vi.waitFor(() => expect(historyReads).toBeGreaterThan(0));
@@ -1077,47 +1054,29 @@ describe('OpenCode server managed-service assembly', () => {
         } })}\n\n`));
         await vi.waitFor(() => expect(snapshots.at(-1)?.currentModelId).toBe(modelID === model.id ? model.id : `${providerID}/${modelID}`));
       }
-    } finally { await assembly?.dispose(); await rm(rootPath, { recursive: true, force: true }); }
+    } finally { await assembly?.dispose(); }
   });
 
   it('fails closed when a Provider binding cannot be applied to an external server', async () => {
-    const rootPath = await mkdtemp(join(tmpdir(), 'happier-opencode-provider-'));
-    const relativePath = 'opencode/opencode.json';
-    await mkdir(join(rootPath, 'opencode'));
-    await writeFile(join(rootPath, relativePath), '{}', 'utf8');
-
-    const ctx = createContextFixture({
-      managedServerBaseUrl: 'http://127.0.0.1:49200',
-    });
-    try {
-      await expect(createOpenCodeServerRuntimeAssembly({
-        ctx,
-        directory: '/repo',
-        happierSessionId: 'happy-session-provider-external',
-        endpoint: {
-          mode: 'external-attach',
-          baseUrl: 'http://127.0.0.1:49200',
+    const ctx = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49200' });
+    await expect(createOpenCodeServerRuntimeAssembly({
+      ctx,
+      directory: '/repo',
+      happierSessionId: 'happy-session-provider-external',
+      env: { OPENCODE_CONFIG_CONTENT: '{}' },
+      endpoint: { mode: 'external-attach', baseUrl: 'http://127.0.0.1:49200' },
+      request: {
+        kind: 'create',
+        sessionId: 'happy-session-provider-external',
+        cwd: '/repo',
+        providerBinding: {
+          connectionId: ProviderConnectionIdSchema.parse('pc_openrouter_work'),
+          model: { id: 'gateway-model', name: 'Gateway model' },
+          materialization: { v: 1, kind: 'spawnEnv' },
         },
-        request: {
-          kind: 'create',
-          sessionId: 'happy-session-provider-external',
-          cwd: '/repo',
-          providerBinding: {
-            connectionId: ProviderConnectionIdSchema.parse('pc_openrouter_work'),
-            model: { id: 'gateway-model', name: 'Gateway model' },
-            materialization: {
-              v: 1,
-              kind: 'configFile',
-              rootPath,
-              relativePaths: [relativePath],
-            },
-          },
-        },
-      })).rejects.toThrow('OpenCode Provider binding requires a managed server');
-      expect(ctx.managedServices.supervise).not.toHaveBeenCalled();
-    } finally {
-      await rm(rootPath, { recursive: true, force: true });
-    }
+      },
+    })).rejects.toThrow('OpenCode Provider binding requires a managed server');
+    expect(ctx.managedServices.supervise).not.toHaveBeenCalled();
   });
 
   it('fails closed before supervision when request-auth is pointed at an external server', async () => {

@@ -10,7 +10,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { PLUGIN_MANIFEST } from '../../manifest.js';
-import { OPENCODE_PROVIDER_BINDING_ADAPTER_V1, OPENCODE_PROVIDER_OWNED_ENV_KEYS } from './adapter.js';
+import { OPENCODE_CONFIG_CONTENT_ENV_KEY, OPENCODE_PROVIDER_BINDING_ADAPTER_V1, OPENCODE_PROVIDER_OWNED_ENV_KEYS } from './adapter.js';
 import { OPEN_CODE_CONNECTED_ACCOUNT_SERVICE_IDS } from '../auth/services/purposes.js';
 
 const connectionId = ProviderConnectionIdSchema.parse('pc_openrouter_work');
@@ -58,9 +58,15 @@ function materializeInput(
   };
 }
 
-function fileConfig(output: Awaited<ReturnType<typeof OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize>>) {
-  if (output.kind !== 'configFile') throw new Error('Expected OpenCode config-file materialization');
-  return JSON.parse(output.files[0]!.utf8) as Readonly<Record<string, unknown>>;
+function inlineConfigText(output: Awaited<ReturnType<typeof OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize>>) {
+  if (output.kind !== 'spawnEnv') throw new Error('Expected OpenCode environment materialization');
+  const content = output.env.find(({ name }) => name === OPENCODE_CONFIG_CONTENT_ENV_KEY)?.value;
+  if (typeof content !== 'string') throw new Error('Expected prepared inline config');
+  return content;
+}
+
+function inlineConfig(output: Awaited<ReturnType<typeof OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize>>) {
+  return JSON.parse(inlineConfigText(output)) as Readonly<Record<string, unknown>>;
 }
 
 describe('OpenCode provider-binding adapter V1', () => {
@@ -90,7 +96,7 @@ describe('OpenCode provider-binding adapter V1', () => {
       binding: { ...input.binding, modelSettings: { temperature: 0, maxTokens: 2048 } },
     });
     const key = input.prepared.adapterBindingKey!;
-    expect(fileConfig(output)).toMatchObject({
+    expect(inlineConfig(output)).toMatchObject({
       agent: { build: { temperature: 0 }, plan: { temperature: 0 } },
       provider: { [key]: { models: { 'vendor/model': {
         name: 'Vendor model', temperature: true, limit: { context: 0, output: 2048 },
@@ -107,9 +113,9 @@ describe('OpenCode provider-binding adapter V1', () => {
 
   it('leaves native generation defaults intact for unset settings', async () => {
     const input = materializeInput();
-    expect(fileConfig(await OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize({
+    expect(inlineConfig(await OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize({
       ...input, binding: { ...input.binding, modelSettings: { temperature: null, maxTokens: null } },
-    }))).toEqual(fileConfig(await OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize(input)));
+    }))).toEqual(inlineConfig(await OPENCODE_PROVIDER_BINDING_ADAPTER_V1.materialize(input)));
   });
 
   it('declares exact Chat/Responses support that agrees with the executable adapter', () => {
@@ -140,7 +146,7 @@ describe('OpenCode provider-binding adapter V1', () => {
         suppressConnectedServiceIds: [...OPEN_CODE_CONNECTED_ACCOUNT_SERVICE_IDS].sort(),
         ownedEnvKeys: [...OPENCODE_PROVIDER_OWNED_ENV_KEYS].sort(),
       },
-      materialization: 'configFile',
+      materialization: 'spawnEnv',
       applyPolicy: 'restart_session',
       supportsFreeformModelIds: true,
       supportsReasoningEffort: true,
@@ -271,12 +277,12 @@ describe('OpenCode provider-binding adapter V1', () => {
 
     expect({ ...output, env: [...output.env].sort((a, b) => a.name.localeCompare(b.name)) }).toMatchObject({
       v: 1,
-      kind: 'configFile',
-      env: OPENCODE_PROVIDER_OWNED_ENV_KEYS.map(name => ({ name, value: null, source: 'provider' }))
-        .sort((a, b) => a.name.localeCompare(b.name)),
-      files: [{ relativePath: 'opencode/opencode.json' }],
+      kind: 'spawnEnv',
+      env: OPENCODE_PROVIDER_OWNED_ENV_KEYS.map(name => ({
+        name, value: name === OPENCODE_CONFIG_CONTENT_ENV_KEY ? inlineConfigText(output) : null, source: 'provider',
+      })).sort((a, b) => a.name.localeCompare(b.name)),
     });
-    expect(fileConfig(output)).toEqual({
+    expect(inlineConfig(output)).toEqual({
       $schema: 'https://opencode.ai/config.json',
       enabled_providers: [bindingKey],
       model: `${bindingKey}/vendor/model`,
@@ -305,13 +311,15 @@ describe('OpenCode provider-binding adapter V1', () => {
       credential: { kind: 'apiKey', transport: bearerTransport, value: 'selected-secret' },
     }));
     expect(AgentProviderBindingMaterializationV1Schema.parse(output)).toEqual(output);
-    const configText = output.kind === 'configFile' ? output.files[0]!.utf8 : '';
-    const config = fileConfig(output);
+    const configText = inlineConfigText(output);
+    const config = inlineConfig(output);
     const bindingKey = materializeInput().prepared.adapterBindingKey!;
 
     expect([...output.env].sort((a, b) => a.name.localeCompare(b.name))).toEqual(
       OPENCODE_PROVIDER_OWNED_ENV_KEYS.map(name => ({ name,
-        value: name === 'HAPPIER_OPENCODE_PROVIDER_API_KEY' ? 'selected-secret' : null, source: 'provider',
+        value: name === OPENCODE_CONFIG_CONTENT_ENV_KEY ? configText
+          : name === 'HAPPIER_OPENCODE_PROVIDER_API_KEY' ? 'selected-secret' : null,
+        source: 'provider',
       })).sort((a, b) => a.name.localeCompare(b.name)),
     );
     expect(configText).not.toContain('selected-secret');
@@ -361,7 +369,7 @@ describe('OpenCode provider-binding adapter V1', () => {
       credential: { kind: 'apiKey', transport: rawHeaderTransport, value: 'selected-secret' },
     }));
     const bindingKey = materializeInput().prepared.adapterBindingKey!;
-    expect(fileConfig(output)).toMatchObject({
+    expect(inlineConfig(output)).toMatchObject({
       provider: {
         [bindingKey]: {
           options: { headers: { 'x-api-key': `${format === 'bearer' ? 'Bearer ' : ''}{env:HAPPIER_OPENCODE_PROVIDER_API_KEY}` } },

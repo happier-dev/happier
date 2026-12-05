@@ -1,6 +1,7 @@
 import { Readable } from 'node:stream';
 import { join } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import * as nativeProcess from '@happier-dev/cli-common/process';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { readLeasedAgentProviderBindingAdapter, readLeasedAgentProviderNativeHome } from '@/plugins/runtime/providerBindings/adapter';
@@ -12,6 +13,11 @@ import { resolveConnectedServiceMaterializedRootDir } from '@/daemon/connectedSe
 import { runAgentIsolationMemberReadinessBoundary } from '@/daemon/agentIsolation/agentIsolationEffects.testkit';
 import { authorizeResolvedProjectExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createExecutionRunNativeOperationOwner } from './executionRunNativeOperation';
+import { prepareExecutionRunProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
+import { withTempDir } from '@/testkit/fs/tempDir';
+import { OPENCODE_PROVIDER_BINDING_ADAPTER_V1, OPENCODE_PROVIDER_OWNED_ENV_KEYS } from '../../../../../packages/plugins/opencode/src/agent/providerBinding/adapter';
+import { createOpenCodeServerRuntimeAssembly } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly';
+import { createContextFixture } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
 
 it.skipIf(process.platform !== 'linux').each(['fx', 'kimi'])('keeps the admitted %s Run config and history home through preflight and ACP', async agentId => {
   const fixture = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [`happier.agent.${agentId}`] } });
@@ -92,3 +98,85 @@ it.skipIf(process.platform !== 'linux').each(['fx', 'kimi'])('keeps the admitted
     await fixture.dispose();
   }
 }, 120_000);
+
+describe('Team OpenCode child Run Provider admission', () => {
+  it.each([
+    { scenario: 'reaches placement with the selected binding', undeclared: false },
+    { scenario: 'refuses an unprepared Provider input before placement', undeclared: true },
+  ])('$scenario', async ({ undeclared }) => {
+    await withTempDir('team-opencode-child-', async cwd => {
+      const ctx = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49199' });
+      const signal = ctx.abort.signal;
+      const runId = 'team-child';
+      const agentTargetKey = 'backend:opencode:built_in';
+      const connectionId = ProviderConnectionIdSchema.parse('pc_team_child');
+      const model = { id: 'vendor/model', name: 'Team model' };
+      const normalizedUrl = 'http://127.0.0.1:39141/v1';
+      const adapter = OPENCODE_PROVIDER_BINDING_ADAPTER_V1;
+      const prepared = adapter.prepare({ v: 1, agentTargetKey, connectionId });
+      if (!prepared.adapterBindingKey) throw new Error('Expected the prepared OpenCode binding key');
+      const adapterBindingKey = prepared.adapterBindingKey;
+      const materialization = await adapter.materialize({
+        v: 1, prepared,
+        binding: { v: 1, agentTargetKey, selection: { connectionId, model }, contributionKey: null,
+          endpoint: { endpointTemplateId: 'openrouter-openai-chat', normalizedUrl, protocol: 'openai-chat', publicHeaders: {} },
+          runtimeCredentialTransport: null, compatibilityFingerprint: 'pcf1:opencode-fixture' },
+        credential: { kind: 'none' },
+      });
+      const composed = await composeProviderBindingMaterialization({ materialization, materializationBaseDir: cwd });
+      const launch = await prepareExecutionRunProviderLaunch({
+        backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
+        agentId: 'opencode', runId, happyHomeDir: cwd, featureEnabled: true,
+        prepareTeamCredentialProviderBinding: async () => ({
+          providerBinding: { source: { kind: 'team_resource', resourceId: 'team-model', resourceRevision: 1 },
+            model, upstream: { protocol: 'openai-chat', normalizedUrl, credential: 'none' },
+            materialization: composed.launchMaterialization },
+          environmentOverlay: composed.providerEnvironmentOverlay, additionalRedactionValues: [],
+          cleanup: () => composed.cleanup?.(),
+        }),
+      });
+      const requester = { kind: 'isolated' as const, separationRequired: false, accountAutomation: true,
+        requester: { serverId: 'home', accountId: 'requester', machineId: 'machine', installationId: 'installation' } };
+      let placementReached = false;
+      const owner = createExecutionRunNativeOperationOwner({
+        ingress: { signal },
+        agentIsolation: { read: () => ({ enabled: false, status: { kind: 'disabled' }, workspaceRoots: [] }) },
+        resolveRequesterIdentity: async () => { placementReached = true; return requester; },
+        providerEnvironmentKeys: OPENCODE_PROVIDER_OWNED_ENV_KEYS,
+        providerLaunch: { agentId: 'opencode', read: async () => launch },
+        machine: {
+          readMemberFolderOwner: async () => { throw new Error('Unexpected member folder lookup'); },
+          prepareNativeOperation: async () => { throw new Error('Unexpected OS preparation'); },
+        },
+      });
+      const placed = new Error('Stop before starting the native OpenCode process');
+      vi.mocked(ctx.managedServices.supervise).mockImplementationOnce(async spec => {
+        if (spec.mode.kind !== 'spawn') throw new Error('Expected owned OpenCode server');
+        const env = spec.mode.launch.env;
+        expect(JSON.parse(env?.OPENCODE_CONFIG_CONTENT ?? '{}')).toMatchObject({
+          model: `${adapterBindingKey}/${model.id}`,
+          provider: { [adapterBindingKey]: { options: { baseURL: normalizedUrl } } },
+        });
+        const operation = await owner.prepareNativeOperation(cwd, signal, runId, undeclared
+          ? { ...env, OPENCODE_AUTH_CONTENT: 'unprepared-auth' } : env);
+        expect(operation?.workingDirectory).toBe(cwd);
+        throw placed;
+      });
+      try {
+        const assembled = createOpenCodeServerRuntimeAssembly({ ctx, directory: cwd, executionRunId: runId,
+          endpoint: { mode: 'managed-spawn' }, env: launch.environment,
+          request: { kind: 'create', runId, cwd, profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' },
+            input: { text: 'Child task' }, providerBinding: launch.providerBinding } });
+        if (undeclared) {
+          await expect(assembled).rejects.toMatchObject({ code: 'credential_scope_denied' });
+        } else {
+          await expect(assembled).rejects.toBe(placed);
+        }
+        expect(placementReached).toBe(!undeclared);
+      } finally {
+        await owner.disposeNativeOperation();
+        await launch.cleanupOnExit?.();
+      }
+    });
+  });
+});
