@@ -1157,6 +1157,7 @@ export async function startDaemonSessionControlRuntime(
   params: Readonly<{
     agentIsolation?: import('@/daemon/agentIsolation/agentIsolationLaunchPolicy').HostAgentIsolationLaunchContext;
     observeSessionScopeExit?: (tracked: TrackedSession) => Promise<void>;
+    subscribeSessionHostHomeFeatures?: import('@/daemon/sessionHost/daemonSessionHost').SessionHostHomeFeaturesSource['subscribe'];
     readMachineResourcesPolicy?: import('@/processes/toolIdleTimeouts').MachineResourcesPolicyReader;
     readSpawnFailureLimits?: import('@/processes/spawnFailure/classifySpawnFailure').SpawnFailureLimitsReader;
     readDoctorResourceVitals?: Parameters<typeof startDaemonControlServer>[0]['readDoctorResourceVitals'];
@@ -2122,6 +2123,9 @@ export async function startDaemonSessionControlRuntime(
     };
   const sessionHostPlacement = createSessionHostPlacement({
     processEnv: params.processEnv,
+    ...(params.subscribeSessionHostHomeFeatures ? {
+      homeFeaturesSource: { scope: params.serverId, subscribe: params.subscribeSessionHostHomeFeatures },
+    } : {}),
     readAccountCurrentnessSource: account => params.getApiMachineForSessions()?.readSessionHostAccountCurrentnessSource(account),
     logDebug: (message, payload) => logger.debug(message, payload),
   });

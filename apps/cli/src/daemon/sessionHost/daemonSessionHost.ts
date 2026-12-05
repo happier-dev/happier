@@ -1,3 +1,4 @@
+import { publishLocalSessionHostHomeFeatures } from '@/session/transport/rpc/localSessionRpcChannel';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { ChildProcess } from 'node:child_process';
 import { createInterface } from 'node:readline';
@@ -107,6 +108,8 @@ export type DaemonSessionHost = Readonly<{
 
 export type SessionHostAccountCurrentnessSource = Omit<Parameters<typeof publishLocalSessionHostAccountCurrentness>[0], 'hostPid'>;
 
+export type SessionHostHomeFeaturesSource = Omit<Parameters<typeof publishLocalSessionHostHomeFeatures>[0], 'hostPid'>;
+
 type ReadAccountCurrentnessSource = (
   account: NonNullable<NonNullable<SessionHostAddRequest['launch']>['account']>,
 ) => SessionHostAccountCurrentnessSource | undefined;
@@ -171,10 +174,12 @@ export function createDaemonSessionHost(params: Readonly<{
   runnerLaunchOptions?: HappyCliSubprocessLaunchOptions;
   readSpawnFailureLimits?: SpawnFailureLimitsReader;
   readAccountCurrentnessSource?: ReadAccountCurrentnessSource;
+  homeFeaturesSource?: SessionHostHomeFeaturesSource;
   logDebug: (message: string, payload?: unknown) => void;
 }>): DaemonSessionHost {
   let currentHost: HostLaunch | null = null;
   const usedHosts = new WeakSet<RunningHost>();
+  const homeFeaturesStreams = new WeakMap<RunningHost, ReturnType<typeof publishLocalSessionHostHomeFeatures>>();
   type CurrentnessStream = SessionHostAccountCurrentnessSource & {
     connection: ReturnType<typeof publishLocalSessionHostAccountCurrentness>;
   };
@@ -303,6 +308,19 @@ export function createDaemonSessionHost(params: Readonly<{
         type: 'error' as const, errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
         errorMessage: `Session host PID ${host.pid} exited before it was ready`,
       } };
+    }
+    const features = params.homeFeaturesSource;
+    if (features) {
+      let stream = homeFeaturesStreams.get(host);
+      if (!stream) {
+        const opened = publishLocalSessionHostHomeFeatures({ ...features, hostPid: host.pid });
+        homeFeaturesStreams.set(host, opened);
+        void opened.closed.then(() => {
+          if (homeFeaturesStreams.get(host) === opened) homeFeaturesStreams.delete(host);
+        });
+        stream = opened;
+      }
+      await stream.admitted;
     }
     const source = protectedSource ?? (request.launch?.account ? params.readAccountCurrentnessSource?.(request.launch.account) : undefined);
     if (source) {
@@ -518,6 +536,7 @@ export function createDaemonSessionHost(params: Readonly<{
 export function createSessionHostPlacement(params: Readonly<{
   processEnv: NodeJS.ProcessEnv;
   readAccountCurrentnessSource?: ReadAccountCurrentnessSource;
+  homeFeaturesSource?: SessionHostHomeFeaturesSource;
   logDebug: (message: string, payload?: unknown) => void;
 }>): Readonly<{
   place: () => DaemonSessionHost;

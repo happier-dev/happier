@@ -1,3 +1,4 @@
+import { readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { requestOriginHeaders } from './client/requestOrigin';
@@ -480,6 +481,8 @@ export class ApiClient {
   async getServerFeaturesSnapshot(
     options?: Readonly<{ refresh?: boolean; signal?: AbortSignal }>,
   ): Promise<CliServerFeaturesSnapshot | undefined> {
+    const held = readSessionHostHomeFeatures(resolveServerHttpBaseUrl());
+    if (held) return held;
     if (options?.refresh === true) {
       const sharedRefresh = this.refreshCachedServerFeaturesSnapshot;
       if (sharedRefresh) {

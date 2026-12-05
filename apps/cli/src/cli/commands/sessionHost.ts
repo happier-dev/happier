@@ -1,3 +1,6 @@
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { configuration } from '@/configuration';
+import { createSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { observeEventLoopOperation, startEventLoopFreezeWatch } from '@/utils/diagnostics/eventLoopFreezeWatch';
 
 import type { CommandHandler } from '../commandRegistry';
@@ -19,12 +22,14 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
   // Account credentials read once per (Home, Account) for this host, checked against each add.
   const credentialHold = createSessionHostCredentialHold();
   const accountCurrentness = createSessionHostAccountCurrentness();
+  const homeFeatures = createSessionHostHomeFeatures();
   // The host leaves the daemon service cgroup once, as a runner does.
   await selfMigrateDaemonSpawnedSessionProcessOutOfDaemonServiceCgroup();
   let stopFreezeWatch: (() => void) | undefined;
   await runWithRunnerHomeTransport(async () => {
     const host = await startSessionHost({
       holdAccountCurrentness: accountCurrentness.hold,
+      holdHomeFeatures: homeFeatures.hold,
       runSessionCommand: async (argv, launch) => {
         // An unbound host parks without the Session's diagnostic sampling timer.
         stopFreezeWatch ??= startEventLoopFreezeWatch('session-host', (fields) => {
@@ -55,9 +60,10 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
           : undefined;
         const release = launch.account && credentials ? accountCurrentness.attach(launch.account, credentials) : undefined;
         try {
-          await accountCurrentness.withProtectedCustody(() =>
-            dispatchCli({ args, terminalRuntime, rawArgv: [...process.argv.slice(0, 2), ...argv],
-              ...(sessionStart ? { sessionStart } : {}) }));
+          await homeFeatures.run(configuration.activeServerId, resolveServerHttpBaseUrl(), () =>
+            accountCurrentness.withProtectedCustody(() =>
+              dispatchCli({ args, terminalRuntime, rawArgv: [...process.argv.slice(0, 2), ...argv],
+              ...(sessionStart ? { sessionStart } : {}) })));
         } finally {
           release?.();
         }

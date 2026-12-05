@@ -142,6 +142,7 @@ export function createSessionSyncPendingInputServerContractController(options: R
     token: string;
     timeoutMs?: number;
     fetchImpl?: typeof fetch;
+    readHomeFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
 }>) {
     const timeoutMs = options.timeoutMs ?? 6_000;
     const fetchImpl = options.fetchImpl ?? fetch;
@@ -172,7 +173,8 @@ export function createSessionSyncPendingInputServerContractController(options: R
             return answer(probe, INDETERMINATE);
         }
         try {
-            const snapshot = await observeServerFeaturesSnapshot({
+            const published = options.readHomeFeaturesSnapshot?.();
+            const snapshot = published ?? await observeServerFeaturesSnapshot({
                 serverUrl: options.serverUrl,
                 token: options.token,
                 projection: 'public',
@@ -182,7 +184,7 @@ export function createSessionSyncPendingInputServerContractController(options: R
             if (!isCurrent(attempt) || probe.socket.connected !== true) {
                 return answer(probe, INDETERMINATE);
             }
-            attempt.serverFeaturesSnapshot = snapshot;
+            if (!published) attempt.serverFeaturesSnapshot = snapshot;
             if (
                 snapshot.status === 'error'
                 && (snapshot.httpStatus === 401 || snapshot.httpStatus === 403)
@@ -204,7 +206,9 @@ export function createSessionSyncPendingInputServerContractController(options: R
     return {
         /** Reuse the exact connection's Home observation for Session Action policy. */
         getServerFeaturesSnapshot(): CliServerFeaturesSnapshot | undefined {
-            return active?.socket.connected === true ? active.serverFeaturesSnapshot : undefined;
+            return active?.socket.connected === true
+                ? options.readHomeFeaturesSnapshot?.() ?? active.serverFeaturesSnapshot
+                : undefined;
         },
         resolve(probe: EpochProbe): Promise<SessionSyncPendingInputServerContractResult> {
             if (!probe.machineId?.trim() || probe.socket.connected !== true) {
@@ -221,6 +225,7 @@ export function createSessionSyncPendingInputServerContractController(options: R
                 socket: probe.socket,
                 promise: null,
             };
+            active = attempt;
             const promise = run(probe, attempt).then((result) => {
                 if (
                     active === attempt
@@ -233,7 +238,6 @@ export function createSessionSyncPendingInputServerContractController(options: R
                 return result;
             });
             attempt.promise = promise;
-            active = attempt;
             return promise;
         },
         invalidate(probe?: Readonly<{

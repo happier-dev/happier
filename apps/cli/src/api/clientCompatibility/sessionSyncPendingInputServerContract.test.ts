@@ -118,6 +118,29 @@ describe('Session server capability detection', () => {
         });
     });
 
+    it('reads the bound Home feature owner on a connected Session and follows its changes without HTTP', async () => {
+        const before = { status: 'ready' as const, features: FeaturesResponseSchema.parse(currentFeatures({
+            runtimeActivity: { protocolVersion: 2 },
+            pendingInput: { protocolVersion: 1 },
+        })) };
+        const after = { status: 'ready' as const, features: FeaturesResponseSchema.parse(currentFeatures({})) };
+        let observed = before;
+        const fetchImpl = vi.fn<typeof fetch>(async () => jsonResponse(currentFeatures({})));
+        const controller = createSessionSyncPendingInputServerContractController({
+            serverUrl: 'https://server.example', token: 'token', fetchImpl,
+            readHomeFeaturesSnapshot: () => observed,
+        });
+        const socket = createSocket();
+        await expect(controller.resolve({ sessionConnectionEpoch: 1, socket, machineId: 'machine' }))
+            .resolves.toMatchObject({ runtimeActivity: 'v2', pendingInput: 'v1' });
+        expect(controller.getServerFeaturesSnapshot()).toBe(before);
+        observed = after;
+        expect(controller.getServerFeaturesSnapshot()).toBe(after);
+        expect(fetchImpl).not.toHaveBeenCalled();
+        socket.connected = false;
+        expect(controller.getServerFeaturesSnapshot()).toBeUndefined();
+    });
+
     it('uses one header-safe features request and never negotiates through socket ping', async () => {
         const socket = createSocket();
         const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(currentFeatures({

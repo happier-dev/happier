@@ -1,3 +1,4 @@
+import { projectSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { rejectUnavailableSessionInputV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { resolveConnectedAccountStatusConsentContext } from './connectedServices/consent/connectedAccountStatusConsent';
 import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
@@ -986,6 +987,7 @@ export async function startDaemon(
     const serverFeaturesSnapshotStore = createServerUrlServerFeaturesSnapshotStore({
       serverUrl: readDaemonHomeServerHttpBaseUrl,
       token: credentials.token,
+      signal: homeTransportCancellation.signal,
       onAuthenticatedReady: async (features) => {
         await applyDaemonHomeDescriptorRefresh({
           features,
@@ -2791,6 +2793,26 @@ export async function startDaemon(
       materializeSessionProcessEnvironment,
     } = await startDaemonSessionControlRuntime({
       acquireServiceExportForward,
+      subscribeSessionHostHomeFeatures: (listener, retire) => {
+        const signal = homeTransportCancellation.signal;
+        if (signal.aborted) {
+          retire();
+          return () => {};
+        }
+        let sent: ReturnType<typeof projectSessionHostHomeFeatures> | undefined;
+        const unsubscribe = serverFeaturesSnapshotStore.subscribe(snapshot => {
+          const projected = projectSessionHostHomeFeatures(snapshot);
+          if (!isDeepStrictEqual(sent, projected)) {
+            sent = projected;
+            listener(projected);
+          }
+        });
+        signal.addEventListener('abort', retire, { once: true });
+        return () => {
+          signal.removeEventListener('abort', retire);
+          unsubscribe();
+        };
+      },
       listActionFormConnectedAccountOptions: connectedAccountPurposeBindingRuntime.listActionFormConnectedAccountOptions,
       agentIsolation,
       observeSessionScopeExit: async tracked => {
@@ -4663,6 +4685,7 @@ export async function startDaemon(
           await connectedServiceQuotaRuntime?.flushInBandQuotaPersistence(0);
           await flushProviderAccountUsagePersistence(0);
         },
+        onHomeGovernanceChanged: refreshServerFeaturesAndBrowserRouteOwners,
         reconcileConnectedServicesProjection: reconcileConnectedServicesProjectionForPluginConsumers,
         subscribeConnectedAccountInvalidations:
           connectedAccountPurposeBindingRuntime.subscribeInvalidations,

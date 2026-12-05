@@ -4,7 +4,8 @@ import { resolveQualifiedConnectedAccountAtomicV4Negotiation } from '@/api/clien
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { createRequesterConnectedAccountPurposeBindingRuntime } from '@/daemon/connectedServices/purposeBindings/createRequesterConnectedAccountPurposeBindingRuntime';
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
-import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readServerFeaturesSnapshotForRead } from '@/features/serverFeaturesSnapshotStore';
 import type { PluginReloadController, PluginRuntimeRegistryLease } from './reload/controller';
 import { pluginReloadController } from './reload/singleton';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from './reload/runtimeLease';
@@ -68,11 +69,11 @@ export async function resolveAccountExecutionRuntime(input: AccountExecutionRunt
             subscribe: pluginReloadController.subscribe,
         };
         // This Account's own Home: the containing host's snapshot, else an authenticated read with this Account's token.
-        const readHomeFeatures = async () => input.resolveServerFeaturesSnapshot ? await input.resolveServerFeaturesSnapshot()
-            : await fetchServerFeaturesSnapshot({ serverUrl: authority.serverUrl, token: authority.credentials.token,
-                ...(input.signal ? { signal: input.signal } : {}) });
-        let qualifiedSupport: Promise<ReturnType<typeof resolveQualifiedConnectedAccountAtomicV4Negotiation>> | undefined;
-        const resolveQualifiedSupport = () => qualifiedSupport ??= readHomeFeatures().then(resolveQualifiedConnectedAccountAtomicV4Negotiation);
+        const readHomeFeatures = () => readServerFeaturesSnapshotForRead({
+            serverUrl: authority.serverUrl, token: authority.credentials.token,
+            signal: input.signal, readOwner: input.resolveServerFeaturesSnapshot,
+        });
+        const resolveQualifiedSupport = async () => resolveQualifiedConnectedAccountAtomicV4Negotiation(await readHomeFeatures());
         // Child Actions derive their own purpose demand at admission. Composing
         // these local services must not depend on the parent's declarations.
         const purposeRuntime = operationContext && accountId ? (() => {

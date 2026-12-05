@@ -1,4 +1,8 @@
+import { isDeepStrictEqual } from 'node:util';
+import { readSessionHostHomeFeatures } from './sessionHostHomeFeatures';
+
 import {
+  fetchServerFeaturesSnapshot,
   refreshServerFeaturesSnapshot,
   type CliServerFeaturesSnapshot,
 } from './serverFeaturesClient';
@@ -27,7 +31,26 @@ export type ServerFeaturesSnapshotStore = Readonly<{
   /** True only while the current parsed Home capability is actively indexing. */
   isRefreshTransitionActive(): boolean;
   refresh(): Promise<CliServerFeaturesSnapshot | undefined>;
+  subscribe(listener: (snapshot: CliServerFeaturesSnapshot | undefined) => void): () => void;
 }>;
+
+/** A finite Account consumer borrows its already bound Home owner before cold discovery. */
+export async function readServerFeaturesSnapshotForRead(params: Readonly<{
+  serverUrl: string;
+  token: string;
+  signal?: AbortSignal;
+  readOwner?: () => CliServerFeaturesSnapshot | undefined | Promise<CliServerFeaturesSnapshot | undefined>;
+}>): Promise<CliServerFeaturesSnapshot | undefined> {
+  params.signal?.throwIfAborted();
+  const owned = await params.readOwner?.();
+  params.signal?.throwIfAborted();
+  // A retired or unready installed owner fails closed. Only a genuinely
+  // standalone invocation discovers its own bound Home.
+  if (params.readOwner) return owned;
+  const host = readSessionHostHomeFeatures(params.serverUrl);
+  if (host) return host;
+  return await fetchServerFeaturesSnapshot({ serverUrl: params.serverUrl, token: params.token, signal: params.signal });
+}
 
 /** Session-control reads share the daemon source and its lifecycle refresh owner. */
 export async function readServerFeaturesSnapshot(
@@ -46,20 +69,32 @@ export function createServerFeaturesSnapshotStore(params: {
     features: Extract<CliServerFeaturesSnapshot, { status: 'ready' }>['features'],
   ) => Promise<void> | void;
   onError?: (error: unknown) => void;
+  signal?: AbortSignal;
 }): ServerFeaturesSnapshotStore {
   let cached: CliServerFeaturesSnapshot | undefined;
   let inFlight: Promise<CliServerFeaturesSnapshot | undefined> | null = null;
+  const listeners = new Set<(snapshot: CliServerFeaturesSnapshot | undefined) => void>();
+  const retire = () => {
+    cached = undefined;
+    for (const listener of listeners) listener(undefined);
+    listeners.clear();
+  };
+  params.signal?.addEventListener('abort', retire, { once: true });
 
   const refresh = (): Promise<CliServerFeaturesSnapshot | undefined> => {
+    if (params.signal?.aborted) return Promise.resolve(undefined);
     if (inFlight) return inFlight;
     inFlight = (async () => {
       try {
         const next = await params.fetchSnapshot();
+        if (params.signal?.aborted) return undefined;
         if (next.status === 'ready' && next.provenance === 'authenticated') {
           await params.onAuthenticatedReady?.(next.features);
         }
-        if (next.status === 'ready' || cached === undefined) {
+        if (params.signal?.aborted) return undefined;
+        if ((next.status === 'ready' || cached === undefined) && !isDeepStrictEqual(cached, next)) {
           cached = next;
+          for (const listener of listeners) listener(next);
         }
         return cached;
       } catch (error) {
@@ -77,6 +112,12 @@ export function createServerFeaturesSnapshotStore(params: {
     isRefreshTransitionActive: () => cached?.status === 'ready'
       && cached.features.capabilities.homeSearch?.reason === 'indexing',
     refresh,
+    subscribe(listener) {
+      listener(cached);
+      if (params.signal?.aborted) return () => {};
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
   };
 }
 
@@ -93,6 +134,7 @@ export function createServerUrlServerFeaturesSnapshotStore(params: {
     features: Extract<CliServerFeaturesSnapshot, { status: 'ready' }>['features'],
   ) => Promise<void> | void;
   onError?: (error: unknown) => void;
+  signal?: AbortSignal;
 }): ServerFeaturesSnapshotStore {
   return createServerFeaturesSnapshotStore({
     fetchSnapshot: () =>
@@ -100,8 +142,10 @@ export function createServerUrlServerFeaturesSnapshotStore(params: {
         serverUrl: typeof params.serverUrl === 'function' ? params.serverUrl() : params.serverUrl,
         ...(params.token ? { token: params.token } : {}),
         ...(typeof params.timeoutMs === 'number' ? { timeoutMs: params.timeoutMs } : {}),
+        signal: params.signal,
       }),
     ...(params.onError ? { onError: params.onError } : {}),
+    signal: params.signal,
     ...(params.onAuthenticatedReady ? { onAuthenticatedReady: params.onAuthenticatedReady } : {}),
   });
 }

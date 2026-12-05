@@ -83,6 +83,14 @@ describe('createServerFeaturesSnapshotStore', () => {
     expect(onAuthenticatedReady).toHaveBeenCalledWith(READY_ENABLED.features);
   });
 
+  it('keeps the canonical projection identity during an equal authenticated refresh', async () => {
+    const fetchSnapshot = vi.fn(async () => ready({ localServices: { enabled: true } }));
+    const store = createServerFeaturesSnapshotStore({ fetchSnapshot });
+    const first = await store.refresh();
+    expect(await store.refresh()).toBe(first);
+    expect(store.getSnapshot()).toBe(first);
+  });
+
   it('reflects a server-disabled ready snapshot (fail-closed source of truth)', async () => {
     const store = createServerFeaturesSnapshotStore({
       fetchSnapshot: async () => READY_DISABLED,

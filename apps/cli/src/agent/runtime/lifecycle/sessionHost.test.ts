@@ -15,8 +15,8 @@ const testHome = vi.hoisted(() => {
 
 import { runBackendSessionCliCommand } from '@/cli/runBackendSessionCliCommand';
 
-import { addLocalSessionHostSession, endLocalSessionHostSession, publishLocalSessionHostAccountCurrentness } from '@/session/transport/rpc/localSessionRpcChannel';
-import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
+import { addLocalSessionHostSession, endLocalSessionHostSession, publishLocalSessionHostAccountCurrentness, publishLocalSessionHostHomeFeatures } from '@/session/transport/rpc/localSessionRpcChannel';
+import { FeaturesResponseSchema, PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { createRunnerAgentSessionBootstrapAuthorization } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
@@ -30,6 +30,7 @@ import { onHostedSessionHandover } from './hostedSessionScope';
 import { bindHostedSessionStop, registerRunnerTerminationHandlers } from './runnerTerminationHandlers';
 import { startSessionHost, type SessionHost } from './sessionHost';
 import { createSessionHostAccountCurrentness } from './sessionHostAccountCurrentness';
+import { createSessionHostHomeFeatures, readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { readAccountEncryptionCurrentnessForRead, readObservedAccountEncryptionCurrentnessWitness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
@@ -70,6 +71,7 @@ describe('session host', () => {
     trustedCallerPid = process.pid,
     preloadSessionRunner?: () => Promise<unknown>,
     holdAccountCurrentness?: Parameters<typeof startSessionHost>[0]['holdAccountCurrentness'],
+    holdHomeFeatures?: Parameters<typeof startSessionHost>[0]['holdHomeFeatures'],
   ): Promise<SessionHost> {
     const own = await captureProcessBirthWitness(process.pid);
     hostProcess = new EventEmitter();
@@ -78,6 +80,7 @@ describe('session host', () => {
       runSessionCommand,
       preloadSessionRunner,
       holdAccountCurrentness,
+      holdHomeFeatures,
       readTrustedCaller: async () => own && { ...own, pid: trustedCallerPid },
       process: hostProcess,
       exit: hostExit,
@@ -372,6 +375,49 @@ describe('session host', () => {
         releaseSecond?.();
       }
     });
+  });
+
+  it('reads Home capability changes from the daemon and withdraws them when it disconnects', async () => {
+    const held = createSessionHostHomeFeatures();
+    const origin = 'https://bound-home.example.test';
+    const retired = deferred();
+    await startHost(async () => {}, process.pid, undefined, undefined, (scope, signal) => {
+      signal.addEventListener('abort', retired.resolve, { once: true });
+      return held.hold(scope, signal);
+    });
+    const ready = (version: number) => FeaturesResponseSchema.parse({
+      features: {},
+      capabilities: { session: { pendingInput: { protocolVersion: version } } },
+    });
+    let update: ((features: ReturnType<typeof ready>) => void) | undefined;
+    const connection = publishLocalSessionHostHomeFeatures({
+      hostPid: process.pid,
+      scope: configuration.activeServerId,
+      subscribe(listener) {
+        update = listener;
+        listener(ready(1));
+        return () => { update = undefined; };
+      },
+    });
+    try {
+      await expect(connection.admitted).resolves.toBe(true);
+      await held.run(configuration.activeServerId, origin, async () => {
+        const version = () => {
+          const snapshot = readSessionHostHomeFeatures(origin);
+          return snapshot?.status === 'ready'
+            ? snapshot.features.capabilities.session.pendingInput?.protocolVersion : undefined;
+        };
+        expect(version()).toBe(1);
+        expect(readSessionHostHomeFeatures('https://other-home.example.test')).toBeUndefined();
+        update?.(ready(2));
+        await expect.poll(version).toBe(2);
+        connection.release();
+        await retired.promise;
+        expect(version()).toBeUndefined();
+      });
+    } finally {
+      connection.release();
+    }
   });
 
   it('refuses Account witness publication from a peer other than the owning daemon', async () => {

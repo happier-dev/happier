@@ -376,7 +376,7 @@ import type { AgentProviderCatalogObservationService } from '@/providers/probe/a
 import type { DaemonToServerEvents, ServerToDaemonEvents } from './machine/socketTypes';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { SessionPendingActivationCoalescedHintV1Schema } from '@happier-dev/protocol/sessions/board/changeHint';
-import { isMachineProjectionChangeKindV1, readAuthoritativeSessionDeletionChangeV1, readSessionTranscriptChangeHintV1, readSessionTranscriptRevisedV1, readSessionFollowSourceChangedV1, readSessionFollowReceiverAvailabilityChangedV1, readSessionUsageLimitWaitChangedV1, readSessionMemoryInputsChangedV1, readSessionMemoryPushedFactsV1, TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
+import { isMachineProjectionChangeKindV1, readAuthoritativeSessionDeletionChangeV1, readSessionTranscriptChangeHintV1, readSessionTranscriptRevisedV1, readSessionFollowSourceChangedV1, readSessionFollowReceiverAvailabilityChangedV1, readSessionUsageLimitWaitChangedV1, readSessionMemoryInputsChangedV1, readSessionMemoryPushedFactsV1, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAM_CREDENTIAL_MATERIAL_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import {
     registerMachineRpcHandlers,
     type MachineRpcHandlerDeps,
@@ -640,6 +640,7 @@ export type ApiMachineClientLifecycleDependencies = Readonly<{
     /** Pure read of the incumbent daemon feature store; projection pages never refresh it. */
     getServerFeaturesSnapshot?: () => Awaited<ReturnType<typeof fetchServerFeaturesSnapshot>> | undefined;
     resolveServerFeaturesSnapshot?: () => Promise<Awaited<ReturnType<typeof fetchServerFeaturesSnapshot>> | undefined>;
+    onHomeGovernanceChanged?: () => Promise<void>;
     /** Existing authenticated connection projection; never fetch or infer Home per input frame. */
     resolveCurrentServerIdentityId?: () => string | null;
     /** Application address of the daemon's resolved authenticated Home, separate from its transport listener. */
@@ -1891,6 +1892,7 @@ export class ApiMachineClient {
             createSessionSyncPendingInputServerContractController({
                 get serverUrl() { return readMachineRuntimeServerHttpBaseUrl(); },
                 token: this.token,
+                readHomeFeaturesSnapshot: this.lifecycleDependencies.getServerFeaturesSnapshot,
             });
         const rpcTransportConfig = this.machine.encryptionMode === 'plain'
             ? { encryptionMode: 'plain' as const }
@@ -8087,6 +8089,10 @@ export class ApiMachineClient {
                         ...(onlyPluginScopedChange ? { pluginIds: webhookAdmissionPluginIds } : {}),
                         ...(machinePresenceOccurrences.length ? { machinePresenceOccurrences } : {}),
                     });
+                }
+                if (changes.some(change => change.kind === 'account'
+                    && change.entityId === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1)) {
+                    await this.lifecycleDependencies.onHomeGovernanceChanged?.();
                 }
                 if (reason !== 'live'
                     || hasWebhookAdmissionChange || hasTeamChange) {

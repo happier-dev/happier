@@ -258,6 +258,7 @@ export function createDaemonMachineBootstrapRuntime(
     getServerFeaturesSnapshot?: BootstrapRuntime['getServerFeaturesSnapshot'];
     resolvePeerMediationTrustRoots?: () => readonly DirectRouteGrantTrustRoot[];
     refreshServerFeaturesSnapshot?: ApiMachineClientLifecycleDependencies['resolveServerFeaturesSnapshot'];
+    onHomeGovernanceChanged?: ApiMachineClientLifecycleDependencies['onHomeGovernanceChanged'];
     liveStreamCaptureRegistry?: MachineLiveStreamCaptureRegistry;
     readActiveLiveStreamControlLease?: (leaseInput: Readonly<{
       streamId: string;
@@ -577,6 +578,8 @@ export function createDaemonMachineBootstrapRuntime(
             ...(workspaceRuntime?.readProjectFiniteLoad
               ? { readProjectFiniteLoad: workspaceRuntime.readProjectFiniteLoad }
               : {}),
+            getServerFeaturesSnapshot: params.getServerFeaturesSnapshot,
+            onHomeGovernanceChanged: params.onHomeGovernanceChanged,
             ...(params.refreshServerFeaturesSnapshot || params.getServerFeaturesSnapshot
               ? {
                   resolveServerFeaturesSnapshot: async () => {

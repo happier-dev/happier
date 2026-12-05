@@ -1,3 +1,4 @@
+import { readSessionHostHomeFeatures } from '@/features/sessionHostHomeFeatures';
 import { Socket } from 'socket.io-client';
 import { applyCliActionAutomationUpdateV1, reconnectCliActionAutomationsV1 } from '@/api/actionAutomations';
 
@@ -117,6 +118,7 @@ export function initializeSessionClientConnection(
     const serverContractController = createSessionSyncPendingInputServerContractController({
         serverUrl: params.transport.serverUrl,
         token: params.token,
+        readHomeFeaturesSnapshot: () => readSessionHostHomeFeatures(params.transport.serverUrl),
     });
     const invalidateSessionConnection = async (): Promise<void> => {
         publisherReadinessAbortController?.abort();

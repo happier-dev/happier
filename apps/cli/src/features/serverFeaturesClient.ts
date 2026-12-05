@@ -1,3 +1,4 @@
+import { readSessionHostHomeFeatures } from './sessionHostHomeFeatures';
 import { readRetryLaterHints, type RetryLaterHints } from '@happier-dev/connection-supervisor';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import type { FeaturesResponse as ServerFeatures } from '@happier-dev/protocol';
@@ -210,6 +211,9 @@ export async function fetchServerFeaturesSnapshot(
     return await requestServerFeaturesSnapshot(params);
   }
 
+  params.signal?.throwIfAborted();
+  const held = readSessionHostHomeFeatures(params.serverUrl);
+  if (held) return held;
   const key = normalizeBaseUrl(params.serverUrl);
   const cached = publicCache.get(key);
   if (cached?.kind === 'success' && publicCache.isFresh(cached)) return cached.value;
