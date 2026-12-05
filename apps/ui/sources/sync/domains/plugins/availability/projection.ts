@@ -191,18 +191,18 @@ export function retirePluginAccountAvailabilityProjection(pluginIds: readonly st
  * accidentally pass a local server id or machine choice into currentness.
  */
 export function useActivePluginAccountAvailabilityReader(pluginId?: string,
-    options?: Readonly<{ enabled?: boolean; observeOnly?: boolean }>): PluginAccountAvailabilityReader | null {
+    options?: Readonly<{ enabled?: boolean; observeOnly?: boolean; exact?: boolean }>): PluginAccountAvailabilityReader | null {
     return usePluginAccountAvailabilityReader(undefined, pluginId, options);
 }
 
 /** Explicit readers retain native scope-mismatch admission instead of borrowing the focused Account. */
 export function usePluginAccountAvailabilityReader(requestedScope: ServerAccountScope | null | undefined, pluginId?: string,
-    options?: Readonly<{ enabled?: boolean; observeOnly?: boolean }>): PluginAccountAvailabilityReader | null {
+    options?: Readonly<{ enabled?: boolean; observeOnly?: boolean; exact?: boolean }>): PluginAccountAvailabilityReader | null {
     const activeScope = useActiveServerAccountScope();
     const scope = requestedScope === undefined ? activeScope : requestedScope;
     const readSnapshot = React.useCallback(() => readerStore.getObservationSnapshot(pluginId), [pluginId]);
     const enabled = options?.enabled !== false;
-    usePluginAccountAvailabilityDemand(scope, enabled && options?.observeOnly !== true);
+    usePluginAccountAvailabilityDemand(scope, enabled && options?.observeOnly !== true, options?.exact ? pluginId : undefined);
     const subscribe = React.useCallback((listener: () => void) => {
         if (!enabled) return noAvailabilitySubscription();
         if (scope && pluginId !== undefined) {
@@ -237,12 +237,12 @@ function useAvailabilityScopeRetirement(accountId: string | null, serverId: stri
 }
 
 /** Only a presented reader of the active Account starts its existing Availability queue. */
-export function usePluginAccountAvailabilityDemand(scope: ServerAccountScope | null, enabled: boolean): void {
+export function usePluginAccountAvailabilityDemand(scope: ServerAccountScope | null, enabled: boolean, pluginId?: string): void {
     const lifetime = useActiveServerAccountScopeLifetime(enabled && scope !== null);
     const matchesScope = scope !== null && lifetime !== null && areServerAccountScopesEqual(scope, lifetime.scope);
     React.useEffect(() => {
-        if (matchesScope && lifetime?.isCurrent()) return sync?.acquirePluginAccountAvailability?.(lifetime);
-    }, [lifetime, matchesScope]);
+        if (matchesScope && lifetime?.isCurrent()) return sync?.acquirePluginAccountAvailability?.(lifetime, pluginId);
+    }, [lifetime, matchesScope, pluginId]);
 }
 
 /** Descriptive App/UI consumers do not subscribe to transport observation revisions. */
@@ -314,7 +314,7 @@ export function usePluginAccountUiProjectionInputs(scope: ServerAccountScope | n
 export function useActivePluginAccountAvailabilityReleaseClassifier(pluginId?: string, enabled = true): (
     materialization: PluginMachineMaterializationV1,
 ) => PluginAccountAvailabilityReleaseClassificationV1 {
-    const reader = useActivePluginAccountAvailabilityReader(pluginId, { enabled });
+    const reader = useActivePluginAccountAvailabilityReader(pluginId, { enabled, exact: true });
     return reader?.classifyRelease ?? classifyUnavailablePluginRelease;
 }
 

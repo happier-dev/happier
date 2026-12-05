@@ -146,6 +146,39 @@ afterEach(() => {
 });
 
 describe('row-level Account Availability refresh', () => {
+    it('serves a cold origin lookup by plugin id and keeps complete discovery separate', async () => {
+        const home = createFakeHome({ machines: 686, plugins: 12 });
+        const hydrator = createHydrator(home);
+        const pluginId = home.pluginIds[0]!;
+        const unrelatedId = home.pluginIds[1]!;
+        const reader = readPluginAccountAvailability(scope);
+        const demand = { pluginIds: [pluginId], onlyPending: true };
+
+        await refreshPluginAccountAvailabilityProjection(hydrator, demand);
+        expect(home.served).toMatchObject({ fullMaterializationReads: 0, materializationRows: 686, intentListReads: 0, intentReads: 1 });
+        expect(reader.readMaterializations(pluginId)).toMatchObject({ kind: 'available' });
+        expect(reader.readMaterializations(unrelatedId)).toEqual({ kind: 'unavailable', code: 'account_availability_not_loaded' });
+        expect(reader.readInstalledPlugins()).toMatchObject({ completeness: 'incomplete' });
+        expect(reader.readCurrentAccountEnablement(unrelatedId)).toBeNull();
+        expect(reader.readCurrentAccountExecution(unrelatedId)).toEqual({ kind: 'unavailable', code: 'account_availability_not_loaded' });
+        expect(reader.readCurrentAccountExecutionCandidatePluginIds?.({ family: 'machineProvisioners' }))
+            .toEqual({ kind: 'unavailable', code: 'account_availability_not_loaded' });
+        const scopedBytes = home.served.bytes;
+
+        await refreshPluginAccountAvailabilityProjection(hydrator, demand);
+        expect(home.served.bytes).toBe(scopedBytes);
+        const change = home.changePlugin(pluginId, home.machineIds[0]!, home.machineIds[1]!);
+        hydrator.invalidate([change]);
+        await refreshPluginAccountAvailabilityProjection(hydrator, demand);
+        expect(publishedFacts().materializations).toHaveLength(685);
+
+        home.resetCounts();
+        await refreshPluginAccountAvailabilityProjection(hydrator);
+        expect(home.served).toMatchObject({ fullMaterializationReads: 1, materializationRows: 8231, intentListReads: 1 });
+        expect(reader.readInstalledPlugins()).toMatchObject({ completeness: 'complete' });
+        expect(reader.readMaterializations(unrelatedId)).toMatchObject({ kind: 'available' });
+    });
+
     it('reuses the accepted Machine census during an intent outage, then reads changed rows on push', async () => {
         const home = createFakeHome({ machines: 370, plugins: 2 });
         const hydrator = createHydrator(home);

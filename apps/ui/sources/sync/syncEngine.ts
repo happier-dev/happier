@@ -1641,6 +1641,8 @@ class Sync {
     private automationRunTraversalTokensByAutomationId = new Map<string, number>();
     private accountPetsSync: ViewDemandSync;
     private pluginAvailabilitySync: ViewDemandSync;
+    private readonly pluginAvailabilityPresenters = new Map<symbol, string | undefined>();
+    private pluginAvailabilityFullReads = 0;
     private readonly pluginAvailabilityProjectionHydrator =
         createActivePluginAccountAvailabilityProjectionHydrator();
     private activityAccumulator: ActivityUpdateAccumulator;
@@ -1951,7 +1953,12 @@ class Sync {
             this.accountPetsSync = new ViewDemandSync(this.fetchAccountPets, { pause, backoff, shouldRetry });
             this.pluginAvailabilitySync = new ViewDemandSync(async () => {
                 if (!await this.awaitBootstrapForegroundAcquisition() || !this.pluginAvailabilitySync.hasDemand()) return;
-                await refreshPluginAccountAvailabilityProjection(this.pluginAvailabilityProjectionHydrator, true);
+                const plugins = new Set(this.pluginAvailabilityPresenters.values());
+                const complete = this.pluginAvailabilityFullReads > 0 || plugins.delete(undefined);
+                await refreshPluginAccountAvailabilityProjection(this.pluginAvailabilityProjectionHydrator, {
+                    onlyPending: true,
+                    ...(complete ? {} : { pluginIds: [...plugins].filter(pluginId => pluginId !== undefined) }),
+                });
             }, { pause, backoff, shouldRetry });
 
             this.activityAccumulator = new ActivityUpdateAccumulator(
@@ -4840,16 +4847,29 @@ class Sync {
         await this.fetchSessionListForCatchUp(unreadable, unreadable);
     };
 
-    /** A mounted presenter borrows the Account's complete report while it uses it. */
-    public acquirePluginAccountAvailability = (lifetime: ServerAccountScopeLifetime): (() => void) | undefined => {
+    /** A mounted presenter borrows the report for the plugin it presents, or the full discovery report. */
+    public acquirePluginAccountAvailability = (lifetime: ServerAccountScopeLifetime, pluginId?: string): (() => void) | undefined => {
         if (!lifetime.isCurrent()) return;
+        const knownDemand = [...this.pluginAvailabilityPresenters.values()].includes(pluginId);
+        const hadDemand = this.pluginAvailabilitySync.hasDemand();
+        const presenter = Symbol();
+        this.pluginAvailabilityPresenters.set(presenter, pluginId);
         const release = this.pluginAvailabilitySync.acquire();
-        const retirement = lifetime.onRetire(release);
-        return () => { retirement.dispose(); release(); };
+        if (hadDemand && !knownDemand) this.pluginAvailabilitySync.invalidate();
+        const withdraw = () => {
+            this.pluginAvailabilityPresenters.delete(presenter);
+            release();
+        };
+        const retirement = lifetime.onRetire(withdraw);
+        return () => { retirement.dispose(); withdraw(); };
     };
 
-    /** Imperative consumers borrow the same read without invalidating a current report. */
-    public ensurePluginAccountAvailability = (signal?: AbortSignal): Promise<void> => this.pluginAvailabilitySync.read(signal);
+    /** Imperative complete reads borrow the same queue as presented reads. */
+    public ensurePluginAccountAvailability = async (signal?: AbortSignal): Promise<void> => {
+        this.pluginAvailabilityFullReads += 1;
+        try { await this.pluginAvailabilitySync.read(signal); }
+        finally { this.pluginAvailabilityFullReads -= 1; }
+    };
 
     /** Join the existing Availability queue after an authenticated declaration claim. */
     public refreshPluginAccountAvailability = async (pluginIds?: readonly string[]): Promise<void> => {

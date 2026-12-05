@@ -579,7 +579,7 @@ export type PluginAccountAvailabilityReader = Readonly<{
     classifyRelease: (
         materialization: PluginMachineMaterializationV1,
     ) => PluginAccountAvailabilityReleaseClassificationV1;
-    readMaterializations: () => PluginMachineMaterializationAdmission;
+    readMaterializations: (pluginId?: string) => PluginMachineMaterializationAdmission;
     /** Descriptive installation census, independent of enabled Account intent. */
     readInstalledPlugins: () => PluginAccountInstalledPluginsAdmission;
     /**
@@ -592,6 +592,8 @@ export type PluginAccountAvailabilityReader = Readonly<{
 
 /** Cursor-free declaration inputs. Observation time is not a declaration revision. */
 export type PluginAccountUiProjectionInputs = Readonly<{
+    /** Exact results are usable, while a general discovery consumer still owes a census. */
+    namedInventoryOnly?: true;
     /** Failed initial acquisition is unknown, not a confirmed empty inventory. */
     unavailableReasonCode?: PluginAccountAvailabilityInitialFailure['code'];
     materializations: readonly PluginMachineMaterializationV1[];
@@ -613,7 +615,7 @@ export type PluginAccountAvailabilityReaderStore = Readonly<{
         /**
          * The snapshot is a complete row-level read of only these plugins
          * (every current Account Machine, filtered to them). It replaces their
-         * rows in the held complete projection and keeps every other plugin's.
+         * rows and keeps every other plugin's last-known facts.
          */
         pluginIds?: readonly string[];
     }>) => PluginAccountAvailabilityStoredProjection | null;
@@ -646,6 +648,7 @@ export type PluginAccountAvailabilityStoredProjection = Readonly<{
     snapshot: PluginAccountAvailabilitySnapshot;
     /** No complete intent census has yet established omitted plugin identities. */
     intentCensusIncomplete?: boolean;
+    namedInventoryOnly?: true;
     /**
      * Plugins whose last refresh failed. Their last-confirmed facts remain
      * readable and current (AVD-07); this is refresh status only.
@@ -865,8 +868,8 @@ function compareMaterializationRows(left: PluginMachineMaterializationV1, right:
 }
 
 /**
- * Merges a complete row-level read of `pluginIds` into the held complete
- * inventory. The read lists every current Account Machine (filtered to those
+ * Merges a complete row-level read of `pluginIds` into the held inventory.
+ * The read lists every current Account Machine (filtered to those
  * plugins), so a held Machine it omits has left the Account inventory, exactly
  * as a complete read would show. Other plugins' rows are kept as last-good;
  * their own Availability hints replace them.
@@ -880,13 +883,11 @@ function mergeNamedPluginInventory(
     materializations: readonly PluginMachineMaterializationV1[];
     releases: readonly PluginReleaseFactsV1[];
 }> {
-    if (!previous || previous.inventoryComplete === false || incoming.inventoryComplete === false) {
-        throw new Error('Plugin Availability row-level read needs a complete projection to merge into.');
-    }
+    if (incoming.inventoryComplete === false) throw new Error('Plugin Availability row-level read needs complete Machine coverage.');
     const machineKey = (entry: PluginMachineMaterializationSnapshotV1) => `${entry.serverIdentityId}\0${entry.machineId}`;
     const incomingByMachine = new Map(incoming.snapshots.map(entry => [machineKey(entry), entry] as const));
     const snapshots: PluginMachineMaterializationSnapshotV1[] = [];
-    for (const held of previous.snapshots) {
+    for (const held of previous?.snapshots ?? []) {
         const named = incomingByMachine.get(machineKey(held));
         if (!named) continue;
         incomingByMachine.delete(machineKey(held));
@@ -902,9 +903,11 @@ function mergeNamedPluginInventory(
             materializations: Object.freeze(added.materializations.filter(row => pluginIds.has(row.pluginId))) }));
     }
     const materializations = snapshots.flatMap(entry => entry.materializations);
-    const releases = [...(previous.releases ?? []).filter(release => !pluginIds.has(release.ref.pluginId)),
+    const portableRows = indexAvailabilityRows(materializations.filter(row => row.portableRelease), row => row.pluginId);
+    const releases = [...(previous?.releases ?? []).filter(release => !pluginIds.has(release.ref.pluginId)),
         ...(incoming.releases ?? []).filter(release => pluginIds.has(release.ref.pluginId))]
-        .filter(release => materializations.some(row => isExactPluginMachineMaterializationReleaseCorrespondenceV1(row, release)));
+        .filter(release => portableRows.get(release.ref.pluginId)?.some(row =>
+            isExactPluginMachineMaterializationReleaseCorrespondenceV1(row, release)));
     return Object.freeze({ snapshots, materializations, releases });
 }
 
@@ -947,6 +950,10 @@ function readProjectionForScope(
     return state && areServerAccountScopesEqual(state.scope, scope)
         ? state.snapshot
         : null;
+}
+
+function awaitsNamedInventory(state: AvailabilityProjectionState | null, pluginId: string): boolean {
+    return state?.namedInventoryOnly === true && !state.intentReadsByPluginId.has(pluginId);
 }
 
 // Both unavailable answers carry only their reason. Keep them stable across
@@ -1218,6 +1225,7 @@ function readCurrentReleaseAdmission(
     if (!snapshot) {
         return Object.freeze({ kind: 'unavailable', code: 'account_availability_scope_mismatch' });
     }
+    if (awaitsNamedInventory(state, pluginId)) return MATERIALIZATION_ADMISSION_NOT_LOADED;
     const projections = state.intentReadsByPluginId.get(pluginId) ?? [];
     if (projections.length === 0) {
         return Object.freeze({ kind: 'unavailable', code: 'artifact_not_current' });
@@ -1533,7 +1541,7 @@ function readCurrentNonPortableUiSnapshot(
     pluginId: string,
 ): PluginAccountAvailabilitySnapshot | null {
     const snapshot = readProjectionForScope(state, scope);
-    if (!snapshot || state?.retiredPluginIds?.includes(pluginId)) return null;
+    if (!snapshot || state?.retiredPluginIds?.includes(pluginId) || awaitsNamedInventory(state, pluginId)) return null;
     const intents = state!.intentReadsByPluginId.get(pluginId) ?? [];
     if (intents.length > 1 || intents.some(entry => entry.response.intent
         && (entry.response.intent.pluginId !== pluginId
@@ -1627,6 +1635,7 @@ function readAccountExecutionSelection(
     if (!snapshot) return Object.freeze({ kind: 'unavailable', code: state
         ? 'account_availability_scope_mismatch' : 'account_availability_not_loaded' });
     if (state?.retiredPluginIds?.includes(pluginId)) return Object.freeze({ kind: 'unavailable', code: 'plugin_account_execution_unavailable' });
+    if (awaitsNamedInventory(state, pluginId)) return MATERIALIZATION_ADMISSION_NOT_LOADED;
     const reads = state!.intentReadsByPluginId.get(pluginId) ?? [];
     if (reads.length > 1) return Object.freeze({ kind: 'unavailable', code: 'plugin_release_unavailable' });
     const bundles = state!.bundledUiByPluginId.get(pluginId) ?? [];
@@ -2047,6 +2056,7 @@ type AvailabilityObservation = Readonly<{
     value: Readonly<{
         scope: ServerAccountScope;
         inventoryComplete: boolean;
+        namedInventoryOnly: boolean;
         intentCensusIncomplete: boolean;
         retired: boolean;
         accountDeclarations: readonly (Pick<Extract<PluginAccountExecutionSelectionV1, { kind: 'available' }>,
@@ -2164,6 +2174,7 @@ function deriveAvailabilityObservations(state: AvailabilityProjectionState,
         }
     });
     const empty = observe(Object.freeze({ scope: state.scope, inventoryComplete: snapshot.inventoryComplete !== false,
+        namedInventoryOnly: state.namedInventoryOnly === true,
         intentCensusIncomplete: state.intentCensusIncomplete === true,
         retired: false, accountDeclarations: Object.freeze([]), intentReads: Object.freeze([]), materializations: Object.freeze([]),
         releases: Object.freeze([]), machines, machineMaterializations: Object.freeze([]) }), previous?.empty);
@@ -2493,7 +2504,8 @@ function createBoundReader(input: Readonly<{
     };
     const readCurrentAccountIntent = (pluginId: string): PluginAccountPluginIntentV1 | null | undefined => {
         const state = input.readState();
-        if (!state || !readProjectionForScope(state, input.scope) || state.retiredPluginIds?.includes(pluginId)) return undefined;
+        if (!state || !readProjectionForScope(state, input.scope) || state.retiredPluginIds?.includes(pluginId)
+            || awaitsNamedInventory(state, pluginId)) return undefined;
         const reads = state.intentReadsByPluginId.get(pluginId) ?? [];
         if (reads.length > 1 || (reads.length === 0 && state.intentCensusIncomplete)) return undefined;
         return reads[0]?.response.intent ?? null;
@@ -2607,6 +2619,7 @@ function createBoundReader(input: Readonly<{
             const state = input.readState();
             if (!readProjectionForScope(state, input.scope)) return input.readInitialFailure() ?? { kind: 'unavailable',
                 code: state ? 'account_availability_scope_mismatch' : 'account_availability_not_loaded' };
+            if (state?.namedInventoryOnly) return MATERIALIZATION_ADMISSION_NOT_LOADED;
             const candidates = readAccountExecutionSelections(state, input.scope, input.hostBundledUi ?? [], true)
                 .filter(selection => (selection.manifest.contributes[family]?.length ?? 0) > 0
                     // First paint empties contribution families; the bundle's demand index names the ones it has.
@@ -2619,6 +2632,7 @@ function createBoundReader(input: Readonly<{
             const state = input.readState();
             if (!readProjectionForScope(state, input.scope)) return input.readInitialFailure() ?? { kind: 'unavailable',
                 code: state ? 'account_availability_scope_mismatch' : 'account_availability_not_loaded' };
+            if (state?.namedInventoryOnly) return MATERIALIZATION_ADMISSION_NOT_LOADED;
             const candidates = readAccountExecutionSelections(input.readState(), input.scope, input.hostBundledUi ?? [], true)
                 .filter(selection => (selection.manifest.contributes[family]?.length ?? 0) > 0
                     // First paint empties contribution families; the bundle's demand index names the ones it has.
@@ -2691,8 +2705,13 @@ function createBoundReader(input: Readonly<{
             input.scope,
             materialization,
         ),
-        readMaterializations: () => input.readDerivedProjection()?.materializations
-            ?? readMaterializationAdmission(input.readState(), input.scope),
+        readMaterializations: (pluginId) => {
+            const state = input.readState();
+            if (pluginId !== undefined && readProjectionForScope(state, input.scope) && awaitsNamedInventory(state, pluginId)) {
+                return MATERIALIZATION_ADMISSION_NOT_LOADED;
+            }
+            return input.readDerivedProjection()?.materializations ?? readMaterializationAdmission(state, input.scope);
+        },
         readInstalledPlugins: () => input.readDerivedProjection()?.installed
             ?? readInstalledPluginsAdmission(input.readState(), input.scope),
         subscribe: input.subscribe,
@@ -2802,10 +2821,11 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
             loadHostBundledUi = undefined;
         }
         const sameScope = state !== null && areServerAccountScopesEqual(state.scope, next.scope);
+        const sameCoverage = sameScope && state!.namedInventoryOnly === next.namedInventoryOnly;
         const sameIntentReads = sameScope && state!.snapshot.intentReads === next.snapshot.intentReads;
         const sameRetirements = sameScope && sameStrictJsonValue(state!.retiredPluginIds ?? [], next.retiredPluginIds ?? []);
         if (declarationBodies && !areServerAccountScopesEqual(declarationBodies.scope, next.scope)) declarationBodies = null;
-        if (sameScope && state!.snapshot.availabilityCursor === next.snapshot.availabilityCursor
+        if (sameCoverage && state!.snapshot.availabilityCursor === next.snapshot.availabilityCursor
             && state!.intentCensusIncomplete === next.intentCensusIncomplete
             && state!.snapshot.inventoryComplete === next.snapshot.inventoryComplete
             && sameIntentReads
@@ -2826,7 +2846,7 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
         const admitted = retainIfEqual(sameScope ? derived?.materializations : undefined,
             readMaterializationAdmission(nextState, nextState.scope));
         // Machine facts and the census cursor publish independently of Account UI declarations.
-        const accountUi = derived && sameIntentReads && sameRetirements && state!.bundledUiByPluginId === bundledUiByPluginId
+        const accountUi = derived && sameCoverage && sameIntentReads && sameRetirements && state!.bundledUiByPluginId === bundledUiByPluginId
             ? derived.accountUi
             : deriveAccountUiProjection({ scope: nextState.scope, hostBundledUi }, nextState, sameScope ? derived?.accountUi : undefined);
         const nextProjection = {
@@ -2850,8 +2870,9 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
             && previousInputs.installedPlugins === installedPlugins && previousInputs.accountUiProjection === accountUiProjection
             && previousInputs.reportedMachines === reportedMachines
             && state!.snapshot.inventoryComplete === nextState.snapshot.inventoryComplete
-            && sameRetirements
-            ? previousInputs : Object.freeze({ materializations, installedPlugins, reportedMachines, accountUiProjection });
+            && sameCoverage && sameRetirements
+            ? previousInputs : Object.freeze({ materializations, installedPlugins, reportedMachines, accountUiProjection,
+                ...(next.namedInventoryOnly ? { namedInventoryOnly: true as const } : {}) });
         const nextDerived = Object.freeze({ ...nextProjection, uiInputs });
         state = nextState;
         const initialFailure = initialReadiness.getSnapshot();
@@ -3050,6 +3071,7 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
         replace: (input) => {
             const previous = state;
             const canMerge = previous !== null && areServerAccountScopesEqual(previous.scope, input.scope);
+            const namedInventoryOnly = input.pluginIds !== undefined && (!canMerge || previous.namedInventoryOnly === true);
             const incoming = snapshotPluginAccountAvailabilitySnapshot(input.snapshot, canMerge ? previous.snapshot : undefined);
             const replacedMachineKeys = new Set(incoming.snapshots.map((entry) => `${entry.serverIdentityId}\0${entry.machineId}`));
             const retainedSnapshots = canMerge && incoming.inventoryComplete === false
@@ -3095,11 +3117,13 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
             }
             const changed = publish(Object.freeze({
                 scope: Object.freeze({ ...input.scope }),
+                ...(namedInventoryOnly ? { namedInventoryOnly: true as const } : {}),
                 intentCensusIncomplete: input.intentCensusIncomplete === true && (!canMerge || previous.intentCensusIncomplete === true),
                 retiredPluginIds: canMerge ? previous.retiredPluginIds?.filter(pluginId => !replacedPluginIds.has(pluginId)) : [],
                 stalePluginIds: Object.freeze([...stalePluginIds].sort(compareCodeUnits)),
                 snapshot: Object.freeze({
                     ...incoming,
+                    inventoryComplete: input.pluginIds ? canMerge && previous.snapshot.inventoryComplete !== false : incoming.inventoryComplete !== false,
                     availabilityCursor: Math.max(
                         incoming.availabilityCursor,
                         ...incoming.intentReads.map((entry) => entry.response.availabilityCursor),
@@ -3139,6 +3163,7 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
             publish(Object.freeze({
                 scope: state.scope,
                 intentCensusIncomplete: state.intentCensusIncomplete,
+                ...(state.namedInventoryOnly ? { namedInventoryOnly: true as const } : {}),
                 snapshot: Object.freeze({ ...state.snapshot, intentReads: Object.freeze(intentReads) }),
                 stalePluginIds: Object.freeze(state.stalePluginIds.filter((pluginId) => !retired.has(pluginId))),
                 retiredPluginIds: Object.freeze([...new Set([...(state.retiredPluginIds ?? []), ...pluginIds])]),

@@ -59,8 +59,8 @@ export type ActivePluginAccountAvailabilityRefresh = Readonly<{
     terminalFailure?: PluginAvailabilityResponseFailure;
     /**
      * Present on a row-level read: the snapshot holds only these plugins'
-     * facts (every current Account Machine, filtered to them) and must be
-     * merged into the held complete projection. Absent means a complete read.
+     * facts (every current Account Machine, filtered to them). Absent means
+     * a complete read.
      */
     pluginIds?: readonly string[];
 }>;
@@ -76,11 +76,11 @@ export type ActivePluginAccountAvailabilityProjectionHydrator = Readonly<{
     reset: () => void;
     /**
      * Reads current facts with explicit census failures, or null after scope
-     * retirement. Only plugins named by Availability hints are read row-level,
-     * and only when the caller holds a complete projection to merge them into;
-     * every other refresh is a complete read.
+     * retirement. Exact consumers name their plugins. A complete discovery
+     * consumer gets the full inventory, then applies named changes to it.
      */
     refresh: (options?: Readonly<{
+        pluginIds?: readonly string[];
         canMergePlugins?: (scope: ServerAccountScope) => boolean;
         onlyPending?: boolean;
     }>) => Promise<ActivePluginAccountAvailabilityRefresh | null>;
@@ -196,6 +196,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
     // still gets its own complete read afterwards.
     let fullRefreshRequests = 1;
     let fullRefreshesSatisfied = 0;
+    const namedRefreshesSatisfied = new Map<string, number>();
     // An intent census retry continues the last full acquisition. An
     // Availability change, a new full request or scope retirement starts over.
     let materializationsForIntentRetry: Readonly<{
@@ -205,6 +206,7 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
 
     const requireFullRefresh = (): void => {
         fullRefreshRequests += 1;
+        namedRefreshesSatisfied.clear();
         materializationsForIntentRetry = null;
     };
 
@@ -366,29 +368,33 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
     };
 
     const refresh = async (options?: Readonly<{
+        pluginIds?: readonly string[];
         canMergePlugins?: (scope: ServerAccountScope) => boolean;
         onlyPending?: boolean;
     }>): Promise<ActivePluginAccountAvailabilityRefresh | null> => {
         const lifetime = dependencies.captureLifetime();
         if (!lifetime || !lifetime.isCurrent()) return null;
         ensureScope(lifetime.scope);
-        if (options?.onlyPending && fullRefreshesSatisfied >= fullRefreshRequests && pendingPluginIds.size === 0
-            && materializationsForIntentRetry === null && options.canMergePlugins?.(lifetime.scope)) return null;
+        const namedDemand = options?.pluginIds;
+        const hasCurrentFullInventory = fullRefreshesSatisfied >= fullRefreshRequests && options?.canMergePlugins?.(lifetime.scope) === true;
+        const requestedPlugins = namedDemand?.filter(pluginId => pendingPluginIds.has(pluginId)
+            || (!hasCurrentFullInventory && namedRefreshesSatisfied.get(pluginId) !== fullRefreshRequests));
+        if (requestedPlugins?.length === 0) return null;
+        if (options?.onlyPending && !namedDemand && hasCurrentFullInventory && pendingPluginIds.size === 0
+            && materializationsForIntentRetry === null) return null;
         const serverSnapshot = dependencies.getServerSnapshot();
         if (serverSnapshot.serverId !== lifetime.scope.serverId) return null;
         const epoch = ++requestEpoch;
         const fullRequestsAtStart = fullRefreshRequests;
-        const takenPluginIds = [...pendingPluginIds].sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
-        pendingPluginIds = new Set<string>();
+        const takenPluginIds = [...new Set(requestedPlugins ?? pendingPluginIds)].sort();
+        for (const pluginId of takenPluginIds) pendingPluginIds.delete(pluginId);
         let materializations = materializationsForIntentRetry
             && sameServerSnapshot(materializationsForIntentRetry.serverSnapshot, serverSnapshot)
             ? materializationsForIntentRetry.result : null;
-        // Only hint-named plugins are read row-level, and only into a held
-        // complete projection. Structural, unknown and gap requests (and any
-        // refresh without named plugins) acquire the whole Account inventory.
-        const rowLevel = materializations === null && takenPluginIds.length > 0
-            && fullRefreshesSatisfied >= fullRequestsAtStart
-            && options?.canMergePlugins?.(lifetime.scope) === true;
+        // Exact consumers never enumerate other plugins. Complete discovery can
+        // apply named hints when it still holds a complete inventory.
+        const rowLevel = namedDemand !== undefined || (materializations === null && takenPluginIds.length > 0
+            && hasCurrentFullInventory);
         let returned = false;
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
@@ -408,11 +414,16 @@ export function createActivePluginAccountAvailabilityProjectionHydrator(
                     namedIntentOutcomes!);
                 if (named === null) return null;
                 if (named !== 'incomplete') {
+                    for (const { pluginId } of named.snapshot.intentReads) {
+                        knownPluginIds.add(pluginId);
+                        namedRefreshesSatisfied.set(pluginId, fullRequestsAtStart);
+                    }
                     // Failed plugins stay named for the Sync owner's retry.
                     for (const pluginId of named.failedPluginIds) pendingPluginIds.add(pluginId);
                     returned = true;
                     return named;
                 }
+                if (namedDemand) throw new Error('Named Plugin Availability inventory is incomplete.');
                 // An omitted Machine cannot be merged row-level: read everything.
             }
 

@@ -37,11 +37,11 @@ export function PluginSurfaceProjectionDemand(props: Readonly<{
 }>): React.ReactElement {
     const active = useLayoutPresentationActive();
     const presented = props.enabled !== false && active;
+    const selectedOrigin = props.pluginId !== undefined && props.presents !== 'allInstallations';
     const availability = usePluginAccountAvailabilityReader(props.accountScope, props.pluginId, {
-        enabled: presented, observeOnly: props.observeInventoryOnly === true,
+        enabled: presented, observeOnly: props.observeInventoryOnly === true, exact: selectedOrigin,
     });
     const installed = presented ? availability?.readInstalledPlugins() : null;
-    const selectedOrigin = props.pluginId !== undefined && props.presents !== 'allInstallations';
     // A surface presenting registry sources reads every Machine the registry wait is on, also one no installation names.
     const readsRegistrySources = props.sections?.some(section => REGISTRY_SOURCE_PROJECTION_SECTIONS.includes(section as never)) === true;
     const owingRegistrySources = useAppShellPluginUiProjection(value => value.registrySourcesPendingTargets ?? NO_TARGETS,
@@ -51,7 +51,7 @@ export function PluginSurfaceProjectionDemand(props: Readonly<{
     const retainedTargets = React.useRef<readonly (readonly [string, MachineAdministrationTargetV1])[] | undefined>(undefined);
     const targets = React.useMemo(() => {
         const targets = new Map<string, MachineAdministrationTargetV1>();
-        if (presented && !selectedOrigin && installed?.kind === 'available') {
+        if (presented && installed?.kind === 'available') {
             for (const plugin of installed.plugins) {
                 if (props.pluginId !== undefined && plugin.pluginId !== props.pluginId) continue;
                 for (const installation of plugin.installations) {
@@ -71,7 +71,7 @@ export function PluginSurfaceProjectionDemand(props: Readonly<{
         }
         retainedTargets.current = retainDeep(retainedTargets.current, [...targets.entries()]);
         return retainedTargets.current;
-    }, [installed, owingRegistrySources, presented, props.accountScope?.serverId, props.pluginId, props.presents, readsRegistrySources, selectedOrigin]);
+    }, [installed, owingRegistrySources, presented, props.accountScope?.serverId, props.pluginId, props.presents, readsRegistrySources]);
     const sections = props.sections ?? (props.pluginId !== undefined ? pluginUiSections(props.pluginId) : PLUGIN_UI_SECTIONS);
     const hosted = useHostedDemands(targets, `presentation:${JSON.stringify(sections)}`);
     // Share a selection demand only between surfaces that asked for the same context.

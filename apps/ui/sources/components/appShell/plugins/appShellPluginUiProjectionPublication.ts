@@ -736,7 +736,8 @@ export function createAppShellPluginUiProjectionPublication(): AppShellPluginUiP
             unionMembers = members;
             membersByMachineId = new Map(members.map(member => [member.machineId, member]));
         }
-        const accountCensusPending = accountLifetime !== null && availabilityInputs === null;
+        const accountCensusPending = accountLifetime !== null
+            && (availabilityInputs === null || availabilityInputs.namedInventoryOnly === true);
         const projectionUnion = settleAppShellProjectionAvailability(union.publish(members, selections),
             availabilityInputs?.unavailableReasonCode, previous.projectionUnion, accountCensusPending);
         const accountUiProjection = sources.hostBundledUiEnabled ? availabilityInputs?.accountUiProjection ?? null : null;

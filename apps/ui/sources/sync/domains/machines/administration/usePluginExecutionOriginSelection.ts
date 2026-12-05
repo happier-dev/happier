@@ -232,7 +232,7 @@ type FreshPluginExecutionOriginParams = Readonly<{
 
 /** Invocation-time candidates over the same Availability and raw machine owners. */
 export function readFreshPluginMachineExecutionOriginCandidates(params: FreshPluginExecutionOriginParams): readonly PluginExecutionOriginCandidateV1[] {
-    const admission = params.reader?.readMaterializations();
+    const admission = params.reader?.readMaterializations(params.pluginId);
     const materializationCandidates = admission?.kind === 'available'
         ? readPluginMachineMaterializations(admission.materializations, params.pluginId).map((materialization) => {
             const release = params.classifyRelease(materialization);
@@ -261,7 +261,7 @@ function readFreshPluginExecutionOriginInputs(params: FreshPluginExecutionOrigin
     const state = storage.getState();
     const scope = getActiveServerAccountScope();
     return [lifetime, settingsScope, state.settingsScope, state.settings.machineAdministrationTargetsLocalV1,
-        params.pluginId, params.origin, params.reader, params.reader?.readMaterializations(), params.reader?.readInstalledPlugins(),
+        params.pluginId, params.origin, params.reader, params.reader?.readMaterializations(params.pluginId), params.reader?.readInstalledPlugins(),
         params.classifyRelease, params.sourceCandidates, params.machineRejections, params.declaredDefaultOrigins,
         params.autoPick, params.renderedVersion, params.contextualTarget, scope, captureServerProfileScopeResolver(),
         executionOriginMachineSnapshotPublication.readAutomaticOrigin(params.pluginId, captureActiveServerAccountScopeLifetime()),
@@ -285,7 +285,7 @@ function matchesContextualInstallation(target: PluginExecutionOriginContextualTa
 /** Invocation-time closure over the current Availability and raw machine owners. */
 export function resolveFreshPluginMachineExecutionOrigin(params: FreshPluginExecutionOriginParams): FreshPluginMachineExecutionOriginV1 | null {
     const candidates = readFreshPluginMachineExecutionOriginCandidates(params);
-    const admission = params.reader?.readMaterializations();
+    const admission = params.reader?.readMaterializations(params.pluginId);
     const state = resolvePluginMachineExecutionOriginState({ pluginId: params.pluginId, storedOrigin: params.origin,
         automaticOrigin: executionOriginMachineSnapshotPublication.readAutomaticOrigin(params.pluginId, captureActiveServerAccountScopeLifetime()),
         storedTarget: params.storedTarget, homeServerIdentityId: getServerProfileById(getActiveServerAccountScope()?.serverId ?? '')?.serverIdentityId,
@@ -362,11 +362,11 @@ export function usePluginMachineExecutionOriginSelection(params: Readonly<{
     contextualTarget?: PluginExecutionOriginContextualTarget | null;
 }>): PluginMachineExecutionOriginSelectionV1 {
     const enabled = params.enabled !== false;
-    const reader = useActivePluginAccountAvailabilityReader(params.pluginId, { enabled });
+    const reader = useActivePluginAccountAvailabilityReader(params.pluginId, { enabled, exact: true });
     const availabilityRevision = reader?.getObservationSnapshot(params.pluginId) ?? null;
     const materializationAdmission = React.useMemo(
-        () => enabled ? reader?.readMaterializations() ?? null : null,
-        [enabled, reader, availabilityRevision],
+        () => enabled ? reader?.readMaterializations(params.pluginId) ?? null : null,
+        [enabled, reader, params.pluginId, availabilityRevision],
     );
     const availabilityNotLoaded = enabled && (reader === null || (materializationAdmission?.kind === 'unavailable'
         && materializationAdmission.code === 'account_availability_not_loaded'));
