@@ -8,12 +8,16 @@ import { ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/man
 import { projectManagedMachinePresetForRecipientV1, transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createManagedPresetHydrator } from './presetHydration';
 
 async function withCustody(mode: 'plain' | 'e2ee', run: (fixture: Readonly<{
     hydrator: ReturnType<typeof createManagedPresetHydrator>;
     preset: ReturnType<typeof ManagedMachinePresetV1Schema.parse>;
     refuseCurrentness: (reason: 'unauthorized' | 'different-key') => void;
+    holdCurrentness: () => Promise<void>;
+    currentnessReads: () => number;
 }>) => Promise<void>) {
     const app = fastify();
     const accountId = 'preset-owner';
@@ -25,7 +29,9 @@ async function withCustody(mode: 'plain' | 'e2ee', run: (fixture: Readonly<{
         provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
         encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret }, credentialProvenance: 'stored_session' as const };
     let refusal: 'unauthorized' | 'different-key' | undefined;
+    let currentnessReads = 0;
     app.get('/v1/account/encryption/currentness', async (_request, reply) => {
+        currentnessReads++;
         if (refusal === 'unauthorized') return reply.code(401).send({ error: 'unauthorized' });
         return { mode: 'e2ee', version: 1, settingsVersion: 1, signingKeyFingerprint: null,
             contentKeyFingerprint: refusal === 'different-key' ? `aemk1_${'A'.repeat(43)}` : fingerprint, updatedAt: 1 };
@@ -42,11 +48,31 @@ async function withCustody(mode: 'plain' | 'e2ee', run: (fixture: Readonly<{
     const preset = sealed ? ManagedMachinePresetV1Schema.parse({ ...plain, ...sealed, contentEncryptionMode: 'e2ee' }) : plain;
     // HTTP is the boundary; Account currentness, encryption and custody remain real.
     const restore = installAxiosFastifyAdapter({ app, origin: serverUrl });
+    let channel: Awaited<ReturnType<typeof createRequesterCurrentnessSocketHarness>> | undefined;
+    let holder: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness> | undefined;
     try {
         await run({ hydrator: createManagedPresetHydrator({ credentials, serverUrl }), preset,
+            currentnessReads: () => currentnessReads,
+            holdCurrentness: async () => {
+                channel = await createRequesterCurrentnessSocketHarness();
+                holder = acquireRequesterAccountEncryptionCurrentness({ accountId, token: credentials.token, serverBaseUrl: serverUrl });
+                await holder.read();
+            },
             refuseCurrentness: reason => { refusal = reason; } });
-    } finally { restore(); await app.close(); secret.fill(0); }
+    } finally { await holder?.dispose(); await channel?.close(); restore(); await app.close(); secret.fill(0); }
 }
+
+it('opens saved revisions from the held Account observation and checks currentness at the seal boundary', async () => {
+    await withCustody('e2ee', async ({ hydrator, preset, holdCurrentness, currentnessReads }) => {
+        await holdCurrentness();
+        const before = currentnessReads();
+        for (let count = 0; count < 3; count++) {
+            expect(await hydrator.withPresetDefinition(preset, async content => content.name)).toBe('Kept image');
+        }
+        await expect(hydrator.withE2eeAccountKey(async ({ accountId }) => accountId)).resolves.toBe('preset-owner');
+        expect(currentnessReads() - before).toBe(1);
+    });
+});
 
 it.each(['plain', 'e2ee'] as const)('preserves the typed operational failure after opening a preset (%s)', async mode => {
     await withCustody(mode, async ({ hydrator, preset }) => {

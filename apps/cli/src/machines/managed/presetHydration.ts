@@ -33,6 +33,7 @@ import { MachineProvisionerResizeResultV1Schema,
 import { randomBytes } from 'node:crypto';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 import { ManagedMachineControllerError } from './controllerErrors';
@@ -174,7 +175,7 @@ export function createManagedPresetHydrator(input: Readonly<{
      * boundary. Callers supply only the already server-selected carrier; they
      * never select recipients or infer the persisted author mode.
      */
-    async function withVerifiedAccount<T>(mode: 'plain' | 'e2ee', signal: AbortSignal | undefined,
+    async function withVerifiedAccount<T>(mode: 'plain' | 'e2ee', purpose: 'open' | 'seal', signal: AbortSignal | undefined,
         read: (account: Readonly<{ accountId: string; accountKey?: Uint8Array }>) => T | Promise<T>): Promise<T> {
         const accountId = readAccountIdFromToken(input.credentials.token);
         if (!accountId) throw new ManagedMachineControllerError('credential_unavailable');
@@ -184,7 +185,8 @@ export function createManagedPresetHydrator(input: Readonly<{
         if (!material) throw new ManagedMachineControllerError('credential_unavailable');
         try {
             try {
-                const currentness = await fetchAccountEncryptionCurrentness({ token: input.credentials.token,
+                const readCurrentness = purpose === 'open' ? readAccountEncryptionCurrentnessForRead : fetchAccountEncryptionCurrentness;
+                const currentness = await readCurrentness({ token: input.credentials.token,
                     credentials: input.credentials, serverBaseUrl: input.serverUrl, signal });
                 if (currentness.mode !== 'e2ee' || currentness.contentKeyFingerprint !== material.fingerprint) {
                     throw new ManagedMachineControllerError('credential_unavailable');
@@ -204,7 +206,7 @@ export function createManagedPresetHydrator(input: Readonly<{
         // The persisted author mode belongs to the admitted snapshot; the
         // daemon's own current mode is only key-currentness evidence for E2EE.
         const mode = machine.preset.contentEncryptionMode;
-        const opened = await withVerifiedAccount(mode, signal, account => {
+        const opened = await withVerifiedAccount(mode, 'open', signal, account => {
             if (account.accountId !== machine.custodianAccountId) throw new ManagedMachineControllerError('credential_unavailable');
             return mode === 'plain'
                 ? openManagedMachinePresetContentV1({ presetId: machine.preset.id, mode, content })
@@ -220,7 +222,7 @@ export function createManagedPresetHydrator(input: Readonly<{
         read: (opened: ManagedMachinePresetContentV1, open: ManagedPresetDefinitionOpener) => Promise<T>,
         signal?: AbortSignal): Promise<T> {
         const mode = preset.contentEncryptionMode;
-        return await withVerifiedAccount(mode, signal, async account => {
+        return await withVerifiedAccount(mode, 'open', signal, async account => {
             const projection = selectAdmittedMachinePresetReadProjectionV1(preset, account.accountId);
             if (projection === MACHINE_PRESET_TEAM_KEY_PENDING) throw new ManagedMachineControllerError(projection);
             const opened = mode === 'plain'
@@ -243,7 +245,7 @@ export function createManagedPresetHydrator(input: Readonly<{
         projection: unknown;
         signal?: AbortSignal;
     }>): Promise<ManagedMachinePresetContentV1> {
-        const opened = await withVerifiedAccount(params.mode, params.signal, account => params.mode === 'plain'
+        const opened = await withVerifiedAccount(params.mode, 'open', params.signal, account => params.mode === 'plain'
             ? openManagedMachinePresetRecipientProjectionV1({ presetId: params.presetId, mode: params.mode, projection: params.projection })
             : account.accountKey === undefined ? null : openManagedMachinePresetRecipientProjectionV1({
                 presetId: params.presetId, mode: params.mode, projection: params.projection,
@@ -283,7 +285,7 @@ export function createManagedPresetHydrator(input: Readonly<{
         accountId: string;
         accountKey: Uint8Array;
     }>) => T | Promise<T>, signal?: AbortSignal): Promise<T> {
-        return await withVerifiedAccount('e2ee', signal, async account => {
+        return await withVerifiedAccount('e2ee', 'seal', signal, async account => {
             if (!account.accountKey) throw new ManagedMachineControllerError('credential_unavailable');
             return await read({ accountId: account.accountId, accountKey: account.accountKey });
         });
@@ -385,7 +387,7 @@ export function createManagedPresetHydrator(input: Readonly<{
             content: ManagedMachinePresetStoredContentV1;
             opened: ManagedMachinePresetContentV1;
             presetRecipients?: ManagedMachinePresetV1['recipients'];
-        }> | null>(mode, signal, async account => {
+        }> | null>(mode, 'seal', signal, async account => {
             const prepared = prepareManagedOpaquePresetReportV1({
                 machine: snapshot.structural, content: snapshot.content, recipients: snapshot.recipients,
                 opened: { ...snapshot.opened, launch: snapshot.launch }, accountId: account.accountId,
@@ -431,7 +433,7 @@ export function createManagedPresetHydrator(input: Readonly<{
         if (!snapshot || !machine.preset || !samePreset(snapshot.preset, machine.preset)) {
             throw new ManagedMachineControllerError('credential_unavailable');
         }
-        const replacement = await withVerifiedAccount(machine.preset.contentEncryptionMode, signal, account => {
+        const replacement = await withVerifiedAccount(machine.preset.contentEncryptionMode, 'seal', signal, account => {
             const common = { presetId: snapshot.preset.id, content: snapshot.content,
                 expectedOperationId: snapshot.opened.prepared?.operationId ?? null, prepared };
             return snapshot.preset.contentEncryptionMode === 'plain'
