@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
-import { presentSessionRuntimeIssue } from '../../../../apps/ui/sources/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentUiProviderRuntimeIssue } from '@happier-tests/ui-provider-failure-presentation';
 import { writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
@@ -68,7 +68,7 @@ it('retains the native Codex model refusal in Home and offers Choose model', asy
     code: 'provider_model_not_found',
     failureCause: { phase: 'turn', failureReason: 'model_selection_required', providerErrorCode: 'model_not_found' },
   });
-  const presentation = presentSessionRuntimeIssue(issue);
+  const presentation = presentUiProviderRuntimeIssue(issue);
   expect(presentation).toMatchObject({ recoveryAction: 'choose_model', unexplained: false });
   expect(JSON.stringify({ issue, presentation })).not.toContain('Private model lookup detail');
 }, 0);

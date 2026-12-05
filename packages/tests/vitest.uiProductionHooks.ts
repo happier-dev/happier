@@ -127,6 +127,9 @@ const appSourceAliasesPlugin: Plugin = {
     if (id === '@happier-tests/ui-action-client') {
       return uiSource('dev/testkit/actionClientIntegrationTestkit.ts');
     }
+    if (id === '@happier-tests/ui-provider-failure-presentation') {
+      return uiSource('dev/testkit/providerFailurePresentationTestkit.ts');
+    }
     if (id === '@happier-tests/ui-attachment-dispatch') {
       return uiSource('dev/testkit/sessionAttachmentDispatchTestkit.ts');
     }

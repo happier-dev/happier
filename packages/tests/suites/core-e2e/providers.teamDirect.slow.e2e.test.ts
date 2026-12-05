@@ -14,8 +14,7 @@ import { DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceSummaryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
-import { resolveSessionSpawnNewResultFailureMessage } from '../../../../apps/ui/sources/sync/ops/actions/sessionSpawnNewAction';
-import { t } from '../../../../apps/ui/sources/text';
+import { presentUiProviderSpawnFailure } from '@happier-tests/ui-provider-failure-presentation';
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
 import { startProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
@@ -205,6 +204,6 @@ it('launches the exact qualified Direct offer and presents incompatibility for a
     ?? failureCause?.actionCause?.errorCode ?? launchError?.code;
   expect(providerCode, `Launch refused as ${failure.code} / ${launchError?.code ?? 'no launch cause'} / ${failureCause?.actionCause?.nativeErrorReason ?? 'no native cause'}`)
     .toBe('provider_incompatible_with_agent');
-  const copy = resolveSessionSpawnNewResultFailureMessage(failure);
-  expect(copy).toContain(t('settingsProviders.errors.incompatibleTitle'));
+  const { message, incompatibilityTitle } = presentUiProviderSpawnFailure(failure);
+  expect(message).toContain(incompatibilityTitle);
 }, 0);

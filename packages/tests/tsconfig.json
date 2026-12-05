@@ -15,6 +15,7 @@
     "paths": {
       "@/*": ["./../../apps/cli/src/*"],
       "@happier-tests/ui-action-client": ["./../../apps/ui/sources/dev/testkit/actionClientIntegrationTestkit.d.mts"],
+      "@happier-tests/ui-provider-failure-presentation": ["./../../apps/ui/sources/dev/testkit/providerFailurePresentationTestkit.d.mts"],
       "@happier-tests/ui-attachment-dispatch": ["./../../apps/ui/sources/dev/testkit/sessionAttachmentDispatchTestkit.d.mts"],
       "@happier-tests/ui-terminal-enrollment": ["./../../apps/ui/sources/dev/testkit/terminalEnrollmentIntegrationTestkit.d.mts"],
       "@happier-tests/ui-machine-carrier": ["./../../apps/ui/sources/dev/testkit/machineCarrierHttpIntegrationTestkit.d.mts"],
@@ -77,7 +78,6 @@
     "suites/core-e2e/deployments.journey.slow.e2e.test.ts",
     "suites/core-e2e/muse.retainedNativeApproval.slow.e2e.test.ts",
     "suites/core-e2e/muse.teamClaudeCodex.journey.slow.e2e.test.ts",
-    "suites/core-e2e/providers.codexModelRefusal.slow.e2e.test.ts",
     "suites/core-e2e/pendingQueue.armedModel.busyDelivery.slow.e2e.test.ts",
     "suites/core-e2e/sessions.placedMcp.journey.slow.e2e.test.ts",
     "suites/core-e2e/teamSetup.F.spawnMatrix.slow.e2e.test.ts",
