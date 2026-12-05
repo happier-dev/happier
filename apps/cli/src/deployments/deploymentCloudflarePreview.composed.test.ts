@@ -200,8 +200,11 @@ it.each(['queued', 'succeeded', 'second-preview', 'production', 'failed', 'lost-
         } });
         if (parsed.pathname.endsWith('/workers/scripts/app/deployments')) return Response.json({ success: true,
             result: { deployments: [{ versions: [{ version_id: 'production-version', percentage: 100 }] }] } });
-        if (parsed.searchParams.has('version_ids')) return Response.json({ success: true,
-            result: { builds: { 'provider-owned-key': { build_uuid: 'reviewed-preview-build' } } } });
+        if (parsed.searchParams.has('version_ids')) {
+            expect(parsed.searchParams.get('version_ids')).toBe('production-version');
+            return Response.json({ success: true,
+                result: { builds: { 'production-version': { build_uuid: 'reviewed-preview-build' } } } });
+        }
         if (watched) return Response.json({ success: true, result: parsed.pathname.endsWith('/deployments/latest')
             ? { id: 'preview-deployment', urls: ['https://reviewed-preview.example.workers.dev'] }
             : { build_uuid: 'reviewed-preview-build', status: watchedState === 'queued' ? 'queued' : 'stopped',
