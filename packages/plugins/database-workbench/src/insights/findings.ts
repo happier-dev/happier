@@ -6,6 +6,7 @@ import { DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1 } from '@happier-dev/datab
 import {
     DATABASE_INSIGHT_SOURCES_POINT_REF_V1,
     DatabaseInsightSourceOperationSchemasV1,
+    type DatabaseInsightSourceReadSchemasV1,
     type DatabaseFindingDismissInputV1,
     type DatabaseFindingObservationV1,
     type DatabaseFindingReadInputV1,
@@ -60,6 +61,7 @@ type AdmittedSource = {
     protocol: typeof DATABASE_INSIGHT_SOURCES_POINT_REF_V1.protocol;
     operations: Record<'list' | 'detail', AdmittedTargetedOperationExecutionHandle>;
 };
+type InsightSourceReadInput = ReturnType<typeof DatabaseInsightSourceReadSchemasV1.input.parse>;
 const sourcePoint = {
     targetPluginId: DATABASE_INSIGHT_SOURCES_POINT_REF_V1.pluginId,
     id: DATABASE_INSIGHT_SOURCES_POINT_REF_V1.pointId,
@@ -219,6 +221,27 @@ export function createDatabaseInsightProducers(options: Readonly<{
         return { ok: true, finding: { ...result.observation, ...detail, target: input.target,
             verification: { read: request, basis: result.stats.intervalBasis } } };
     };
+    function readInsightSource(input: Extract<InsightSourceReadInput, { role: 'detail' }>, context: PluginInvocationContext):
+        Promise<ReturnType<typeof DatabaseInsightSourceOperationSchemasV1.detailResult.parse>>;
+    function readInsightSource(input: InsightSourceReadInput, context: PluginInvocationContext):
+        Promise<ReturnType<typeof DatabaseInsightSourceReadSchemasV1.result.parse>>;
+    async function readInsightSource(input: InsightSourceReadInput, context: PluginInvocationContext) {
+        const { target, role } = input;
+        await options.admit({ input: { operation: 'describe', target }, context, access: 'read' });
+        const current = await selectCurrentTargetedContribution<AdmittedSource>({
+            service: context.services.targetedContributions, point: sourcePoint,
+            selection: input.sourceSelection, operationRole: role, signal: context.signal,
+        });
+        if (current.kind === 'unavailable') return { ok: false as const, status: 'unavailable' as const,
+            code: 'database_insight_source_unavailable', reason: current.reason };
+        const operands = input.role === 'list' ? { target } : { target, recordKey: input.recordKey };
+        const raw = await context.services.actions.executeAdmittedTargetedOperation(
+            current.contribution.operations[role], projectNativeJsonValueForTransport(operands),
+            { signal: context.signal, expectedSelectedConnectedAccountRef: null },
+        );
+        return role === 'list' ? DatabaseInsightSourceOperationSchemasV1.listResult.parse(raw)
+            : DatabaseInsightSourceOperationSchemasV1.detailResult.parse(raw);
+    }
     return {
         async listFindings(input, context) {
             const result = await read(input, context);
@@ -248,23 +271,7 @@ export function createDatabaseInsightProducers(options: Readonly<{
             const dismissed = await context.services.storage.daemon.get(key, { signal: context.signal });
             return { ok: true, dismissed: dismissed === true };
         },
-        async readInsightSource(input, context) {
-            const { target, role } = input;
-            await options.admit({ input: { operation: 'describe', target }, context, access: 'read' });
-            const current = await selectCurrentTargetedContribution<AdmittedSource>({
-                service: context.services.targetedContributions, point: sourcePoint,
-                selection: input.sourceSelection, operationRole: role, signal: context.signal,
-            });
-            if (current.kind === 'unavailable') return { ok: false, status: 'unavailable',
-                code: 'database_insight_source_unavailable', reason: current.reason };
-            const operands = input.role === 'list' ? { target } : { target, recordKey: input.recordKey };
-            const raw = await context.services.actions.executeAdmittedTargetedOperation(
-                current.contribution.operations[role], projectNativeJsonValueForTransport(operands),
-                { signal: context.signal, expectedSelectedConnectedAccountRef: null },
-            );
-            return role === 'list' ? DatabaseInsightSourceOperationSchemasV1.listResult.parse(raw)
-                : DatabaseInsightSourceOperationSchemasV1.detailResult.parse(raw);
-        },
+        readInsightSource,
         async dismissFinding(input, context) {
             if ('source' in input) {
                 const key = await productionDismissalKey(input, context);
@@ -281,18 +288,7 @@ export function createDatabaseInsightProducers(options: Readonly<{
         async buildInsightBrief(input, context) {
             if ('task' in input) return { ok: true, brief: buildDatabaseFindingBriefV1(input.task) };
             if ('sourceSelection' in input) {
-                await options.admit({ input: { operation: 'describe', target: input.target }, context, access: 'read' });
-                const current = await selectCurrentTargetedContribution<AdmittedSource>({
-                    service: context.services.targetedContributions, point: sourcePoint,
-                    selection: input.sourceSelection, operationRole: 'detail', signal: context.signal,
-                });
-                if (current.kind === 'unavailable') return { ok: false, status: 'unavailable',
-                    code: 'database_insight_source_unavailable', reason: current.reason };
-                const result = DatabaseInsightSourceOperationSchemasV1.detailResult.parse(
-                    await context.services.actions.executeAdmittedTargetedOperation(current.contribution.operations.detail,
-                        projectNativeJsonValueForTransport({ target: input.target, recordKey: input.recordKey }),
-                        { signal: context.signal, expectedSelectedConnectedAccountRef: null }),
-                );
+                const result = await readInsightSource({ ...input, role: 'detail' }, context);
                 if (!result.ok) return result;
                 return { ok: true, brief: buildDatabaseFindingBriefV1({ sourceInput: input, finding: result.finding }) };
             }

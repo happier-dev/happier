@@ -78,7 +78,8 @@ it('admits selected source reads and briefs before invoking the provider and pre
         },
         dispose() {},
     }) } as PluginServices['targetedContributions'];
-    const { storage } = createMemoryDaemonStorageFixture();
+    let policyReads = 0;
+    const { storage } = createMemoryDaemonStorageFixture(() => { policyReads++; });
     let release: (() => void | Promise<void>) | undefined;
     try {
         kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin,
@@ -105,16 +106,20 @@ it('admits selected source reads and briefs before invoking the provider and pre
         const invocation = { services: { targetedContributions }, requesterAccount: { accountId: target.accountId },
             chosenMachine: { machineId: workspace.machineId, installationId: target.installationId },
             agentCaller: false, authority: 'present_user' as const };
-        const agent = { ...invocation, agentCaller: true };
+        const agent = { ...invocation, agentCaller: true, surface: 'agent' as const, sessionId: 'finding-session' };
         const read = databaseActionLocalIdV1(DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1);
         const listInput = { target, role: 'list', sourceSelection: input.sourceSelection };
         const detailInput = { ...input, role: 'detail' };
         await expect(kit.invokeAction(read, listInput, agent)).resolves.toEqual({
             ok: true, findings: [{ recordKey, title: finding.title, summary: finding.summary }],
         });
+        const beforeDetail = policyReads;
         await expect(kit.invokeAction(read, detailInput, agent)).resolves.toEqual({ ok: true, finding });
+        expect(policyReads - beforeDetail).toBe(1);
         await expect(kit.invokeAction(read, { ...listInput, recordKey }, invocation)).rejects.toThrow();
+        const beforeBrief = policyReads;
         const reply = DatabaseFindingBriefBuildResultV1Schema.parse(await kit.invokeAction(action, input, agent));
+        expect(policyReads - beforeBrief).toBe(1);
         expect(reply).toMatchObject({ ok: true, brief: { text: expect.stringContaining(finding.exercise), evidence: { items: [
             expect.objectContaining({ source: { kind: 'databaseFinding', label: finding.title },
                 text: expect.stringContaining(finding.evidenceIdentity) }),
@@ -123,6 +128,11 @@ it('admits selected source reads and briefs before invoking the provider and pre
         expect(JSON.parse(reply.brief.evidence.items[0].text)).toMatchObject({
             currentDetail: finding, verification: { action: DATABASE_INSIGHTS_BRIEF_BUILD_ACTION_ID_V1, input },
         });
+        const otherAgent = { ...agent, requesterAccount: { accountId: 'other-account' } };
+        const authorizedLookups = contributorLookups;
+        await expect(kit.invokeAction(read, detailInput, otherAgent)).rejects.toMatchObject({ code: 'database_target_unavailable' });
+        await expect(kit.invokeAction(action, input, otherAgent)).rejects.toMatchObject({ code: 'database_target_unavailable' });
+        expect(contributorLookups).toBe(authorizedLookups);
         expired = true;
         await expect(kit.invokeAction(action, input, agent)).resolves.toEqual(refusal);
         await expect(kit.invokeAction(read, detailInput, agent)).resolves.toEqual(refusal);
