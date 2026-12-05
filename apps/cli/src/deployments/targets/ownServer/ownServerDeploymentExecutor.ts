@@ -4,7 +4,6 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 const isDeepStrictEqual = (left: unknown, right: unknown): boolean => sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true });
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { hasDeploymentReceiptContentV1, type DeploymentRestoreActivationReferenceV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { resolveDeploymentRestoreCaptureV1, type DeploymentRestoreResolvedCaptureV1 } from '@happier-dev/deployments';
 import type { DeploymentChildExecutionProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { join } from 'node:path';
@@ -1070,9 +1069,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         // controller. Each receiving member owns its local native placement.
         const current = await readEnvironmentSnapshot(request, request.input.expectedRevision, request.environment);
         admitOwnServerDeploymentTargetSource(current.link);
-        const reviews = await mapWithConcurrency(current.link.members, 4, member =>
+        const reviews = await Promise.all(current.link.members.map(member =>
             host.reviewMember!({ request: { ...request, environment: current.environment },
-                machineId: member.machineId, installationId: member.installationId }));
+                machineId: member.machineId, installationId: member.installationId })));
         if (!reviews.length) refuse('target_mismatch');
         const firstEffect = reviews[0].reviewedEffect;
         return { runtimePlatform: reviews[0].runtimePlatform, inputBasis: OwnServerDeploymentInputBasisV1Schema.parse({ ...reviews[0].inputBasis,
@@ -1088,12 +1087,10 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         // Settlement does not launch another effect. The original signed
         // parent CAS still owns admission after finite caller cancellation.
         let currentReceipt = heldReceipt;
-        let maxAttempts = Math.max(4, (heldReceipt?.content.machines.length ?? 0) + 3);
-        for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        for (;;) {
             const receipt = currentReceipt ?? await host.readReceipt({ environmentId: request.input.environmentId,
                 deploymentId: request.receipt.deploymentId, context: request.context });
             currentReceipt = undefined;
-            maxAttempts = Math.max(4, receipt.content.machines.length + 3);
             if (receipt.deployment.state !== 'running') return failure('outcome_unknown');
             const captured = captureOwnServerDeploymentStageLog(receipt.content, output);
             const content = { ...captured, ...(failureFact && !captured.failure ? { failure: failureFact } : {}),
@@ -1109,9 +1106,8 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             const written = await host.writeTransition({ environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id,
                 receiptHeader: receipt.deployment, expectedRevision: receipt.deployment.revision, state: 'running', context: request.context,
                 content });
-            if (written.ok || written.errorCode !== 'deployment_conflict' || attempt + 1 >= maxAttempts) return written;
+            if (written.ok || written.errorCode !== 'deployment_conflict') return written;
         }
-        return failure('deployment_conflict');
     }
     async function executeMember(input: OwnServerDeploymentMemberRequest): Promise<OwnServerDeploymentResult> {
         const { request } = input;
@@ -1876,5 +1872,5 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             } : result;
         } catch (error) { return failure(failureCode(error, request.context.signal?.aborted === true), error); }
     }
-    return Object.freeze({ review, execute, reviewMember, executeMember, retain, restore, backup });
+    return Object.freeze({ review, execute, reviewMember, executeMember, stageMember, retain, restore, backup });
 }
