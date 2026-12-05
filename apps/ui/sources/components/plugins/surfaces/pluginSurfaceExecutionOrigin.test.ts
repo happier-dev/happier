@@ -14,6 +14,7 @@ import {
     DaemonContributionRegistryProjectionDescribeRequestSchema,
     DaemonContributionRegistryProjectionDescribeResponseSchema,
     DaemonPluginUiTargetedContributionsReadResponseSchema,
+    PluginDeclaredUiEntryV1Schema,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import * as machineRpcBoundary from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
@@ -46,6 +47,7 @@ import { PluginMachineExecutionOriginV1Schema } from '@happier-dev/protocol/mach
 import { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
 import { readPluginMachineExecutionLastUsedTarget, setPluginMachineExecutionOriginPreference } from '@/sync/domains/machines/administration/selectionPreferences';
 import { clearMachineAdministrationTargetObservation } from '@/sync/domains/state/machineAdministrationUiState';
+import { widgetProjectionEntry, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
@@ -212,6 +214,43 @@ describe('plugin surface execution requirement', () => {
         } finally {
             await home.dispose();
         }
+    });
+
+    it('publishes the mounted placement’s exact current supplier when the daemon adds Resource capability', () => {
+        const pluginId = 'acme.mounted-supply';
+        const serverIdentityId = 'srv_mounted_supply';
+        const machineId = 'mounted-supply-machine';
+        const occurrenceId = 'mounted-supply-occurrence';
+        const sourceCustody = { kind: 'development' as const, registeredRootId: 'mounted-supply-root' };
+        const executionOrigin = PluginMachineExecutionOriginV1Schema.parse({ serverIdentityId,
+            sourceRef: { machineId, pluginId, sourceCustody } });
+        const widget = { pluginId, localId: 'home', target: 'app' as const, occurrenceId };
+        const { occurrenceId: _occurrenceId, ...declarationFields } = widgetProjectionEntry(widget);
+        const entry = PluginDeclaredUiEntryV1Schema.parse(declarationFields);
+        const declaration = normalizePluginInstalledUiDeclarations({ [entry.id]: entry }, 'web', {
+            id: pluginId, displayName: 'Mounted surface', enabled: true,
+            source: { kind: 'bundled', locator: `app-bundle:${pluginId}` },
+        });
+        const runtime = widgetProjectionOf([{ ...widget, executionOrigin }], {
+            [pluginId]: { id: pluginId, displayName: 'Mounted surface', enabled: true, version: '1.0.0', occurrenceId,
+                executionOrigin, sourceCustody, source: { kind: 'localPath', locator: sourceCustody.registeredRootId },
+                executionTarget: { default: 'installation' } },
+        });
+        const resourceCapability = { readable: true, dynamic: false };
+        const daemonProjection = { ...runtime, surfacePlacementsById: {
+            [entry.id]: { ...runtime.surfacePlacementsById[entry.id]!, runtime: { resourceCapability } },
+        } };
+        const publish = (projection: typeof runtime | null) => unionPluginUiProjections([{
+            machineId, serverId: 'mounted-supply-home', serverIdentityId, phase: 'current', interactionEnabled: true, projection,
+        }], new Map([[pluginId, executionOrigin]])).pluginUiProjection;
+        const mounted = publish(daemonProjection);
+        const currentSupply = { occurrenceId, executionOrigin, resourceCapability, phase: 'current', interactionEnabled: true };
+        expect(readPluginUiContributionSupplies(mounted?.surfacePlacementsById[entry.id]))
+            .toMatchObject([currentSupply]);
+
+        const committed = publish(mergeInstalledPluginUiProjections([declaration], daemonProjection));
+        expect(readPluginUiContributionSupplies(committed?.surfacePlacementsById[entry.id]))
+            .toMatchObject([currentSupply]);
     });
 
     it('binds through real Account and machine owners and rejects a replaced occurrence before rerender', async () => {

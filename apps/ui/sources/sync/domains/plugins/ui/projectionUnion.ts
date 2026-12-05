@@ -1249,6 +1249,13 @@ function publishPluginUnionChanges(snapshot: PluginUiProjectionUnion, members: r
 function declarationContent(record: UnknownRecord): UnknownRecord {
     const { occurrenceId, executionOrigin, sourceCustody, immutableGenerationId, generation,
         enabled, availability, available, runtimeMode, runtimeDiagnostics, diagnostics, ...content } = record;
+    const runtime = content.contributionKind === 'surfacePlacement' ? asRecord(content.runtime) : null;
+    if (runtime && Object.hasOwn(runtime, 'resourceCapability')) {
+        // Resource capability belongs to the exact supplier, outside the installed declaration.
+        const { resourceCapability, ...otherRuntime } = runtime;
+        if (Object.keys(otherRuntime).length === 0) delete content.runtime;
+        else content.runtime = otherRuntime;
+    }
     const renderer = asRecord(content.renderer);
     if (renderer?.kind !== 'declarative' || renderer.model === undefined) return content;
     // Registry projection already owns model admission. Fleet agreement compares
