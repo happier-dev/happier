@@ -186,8 +186,22 @@ esac
   // Native runtime dispatch consumes these real source preparation owners.
   // Forward the entry identity too: a plain symlink skips their CLI main guard
   // because Node resolves import.meta.url to the original module's real path.
-  for (const entry of ['remote_dependency_bootstrap.mjs', 'remote_validation_preparation.mjs', 'native_execution_projection.mjs', 'historical_temp_roots.mjs']) {
+  for (const entry of ['remote_dependency_bootstrap.mjs', 'remote_validation_preparation.mjs', 'native_execution_projection.mjs', 'historical_temp_roots.mjs', 'registered_scratch.mjs']) {
     const canonicalEntry = join(sourceRoot, 'apps/stack/scripts/utils/dev_targets', entry);
+    if (entry === 'native_execution_projection.mjs') {
+      // --repo imports prepareCommandRepository from this owner as well as
+      // invoking its CLI. Preserve both surfaces on an isolated controller.
+      await writeFile(join(targets, entry), `export * from ${JSON.stringify(pathToFileURL(canonicalEntry).href)};
+import { execFileSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  try { execFileSync(process.execPath, [${JSON.stringify(canonicalEntry)}, ...process.argv.slice(2)], { stdio: 'inherit' }); }
+  catch (error) { process.exit(error.status ?? 1); }
+}
+`);
+      continue;
+    }
     const packageEnvironment = entry === 'remote_dependency_bootstrap.mjs'
       ? `process.env.PATH = ${JSON.stringify(packageBin)} + ':' + process.env.PATH; delete process.env.npm_execpath;\n` : '';
     await writeFile(join(targets, entry), `${packageEnvironment}process.argv[1] = ${JSON.stringify(canonicalEntry)}; await import(${JSON.stringify(pathToFileURL(canonicalEntry).href)});\n`);

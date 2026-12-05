@@ -1,6 +1,6 @@
 // @happier-test-preparation source
 import assert from 'node:assert/strict';
-import { access, chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { access, chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createConnection, createServer } from 'node:net';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -19,7 +19,7 @@ import { resolveControlledQaBrowserTarget } from './utils/dev_targets/service_pl
 import { HOST_OBSERVATION_PROGRAMS } from './utils/dev_targets/host_observation.mjs';
 import { renderMutagenProject, resolveMutagenSessionName } from './utils/dev_targets/mutagen_project.mjs';
 import { resolveTypeScriptCliInvocation } from '../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
-import { resolveDependencyRefreshLockPath, withDependencyRefresh, withDependencyRefreshLock } from './utils/proc/dependency_refresh.mjs';
+import { inspectDependencyRefresh, publishDependencyRefreshMarker, resolveDependencyRefreshLockPath, withDependencyRefresh, withDependencyRefreshLock } from './utils/proc/dependency_refresh.mjs';
 import { isPidAlive } from './utils/proc/pids.mjs';
 import { brokerAddress, createAdmissionBroker } from './utils/proc/admission_broker.mjs';
 import { killProcessTree } from './utils/proc/proc.mjs';
@@ -850,6 +850,81 @@ async function isolatedRoutingController(fixture) {
     renderNativeExecutionProjection(fixture.config, { repoRoot: controllerRoot }));
   return controller.launcher;
 }
+
+test('private worktree payloads reuse worker dependencies and resolve their own workspace sources', {
+  skip: process.platform !== 'linux',
+}, async t => {
+  const fixture = await runtimeAdmissionTransportFixture(t);
+  const controller = await isolatedRoutingController(fixture);
+  await Promise.all(Object.values(fixture.workers).map(worker => worker.pressure.release()));
+  // This journey executes the real worker custody, which consumes its own
+  // stdin frame. The default SSH observer decoder is only for argv observers.
+  const ssh = join(fixture.binDir, 'ssh');
+  await executable(ssh, (await readFile(ssh, 'utf8')).replace(sshScriptFrameDecoder, '')
+    .replace('unset NODE_TEST_CONTEXT', 'unset NODE_TEST_CONTEXT NODE_OPTIONS TMPDIR HAPPIER_REMOTE_EXEC_COMMAND_TEMP'), { rawTransport: true });
+  const worker = fixture.workers.starved;
+  const workerRepo = resolve(worker.launcher, '../../../..');
+  const privateRepo = join(dirname(resolve(controller, '../../../..')), 'private-worktree');
+  const replica = join(dirname(workerRepo), 'private-worktree');
+  const tool = join(workerRepo, 'node_modules', 'shared-tool');
+  await mkdir(tool);
+  await writeFile(join(tool, 'index.js'), 'module.exports = 42;\n');
+  await mkdir(join(workerRepo, 'apps/example'));
+  await writeFile(join(workerRepo, 'apps/example/package.json'), JSON.stringify({ name: '@happier-dev/example', main: 'index.cjs' }));
+  await writeFile(join(workerRepo, 'apps/example/index.cjs'), 'module.exports = "worker";\n');
+  const { installIdentity } = await inspectDependencyRefresh({ installDir: workerRepo, env: fixture.invocation.env });
+  await publishDependencyRefreshMarker({ installDir: workerRepo, identity: installIdentity });
+  await cp(workerRepo, privateRepo, { recursive: true, filter: path => !path.split(sep).includes('node_modules') });
+  await writeFile(join(privateRepo, 'apps/example/index.cjs'), 'module.exports = "private";\n');
+  const reader = `import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { lstatSync, realpathSync, statSync, utimesSync } from 'node:fs';
+const require = createRequire(process.cwd() + '/package.json');
+assert.equal(require('shared-tool'), 42);
+assert.equal(require('@happier-dev/example'), 'private');
+assert.equal(lstatSync('node_modules').isSymbolicLink(), false);
+assert.equal(statSync(require.resolve('shared-tool')).ino, statSync(${JSON.stringify(join(tool, 'index.js'))}).ino);
+assert.equal(realpathSync('node_modules/@happier-dev/example'), ${JSON.stringify(join(replica, 'apps/example'))});
+console.log('private-source-with-shared-dependencies');
+utimesSync('.happier/command-replica.json', new Date(0), new Date(0));
+process.exitCode = Number(process.env.READER_EXIT || 0);
+`;
+  await writeFile(join(privateRepo, 'reader.test.mjs'), `// @happier-test-preparation source\n${reader}`);
+  await writeFile(join(privateRepo, 'runtime.test.mjs'), reader);
+  await writeFile(join(privateRepo, 'reader.mjs'), reader);
+  await executable(join(fixture.binDir, 'pnpm'), '#!/bin/sh\nif [ "$1" = exec ]; then shift; exec "$@"; fi\nexit 97\n');
+  // The native compiler is an external executable boundary. Its fixture
+  // observes the tools and workspace links that a routed typecheck receives.
+  await executable(join(fixture.binDir, 'tsrs'), `#!${process.execPath}\n${reader}`);
+  await cp(privateRepo, replica, { recursive: true });
+  // Forward the worker entry identity just like the native fixture's other
+  // preparation owners. SSH, Mutagen and pnpm remain the only fake boundaries.
+  const view = join(repoRoot, 'apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs');
+  await writeFile(join(workerRepo, 'apps/stack/scripts/utils/dev_targets/remote_validation_dependency_view.mjs'),
+    `process.argv[1] = ${JSON.stringify(view)}; await import(${JSON.stringify(pathToFileURL(view).href)});\n`);
+  const prepared = await prepareCommandRepository({ configPath: fixture.configPath, repoRoot: privateRepo,
+    executorRepoRoot: resolve(controller, '../../../..'), synchronize: false, env: fixture.invocation.env });
+  const runtime = resolveDevTargetMutagenRuntime({ stackBaseDir: dirname(prepared.path), sourceDir: privateRepo,
+    env: fixture.invocation.env });
+  await mkdir(dirname(runtime.projectFile), { recursive: true });
+  await writeFile(runtime.projectFile, renderMutagenProject({ sourceDir: privateRepo, targets: prepared.config.targets,
+    config: prepared.config, ownerId: 'dev-target-sync-service' }));
+  await writeFile(runtime.syncServiceStateFile, JSON.stringify({ version: 1, state: 'ready', targets: {
+    starved: { state: 'ready' }, roomy: { state: 'ready' },
+  } }));
+  for (const command of [['pnpm', 'exec', 'node', 'reader.mjs'], ['node', '--test', 'runtime.test.mjs'],
+    ['node', '--test', 'reader.test.mjs'], ['tsrs', '--noEmit']]) for (const exit of [0, 7]) {
+    const result = spawnSync('/bin/sh', [controller, `--repo=${privateRepo}`, '--target=starved', `--env=READER_EXIT=${exit}`, '--', ...command], {
+      ...fixture.invocation, cwd: privateRepo,
+    });
+    if (exit === 0) assert.equal(result.status, 0, result.stderr + result.stdout);
+    else assert.equal(result.status, command[0] === 'node' ? 1 : exit, result.stderr + result.stdout);
+    assert.match(result.stdout, /private-source-with-shared-dependencies/);
+    assert.ok((await lstat(join(replica, '.happier/command-replica.json'))).mtimeMs > 0, 'successful and failed readers record their last completed use');
+    await assert.rejects(lstat(join(replica, 'node_modules')), { code: 'ENOENT' });
+  }
+  assert.equal(await readFile(join(workerRepo, 'apps/example/index.cjs'), 'utf8'), 'module.exports = "worker";\n');
+});
 
 test('native remote dispatch carries its completed duration history into broker overruns', { skip: process.platform !== 'linux', timeout: 60_000 }, async t => {
   const fixture = await runtimeAdmissionTransportFixture(t);

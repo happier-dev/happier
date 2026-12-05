@@ -1,14 +1,22 @@
+// @happier-test-preparation source
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { fork, spawn, spawnSync } from 'node:child_process';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile, symlink, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import test from 'node:test';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
 
 import { retireRemovedCommandRepositories } from './command_replica_retirement.mjs';
 import { resolveDevTargetMutagenRuntime } from './mutagen_runtime.mjs';
 import { renderMutagenProject, resolveMutagenRepositoryKey, resolveMutagenSessionName } from './mutagen_project.mjs';
 import { runDevTargetControlProcess } from './sync_project.mjs';
+
+// The fake worker borrows tooling through a symlink; Node CLI entry guards
+// need the physical path, as they have in real synchronized worker mirrors.
+const workerInput = input => input?.replace(/node '([^']+command_replica_retirement\.mjs)'/,
+  () => `node '${fileURLToPath(new URL('./command_replica_retirement.mjs', import.meta.url))}'`);
 
 async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'hstack-command-retirement-'));
@@ -54,7 +62,10 @@ async function fixture(t) {
       });
   }
   for (const ssh of ['worker', 'other', 'runtime'])
-    await mkdir(join(workerRoot(ssh), '0.3'), { recursive: true });
+    {
+      await mkdir(join(workerRoot(ssh), '0.3'), { recursive: true });
+      await symlink(fileURLToPath(new URL('../../../../', import.meta.url)), join(workerRoot(ssh), '0.3/apps'), 'dir');
+    }
   // Same owner record the worker-side replica producer writes.
   for (const ssh of ['worker', 'other']) {
     for (const name of ['gone', 'live']) {
@@ -121,7 +132,7 @@ async function fixture(t) {
         return { code: 255, out: '', err: 'ssh: connect refused' };
       // The worker boundary: execute the remote command in a real shell.
       const result = spawnSync('/bin/sh', ['-c', args.at(-1)], {
-        encoding: 'utf8', input,
+        encoding: 'utf8', input: workerInput(input),
       });
       return { code: result.status, out: result.stdout, err: result.stderr };
     };
@@ -159,9 +170,9 @@ test('retirement evidence retains the latest attempt and projects target identit
 test('bulk retirement streams the removal body through the control transport with one connection per worker', { skip: process.platform !== 'linux' }, async t => {
   const f = await fixture(t);
   const repositories = [];
-  // The affected controller retained 229 command states. Long checkout names
-  // make that real corpus exceed Linux's 128 KiB single-argument boundary.
-  for (let index = 0; index < 229; index += 1) {
+  // The affected controller retained 229 command states. Scale this fixture
+  // past Linux's 128 KiB argument boundary even with compact JSON transport.
+  for (let index = 0; index < 512; index += 1) {
     const name = `retired-${index}-${'review-basis-'.repeat(8)}`;
     const target = f.target('worker', name);
     await mkdir(join(target.repoDir, '.happier'), { recursive: true });
@@ -179,7 +190,7 @@ test('bulk retirement streams the removal body through the control transport wit
       // OS boundary: execute the remote shell locally while preserving the
       // production control transport's argv and stdin handling.
       const script = args.at(-1);
-      const child = spawnSync('/bin/sh', ['-c', script], { encoding: 'utf8', input: options.input });
+      const child = spawnSync('/bin/sh', ['-c', script], { encoding: 'utf8', input: workerInput(options.input) });
       captures.push({ argumentBytes: Buffer.byteLength(script), inputBytes: Buffer.byteLength(options.input ?? ''),
         error: child.error?.code });
       return { exitCode: child.status, out: child.stdout ?? '', err: child.stderr ?? '', error: child.error };
@@ -438,3 +449,174 @@ test(
     assert.equal(await exists(join(f.stackDir, 'commands-gone')), false);
   },
 );
+
+test('removed source never reclaims a replica used by a running command', async t => {
+  const f = await fixture(t);
+  const replica = f.target('worker', 'gone').repoDir;
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: replica });
+  await once(child, 'spawn');
+  t.after(async () => { child.kill(); await once(child, 'exit'); });
+  const result = await f.retire(new Set());
+  assert.equal(await exists(replica), true);
+  assert.ok(result.pending.worker >= 1);
+});
+
+test('idle source replicas retire after the existing one-day run recovery window', async t => {
+  const f = await fixture(t);
+  const old = new Date(Date.now() - 25 * 3600000);
+  await utimes(join(f.stackDir, 'commands-live/dev-targets.json'), old, old);
+  for (const worker of ['worker', 'other']) {
+    await utimes(join(f.target(worker, 'live').repoDir, '.happier/command-replica.json'), old, old);
+  }
+  const result = await f.retire(new Set());
+  assert.ok(result.retired.includes('live'));
+  assert.equal(await exists(f.target('worker', 'live').repoDir), false);
+  assert.equal(await exists(join(f.root, 'source/live')), true);
+});
+
+test('a recent completed run keeps a replica despite old controller admission state', async t => {
+  const f = await fixture(t);
+  const old = new Date(Date.now() - 25 * 3600000);
+  await utimes(join(f.stackDir, 'commands-live/dev-targets.json'), old, old);
+  const result = await f.retire(new Set());
+  assert.equal(result.retired.includes('live'), false);
+  assert.equal(await exists(f.target('worker', 'live').repoDir), true);
+});
+
+test('a refreshed admission retains a previously selected idle replica and its synchronization', async t => {
+  const { retireWorkerCommandReplicas } = await import('./command_replica_retirement.mjs');
+  const f = await fixture(t);
+  const state = join(f.stackDir, 'commands-live/dev-targets.json');
+  const old = new Date(Date.now() - 25 * 3600000);
+  await utimes(state, old, old);
+  for (const worker of ['worker', 'other']) {
+    await utimes(join(f.target(worker, 'live').repoDir, '.happier/command-replica.json'), old, old);
+  }
+  // Selection can precede another admission while an earlier worker is offline.
+  // A replay of that selection must consume current admission activity.
+  const admittedAt = new Date();
+  await utimes(state, admittedAt, admittedAt);
+  const procRoot = join(f.root, 'idle-worker-proc');
+  await mkdir(procRoot);
+  const runBoundary = f.runProcess();
+  const result = await retireRemovedCommandRepositories({
+    stackDir: f.stackDir, executorRepoRoot: f.executorRepoRoot, env: f.env,
+    repositories: [{ sourceDir: join(f.root, 'source/live'), idle: true }],
+  }, { runProcess: async request => {
+    if (request.command === 'ssh') {
+      const targets = JSON.parse(request.input.split('\n')[1]);
+      return { code: 0, out: (await retireWorkerCommandReplicas(targets, { procRoot })).join('\n') + '\n' };
+    }
+    return await runBoundary(request);
+  } });
+  assert.equal(await exists(f.target('worker', 'live').repoDir), true);
+  assert.equal(await exists(state), true);
+  assert.equal(result.terminated.includes('live-session'), false);
+});
+
+test('a new admission waits for its own replica retirement then republishes its source', async t => {
+  const { retireWorkerCommandReplicas } = await import('./command_replica_retirement.mjs');
+  const f = await fixture(t);
+  const source = join(f.root, 'source/live');
+  const state = join(f.stackDir, 'commands-live/dev-targets.json');
+  const parentConfig = join(f.stackDir, 'dev-targets.json');
+  await writeFile(parentConfig, JSON.stringify({ version: 3,
+    targets: ['worker', 'other'].map(worker => f.target(worker, '0.3')) }));
+  await writeFile(join(source, 'package.json'), '{"private":true,"packageManager":"pnpm@12.14.0"}');
+  await writeFile(join(source, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+  await writeFile(join(source, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n');
+  const old = new Date(Date.now() - 25 * 3600000);
+  await utimes(state, old, old);
+  for (const worker of ['worker', 'other']) {
+    await utimes(join(f.target(worker, 'live').repoDir, '.happier/command-replica.json'), old, old);
+  }
+  const procRoot = join(f.root, 'retiring-worker-proc');
+  await mkdir(procRoot);
+  const reachedWorker = Promise.withResolvers();
+  const releaseWorker = Promise.withResolvers();
+  const runBoundary = f.runProcess();
+  const retirement = retireRemovedCommandRepositories({
+    stackDir: f.stackDir, executorRepoRoot: f.executorRepoRoot, env: f.env,
+    repositories: [{ sourceDir: source, idle: true }],
+  }, { runProcess: async request => {
+    if (request.command !== 'ssh') return await runBoundary(request);
+    reachedWorker.resolve();
+    await releaseWorker.promise;
+    const targets = JSON.parse(request.input.split('\n')[1]);
+    return { code: 0, out: (await retireWorkerCommandReplicas(targets, { procRoot })).join('\n') + '\n' };
+  } });
+  await reachedWorker.promise;
+  const admissionEntry = join(f.root, 'admission.mjs');
+  const projection = new URL('./native_execution_projection.mjs', import.meta.url).href;
+  // Observe the real exclusive-create syscall without replacing lock logic.
+  // Its IPC event lets the test release SSH when admission actually waits.
+  await writeFile(admissionEntry, `
+import { createRequire, syncBuiltinESMExports } from 'node:module';
+const fs = createRequire(import.meta.url)('node:fs');
+const link = fs.linkSync;
+let reported = false;
+fs.linkSync = (source, target, ...rest) => {
+  if (!reported && String(target).endsWith('.command-replica.lock')) {
+    reported = true; process.send({ kind: 'lock-attempt' });
+  }
+  return link(source, target, ...rest);
+};
+syncBuiltinESMExports();
+const { prepareCommandRepository } = await import(${JSON.stringify(projection)});
+await prepareCommandRepository({ ...${JSON.stringify({ configPath: parentConfig, repoRoot: source,
+    executorRepoRoot: f.executorRepoRoot, synchronize: false })}, env: process.env });
+process.send({ kind: 'prepared' });
+`);
+  const child = fork(admissionEntry, [], { cwd: f.root, env: f.env,
+    execArgv: ['--conditions=happier-source', '--import',
+      fileURLToPath(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url))],
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
+  let output = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  child.stderr.on('data', chunk => { output += chunk; });
+  const firstSignal = Promise.withResolvers();
+  child.once('message', firstSignal.resolve);
+  child.once('error', firstSignal.reject);
+  child.once('exit', (code, signal) => firstSignal.reject(new Error(`admission exited before a signal: ${code}/${signal}: ${output}`)));
+  const completed = once(child, 'exit');
+  let exit;
+  try {
+    assert.equal((await firstSignal.promise).kind, 'lock-attempt', 'admission must wait while its replica is being retired');
+  } finally {
+    releaseWorker.resolve();
+    await retirement;
+    exit = await completed;
+  }
+  assert.equal(exit[0], 0, output);
+  assert.equal(await exists(state), true, 'admission republishes after retirement removes its old state');
+  assert.equal(await exists(join(source, '.project')), true);
+});
+
+test('an offline-worker checkpoint does not reset idle admission age', async t => {
+  const f = await fixture(t);
+  const old = new Date(Date.now() - 25 * 3600000);
+  await utimes(join(f.stackDir, 'commands-live/dev-targets.json'), old, old);
+  for (const worker of ['worker', 'other']) {
+    await utimes(join(f.target(worker, 'live').repoDir, '.happier/command-replica.json'), old, old);
+  }
+  await f.retire(new Set(['worker']));
+  const result = await f.retire(new Set());
+  assert.ok(result.retired.includes('live'));
+});
+
+test('a command that changed directory retains its execution repository binding', async t => {
+  const { retireWorkerCommandReplicas } = await import('./command_replica_retirement.mjs');
+  const f = await fixture(t);
+  const replica = f.target('worker', 'gone').repoDir;
+  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+    cwd: f.root, env: { ...process.env, HAPPIER_STACK_REPO_DIR: replica },
+  });
+  await once(child, 'spawn');
+  t.after(async () => { child.kill(); await once(child, 'exit'); });
+  const procRoot = join(f.root, 'proc');
+  await mkdir(procRoot);
+  await symlink(`/proc/${child.pid}`, join(procRoot, String(child.pid)), 'dir');
+  const result = await retireWorkerCommandReplicas([f.target('worker', 'gone')], { procRoot });
+  assert.deepEqual(result, [`retained ${replica}`]);
+  assert.equal(await exists(replica), true);
+});

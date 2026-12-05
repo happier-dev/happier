@@ -197,20 +197,13 @@ sibling_basis_needs_bootstrap() {
   [ "${policy_bootstrap-0}" = 1 ] || { [ -n "${command_repo_root-}" ] && [ "${policy_placement-}" = worker-eligible ]; }
 }
 
-sibling_runs_finite_validation_reader() {
-  [ -n "$command_repo_root" ] && [ "$explicit_tty" != 1 ] \
-    && [ "$policy_kind" = source-test ] && [ "$policy_workerTool" = vitest ] \
-    && [ "$policy_runnerKnown" = 1 ] || return 1
-  validation_is_finite=0
-  case "$policy_entry" in runVitestShards.mjs|run-vitest-with-heartbeat.mjs) validation_is_finite=1 ;; esac
-  for validation_argument; do
-    case "$validation_argument" in
-      --watch=false|--no-watch|--run=true|--run) validation_is_finite=1 ;;
-      watch|dev|--watch|--watch=*|--no-run|--run=*) return 1 ;;
-      run) [ -z "$policy_script" ] && validation_is_finite=1 ;;
-    esac
-  done
-  [ "$validation_is_finite" = 1 ]
+sibling_runs_dependency_reader() {
+  [ -n "$command_repo_root" ] && [ "$requires_remote_dependencies" = 1 ] \
+    && [ "$policy_placement" = worker-eligible ] \
+    && [ "${policy_selfPublisher-0}" != 1 ] && [ "${policy_sourceUpdate-0}" != 1 ] || return 1
+  # Placement, publication and mutation facts come from command policy. Opaque
+  # readers need the same shared view as named tests and compiler leaves.
+  case "$policy_commandClass" in dependency-input-writer|dependency-install) return 1 ;; esac
 }
 
 resolve_self_publisher_policy() {
@@ -2580,8 +2573,17 @@ if [ "$rust_toolchain_required" = 1 ]; then
   remote_script="$remote_script $(remote_rust_environment "$remote_executor_repo")"
 fi
 remote_prepare_borrowed_validation=0
-sibling_runs_finite_validation_reader "$@" && remote_prepare_borrowed_validation=1
+sibling_runs_dependency_reader && remote_prepare_borrowed_validation=1
+if [ "$remote_repo" != "$remote_executor_repo" ]; then
+  remote_script="$remote_script export HAPPIER_STACK_REPO_DIR=$(quote_remote "$remote_repo");"
+fi
 remote_script_prologue=$remote_script
+if [ "$remote_repo" != "$remote_executor_repo" ]; then
+  # Record completion even when errexit handles a failed payload. Keep this
+  # inside the dependency view's child shell: its outer wrapper execs Node.
+  replica_completion_body="command_status=\$?; set +e; if [ -f $(quote_remote "$remote_repo/.happier/command-replica.json") ]; then touch -- $(quote_remote "$remote_repo/.happier/command-replica.json") || printf '%s\\n' $(quote_remote '[preferred-execution] command replica completion timestamp could not be updated') >&2; fi; exit \"\$command_status\""
+  remote_script="$remote_script trap $(quote_remote "$replica_completion_body") EXIT;"
+fi
 remote_setup_script=
 # Prefer each checkout-owned entrypoint, falling back for older checkouts.
 # File existence is evaluated on the worker after synchronizing that checkout.

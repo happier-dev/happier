@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { lstat, mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, rename, rm, rmdir, utimes, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -8,7 +8,7 @@ import { DEFAULT_LOAD_PROBE_TTL_MS, loadDevTargetExecutionConfig, loadDevTargets
 import { resolveRepoStackIdentity, resolveStacksStorageRoot } from '../stack/repo_stack_identity.mjs';
 import { resolveDevTargetServicePlans } from './service_placement.mjs';
 import { resolveMutagenSessionName } from './mutagen_project.mjs';
-import { startRemovedCommandRepositoryRetirement } from './command_replica_retirement.mjs';
+import { startRemovedCommandRepositoryRetirement, withCommandReplicaLifecycle } from './command_replica_retirement.mjs';
 import { renderNativeCommandPolicy } from './remote_commands.mjs';
 import { isYarnWorkspace, readWorkspacePatterns } from '../proc/workspace_package_manifests.mjs';
 import { renderNativeSyncReadinessPolicy, resolveDevTargetMutagenRuntime } from './mutagen_runtime.mjs';
@@ -135,7 +135,32 @@ async function prepareCommandRepositorySource(repository) {
   }
 }
 
-export async function prepareCommandRepository({ configPath, repoRoot, executorRepoRoot, targetName = '', synchronize = true, env = process.env }) {
+export async function prepareCommandRepository(options) {
+  const { configPath, repoRoot, executorRepoRoot, targetName = '', synchronize = true, env = process.env } = options;
+  const repository = resolve(repoRoot);
+  const { directory, path, outputPath, config } = await withCommandReplicaLifecycle({
+    stackDir: dirname(configPath), sourceDirs: [repository], env,
+  }, () => prepareCommandRepositoryProjection(options));
+  // Removed sibling worktrees are retired off this dispatch's path.
+  if (synchronize) startRemovedCommandRepositoryRetirement({ stackDir: dirname(configPath), executorRepoRoot, env });
+  const syncTargets = targetName ? config.targets.filter(target => target.name === targetName && target.platform === 'posix')
+    : resolveDevTargetServicePlans({ targets: config.targets,
+    policy: resolveDevTargetExecutionPolicy(config), requested: { server: true, expo: true, daemon: true },
+  }).targets.map(plan => plan.target);
+  if (targetName && syncTargets.length === 0) throw new Error(`[dev-targets] unknown POSIX execution target: ${targetName}`);
+  let excludedTargets = [];
+  if (synchronize && syncTargets.length > 0) {
+    const targets = syncTargets;
+    const { prepareDevTargetCommandSync } = await import('./sync_service.mjs');
+    ({ excludedTargets } = await prepareDevTargetCommandSync({
+      stackBaseDir: directory, sourceDir: repository, targets, env,
+      executorSourceDir: resolve(executorRepoRoot), executorStackBaseDir: dirname(configPath),
+    }));
+  }
+  return { path, outputPath, config, excludedTargets };
+}
+
+async function prepareCommandRepositoryProjection({ configPath, repoRoot, executorRepoRoot, env = process.env }) {
   const repository = resolve(repoRoot);
   // Source identity must be checked before creating a replica or state directory.
   const manifest = JSON.parse(await readFile(join(repository, 'package.json'), 'utf8'));
@@ -170,25 +195,12 @@ export async function prepareCommandRepository({ configPath, repoRoot, executorR
     await rename(temporary, path);
   }
   const outputPath = join(directory, 'dev-target-exec-v1.sh');
+  // Admission activity, rather than config-content changes, owns idle age.
+  const admittedAt = new Date();
+  await utimes(path, admittedAt, admittedAt);
   await writeNativeExecutionProjection({ configPath: path, outputPath, repoRoot: repository, skipUnchanged: true, env });
   await prepareCommandRepositorySource(repository);
-  // Removed sibling worktrees are retired off this dispatch's path.
-  if (synchronize) startRemovedCommandRepositoryRetirement({ stackDir: dirname(configPath), executorRepoRoot, env });
-  const syncTargets = targetName ? config.targets.filter(target => target.name === targetName && target.platform === 'posix')
-    : resolveDevTargetServicePlans({ targets: config.targets,
-    policy: resolveDevTargetExecutionPolicy(config), requested: { server: true, expo: true, daemon: true },
-  }).targets.map(plan => plan.target);
-  if (targetName && syncTargets.length === 0) throw new Error(`[dev-targets] unknown POSIX execution target: ${targetName}`);
-  let excludedTargets = [];
-  if (synchronize && syncTargets.length > 0) {
-    const targets = syncTargets;
-    const { prepareDevTargetCommandSync } = await import('./sync_service.mjs');
-    ({ excludedTargets } = await prepareDevTargetCommandSync({
-      stackBaseDir: directory, sourceDir: repository, targets, env,
-      executorSourceDir: resolve(executorRepoRoot), executorStackBaseDir: dirname(configPath),
-    }));
-  }
-  return { path, outputPath, config, excludedTargets };
+  return { directory, path, outputPath, config };
 }
 
 export async function writeNativeExecutionProjection({ configPath, outputPath, repoRoot = '', skipUnchanged = false, env = process.env }) {

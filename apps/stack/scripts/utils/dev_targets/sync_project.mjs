@@ -17,6 +17,7 @@ import {
   isExecutionHostCandidateSyncOwner,
   isMutagenProjectOwnedBy,
   renderMutagenProject,
+  resolveMutagenRepositoryKey,
   resolveMutagenSessionName,
   resolvePrimaryStandbySessionName,
   resolvePrimaryStandbySessionNames,
@@ -123,10 +124,26 @@ export async function withDevTargetSyncProjectLifecycleLock(
   fn,
 ) {
   const { mutagenDir } = resolveDevTargetMutagenRuntime({ stackBaseDir, sourceDir, env });
+  return await withDevTargetLifecycleFileLock(join(mutagenDir, 'hstack-lifecycle.lock'), signal, fn);
+}
+
+export async function withCommandReplicaLifecycleLock(
+  { stackBaseDir, sourceDir, env = process.env, signal },
+  fn,
+) {
+  const { mutagenDir } = resolveDevTargetMutagenRuntime({ stackBaseDir, sourceDir, env });
+  // Outside the reclaimed project/state directory. An offline worker delays
+  // only admissions for this source, never unrelated repository dispatches.
+  return await withDevTargetLifecycleFileLock(
+    join(mutagenDir, `${resolveMutagenRepositoryKey(sourceDir)}.command-replica.lock`), signal, fn,
+  );
+}
+
+async function withDevTargetLifecycleFileLock(lockPath, signal, fn) {
   return await withJsonOwnerFileLock(fn, {
     // The live lifecycle owner, not a competing acquisition deadline, decides
     // when the project may be mutated. Only ownerless stale locks are reclaimed.
-    lockPath: join(mutagenDir, 'hstack-lifecycle.lock'), signal,
+    lockPath, signal,
     timeoutMs: Infinity,
     pollIntervalMs: 125,
     staleAfterMs: DEV_TARGET_SYNC_PROJECT_LIFECYCLE_LOCK_STALE_AFTER_MS,
