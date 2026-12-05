@@ -289,4 +289,32 @@ describe('Claude unified recognized dialog registry', () => {
       ],
     });
   });
+
+  it.each(['', ' Security guide'])('requests terminal attention for a clipped workspace trust exit with preceding row %j', (precedingRow) => {
+    // Claude Code 2.1.336, 90 columns by 5 or 6 rows. The trust choice above the footer is clipped.
+    const state = parseClaudeScreenState([
+      precedingRow,
+      '',
+      ' ❯ No, exit',
+      '',
+      ' Enter to confirm · Esc to cancel',
+      '',
+    ].join('\n'));
+
+    expect(state.inputBoxInteractive).toBe(false);
+    const dialog = resolveClaudeUnifiedVisibleDialog(state);
+    expect(dialog).toMatchObject({ kind: 'unrecognized', mode: 'notice', options: [] });
+    expect(buildClaudeUnifiedDialogQuestionInput(dialog!)).toMatchObject({
+      happierDialog: { action: 'open_terminal' },
+    });
+  });
+
+  it.each([
+    ' Enter to confirm · Esc to cancel',
+    ' ❯ No, exit later\n\n Enter to confirm · Esc to cancel',
+    ' ❯ No, exit\n\n Enter to confirm · Esc to disable',
+    ' ❯ No, exit\n\n Enter to confirm · Esc to cancel\n─────────\n❯ \n─────────',
+  ])('does not request exit confirmation attention for %j', (text) => {
+    expect(resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState(text))).toBeNull();
+  });
 });

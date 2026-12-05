@@ -182,6 +182,11 @@ const FOCUSED_UNINDEXED_SELECTION_LINE = new RegExp(
   'u',
 );
 const SELECTION_CONFIRM_HINT = /enter to confirm[^\n]*esc to cancel/i;
+// Claude Code 2.1.336 can clip the workspace trust chooser to the focused exit row and its footer.
+const CLIPPED_WORKSPACE_TRUST_EXIT_CONFIRMATION = new RegExp(
+  `(?:^|\\n)[^\\S\\n]*${SELECTION_FOCUS_GLYPH_SOURCE}[^\\S\\n]+No, exit[^\\S\\n]*\\n\\s*Enter to confirm · Esc to cancel\\s*$`,
+  'iu',
+);
 // Claude Code 2.1.280 live capture: the automatic wait is a footer, not a numbered chooser.
 const USAGE_LIMIT_WAIT_FOOTER = /(?:^|\n)[^\S\n]*continuing automatically[^\n]*\besc to cancel\b/i;
 // Rewind is a sparse message selector: `(current)` can be the only visible focused row.
@@ -828,6 +833,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     ? text.slice(0, composer.line.index) + text.slice(composer.line.index, closingRuleIndex).replace(/[^\n]+/g, '') + text.slice(closingRuleIndex)
     : text;
   const selectionTail = selectionText === text ? visibleTail : tailLines(selectionText, 30);
+  const clippedWorkspaceTrustExit = CLIPPED_WORKSPACE_TRUST_EXIT_CONFIRMATION.test(selectionTail);
   const numberedDialogCandidate = resolveGenericNumberedDialog(selectionTail, 1);
   const selectionCandidate = resolveDialogSelectionPresentation(selectionTail, numberedDialogCandidate);
   const usageLimitSemanticMatch = USAGE_LIMIT_DIALOG_HEADING.test(visibleTail)
@@ -871,7 +877,8 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   const effortChangeDialogTarget = effortChangeDialogVisible
     ? ((EFFORT_CHANGE_DIALOG_TARGET.exec(text)?.[1] ?? EFFORT_DEFAULT_NUDGE_DIALOG.exec(text)?.[1])?.toLowerCase() ?? null)
     : null;
-  const trustFolderPromptVisible = TRUST_FOLDER_PROMPT.test(text) || TRUST_FOLDER_NUMBERED_CHOICES.test(text);
+  const trustFolderPromptVisible = !clippedWorkspaceTrustExit
+    && (TRUST_FOLDER_PROMPT.test(text) || TRUST_FOLDER_NUMBERED_CHOICES.test(text));
   const permissionPromptVisible = !trustFolderPromptVisible
     && (PERMISSION_PROMPT.test(text) || parseClaudeNativePermissionScreen(text) !== null);
   const permissionEditorOpen = PERMISSION_EDITOR.test(text) || PERMISSION_EDITOR_HEADER.test(text);
@@ -905,7 +912,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   // from the active tail instead of unrelated numbered scrollback. Unknown dialogs remain stricter:
   // their generic answer path requires exactly one bounded, unambiguous selection block.
   const nativeQuestionPresentation = parseClaudeNativeQuestionScreen(text);
-  const unrecognizedConfirmationDialogVisible = securityNotesContinuation !== null || (
+  const unrecognizedConfirmationDialogVisible = clippedWorkspaceTrustExit || securityNotesContinuation !== null || (
     (NUMBERED_SELECTION_OPTION.test(selectionText) || visibleDialogSelection?.kind === 'focused')
     && !activeComposerOwnsInput
     && !switchModelDialogVisible
@@ -917,7 +924,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     && !permissionPromptVisible
     && !permissionEditorOpen
     && nativeQuestionPresentation === null);
-  const unrecognizedConfirmationDialog = unrecognizedConfirmationDialogVisible
+  const unrecognizedConfirmationDialog = unrecognizedConfirmationDialogVisible && !clippedWorkspaceTrustExit
     ? securityNotesContinuation ?? resolveGenericSelectionDialog(selectionTail, visibleNumberedDialog, visibleDialogSelection)
     : null;
 
