@@ -871,7 +871,7 @@ export default {
       vows: [
         {
           title: 'Masked before it is stored',
-          text: 'The collector masks known secret patterns in log text, attributes and exception messages. It masks SQL values in captured queries.',
+          text: 'The collector masks known secret patterns in supported attributes and exception messages. It masks SQL values in captured queries. Keep secrets out of application logs.',
         },
         {
           title: 'Issue summaries in your Account',
