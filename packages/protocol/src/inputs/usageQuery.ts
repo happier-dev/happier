@@ -3,7 +3,7 @@ import { USAGE_ANALYTICS_COST_MODES } from '../usage/usageVocabularyV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
-import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryFiltersSchema, UsageAnalyticsBreakdownDimensionSchema, type UsageAnalyticsQueryRequest } from '../usage/usageAnalyticsContracts.js';
+import { canonicalUsageEngineTimelineDemand, UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryFiltersSchema, UsageAnalyticsBreakdownDimensionSchema, type UsageAnalyticsQueryRequest } from '../usage/usageAnalyticsContracts.js';
 import type { InputFieldHint, InputOption } from './inputFields.js';
 import { resolveUsageBucketBounds } from '../usage/usageCalendar.js';
 
@@ -91,6 +91,7 @@ export function normalizeUsageQuery(value: unknown): UsageQuery {
     scopeKeyDimensions: query.scopeKeyDimensions?.slice().sort(),
     includeInsights: query.includeInsights ?? false, includeActivity: query.includeActivity ?? false,
     includeLeaders: query.includeLeaders ?? false, includeModelTimeline: query.includeModelTimeline ?? false,
+    includeEngineTimeline: canonicalUsageEngineTimelineDemand(query),
     includeMessageStats: query.includeMessageStats ?? false,
     ...(query.includeActivity ? { activityResolution: query.activityResolution ?? 'both' } : { activityResolution: undefined }),
   };

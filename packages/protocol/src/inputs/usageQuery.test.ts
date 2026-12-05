@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 import { UsageSessionEvidenceRequestSchema } from '../usage/usageSessionEvidence.js';
 import { getUsageQueryBatchKey, getUsageQueryKey, normalizeUsageQuery, normalizeUsageQueryBatchInput, usageAnalyticsRequestToQuery, usageQueryToAnalyticsRequest, usageQueryNeedsContributionRows, UsageQuerySchema, USAGE_QUERY_INPUT_FIELDS, readUsagePeriodOptions } from './usageQuery.js';
-import { UsageAnalyticsQueryRequestSchema } from '../usage/usageAnalyticsContracts.js';
+import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryRequestSchema } from '../usage/usageAnalyticsContracts.js';
 import { InputFieldHintSchema } from './inputFields.js';
 import { resolveEffectiveInputFields } from './inputFieldRuntime.js';
 import { projectInputOptionsDependencies } from './inputOptionsDependencies.js';
@@ -33,6 +33,18 @@ it('keeps host projection demand out of accounting and Session evidence transpor
 });
 
 describe('shared UsageQuery', () => {
+  it.each([false, true])('shares timeline queries when explicit engine demand equals the model default (%s)', includeModelTimeline => {
+    const implicit = { includeModelTimeline };
+    const same = { ...implicit, includeEngineTimeline: includeModelTimeline };
+    const different = { ...implicit, includeEngineTimeline: !includeModelTimeline };
+    const action = normalizeUsageQueryBatchInput({ queries: [implicit, same, different] });
+    expect(action.queries).toHaveLength(2);
+    const analyticsKeys = [implicit, same, different]
+      .map(query => getUsageAnalyticsQueryRequestKey(UsageAnalyticsQueryRequestSchema.parse(query)));
+    expect(new Set(analyticsKeys).size).toBe(2);
+    expect(analyticsKeys[0]).toBe(analyticsKeys[1]);
+  });
+
   it('serializes admitted query identities once and composes batch keys without reflective JSON walks', () => {
     const queries = [
       normalizeUsageQuery({ period: { endMs: 200, startMs: 0 }, session: Array.from({ length: 3800 }, (_, index) => `session-${index}`) }),

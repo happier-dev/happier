@@ -308,6 +308,11 @@ export function hasUsageEngineTimelineDemand(query: UsageTimelineDemand): boolea
   return query.includeEngineTimeline ?? query.includeModelTimeline === true;
 }
 
+/** An explicit engine flag affects identity only when it changes the inherited demand. */
+export function canonicalUsageEngineTimelineDemand({ includeEngineTimeline, includeModelTimeline }: UsageTimelineDemand): boolean | undefined {
+  return includeEngineTimeline === hasUsageEngineTimelineDemand({ includeModelTimeline }) ? undefined : includeEngineTimeline;
+}
+
 export function hasUsageTimelineDemand(query: UsageTimelineDemand): boolean {
   return query.includeModelTimeline === true || hasUsageEngineTimelineDemand(query);
 }
@@ -813,7 +818,9 @@ export function projectUsageQueryResultIssues(issues: readonly UsageValidationIs
 
 /** Inputs have been admitted by the request schema; identity adds no second parser. */
 export function getUsageAnalyticsQueryRequestKey(query: UsageAnalyticsQueryRequest): string {
-  return createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(query));
+  const includeEngineTimeline = canonicalUsageEngineTimelineDemand(query);
+  const demand = includeEngineTimeline === query.includeEngineTimeline ? query : { ...query, includeEngineTimeline };
+  return createCanonicalJsonSigningInput(projectNativeJsonValueForTransport(demand));
 }
 
 /** Opened machine labels belong to authorized client reads, never the server accounting response. */
