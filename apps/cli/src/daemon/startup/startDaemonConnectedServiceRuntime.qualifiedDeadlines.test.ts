@@ -5,11 +5,14 @@ import { Agent, MockAgent } from 'undici';
 import { describe, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { CONNECTED_ACCOUNT_USAGE_READS_SETTING_KEY } from '@happier-dev/protocol/connect/connectedAccountUsageReads';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { QualifiedProviderAccountUsageWriteV4Schema, projectProviderAccountUsageSnapshotToQualifiedConnectedAccountQuotaSnapshotV4,
   type QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import type { RequesterConnectedAccountObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { createBuiltInQualifiedRefreshHarness } from '../connectedServices/refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
+import { resolveConnectedAccountStatusConsentContext } from '../connectedServices/consent/connectedAccountStatusConsent';
 import { createProviderAccountUsageStore } from '../connectedServices/accountUsage/store';
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from '../connectedServices/accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import { observeConnectedServiceMaterializationPhase } from '../connectedServices/materialize/materializationPhase';
@@ -90,7 +93,7 @@ describe('qualified Connected Account deadline composition', () => {
         }
         return { status: 404, data: { error: 'not_found' } };
       }
-      // Startup restores persisted usage for the accounts eligible for the live quota path.
+      // Startup hydration restores the live quota path's accounts from their persisted usage.
       if (path === '/v4/connect/qualified/accounts') return { status: 200, data: { service: fixture.account.service, accounts: profiles } };
       if (path === '/v4/connect/qualified/groups') return { status: 200, data: { groups: [] } };
       if (path === '/v4/connect/qualified/provider-account-usage/sources/resolve') return { status: 404, data: { error: 'not_found' } };
@@ -147,6 +150,7 @@ describe('qualified Connected Account deadline composition', () => {
           runtime = await startDaemonConnectedServiceRuntime({ api: fixture.api, credentials: fixture.credentials,
             machineId: 'machine', machineIdProvider: () => 'machine', runtimeId: 'runtime',
             happyHomeDir: fixture.happyHomeDir, activeServerDir: join(fixture.happyHomeDir, 'active'),
+            nativeAccountSettingsReady: Promise.resolve(true),
             logger: { debug(_message, error) { if (error instanceof Error) startupFailures.push(error.message); },
               info() {}, warn(_message, error) { if (error instanceof Error) startupFailures.push(error.message); } }, processEnv: {
               HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: mode === 'quota-only' ? 'false' : 'true',
@@ -166,11 +170,14 @@ describe('qualified Connected Account deadline composition', () => {
             providerAccountUsageStore: createProviderAccountUsageStore(),
             qualifiedConnectedAccountEstablishedRuntimeOwner: fixture.establishedRuntimeOwner,
             resolveQualifiedConnectedAccountPeerClass: () => 'advertised_v4',
+            resolveConnectedAccountStatusConsent: async service =>
+              resolveConnectedAccountStatusConsentContext(fixture.registry.contributes, service),
             subscribeConnectedAccountInvalidations(listener) { invalidations.add(listener); return () => { invalidations.delete(listener); }; },
-            // Hydration lists the eligible accounts before the quota tick. Hold
-            // the tick’s second listing until health settles to exercise sharing after settlement.
+            // The incumbent startup starts health, then lists the live quota path's accounts
+            // for hydration. Hold the quota tick's listing that follows until health has
+            // settled, so pending-only sharing fails.
             listScheduledQualifiedConnectedAccounts: async () => {
-              if (++listings === 3) await healthSettled;
+              if (++listings === 3 && mode !== 'quota-only') await healthSettled;
               return profiles;
             },
           });
@@ -352,6 +359,20 @@ describe('qualified Connected Account deadline composition', () => {
           settings: accountSettingsParse({ ...current.settings, usageQuotaNotificationsV1: { pace: true } }) });
         await vi.waitFor(() => expect(listings).toBeGreaterThan(before));
         expect(quotaTicks).toHaveBeenCalledOnce();
+        await quotaTicks.mock.results[0]?.value;
+        expect(refreshTicks).not.toHaveBeenCalled();
+
+        const quota = runtime!.connectedServiceQuotasCoordinator!;
+        expect(await quota.listStatusReadAccounts()).toEqual([fixture.account]);
+        const beforeStatusProviderReads = providerReads.mock.calls.length;
+        const persisted = getActiveAccountSettingsSnapshot()!;
+        setActiveAccountSettingsSnapshot({ ...persisted, settingsVersion: persisted.settingsVersion + 1,
+          settings: accountSettingsParse({ ...persisted.settings,
+            [CONNECTED_ACCOUNT_USAGE_READS_SETTING_KEY]: { [buildQualifiedPluginContributionKey(fixture.account.service)]: false } }) });
+        await vi.waitFor(() => expect(quotaTicks).toHaveBeenCalledTimes(2));
+        await quotaTicks.mock.results[1]?.value;
+        expect(await quota.listStatusReadAccounts()).toEqual([]);
+        expect(providerReads).toHaveBeenCalledTimes(beforeStatusProviderReads);
         expect(refreshTicks).not.toHaveBeenCalled();
         refreshTicks.mockRestore(); quotaTicks.mockRestore();
       }

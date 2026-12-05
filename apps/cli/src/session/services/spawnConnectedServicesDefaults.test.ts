@@ -4,6 +4,7 @@ import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ConnectedPurposeCatalogV1Schema, type ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { QualifiedConnectedAccountPurposeBindingsV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { resolveQualifiedPurposeDeclarationSnapshotForAgentSpawn } from '@/daemon/connectedServices/requestAuth/prepareConnectedAccountRequestAuthForSpawn';
 import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
@@ -17,6 +18,7 @@ import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-
 import { mergeSessionTeamCredentialBindingIntents } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import {
   createSpawnConnectedServicesTeamResourceCatalogResolver,
+  readSessionSpawnConnectedServicesDefaultOptions,
   resolvePurposeTeamCredentialBindingIntents,
   resolvePurposeTeamCredentialBindingIntentsFromHome,
   resolveSpawnConnectedServicesDefaultDisposition,
@@ -58,12 +60,13 @@ function resourceDisplayName(resourceId: string, value: string) {
 }
 
 describe('resolveSpawnConnectedServicesDefaults', () => {
-  it('uses the retained authored Agent for Account defaults without installing it in the ambient catalog', async () => {
+  it.each(['launch', 'options'] as const)('uses the retained authored Agent for Account defaults during %s', async mode => {
     const pluginId = 'acme.retained-defaults';
+    const service = { pluginId, localId: 'subscription' };
     const definition = PluginAgentContributionV2Schema.parse({
       id: 'child', title: 'Retained child', runtime: { kind: 'custom' }, primary: 'executionRuns',
       capabilities: { executionRuns: { open: ['create'], checkpoint: false, stop: true } },
-      connectedAccounts: [{ purpose: 'model', service: { pluginId, localId: 'subscription' },
+      connectedAccounts: [{ purpose: 'model', service,
         materializationKinds: ['environment'], credentialKinds: ['token'] }],
     });
     const agent = projectManifestAgentContribution({
@@ -76,6 +79,10 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
     })?.authorizedPurposes[0];
     if (!scope || !catalogEntry) throw new Error('Expected the authored child purpose and catalog entry');
     expect(readCurrentContributionRegistry().agentDefinitionsById.has(agent.id)).toBe(false);
+    const purposeCatalog = ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: [{
+      purpose: scope.purpose,
+      target: { kind: 'account', account: { service, accountId: 'selected-account' } },
+    }] });
 
     const credentials = { token: 'retained-child-default', encryption: null };
     const serverHttpBaseUrl = 'https://retained-defaults.example';
@@ -88,28 +95,33 @@ describe('resolveSpawnConnectedServicesDefaults', () => {
       if (path.endsWith('/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
       if (path.endsWith('/connected-accounts/purposes')) return { status: 200, data: {
-        status: 'present', revision: 3, content: { t: 'plain', v: { key: 'purposes', value: {
-          v: 1, bindings: [{ purpose: scope.purpose, target: { kind: 'account',
-            account: { service: scope.serviceRefs[0], accountId: 'selected-account' } } }],
-        } } },
+        status: 'present', revision: 3, content: { t: 'plain', v: { key: 'purposes', value: purposeCatalog } },
       } };
       return { status: 404, data: { error: 'unsupported' } };
     });
     try {
-      const payload = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => {
+      const payload = await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
         const operationContext = createInvocationSavedSecretOperationContextV1({
           credentials, serverHttpBaseUrl,
           snapshot: { source: 'network', scopeKey: resolveAccountSettingsScopeKey(credentials), loadedAtMs: 1,
             settingsVersion: 7, settings: accountSettingsParse({}), rawSettings: {}, settingsSecretsReadKeys: [] },
           isCurrent: async () => true,
         });
-        return resolveSessionSpawnConnectedServicesDefaultsPayload({
-          agentId: agent.id, credentials, contributions, catalogEntry, operationContext,
-        });
+        const target = { agentId: agent.id, contributions, catalogEntry };
+        if (mode === 'launch') return resolveSessionSpawnConnectedServicesDefaultsPayload({ ...target, credentials, operationContext });
+        const options = await readSessionSpawnConnectedServicesDefaultOptions({ credentials, operationContext }, [
+          { ...target, explicitBindings: { v: 2, bindingsByServiceId: { [`${pluginId}/other-service`]: { source: 'native' } } } },
+          target,
+          target,
+        ]);
+        expect(options[0]).toBeNull();
+        expect(options[2]?.connectedServices).toEqual(options[1]?.connectedServices);
+        return options[1];
       });
       expect(payload?.connectedServices).toEqual({ v: 2, bindingsByServiceId: {
-        [`${pluginId}/subscription`]: { source: 'connected', selection: 'profile', profileId: 'selected-account' },
+        [buildQualifiedPluginContributionKey(service)]: { source: 'connected', selection: 'profile', profileId: 'selected-account' },
       } });
+      expect(get.mock.calls.filter(([url]) => url.endsWith('/connected-accounts/purposes'))).toHaveLength(1);
       expect(readCurrentContributionRegistry().agentDefinitionsById.has(agent.id)).toBe(false);
     } finally {
       get.mockRestore();
