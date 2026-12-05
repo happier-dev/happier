@@ -1,8 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
+import { resolveHomeDirFromEnvironment } from '@happier-dev/cli-common/providers';
 import type { DaemonMcpServersDetectWarningV1, DetectedMcpServerV1 } from '@happier-dev/protocol';
 
+import { resolveClaudeConfigDirOverride } from '../utils/resolveClaudeConfigDirOverride';
 import { resolveConfiguredClaudeConfigDir } from '../utils/resolveConfiguredClaudeConfigDir';
 
 export type DetectClaudeMcpServersResult = Readonly<{
@@ -72,7 +74,8 @@ function normalizeDetectedServer(params: Readonly<{
 
   const url = typeof obj.url === 'string' && obj.url.trim().length > 0 ? obj.url.trim() : null;
   if (!url) return null;
-  const transport = obj.transport === 'sse' ? 'sse' : 'http';
+  // Claude Code writes the transport as `type` ("http" | "sse"); `transport` is kept for older entries.
+  const transport = (obj.type ?? obj.transport) === 'sse' ? 'sse' : 'http';
   const headerKeys = normalizeRecordKeys(obj.headers);
   return {
     provider: 'claude',
@@ -85,35 +88,65 @@ function normalizeDetectedServer(params: Readonly<{
   };
 }
 
+/**
+ * Claude Code keeps `claude mcp add` servers in its root config file (`~/.claude.json`, or
+ * `$CLAUDE_CONFIG_DIR/.claude.json` when the config dir is overridden), not in settings.json.
+ */
+function resolveClaudeRootConfigPath(env: NodeJS.ProcessEnv): string {
+  const override = resolveClaudeConfigDirOverride(env);
+  return join(override || resolveHomeDirFromEnvironment(env), '.claude.json');
+}
+
+function readLocalScopeMcpServers(rootConfig: unknown, directory: string): unknown {
+  if (!rootConfig || typeof rootConfig !== 'object' || Array.isArray(rootConfig)) return null;
+  const projects = (rootConfig as any).projects;
+  if (!projects || typeof projects !== 'object' || Array.isArray(projects)) return null;
+  return readClaudeMcpServersFromSettingsJson(projects[directory] ?? projects[resolve(directory)]);
+}
+
+type Candidate = Readonly<{
+  kind: 'user' | 'project';
+  path: string;
+  read: (value: unknown) => unknown;
+}>;
+
 export async function detectClaudeMcpServers(params: Readonly<{
   directory: string | null;
   env?: NodeJS.ProcessEnv;
 }>): Promise<DetectClaudeMcpServersResult> {
   const env = params.env ?? process.env;
   const configDir = resolveConfiguredClaudeConfigDir({ env });
+  const rootConfigPath = resolveClaudeRootConfigPath(env);
 
-  const candidates: Array<Readonly<{ kind: 'user' | 'project'; path: string }>> = [
-    { kind: 'user', path: join(configDir, 'settings.json') },
+  const candidates: Candidate[] = [
+    { kind: 'user', path: join(configDir, 'settings.json'), read: readClaudeMcpServersFromSettingsJson },
+    { kind: 'user', path: rootConfigPath, read: readClaudeMcpServersFromSettingsJson },
   ];
 
   if (typeof params.directory === 'string' && params.directory.trim().length > 0) {
     const root = params.directory.trim();
-    candidates.push({ kind: 'project', path: join(root, '.claude', 'settings.json') });
-    candidates.push({ kind: 'project', path: join(root, '.claude', 'settings.local.json') });
+    candidates.push({ kind: 'project', path: join(root, '.mcp.json'), read: readClaudeMcpServersFromSettingsJson });
+    candidates.push({ kind: 'project', path: join(root, '.claude', 'settings.json'), read: readClaudeMcpServersFromSettingsJson });
+    candidates.push({ kind: 'project', path: join(root, '.claude', 'settings.local.json'), read: readClaudeMcpServersFromSettingsJson });
+    candidates.push({ kind: 'project', path: rootConfigPath, read: (value) => readLocalScopeMcpServers(value, root) });
   }
 
   const servers: DetectedMcpServerV1[] = [];
   const warnings: DaemonMcpServersDetectWarningV1[] = [];
+  // `.claude.json` is a candidate twice (user scope + local scope); parse it once.
+  const parsedByPath = new Map<string, ReturnType<typeof safeReadJson>>();
 
   for (const candidate of candidates) {
     if (!existsSync(candidate.path)) continue;
-    const parsed = safeReadJson(candidate.path);
-    if (!parsed.ok) {
-      warnings.push(parsed.warning);
-      continue;
+    let parsed = parsedByPath.get(candidate.path);
+    if (!parsed) {
+      parsed = safeReadJson(candidate.path);
+      parsedByPath.set(candidate.path, parsed);
+      if (!parsed.ok) warnings.push(parsed.warning);
     }
+    if (!parsed.ok) continue;
 
-    const rawServers = readClaudeMcpServersFromSettingsJson(parsed.value);
+    const rawServers = candidate.read(parsed.value);
     if (!rawServers || typeof rawServers !== 'object' || Array.isArray(rawServers)) continue;
 
     for (const [nameRaw, config] of Object.entries(rawServers as Record<string, unknown>)) {
