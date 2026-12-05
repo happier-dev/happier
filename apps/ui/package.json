@@ -226,6 +226,7 @@
     "@happier-dev/plugins-scm-github": "0.0.0",
     "@happier-dev/plugins-scm-gitlab": "0.0.0",
     "@happier-dev/plugins-sentry": "0.0.0",
+    "@happier-dev/plugins-seo-dataforseo": "0.0.0",
     "@happier-dev/plugins-telemetry": "0.0.0",
     "@happier-dev/plugins-triage": "0.0.0",
     "@happier-dev/protocol": "0.0.0",

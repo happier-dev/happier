@@ -1658,6 +1658,9 @@ importers:
       '@happier-dev/plugins-sentry':
         specifier: 0.0.0
         version: link:../../packages/plugins/sentry
+      '@happier-dev/plugins-seo-dataforseo':
+        specifier: 0.0.0
+        version: link:../../packages/plugins/seo-dataforseo
       '@happier-dev/plugins-telemetry':
         specifier: 0.0.0
         version: link:../../packages/plugins/telemetry
