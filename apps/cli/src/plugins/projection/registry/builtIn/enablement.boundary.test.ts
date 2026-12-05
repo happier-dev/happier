@@ -20,7 +20,7 @@ import { resolveMergedContributionRegistry } from '../merged';
 import { loadCurrentBundledPluginLocatorResult } from './locators';
 import { getResolvedContributionRegistry, readCurrentBundledPluginEnablement } from './snapshot';
 import { BUNDLED_FIRST_PARTY_PLUGIN_METADATA } from '../sources/generatedBundledPluginManifests';
-import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
+import { absentAccountPluginAvailabilityHttpResponse, readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
 
 describe('bundled admission Account boundary', () => {
     it('uses signed-out bundled enablement when the stored credential requires re-login', async () => {
@@ -211,14 +211,16 @@ describe('bundled admission Account boundary', () => {
     it.each([
         { status: 503, code: 'database_connection_unavailable', ingress: 'creation' },
         { status: 429, code: 'usage_limit_exceeded', ingress: 'creation' },
+        { status: 401, code: 'invalid_token', ingress: 'creation' },
         { status: 503, code: 'database_connection_unavailable', ingress: 'runner' },
         { status: 429, code: 'usage_limit_exceeded', ingress: 'runner' },
     ])(
       'carries $code through $ingress admission to the Action failure', async ({ status, code, ingress }) => {
         const app = fastify();
         app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list'], async (_request, reply) => (
-            reply.code(status).send({ error: 'unavailable', errorCode: code,
-                requestId: 'census-read-503' })
+            reply.header('x-request-id', 'census-read-refusal').code(status).send(status === 401
+                ? { error: code }
+                : { error: 'unavailable', errorCode: code })
         ));
         await app.ready();
         const restore = installAxiosFastifyAdapter({ app, origin: 'http://bundled-intent-unavailable.test' });
@@ -231,7 +233,7 @@ describe('bundled admission Account boundary', () => {
             expect(facts['happier.agent.pi']).toMatchObject({ enabled: false, machineEnabled: true,
                 unavailableCode: 'plugin_account_census_failed',
                 unavailableCause: { phase: 'plugins.account_census', errorClass: 'AxiosError', errorCode: code, httpStatus: status },
-                unavailableRequestId: 'census-read-503' });
+                unavailableRequestId: 'census-read-refusal' });
             expect(facts['happier.agent.pi']?.accountEnabled).toBeUndefined();
             const registry = getResolvedContributionRegistry({ pluginEnablementById: facts });
             expect(registry.agents).toEqual([]);
@@ -256,6 +258,25 @@ describe('bundled admission Account boundary', () => {
             restore();
             await app.close();
         }
+    });
+
+    it('cancels a merged registry census without converting cancellation to plugin unavailability', async () => {
+        const lifetime = new AbortController();
+        const reason = new Error('Requester canceled Provider admission');
+        const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+            lifetime.abort(reason);
+            if (config?.signal?.aborted) throw new axios.CanceledError();
+            const response = absentAccountPluginAvailabilityHttpResponse(url, body);
+            if (!response) throw new Error('Unexpected Account census request');
+            return response;
+        });
+        try {
+            await expect(resolveMergedContributionRegistry({ contributionDomain: 'providers',
+                providerContributionKeys: ['happier.provider.openai/openai'], signal: lifetime.signal,
+                accountStorageDependencies: { readCredentials: async () => ({ token: 'fixture', encryption: null }),
+                    resolveBaseUrl: () => 'http://census.test' },
+            })).rejects.toBe(reason);
+        } finally { post.mockRestore(); }
     });
 
     it('exposes a failed census cause for every bundled row and recovers on the next admission without retrying', async () => {

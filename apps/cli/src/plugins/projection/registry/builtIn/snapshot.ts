@@ -19,6 +19,7 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
   machineEnabledById?: Readonly<Record<string, boolean>>;
   accountStorageDependencies?: Pick<AccountPluginDataStorageHostDependencies, 'readCredentials' | 'resolveBaseUrl'>;
   installedPluginIds?: readonly string[] | 'current';
+  signal?: AbortSignal;
   onDeclarationCensus?: (census: AccountPluginDeclarationCensus) => void;
 }>): Promise<Readonly<Record<string, ResolvedPluginEnablement>>> {
   const snapshot = params?.machineEnabledById === undefined || params.installedPluginIds === 'current'
@@ -48,12 +49,13 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
       const { readCurrentAccountPluginEnablementIntents } = await import('@/plugins/runtime/accountPluginActivationSource');
       const intents = await readCurrentAccountPluginEnablementIntents({ credentials,
         serverUrl: params?.accountStorageDependencies?.resolveBaseUrl?.() ?? resolveServerHttpBaseUrl(),
-        pluginIds, onDeclarationCensus: params?.onDeclarationCensus });
+        pluginIds, onDeclarationCensus: params?.onDeclarationCensus, signal: params?.signal });
       accountEnabledById = new Map(pluginIds.map(pluginId => [pluginId, intents.get(pluginId)?.enabled ?? true]));
       accountIntents = intents;
     }
   } catch (error) {
-    const [{ projectActionFailureCauseV1, readActionErrorCodeV1 }, { ExternalActionRequestIdV1Schema }] = await Promise.all([
+    params?.signal?.throwIfAborted();
+    const [{ projectActionFailureCauseV1, readActionErrorCodeV1 }, { ExternalActionHttpErrorSchema, ExternalActionRequestIdV1Schema }] = await Promise.all([
       import('@happier-dev/protocol/actions/actionExecutionResult'),
       import('@happier-dev/protocol/actions/externalActionHttpError'),
     ]);
@@ -68,7 +70,10 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
           : headers && typeof headers === 'object' && 'x-request-id' in headers ? headers['x-request-id'] : undefined,
     );
     const failureCause = projectActionFailureCauseV1(error, 'plugins.account_census');
-    const errorCode = readActionErrorCodeV1(data) ?? failureCause.errorCode;
+    const typedHttpError = ExternalActionHttpErrorSchema.safeParse(data);
+    const errorCode = readActionErrorCodeV1(data)
+      ?? (typedHttpError.success ? typedHttpError.data.error : null)
+      ?? failureCause.errorCode;
     accountFailure = Object.freeze({ failureCause: Object.freeze({ ...failureCause, errorCode }),
       ...(requestId.success ? { requestId: requestId.data } : {}),
     });
