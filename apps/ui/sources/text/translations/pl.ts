@@ -11301,6 +11301,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       },
     },
     bashView: {
+      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
       commandDiffTitle: "Surowe polecenie",
       commandDiffHint:
         "Podgląd polecenia ukrywa krótki prefiks czyszczenia środowiska, aby zachować czytelność. Pełne surowe polecenie jest pokazane poniżej.",
@@ -11463,9 +11464,6 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
       turnDiff: "Różnice tury",
       question: "Pytanie",
       changeTitle: "Zmień tytuł",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `Uruchom ${cmd}`,

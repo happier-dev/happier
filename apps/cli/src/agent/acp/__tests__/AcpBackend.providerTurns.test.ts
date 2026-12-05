@@ -13,6 +13,39 @@ import { decodeKimiWireRecord } from '../../../../../../packages/plugins/kimi/sr
 
 
 describe('ACP provider continuation source', () => {
+  it('preserves foreground text and excludes a journal-owned echo after the exact wire response', async () => {
+    await withTempDir('provider-turns-wire-order-', async directory => {
+      const catchUpStarted = createDeferred();
+      const releaseCatchUp = createDeferred();
+      const backend = createAcpBackend({
+        agentName: 'fixture', cwd: directory, command: process.execPath,
+        args: [writeProviderTurnAgent(directory, { rawContinuationAfterPrompt: true })],
+        providerTurnSource: async () => ({
+          foregroundUpdatesEndAtPromptResponse: true,
+          catchUp: async () => { catchUpStarted.resolve(); await releaseCatchUp.promise; },
+          dispose() {},
+        }),
+        providerTurnLifecycle: {
+          registerContinuation: () => false, beginContinuation: () => false,
+          releaseToolCalls() {}, dispose() {},
+        },
+      });
+      const output: string[] = [];
+      backend.onMessage(event => { if (event.type === 'model-output') output.push(event.textDelta); });
+      try {
+        await backend.startSession();
+        const prompt = backend.sendPrompt('owned', 'first');
+        await catchUpStarted.promise;
+        await expect.poll(() => output).toContain('FOREGROUND');
+        await backend.requestExtension('test/status', {});
+        releaseCatchUp.resolve();
+        await prompt;
+        await backend.waitForResponseComplete();
+        expect(output).toEqual(['FOREGROUND']);
+      } finally { releaseCatchUp.resolve(); await backend.dispose(); }
+    });
+  });
+
   it.each(['completed', 'filtered'] as const)('settles an authorized continuation with a %s native outcome', async (terminal) => {
     await withTempDir('provider-turns-', async directory => {
       let host: AgentAcpProviderTurnSourceHost | undefined;

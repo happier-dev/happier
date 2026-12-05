@@ -353,6 +353,7 @@ export interface AcpBackendOptions {
   providerJournalFollower?: AcpProviderJournalFollower;
   initialSessionModeId?: string;
   disableSessionModeUpdates?: boolean;
+  resolveSessionModeIds?: (agentVersion: string | undefined) => readonly string[];
 
   /** Native ingress receipt, before transcript projection; the Session host owns liveness. */
 
@@ -869,6 +870,7 @@ export class AcpBackend implements CatalogAcpBackend {
       let stream: Stream;
       let settleHeldProcessExit: (() => void) | undefined;
       const pendingHolderDispatch = new Set<Promise<void>>();
+      const journalOwnedNotifications = new WeakSet<object>();
       let waitForHolderOutput = false;
       if (networkTransport) {
         if (this.options.command) {
@@ -1182,8 +1184,32 @@ export class AcpBackend implements CatalogAcpBackend {
       ...(transcriptHolder ? { acceptDiscardedRange: range => transcriptHolder.acceptTranscriptRange(range) } : {}),
     });
 
-    // Create ndJSON stream for ACP
+    // Attribute notifications by wire order before SDK callbacks and journal settlement can yield.
+    let foregroundPrompt: { id: string | number; generation: number; responded: boolean } | undefined;
     const ndJsonStream = createAcpNdJsonStream(writable, filteredReadable, {
+      onMessageWriting: (message) => {
+        if (!this.providerTurns?.foregroundUpdatesEndAtPromptResponse()
+          || this.dispatchedPromptTurnGeneration !== this.turnGeneration
+          || foregroundPrompt?.generation === this.turnGeneration) return;
+        const frame = asRecord(message);
+        if (frame?.method !== 'session/prompt' || asRecord(frame.params)?.sessionId !== this.acpSessionId
+          || (typeof frame.id !== 'string' && typeof frame.id !== 'number')) return;
+        foregroundPrompt = { id: frame.id, generation: this.turnGeneration, responded: false };
+      },
+      onMessageReading: (message) => {
+        if (!foregroundPrompt || foregroundPrompt.generation !== this.turnGeneration) return;
+        const frame = asRecord(message);
+        if (!frame) return;
+        if (frame.id === foregroundPrompt.id && !('method' in frame) && ('result' in frame || 'error' in frame)) {
+          foregroundPrompt.responded = true;
+        }
+        if (!foregroundPrompt.responded || !this.providerTurns?.foregroundUpdatesEndAtPromptResponse()
+          || this.replayCapture || frame.method !== 'session/update') return;
+        const notification = asRecord(frame.params);
+        if (notification?.sessionId === this.acpSessionId && isPromptTurnSessionUpdate(notification.update)) {
+          journalOwnedNotifications.add(notification);
+        }
+      },
       onMessageWritten: (message) => {
         this.observeAcpTransportMessageWritten(message);
       },
@@ -1211,6 +1237,10 @@ export class AcpBackend implements CatalogAcpBackend {
     const clientHandlers = createAcpClientHandlers({
       onSessionUpdate: (notification) => {
         const record = getHolderReplayRecord(notification);
+        if (journalOwnedNotifications.has(notification)) {
+          record?.finishDispatch();
+          return;
+        }
         if (!record) return this.handleSessionUpdate(notification);
         const dispatch = this.handleSessionUpdate(notification).then(() => record.finishDispatch());
         pendingHolderDispatch.add(dispatch);
@@ -1848,7 +1878,7 @@ export class AcpBackend implements CatalogAcpBackend {
 
       // Some extension contracts carry supplemental provider state, while the
       // standard session/load response is the authoritative active-session state.
-      this.seedSessionModesFromSessionResponse(forkResponse);
+      if (!this.options.resolveSessionModeIds) this.seedSessionModesFromSessionResponse(forkResponse);
       await this.seedSessionModelsFromSessionResponse(forkResponse);
       this.seedSessionConfigOptionsFromSessionResponse(forkResponse);
       const initialSessionResponse = await this.applyInitialSessionMode(sessionResponse);
@@ -2103,6 +2133,11 @@ export class AcpBackend implements CatalogAcpBackend {
       emit,
       sessionModeState: this.sessionModeState,
       disableSessionModeUpdates: this.options.disableSessionModeUpdates,
+      ...(this.options.resolveSessionModeIds ? {
+        observeRestrictedSessionMode: (modeId: string) => {
+          if (!this.replayCapture) this.publishRestrictedSessionMode(modeId, true, emit);
+        },
+      } : {}),
       setSessionModeState: (state) => {
         this.sessionModeState = state;
       },
@@ -2140,6 +2175,7 @@ export class AcpBackend implements CatalogAcpBackend {
   private async applyInitialSessionMode(response: unknown): Promise<unknown> {
     const modeId = this.options.initialSessionModeId;
     if (!modeId) return response;
+    if (this.options.resolveSessionModeIds) this.sessionModeState = null;
     const state = readSessionModeStateFromSessionResponse(response);
     const rawResponse = asRecord(response);
     const modes = asRecord(rawResponse?.modes);
@@ -2153,10 +2189,26 @@ export class AcpBackend implements CatalogAcpBackend {
 
   private seedSessionModesFromSessionResponse(sessionResponse: unknown): void {
     if (this.options.disableSessionModeUpdates) return;
-    const state = readSessionModeStateFromSessionResponse(sessionResponse);
+    const allowedModeIds = this.options.resolveSessionModeIds?.(this.negotiatedAgentVersion);
+    const state = readSessionModeStateFromSessionResponse(sessionResponse, allowedModeIds);
     if (!state) return;
+    if (allowedModeIds && !state.availableModes.some(mode => mode.id === state.currentModeId)) return;
     this.sessionModeState = state;
     this.emit({ type: 'event', name: 'session_modes_state', payload: this.sessionModeState });
+  }
+
+  private publishRestrictedSessionMode(modeId: string, observed: boolean, emit = (message: AgentMessage) => this.emit(message)): void {
+    const state = this.sessionModeState;
+    if (!state || modeId === state.currentModeId || !state.availableModes.some(mode => mode.id === modeId)) return;
+    this.sessionModeState = { ...state, currentModeId: modeId };
+    emit({ type: 'event', name: 'current_mode_update', payload: {
+      currentModeId: modeId,
+      ...(observed && modeId === this.options.initialSessionModeId ? { completedModeId: state.currentModeId } : {}),
+    } });
+  }
+
+  private get hidesSessionConfigModeControls(): boolean {
+    return this.options.disableSessionModeUpdates === true || this.options.resolveSessionModeIds !== undefined;
   }
 
   private async seedSessionModelsFromSessionResponse(sessionResponse: unknown): Promise<void> {
@@ -2185,7 +2237,7 @@ export class AcpBackend implements CatalogAcpBackend {
   }
 
   private seedSessionConfigOptionsFromSessionResponse(sessionResponse: unknown): void {
-    const configOptions = readSessionConfigOptionsFromSessionResponse(sessionResponse, this.options.disableSessionModeUpdates);
+    const configOptions = readSessionConfigOptionsFromSessionResponse(sessionResponse, this.hidesSessionConfigModeControls);
     if (!configOptions) return;
     this.sessionConfigOptionsState = configOptions;
     this.emit({ type: 'event', name: 'config_options_state', payload: { configOptions } });
@@ -2221,15 +2273,18 @@ export class AcpBackend implements CatalogAcpBackend {
     if (!normalizedConfigId) {
       throw new Error('Config ID is required');
     }
-    if (this.options.disableSessionModeUpdates
-      && !this.sessionConfigOptionsState?.some(option => option.id === normalizedConfigId)) {
-      throw new Error('Config option is unavailable or disabled by provider policy');
-    }
-
     if (typeof valueId !== 'string') {
       throw new Error('Config value must be a string');
     }
     const normalizedValueId = valueId;
+    if (this.options.resolveSessionModeIds && normalizedConfigId === 'mode') {
+      await this.setSessionMode(normalizedSessionId, normalizedValueId);
+      return;
+    }
+    if (this.hidesSessionConfigModeControls
+      && !this.sessionConfigOptionsState?.some(option => option.id === normalizedConfigId)) {
+      throw new Error('Config option is unavailable or disabled by provider policy');
+    }
 
     const response = await this.connection.peer.setSessionConfigOption({
       sessionId: normalizedSessionId,
@@ -2240,7 +2295,8 @@ export class AcpBackend implements CatalogAcpBackend {
     const configOptionsCandidate = response?.configOptions;
     const configOptionsRaw = Array.isArray(configOptionsCandidate) ? configOptionsCandidate : null;
     if (configOptionsRaw) {
-      const next = normalizeSessionConfigOptions(configOptionsRaw, this.options.disableSessionModeUpdates);
+      const next = normalizeSessionConfigOptions(configOptionsRaw, this.hidesSessionConfigModeControls,
+        this.options.resolveSessionModeIds ? modeId => this.publishRestrictedSessionMode(modeId, true) : undefined);
       const isModelSelector = resolveSessionModelConfigOption(next, this.options.modelConfigOptionId)?.id === normalizedConfigId;
       const rawModelState = readSessionModelStateFromConfigOptions(
         { configOptions: next },
@@ -3114,7 +3170,7 @@ export class AcpBackend implements CatalogAcpBackend {
     );
   }
 
-  async setSessionMode(sessionId: SessionId, modeId: string): Promise<void> {
+  async setSessionMode(sessionId: SessionId, modeId: string, selection?: Readonly<{ ignoreUnavailable: boolean }>): Promise<void> {
     if (this.options.disableSessionModeUpdates) throw new Error('ACP native mode changes are unavailable');
     if (this.disposed) {
       throw new Error('Backend has been disposed');
@@ -3136,6 +3192,13 @@ export class AcpBackend implements CatalogAcpBackend {
     }
 
     const advertised = this.sessionModeState?.availableModes.some(mode => mode.id === normalizedModeId);
+    if (this.options.resolveSessionModeIds) {
+      if (!advertised) {
+        if (selection?.ignoreUnavailable) return;
+        throw new Error('ACP session mode is unavailable');
+      }
+      if (this.sessionModeState?.currentModeId === normalizedModeId) return;
+    }
     // Default means no explicit override unless the backend advertises that id.
     if (normalizedModeId === 'default' && !advertised) return;
     if (this.sessionModeState && !advertised) {
@@ -3145,6 +3208,10 @@ export class AcpBackend implements CatalogAcpBackend {
     const request: SetSessionModeRequest = { sessionId: normalizedSessionId, modeId: normalizedModeId };
     await this.connection.peer.setSessionMode(request);
 
+    if (this.options.resolveSessionModeIds) {
+      this.publishRestrictedSessionMode(normalizedModeId, false);
+      return;
+    }
     if (this.sessionModeState) {
       this.sessionModeState = { ...this.sessionModeState, currentModeId: normalizedModeId };
     }

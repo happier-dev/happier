@@ -376,6 +376,30 @@ describe('mcpElicitationForm', () => {
     expect(() => parseMcpElicitationFormSchema({ type: 'object', properties: {}, required: null })).toThrow();
   });
 
+  it('only uses indexed tool-call prompts when they exactly match the ACP form message', () => {
+    const schema = parseAcpElicitationFormSchema({
+      type: 'object',
+      properties: {
+        q0: { type: 'string', title: 'Scope', oneOf: [{ const: 'test', title: 'Test' }] },
+        q1: { type: 'string', title: 'Scope', oneOf: [{ const: 'docs', title: 'Docs' }] },
+      },
+    });
+    const first = 'What should we test?\nChoose a suite.';
+    const second = 'What should we document?';
+    const message = `${first}\n${second}`;
+    const input = { questions: [{ question: first }, { question: second }] };
+
+    expect(mcpElicitationFormRequest(schema, message, input)).toMatchObject({
+      kind: 'questions',
+      questions: [
+        { id: 'q0', prompt: first, description: 'Scope' },
+        { id: 'q1', prompt: second, description: 'Scope' },
+      ],
+    });
+    expect(mcpElicitationFormRequest(schema, 'Independent form message', input))
+      .toEqual(mcpElicitationFormRequest(schema, 'Independent form message'));
+  });
+
   it('retains the actual question when the shared context exceeds the prompt budget', () => {
     const schema = parseMcpElicitationFormSchema({ type: 'object', properties: {
       decision: { type: 'string', title: 'Approve deployment to production?', enum: ['approve', 'refine'] },

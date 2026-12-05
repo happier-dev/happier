@@ -231,6 +231,7 @@ export function createAcpTransportHandlerFromDefinition(
   const handler: TransportHandler = {
     agentName: base.agentName,
     getPermissionRequestScope: () => definition.permissions?.scope ?? 'turn',
+    ...(definition.permissions?.projectPlanReview ? { projectPlanReview: definition.permissions.projectPlanReview } : {}),
     getInitTimeout: () => initMs ?? base.getInitTimeout(),
     ...(initDelayMs !== undefined ? { getInitDelayMs: () => initDelayMs } : {}),
     filterStdoutLine: (line) => {

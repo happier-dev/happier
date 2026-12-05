@@ -5,11 +5,14 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type {
   AgentAcpRuntimeOptions,
+  AgentSessionConfigurationSnapshot,
+  AgentSessionModesSource,
   AgentSessionOpenRequest,
   AgentSessionRuntime,
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { TestInteractions } from '@/agent/acp/testkit/interactionsFixture';
+import type { HostSessionApprovalRequest, HostSessionApprovalResult, HostSessionQuestionsRequest, HostSessionQuestionsResult } from '@/agent/runtime/state/currentSessionUiTypes';
 import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import { PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kimi/src/manifest';
 import { createKimiAgentRuntime } from '../../../../../../../packages/plugins/kimi/src/agent/runtime/factory';
@@ -20,12 +23,13 @@ import {
   KIMI_FIXTURE_BACKGROUND,
   KIMI_FIXTURE_FOREGROUND,
   KIMI_FIXTURE_NESTED_BACKGROUND,
+  KIMI_FIXTURE_QUESTIONS,
   type KimiLoopbackModelOptions,
 } from '../../testkit/kimiLoopbackModel';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 
-const executable = process.env.HAPPIER_TEST_KIMI_PATH?.trim();
+const executable = process.env.HAPPIER_TEST_KIMI_BIN?.trim();
 type Event = AgentSessionRuntimeEvent;
 type Model = Awaited<ReturnType<typeof createKimiLoopbackModel>>;
 type Setup = Readonly<{
@@ -36,6 +40,7 @@ type Fixture = Setup & Readonly<{
   runtime: AgentSessionRuntime;
   events: Event[];
   approvals: unknown[];
+  readMode(): string | null | undefined;
   send(): Promise<void>;
   waitForTerminal(turnId: string, kind?: 'turn-complete' | 'turn-cancelled'): Promise<void>;
 }>;
@@ -43,6 +48,9 @@ type Options = Readonly<{
   model?: KimiLoopbackModelOptions | ((directory: string) => KimiLoopbackModelOptions);
   approved?: boolean;
   persistApproval?: boolean;
+  configuration?: AgentSessionConfigurationSnapshot;
+  answerApproval?(request: HostSessionApprovalRequest): HostSessionApprovalResult;
+  answerQuestions?(request: HostSessionQuestionsRequest): HostSessionQuestionsResult;
   mcpServers?(input: Setup): Promise<AgentSessionOpenRequest['mcpServers']>;
   prepare?(input: Setup): Promise<Readonly<{ executablePath: string; args?: string[] }> | void>;
 }>;
@@ -54,6 +62,7 @@ async function withOfficialSession(options: Options, run: (fixture: Fixture) => 
     const lifetime = new AbortController();
     const events: Event[] = [];
     const approvals: unknown[] = [];
+    let modesSource: AgentSessionModesSource | undefined;
     let runtime: AgentSessionRuntime | undefined;
     let contextFixture: ReturnType<typeof createAcpSessionRuntimeContextFixture> | undefined;
     try {
@@ -63,13 +72,19 @@ async function withOfficialSession(options: Options, run: (fixture: Fixture) => 
         signal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted,
         systemTools: { resolve: async () => ({ toolId: 'kimi-cli', launch: { kind: 'binary', ...launch } }) },
         interactions: new TestInteractions(async (request, input) => {
+          if (request.kind === 'questions' && options.answerQuestions) return options.answerQuestions(request);
           approvals.push({ request, permissionContext: input?.permissionContext });
           if (request.kind !== 'approval') throw new Error(`Unexpected ${request.kind} interaction`);
+          if (options.answerApproval) return options.answerApproval(request);
           return options.approved === false ? { requestId: 'fixture-approval', kind: 'approval', status: 'declined' }
             : { requestId: 'fixture-approval', kind: 'approval', status: 'approved', ...(options.persistApproval ? { persistence: 'session' as const } : {}) };
         }),
         media: { async registerSourceRoot() { throw new Error('Unexpected generated media'); } },
-        models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
+        models: { bind: () => ({ dispose() {} }) },
+        modes: { bind: source => {
+          modesSource = source;
+          return { dispose() { if (modesSource === source) modesSource = undefined; } };
+        } },
       };
       const factory = await createKimiAgentRuntime({
         plugin: { id: 'happier.agent.kimi', version: '0.0.0' },
@@ -87,6 +102,7 @@ async function withOfficialSession(options: Options, run: (fixture: Fixture) => 
       });
       runtime = await factory.sessions.open({
         kind: 'create', sessionId: 'public-boundary', cwd: model.workspace,
+        configuration: options.configuration,
         ...(options.mcpServers ? { mcpServers: await options.mcpServers({ directory, model }) } : {}),
         launchEnvironment: createKimiLoopbackEnvironment(model.home),
       }, contextFixture.context);
@@ -94,6 +110,7 @@ async function withOfficialSession(options: Options, run: (fixture: Fixture) => 
       session.watch(event => { events.push(event); });
       await run({
         directory, model, runtime: session, events, approvals,
+        readMode: () => modesSource?.read().currentModeId,
         async send() {
           expect(await session.send({
             inputIds: ['fixture-input'], input: { text: 'Run the isolated fixture.' },
@@ -124,6 +141,40 @@ describe.skipIf(!executable || process.platform === 'win32')('official Kimi publ
       OPENAI_BASE_URL: 'http://127.0.0.1:1', ANTHROPIC_API_KEY: 'fixture-must-not-inherit' });
   });
   afterEach(() => env.restore());
+
+  it('presents full structured question prompts and returns their choices to Kimi', async () => {
+    const requests: HostSessionQuestionsRequest[] = [];
+    await withOfficialSession({
+      model: { askUserQuestion: true },
+      answerQuestions: request => {
+        requests.push(request);
+        return {
+          requestId: 'fixture-question', kind: 'questions', status: 'answered',
+          answers: {
+            q0: { kind: 'singleChoice', answer: { kind: 'choice', choiceId: 'Tests' } },
+            q1: { kind: 'multipleChoice', answers: ['Lint', 'Types'].map(choiceId => ({ kind: 'choice', choiceId })) },
+          },
+        };
+      },
+    }, async ({ send, waitForTerminal, model }) => {
+      await send();
+      await waitForTerminal('parent');
+      expect(requests.map(request => request.questions)).toEqual([
+        KIMI_FIXTURE_QUESTIONS.map((question, index) => expect.objectContaining({
+          type: index === 0 ? 'singleChoice' : 'multipleChoice',
+          prompt: question.question,
+          description: question.header,
+          choices: question.options.map(option => expect.objectContaining({
+            id: option.label, label: option.label, description: option.description,
+          })),
+        })),
+      ]);
+      expect(model.getToolResponses()).toContain(JSON.stringify({ answers: {
+        [KIMI_FIXTURE_QUESTIONS[0].question]: 'Tests',
+        [KIMI_FIXTURE_QUESTIONS[1].question]: 'Lint, Types',
+      } }));
+    });
+  }, 60_000);
 
   it.each(['inside', 'outside', 'symlink'] as const)('enforces workspace ownership for an %s read', async location => {
     const marker = 'KIMI_PUBLIC_READ_MARKER';
@@ -177,6 +228,66 @@ describe.skipIf(!executable || process.platform === 'win32')('official Kimi publ
   }, 60_000);
 
   it.each([
+    { choiceId: 'plan_approve', status: 'approved', mode: 'default' },
+    { choiceId: 'plan_revise', status: 'declined', mode: 'plan' },
+    { choiceId: 'plan_reject_and_exit', status: 'declined', mode: 'default' },
+  ] as const)('settles native plan review with $choiceId and leaves Kimi in $mode', async ({ choiceId, status, mode }) => {
+    await withOfficialSession({
+      model: { planReview: true },
+      configuration: {
+        mode: { value: 'plan', updatedAtMs: 1 }, model: { value: null, updatedAtMs: 0 },
+        permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
+      },
+      answerApproval: request => {
+        if (request.subject.name !== 'ExitPlanMode') return { requestId: 'fixture-approval', kind: 'approval', status: 'approved' };
+        return { requestId: 'fixture-approval', kind: 'approval', status,
+          nativeChoice: { requirementId: request.nativeChoices!.requirementId, choiceId } };
+      },
+    }, async ({ send, waitForTerminal, readMode, approvals, events }) => {
+      expect(readMode()).toBe('plan');
+      await send();
+      await waitForTerminal('parent');
+      expect(approvals).toContainEqual(expect.objectContaining({ request: expect.objectContaining({
+        subject: { kind: 'tool', name: 'ExitPlanMode', input: { plan: expect.stringContaining('# Fixture plan') } },
+        allowSessionPersistence: false,
+        nativeChoices: expect.objectContaining({ choices: expect.arrayContaining([
+          expect.objectContaining({ id: choiceId, scope: 'once', decision: status === 'approved' ? 'approved' : 'denied' }),
+        ]) }),
+      }) }));
+      expect(events).toContainEqual(expect.objectContaining({ kind: 'tool-call', turnId: 'parent', toolName: 'ExitPlanMode',
+        input: expect.objectContaining({ plan: expect.stringContaining('# Fixture plan') }),
+      }));
+      expect(readMode()).toBe(mode);
+    });
+  }, 60_000);
+
+  it('updates Kimi model-scoped thinking options through the public ACP runtime', async () => {
+    await withOfficialSession({ model: { plain: true }, prepare: async ({ model }) => {
+      const path = join(model.home, 'config.toml');
+      const config = await readFile(path, 'utf8');
+      const reasoning = config.slice(config.indexOf('[models.fixture]'))
+        .replace('[models.fixture]', '[models.reasoning]').replace('name = "fixture"', 'name = "reasoning"');
+      await writeFile(path, `${config}\n${reasoning}capabilities = ["thinking"]\nsupportEfforts = ["low", "high"]\n`);
+    } }, async ({ runtime, events }) => {
+      const configOptions = () => events.findLast(event => event.kind === 'config-options')?.configOptions;
+      const update = (model: string, options: AgentSessionConfigurationSnapshot['options'], updatedAtMs: number) => runtime.updateConfiguration!({
+        mode: { value: null, updatedAtMs: 0 }, model: { value: model, updatedAtMs },
+        permissionIntent: { value: null, updatedAtMs: 0 }, options,
+      });
+      expect(configOptions()?.find(option => option.id === 'model')).toMatchObject({ currentValue: 'fixture' });
+      expect(configOptions()?.find(option => option.id === 'thinking')).toBeUndefined();
+      await expect(update('reasoning', {}, 1)).resolves.toMatchObject({ status: 'applied' });
+      expect(configOptions()?.find(option => option.id === 'thinking')).toMatchObject({
+        options: expect.arrayContaining([expect.objectContaining({ value: 'high' })]),
+      });
+      await expect(update('reasoning', { thinking: { value: 'high', updatedAtMs: 2 } }, 1)).resolves.toMatchObject({ status: 'applied' });
+      expect(configOptions()?.find(option => option.id === 'thinking')).toMatchObject({ currentValue: 'high' });
+      await expect(update('fixture', {}, 3)).resolves.toMatchObject({ status: 'applied' });
+      expect(configOptions()?.find(option => option.id === 'thinking')).toBeUndefined();
+    });
+  }, 60_000);
+
+  it.each([
     { name: 'completed continuation', continuationTool: false, nestedBackground: false },
     { name: 'continuation approval', continuationTool: true, nestedBackground: false },
     { name: 'nested continuation', continuationTool: false, nestedBackground: true },
@@ -188,7 +299,7 @@ describe.skipIf(!executable || process.platform === 'win32')('official Kimi publ
       prepare: async ({ directory }) => {
         releaseResponse = join(directory, 'release-acp-response');
         const relay = join(directory, 'kimi-relay.mjs');
-        // Only delay the foreground transport response; the official CLI still owns execution.
+        // Coalesce the final foreground chunk, response, and following notifications in native wire order.
         await writeFile(relay, [
           "import { spawn } from 'node:child_process';",
           "import { existsSync } from 'node:fs';",
@@ -196,7 +307,8 @@ describe.skipIf(!executable || process.platform === 'win32')('official Kimi publ
           // Assert the real child environment without exposing inherited values.
           "if (['KIMI_MODEL', 'OPENAI_BASE_URL', 'ANTHROPIC_API_KEY'].some(key => process.env[key] !== undefined)) throw new Error('Fixture process inherited a model override');",
           'const child = spawn(' + JSON.stringify(executable) + ", process.argv.slice(2), { stdio: ['pipe', 'pipe', 'pipe'] });",
-          'const promptIds = new Set(); const pending = [];',
+          'const promptIds = new Set(); const pending = []; let holding = false;',
+          'const foreground = ' + JSON.stringify(KIMI_FIXTURE_FOREGROUND) + ';',
           "createInterface({ input: process.stdin }).on('line', line => {",
           '  const message = JSON.parse(line);',
           "  if (message.method === 'session/prompt') promptIds.add(message.id);",
@@ -204,12 +316,15 @@ describe.skipIf(!executable || process.platform === 'win32')('official Kimi publ
           '});',
           "createInterface({ input: child.stdout }).on('line', line => {",
           '  const message = JSON.parse(line);',
-          '  if (promptIds.has(message.id) && !existsSync(' + JSON.stringify(releaseResponse) + ')) pending.push(line);',
+          "  const response = !message.method && promptIds.has(message.id);",
+          "  if (response || message.params?.update?.content?.text === foreground) holding = true;",
+          "  if (holding && (!message.method || message.id === undefined)) pending.push(line);",
           "  else process.stdout.write(line + '\\n');",
           '});',
           'const timer = setInterval(() => {',
-          '  if (!existsSync(' + JSON.stringify(releaseResponse) + ')) return;',
-          "  for (const line of pending.splice(0)) process.stdout.write(line + '\\n');",
+          '  if (!pending.length || !existsSync(' + JSON.stringify(releaseResponse) + ')) return;',
+          "  process.stdout.write(pending.splice(0).join('\\n') + '\\n');",
+          '  holding = false;',
           '}, 10); timer.unref();',
           'child.stderr.pipe(process.stderr);',
           "child.on('exit', code => process.exit(code ?? 1));",
@@ -234,6 +349,10 @@ describe.skipIf(!executable || process.platform === 'win32')('official Kimi publ
         await writeFile(releaseResponse, 'ready');
         await sent;
         await waitForTerminal('parent');
+        const foregroundOutput = events.filter(event => event.kind === 'message-delta' && event.text === KIMI_FIXTURE_FOREGROUND);
+        expect(foregroundOutput).toEqual([expect.objectContaining({ turnId: 'parent' })]);
+        expect(events.indexOf(foregroundOutput[0]!)).toBeLessThan(events.findIndex(event =>
+          event.kind === 'turn-complete' && event.turnId === 'parent'));
         const expectedTurns = nestedBackground ? 2 : 1;
         await expect.poll(() => events.filter(event => event.kind === 'turn-start' && event.startedBy === 'provider').length,
           { timeout: 15_000 }).toBe(expectedTurns);
@@ -251,7 +370,7 @@ describe.skipIf(!executable || process.platform === 'win32')('official Kimi publ
         }
         const stepSchema = z.object({ type: z.literal('context.append_loop_event'), agentId: z.literal('main'), event: z.object({
           type: z.literal('step.end'), uuid: z.string(), turnId: z.coerce.string(),
-          usage: z.object({ inputOther: z.number(), inputCacheRead: z.number(), inputCacheCreation: z.number(), output: z.number() }),
+          usage: z.object({ inputOther: z.number(), inputCacheRead: z.number().optional(), inputCacheCreation: z.number(), output: z.number() }),
         }) });
         const steps = (await model.readNativeEvents()).flatMap(record => {
           const parsed = stepSchema.safeParse(record);
@@ -260,12 +379,13 @@ describe.skipIf(!executable || process.platform === 'win32')('official Kimi publ
         expect(steps.length).toBeGreaterThan(0);
         const observations = events.filter((event): event is Extract<Event, { kind: 'usage-observed' }> => event.kind === 'usage-observed');
         for (const { uuid, usage } of steps) {
-          expect(observations.filter(event => event.observationId === `kimi-step:${uuid}`)).toEqual([expect.objectContaining({
-            scope: 'turn_delta', tokens: expect.objectContaining({
-              total: usage.inputOther + usage.inputCacheRead + usage.inputCacheCreation + usage.output,
-              input: usage.inputOther + usage.inputCacheRead + usage.inputCacheCreation, output: usage.output,
-            }),
-          })]);
+          const observed = observations.filter(event => event.observationId === `kimi-step:${uuid}`);
+          expect(observed).toHaveLength(1);
+          const input = usage.inputCacheRead === undefined ? null : usage.inputOther + usage.inputCacheRead + usage.inputCacheCreation;
+          expect(observed[0]).toMatchObject({ scope: 'turn_delta', tokens: {
+            total: input === null ? null : input + usage.output,
+            input, output: usage.output, cacheRead: usage.inputCacheRead ?? null, cacheWrite: usage.inputCacheCreation,
+          } });
         }
         const contextOnly = observations.filter(event => event.context);
         expect(contextOnly.length).toBeGreaterThan(0);

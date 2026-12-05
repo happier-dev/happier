@@ -1497,6 +1497,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     } : {}),
     initialSessionModeId: options.initialSessionModeId,
     disableSessionModeUpdates: options.disableSessionModeUpdates,
+    resolveSessionModeIds: options.resolveSessionModeIds,
     agentName: dependencies.agentId,
     cwd: launch.kind === 'stdio' ? launch.cwd ?? request.cwd : request.cwd,
     ...(launch.kind === 'stdio'
@@ -1857,6 +1858,21 @@ async function createPublicAcpConversationFromAwaitableAdapter(
   backend.onMessage((message) => {
     catalogs.observe(message);
     let sessionUpdateProjection: ReturnType<typeof projectAcpSessionUpdate> = null;
+    if (message.type === 'event' && message.name === 'current_mode_update' && isRecord(message.payload)
+      && typeof message.payload.completedModeId === 'string' && currentConfiguration?.mode.value === message.payload.completedModeId) {
+      const { completedModeId } = message.payload;
+      const consumedUpdatedAtMs = currentConfiguration.mode.updatedAtMs;
+      currentConfiguration = { ...currentConfiguration, mode: { value: null, updatedAtMs: consumedUpdatedAtMs } };
+      if (!executionRunRequest && dependencies.modes.complete) {
+        backendMessageProjectionTail = backendMessageProjectionTail.then(async () => {
+          try {
+            await dependencies.modes.complete?.({ modeId: completedModeId, consumedUpdatedAtMs });
+          } catch (error) {
+            logger.warnLocalFile('[ACP] Failed to clear a completed native mode selection', error);
+          }
+        });
+      }
+    }
     if (message.type === 'event' && message.name === 'mcp_start_recovered' && isRecord(message.payload)
       && typeof message.payload.serverName === 'string') {
       const name = message.payload.serverName;
@@ -1936,6 +1952,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     ));
 
     const permissionMapping = options.definition?.permissionModeMapping;
+    const workflowDefaultMode = options.resolveSessionModeIds ? options.initialSessionModeId : undefined;
     const nextConfiguration = mergeConfigurationSnapshot(previous, update);
     if (permissionChanged && !applyOptions?.initial && !permissionMapping) {
       return {
@@ -1947,7 +1964,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
       };
     }
     if (!applyOptions?.initial && (
-      (modeChanged && update.mode.value === null && !permissionMapping)
+      (modeChanged && update.mode.value === null && !permissionMapping && !workflowDefaultMode)
       || (modelChanged && update.model.value === null)
       || changedOptions.some(([, value]) => value.value === null)
     )) {
@@ -1964,7 +1981,13 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     };
     try {
       applyOptions?.signal?.throwIfAborted();
-      if (nextConfiguration.mode.value !== null) {
+      if (workflowDefaultMode && modeChanged && providerSessionId) {
+        const modeId = nextConfiguration.mode.value ?? workflowDefaultMode;
+        // A saved choice may come from a newer native CLI. The startup reset already applies Build.
+        await backend.setSessionMode(providerSessionId, modeId, {
+          ignoreUnavailable: applyOptions?.initial === true || modeId === workflowDefaultMode,
+        });
+      } else if (nextConfiguration.mode.value !== null) {
         if (modeChanged) {
           await applyAcpRuntimeSessionMode(controlContext, nextConfiguration.mode.value);
         }

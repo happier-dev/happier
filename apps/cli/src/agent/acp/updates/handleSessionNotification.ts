@@ -83,6 +83,7 @@ export async function handleAcpSessionNotification(params: Readonly<{
   emit: (message: AgentMessage) => void;
   sessionModeState: SessionModeState | null;
   disableSessionModeUpdates?: boolean;
+  observeRestrictedSessionMode?: (modeId: string) => void;
   setSessionModeState: (state: SessionModeState) => void;
   sessionModelState: SessionModelState | null;
   setSessionModelState: (state: SessionModelState | null) => void;
@@ -218,8 +219,12 @@ export async function handleAcpSessionNotification(params: Readonly<{
     }
 
     if (sessionUpdateType === 'current_mode_update') {
-      if (params.disableSessionModeUpdates) return;
       const modeId = typeof update.currentModeId === 'string' ? update.currentModeId : null;
+      if (params.observeRestrictedSessionMode) {
+        if (modeId) params.observeRestrictedSessionMode(modeId);
+        return;
+      }
+      if (params.disableSessionModeUpdates) return;
       if (modeId && modeId === sessionModeState?.currentModeId) return;
       if (modeId && sessionModeState) {
         sessionModeState = {
@@ -262,7 +267,11 @@ export async function handleAcpSessionNotification(params: Readonly<{
       const configOptionsCandidate = (update as { configOptions?: unknown }).configOptions;
       const configOptionsRaw = Array.isArray(configOptionsCandidate) ? configOptionsCandidate : null;
       if (configOptionsRaw) {
-        const next = normalizeSessionConfigOptions(configOptionsRaw, params.disableSessionModeUpdates);
+        const next = normalizeSessionConfigOptions(
+          configOptionsRaw,
+          params.disableSessionModeUpdates || params.observeRestrictedSessionMode !== undefined,
+          params.observeRestrictedSessionMode,
+        );
         const projectedModelState = params.deriveSessionModelState?.(next);
         if (projectedModelState !== undefined && !isDeepStrictEqual(sessionModelState, projectedModelState)) {
           sessionModelState = projectedModelState;

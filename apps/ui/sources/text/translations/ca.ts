@@ -10750,6 +10750,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
               },
           },
           bashView: {
+              cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
               commandDiffTitle: 'Comanda en brut',
               commandDiffHint: 'La previsualització de la comanda amaga un prefix curt de neteja de l’entorn per mantenir-la llegible. La comanda en brut completa es mostra a continuació.',
           },
@@ -10906,9 +10907,6 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             turnDiff: 'Diferències del torn',
             question: 'Pregunta',
             changeTitle: 'Canvia el títol',
-        },
-        geminiExecute: {
-            cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
         },
         desc: {
             terminalCmd: ({ cmd }: { cmd: string }) => `Executa ${cmd}`,

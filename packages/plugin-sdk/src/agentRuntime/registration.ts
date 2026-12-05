@@ -13,6 +13,7 @@ import type { ManagedServiceHandle, ManagedServiceSpec } from '../managed-servic
 import type { AgentConnectedAccountContinuityV1 } from './connectedAccountContinuity.js';
 import type { ConnectedAccountsService } from '../services/connectedAccounts.js';
 import type { AgentSessionModelOption, AgentSessionModelsSnapshot } from './context.js';
+import type { AgentAcpRuntimeOptions } from './acp.js';
 
 /**
  * Secret-free connected-service selection supplied to an Agent daemon spawn
@@ -772,6 +773,8 @@ export type AgentPreflightSessionControlsContributionV1 = Readonly<{
     kind: 'acp';
     command: AgentPreflightSessionControlsCommandV1;
     authenticationMethodId?: string;
+    /** Reuse the native Session mode policy when inspecting a temporary ACP Session. */
+    resolveSessionModeIds?: AgentAcpRuntimeOptions['resolveSessionModeIds'];
     /** Provider-owned selection from the native handshake and host-selected probe facts. */
     selectAuthentication?(input: Readonly<{
       initializeResult: JsonValue;

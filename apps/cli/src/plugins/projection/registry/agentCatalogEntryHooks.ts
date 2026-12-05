@@ -1329,17 +1329,18 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 }
             }, probeParams.cleanupScope, probeParams.commandArgsSuffix);
         };
-        const resolveRequestedAcpAuthentication = async (request: PreflightCommandRequest & Readonly<{ authenticationMethodId?: string }>) => {
-            if (request.authenticationMethodId) return { authenticationMethodId: request.authenticationMethodId };
-            const { input } = await acquireNativeContext();
+        const resolveRequestedAcpControls = async (request: PreflightCommandRequest & Readonly<{ authenticationMethodId?: string }>) => {
             const catalogs = contribution.catalogs;
-            return catalogs && 'kind' in catalogs && catalogs.kind === 'acp' && isExactPreflightCommand(catalogs.command, request)
-                ? declaredAcpAuthentication(catalogs, input) : {};
+            const declaration = catalogs && 'kind' in catalogs && catalogs.kind === 'acp' && isExactPreflightCommand(catalogs.command, request)
+                ? catalogs : null;
+            const authentication = request.authenticationMethodId ? { authenticationMethodId: request.authenticationMethodId }
+                : declaration ? declaredAcpAuthentication(declaration, (await acquireNativeContext()).input) : {};
+            return { ...authentication, resolveSessionModeIds: declaration?.resolveSessionModeIds };
         };
         const probeDeclaredAcpCatalogs: AgentPreflightSessionControlsProbeContextV1['probeDeclaredAcpCatalogs'] =
             async (request) => await withDeclaredJsonRpcClient(request, async (client, scopedSignal) => (
                 await probeAcpCatalogs({ client, signal: scopedSignal, cwd: probeParams.cwd,
-                    ...await resolveRequestedAcpAuthentication(request),
+                    ...await resolveRequestedAcpControls(request),
                 })
             ));
         const probeDeclaredAcpSessionControls: NonNullable<AgentPreflightSessionControlsProbeContextV1['probeDeclaredAcpSessionControls']> =
@@ -1348,7 +1349,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
                 const controls = await probeAcpSessionControls({ client, signal: scopedSignal, cwd: probeParams.cwd,
                     modelConfigOptionId: request.modelConfigOptionId ?? modelConfigOptionId,
                     configOptionOverrides: request.configOptionOverrides ?? probeParams.configOptionOverrides,
-                    ...await resolveRequestedAcpAuthentication(request) });
+                    ...await resolveRequestedAcpControls(request) });
                 const { normalizeAcpModelsSnapshot } = await import('@/capabilities/probes/agentModelsProbe');
                 const { normalizeAcpModesSnapshot } = await import('@/capabilities/probes/agentModesProbe');
                 return {
@@ -1413,6 +1414,7 @@ export function projectAgentPreflightSessionControlsCatalogEntry(params: Readonl
             async (client, signal) => await inspect({
                 client, signal, cwd: context.cwd,
                 configOptionOverrides: context.configOptionOverrides,
+                resolveSessionModeIds: catalogs.resolveSessionModeIds,
                 ...(modelConfigOptionId === undefined ? {} : { modelConfigOptionId }),
                 ...declaredAcpAuthentication(catalogs, await context.acquireNativeInput()),
             }),

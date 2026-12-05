@@ -28,6 +28,8 @@ export type AcpPermissionCausalAuthority = SessionInputCausalPermissionAuthority
 export type AcpPermissionCallContext = Readonly<{
   buildNativeChoices?: import('@happier-dev/agents').SessionPermissionChoicesProducerV1;
   nativeChoices?: NativePermissionChoicesV1;
+  /** This offer answers a native plan review and cannot establish a lasting tool grant. */
+  nativePlanReview?: true;
   /** Cancellation of this exact native ACP request, independent of its turn. */
   signal?: AbortSignal;
   /** Host-only managed MCP policy input. */
@@ -52,8 +54,8 @@ export type AcpPermissionCallContext = Readonly<{
    * must fail closed rather than inherit mutable Session mode.
    */
   causalPermissionAuthority?: AcpPermissionCausalAuthority | null;
-  /** Host-only explicit approval for an active native request with no attributable input. */
-  requireExplicitApproval?: true;
+  /** True admits unattributed native work. A provider prompt still uses the turn's causal authority. */
+  requireExplicitApproval?: true | 'provider';
   /**
    * Host-only: the request belongs to the user's own Session turn, so it answers to the Session's permission mode as
    * the user changes it, pending requests included. Background, continuation and Execution Run work never carries it
@@ -62,6 +64,10 @@ export type AcpPermissionCallContext = Readonly<{
   followsSessionPolicy?: true;
   /** Host-private current caller mode; the original admitted ceiling remains immutable. */
   callerPermissionMode?: string | null;
+}>;
+
+export type AcpElicitationCallContext = AcpPermissionCallContext & Readonly<{
+  toolCallInput?: unknown;
 }>;
 
 /**
@@ -109,7 +115,7 @@ export interface AcpPermissionHandler {
    */
   handleElicitation?(
     request: CreateElicitationRequest,
-    context?: AcpPermissionCallContext,
+    context?: AcpElicitationCallContext,
   ): Promise<CreateElicitationResponse>;
 
   /**

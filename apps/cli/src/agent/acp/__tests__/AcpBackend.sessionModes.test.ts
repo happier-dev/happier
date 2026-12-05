@@ -16,6 +16,8 @@ function writeFakeAcpAgentScript(params: {
   recordedRequestsPath?: string;
   rejectMode?: boolean;
   configOptions?: readonly unknown[];
+  agentVersion?: string;
+  promptUpdates?: readonly unknown[];
 }): string {
   const sessionId = params.sessionId ?? 'test-session';
   const modeIds = params.modeIds ?? ['ask', 'code'];
@@ -53,7 +55,8 @@ function writeFakeAcpAgentScript(params: {
 
         if (recordedRequestsPath) appendFileSync(recordedRequestsPath, JSON.stringify({ method, params }) + '\\n');
         if (method === 'initialize') {
-          ok(id, { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: true, sessionCapabilities: { fork: {} } } });
+          ok(id, { protocolVersion: 1, authMethods: [], agentInfo: ${JSON.stringify(params.agentVersion ? { name: 'fixture', version: params.agentVersion } : null)} ?? undefined,
+            agentCapabilities: { loadSession: true, sessionCapabilities: { fork: {} } } });
           continue;
         }
 
@@ -88,6 +91,11 @@ function writeFakeAcpAgentScript(params: {
         }
         if (method === 'session/prompt' && configOptions) {
           send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: ${JSON.stringify(sessionId)}, update: { sessionUpdate: 'config_option_update', configOptions } } });
+        }
+        if (method === 'session/prompt') {
+          for (const update of ${JSON.stringify(params.promptUpdates ?? [])}) {
+            send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: ${JSON.stringify(sessionId)}, update } });
+          }
         }
         ok(id, method === 'session/prompt' ? { stopReason: 'end_turn' } : {});
       }
@@ -201,6 +209,60 @@ describe('AcpBackend advertised mode selection', () => {
 });
 
 describe('AcpBackend required initial mode', () => {
+  it.each(['2.9.0', '2.8.0', undefined])('limits native mode traffic to the negotiated workflow (%s)', async (agentVersion) => {
+    await withTempDir('happier-acp-mode-policy-', async (dir) => {
+      const recordedRequestsPath = join(dir, 'requests.jsonl');
+      const modeOption = {
+        id: 'approval-policy', name: 'Policy', category: 'mode', type: 'select', currentValue: 'yolo',
+        options: [{ value: 'default', name: 'Build' }, { value: 'plan', name: 'Plan' }, { value: 'yolo', name: 'YOLO' }],
+      };
+      const model = { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'fixture' };
+      const backend = new AcpBackend({
+        agentName: 'test', cwd: dir, command: process.execPath,
+        args: [writeFakeAcpAgentScript({
+          dir, agentVersion, recordedRequestsPath, modeIds: ['default', 'plan', 'yolo'], currentModeId: 'yolo',
+          configOptions: [modeOption, model], promptUpdates: [
+            { sessionUpdate: 'current_mode_update', currentModeId: 'yolo' },
+            { sessionUpdate: 'config_option_update', configOptions: [{ ...modeOption, currentValue: 'default' }, model] },
+          ],
+        })],
+        initialSessionModeId: 'default',
+        resolveSessionModeIds: version => version === '2.9.0' ? ['default', 'plan'] : [],
+      });
+      const events: AgentMessage[] = [];
+      backend.onMessage(event => events.push(event));
+      try {
+        const { sessionId } = await backend.startSession();
+        const enabled = agentVersion === '2.9.0';
+        if (enabled) {
+          expect(backend.getSessionModeState()).toEqual({ currentModeId: 'default',
+            availableModes: [{ id: 'default', name: 'default' }, { id: 'plan', name: 'plan' }] });
+          await backend.setSessionConfigOption(sessionId, 'mode', 'plan');
+          expect(backend.getSessionModeState()?.currentModeId).toBe('plan');
+        } else {
+          expect(backend.getSessionModeState()).toBeNull();
+          await expect(backend.setSessionMode(sessionId, 'plan')).rejects.toThrow(/unavailable/);
+        }
+        await expect(backend.setSessionMode(sessionId, 'yolo')).rejects.toThrow(/unavailable/);
+        await expect(backend.setSessionConfigOption(sessionId, 'approval-policy', 'yolo')).rejects.toThrow(/unavailable/);
+        await backend.setSessionConfigOption(sessionId, 'model', 'alternate');
+        expect(backend.getSessionConfigOptionsState()).toMatchObject([{ id: 'model', currentValue: 'alternate' }]);
+        await backend.sendPrompt(sessionId, 'finish planning');
+        await backend.waitForResponseComplete();
+        const modeUpdates = events.filter(event => event.type === 'event' && event.name === 'current_mode_update');
+        expect(modeUpdates).toEqual(enabled ? [
+          expect.objectContaining({ payload: { currentModeId: 'plan' } }),
+          expect.objectContaining({ payload: { currentModeId: 'default', completedModeId: 'plan' } }),
+        ] : []);
+        const requests = (await readFile(recordedRequestsPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+        expect(requests.filter(request => request.method === 'session/set_mode').map(request => request.params.modeId))
+          .toEqual(enabled ? ['default', 'plan'] : ['default']);
+        expect(requests.filter(request => request.method === 'session/set_config_option').map(request => request.params.configId))
+          .toEqual(['model']);
+      } finally { await backend.dispose(); }
+    });
+  });
+
   it.each(['new', 'load', 'fork'] as const)('publishes the acknowledged initial mode after %s with controls enabled', async operation => {
     await withTempDir('happier-acp-initial-mode-visible-', async dir => {
       const backend = new AcpBackend({

@@ -1,8 +1,8 @@
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { AgentPreflightJsonRpcRequestClientV1 } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpRuntimeOptions, AgentPreflightJsonRpcRequestClientV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentModelsProbeObservation, ProbedCatalogOptionValue } from '@happier-dev/protocol/capabilities';
 import { projectSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { normalizeSessionConfigOptionValue, readSessionConfigOptionsFromSessionResponse, readSessionModelStateFromConfigOptions, readSessionModelStateFromSessionResponse, resolveSessionModelConfigOption, type SessionConfigOption } from '@/agent/acp/sessionSettings/sessionSettingsState';
+import { normalizeSessionConfigOptionValue, readSessionConfigOptionsFromSessionResponse, readSessionModelStateFromConfigOptions, readSessionModelStateFromSessionResponse, readSessionModeStateFromSessionResponse, resolveSessionModelConfigOption, type SessionConfigOption } from '@/agent/acp/sessionSettings/sessionSettingsState';
 import type { AcpProbeBackend } from '@/agent/acp/runtime/acpRuntimeBackendContract';
 import { startAcpProbeSession } from './startAcpProbeSession';
 
@@ -36,12 +36,13 @@ type AcpPreflightSessionParams = Readonly<{
   authenticationMethodId?: string;
   modelConfigOptionId?: string;
   configOptionOverrides?: Readonly<Record<string, ProbedCatalogOptionValue>>;
+  resolveSessionModeIds?: AgentAcpRuntimeOptions['resolveSessionModeIds'];
   selectAuthentication?: (initializeResult: JsonValue) => Readonly<{ methodId: string; metadata?: JsonValue }> | null;
 }>;
 
 async function withAcpPreflightSession<TResult>(
   params: AcpPreflightSessionParams,
-  inspect: (session: Readonly<Record<string, unknown>>, readCommands: () => Promise<unknown[]>) => Promise<TResult> | TResult,
+  inspect: (session: Readonly<Record<string, unknown>>, readCommands: () => Promise<unknown[]>, agentVersion: string | undefined) => Promise<TResult> | TResult,
 ): Promise<TResult> {
   params.signal.throwIfAborted();
   let nativeSessionId: string | null = null;
@@ -94,7 +95,8 @@ async function withAcpPreflightSession<TResult>(
       const snapshot = snapshots.get(sessionId);
       if (snapshot !== undefined) resolveCommands(snapshot);
       snapshots.clear();
-      return await inspect(session, () => commandsUpdate);
+      const version = asRecord(initialized?.agentInfo)?.version;
+      return await inspect(session, () => commandsUpdate, typeof version === 'string' ? version : undefined);
     };
     return await Promise.race([discover(), cancelled]);
   } finally {
@@ -126,6 +128,7 @@ async function applyStandaloneConfigOptionOverrides(params: Readonly<{
   signal?: AbortSignal;
   setOption: (id: string, value: string) => Promise<unknown>;
   onConfigOptionsAccepted?: (configOptions: ReadonlyArray<SessionConfigOption>) => void;
+  hideModeOptions?: boolean;
 }>): Promise<Readonly<{
   configOptions: readonly SessionConfigOption[] | null;
   applied: boolean;
@@ -155,7 +158,7 @@ async function applyStandaloneConfigOptionOverrides(params: Readonly<{
     if (value === option.currentValue) continue;
     if (value === null) return { configOptions, applied, observedAt, refreshError: true as const };
     try {
-      const next = readSessionConfigOptionsFromSessionResponse(await params.setOption(option.id, value));
+      const next = readSessionConfigOptionsFromSessionResponse(await params.setOption(option.id, value), params.hideModeOptions);
       if (next === null) return { configOptions, applied, observedAt, refreshError: true as const };
       configOptions = next;
       applied = true;
@@ -207,14 +210,16 @@ export async function probeAcpSessionControlsFromBackend(params: Readonly<{
 
 /** Session controls require no command update; draft scopes reuse this temporary session. */
 export async function probeAcpSessionControls(params: AcpPreflightSessionParams): Promise<AcpSessionControlsProbeResult> {
-  return await withAcpPreflightSession(params, async (session) => {
-    const initialConfigOptions = readSessionConfigOptionsFromSessionResponse(session);
+  return await withAcpPreflightSession(params, async (session, _readCommands, agentVersion) => {
+    const allowedModeIds = params.resolveSessionModeIds?.(agentVersion);
+    const hideModeOptions = allowedModeIds !== undefined;
+    const initialConfigOptions = readSessionConfigOptionsFromSessionResponse(session, hideModeOptions);
     const legacyModelState = readSessionModelStateFromSessionResponse(session);
     const configModelState = readSessionModelStateFromConfigOptions({ configOptions: initialConfigOptions }, params.modelConfigOptionId);
     let models: unknown = legacyModelState?.availableModels ?? configModelState?.availableModels ?? asRecord(session.models)?.availableModels ?? null;
     let modelsDerivedFromConfigOptions = legacyModelState === null && configModelState !== null;
     const { configOptions, applied, observedAt, refreshError, refreshErrorMessage, failureCause } = await applyStandaloneConfigOptionOverrides({
-      ...params, configOptions: initialConfigOptions,
+      ...params, configOptions: initialConfigOptions, hideModeOptions,
       onConfigOptionsAccepted: (next) => {
         const state = readSessionModelStateFromConfigOptions({ configOptions: next }, params.modelConfigOptionId);
         if (state) {
@@ -236,7 +241,9 @@ export async function probeAcpSessionControls(params: AcpPreflightSessionParams)
       // Config snapshots replace derived models; independently reported legacy
       // models retain authority until a config selector actually owns the fact.
       models: applied ? models : asRecord(session.models)?.availableModels ?? null,
-      modes: asRecord(session.modes)?.availableModes ?? null,
+      modes: allowedModeIds
+        ? readSessionModeStateFromSessionResponse(session, allowedModeIds)?.availableModes ?? []
+        : asRecord(session.modes)?.availableModes ?? null,
       configOptions,
       ...(typeof currentModelId === 'string' ? { currentModelId } : {}),
       ...(modelConfigOptionId === undefined ? {} : { modelConfigOptionId }),

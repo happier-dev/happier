@@ -120,6 +120,20 @@ describe('createNativeAgentSessionPublications', () => {
     publications.dispose();
   });
 
+  it.each([10, 11])('clears only the consumed selection even when the next override requests the same mode (%s)', async (updatedAt) => {
+    let metadata: Metadata = createTestMetadata({ path: '/tmp/workspace',
+      sessionModeOverrideV1: { v: 1, modeId: 'plan', updatedAt } });
+    const publications = createNativeAgentSessionPublications({
+      agentId: 'kimi', signal: new AbortController().signal,
+      isCurrent: () => true, supportsInFlightSteer: false,
+      session: { updateAgentState: vi.fn(), updateMetadataAsCurrentPublisher: updater => { metadata = updater(metadata); } },
+    });
+    try {
+      await publications.services.modes.complete!({ modeId: 'plan', consumedUpdatedAtMs: 10 });
+      expect(readAcpSessionModeIntentFromMetadata(metadata)?.modeId).toBe(updatedAt === 10 ? null : 'plan');
+    } finally { publications.dispose(); }
+  });
+
   it('admits one native modes source and fences late observations after unbind or retirement', () => {
     let current = true;
     const abort = new AbortController();

@@ -11771,6 +11771,7 @@ localTailscale: {
       },
     },
     bashView: {
+      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
       commandDiffTitle: "生のコマンド",
       commandDiffHint:
         "読みやすくするため、コマンドのプレビューでは短い環境クリーンアップの接頭辞を隠しています。完全な生のコマンドは下に表示されます。",
@@ -11983,9 +11984,6 @@ localTailscale: {
       turnDiff: "ターン差分",
       question: "質問",
       changeTitle: "タイトルを変更",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `${cmd} を実行`,

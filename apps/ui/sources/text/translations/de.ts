@@ -11433,6 +11433,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             },
         },
         bashView: {
+            cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
             commandDiffTitle: 'Roher Befehl',
             commandDiffHint: 'Die Befehlsvorschau blendet einen kurzen Präfix zum Aufräumen der Umgebung aus, damit sie lesbar bleibt. Der vollständige rohe Befehl steht unten.',
         },
@@ -11590,9 +11591,6 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             turnDiff: 'Turn-Diff',
             question: 'Frage',
             changeTitle: 'Titel ändern',
-        },
-        geminiExecute: {
-            cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
         },
         askUserQuestion: {
             attachedTerminalNotice: {

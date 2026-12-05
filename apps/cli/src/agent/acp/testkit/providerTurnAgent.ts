@@ -4,6 +4,7 @@ export function writeProviderTurnAgent(directory: string, options: Readonly<{
     settleToolDuringPrompt?: boolean;
     nativeBackground?: boolean;
     pendingPermissionOnHeldPrompt?: boolean;
+    rawContinuationAfterPrompt?: boolean;
 }> = {}): string {
     return writeAcpTestAgentScript({
         dir: directory, fileName: 'provider-turns.mjs',
@@ -77,6 +78,17 @@ export function writeProviderTurnAgent(directory: string, options: Readonly<{
                             notify({ sessionUpdate: 'usage_update', used: 10, size: 100 });
                         }, 40);
 
+                        if (${options.rawContinuationAfterPrompt === true}) {
+                            const text = value => ({ jsonrpc: '2.0', method: 'session/update', params: {
+                                sessionId: 'owned', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: value } },
+                            } });
+                            process.stdout.write([
+                                text('FOREGROUND'),
+                                { jsonrpc: '2.0', id: message.id, result: { stopReason: 'end_turn' } },
+                                text('CONTINUATION_ECHO'),
+                            ].map(value => JSON.stringify(value)).join('\\n') + '\\n');
+                            continue;
+                        }
                         notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'FOREGROUND' } });
                         if (JSON.stringify(message.params.prompt).includes('HOLD_TURN')) {
                             heldPrompt = message.id;

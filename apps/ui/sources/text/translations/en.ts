@@ -12719,6 +12719,7 @@ const enTools = {
     },
   },
   bashView: {
+    cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     commandDiffTitle: 'Raw command',
     commandDiffHint:
       'The command preview hides a short environment-cleanup prefix to keep it readable. The full raw command is shown below.',
@@ -12894,9 +12895,6 @@ const enTools = {
     turnDiff: 'Turn Diff',
     question: 'Question',
     changeTitle: 'Change Title',
-  },
-  geminiExecute: {
-    cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
   },
   askUserQuestion: {
     attachedTerminalNotice: {

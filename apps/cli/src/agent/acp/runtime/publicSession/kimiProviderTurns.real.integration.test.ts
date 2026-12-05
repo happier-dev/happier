@@ -12,7 +12,7 @@ import { createKimiLoopbackEnvironment, createKimiLoopbackModel, KIMI_FIXTURE_BA
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createDeferred } from '@/testkit/async/deferred';
 
-const executable = process.env.HAPPIER_TEST_KIMI_PATH?.trim();
+const executable = process.env.HAPPIER_TEST_KIMI_BIN?.trim();
 type Event = AgentSessionRuntimeEvent;
 
 async function fixture(options: KimiLoopbackModelOptions & { holdPlanPublication?: boolean }, run: (input: {

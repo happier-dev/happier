@@ -12,6 +12,7 @@ import type {
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { decodeKimiWireRecord } from './wireEvents.js';
 import { resolveKimiSessionDirectory } from '../sessionDirectory.js';
+import { isKimiAcpReleaseAtLeast } from './version.js';
 type SessionUpdate = Record<string, unknown>;
 
 function record(value: unknown): Record<string, unknown> | null {
@@ -286,6 +287,8 @@ export function createKimiWireSource(): AcpProviderTurnSourceFactory {
         if (failure) { await follower.close({ finalDrain: false }); throw failure; }
         host.signal.addEventListener('abort', wake, { once: true });
         return {
+            // From 2.9 the peer streams autonomous turn output on ACP as well as recording it.
+            foregroundUpdatesEndAtPromptResponse: isKimiAcpReleaseAtLeast(host.agentVersion, '2.9.0'),
             /** Drain journal evidence before permission admission and wait for the exact native turn or an ownership failure. */
             async catchUp(input) {
                 await follower.drainNow();

@@ -3466,6 +3466,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
     "supportsSelection": true
   },
   "sessionModeDescriptor": {
+    "agentModeIds": [
+      "plan"
+    ],
+    "planModeId": "plan",
     "runtimeSwitch": "acp-setSessionMode",
     "semantics": "agent-modes",
     "source": "acp"

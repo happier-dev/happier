@@ -83,6 +83,8 @@ export type AgentAcpRuntimeOptions = Readonly<{
   providerTurnSource?: AgentAcpProviderTurnSourceFactory;
   initialSessionModeId?: string;
   disableSessionModeUpdates?: boolean;
+  /** Expose only advertised modes in this provider's negotiated workflow. An empty list disables controls. */
+  resolveSessionModeIds?: (agentVersion: string | undefined) => readonly string[];
 }>;
 
 export type AgentAcpAuthenticationContext = Readonly<{
@@ -243,8 +245,15 @@ export type AgentAcpTerminalEvidence =
   | Readonly<{ kind: 'prompt_response'; stopReason: string; meta: JsonValue | null }>;
 
 export type AgentAcpRuntimeDefinition = Readonly<{
-  /** Native child requests use the root session; the provider settles the requesting tool. */
-  permissions?: Readonly<{ scope: 'session' }>;
+  permissions?: Readonly<{
+    /** Native child requests use the root session; the provider settles the requesting tool. */
+    scope?: 'session';
+    /** Identify a native plan review and project its plan. The host retains the exact ACP choices. */
+    projectPlanReview?(request: Readonly<{
+      toolCall: Readonly<{ title?: string | null; content?: readonly unknown[] | null }>;
+      options: readonly Readonly<{ optionId: string; kind: string }>[];
+    }>): Readonly<{ plan?: string }> | null;
+  }>;
   auth?: AgentAcpAuthenticationDefinition;
   parameterizedModelPicker?: boolean;
   modelConfigOptionId?: string;

@@ -1,4 +1,5 @@
 const KIMI_AGENT_ID = 'kimi';
+const KIMI_PLAN_MODE_ID = 'plan';
 
 // IMPORTANT: this must stay JSON-serializable (data-only).
 export const AGENT_DEFINITION = Object.freeze({
@@ -33,7 +34,10 @@ export const AGENT_DEFINITION = Object.freeze({
     // empty set to forward and Kimi advertised tools it never received.
     tools: { delivery: 'native_mcp', support: 'experimental' },
   },
-  sessionModeDescriptor: { source: 'acp', semantics: 'agent-modes', runtimeSwitch: 'acp-setSessionMode' } as const,
+  sessionModeDescriptor: {
+    source: 'acp', semantics: 'agent-modes', runtimeSwitch: 'acp-setSessionMode',
+    agentModeIds: [KIMI_PLAN_MODE_ID], planModeId: KIMI_PLAN_MODE_ID,
+  } as const,
   sessionModesKind: 'acpAgentModes',
   modelConfig: {
     supportsSelection: true,

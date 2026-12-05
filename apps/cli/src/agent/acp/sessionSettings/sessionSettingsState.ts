@@ -98,7 +98,11 @@ function normalizeConfigOptionChoices(raw: ReadonlyArray<unknown>): SessionConfi
   });
 }
 
-export function normalizeSessionConfigOptions(raw: ReadonlyArray<unknown>, disableModeControls = false): SessionConfigOption[] {
+export function normalizeSessionConfigOptions(
+  raw: ReadonlyArray<unknown>,
+  disableModeControls = false,
+  observeNativeMode?: (modeId: string) => void,
+): SessionConfigOption[] {
   const out: SessionConfigOption[] = [];
 
   for (const entryRaw of raw) {
@@ -110,7 +114,10 @@ export function normalizeSessionConfigOptions(raw: ReadonlyArray<unknown>, disab
     const type = readNonBlankOpaqueIdentifier(entry.type);
     if (!id || !name || !type) continue;
     if (disableModeControls && [id, name, getString(entry, 'category')]
-      .some(value => value?.trim().toLowerCase() === 'mode')) continue;
+      .some(value => value?.trim().toLowerCase() === 'mode')) {
+      if (typeof entry.currentValue === 'string') observeNativeMode?.(entry.currentValue);
+      continue;
+    }
 
     const currentValue = normalizeSessionConfigOptionValue(entry.currentValue);
     if (currentValue === null) continue;
@@ -150,7 +157,7 @@ export function normalizeSessionConfigOptions(raw: ReadonlyArray<unknown>, disab
   return out;
 }
 
-export function readSessionModeStateFromSessionResponse(sessionResponse: unknown): SessionModeState | null {
+export function readSessionModeStateFromSessionResponse(sessionResponse: unknown, allowedModeIds?: readonly string[]): SessionModeState | null {
   const response = asRecord(sessionResponse);
   if (!response) return null;
   const modesRaw = asRecord(response.modes);
@@ -166,7 +173,7 @@ export function readSessionModeStateFromSessionResponse(sessionResponse: unknown
     .map((mode) => {
       const id = getString(mode, 'id');
       const name = getString(mode, 'name');
-      if (!id || !name) return null;
+      if (!id || !name || (allowedModeIds && !allowedModeIds.includes(id))) return null;
       const description = getString(mode, 'description');
       return { id, name, ...(description !== null ? { description } : {}) };
     })

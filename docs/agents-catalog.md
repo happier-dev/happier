@@ -141,7 +141,11 @@ The shared ACP and [host turn owners](runtime-core.md) correlate exact task
 descendants to admitted parent tool calls. A continuation retains its original
 permission context across intervening foreground turns. New, loaded, and
 forked sessions are put in native `default` (manual approval) mode before
-exposure, and native permission-mode controls remain hidden. Cancellation
+exposure. For Kimi Code 2.9.0 and newer, the shared ACP runtime exposes **Build**
+and **Plan** when the initialized session advertises Plan. The same restriction
+applies to native mode reports and writes. The shared interaction owner binds
+each plan review choice to its live request and gives Kimi its exact option ID.
+Kimi's acknowledged return to Build completes the applied Plan override. Cancellation
 closes and reloads the native session to stop pending tasks as well as active
 continuations. A detached idle shell creates no second activity owner.
 

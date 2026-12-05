@@ -11462,6 +11462,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         },
       },
     bashView: {
+        cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
         commandDiffTitle: "Comando sin procesar",
         commandDiffHint:
           "La vista previa del comando oculta un prefijo corto de limpieza del entorno para mantenerlo legible. El comando sin procesar completo se muestra a continuación.",
@@ -11624,9 +11625,6 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
       turnDiff: "Diferencias del turno",
       question: "Pregunta",
       changeTitle: "Cambiar título",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `Ejecutar ${cmd}`,

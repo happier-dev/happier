@@ -34,6 +34,8 @@ export type AgentAcpProviderTurnSourceHost = Readonly<{
 }>;
 
 export type AgentAcpProviderTurnSource = Readonly<{
+  /** After the peer answers a foreground prompt, the journal owns subsequent turn output. */
+  foregroundUpdatesEndAtPromptResponse?: boolean;
   /** Claim a current session's live ACP update before the normal prompt-turn fence. */
   claimLiveUpdate?(update: Readonly<Record<string, unknown>>, context: Readonly<{ foregroundActive: boolean }>): boolean | Promise<boolean>;
   /** This peer has produced autonomous work without attributing subsequent requests to inputs. */

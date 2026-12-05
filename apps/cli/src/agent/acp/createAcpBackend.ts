@@ -72,6 +72,7 @@ export interface CreateAcpBackendOptions {
   providerJournalFollower?: AcpBackendOptions['providerJournalFollower'];
   initialSessionModeId?: string;
   disableSessionModeUpdates?: boolean;
+  resolveSessionModeIds?: AcpBackendOptions['resolveSessionModeIds'];
 
   /** Optional per-backend ACP fs capability override */
   fsEnabled?: boolean;
@@ -172,6 +173,7 @@ export function createAcpBackend(options: CreateAcpBackendOptions): AcpBackend {
     providerJournalFollower: options.providerJournalFollower,
     initialSessionModeId: options.initialSessionModeId,
     disableSessionModeUpdates: options.disableSessionModeUpdates,
+    resolveSessionModeIds: options.resolveSessionModeIds,
     ...(typeof options.fsEnabled === 'boolean' ? { fsEnabled: options.fsEnabled } : {}),
     transportHandler: options.transportHandler ?? new DefaultTransport(options.agentName),
     ...(options.authMethodId ? { authMethodId: options.authMethodId } : {}),

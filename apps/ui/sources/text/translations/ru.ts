@@ -11323,6 +11323,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       },
     },
     bashView: {
+      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
       commandDiffTitle: "Сырая команда",
       commandDiffHint:
         "Предпросмотр команды скрывает короткий префикс очистки окружения, чтобы его было легче читать. Полная сырая команда показана ниже.",
@@ -11485,9 +11486,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       turnDiff: "Изменения за ход",
       question: "Вопрос",
       changeTitle: "Изменить заголовок",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `Выполнить ${cmd}`,

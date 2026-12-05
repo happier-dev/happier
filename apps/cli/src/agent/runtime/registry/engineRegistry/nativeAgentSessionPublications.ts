@@ -202,10 +202,12 @@ export function createNativeAgentSessionPublications(params: Readonly<{
       models: modelPublication.service,
       modes: Object.freeze({
         ...modePublication.service,
-        async complete(request: Readonly<{ modeId: string }>): Promise<void> {
+        async complete(request: Parameters<NonNullable<AgentSessionHostServices['modes']['complete']>>[0]): Promise<void> {
           assertAvailable();
-          if (typeof request?.modeId !== 'string' || !request.modeId.trim() || Object.keys(request).length !== 1) {
-            throw new Error('Native mode completion requires only a mode id');
+          if (typeof request?.modeId !== 'string' || !request.modeId.trim()
+            || (request.consumedUpdatedAtMs !== undefined && !Number.isSafeInteger(request.consumedUpdatedAtMs))
+            || Object.keys(request).some(key => key !== 'modeId' && key !== 'consumedUpdatedAtMs')) {
+            throw new Error('Native mode completion requires a mode id and may include the consumed selection timestamp');
           }
           if (!params.session?.updateMetadataAsCurrentPublisher) {
             throw new Error('Native mode completion requires the current Session publisher');
@@ -213,9 +215,10 @@ export function createNativeAgentSessionPublications(params: Readonly<{
           await params.session.updateMetadataAsCurrentPublisher((metadata) => {
             assertAvailable();
             const intent = readAcpSessionModeIntentFromMetadata(metadata);
-            if (intent?.modeId !== request.modeId) return metadata;
+            if (intent?.modeId !== request.modeId || (request.consumedUpdatedAtMs !== undefined
+              && intent.updatedAt !== request.consumedUpdatedAtMs)) return metadata;
             return applyAcpSessionModeIntentSessionMetadata(metadata, {
-              v: 1, modeId: null, updatedAt: Date.now(),
+              v: 1, modeId: null, updatedAt: Math.max(Date.now(), intent.updatedAt + 1),
             });
           });
         },

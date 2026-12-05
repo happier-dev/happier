@@ -42,10 +42,10 @@ show **Unknown** even though the login flow is available.
 Start a session with `happier kimi`. Happier projects the models advertised by
 Kimi's ACP server instead of keeping a separate model list. New sessions,
 resume, cancellation, and follow-up prompts use the shared ACP lifecycle.
-Happier keeps Kimi in manual approval mode and applies the Happier permission
-policy; native automatic-approval controls are not exposed. When a session ends,
-Happier releases Kimi's own session through the shared lifecycle if that
-connection advertised session close.
+Happier starts Kimi with native manual approval and applies the Happier
+permission policy throughout the session. When a session ends, Happier releases
+Kimi's own session through the shared lifecycle if that connection advertised
+session close.
 
 If Kimi's ACP server advertises session listing, its sessions appear in the
 “resume in Happier” picker, and when the same connection also advertises
@@ -63,6 +63,12 @@ Update an existing current installation with:
 ```bash
 kimi upgrade
 ```
+
+## Planning and questions
+
+In the development integration, Kimi Code 2.9.0 or newer can expose **Plan** in the session mode picker. Choose **Plan** before asking Kimi to prepare a plan. When Kimi requests review, use its choices in the plan card. Choose **Revise** to continue planning, or approve an option or choose **Reject and Exit** to return to **Build**.
+
+Older Kimi versions continue to run with manual approval and omit the mode picker. When Kimi sends a structured question, Happier shows its choices in the session. You can select one or several answers as requested.
 
 ## Background continuations
 

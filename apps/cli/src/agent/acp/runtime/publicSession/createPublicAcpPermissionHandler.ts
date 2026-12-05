@@ -19,6 +19,7 @@ import {
 } from '@/plugins/runtime/invocation/services/mcpElicitationForm';
 
 import type {
+  AcpElicitationCallContext,
   AcpPermissionCallContext,
   AcpPermissionDecisionResult,
   AcpPermissionHandler,
@@ -149,7 +150,7 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
             name: toolName,
             input: parsedInput.data,
           }),
-          allowSessionPersistence: context?.requireExplicitApproval !== true,
+          allowSessionPersistence: context?.requireExplicitApproval !== true && context?.nativePlanReview !== true,
           ...(context?.nativeChoices ? { nativeChoices: context.nativeChoices } : {}),
         }, {
           signal: AbortSignal.any([params.signal, controller.signal, ...(context?.signal ? [context.signal] : [])]),
@@ -185,7 +186,7 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
 
     async handleElicitation(
       request: CreateElicitationRequest,
-      context?: AcpPermissionCallContext,
+      context?: AcpElicitationCallContext,
     ): Promise<CreateElicitationResponse> {
       if (request.mode !== 'form' || context?.signal?.aborted || params.signal.aborted) {
         return Object.freeze({ action: 'cancel' as const });
@@ -211,7 +212,7 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
       let interaction: ReturnType<typeof mcpElicitationFormRequest>;
       try {
         schema = parseAcpElicitationFormSchema(request.requestedSchema);
-        interaction = mcpElicitationFormRequest(schema, request.message);
+        interaction = mcpElicitationFormRequest(schema, request.message, context?.toolCallInput);
       } catch {
         logger.warn('[ACP] Form elicitation schema could not be presented');
         return Object.freeze({ action: 'cancel' as const });

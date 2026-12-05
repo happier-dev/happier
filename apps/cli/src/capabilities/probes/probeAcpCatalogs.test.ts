@@ -23,6 +23,7 @@ import { GEMINI_PLUGIN } from '@happier-dev/plugins-gemini';
 import { CODEX_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/codex/src/agent/lifecycle/preflight/sessionControls';
 import { OPENCODE_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/opencode/src/agent/preflight/models';
 import { COPILOT_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/copilot/src/agent/acp/preflight';
+import { KIMI_PREFLIGHT_SESSION_CONTROLS } from '../../../../../packages/plugins/kimi/src/agent/acp/preflight';
 
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { projectManifestAgentAcpCatalogPreflight } from '@/plugins/projection/registry/projectManifestAgentContribution';
@@ -67,7 +68,7 @@ it.each(['controlsWithoutCatalog', 'emptyControls'] as const)('reads the Codex A
 
 afterEach(() => vi.unstubAllEnvs());
 
-function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'absent' | 'auth' | 'authMissing' | 'exit' | 'ohmypi' | 'cursor' | 'antigravity' | 'authRequired' | 'cursorModels' | 'copilotModels' | 'controlsWithoutCatalog' | 'emptyControls' | 'configControls' | 'declaredConfigControls' | 'fxControls' | 'fxScopeSwitch' | 'fxScopeAuthError' | 'fxCustomScopeSwitch' | 'scopeWithdraw' | 'scopeWithdrawThenError' | 'scopeLegacy' | 'scopeUnobserved' | 'scopeUnobservedError') {
+function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'absent' | 'auth' | 'authMissing' | 'exit' | 'ohmypi' | 'cursor' | 'antigravity' | 'authRequired' | 'cursorModels' | 'copilotModels' | 'controlsWithoutCatalog' | 'emptyControls' | 'configControls' | 'declaredConfigControls' | 'fxControls' | 'fxScopeSwitch' | 'fxScopeAuthError' | 'fxCustomScopeSwitch' | 'scopeWithdraw' | 'scopeWithdrawThenError' | 'scopeLegacy' | 'scopeUnobserved' | 'scopeUnobservedError' | 'kimiWorkflow', agentVersion?: string) {
   const evidencePath = join(dir, 'requests.jsonl');
   const script = writeAcpTestAgentScript({ dir, fileName: 'catalog-agent.mjs', source: `
     import { appendFileSync } from 'node:fs';
@@ -95,6 +96,7 @@ function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'abs
         if (request.id === 'permission') { record('permission-result', request.result); continue; }
         if (request.method === 'initialize') send({ id: request.id, result: {
           protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } },
+          ${agentVersion === undefined ? '' : `agentInfo: ${JSON.stringify({ name: 'Kimi Code', version: agentVersion })},`}
           authMethods: (scenario === 'antigravity' || scenario === 'authRequired') ? [{ id: 'oauth-personal', name: 'Antigravity cached login' }] : scenario === 'auth' ? [{ id: 'fixture-native', name: 'Fixture native auth' }] : scenario === 'cursor' ? [{ id: 'cursor_login', name: 'Cursor cached login' }] : [],
         } });
         else if (request.method === 'authenticate') send({ id: request.id, result: {} });
@@ -130,6 +132,14 @@ function writeFixture(dir: string, scenario: 'before' | 'after' | 'empty' | 'abs
           } : scenario === 'controlsWithoutCatalog' ? {
             models: { currentModelId: 'selected-model', availableModels: [{ modelId: 'selected-model', name: 'Selected native model' }] },
             modes: { currentModeId: 'plan', availableModes: [{ id: 'plan', name: 'Plan', description: 'Native planning mode' }] },
+          } : scenario === 'kimiWorkflow' ? {
+            modes: { currentModeId: 'default', availableModes: [
+              { id: 'default', name: 'Default' }, { id: 'yolo', name: 'YOLO' }, { id: 'plan', name: 'Plan' },
+            ] },
+            configOptions: [
+              { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'selected-model', options: [{ value: 'selected-model', name: 'Model' }] },
+              { id: 'approval_mode', name: 'Mode', type: 'select', currentValue: 'default', options: [{ value: 'yolo', name: 'YOLO' }] },
+            ],
           } : scenario === 'emptyControls' ? { models: { availableModels: [] }, modes: { availableModes: [] } } : scenario === 'configControls' ? {
             models: { availableModels: [] }, modes: { availableModes: [] },
             configOptions: [
@@ -432,6 +442,34 @@ async function commitNativePluginFixture(params: Readonly<{ happyHomeDir: string
 }
 
 describe('admitted declarative ACP catalog producer', () => {
+  it.each([
+    ['2.9.0', ['default', 'plan']],
+    ['2.8.1', ['default']],
+    [undefined, ['default']],
+  ] as const)('reports only verified Kimi workflow modes in preflight (%s)', async (version, modeIds) => {
+    await withTempDir('kimi-acp-workflow-preflight-', async dir => {
+      const fixture = writeFixture(dir, 'kimiWorkflow', version);
+      const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`;
+      const executable = writeExecutableShimSync({
+        dir, fileName: process.platform === 'win32' ? 'kimi.cmd' : 'kimi',
+        contents: process.platform === 'win32'
+          ? `@echo off\r\n"${process.execPath}" "${fixture.script}" %*\r\n`
+          : `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture.script)} "$@"\n`,
+      });
+      const projected = projectAgentPreflightSessionControlsCatalogEntry({
+        agentId: 'kimi', preflightSessionControls: KIMI_PREFLIGHT_SESSION_CONTROLS,
+        systemTools: [{ id: 'kimi-cli', title: 'Kimi Code CLI', executableNames: [executable] }],
+        retirementSignal: new AbortController().signal, isCurrent: () => true,
+      });
+      const adapter = await projected.getPreflightSessionControlsProbeAdapter?.();
+      const input = { cwd: dir, timeoutMs: 10_000 };
+      await expect(adapter?.probeModesRaw?.(input)).resolves.toEqual(modeIds.map(id => expect.objectContaining({ id })));
+      await expect(adapter?.probeConfigOptionsRaw?.({ ...input, configOptionOverrides: { approval_mode: 'yolo' } }))
+        .resolves.toMatchObject({ configOptions: [expect.objectContaining({ id: 'model' })] });
+      expect(readFileSync(fixture.evidencePath, 'utf8')).not.toContain('session/set_config_option');
+    });
+  });
+
   it('closes the Copilot preflight Session and attaches effort only to the selected native model', async () => {
     await withTempDir('copilot-acp-model-controls-', async (dir) => {
       const fixture = writeFixture(dir, 'copilotModels');

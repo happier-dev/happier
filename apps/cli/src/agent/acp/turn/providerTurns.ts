@@ -49,6 +49,10 @@ export class AcpProviderTurns {
   isActive(): boolean { return this.active !== null; }
   isOpen(): boolean { return this.source !== null; }
 
+  foregroundUpdatesEndAtPromptResponse(): boolean {
+    return this.source?.foregroundUpdatesEndAtPromptResponse === true;
+  }
+
   claimLiveUpdate(update: Readonly<Record<string, unknown>>): boolean | Promise<boolean> {
     return this.source?.claimLiveUpdate?.(update, { foregroundActive: this.driver.foregroundActive() }) ?? false;
   }

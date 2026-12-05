@@ -11579,6 +11579,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       },
     },
     bashView: {
+      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
       commandDiffTitle: "Comando bruto",
       commandDiffHint:
         "A pré-visualização do comando oculta um curto prefixo de limpeza de ambiente para manter a legibilidade. O comando bruto completo é mostrado abaixo.",
@@ -11741,9 +11742,6 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       turnDiff: "Diferenças do turno",
       question: "Pergunta",
       changeTitle: "Alterar título",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `Executar ${cmd}`,

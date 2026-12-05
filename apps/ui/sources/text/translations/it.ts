@@ -11688,6 +11688,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         },
       },
       bashView: {
+        cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
         commandDiffTitle: "Comando grezzo",
         commandDiffHint:
           "L’anteprima del comando nasconde un breve prefisso di pulizia dell’ambiente per mantenerlo leggibile. Il comando grezzo completo è mostrato qui sotto.",
@@ -11902,9 +11903,6 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
       turnDiff: "Differenze turno",
       question: "Domanda",
       changeTitle: "Cambia titolo",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `Esegui ${cmd}`,

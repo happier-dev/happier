@@ -182,6 +182,23 @@ describe('ExitPlanToolView', () => {
         expect(sessionAllow).not.toHaveBeenCalled();
     });
 
+    it.each(['plan_revise', 'plan_reject_and_exit'])('answers the distinct ACP plan choice %s', async (choiceId) => {
+        const nativeChoices = NativePermissionChoicesV1Schema.parse({ requirementId: 'native-plan-review', source: 'acp', choices: [
+            { id: 'plan_approve', label: 'Approve', decision: 'approved', scope: 'once', response: { approved: true } },
+            { id: 'plan_revise', label: 'Revise', decision: 'denied', scope: 'once', response: { approved: false } },
+            { id: 'plan_reject_and_exit', label: 'Reject and Exit', decision: 'denied', scope: 'once', response: { approved: false } },
+        ] });
+        liveRequests = { perm1: { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'plan' }, turnId: 'turn-7', createdAt: 1, nativeChoices } };
+        const tree = await renderView(makeRunningTool({ permission: { id: 'perm1', turnId: 'turn-7', status: 'pending' } }));
+        for (const choice of nativeChoices.choices) {
+            expect(tree.findByTestId(`permission-footer.choice.${choice.id}`)).toBeTruthy();
+        }
+        expect(tree.findByTestId('permission-footer.standing')).toBeFalsy();
+        expect(tree.findByTestId('exit-plan-approve-menu')).toBeFalsy();
+        await tree.pressByTestIdAsync(`permission-footer.choice.${choiceId}`);
+        expect(sessionDeny).toHaveBeenCalledExactlyOnceWith({ id: 'perm1', turnId: 'turn-7', nativeChoice: { requirementId: 'native-plan-review', choiceId } });
+    });
+
     it('uses the mounted composer for native change guidance without opening a second editor', async () => {
         const nativeChoices = NativePermissionChoicesV1Schema.parse({ requirementId: 'plan-7', source: 'native-test', choices: [
             { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,

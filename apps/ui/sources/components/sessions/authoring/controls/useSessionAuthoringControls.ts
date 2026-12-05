@@ -45,7 +45,7 @@ import {
     type AcpConfigOptionControl,
     type SessionConfigOptionInput,
 } from '@/sync/domains/sessionControl/configOptionsControl';
-import { computeSessionModePickerControl, getSessionModePickerOptions, resolveRequestedSessionModeIdForMetadata } from '@/sync/domains/sessionControl/sessionModeControl';
+import { computeSessionModePickerControl, getSessionModePickerOptions, resolveRequestedSessionModeIdForMetadata, resolveSessionModeSelectionId } from '@/sync/domains/sessionControl/sessionModeControl';
 import { useSetting } from '@/sync/domains/state/storage';
 import type { Metadata } from '@happier-dev/session-core/state';
 import { t } from '@/text';
@@ -272,7 +272,7 @@ export function useSessionAuthoringControls(
 
     const preflightAcpSessionModeEffective = React.useMemo(() => {
         const selected = typeof input.acpSessionModeSelectedIdOverride === 'string'
-            ? input.acpSessionModeSelectedIdOverride.trim()
+            ? resolveSessionModeSelectionId(agentId, input.acpSessionModeSelectedIdOverride.trim())
             : '';
         const pickerOptions = preflightAcpSessionModeOptions
             ? getSessionModePickerOptions(preflightAcpSessionModeOptions, agentId)

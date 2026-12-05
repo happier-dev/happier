@@ -12,7 +12,7 @@
  */
 
 import type { AgentMessage } from '../core';
-import type { AgentAcpToolNameResolver } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentAcpRuntimeDefinition, AgentAcpToolNameResolver } from '@happier-dev/plugin-sdk/agents/runtime';
 
 /**
  * Tool name pattern for extraction from toolCallId
@@ -275,6 +275,8 @@ export interface TransportHandler {
 
   /** Session-owned native permission answers must not mutate or cancel a foreground turn. */
   getPermissionRequestScope?(): 'session' | 'turn';
+
+  projectPlanReview?: NonNullable<AgentAcpRuntimeDefinition['permissions']>['projectPlanReview'];
 
   /**
    * Optional provider hook to sanitize a `tool_call` / `tool_call_update` before the generic

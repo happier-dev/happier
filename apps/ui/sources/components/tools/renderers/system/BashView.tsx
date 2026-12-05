@@ -21,6 +21,7 @@ function getBashDisplay(tool: ToolCall, full: boolean) {
     const rawCommandTrimmed = typeof rawCommand === 'string' ? rawCommand.trim() : String(rawCommand ?? '');
     const command = stripShellCommandPreludeForDisplay(rawCommandTrimmed);
     const didStripPrelude = rawCommandTrimmed.length > 0 && command !== rawCommandTrimmed;
+    const cwd = input?.cwd;
 
     const parsedStreams = extractStdStreams(result);
     let unparsedOutput: string | null = null;
@@ -49,6 +50,7 @@ function getBashDisplay(tool: ToolCall, full: boolean) {
     const stderr = parsedStreams?.stderr || null;
     return {
         command, rawCommandTrimmed, didStripPrelude,
+        workingDirectory: typeof cwd === 'string' && cwd.trim() ? t('tools.bashView.cwd', { cwd }) : null,
         stdout: stdout?.trim() ? stdout : null,
         stdoutIsStream: Boolean(parsedStreams?.stdout),
         stderr: stderr?.trim() ? stderr : null,
@@ -60,6 +62,7 @@ export const projectBashDisplayText: ToolDisplayTextProjector = (tool) => {
     const display = getBashDisplay(tool, true);
     return [
         ...toolTextBlock('tool-command', display.command),
+        ...toolTextBlock('tool-command-cwd', display.workingDirectory),
         ...toolTextBlock('tool-stdout', tool.state === 'running' || tool.state === 'completed' ? display.stdout : null),
         ...toolTextBlock('tool-stderr', tool.state === 'running' || tool.state === 'completed' ? display.stderr : null),
         ...toolTextBlock('tool-error', display.error),
@@ -77,7 +80,7 @@ export const BashView = React.memo<ToolViewProps>((props) => {
     const hatchProgress = React.useMemo(() => isFullView ? null : readHatchPetProgressPresentation({ tool: props.tool, messages: props.messages }),
         [isFullView, props.tool, props.messages]);
     const display = getBashDisplay(props.tool, isFullView);
-    const { command, rawCommandTrimmed, didStripPrelude, error } = display;
+    const { command, rawCommandTrimmed, didStripPrelude, workingDirectory, error } = display;
     const maxStreamingChars = isFullView ? 8000 : 2000;
     const maxCompletedChars = 6000;
     const streamingStdout = display.stdout ? (find.active ? display.stdout : tailTextWithEllipsis(display.stdout, maxStreamingChars)) : null;
@@ -103,6 +106,9 @@ export const BashView = React.memo<ToolViewProps>((props) => {
                     hideEmptyOutput
                     fullWidth={isFullView}
                 />
+                {workingDirectory ? (
+                    <ToolFindText selectable style={styles.workingDirectory} text={workingDirectory} blockId="tool-command-cwd" messageId={props.messageId} />
+                ) : null}
             </ToolSectionView>
             {isFullView && didStripPrelude ? (
                 <ToolSectionView title={t('tools.bashView.commandDiffTitle')} titleFindRanges={find.ranges('tool-command-raw-title')} fullWidth>
@@ -116,6 +122,11 @@ export const BashView = React.memo<ToolViewProps>((props) => {
 });
 
 const styles = StyleSheet.create((theme) => ({
+    workingDirectory: {
+        marginTop: theme.space.s8,
+        marginHorizontal: theme.space.s12,
+        color: theme.colors.text.secondary,
+    },
     commandDiffHint: {
         marginHorizontal: theme.space.s12,
         marginBottom: theme.space.s8,

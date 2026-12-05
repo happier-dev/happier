@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import type { AgentAcpRuntimeOptions, AgentRuntimeFactory, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
-import { KIMI_ACP_COMMAND } from '../acp/preflight.js';
+import { KIMI_ACP_COMMAND, KIMI_BUILD_MODE_ID, resolveKimiSessionModeIds } from '../acp/preflight.js';
 import { createKimiWireSource } from '../acp/wireSource.js';
 import { KIMI_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
 export { kimiExternalSessionsContribution } from '../externalSessions/contribution.js';
@@ -11,10 +11,24 @@ const options: AgentAcpRuntimeOptions = {
     args: [...KIMI_ACP_COMMAND.args],
     timeouts: { initializeMs: 90_000, idleMs: 500 },
   },
-  initialSessionModeId: 'default',
-  disableSessionModeUpdates: true,
+  initialSessionModeId: KIMI_BUILD_MODE_ID,
+  resolveSessionModeIds: resolveKimiSessionModeIds,
   providerTurnSource: createKimiWireSource(),
   definition: {
+    permissions: {
+      projectPlanReview({ toolCall, options }) {
+        if (toolCall.title !== 'ExitPlanMode'
+          || !options.some(option => option.optionId === 'plan_revise' && option.kind === 'reject_once')
+          || !options.some(option => option.optionId === 'plan_reject_and_exit' && option.kind === 'reject_once')) return null;
+
+        // Kimi Code emits the optional plan body before its generated permission prompt.
+        const block = toolCall.content && toolCall.content.length > 1 ? toolCall.content[0] : null;
+        if (!block || typeof block !== 'object' || !('type' in block) || block.type !== 'content' || !('content' in block)) return {};
+        const content = block.content;
+        return content && typeof content === 'object' && 'type' in content && content.type === 'text'
+          && 'text' in content && typeof content.text === 'string' ? { plan: content.text } : {};
+      },
+    },
     modelConfigOptionId: 'model', mcp: { policy: 'pass_through' },
     stderrRules: { authenticationErrorDetail: 'Authentication error. Run `kimi login` to re-authenticate, then retry.' },
   },

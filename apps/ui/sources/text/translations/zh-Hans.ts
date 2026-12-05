@@ -11121,6 +11121,7 @@ export const zhHans: TranslationStructure = {
       },
     },
     bashView: {
+      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
       commandDiffTitle: "原始命令",
       commandDiffHint:
         "命令预览会隐藏一小段用于清理环境的前缀，以便更易阅读。完整的原始命令如下所示。",
@@ -11282,9 +11283,6 @@ export const zhHans: TranslationStructure = {
       turnDiff: "回合差异",
       question: "问题",
       changeTitle: "更改标题",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `运行 ${cmd}`,

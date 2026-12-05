@@ -33,7 +33,7 @@ const contentSchema = z.object({
 const tokenCountSchema = z.number().finite().nonnegative();
 const stepUsageSchema = z.object({ uuid: identifier, turnId: turnIdSchema, usage: z.object({
   inputOther: tokenCountSchema, output: tokenCountSchema,
-  inputCacheRead: tokenCountSchema, inputCacheCreation: tokenCountSchema,
+  inputCacheRead: tokenCountSchema.optional(), inputCacheCreation: tokenCountSchema,
 }) });
 const toolCallSchema = z.object({ turnId: turnIdSchema, uuid: identifier, toolCallId: identifier, name: identifier, args: z.unknown(), display: z.unknown().optional() });
 const toolResultSchema = z.object({
@@ -75,11 +75,13 @@ function decodeLoopEvent(event: Record<string, unknown>): KimiWireEvent | null {
     const parsed = stepUsageSchema.safeParse(event);
     if (!parsed.success) return null;
     const { uuid, turnId, usage } = parsed.data;
-    // The native step is one inference across replay/resume; cache counts are included in input.
+    // Kimi omits unreported cache reads. Inclusive input and total then remain unknown.
+    const inputTokens = usage.inputCacheRead === undefined ? undefined : usage.inputOther + usage.inputCacheRead + usage.inputCacheCreation;
     return { kind: 'update', turnId, updates: [{ sessionUpdate: 'usage_update', key: `kimi-step:${uuid}`, scope: 'turn_delta',
-      totalTokens: usage.inputOther + usage.inputCacheRead + usage.inputCacheCreation + usage.output,
-      inputTokens: usage.inputOther + usage.inputCacheRead + usage.inputCacheCreation,
-      outputTokens: usage.output, cacheReadTokens: usage.inputCacheRead, cacheWriteTokens: usage.inputCacheCreation,
+      ...(inputTokens === undefined ? {} : { inputTokens, totalTokens: inputTokens + usage.output }),
+      outputTokens: usage.output,
+      ...(usage.inputCacheRead === undefined ? {} : { cacheReadTokens: usage.inputCacheRead }),
+      cacheWriteTokens: usage.inputCacheCreation,
       accounting: { inputIncludesCache: true },
     }] };
   }

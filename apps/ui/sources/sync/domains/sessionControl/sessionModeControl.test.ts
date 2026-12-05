@@ -35,6 +35,22 @@ describe('sessionModeControl', () => {
     expect(getSessionModePickerOptions(native, 'droid').map(option => option.id)).toEqual(['default']);
   });
 
+  it('hides a saved Kimi Plan once the advertised workflow only offers Build', () => {
+    const metadata = createMetadata({ sessionModeOverrideV1: { v: 1, updatedAt: 2, modeId: 'plan' } });
+    expect(computeSessionModePickerControl({ agentId: 'kimi', metadata })).toMatchObject({
+      requestedModeId: 'plan', isPending: true,
+    });
+
+    metadata.sessionModesV2 = { v: 2, agentId: 'kimi', updatedAt: 3, currentModeId: 'default', availableModes: [
+      { id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' },
+    ] };
+    const supportedModes = computeSessionModePickerControl({ agentId: 'kimi', metadata });
+    expect(serializeSessionModeActionOptions(supportedModes).map(option => option.value)).toEqual(['', 'plan']);
+
+    metadata.sessionModesV2 = { ...metadata.sessionModesV2, updatedAt: 4, availableModes: [{ id: 'default', name: 'Default' }] };
+    expect(computeSessionModePickerControl({ agentId: 'kimi', metadata })).toBeNull();
+  });
+
   it('does not reinterpret a different Agent mode catalog as an explicit override before catalog arrival', () => {
     const metadata = createMetadata({
       sessionModesV1: {

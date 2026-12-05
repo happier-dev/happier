@@ -29,6 +29,8 @@ import type { AgentAcpTerminalEvidence, AgentExecutionRunRuntimeContextV1 } from
 import { createGeminiAgentRuntime } from '../../../../../../../packages/plugins/gemini/src/agent/runtime/factory';
 import { createCustomAcpAgentRuntime } from '../../../../../../../packages/plugins/custom-acp/src/agent/runtime/factory';
 import { createKiloAgentRuntime } from '../../../../../../../packages/plugins/kilo/src/agent/runtime/factory';
+import { createKimiAgentRuntime } from '../../../../../../../packages/plugins/kimi/src/agent/runtime/factory';
+import { PLUGIN_MANIFEST as KIMI_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/kimi/src/manifest';
 import { projectCodeBuddyTerminalEvidence } from '../../../../../../../packages/plugins/codebuddy/src/agent/acp/failures';
 import { FX_SESSION_UPDATES } from '../../../../../../../packages/plugins/fx/src/agent/acp/sessionUpdates';
 import { PLUGIN_MANIFEST as GEMINI_PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/gemini/src/manifest';
@@ -67,6 +69,9 @@ import { requestAcpHistoryExtension } from '@/agent/acp/history/acpHistoryExtens
 import { createAcpToolIdentity } from '@/agent/acp/toolCalls';
 import { SHARED_RAW_ACP_TOOL_TRANSITIONS } from '@/agent/acp/toolCalls/testing/rawTransitionFixture';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
+import { createSessionRuntimeModesPublisher } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents';
 import { createAgentSessionTurnInvariant } from '@/agent/runtime/session/turn/agentSessionTurnInvariant';
 import { AGENT_SESSION_RUNTIME_LIMITS_CANDIDATE_V1 } from '@happier-dev/protocol/runtime/agentSessionLimitsV1';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
@@ -92,6 +97,12 @@ import {
 } from './createPublicAcpSession';
 
 const OPAQUE_HISTORY_FORK_PROVIDER_SESSION_ID = '  provider\nses/AB+cd==  ';
+const KIMI_PLAN_REVIEW_BODY = '# Plan\n\n1. Preserve the existing configuration.';
+const KIMI_PLAN_REVIEW_OPTIONS = [
+  { optionId: 'plan_approve', kind: 'allow_once', name: 'Approve' },
+  { optionId: 'plan_revise', kind: 'reject_once', name: 'Revise' },
+  { optionId: 'plan_reject_and_exit', kind: 'reject_once', name: 'Reject and Exit' },
+] as const;
 
 type ApprovalRequester = (
   request: PluginSessionApprovalRequest,
@@ -163,6 +174,7 @@ function writePublicComposerAgent(dir: string): string {
       let extensionSession = null;
       let permissionPrompt = null;
       let permissionSession = null;
+      let planReviewCancelled = false;
       let modeClearRejected = false;
       let delayedPrompt = null;
       let cancelledPrompt = null;
@@ -227,6 +239,13 @@ function writePublicComposerAgent(dir: string): string {
           if (result.protocolVersion) result.agentCapabilities = { loadSession: true };
           if (result.sessionId) result.modes = modeState();
         }
+        if (scenario.startsWith('kimi-workflow-')) {
+          if (result.protocolVersion) result.agentInfo = { name: 'kimi', version: scenario.slice('kimi-workflow-'.length) };
+          if (result.sessionId) result.modes = { currentModeId: 'yolo', availableModes: [
+            { id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }, { id: 'yolo', name: 'YOLO' },
+          ] };
+        }
+        if (result.sessionId && scenario === 'kimi-plan-review') result.modes = modeState();
         if (result.sessionId && scenario.startsWith('model-observation-')) {
           if (scenario === 'model-observation-empty') result.models = { currentModelId: 'current', availableModels: [] };
           if (scenario === 'model-observation-config') result.configOptions = [{ id: 'model', name: 'Model', type: 'select', currentValue: 'current', options: [] }];
@@ -303,9 +322,12 @@ function writePublicComposerAgent(dir: string): string {
             const promptRequestId = successorPrompt;
             successorPrompt = null;
             setTimeout(() => ok(promptRequestId, { stopReason: 'end_turn' }), 100);
+          } else if (request.method === 'session/cancel' && scenario === 'kimi-plan-review') {
+            planReviewCancelled = true;
           } else if (request.method === undefined && request.id === 'permission-1' && permissionPrompt !== null) {
-            update(permissionSession, JSON.stringify(request.result));
-            ok(permissionPrompt, { stopReason: 'end_turn' });
+            update(permissionSession, JSON.stringify(scenario === 'kimi-plan-review'
+              ? { ...request.result, planReviewCancelled } : request.result));
+            ok(permissionPrompt, { stopReason: planReviewCancelled ? 'cancelled' : 'end_turn' });
             permissionPrompt = null;
           } else if (request.method === 'initialize') {
             if (scenario === 'gemini-overlay-fail' || scenario === 'native-mcp-overlay-fail') {
@@ -1038,6 +1060,21 @@ function writePublicComposerAgent(dir: string): string {
               }
               update(sessionId, 'wrong concurrent session prompt');
               ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario === 'kimi-plan-review') {
+              permissionPrompt = request.id;
+              permissionSession = sessionId;
+              send({ jsonrpc: '2.0', method: 'session/update', params: { sessionId, update: {
+                sessionUpdate: 'tool_call', toolCallId: 'review', title: 'ExitPlanMode',
+                kind: 'other', status: 'in_progress', rawInput: {},
+              } } });
+              send({ jsonrpc: '2.0', id: 'permission-1', method: 'session/request_permission', params: {
+                sessionId,
+                toolCall: { toolCallId: 'review', title: 'ExitPlanMode', content: [
+                  { type: 'content', content: { type: 'text', text: ${JSON.stringify(KIMI_PLAN_REVIEW_BODY)} } },
+                  { type: 'content', content: { type: 'text', text: 'Requesting approval to review the plan' } },
+                ] },
+                options: ${JSON.stringify(KIMI_PLAN_REVIEW_OPTIONS)},
+              } });
             } else if (scenario === 'permission') {
               permissionPrompt = request.id;
               permissionSession = sessionId;
@@ -1088,6 +1125,12 @@ function writePublicComposerAgent(dir: string): string {
             } else if (scenario === 'mode-publication') {
               updateRaw(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: 'yolo' });
               update(sessionId, JSON.stringify({ selectedMode }));
+              ok(request.id, { stopReason: 'end_turn' });
+            } else if (scenario.startsWith('kimi-workflow-')) {
+              updateRaw(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: 'yolo' });
+              update(sessionId, JSON.stringify({ selectedMode }));
+              selectedMode = 'default';
+              updateRaw(sessionId, { sessionUpdate: 'current_mode_update', currentModeId: 'default' });
               ok(request.id, { stopReason: 'end_turn' });
             } else if (
               scenario.startsWith('configuration-update')
@@ -2559,6 +2602,106 @@ describe('createPublicAcpSession', () => {
         await vi.waitFor(() => expect(fixture.readModes().currentModeId).toBe('yolo'));
       } finally { await session.dispose(); }
       expect(fixture.readModes()).toEqual({ modes: null });
+    });
+  });
+
+  it.each(['2.9.0', '2.8.1', 'unknown'])('applies the verified Kimi workflow and clears only completed intent (%s)', async (version) => {
+    await withTempDir('happier-public-kimi-workflow-', async dir => {
+      const fixture = createFixture(dir, `kimi-workflow-${version}`);
+      const { signal } = fixture.dependencies;
+      const pluginId = KIMI_PLUGIN_MANIFEST.id;
+      const sessionId = 'kimi-workflow';
+      const factory = await createKimiAgentRuntime({ plugin: { id: pluginId, version: '0.0.0' }, agent: { id: 'kimi' }, signal });
+      const agent = PluginAgentContributionV2Schema.parse(KIMI_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'kimi'));
+      let metadata = createTestMetadata({
+        sessionModeOverrideV1: { v: 1, modeId: 'plan', updatedAt: 10 },
+        sessionModesV2: { v: 2, agentId: 'kimi', currentModeId: 'plan', updatedAt: 9,
+          availableModes: [{ id: 'default', name: 'Default' }, { id: 'plan', name: 'Plan' }] },
+      });
+      const sessionMetadata = {
+        getMetadataSnapshot: () => metadata,
+        updateAgentState: vi.fn(),
+        updateMetadataAsCurrentPublisher: (updater: (value: typeof metadata) => typeof metadata) => { metadata = updater(metadata); },
+      };
+      const publications = createNativeAgentSessionPublications({
+        agentId: 'kimi', signal, isCurrent: () => true, supportsInFlightSteer: false,
+        session: sessionMetadata,
+      });
+      const publisher = createSessionRuntimeModesPublisher({ agentId: 'kimi', session: sessionMetadata, source: publications.modesSource });
+      const dependencies = { ...fixture.dependencies, agentId: 'kimi', pluginId, modes: publications.services.modes };
+      const context = createAcpSessionRuntimeContextFixture({ agent, pluginId, sessionId, directory: dir, signal,
+        protocols: { acp: {
+          // The process fixture speaks ACP and has no Kimi journal on disk.
+          open: (request, options) => createPublicAcpSession(request, {
+            ...options, transport: fixture.options.transport, providerTurnSource: undefined,
+          }, dependencies),
+          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, dependencies),
+        } },
+      });
+      const configuration = { mode: { value: 'plan', updatedAtMs: 10 }, model: { value: null, updatedAtMs: 0 },
+        permissionIntent: { value: null, updatedAtMs: 0 }, options: {} };
+      try {
+        const session = await factory.sessions!.open({ kind: 'create', sessionId, cwd: dir, configuration }, context.context);
+        const events: AgentSessionRuntimeEvent[] = [];
+        const subscription = session.watch(event => events.push(event));
+        try {
+          const supported = version === '2.9.0';
+          await publisher.flush();
+          expect(metadata.sessionModesV2).toMatchObject(supported
+            ? { currentModeId: 'plan', availableModes: [{ id: 'default' }, { id: 'plan' }] }
+            : { currentModeId: 'default', availableModes: [{ id: 'default' }] });
+          await session.send({ inputIds: ['workflow-input'], input: { text: 'Complete planning' },
+            delivery: { kind: 'newTurn', turnId: 'workflow-turn' } });
+          await collectUntil(events, 'turn-complete');
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta',
+            text: JSON.stringify({ selectedMode: supported ? 'plan' : 'default' }),
+          }));
+          expect(readAcpSessionModeIntentFromMetadata(metadata)?.modeId).toBe(supported ? null : 'plan');
+          if (supported) {
+            expect(publications.modesSource.read().currentModeId).toBe('default');
+            await expect(session.updateConfiguration({ ...configuration, mode: { value: 'plan', updatedAtMs: 20 } }))
+              .resolves.toMatchObject({ status: 'applied' });
+            expect(publications.modesSource.read().currentModeId).toBe('plan');
+            await expect(session.updateConfiguration({ ...configuration, mode: { value: null, updatedAtMs: 21 } }))
+              .resolves.toMatchObject({ status: 'applied' });
+            expect(publications.modesSource.read().currentModeId).toBe('default');
+            await expect(session.updateConfiguration({ ...configuration, mode: { value: 'yolo', updatedAtMs: 22 } }))
+              .resolves.toMatchObject({ status: 'rejected' });
+          }
+        } finally { subscription.dispose(); await session.dispose(); }
+      } finally { await publisher.stopAndDrain(); publications.dispose(); await context.dispose(); }
+    });
+  });
+
+  it('applies the same negotiated Kimi workflow inside an Execution Run', async () => {
+    await withTempDir('happier-public-kimi-run-workflow-', async dir => {
+      const fixture = createFixture(dir, 'kimi-workflow-2.9.0');
+      const { signal } = fixture.dependencies;
+      const pluginId = KIMI_PLUGIN_MANIFEST.id;
+      const runId = 'kimi-workflow-run';
+      const factory = await createKimiAgentRuntime({ plugin: { id: pluginId, version: '0.0.0' }, agent: { id: 'kimi' }, signal });
+      const context = createAcpExecutionRunRuntimeContextFixture({ pluginId, agentId: 'kimi', executionRunId: runId,
+        directory: dir, signal, protocols: { acp: {
+          open: async () => { throw new Error('An Execution Run has no Session'); },
+          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, {
+            ...options, transport: fixture.options.transport, providerTurnSource: undefined,
+          }, { ...fixture.dependencies, agentId: 'kimi', pluginId }),
+        } },
+      });
+      try {
+        const run = await factory.sessions!.executionRunContextV1!.open({ kind: 'create', runId, cwd: dir,
+          profile: { pluginId, localId: 'default' }, input: { text: 'Plan' }, configuration: {
+            mode: { value: 'plan', updatedAtMs: 10 }, model: { value: null, updatedAtMs: 0 },
+            permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
+          },
+        }, context.context);
+        const events: AgentExecutionRunEvent[] = [];
+        const subscription = run.watch(event => events.push(event));
+        try {
+          await vi.waitFor(() => expect(events.some(event => event.kind === 'run-complete')).toBe(true));
+          expect(events).toContainEqual(expect.objectContaining({ kind: 'output-delta', text: '{"selectedMode":"plan"}' }));
+        } finally { subscription.dispose(); await run.dispose(); }
+      } finally { await context.dispose(); }
     });
   });
 
@@ -4217,6 +4360,76 @@ describe('createPublicAcpSession', () => {
       } finally {
         subscription.dispose();
         await session.dispose();
+      }
+    });
+  });
+
+  it('answers each Kimi plan-review occurrence with its exact native choice', async () => {
+    await withTempDir('happier-public-acp-kimi-plan-review-', async (dir) => {
+      const fixture = createFixture(dir, 'kimi-plan-review');
+      const signal = fixture.dependencies.signal;
+      const pluginId = KIMI_PLUGIN_MANIFEST.id;
+      const factory = await createKimiAgentRuntime({
+        plugin: { id: pluginId, version: '0.0.0' }, agent: { id: 'kimi' }, signal,
+      });
+      const agent = PluginAgentContributionV2Schema.parse(KIMI_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'kimi'));
+      const contextFixture = createAcpSessionRuntimeContextFixture({ agent, pluginId,
+        sessionId: 'host-kimi-plan-review', directory: dir, signal, protocols: { acp: {
+          open: (request, options) => createPublicAcpSession(request, {
+            ...options, transport: fixture.options.transport, providerTurnSource: undefined,
+          }, { ...fixture.dependencies, agentId: 'kimi', pluginId }),
+          openExecutionRunV1: (request, options) => createPublicAcpExecutionRun(request, options, fixture.dependencies),
+        } },
+      });
+      try {
+        const session = await factory.sessions!.open({ kind: 'create', sessionId: 'host-kimi-plan-review', cwd: dir }, contextFixture.context);
+        const events: AgentSessionRuntimeEvent[] = [];
+        const subscription = session.watch(event => events.push(event));
+        const requirementIds = new Set<string>();
+        try {
+          for (const option of KIMI_PLAN_REVIEW_OPTIONS) {
+            const turnId = `turn-${option.optionId}`;
+            fixture.requestInteraction.mockImplementationOnce(async request => {
+              const requirementId = request.nativeChoices!.requirementId;
+              requirementIds.add(requirementId);
+              const nativeChoice = { requirementId, choiceId: option.optionId };
+              return option.kind === 'allow_once'
+                ? { requestId: turnId, kind: 'approval', status: 'approved', nativeChoice }
+                : { requestId: turnId, kind: 'approval', status: 'declined', nativeChoice };
+            });
+            await expect(session.send({
+              inputIds: [`input-${option.optionId}`],
+              input: { text: 'Review the plan' },
+              delivery: { kind: 'newTurn', turnId },
+              causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+            })).resolves.toEqual({ status: 'admitted' });
+            await waitForCondition(() => events.some(event => event.kind === 'turn-complete' && event.turnId === turnId),
+              { timeoutMs: 5_000, intervalMs: 10, label: `Kimi plan choice ${option.optionId}` });
+            expect(fixture.requestInteraction).toHaveBeenLastCalledWith(expect.objectContaining({
+              subject: { kind: 'tool', name: 'ExitPlanMode', input: { plan: KIMI_PLAN_REVIEW_BODY } },
+              allowSessionPersistence: false,
+              nativeChoices: { source: 'acp', requirementId: expect.any(String), choices: KIMI_PLAN_REVIEW_OPTIONS.map(choice => ({
+                id: choice.optionId, label: choice.name, scope: 'once',
+                decision: choice.kind === 'allow_once' ? 'approved' : 'denied',
+                response: { approved: choice.kind === 'allow_once', decision: choice.kind === 'allow_once' ? 'approved' : 'denied' },
+              })) },
+            }), expect.objectContaining({ permissionContext: expect.objectContaining({ turnId }) }));
+            expect(events).toContainEqual(expect.objectContaining({
+              kind: 'tool-call', turnId, toolName: 'ExitPlanMode',
+              input: expect.objectContaining({ plan: KIMI_PLAN_REVIEW_BODY }),
+            }));
+            expect(events).toContainEqual(expect.objectContaining({
+              kind: 'message-delta', turnId,
+              text: JSON.stringify({ outcome: { outcome: 'selected', optionId: option.optionId }, planReviewCancelled: false }),
+            }));
+          }
+          expect(requirementIds.size).toBe(KIMI_PLAN_REVIEW_OPTIONS.length);
+        } finally {
+          subscription.dispose();
+          await session.dispose();
+        }
+      } finally {
+        await contextFixture.dispose();
       }
     });
   });

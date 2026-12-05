@@ -20,6 +20,8 @@ export function createAcpNdJsonStream(
   output: WritableStream<Uint8Array>,
   input: ReadableStream<Uint8Array>,
   options?: Readonly<{
+    onMessageReading?: (message: AnyMessage) => void;
+    onMessageWriting?: (message: AnyMessage) => void;
     onMessageWritten?: (message: AnyMessage) => void;
     onHolderRecord?: (message: AnyMessage, range: HolderReplayRange) => void;
     /**
@@ -70,6 +72,7 @@ export function createAcpNdJsonStream(
           if (params && typeof params === 'object') setHolderReplayRange(params, range);
           options?.onHolderRecord?.(message, range);
         }
+        options?.onMessageReading?.(message);
         const routed = adoption ? adoption.incoming(message as Record<string, unknown>) : message;
         if (routed) controller.enqueue((range ? setHolderReplayRange(routed, range) : routed) as AnyMessage);
       };
@@ -143,6 +146,7 @@ export function createAcpNdJsonStream(
       }
       const content = JSON.stringify(message) + '\n';
       messageCapture?.write(content);
+      options?.onMessageWriting?.(message);
       await getOutputWriter().write(textEncoder.encode(content));
       options?.onMessageWritten?.(original);
     },

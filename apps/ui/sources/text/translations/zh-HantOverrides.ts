@@ -9295,6 +9295,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             },
         },
         bashView: {
+            cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
             commandDiffTitle: '原始命令',
             commandDiffHint: '命令預覽會隱藏一小段用於清理環境的前綴，以便更易閱讀。完整的原始命令如下所示。',
         },
@@ -9451,9 +9452,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             turnDiff: '回合差異',
             question: '問題',
             changeTitle: '變更標題',
-        },
-        geminiExecute: {
-            cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
         },
         desc: {
             terminalCmd: ({ cmd }: { cmd: string }) => `執行 ${cmd}`,
