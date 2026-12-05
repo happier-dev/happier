@@ -81,6 +81,29 @@ test('the Can-use member journey is selected for the signed Send and Machine acc
   }
 });
 
+test('Workbench journeys reach the dynamically loaded UI, daemon and collector', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'affected-workbench-'));
+  try {
+    const browser = 'packages/tests/suites/ui-e2e/databaseWorkbench.desktop.composed.spec.ts';
+    const native = 'packages/tests/suites/core-layer/databaseWorkbench.agent.F10.composed.test.ts';
+    const capture = 'packages/tests/suites/core-layer/databaseWorkbench.capture.F7.composed.test.ts';
+    for (const file of [browser, native, capture]) {
+      await mkdir(join(root, file, '..'), { recursive: true });
+      await writeFile(join(root, file), 'export {};');
+    }
+    await cp('packages/tests/fixtures/cli-backends', join(root, 'packages/tests/fixtures/cli-backends'), { recursive: true });
+    const select = (file: string) => selectAffectedTests(root, [file], { journeysOnly: true });
+    assert.deepEqual((await select('packages/plugins/database-workbench/src/ui/surface/mount.ts')).journeyFiles,
+      [browser, capture, native]);
+    assert.deepEqual((await select('apps/cli/src/databases/removed.ts')).journeyFiles, [browser, capture, native]);
+    assert.deepEqual((await select('packages/plugins/telemetry/src/exceptions/issueWriter.ts')).journeyFiles, [capture]);
+    assert.deepEqual((await select('packages/plugins/database-workbench/src/actions.test.ts')).journeyFiles, []);
+    assert.deepEqual((await select('packages/plugins/database-workbench/README.md')).journeyFiles, []);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 // Real Vitest graph on a small repository fixture; subprocess edges use the real stub specs.
 test('Cursor plugin change selects its stub scenarios and unrelated docs select no provider journeys', async () => {
   const root = await mkdtemp(join(tmpdir(), 'affected-providers-'));

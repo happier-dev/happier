@@ -5,7 +5,9 @@ import type { BackgroundServiceContext, PluginCheckpointedEventSourceDefinitionV
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabaseService } from '@happier-dev/plugin-sdk/storage';
 import { createCanonicalJsonSigningInput, PluginError } from '@happier-dev/plugin-sdk';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
-import { selectUniqueCaptureDatabaseBindings } from '@happier-dev/database-protocol';
+import { PRODUCTION_CAPTURE_FINDING_EVENT_REF_V1, selectUniqueCaptureDatabaseBindings } from '@happier-dev/database-protocol';
+import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
+import { TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX, TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1 } from '../exceptions/issueRecord.js';
 import { createCaptureBackgroundOwner } from '../background.js';
 import { captureMigrations, createCaptureStore } from '../store/capture.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
@@ -304,12 +306,14 @@ it('upgrades legacy finding rows across multiple migration pages without losing 
     } finally { fixture.close(); }
 });
 
-it('groups armed production findings and consumes a recurrence after Clear before admitting the next group', async () => {
+it('projects production exceptions with zero unarmed finding admissions and one per armed finding group', async () => {
     const fixture = createCaptureSqliteFixture();
     const lifetime = new AbortController();
     const materialization = { pluginId: 'happier.telemetry', machineId: 'collector', materializationId: 'installed' };
     const subject = { kind: 'environment' as const, serverId: 'home', environmentId: 'assigned' };
-    const eventRef = { pluginId: materialization.pluginId, localId: 'production-finding-observed' };
+    const eventRef = PRODUCTION_CAPTURE_FINDING_EVENT_REF_V1;
+    const issues = createInMemoryAccountCollection({ definition: TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
+        pluginId: materialization.pluginId });
     let endpoint: (() => string | null) | undefined;
     let invalidate: (() => void) | undefined;
     let definitions: readonly PluginCheckpointedEventSourceDefinitionV1[] = [];
@@ -345,11 +349,11 @@ it('groups armed production findings and consumes a recurrence after Clear befor
             storage: { daemon: { async database(_name: string, options: Parameters<DaemonDatabaseService['database']>[1]) {
                 for (const migration of options?.migrations ?? []) await migration.up(fixture.db);
                 return fixture.db;
-            } } },
+            } }, account: { collection: () => issues.collection } },
             deploymentTelemetry: {
                 serverId: subject.serverId,
                 async readAssignments() { return [
-                    { environmentId: subject.environmentId, tokenHash: hashToken(token) },
+                    { environmentId: subject.environmentId, tokenHash: hashToken(token), capabilities: { exceptions: true } },
                     { environmentId: 'neighbor', tokenHash: hashToken(neighborToken) },
                 ]; },
                 subscribeAssignmentsChanged() { return () => {}; },
@@ -409,7 +413,11 @@ it('groups armed production findings and consumes a recurrence after Clear befor
                 resource: { attributes: [{ key: 'service.name', value: { stringValue: serviceName } }] },
                 scopeSpans: [{ spans: [{ traceId, spanId, name: 'GET /orders', kind: 2,
                     startTimeUnixNano: String(startTimeUnixNano), endTimeUnixNano: String(startTimeUnixNano + 1_000_000n),
-                    status: { code: parameters ? 1 : 2 }, attributes: [
+                    status: { code: parameters ? 1 : 2 },
+                    ...(parameters ? {} : { events: [{ name: 'exception', timeUnixNano: String(startTimeUnixNano), attributes: [
+                        { key: 'exception.type', value: { stringValue: 'OrderError' } },
+                        { key: 'exception.message', value: { stringValue: 'Order submission failed' } },
+                    ] }] }), attributes: [
                         { key: 'http.request.method', value: { stringValue: 'GET' } },
                         { key: 'http.route', value: { stringValue: '/orders' } },
                         { key: 'http.response.status_code', value: { intValue: parameters ? '200' : '500' } },
@@ -461,7 +469,12 @@ it('groups armed production findings and consumes a recurrence after Clear befor
         }
         await vi.waitFor(() => expect(databaseFindings).toHaveLength(1));
         expect(selectedBindingReads).toBe(1);
+        const readIssues = () => issues.collection.query({ index: TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX,
+            prefixes: [[subject.environmentId]], order: 'asc', limit: 10 });
         await sendTrace(token);
+        await vi.waitFor(async () => expect((await readIssues()).rows.map(row => row.value)).toEqual([
+            expect.objectContaining({ type: 'OrderError', status: 'open', count: 1 }),
+        ]));
         expect(admissions).toEqual([]);
         const { PLUGIN_MANIFEST } = await import('../manifest.js');
         const event = PLUGIN_MANIFEST.contributes.events.find(candidate => candidate.id === eventRef.localId);
@@ -484,6 +497,7 @@ it('groups armed production findings and consumes a recurrence after Clear befor
         const productionScanStart = fixture.statements.length;
         await sendTrace(token, 'web', undefined, undefined, 49);
         await vi.waitFor(() => expect(admissions).toHaveLength(1));
+        await vi.waitFor(async () => expect((await readIssues()).rows.map(row => row.value.count)).toEqual([2]));
         const productionReads = fixture.statements.slice(productionScanStart).filter(sql =>
             /SELECT[\s\S]+FROM captureSummaries/.test(sql) && !sql.includes('databaseTraces'));
         expect(productionReads).toHaveLength(1);

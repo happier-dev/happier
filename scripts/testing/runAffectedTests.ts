@@ -27,6 +27,8 @@ const FIRST_OPEN_BROWSER_SPEC = `${UI_E2E_PREFIX}firstOpen.browser.spec.ts`;
 const FIRST_OPEN_WEB_SETUP_SPEC = `${UI_E2E_PREFIX}setup.onboardingWizard.web.spec.ts`;
 const SANDBOX_JOURNEY = `${TESTS_DIR}/suites/core-e2e/machines.sandboxJourneys.composed.slow.e2e.test.ts`;
 const MEMBER_MACHINE_JOURNEY = `${TESTS_DIR}/suites/core-e2e/machines.canUseMemberJourney.slow.e2e.test.ts`;
+const DBW_BROWSER_JOURNEY = `${UI_E2E_PREFIX}databaseWorkbench.desktop.composed.spec.ts`;
+const DBW_CORE_LAYER = `${TESTS_DIR}/suites/core-layer/databaseWorkbench.`;
 const AGENT_PREFIX = `${TESTS_DIR}/suites/agents/`;
 const MATRIX_FILE = `${AGENT_PREFIX}provider.matrix.test.ts`;
 type ProviderMatrixEntry = { preset: string; tier: 'smoke' | 'extended'; scenarios: string[] };
@@ -238,6 +240,24 @@ export async function selectAffectedTests(rootDir: string, changedFiles: readonl
   // The matrix starts a server and CLI/daemon processes; these shared owners are
   // loaded in those children, not imported by the test process.
   const runtimeChanges = changedFiles.filter(file => !/\.(test|spec)\.[cm]?[jt]sx?$/u.test(file));
+  // Expo and the daemon load the Workbench plugin in separate processes.
+  const dbwRuntimeChanges = runtimeChanges.filter(file => !/\.md$/iu.test(file));
+  const workbenchChanged = dbwRuntimeChanges.some(file => [
+    'packages/plugins/database-workbench/', 'packages/database-protocol/', 'packages/databases/', 'apps/cli/src/databases/',
+  ].some(owner => file.startsWith(owner)));
+  const collectorChanged = dbwRuntimeChanges.some(file => file.startsWith('packages/plugins/telemetry/'));
+  const deploymentDatabaseChanged = dbwRuntimeChanges.some(file => [
+    'apps/cli/src/deployments/', 'apps/server/sources/app/deployments/',
+  ].some(owner => file.startsWith(owner)));
+  const workbenchJourneys = [
+    ...(workbenchChanged ? [DBW_BROWSER_JOURNEY] : []),
+    ...(workbenchChanged || collectorChanged ? [DBW_CORE_LAYER + 'capture.F7.composed.test.ts'] : []),
+    ...(workbenchChanged ? ['agent.F10.composed.test.ts', 'brief.F8.composed.test.ts'].map(file => DBW_CORE_LAYER + file) : []),
+    ...(workbenchChanged || deploymentDatabaseChanged ? ['environment.F9.composed.test.ts', 'access.F3.composed.test.ts'].map(file => DBW_CORE_LAYER + file) : []),
+  ];
+  for (const file of workbenchJourneys) {
+    if (!journeyFiles.includes(file) && existsSync(resolve(rootDir, file))) journeyFiles.push(file);
+  }
   // The first-open spec loads these owners through Expo and a real server, outside Vitest's graph.
   const firstOpenOwners = [
     'apps/ui/sources/app/(app)/join/',
