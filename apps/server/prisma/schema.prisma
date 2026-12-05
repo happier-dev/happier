@@ -3481,6 +3481,7 @@ model AutomationRun {
     startedAt          DateTime?
     finishedAt         DateTime?
     claimedByMachineId String?
+    claimedByWorkerId String?
     claimedByMachine   Machine?           @relation("AutomationRunClaimedByMachine", fields: [claimedByMachineId], references: [id], onDelete: SetNull)
     leaseExpiresAt     DateTime?
     attempt            Int                @default(0)
@@ -3500,6 +3501,8 @@ model AutomationRun {
     sessionFollowEdges SessionFollowEdge[] @relation("WorkflowRunFollowSource")
 
     @@index([accountId, state, dueAt])
+    @@index([cloudJobKind, state, dueAt], map: "AutomationRun_cloud_due_idx")
+    @@index([cloudJobKind, state, leaseExpiresAt], map: "AutomationRun_cloud_lease_idx")
     @@index([accountId, causeKind, state])
     @@index([automationId, dueAt])
     @@index([automationId, createdAt(sort: Desc), id(sort: Desc)], map: "AutomationRun_automationId_createdAt_id_idx")
