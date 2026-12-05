@@ -115,7 +115,7 @@ describe('Home Loading at the RN-web layout boundary', () => {
         releaseRead = () => { read.resolve(); profileRead.resolve(); sessionsRead.resolve(); };
         let layoutReads = 0;
         connection = await restoreServerAccountForTest({
-            serverUrl: `https://home-loading-dom-${placement}-${delay}-${coldProfile}-${emptySessions}-${Boolean(arrival)}-${Boolean(warmLayout)}.test`, accountId: 'loading-dom-account',
+            serverUrl: `https://home-loading-dom-${placement}-${delay}-${layoutAt}-${coldProfile}-${emptySessions}-${Boolean(arrival)}-${Boolean(reachability)}-${Boolean(warmLayout)}.test`, accountId: 'loading-dom-account',
             request: async (url, init) => {
                 const path = new URL(String(url)).pathname;
                 if (path === '/v1/account/profile') await profileRead.promise;
