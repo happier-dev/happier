@@ -51,7 +51,7 @@ describe('Plans placements on the Usage page (82 follow-up: one connect scene, n
   it('drops a dependency-only Outcomes placement and leaves other placements in its group', () => {
     const group: WidgetLayoutItemV1 = { kind: 'group', id: 'group', width: 'full', frameStyle: 'card', dividers: 'hairline',
       children: [widget('ledger', 'usage_project_ledger'), widget('outcomes', 'usage_outcomes')] };
-    const kept = omitUsagePlanDependentPlacements([group], 'keep', [{ id: 'outcomes', reason: 'workUnavailable' }]);
+    const kept = omitUsagePlanDependentPlacements([group], 'keep', [{ card: group.children[1]!.instance, reason: 'workUnavailable' }]);
     expect(kept).toMatchObject([{ kind: 'group', children: [{ instance: { id: 'ledger' } }] }]);
   });
 

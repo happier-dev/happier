@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
 import { View } from 'react-native';
 import {
   formatHappierDataValue,
@@ -48,12 +49,13 @@ export function UsageChartPending(props: Readonly<{ slice: UsageBodyProps['slice
   const sources = readUsageChartSources(props.slice);
   const pageNothingRecorded = useUsageWidgetPageNothingRecorded();
   const registerDependency = React.useContext(UsagePageDependencyNoticeContext);
+  const cardId = React.useContext(WidgetFrameInstanceIdContext);
   const presented = useLayoutPresentationActive();
   const outstanding = isUsageReadOutstanding(props.slice, sources) || isUsageReadOutstanding(props.slice, [...sources, 'accounting']);
   const failed = !outstanding && isUsageReadFailed(props.slice, sources);
   const dependency = !outstanding && !failed && !pageNothingRecorded && presented ? props.dependency : undefined;
   // Registered before paint, so the view's line and this quiet body arrive together.
-  React.useLayoutEffect(() => dependency ? registerDependency?.(dependency) : undefined, [dependency, registerDependency]);
+  React.useLayoutEffect(() => dependency ? registerDependency?.(dependency, cardId) : undefined, [dependency, registerDependency, cardId]);
   if (outstanding) return <UsageBodyReading testID={`${props.testID}.loading`} waitingOn={{ slice: props.slice, sources }} />;
   // A failed read is unknown, never "needs data".
   if (failed) return <UsageBodyReadFailed slice={props.slice} sources={sources} testID={props.testID} onRetry={props.onRetry} />;

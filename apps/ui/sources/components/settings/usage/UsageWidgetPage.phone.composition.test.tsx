@@ -624,6 +624,9 @@ it('shows offline Work in the Usage header without Retry', async () => {
   const details = header()?.props.actions?.find((action: { label: string }) => action.label === t('common.details'));
   expect(details).toBeDefined();
   await act(async () => { details.onPress(); });
+  const { readWidgetDescriptor } = await import('@/components/widgets/widgetCatalog');
+  const outcomesTitle = readWidgetDescriptor(null, { kind: 'builtin', id: 'usage_outcomes' })!.title;
+  expect(header()?.props.reason).toContain(`${outcomesTitle}: ${dependency}`);
   expect(header()?.props.reason.split(dependency)).toHaveLength(2);
   expect(phone.getTextContent().split(dependency)).toHaveLength(2);
 });

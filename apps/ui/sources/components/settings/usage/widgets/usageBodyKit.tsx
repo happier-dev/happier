@@ -1185,7 +1185,7 @@ export function describeUsagePageNewerServerSources(slices: readonly Pick<UsageQ
  * sentence once under Details (82D B8: one header status line). Off the page a body says its own sentence.
  */
 export type UsagePageDependency = 'busy' | 'resetStartNoReading';
-export const UsagePageDependencyNoticeContext = React.createContext<((dependency: UsagePageDependency) => () => void) | null>(null);
+export const UsagePageDependencyNoticeContext = React.createContext<((dependency: UsagePageDependency, cardId: string | null) => () => void) | null>(null);
 
 /** The page assigns each qualified ownership cause to one eligible Limits placement. */
 export const UsagePagePlanOwnershipNoticeContext = React.createContext<Readonly<{

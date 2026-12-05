@@ -24,7 +24,7 @@ import { usageChartMetricName } from './widgets/usageChartHost';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { useAppShellPluginUiProjectionModel } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useWidgetInstanceDescriptors } from '@/components/widgets/surface/useWidgetInstanceDescriptor';
-import { readWidgetDescriptor } from '@/components/widgets/widgetCatalog';
+import { readWidgetDescriptor, resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
 import { WidgetArea } from '@/components/widgets/area/WidgetArea';
 import { createScrollViewNearViewportTracker } from '@/components/widgets/nearViewport';
 import { WidgetAreaPresetLine } from '@/components/widgets/area/WidgetAreaPresetLine';
@@ -44,7 +44,7 @@ import { formatUsageObservedAt, isUsageObservationFromEarlierDay } from '@/sync/
 import { t } from '@/text';
 import { usageCostBasisLabel } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { UsageFilterBar, usageTokensCostMetricOptions } from './UsageFilterBar';
-import { omitUsagePlanDependentPlacements, readUsagePagePlansFold, readUsageOutcomesPlacementAbsence, readUsagePlanFitPlacementAbsence, usagePagePlacementAbsenceReason, type UsagePagePlacementAbsence } from './widgets/plans/usagePlansPagePlacements';
+import { omitUsagePlanDependentPlacements, readUsagePagePlansFold, readUsageOutcomesPlacementAbsence, readUsagePlanFitPlacementAbsence, usagePagePlacementAbsenceReason, type UsagePageCardRef, type UsagePagePlacementAbsence } from './widgets/plans/usagePlansPagePlacements';
 import { createUsageAgentSeriesColor, readUsageChartAgentIds, UsageAgentColorProvider } from './usageAccent';
 import { isUsageScopeFilterNarrowed, clearedUsageScope, USAGE_SCOPE_CLEAR_COMMAND, USAGE_SCOPE_FILTER_ALL, USAGE_SESSION_CLEAR_COMMAND, useUsageWidgetPageFilters, type UsageWidgetPageFilter } from './useUsageWidgetPageFilters';
 import { useUsageAppEnvironments } from './useUsageAppEnvironments';
@@ -311,13 +311,13 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   }, [instances, limitsSources]);
   const planOwnershipNotice = React.useMemo(() => ({ registerLimits, leaderBySource }), [registerLimits, leaderBySource]);
   // Cards whose measure needs read Happier sessions say so once, as the view's one line (81 R4).
-  const [dependencies, setDependencies] = React.useState<ReadonlyMap<UsagePageDependency, number>>(() => new Map());
-  const registerDependency = React.useCallback((dependency: UsagePageDependency) => {
-    setDependencies(current => new Map(current).set(dependency, (current.get(dependency) ?? 0) + 1));
+  const [dependencies, setDependencies] = React.useState<ReadonlyMap<string, UsagePageDependency>>(() => new Map());
+  const registerDependency = React.useCallback((dependency: UsagePageDependency, cardId: string | null) => {
+    if (cardId === null) return () => {};
+    setDependencies(current => new Map(current).set(cardId, dependency));
     return () => setDependencies(current => {
       const next = new Map(current);
-      const count = (next.get(dependency) ?? 1) - 1;
-      if (count > 0) next.set(dependency, count); else next.delete(dependency);
+      next.delete(cardId);
       return next;
     });
   }, []);
@@ -343,7 +343,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
       const reason = instance.definition.id === 'usage_outcomes'
         ? readUsageOutcomesPlacementAbsence(admitted.slice, admitted.style === 'shipped')
         : admitted.slice && readUsagePlanFitPlacementAbsence(admitted.slice);
-      return reason ? [{ id: instance.id, reason }] : [];
+      return reason ? [{ card: instance, reason }] : [];
     }), [rows, costsView]);
   const absent = useUsageWidgetPlacementSelection(selectPlacementAbsences, sameStrictJsonValue);
   const shownLayout = React.useMemo(() => {
@@ -358,12 +358,18 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   }, [shownLayout, layout, rows]);
   const { onOmittedWidgets } = props;
   React.useLayoutEffect(() => {
-    onOmittedWidgets(omittedIds, absent.map(entry => entry.id));
+    onOmittedWidgets(omittedIds, absent.map(entry => entry.card.id));
   }, [onOmittedWidgets, omittedIds, absent]);
-  const dependencyReasons = React.useMemo(() => [...new Set([
-    ...[...dependencies.keys()].sort().map(usagePageDependencyReason),
-    ...absent.flatMap(entry => usagePagePlacementAbsenceReason(entry.reason) ?? []),
-  ])], [dependencies, absent]);
+  const dependencyReasons = React.useMemo((): readonly UsagePageDetailReason[] => [
+    ...instances.flatMap(card => {
+      const dependency = dependencies.get(card.id);
+      return dependency ? [{ card, reason: usagePageDependencyReason(dependency) }] : [];
+    }),
+    ...absent.flatMap(({ card, reason: absence }) => {
+      const reason = usagePagePlacementAbsenceReason(absence);
+      return reason ? [{ card, reason }] : [];
+    }),
+  ], [instances, dependencies, absent]);
   const { facts, agentIds: resultAgents } = pageRead;
   const filterSlices = React.useMemo(() => pageRead.filterFallback ?? [], [pageRead.filterFallback]);
   const session = props.sessionId !== undefined;
@@ -652,7 +658,8 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   );
 }
 
-const NO_PAGE_DEPENDENCIES: readonly string[] = [];
+type UsagePageDetailReason = Readonly<{ card: UsagePageCardRef; reason: string }>;
+const NO_PAGE_DEPENDENCIES: readonly UsagePageDetailReason[] = [];
 
 /** What each registered dependency needs, said once under the header's Details. */
 function usagePageDependencyReason(dependency: UsagePageDependency): string {
@@ -815,7 +822,7 @@ function UsagePageHeader(
     appsShown?: boolean;
     pageUnread?: boolean;
     /** What the view's quiet or absent bodies need, said once under Details (82D B8). */
-    dependencies?: readonly string[];
+    dependencies?: readonly UsagePageDetailReason[];
   }>,
 ) {
   const { retry, history, layouts, phone, onChangeScope } = props;
@@ -868,7 +875,10 @@ function UsagePageHeader(
       olderReadAtMs !== null ? `${usageSourceTitle('accounting')} (${t('usage.board.page.asOf', { time: formatUsageObservedAt(olderReadAtMs) })})` : null,
       olderSource ? `${t('usage.board.page.oldestSourceUpdate', { time: formatUsageObservedAt(olderSource.asOfMs) })} (${usageSourceTitle(olderSource.source, undefined, 'coverage')})` : null,
       ...workCauses.map(usageWorkCauseLabel),
-      ...dependencies,
+      ...dependencies.map(({ card, reason }) => {
+        const title = resolveWidgetInstanceTitle(card, readWidgetDescriptor(null, card.definition));
+        return `${title}: ${reason}`;
+      }),
     ].filter((line): line is string => !!line) : [];
     const reason = [lead, ...details].join('\n');
     // A plain line under the purpose, on the title's edge: the page header is not a surface to band. It is drawn as

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
 import { readableMessageText } from '@/components/sessions/transcript/messageDisplayText';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -146,8 +147,9 @@ export function UsageAccountResetStartSection(props: ResetStartSectionProps) {
   // Waiting messages with no reset to hold them for: on the Usage page the header says so once under Details and the
   // section leaves (82D B8); elsewhere it keeps its one sentence.
   const registerDependency = React.useContext(UsagePageDependencyNoticeContext);
+  const cardId = React.useContext(WidgetFrameInstanceIdContext);
   const absent = entries.size > 0 && resolved.options.length === 0 && registerDependency !== null;
-  React.useLayoutEffect(() => absent ? registerDependency?.('resetStartNoReading') : undefined, [absent, registerDependency]);
+  React.useLayoutEffect(() => absent ? registerDependency?.('resetStartNoReading', cardId) : undefined, [absent, registerDependency, cardId]);
   if (entries.size === 0 || absent) return null;
   const led = leadingUsageRows(startable.map((entry, index) => ({ entry, title: titles[index] ?? null })), expanded);
   let unnamedCount = 0;

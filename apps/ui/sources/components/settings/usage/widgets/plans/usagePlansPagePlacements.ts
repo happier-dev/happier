@@ -1,5 +1,5 @@
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import type { WidgetLayoutItemV1 } from '@happier-dev/protocol/widgets';
+import type { WidgetInstanceV1, WidgetLayoutItemV1 } from '@happier-dev/protocol/widgets';
 import { t } from '@/text';
 import { readUsageWorkOutcomesPresentation, usageWorkPageEmptyLine } from '../usageWorkPresentation';
 import { readUsagePageWorkOffline, readUsageSourceNeedsNewerServer } from '../usageBodyKit';
@@ -15,8 +15,10 @@ const USAGE_PROJECTION_WIDGETS: ReadonlySet<string> = new Set(['usage_projection
 
 export type UsagePagePlansFold = 'noPlans' | 'noProjection' | 'keep' | 'unknown';
 
+export type UsagePageCardRef = Pick<WidgetInstanceV1, 'id' | 'definition' | 'displayName' | 'bindings'>;
+
 export type UsagePagePlacementAbsence = Readonly<{
-  id: string;
+  card: UsagePageCardRef;
   reason: 'workAwaitingEvidence' | 'workUnavailable' | 'workOffline' | 'planPricesMissing';
 }>;
 
@@ -73,7 +75,7 @@ export function readUsagePagePlansFold(slices: readonly UsageQueryResultSlice[])
 export function omitUsagePlanDependentPlacements(items: readonly WidgetLayoutItemV1[], fold: Exclude<UsagePagePlansFold, 'unknown'> = 'noPlans',
   absent: readonly UsagePagePlacementAbsence[] = []): readonly WidgetLayoutItemV1[] {
   const ids = fold === 'noPlans' ? USAGE_PLAN_DEPENDENT_WIDGETS : fold === 'noProjection' ? USAGE_PROJECTION_WIDGETS : undefined;
-  const absentIds = new Set(absent.map(entry => entry.id));
+  const absentIds = new Set(absent.map(entry => entry.card.id));
   const dependent = (item: Extract<WidgetLayoutItemV1, { kind: 'widget' }>) =>
     absentIds.has(item.instance.id) || (item.instance.definition.kind === 'builtin' && ids?.has(item.instance.definition.id) === true);
   return items.flatMap((item): WidgetLayoutItemV1[] => {
