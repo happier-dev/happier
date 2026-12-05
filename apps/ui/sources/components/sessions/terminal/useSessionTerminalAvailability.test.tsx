@@ -1,94 +1,62 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { renderHook, standardCleanup } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { getStorage } from '@/sync/domains/state/storage';
 
-const useFeatureDecisionSpy = vi.hoisted(() => vi.fn());
-const usePreferredServerIdForSessionSpy = vi.hoisted(() => vi.fn());
+import { useSessionTerminalAvailability } from './useSessionTerminalAvailability';
 
-vi.mock('@/hooks/server/useFeatureDecision', () => ({
-    useFeatureDecision: (...args: unknown[]) => useFeatureDecisionSpy(...args),
-}));
+const storage = getStorage();
+const initialStorageState = storage.getState();
 
-vi.mock('@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession', () => ({
-    usePreferredServerIdForSession: (sessionId: string) => usePreferredServerIdForSessionSpy(sessionId),
-}));
-
-vi.mock('@/utils/platform/responsive', () => ({
-    useDeviceType: () => 'desktop',
-}));
-
-vi.mock('@/sync/domains/state/storage', () => ({
-    useLocalSetting: () => 'sidebar',
-}));
-
-function decision(overrides: Record<string, unknown>) {
-    return {
-        featureId: 'terminal.embeddedPty',
-        state: 'enabled',
-        blockedBy: null,
-        blockerCode: 'none',
-        diagnostics: [],
-        evaluatedAt: 0,
-        scope: { scopeKind: 'spawn' },
-        ...overrides,
-    };
-}
+afterEach(() => {
+    standardCleanup();
+    vi.unstubAllGlobals();
+    resetServerFeaturesClientForTests();
+    storage.setState(initialStorageState, true);
+});
 
 describe('useSessionTerminalAvailability', () => {
-    afterEach(() => {
-        standardCleanup();
-    });
-
-    beforeEach(() => {
-        useFeatureDecisionSpy.mockReset();
-        usePreferredServerIdForSessionSpy.mockReset();
-        useFeatureDecisionSpy.mockReturnValue(decision({ state: 'enabled' }));
-        usePreferredServerIdForSessionSpy.mockReturnValue('server-session');
-    });
-
-    it('scopes embedded terminal availability to the viewed session server', async () => {
-        const { useSessionTerminalAvailability } = await import('./useSessionTerminalAvailability');
-
-        const hook = await renderHook(() => useSessionTerminalAvailability({ sessionId: 'session-1' }));
-
-        expect(usePreferredServerIdForSessionSpy).toHaveBeenCalledWith('session-1');
-        expect(useFeatureDecisionSpy).toHaveBeenCalledWith('terminal.embeddedPty', {
-            scopeKind: 'spawn',
-            serverId: 'server-session',
+    it.each([
+        { localEnabled: true, serverEnabled: true, reason: null },
+        { localEnabled: false, serverEnabled: true, reason: 'terminal_disabled_local' },
+        { localEnabled: true, serverEnabled: false, reason: 'terminal_disabled_server' },
+        { localEnabled: true, serverEnabled: null, reason: 'terminal_disabled_server' },
+        { localEnabled: true, serverEnabled: 'unsupported', reason: 'terminal_disabled_unavailable' },
+    ] as const)('reports $reason with local setting $localEnabled and server flag $serverEnabled', async ({
+        localEnabled,
+        serverEnabled,
+        reason,
+    }) => {
+        const server = upsertServerProfile({
+            serverUrl: 'https://terminal-session.example',
+            name: 'Session server',
+            source: 'manual',
         });
-        expect(hook.getCurrent().sidebarTabAvailable).toBe(true);
-        expect(hook.getCurrent().terminalEnabled).toBe(true);
-        expect(hook.getCurrent().terminalDisabledReason).toBeNull();
-    });
-
-    it('classifies a user-toggled feature as a local reason', async () => {
-        useFeatureDecisionSpy.mockReturnValue(decision({ state: 'disabled', blockedBy: 'local_policy', blockerCode: 'flag_disabled' }));
-        const { useSessionTerminalAvailability } = await import('./useSessionTerminalAvailability');
-
-        const hook = await renderHook(() => useSessionTerminalAvailability({ sessionId: 'session-1' }));
-
-        expect(hook.getCurrent().terminalEnabled).toBe(false);
-        expect(hook.getCurrent().terminalDisabledReason).toBe('local');
-        expect(hook.getCurrent().sidebarTabAvailable).toBe(false);
-    });
-
-    it('classifies an operator-disabled feature as a server reason', async () => {
-        useFeatureDecisionSpy.mockReturnValue(decision({ state: 'disabled', blockedBy: 'server', blockerCode: 'feature_disabled' }));
-        const { useSessionTerminalAvailability } = await import('./useSessionTerminalAvailability');
+        storage.setState({
+            sessions: { 'session-1': createSessionFixture({ id: 'session-1', serverId: server.id }) },
+        });
+        storage.getState().applyLocalSettings({ embeddedTerminalDockLocation: 'sidebar' });
+        storage.getState().applySettingsLocal({ featureToggles: { 'terminal.embeddedPty': localEnabled } });
+        const payload = createRootLayoutFeaturesResponse({
+            features: { terminal: { embeddedPty: { enabled: serverEnabled === true } } },
+        });
+        // A successful legacy response can omit the whole terminal feature.
+        const reportedPayload = serverEnabled === null
+            ? { ...payload, features: { ...payload.features, terminal: undefined } }
+            : payload;
+        vi.stubGlobal('fetch', vi.fn(async () => serverEnabled === 'unsupported'
+            ? new Response(null, { status: 404 })
+            : Response.json(reportedPayload)));
+        await getServerFeaturesSnapshot({ serverId: server.id, force: true });
 
         const hook = await renderHook(() => useSessionTerminalAvailability({ sessionId: 'session-1' }));
 
-        expect(hook.getCurrent().terminalEnabled).toBe(false);
-        expect(hook.getCurrent().terminalDisabledReason).toBe('server');
-    });
-
-    it('classifies an unsupported/unreported server as unavailable, not operator-fixable', async () => {
-        useFeatureDecisionSpy.mockReturnValue(decision({ state: 'unsupported', blockedBy: 'server', blockerCode: 'endpoint_missing' }));
-        const { useSessionTerminalAvailability } = await import('./useSessionTerminalAvailability');
-
-        const hook = await renderHook(() => useSessionTerminalAvailability({ sessionId: 'session-1' }));
-
-        expect(hook.getCurrent().terminalEnabled).toBe(false);
-        expect(hook.getCurrent().terminalDisabledReason).toBe('unavailable');
+        expect(hook.getCurrent()).toMatchObject({
+            terminalEnabled: reason === null,
+            terminalDisabledReason: reason,
+            sidebarTabAvailable: reason === null,
+        });
     });
 });
