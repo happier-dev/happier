@@ -38,7 +38,7 @@ export function getUsageAnalyticsProjectionKey(query: UsageAnalyticsQueryRequest
 
 /** Keep folded contribution facts and grouped coverage, releasing normalized history before pricing. */
 function* prepareUsageBatchPopulation(snapshot: UsageAnalyticsSnapshot, query: UsageAnalyticsQueryRequest,
-    prepareHistory: UsageAnalyticsReplayPreparation, timing?: UsageQueryTiming): Generator<void, UsageAnalyticsPopulation, void> {
+    prepareHistory?: UsageAnalyticsReplayPreparation, timing?: UsageQueryTiming): Generator<void, UsageAnalyticsPopulation, void> {
     // Use the measured pricing slice (20ms) for committed normalization/folds
     // too. Reset at each advance so other requests' work is never our budget.
     let sliceStartedAt = 0;
