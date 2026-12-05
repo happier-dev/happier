@@ -18389,6 +18389,7 @@ settingsSession: {
             resetsNoneConnected: "まだリセットはありません",
             planFitNoneConnected: "まだ比較するものはありません",
             capacityLoneUnit: "残り",
+            capacityPooledUnit: ({ count }: { count: string | number }) => `残り（${count} 件のアカウント合計）`,
             capacityNextKnownRetry: ({ account }: { account: string }) => `最初に復帰: ${account}`,
             heldBackOwnership: "所有者の確認まで保留中",
             queueAllUsedUp: "すべてのアカウントを使い切りました · 作業は最初に戻るアカウントへ移ります",

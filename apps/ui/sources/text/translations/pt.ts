@@ -18216,6 +18216,7 @@ settingsSession: {
             resetsNoneConnected: "Ainda não há redefinições",
             planFitNoneConnected: "Ainda não há nada para comparar",
             capacityLoneUnit: "restante",
+            capacityPooledUnit: ({ count }: { count: string | number }) => `restante em ${count} contas`,
             capacityNextKnownRetry: ({ account }: { account: string }) => `primeira a voltar: ${account}`,
             heldBackOwnership: "Retido até a titularidade ser confirmada",
             queueAllUsedUp: "Todas as contas estão esgotadas · o trabalho passa para a primeira que voltar",

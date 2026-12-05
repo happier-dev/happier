@@ -21092,6 +21092,7 @@ const enUsage = {
       resetsNoneConnected: "No resets yet",
       planFitNoneConnected: "Nothing to compare yet",
       capacityLoneUnit: "left",
+      capacityPooledUnit: ({ count }: { count: string | number }) => `left across ${count} ${Number(count) === 1 ? 'account' : 'accounts'}`,
       capacityNextKnownRetry: ({ account }: { account: string }) => `first back: ${account}`,
       heldBackOwnership: "Held back until ownership is confirmed",
       queueAllUsedUp: "Every account is used up · work moves to the first one back",

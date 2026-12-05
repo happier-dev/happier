@@ -18058,6 +18058,7 @@ settingsSession: {
             resetsNoneConnected: "Сбросов пока нет",
             planFitNoneConnected: "Пока нечего сравнивать",
             capacityLoneUnit: "осталось",
+            capacityPooledUnit: ({ count }: { count: string | number }) => `осталось на ${count} аккаунтах`,
             capacityNextKnownRetry: ({ account }: { account: string }) => `первым вернётся: ${account}`,
             heldBackOwnership: "Скрыто, пока не подтверждён владелец",
             queueAllUsedUp: "Все аккаунты исчерпаны · работа перейдёт к первому вернувшемуся",

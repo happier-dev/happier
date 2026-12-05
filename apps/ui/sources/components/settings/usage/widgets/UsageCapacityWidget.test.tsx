@@ -1061,3 +1061,83 @@ it('names the window of a cell figure whenever its caption names another window 
   expect(text).toContain(`Weekly · ${amount(64)}`);
   expect(text).toContain(`Weekly · ${amount(22)}`);
 });
+
+function pooledLimitsSlice(meters: Readonly<Record<string, Readonly<{ used: number; limit: number | null }>>>) {
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const query = normalizeUsageQuery({});
+  const now = Date.now();
+  const quota = Object.entries(meters).map(([accountId, { used, limit }]) => {
+    const recordKey = { providerId: 'anthropic', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
+    const usedPct = limit === null ? used : used / limit * 100;
+    return ConnectedServiceQuotaGetResultV1Schema.parse({
+      source: { ref: { service, accountId }, bindingKind: 'account' },
+      current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+        providerId: 'anthropic', accountSubject: { kind: 'providerSubject', id: accountId },
+        observedAtMs: now, fetchedAtMs: now, staleAfterMs: 600_000,
+        source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', planLabel: null,
+        meters: [{ meterId: 'weekly', label: 'Weekly', usedPct, utilizationPct: usedPct, used: limit === null ? null : used, limit,
+          unit: 'count', status: 'ok', resetsAt: now + 86_400_000, resetAtMs: now + 86_400_000, windowDurationMs: 7 * 86_400_000,
+          details: { limitCategory: 'usage_limit' } }] },
+      pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
+    });
+  });
+  const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: quota },
+    pools: [{ query, value: [{ group: { service, groupId: 'duo' }, memberAccountIds: ['max', 'pro'], activeAccountId: 'max',
+      selection: { status: 'pending' } }] }],
+  }, bundledUsageModelPriceCatalog).results[0]!;
+  const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
+    freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
+  return { query, slice, model };
+}
+
+async function renderPooledLimits(fixture: ReturnType<typeof pooledLimitsSlice>, width: number) {
+  const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
+  const { WidgetFrameBodyCaptionContext } = await import('@/components/widgets/frame/widgetFrameBodyCaption');
+  const captions: string[] = [];
+  const lend = (caption: string | null) => { if (caption !== null && captions.at(-1) !== caption) captions.push(caption); };
+  const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+    <WidgetFrameBodyCaptionContext.Provider value={lend}>
+      <WidgetPresentationProvider value={{ size: 'medium', footprint: { columns: 2, columnSpan: 1, rowSpan: 2, width: 'half', height: 'regular' },
+        geometry: { width, height: 240 } }}>
+        <UsageCapacityWidget id="usage_capacity" model={fixture.model} slice={fixture.slice} query={fixture.query} serverId="home" testID="capacity" />
+      </WidgetPresentationProvider>
+    </WidgetFrameBodyCaptionContext.Provider>
+  </InjectedAuthProvider>);
+  return { screen, captions };
+}
+
+it('leads Limits with the pool\'s remaining over its summed caps, across its counted members, one segment each (owner 12-05, lab d2top-A)', async () => {
+  // Max 74 of 100 left and Pro 50 of 200 left: 124 / 300 = 41% (an unweighted mean of the two would say 50%).
+  // Plus is outside the pool: the figure does not count it, so neither does the bar.
+  const { screen, captions } = await renderPooledLimits(pooledLimitsSlice({
+    max: { used: 26, limit: 100 }, pro: { used: 150, limit: 200 }, plus: { used: 10, limit: 100 } }), 900);
+  const text = screen.getTextContent();
+  expect(screen.findHostByTestId('capacity.pooledHeadline')).not.toBeNull();
+  expect(text).toMatch(new RegExp(`41%\\s*${t('usage.board.plans.capacityPooledUnit', { count: 2 })}`));
+  expect(captions).toEqual(['Weekly']);
+  // The pooled figure leads; no account is named as the headline.
+  expect(screen.findHostByTestId('capacity.tightest')).toBeNull();
+  expect(screen.findHostByTestId('capacity.nextMeter')).toBeNull();
+  expect(['max', 'pro', 'plus'].filter(id => screen.findHostByTestId(`capacity.cell.${id}`) !== null)).toEqual(['max', 'pro']);
+  expect(screen.findHostByTestId('capacity.cell.max')?.props.accessibilityLabel).toContain('74%');
+  expect(String(screen.findHostByTestId('capacity.others')?.props.children)).toBe(t('usage.board.plans.limitsOthers', { count: 1, usedUp: 0 }));
+});
+
+it('draws the pooled bar without labels where a segment cannot hold one, each segment naming its account on press (lab d2top at 390)', async () => {
+  const { screen } = await renderPooledLimits(pooledLimitsSlice({ max: { used: 26, limit: 100 }, pro: { used: 150, limit: 200 } }), 200);
+  expect(screen.getTextContent()).toContain('41%');
+  expect(screen.findHostByTestId('capacity.segment.max')).not.toBeNull();
+  expect(screen.findHostByTestId('capacity.segment.pro')).not.toBeNull();
+  expect(['max', 'pro'].filter(id => screen.findHostByTestId(`capacity.cell.${id}`) !== null)).toEqual([]);
+  const datums = screen.findAllByType(ChartDatum).map(datum => datum.props.datum.value);
+  expect(datums).toEqual(expect.arrayContaining(['74%', '25%']));
+});
+
+it('keeps today\'s Limits headline when the pool has no comparable pair: one member with a cap is no pooled figure', async () => {
+  // Pro reports a percentage without a cap, so only Max could be summed: a single segment is no pooled headline.
+  const { screen } = await renderPooledLimits(pooledLimitsSlice({ max: { used: 26, limit: 100 }, pro: { used: 75, limit: null } }), 900);
+  expect(screen.findHostByTestId('capacity.pooledHeadline')).toBeNull();
+  expect(screen.findHostByTestId('capacity.segment.max')).toBeNull();
+  expect(screen.getTextContent()).not.toContain(t('usage.board.plans.capacityPooledUnit', { count: 1 }));
+  expect(screen.findHostByTestId('capacity.tightest') ?? screen.findByTestId('capacity.reading')).not.toBeNull();
+});

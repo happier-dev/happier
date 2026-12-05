@@ -18483,6 +18483,7 @@ settingsSession: {
             resetsNoneConnected: "Ancora nessun azzeramento",
             planFitNoneConnected: "Ancora niente da confrontare",
             capacityLoneUnit: "rimasto",
+            capacityPooledUnit: ({ count }: { count: string | number }) => `rimasto su ${count} account`,
             capacityNextKnownRetry: ({ account }: { account: string }) => `primo a tornare: ${account}`,
             heldBackOwnership: "In sospeso finché la titolarità non è verificata",
             queueAllUsedUp: "Tutti gli account sono esauriti · il lavoro passa al primo che torna",

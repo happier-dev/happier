@@ -18430,6 +18430,7 @@ settingsSession: {
       resetsNoneConnected: "Nie ma jeszcze odnowień",
       planFitNoneConnected: "Nie ma jeszcze czego porównać",
       capacityLoneUnit: "pozostało",
+      capacityPooledUnit: ({ count }: { count: string | number }) => `pozostało na ${count} kontach`,
       capacityNextKnownRetry: ({ account }: { account: string }) => `pierwsze wraca: ${account}`,
       heldBackOwnership: "Wstrzymane do potwierdzenia właściciela",
       queueAllUsedUp: "Wszystkie konta są wyczerpane · praca przejdzie na pierwsze, które wróci",

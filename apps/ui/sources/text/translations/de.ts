@@ -18258,6 +18258,7 @@ settingsSession: {
             resetsNoneConnected: "Noch keine Zurücksetzungen",
             planFitNoneConnected: "Noch nichts zu vergleichen",
             capacityLoneUnit: "übrig",
+            capacityPooledUnit: ({ count }: { count: string | number }) => `übrig über ${count} Konten`,
             capacityNextKnownRetry: ({ account }: { account: string }) => `zuerst zurück: ${account}`,
             heldBackOwnership: "Zurückgehalten, bis die Inhaberschaft bestätigt ist",
             queueAllUsedUp: "Alle Konten sind aufgebraucht · die Arbeit geht an das erste, das zurückkommt",

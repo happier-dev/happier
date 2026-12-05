@@ -17982,6 +17982,7 @@ settingsSession: {
             resetsNoneConnected: "Pas encore de réinitialisations",
             planFitNoneConnected: "Rien à comparer pour l'instant",
             capacityLoneUnit: "restant",
+            capacityPooledUnit: ({ count }: { count: string | number }) => `restant sur ${count} comptes`,
             capacityNextKnownRetry: ({ account }: { account: string }) => `premier de retour : ${account}`,
             heldBackOwnership: "Retenu jusqu’à confirmation du titulaire",
             queueAllUsedUp: "Tous les comptes sont épuisés · le travail passe au premier qui revient",

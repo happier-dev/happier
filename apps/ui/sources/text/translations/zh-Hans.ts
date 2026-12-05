@@ -17750,6 +17750,7 @@ settingsSession: {
             resetsNoneConnected: "暂无重置",
             planFitNoneConnected: "暂无可比较的内容",
             capacityLoneUnit: "剩余",
+            capacityPooledUnit: ({ count }: { count: string | number }) => `剩余（${count} 个账户合计）`,
             capacityNextKnownRetry: ({ account }: { account: string }) => `最先恢复：${account}`,
             heldBackOwnership: "确认归属前暂不显示",
             queueAllUsedUp: "所有账号均已用完 · 工作将转到首个恢复的账号",
