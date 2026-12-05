@@ -486,7 +486,7 @@ describe("Polar billing end to end on a real database", () => {
         await app.close();
     });
 
-    it("the highest live plan wins, and a lapse without a live source keeps a manual grant untouched", async () => {
+    it("the highest live plan wins, and an unbacked manual column expires when no source is live", async () => {
         const polar = createFakePolar();
         const app = await buildApp(CLOUD_ENV, polar.fetchImpl);
         const { accountId } = await createAccountWithSessions(0);
@@ -497,8 +497,10 @@ describe("Polar billing end to end on a real database", () => {
         const manual = await createAccountWithSessions(0);
         await db.account.update({ where: { id: manual.accountId }, data: { plan: "plus", planSource: "manual", planEndsAt: null } });
         await app.inject({ method: "POST", url: "/v1/billing/refresh", headers: { "x-test-user-id": manual.accountId } });
-        expect(await db.account.findUniqueOrThrow({ where: { id: manual.accountId }, select: { plan: true, planSource: true, planEndsAt: true } }))
-            .toEqual({ plan: "plus", planSource: "manual", planEndsAt: null });
+        const projected = await db.account.findUniqueOrThrow({ where: { id: manual.accountId }, select: { plan: true, planSource: true, planEndsAt: true } });
+        expect(projected.plan).toBe("plus");
+        expect(projected.planSource).toBe("manual");
+        expect(projected.planEndsAt?.getTime()).toBeLessThanOrEqual(Date.now());
         await app.close();
     });
 

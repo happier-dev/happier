@@ -22,6 +22,9 @@ datasource db {
 model Account {
     signIns AccountSignIn[]
     billingRevenueEntries BillingRevenueEntry[]
+    planGrants PlanGrant[]
+    usageGrants UsageGrant[]
+    hostedUsageAttributions HostedUsageAttribution[]
     usageAccountingProjections UsageAccountingProjection[]
     pluginCollectionRows BigInt @default(0)
     pluginCollectionEncodedBytes BigInt @default(0)
@@ -229,6 +232,7 @@ model Account {
     DiscussionMentions            DiscussionMessageMention[]
     DiscussionReadStates          DiscussionReadState[]
     AccountSessionReadStates      AccountSessionReadState[]
+    @@index([plan, planEndsAt])
 }
 
 enum HomeRole {
@@ -364,6 +368,7 @@ model Team {
     directorySources TeamDirectorySource[]
     githubAppRegistrations GitHubAppRegistration[]
     savedSecretTeamGrants SavedSecretTeamGrant[]
+    usageGrants UsageGrant[]
 
     @@index([name, id])
 }
@@ -1436,6 +1441,86 @@ model HostedUsageBucket {
 
     @@id([ownerKind, ownerId, period, metric])
     @@index([period, metric])
+}
+
+
+/// Time-bounded Home plan award, selected beside verified provider candidates.
+model PlanGrant {
+    id        String   @id @default(cuid())
+    accountId String
+    account   Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    planId    String
+    source    String
+    startsAt  DateTime
+    endsAt    DateTime?
+    revokedAt DateTime?
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    @@index([accountId, revokedAt, endsAt])
+    @@index([startsAt, endsAt])
+}
+
+/// One bulk distribution, including its cursor and single audit identity.
+model UsageGrantBatch {
+    id                String    @id @default(cuid())
+    meter             String
+    amount            Int
+    status            String
+    selection         Json?
+    cursor            String?
+    issuedByAccountId String?
+    completedAt       DateTime?
+    createdAt         DateTime  @default(now())
+    updatedAt         DateTime  @updatedAt
+    grants            UsageGrant[]
+
+    @@index([status, createdAt])
+}
+
+/// Period allowance or one-person reset token. A token gains its UTC period on redemption.
+model UsageGrant {
+    id         String    @id @default(cuid())
+    ownerKind  String @db.VarChar(64)
+    ownerId    String
+    accountId  String?
+    account    Account?  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    teamId     String?
+    team       Team?     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+    meter      String @db.VarChar(64)
+    period     String? @db.VarChar(64)
+    amount     Int
+    expiresAt  DateTime?
+    status     String @db.VarChar(32)
+    redeemedAt DateTime?
+    tokenHash  String?   @unique
+    batchId    String?
+    batch      UsageGrantBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+    createdAt  DateTime  @default(now())
+    updatedAt  DateTime  @updatedAt
+
+    @@unique([batchId, accountId, meter])
+    @@unique([batchId, teamId, meter])
+    @@index([ownerKind, ownerId, meter, period, status])
+    @@index([accountId, meter, status, period])
+    @@index([teamId, meter, status, period])
+}
+
+/// Member attribution mirrors one Team bucket's reservation and settlement totals.
+model HostedUsageAttribution {
+    ownerKind String @db.VarChar(64)
+    ownerId   String
+    period    String @db.VarChar(64)
+    metric    String @db.VarChar(64)
+    accountId String
+    account   Account @relation(fields: [accountId], references: [id], onDelete: Cascade)
+    reserved  Int      @default(0)
+    settled   Int      @default(0)
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    @@id([ownerKind, ownerId, period, metric, accountId])
+    @@index([accountId, period, metric])
 }
 
 /// Verified provider money movements. The Account link is removed on erasure while

@@ -14,7 +14,7 @@ import { readPolarVoicePackOrders } from "@/app/voice/voicePacksConfig";
 import { isAccountIdForStorageKey } from "@happier-dev/protocol/auth/accountIdForStorageKey";
 import { clearBackupVaultLapseInTx, eraseExpiredBackupVaultForAccount, isBackupVaultGraceExpiredInTx,
     markBackupVaultLapsedInTx, revokeBackupVaultKeysForAccount } from "@/app/backupVault/lifecycle";
-import { readKnownVoicePackOrderIds, reconcileVoicePackOrdersInTx } from "@/app/voice/voicePackLedger";
+import { readKnownVoicePackOrderIds, reconcileVoicePackOrdersInTx } from "@/app/plans/creditLedgerFacade";
 
 import type { PolarClient, PolarOrder, PolarSubscription } from "./polarClient";
 import { applySupporterPurchaseFactsInTx, isSupporterCode, transferSupporterRecordInTx, type SupporterPurchaseFacts } from "./supporterRecords";
@@ -210,13 +210,26 @@ export function deriveBillingFacts(input: Readonly<{
 /**
  * The next plan columns for an Account from derived facts. Never writes `plan = null`: with no live
  * source, an existing provider plan ends now (`planEndsAt = min(existing, now)`, not renewing) so
- * grace and notice apply. `manual` and `team` plans are left alone unless a live source exists.
+ * grace and notice apply. Team-derived plans remain with the Team owner.
  */
+async function readActivePlanGrantInTx(tx: Tx, accountId: string, planOrder: readonly string[], now: Date): Promise<DerivedPlanFacts | null> {
+    const grants = await tx.planGrant.findMany({
+        where: {
+            accountId, revokedAt: null, startsAt: { lte: now },
+            OR: [{ endsAt: null }, { endsAt: { gt: now } }],
+        },
+        select: { planId: true, endsAt: true },
+    });
+    return pickBillingPlan(grants.filter(grant => planOrder.includes(grant.planId)).map(grant => ({
+        planId: grant.planId, source: "manual" as const, endsAt: grant.endsAt, renews: false, voiceBillingBlocked: false,
+    })), planOrder);
+}
+
 function nextPlanColumns(current: Readonly<{ plan: string | null; planSource: string | null; planEndsAt: Date | null }>, plan: DerivedPlanFacts | null, now: Date): Partial<AccountPlanColumns> | null {
     if (plan) return { plan: plan.planId, planSource: plan.source, planEndsAt: plan.endsAt, planRenews: plan.renews,
         planVoiceBillingBlocked: plan.voiceBillingBlocked };
     if (current.plan === null) return null;
-    if (current.planSource === "manual" || current.planSource === "team") return null;
+    if (current.planSource === "team") return null;
     const endsAt = current.planEndsAt && current.planEndsAt.getTime() < now.getTime() ? current.planEndsAt : now;
     return { planEndsAt: endsAt, planRenews: false, planVoiceBillingBlocked: false };
 }
@@ -346,9 +359,11 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     canceledBackupVaultAccountIds.push(account.id);
                 }
 
+                const grant = await readActivePlanGrantInTx(tx, account.id, table.planOrder, now);
+                const selectedPlan = pickBillingPlan([facts.plan, grant].filter((plan): plan is DerivedPlanFacts => plan !== null), table.planOrder);
                 const keepsAlwaysOnPlan = alwaysOnPlanId !== null && (
-                    facts.plan?.planId === alwaysOnPlanId
-                    || ((account.planSource === "manual" || account.planSource === "team") && account.plan === alwaysOnPlanId)
+                    selectedPlan?.planId === alwaysOnPlanId
+                    || (account.planSource === "team" && account.plan === alwaysOnPlanId)
                 );
                 let effectiveAddOns = addOns;
                 if (addOns && alwaysOnPlanId !== null && !keepsAlwaysOnPlan) {
@@ -358,7 +373,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
                     effectiveAddOns = { managedServers: null, serverMonitors: null };
                 }
                 const addOnsChanged = !!effectiveAddOns && await writeVerifiedAccountPlanAddOnsInTx(tx, account.id, effectiveAddOns);
-                const planColumns = nextPlanColumns(account, facts.plan, now);
+                const planColumns = nextPlanColumns(account, selectedPlan, now);
                 const clearRing = supporter.revokedNow || id === movedFrom;
                 const plan = await writeAccountPlanStateInTx(tx, account.id, {
                     ...planColumns, ...(clearRing ? { supporterRing: false } : {}),

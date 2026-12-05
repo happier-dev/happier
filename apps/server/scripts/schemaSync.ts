@@ -154,6 +154,13 @@ function generateProviderSchemaFromPostgres(
 
         body = annotateMySqlTeamFields(body);
 
+        // The attribution primary key and grant lookups include several text fields.
+        // Bound their domain-sized components so the composite keys fit InnoDB utf8mb4.
+        body = body.replace(/^model\s+(?:HostedUsageAttribution|UsageGrant)\s+\{[\s\S]*?^\}/gm,
+            model => model
+                .replace(/^([ \t]*(?:ownerKind|period|metric|meter)\s+String\??)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(64)")
+                .replace(/^([ \t]*status\s+String)(?![^\n]*@db\.)/gm, "$1 @db.VarChar(32)"));
+
 	        // MySQL defaults `String` to VARCHAR(191), which is too small for our encrypted state blobs.
 	        body = body.replace(/^(\s*metadata\s+String\b)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
 	        body = body.replace(/^(\s*ownerMetadata\s+String\?)(?![^\n]*@db\.)/gm, "$1 @db.LongText");
