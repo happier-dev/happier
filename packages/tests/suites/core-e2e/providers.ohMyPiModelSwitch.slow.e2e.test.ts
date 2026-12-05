@@ -140,7 +140,8 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (!projected.ok) throw new Error(`Model catalog refused: ${projected.errorCode}`);
   const projection = DaemonProviderModelProjectionResponseV1Schema.parse(projected.result);
   if (projection.status !== 'success') throw new Error(`Model catalog failed: ${projection.error.code}`);
-  const models = projection.groups.flatMap(group => group.rows).filter(row => row.ref.providerConnectionId === connectionId);
+  const models = projection.groups.flatMap(group => group.rows)
+    .filter(row => 'providerConnectionId' in row.ref && row.ref.providerConnectionId === connectionId);
   expect(models.map(row => row.ref.modelId)).toEqual(expect.arrayContaining([oldModel, nextModel]));
   const checkedFingerprints = new Set<string>();
   for (const model of models) {
