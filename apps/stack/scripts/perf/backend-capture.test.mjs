@@ -266,7 +266,8 @@ test('the journey entrypoint bundles real backend and browser evidence together 
     await runPerformanceCli(['journey', 'backend-fixture', '--session=BACKPROF-fixture', '--cache=warm', '--ui-mode=export',
       '--capture-mode=timing', '--backend-profile=server,daemon', `--cdp=http://127.0.0.1:${endpoint.port}`,
       `--page-id=${pageId}`, `--url=${url}`, '--home-selector=[data-testid="session-list-view-options-trigger"]', `--out=${f.root}/journey`], {
-      definition: { id: 'backend-fixture', intent: 'Real browser and backend bundle contract', steps: [{ op: 'idle', ms: 100 }] },
+      definition: { id: 'backend-fixture', intent: 'Real browser and backend bundle contract',
+        assertions: { completeJourney: 'session-turn' }, steps: [{ op: 'idle', ms: 100 }] },
       runStep: async () => { sampleStartedAtMs = Date.now(); await delay(100); return true; },
       startHostObserver: async () => {
         const observer = await f.startObserver();
@@ -287,6 +288,8 @@ test('the journey entrypoint bundles real backend and browser evidence together 
   const read = async name => JSON.parse(await readFile(`${f.root}/journey/${name}`, 'utf8'));
   const bundle = await read('bundle.json');
   assert.notEqual(bundle.status, 'FAILED', JSON.stringify(await read('failure.json').catch(() => bundle)));
+  assert.equal(bundle.status, 'INCOMPLETE');
+  assert.ok(bundle.gaps.includes('session-turn: no correlated UI action and completion'));
   assert.equal(bundle.backendProfiles.status, 'CAPTURED');
   assert.deepEqual(bundle.backendProfileRoles, ['server', 'daemon']);
   assert.ok((await read('cpu.cpuprofile')).samples.length > 0, 'browser profile stays beside backend artifacts');

@@ -580,7 +580,10 @@ An uncovered interval over 100 ms between observed phases marks the journey
 and the capture bundle incomplete. A journey is also incomplete if its start
 or completion marker is missing. For a first answer, the text marker must
 belong to the same input. Local history names the missing marker and exits 2
-if it finds no correlated journeys or any displayed journey is incomplete.
+if it finds no correlated journeys or any displayed journey is incomplete. The J4
+streaming capture requires a correlated UI action and completion for the
+Session turn. Journeys can declare the expected kind in
+`assertions.completeJourney`.
 
 ## Request census (per-screen and per-flow request budgets)
 

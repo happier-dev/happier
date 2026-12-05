@@ -1,6 +1,7 @@
 {
   "id": "J4",
   "intent": "Open the explicitly bound B2-owned long Session, scroll older transcript content, return to the live edge, and stream one read-only turn. Round 0 template: bind REPLACE_WITH_B2_SESSION_ID and REPLACE_WITH_RUN_ID in a per-run copy passed with --journey; never substitute an arbitrary Session.",
+  "assertions": { "completeJourney": "session-turn" },
   "prepare": [
     { "op": "open" },
     { "op": "home" },

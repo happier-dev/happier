@@ -252,6 +252,17 @@ async function journey(id, options, runtime = {}) {
       && windowHostEnd.sqlStatements >= windowHostStart.sqlStatements && sqlStatisticsUnchanged
       ? windowHostEnd.sqlStatements - windowHostStart.sqlStatements : null;
     const gaps = [...server.journeyGaps];
+    const expectedJourney = definition.assertions?.completeJourney;
+    if (expectedJourney) {
+      const observed = server.journeyPhases.filter(journey => journey.kind === expectedJourney &&
+        journey.spans.some(span => span.role === 'ui'));
+      if (!observed.length) gaps.push(`${expectedJourney}: no correlated UI action and completion`);
+      for (const journey of observed) {
+        if (journey.missingBoundaries.length) {
+          gaps.push(`${expectedJourney}: missing ${journey.missingBoundaries.join(', ')}`);
+        }
+      }
+    }
     if (backendProfileRoles.length && backendProfiles?.status !== 'CAPTURED') gaps.push('Requested backend CPU/event-loop capture incomplete; see backend-profiles.json');
     if (observerCleanup?.status !== 'CLOSED') gaps.push('Continuous host log observer failed; full-window server/daemon counts not established');
     if (expectedInstrumentation && !telemetryMeasured) gaps.push('UI telemetry absent or disabled; no store counters established');
