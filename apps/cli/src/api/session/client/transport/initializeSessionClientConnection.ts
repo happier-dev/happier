@@ -49,7 +49,7 @@ export function initializeSessionClientConnection(
         getMetadataSnapshot: () => unknown;
         setSessionSocket: (socket: Socket<ServerToClientEvents, ClientToServerEvents>) => void;
         rpcHandlerManager: {
-            onSocketConnect: (socket: Socket<ServerToClientEvents, ClientToServerEvents>) => void;
+            onSocketConnect: (socket: Socket<ServerToClientEvents, ClientToServerEvents>, options?: Readonly<{ offerRegistrationBatch: true }>) => void;
             onSocketDisconnect: () => void;
         };
         handleUserScopedUpdate: (
