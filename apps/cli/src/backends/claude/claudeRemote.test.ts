@@ -62,6 +62,7 @@ type QueryCall = Readonly<{
     appendSystemPrompt?: string;
     executable?: string;
     includeHookEvents?: boolean;
+    canCallTool?: import('./sdk/types').CanCallToolCallback;
   }>;
 }>;
 
@@ -290,7 +291,7 @@ describe('claudeRemote', () => {
     expect(onMessage).toHaveBeenCalledWith(systemInitMessage('current-session'));
   });
 
-  it('installs the authenticated hook plugin before legacy provider input', async () => {
+  it('keeps legacy activity hooks while the native callback owns permission decisions', async () => {
     mockQuery.mockReturnValue(messageStream(resultMessage()));
     const { claudeRemote } = await import('./claudeRemote');
 
@@ -304,7 +305,8 @@ describe('claudeRemote', () => {
       '--plugin-dir',
       '/tmp/happier-hook-plugin',
     ]);
-    expect((call?.options as any)?.canCallTool).toBeUndefined();
+    expect(call?.options?.env).toMatchObject({ HAPPIER_CLAUDE_NATIVE_PERMISSION_PROMPT: '1' });
+    expect(call?.options?.canCallTool).toBeTypeOf('function');
   });
 
   it('confirms provider acceptance from the legacy native input acknowledgment', async () => {

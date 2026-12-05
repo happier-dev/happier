@@ -273,10 +273,20 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
                 throw new Error('Cannot apply a permission decision without a canonical tool-use ID')
             }
             const agentId = readNonBlankOpaqueIdentifier(request.request.agent_id ?? request.request.agentId)
+            const { permission_suggestions, blocked_path, decision_reason } = request.request
+            const requireExplicitApproval = request.request.requires_user_interaction === true
+                || request.request.suppress_always_allow_rule === true
+                || request.request.decision_reason_type === 'rule'
+                || (request.request.decision_reason_type === 'hook'
+                    && request.request.decision_reason_hook_event === 'PreToolUse')
             return this.canCallTool(request.request.tool_name, request.request.input, {
                 signal,
                 toolUseId,
                 ...(agentId ? { agentId } : {}),
+                ...(Array.isArray(permission_suggestions) ? { suggestions: permission_suggestions } : {}),
+                ...(typeof blocked_path === 'string' ? { blockedPath: blocked_path } : {}),
+                ...(typeof decision_reason === 'string' ? { decisionReason: decision_reason } : {}),
+                ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),
             })
         }
         

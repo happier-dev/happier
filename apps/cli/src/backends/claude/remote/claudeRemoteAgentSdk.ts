@@ -1,6 +1,7 @@
 import {
     query as agentSdkQuery,
     AbortError as AgentSdkAbortError,
+    type CanUseTool,
     type Query as AgentSdkQueryType,
     type SpawnOptions as AgentSdkSpawnOptions,
     type SpawnedProcess as AgentSdkSpawnedProcess,
@@ -19,6 +20,7 @@ import { recordToolTraceEvent } from '@/agent/tools/trace/toolTrace';
 import type { EnhancedMode } from '@/backends/claude/loop';
 import { mapToClaudeMode, resolveClaudeSdkPermissionModeFromEnhancedMode, shouldAllowClaudePermissionBypass } from '@/backends/claude/utils/permissionMode';
 import { resolveClaudeSettingSources } from '@/backends/claude/utils/resolveClaudeSettingSources';
+import type { ClaudeRemotePermissionOptions } from '@/backends/claude/utils/permissionHandler';
 import { getDefaultClaudeCodePathForAgentSdk } from '@/backends/claude/sdk/utils';
 import { normalizeAvailableCommands } from '@/agent/acp/commands/publishSlashCommands';
 import type { SessionHookData } from '@/backends/claude/utils/startHookServer';
@@ -157,14 +159,7 @@ export async function claudeRemoteAgentSdk(opts: {
         toolName: string,
         input: unknown,
         mode: EnhancedMode,
-        options: {
-            signal: AbortSignal;
-            toolUseId?: string | null;
-            agentId?: string | null;
-            suggestions?: unknown;
-            blockedPath?: string | null;
-            decisionReason?: string | null;
-        },
+        options: ClaudeRemotePermissionOptions,
     ) => Promise<PermissionResult>;
     /** JavaScript runtime to use for spawning Claude Code (default: 'node') */
     jsRuntime?: JsRuntime;
@@ -570,14 +565,7 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         toolName: string,
         input: unknown,
         resolvedMode: EnhancedMode,
-        options: {
-            signal: AbortSignal;
-            toolUseId?: string | null;
-            agentId?: string | null;
-            suggestions?: unknown;
-            blockedPath?: string | null;
-            decisionReason?: string | null;
-        },
+        options: ClaudeRemotePermissionOptions,
     ): Promise<PermissionResult> => {
         if (!isSidechainSessionHook({ agentId: options.agentId })) opts.onProviderEvent?.();
         const result = await opts.canCallTool(toolName, input, resolvedMode, options);
@@ -610,32 +598,34 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
         return result;
     };
 
-	    const builtHooks = buildClaudeAgentSdkHooks({
-	        cwd: opts.path,
-	        claudeConfigDir,
-	        getMode: () => mode,
-	        onSessionFound: (sessionId, data) => recordSessionFound(sessionId, data as any),
-	        onSessionHook: (data) => {
-	            if (isLivePrimaryClaudeProviderHook(data, latestClaudeSessionId)) opts.onProviderEvent?.();
-	            opts.onSessionHook?.(data);
-	            const activity = readClaudeSessionHookProviderTaskActivity(data);
-	            if (!activity) return;
-	            publishClaudeProviderTaskRuntimeActivity({
-	                ...runtimeActivityEffectParams,
-	                activity,
-	            });
-	        },
-	        canCallTool: (toolName, input, resolvedMode, options) =>
-	            canCallToolWithModeTransitions(toolName, input, resolvedMode, {
-	                signal: options.signal,
-	                toolUseId: options.toolUseId ?? null,
-                agentId: options.agentId ?? null,
-                suggestions: options.suggestions,
-                blockedPath: options.blockedPath ?? null,
-                decisionReason: options.decisionReason ?? null,
-            }),
+    const canUseTool = (
+        toolName: string,
+        input: Record<string, unknown>,
+        options: Parameters<CanUseTool>[2],
+    ): Promise<PermissionResult> => canCallToolWithModeTransitions(toolName, input, mode, {
+        signal: options.signal,
+        toolUseId: options.toolUseID,
+        agentId: options.agentID,
+        suggestions: options.suggestions,
+        blockedPath: options.blockedPath,
+        decisionReason: options.decisionReason,
+        nativePrompt: true,
     });
-    const hooks = builtHooks.hooks as any;
+    const { hooks } = buildClaudeAgentSdkHooks({
+        cwd: opts.path,
+        claudeConfigDir,
+        onSessionFound: (sessionId, data) => recordSessionFound(sessionId, data as SessionHookData),
+        onSessionHook: (data) => {
+            if (isLivePrimaryClaudeProviderHook(data, latestClaudeSessionId)) opts.onProviderEvent?.();
+            opts.onSessionHook?.(data);
+            const activity = readClaudeSessionHookProviderTaskActivity(data);
+            if (!activity) return;
+            publishClaudeProviderTaskRuntimeActivity({
+                ...runtimeActivityEffectParams,
+                activity,
+            });
+        },
+    });
 
     let syntheticUuidCounter = 0;
     const createSyntheticUuid = () => `happier_synth_${process.pid}_${++syntheticUuidCounter}`;
@@ -783,6 +773,10 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             maxThinkingTokens:
                 typeof mode.claudeRemoteMaxThinkingTokens === 'number' ? mode.claudeRemoteMaxThinkingTokens : undefined,
             hooks,
+            ...(typeof advancedOptions?.permissionPromptToolName === 'string'
+                && advancedOptions.permissionPromptToolName.trim().length > 0
+                ? { permissionPromptToolName: advancedOptions.permissionPromptToolName }
+                : { canUseTool }),
             ...(claudeSubscriptionRefreshSelection ? {
                 getOAuthToken: createClaudeSubscriptionAccessTokenRefreshCallback({
                     sessionId: daemonRefreshSessionId,
@@ -807,7 +801,6 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             'maxBudgetUsd',
             'sandbox',
             'additionalDirectories',
-            'permissionPromptToolName',
             'tools',
             'systemPrompt',
             'debug',
