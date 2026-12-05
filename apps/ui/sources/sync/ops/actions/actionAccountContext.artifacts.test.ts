@@ -640,7 +640,10 @@ describe('scoped Account workflow Artifact operations', () => {
         let witnessSequence = 1;
         let calls = 0;
         let coverage: 'complete' | 'partial' = 'complete';
+        const kv = createAccountKvHttpFixture();
         installSessionBatchHttpFixture('coach-account', async (url: unknown, init?: RequestInit) => {
+            const kvResponse = await kv.handleFetch(String(url), init);
+            if (kvResponse) return kvResponse;
             const path = new URL(String(url)).pathname;
             if (path === '/health' || path === '/v1/auth/ping') return json({});
             if (path === '/v1/features') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
@@ -704,6 +707,7 @@ describe('scoped Account workflow Artifact operations', () => {
                 // the one-shot Action consumes that exact admitted snapshot.
                 await entry.refresh();
                 const result = await executor.execute('usage.query', { queries: [query] }, context);
+                expect(result.ok, result.ok ? undefined : result.errorCode).toBe(true);
                 const batch = UsageQueryBatchResultSchema.parse(result.ok ? result.result : undefined);
                 expectCompactUsageActionSnapshot(batch, UsageQueryBatchResultSchema.parse(decodeUsageQueryResource(entry.getSnapshot().value!)));
                 expect(entry.getSnapshot().subscription).toBe('live');

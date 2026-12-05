@@ -105,6 +105,23 @@ describe('evidence-bound Coach Action admission', () => {
         expect(settingsWrites).toEqual([]);
         expect((await owner.read()).suppressions).toEqual([]);
     });
+    it('preserves the Account KV conflict when another writer wins a Coach dismissal', async () => {
+        const winner = UsageCoachSuppressionStateV1Schema.parse({ v: 1, suppressions: [{ kind: 'dismissed', evidenceKey: 'winner' }] });
+        let current = { value: UsageCoachSuppressionStateV1Schema.parse({ v: 1, suppressions: [] }), version: 1 };
+        const suppressions = createUsageCoachSuppressionPort({ transport: {
+            read: async () => current,
+            compareAndSet: async () => {
+                current = { value: winner, version: 2 };
+                return { success: false, ...current };
+            },
+        } });
+        const executor = createActionExecutor({ usageActions: { coachSuppressions: () => suppressions } } as ActionExecutorDeps);
+        const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+
+        expect(await executor.execute('usage.coach.dismiss', { query, evidenceKey: 'new', dismissed: true }, context))
+            .toMatchObject({ ok: false, errorCode: 'version_mismatch' });
+        expect(await suppressions.read()).toEqual(winner);
+    });
     it('deduplicates exact evidence without suppressing another finding from the same check', async () => {
         let preferences = UsageCoachPreferencesV1Schema.parse({});
         let suppressions = UsageCoachSuppressionStateV1Schema.parse({ v: 1, suppressions: [] });

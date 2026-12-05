@@ -1,6 +1,7 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { UsageQuerySchema } from '../../inputs/usageQuery.js';
+import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
 import { SettingsDeclarationMutationReversalV1Schema, SettingsDeclarationValueV1Schema } from '../../actions/settingsDeclarationActionFamily.js';
 import { SessionModelMutationReversalV1Schema } from '../../sessions/control/modelTransitionV1.js';
 import { McpRulesSetItemResultV1Schema } from '../../actions/specs/capabilityRules.js';
@@ -50,7 +51,9 @@ export function createUsageCoachSuppressionPort(input: Readonly<{
     };
     const write = async (state: UsageCoachSuppressionStateV1, version: number) => {
         const result = await input.transport.compareAndSet(state, version);
-        if (!result.success) throw Object.assign(new Error('Coach suppressions changed; retry the edit'), { code: 'version_mismatch' });
+        if (!result.success) throw createActionExecuteFailureError({
+            ok: false, errorCode: 'version_mismatch', error: 'Coach suppressions changed; retry the edit',
+        });
     };
     return {
         async read() {
