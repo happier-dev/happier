@@ -109,6 +109,7 @@ const DEPLOYMENT_ROOT_ACTION_ROLES: ReadonlyMap<string, ReadonlySet<string>> = n
     ['deployments.teardown', new Set(['teardown', 'observe', 'projects.delete', 'projects.observe', 'branches.delete', 'projects.teardownPreview'])],
     ['deployments.logs.read', new Set(['logs.build', 'logs.runtime', 'observe'])],
     ['deployments.observation.get', new Set(['observe', 'variables.read', 'projects.observe'])],
+    ['deployments.receipts.observe', new Set(['observe'])],
     ['deployments.bindings.set', new Set(['variables.sync'])],
     ['deployments.environments.telemetry.set', new Set(['variables.sync'])],
     ['deployments.domains.add', new Set(['domains.add'])],

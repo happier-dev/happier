@@ -315,4 +315,45 @@ describe('admitTeamCredentialActionDeclarationInTx for deployments.* reviewed ch
             preparedDeclaration: mockDeclaration.current as never,
         })).resolves.toEqual({ ok: false, reason: 'action_not_declared' });
     });
+
+    it('admits declared observe role under deployments.receipts.observe and refuses mutating or undeclared actions', async () => {
+        mockDeclaration.current = { manifest };
+        const observeConsumer = {
+            kind: 'action_operation' as const,
+            operationId: 'op-receipt-observe',
+            actionId: 'happier.deploy.railway/actions/targets-observe-v1',
+            pluginVersion: '1.0.0',
+            purpose: { consumer: { pluginId: 'happier.deploy.railway', localId: 'targets-observe-v1' }, purpose: 'railway-manage' },
+        };
+        await expect(admitTeamCredentialActionDeclarationInTx({} as never, {
+            accountId: 'custodian',
+            machineId: 'broker-machine',
+            consumer: observeConsumer,
+            rootActionId: 'deployments.receipts.observe',
+            admittedReviewedChildActionId: observeConsumer.actionId,
+            pluginVersion: '1.0.0',
+            source,
+            preparedDeclaration: mockDeclaration.current as never,
+        })).resolves.toMatchObject({ ok: true });
+
+        for (const forbiddenLocalId of ['targets-deploy-v1', 'targets-create-v1', 'undeclared-side-action']) {
+            const forbiddenActionId = `happier.deploy.railway/actions/${forbiddenLocalId}`;
+            await expect(admitTeamCredentialActionDeclarationInTx({} as never, {
+                accountId: 'custodian',
+                machineId: 'broker-machine',
+                consumer: {
+                    kind: 'action_operation' as const,
+                    operationId: `op-receipt-observe-forbid-${forbiddenLocalId}`,
+                    actionId: forbiddenActionId,
+                    pluginVersion: '1.0.0',
+                    purpose: { consumer: { pluginId: 'happier.deploy.railway', localId: forbiddenLocalId }, purpose: 'railway-manage' },
+                },
+                rootActionId: 'deployments.receipts.observe',
+                admittedReviewedChildActionId: forbiddenActionId,
+                pluginVersion: '1.0.0',
+                source,
+                preparedDeclaration: mockDeclaration.current as never,
+            }), forbiddenLocalId).resolves.toEqual({ ok: false, reason: 'action_not_declared' });
+        }
+    });
 });
