@@ -66,7 +66,12 @@ function assertDeclaredCollectionIndex(input: Partial<PluginCollectionQuery>): v
 
 export class MemoryCollection<TValue extends Record<string, unknown> = Record<string, unknown>> {
   readonly rows = new Map<string, StoredRow<TValue>>();
+  private readonly siblingCollections = new Map<string, Pick<MemoryCollection, 'rows'>>();
   private conflictNextDelete: boolean;
+
+  bindSiblingCollection(id: string, collection: Pick<MemoryCollection, 'rows'>) {
+    this.siblingCollections.set(id, collection);
+  }
   private conflictNextBatch: boolean;
   private forgetCount = 0;
   private changeCursor = 0;
@@ -217,20 +222,27 @@ export class MemoryCollection<TValue extends Record<string, unknown> = Record<st
         ? (operation.value as Record<string, unknown>).id
         : operation.rowId;
       const expectedRevision = operation.expectedRevision;
+      const siblingId = operation.kind === 'assert' && typeof operation.collectionId === 'string'
+        ? operation.collectionId
+        : undefined;
       const current = typeof rowId === 'string' ? next.get(rowId) : undefined;
+      const asserted = siblingId === undefined || typeof rowId !== 'string'
+        ? current
+        : this.siblingCollections.get(siblingId)?.rows.get(rowId);
       const matches = typeof rowId === 'string'
         && (expectedRevision === 'absent'
-          ? current === undefined
-          : current !== undefined
-            && current.revision === expectedRevision
-            && (operation.kind === 'put' || current.deleted !== true));
+          ? asserted === undefined
+          : asserted !== undefined
+            && asserted.revision === expectedRevision
+            && (operation.kind === 'put' || asserted.deleted !== true));
       if (!matches) {
         return {
           status: 'conflict' as const,
           conflicts: [{
+            ...(siblingId === undefined ? {} : { collectionId: siblingId }),
             rowId: typeof rowId === 'string' ? rowId : 'invalid-row',
-            revision: current?.revision ?? null,
-            deleted: current?.deleted === true,
+            revision: asserted?.revision ?? null,
+            deleted: asserted?.deleted === true,
           }],
         };
       }
@@ -254,7 +266,7 @@ export class MemoryCollection<TValue extends Record<string, unknown> = Record<st
     this.rows.clear();
     for (const [rowId, row] of next) this.rows.set(rowId, row);
     if (results.length > 0) this.changed(previous, results.map(result => next.get(result.rowId)!));
-    return { status: 'updated' as const, results };
+    return { status: 'updated' as const, results, changeCursor: this.changeCursor };
   }
 
   async query(input: Partial<PluginCollectionQuery>) {

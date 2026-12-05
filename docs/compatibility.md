@@ -11712,6 +11712,13 @@ schema. No predecessor data or published SDK epoch changes.
 
 ## SDK protocol evolution
 
+In 0.3 development, an Account Collection batch assertion can name a sibling
+`collectionId` within the same Account and plugin. Home checks that live row's
+exact revision in the same transaction as the write. A sibling conflict carries
+its `collectionId`. Assertions without the field still address the Collection
+being written. Use matching daemon and Home builds for Channels deletion
+settlement on this cut.
+
 Unreleased 0.3 hosted Machine Preset content may declare private `funding` as
 `customerProviderAccount`, `operatorProviderAccount`, or `happierCredits` with
 `awakeSeconds` metering. Omission keeps the existing Saved Secret path. The

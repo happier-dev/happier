@@ -301,6 +301,9 @@ export function createInMemoryAccountCollection<TDefinition extends PluginAccoun
             }
             const conflicts: PluginCollectionMutationConflictV1[] = [];
             for (const operation of operations) {
+                if (operation.kind === 'assert' && operation.collectionId !== undefined && operation.collectionId !== definition.id) {
+                    throw invalidValueError('A standalone in-memory Collection cannot assert a sibling row');
+                }
                 if (operation.kind === 'put' && !isValidPluginJsonSchemaValue(validate, operation.value)) {
                     throw invalidValueError('Collection value does not satisfy its admitted schema');
                 }
