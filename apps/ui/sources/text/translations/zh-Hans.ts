@@ -7390,6 +7390,7 @@ export const zhHans: TranslationStructure = {
       stoppedCommandLabel: "已停止的命令",
     },
     bashView: {
+      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
       backgroundNotice: "已转入后台运行——此步骤不会等待其完成。",
       commandDiffTitle: "原始命令",
       commandDiffHint:
@@ -7546,9 +7547,6 @@ export const zhHans: TranslationStructure = {
       switchMode: "切换模式",
       taskOutput: "任务输出",
       taskStop: "停止任务",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `终端(命令: ${cmd})`,

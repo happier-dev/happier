@@ -7597,6 +7597,7 @@ export const es: TranslationStructure = {
         stoppedCommandLabel: "Comando detenido",
     },
     bashView: {
+      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
         backgroundNotice: "Enviado a segundo plano: este paso no espera a que termine.",
         commandDiffTitle: "Comando sin procesar",
         commandDiffHint:
@@ -7754,9 +7755,6 @@ export const es: TranslationStructure = {
       switchMode: "Cambiar modo",
       taskOutput: "Salida de la tarea",
       taskStop: "Detener tarea",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `Terminal(cmd: ${cmd})`,

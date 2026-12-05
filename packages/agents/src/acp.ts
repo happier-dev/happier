@@ -145,11 +145,12 @@ export const BUILT_IN_ACP_CONFIG: Readonly<Partial<Record<AgentId, BuiltInAcpCon
     launcher: { command: providerLauncherCommand('kimi'), args: ['acp'] },
     transportProfile: 'generic',
     supportsLoadSession: true,
-    // Do not expose automatic approval modes until authenticated live behavior is verified.
-    supportsModes: 'no',
+    supportsModes: 'yes',
+    agentModeIds: ['plan'],
     supportsModels: 'yes',
     promptImageSupport: 'yes',
     mcpServers: 'pass',
+    formElicitation: true,
   },
   codebuddy: {
     agentId: 'codebuddy',

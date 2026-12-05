@@ -17,6 +17,7 @@ export const BashView = React.memo((props: { tool: ToolCall; metadata: Metadata 
     const rawCommand = extractShellCommand(input) ?? (typeof (input as any)?.command === 'string' ? (input as any).command : '');
     const rawCommandTrimmed = typeof rawCommand === 'string' ? rawCommand.trim() : String(rawCommand ?? '');
     const command = stripShellCommandPreludeForDisplay(rawCommandTrimmed);
+    const cwd = typeof input?.cwd === 'string' && input.cwd.trim() ? input.cwd : null;
     const isFullView = props.detailLevel === 'full';
     const didStripPrelude = rawCommandTrimmed.length > 0 && command !== rawCommandTrimmed;
 
@@ -72,8 +73,13 @@ export const BashView = React.memo((props: { tool: ToolCall; metadata: Metadata 
                     hideEmptyOutput
                     fullWidth={isFullView}
                 />
+                {cwd ? (
+                    <Text selectable style={styles.commandContext}>
+                        {t('tools.bashView.cwd', { cwd })}
+                    </Text>
+                ) : null}
                 {backgroundTaskId ? (
-                    <Text style={styles.backgroundNotice} numberOfLines={2}>
+                    <Text style={styles.commandContext} numberOfLines={2}>
                         {t('tools.bashView.backgroundNotice')}
                     </Text>
                 ) : null}
@@ -91,7 +97,7 @@ export const BashView = React.memo((props: { tool: ToolCall; metadata: Metadata 
 });
 
 const styles = StyleSheet.create((theme) => ({
-    backgroundNotice: {
+    commandContext: {
         marginTop: 6,
         marginHorizontal: 12,
         fontSize: 13,

@@ -87,7 +87,8 @@ describe('built-in ACP config', () => {
     expect(getBuiltInAcpConfig('kimi')).toMatchObject({
       launcher: { command: 'kimi', args: ['acp'] },
       supportsLoadSession: true,
-      supportsModes: 'no',
+      supportsModes: 'yes',
+      agentModeIds: ['plan'],
       supportsModels: 'yes',
       mcpServers: 'pass',
     });

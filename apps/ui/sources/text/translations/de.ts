@@ -7196,6 +7196,7 @@ export const de: TranslationStructure = {
             stoppedCommandLabel: 'Gestoppter Befehl',
         },
         bashView: {
+            cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
             backgroundNotice: 'In den Hintergrund geschickt – dieser Schritt wartet nicht darauf.',
             commandDiffTitle: 'Roher Befehl',
             commandDiffHint: 'Die Befehlsvorschau blendet einen kurzen Präfix zum Aufräumen der Umgebung aus, damit sie lesbar bleibt. Der vollständige rohe Befehl steht unten.',
@@ -7348,9 +7349,6 @@ export const de: TranslationStructure = {
             switchMode: 'Modus wechseln',
             taskOutput: 'Aufgabenausgabe',
             taskStop: 'Aufgabe stoppen',
-        },
-        geminiExecute: {
-            cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
         },
         askUserQuestion: {
             submit: 'Antwort senden',

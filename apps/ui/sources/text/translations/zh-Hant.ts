@@ -6472,6 +6472,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             stoppedCommandLabel: '已停止的命令',
         },
         bashView: {
+            cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
             backgroundNotice: '已轉入背景執行——此步驟不會等待其完成。',
             commandDiffTitle: '原始命令',
             commandDiffHint: '命令預覽會隱藏一小段用於清理環境的前綴，以便更易閱讀。完整的原始命令如下所示。',
@@ -6623,9 +6624,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             switchMode: '切換模式',
             taskOutput: '任務輸出',
             taskStop: '停止任務',
-        },
-        geminiExecute: {
-            cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
         },
         desc: {
             terminalCmd: ({ cmd }: { cmd: string }) => `終端機（命令：${cmd}）`,

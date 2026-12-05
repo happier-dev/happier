@@ -7195,6 +7195,7 @@ deps: {
               stoppedCommandLabel: 'Comanda aturada',
           },
           bashView: {
+            cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
               backgroundNotice: 'Enviada a segon pla: aquest pas no espera que acabi.',
               commandDiffTitle: 'Comanda en brut',
               commandDiffHint: 'La previsualització de la comanda amaga un prefix curt de neteja de l’entorn per mantenir-la llegible. La comanda en brut completa es mostra a continuació.',
@@ -7346,9 +7347,6 @@ deps: {
             switchMode: 'Canvia el mode',
             taskOutput: 'Sortida de la tasca',
             taskStop: 'Atura la tasca',
-        },
-        geminiExecute: {
-            cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
         },
         desc: {
             terminalCmd: ({ cmd }: { cmd: string }) => `Terminal(cmd: ${cmd})`,

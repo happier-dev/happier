@@ -22,6 +22,7 @@ import type {
 import { cloneStringKeyedRecordToNullProto } from '@/api/session/agentStateRecords';
 import { resolveAgentRequestKind } from './requestKind';
 import {
+    ExitPlanModeInputV2Schema,
     isAskUserQuestionToolName,
     type StructuredQuestionAnswersV1,
 } from '@happier-dev/protocol';
@@ -395,7 +396,14 @@ export abstract class BasePermissionHandler {
         const { response, context, localPending, structuredAnswers } = params;
         const responseAllowedTools = response.allowedTools ?? response.allowTools;
         const updatedPermissions = response.updatedPermissions;
-        const result = this.buildPermissionResult(response);
+        const planInput = context.toolName === 'ExitPlanMode' ? ExitPlanModeInputV2Schema.safeParse(context.toolInput) : null;
+        const choices = planInput?.success ? planInput.data.choices : undefined;
+        const choice = choices?.find((candidate) => candidate.id === response.optionId && candidate.approved === response.approved);
+        if ((choices || response.optionId !== undefined)
+            && (!choice || !response.occurrenceId || context.status !== 'live')) return false;
+        const result: PermissionResult = choice
+            ? { decision: choice.approved ? 'approved' : 'denied', optionId: choice.id }
+            : this.buildPermissionResult(response);
         if (structuredAnswers) result.answers = structuredAnswers;
 
         const requestSource = { toolName: context.toolName, input: context.toolInput };
@@ -411,6 +419,7 @@ export abstract class BasePermissionHandler {
             requestSource,
         );
         const onAdmitted = () => {
+            if (choice) return;
             this.applyPermissionResponseSideEffects({
                 response,
                 result,

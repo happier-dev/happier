@@ -7620,6 +7620,7 @@ export const pl: TranslationStructure = {
       stoppedCommandLabel: "Zatrzymane polecenie",
     },
     bashView: {
+      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
       backgroundNotice: "Wysłano w tło — ten krok nie czeka na zakończenie.",
       commandDiffTitle: "Surowe polecenie",
       commandDiffHint:
@@ -7777,9 +7778,6 @@ export const pl: TranslationStructure = {
       switchMode: "Zmień tryb",
       taskOutput: "Wynik zadania",
       taskStop: "Zatrzymaj zadanie",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `Terminal(cmd: ${cmd})`,

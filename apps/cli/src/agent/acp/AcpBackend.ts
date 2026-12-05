@@ -862,6 +862,14 @@ export interface AcpBackendOptions {
   /** False hides and rejects mode controls when the provider's semantics are not supported. */
   sessionModesEnabled?: boolean;
 
+  /** Restrict mode controls to the provider's negotiated, supported workflow modes. */
+  isSessionModeAllowed?: (modeId: string, agentVersion: string | undefined) => boolean;
+
+  projectPlanReview?: (request: RequestPermissionRequest) => Readonly<{
+    plan?: string;
+    choices: ReadonlyArray<Readonly<{ id: string; label: string; approved: boolean }>>;
+  }> | null;
+
   /** Provider-required native mode, applied before a new, resumed, or forked session becomes usable. */
   initialSessionModeId?: string;
 
@@ -1941,8 +1949,32 @@ export class AcpBackend implements AgentBackend {
       maxMultilineBytes,
     });
 
-    // Create ndJSON stream for ACP
+    // Keep the response boundary at ingress. SDK notification handlers and
+    // prompt settlement can both await work after these frames arrive.
+    let foregroundPrompt: { id: string | number; generation: number; responded: boolean } | undefined;
     const stream = createAcpNdJsonStream(writable, filteredReadable, {
+      onMessageWriting: (message) => {
+        if (!this.providerSource?.foregroundUpdatesEndAtPromptResponse
+          || !('method' in message) || message.method !== 'session/prompt' || !('id' in message)
+          || (typeof message.id !== 'string' && typeof message.id !== 'number')
+          || asRecord(message.params)?.sessionId !== this.acpSessionId
+          || this.dispatchedPromptTurnGeneration !== this.turnGeneration
+          || foregroundPrompt?.generation === this.turnGeneration) return;
+        foregroundPrompt = { id: message.id, generation: this.turnGeneration, responded: false };
+      },
+      shouldReadMessage: (message) => {
+        if (!foregroundPrompt || foregroundPrompt.generation !== this.turnGeneration || !asRecord(message)) return true;
+        if (!('method' in message)) {
+          if ('id' in message && message.id === foregroundPrompt.id) foregroundPrompt.responded = true;
+          return true;
+        }
+        if (!foregroundPrompt.responded || !this.providerSource?.foregroundUpdatesEndAtPromptResponse
+          || this.replayCapture || message.method !== 'session/update') return true;
+        const params = asRecord(message.params);
+        const update = asRecord(params?.update);
+        const updateType = typeof update?.sessionUpdate === 'string' ? update.sessionUpdate : undefined;
+        return params?.sessionId !== this.acpSessionId || !isPromptTurnSessionUpdateType(updateType);
+      },
       onMessageWritten: (message) => {
         this.observeAcpTransportMessageWritten(message);
       },
@@ -1958,6 +1990,7 @@ export class AcpBackend implements AgentBackend {
         const requestSessionId = typeof params.sessionId === 'string' ? params.sessionId : (this.acpSessionId ?? '');
         const toolCall = extendedParams.toolCall;
         const options = extendedParams.options || [];
+        const planReview = this.options.projectPlanReview?.(params);
         // ACP spec: toolCall.toolCallId is the correlation ID. Fall back to legacy fields when needed.
         const toolCallId =
           (typeof toolCall?.toolCallId === 'string' && toolCall.toolCallId.trim().length > 0)
@@ -1974,7 +2007,7 @@ export class AcpBackend implements AgentBackend {
             return { outcome: { outcome: 'cancelled' } };
           }
         }
-        const permissionContext = this.getLivePermissionContext();
+        const permissionContext = planReview ? EXPLICIT_PROVIDER_PERMISSION_CONTEXT : this.getLivePermissionContext();
         const permissionTurnGeneration = this.turnGeneration;
         const tracksForeground = this.transport.getPermissionRequestScope?.() !== 'session';
         const hasSessionPolicy = !tracksForeground && this.options.permissionHandler !== undefined;
@@ -2008,7 +2041,7 @@ export class AcpBackend implements AgentBackend {
           toolCallId,
           toolCallIdToNameMap: { get: (id) => tracksForeground ? this.toolCalls.get(id)?.toolName : undefined },
         });
-        const input = extractPermissionInputWithFallback(
+        const input = planReview ?? extractPermissionInputWithFallback(
           extendedParams as PermissionRequestLike,
           toolCallId,
           {
@@ -2029,7 +2062,7 @@ export class AcpBackend implements AgentBackend {
         });
 
         // If the agent re-prompts with the same toolCallId, reuse the previous selection when possible.
-        const cachedOptionId = tracksForeground ? this.lastSelectedPermissionOptionIdByToolCallId.get(toolCallId) : undefined;
+        const cachedOptionId = tracksForeground && !planReview ? this.lastSelectedPermissionOptionIdByToolCallId.get(toolCallId) : undefined;
         if (cachedOptionId && options.some((opt) => opt.optionId === cachedOptionId)) {
           logger.debug(`[AcpBackend] Duplicate permission prompt for ${toolCallId}, reusing cached optionId=${cachedOptionId}`);
           return { outcome: { outcome: 'selected', optionId: cachedOptionId } };
@@ -2040,7 +2073,7 @@ export class AcpBackend implements AgentBackend {
           recentPromptHadChangeTitle: tracksForeground && this.recentPromptHadChangeTitle,
           toolCallCountSincePrompt: tracksForeground ? this.toolCallCountSincePrompt : 0,
         };
-        toolName = this.transport.determineToolName?.(toolName, toolCallId, input, context) ?? toolName;
+        toolName = planReview ? 'ExitPlanMode' : this.transport.determineToolName?.(toolName, toolCallId, input, context) ?? toolName;
 
         if (toolName !== (toolCall?.kind || toolCall?.toolName || extendedParams.kind || 'Unknown tool')) {
           logger.debug(`[AcpBackend] Detected tool name: ${toolName} from toolCallId: ${toolCallId}`);
@@ -2052,7 +2085,7 @@ export class AcpBackend implements AgentBackend {
         // the correct renderer in the UI.
         if (tracksForeground) {
           const existingToolCall = this.toolCalls.get(toolCallId);
-          const seededToolName = existingToolCall
+          const seededToolName = !planReview && existingToolCall
             && !shouldReplaceCachedPermissionToolName(existingToolCall.toolName, toolName)
             ? existingToolCall.toolName
             : toolName;
@@ -2085,7 +2118,7 @@ export class AcpBackend implements AgentBackend {
           paramsKeys: Object.keys(params),
         }, null, 2));
 
-        const immediateDecision = this.options.permissionHandler?.getImmediateDecision?.(
+        const immediateDecision = planReview ? null : this.options.permissionHandler?.getImmediateDecision?.(
           toolCallId,
           toolName,
           input,
@@ -2133,12 +2166,18 @@ export class AcpBackend implements AgentBackend {
               || result.decision === 'approved_execpolicy_amendment';
 
             const resolvedDecision = String(result.decision);
-            const overrideOptionId = this.transport.pickPermissionOptionId?.(
-              options,
-              resolvedDecision,
-              { toolCallId, toolName, input },
-            );
             const outcome = (() => {
+              if (planReview) {
+                const choice = planReview.choices.find((candidate) => candidate.id === result.optionId && candidate.approved === isApproved);
+                return choice && result.decision !== 'abort'
+                  ? { outcome: 'selected' as const, optionId: choice.id }
+                  : { outcome: 'cancelled' as const };
+              }
+              const overrideOptionId = this.transport.pickPermissionOptionId?.(
+                options,
+                resolvedDecision,
+                { toolCallId, toolName, input },
+              );
               if (overrideOptionId === null) return { outcome: 'cancelled' as const };
               if (typeof overrideOptionId === 'string' && overrideOptionId.trim().length > 0) {
                 if (options.some((opt) => opt.optionId === overrideOptionId)) {
@@ -2152,7 +2191,7 @@ export class AcpBackend implements AgentBackend {
               }
               return pickPermissionOutcome(options, resolvedDecision);
             })();
-            if (tracksForeground && outcome.outcome === 'selected') {
+            if (tracksForeground && !planReview && outcome.outcome === 'selected') {
               this.lastSelectedPermissionOptionIdByToolCallId.set(toolCallId, outcome.optionId);
             } else if (tracksForeground) {
               this.lastSelectedPermissionOptionIdByToolCallId.delete(toolCallId);
@@ -2161,7 +2200,7 @@ export class AcpBackend implements AgentBackend {
             await this.respondToPermission(permissionId, isApproved);
             if (!isCurrentPermissionRequest()) return withdrawPermissionRequest();
 
-            if (result.decision === 'denied' || result.decision === 'abort') {
+            if (!planReview && (result.decision === 'denied' || result.decision === 'abort')) {
               // When the user declines a permission prompt, abort the in-flight prompt turn so the
               // agent doesn't continue and retry tool calls. This matches our non-ACP behavior.
               //
@@ -2176,7 +2215,7 @@ export class AcpBackend implements AgentBackend {
               return { outcome };
             }
 
-            if (tracksForeground && isApproved) {
+            if (tracksForeground && (planReview ? outcome.outcome === 'selected' : isApproved)) {
               markToolCallRunningAfterPermission(toolCallId, this.createHandlerContext());
             } else if (tracksForeground) {
               this.clearTrackedToolCall(toolCallId, `permission decision=${result.decision}`);
@@ -2455,10 +2494,7 @@ export class AcpBackend implements AgentBackend {
       this.acpSessionId = sessionId;
       logger.debug(`[AcpBackend] Session created: ${sessionId}`);
 
-      await this.applyInitialSessionMode(sessionResponse);
-      this.seedSessionModesFromSessionResponse(sessionResponse);
-      this.seedSessionModelsFromSessionResponse(sessionResponse);
-      this.seedSessionConfigOptionsFromSessionResponse(sessionResponse);
+      await this.initializeSessionControls(sessionResponse);
 
       await this.startProviderTurnSource();
       this.emitIdleStatus();
@@ -2548,10 +2584,7 @@ export class AcpBackend implements AgentBackend {
       this.acpSessionId = normalized;
       logger.debug(`[AcpBackend] Session loaded: ${normalized}`);
 
-      await this.applyInitialSessionMode(sessionResponse);
-      this.seedSessionModesFromSessionResponse(sessionResponse);
-      this.seedSessionModelsFromSessionResponse(sessionResponse);
-      this.seedSessionConfigOptionsFromSessionResponse(sessionResponse);
+      await this.initializeSessionControls(sessionResponse);
 
       await this.startProviderTurnSource();
       this.emitIdleStatus();
@@ -2675,10 +2708,7 @@ export class AcpBackend implements AgentBackend {
       }
 
       this.acpSessionId = forkedSessionId;
-      await this.applyInitialSessionMode(response);
-      this.seedSessionModesFromSessionResponse(response);
-      this.seedSessionModelsFromSessionResponse(response);
-      this.seedSessionConfigOptionsFromSessionResponse(response);
+      await this.initializeSessionControls(response);
       await this.startProviderTurnSource();
       this.emitIdleStatus();
 
@@ -3038,6 +3068,10 @@ export class AcpBackend implements AgentBackend {
       if (sessionUpdateType === 'current_mode_update') {
         if (this.options.sessionModesEnabled === false) return;
         const modeId = readCurrentModeId(update);
+        if (this.options.isSessionModeAllowed) {
+          if (modeId) this.publishRestrictedSessionMode(modeId);
+          return;
+        }
         if (modeId && this.sessionModeState) {
           this.sessionModeState = {
             ...this.sessionModeState,
@@ -3080,6 +3114,10 @@ export class AcpBackend implements AgentBackend {
       if (sessionUpdateType === 'config_option_update') {
         const configOptionsCandidate = (update as any).configOptions;
         const configOptionsRaw = Array.isArray(configOptionsCandidate) ? configOptionsCandidate : null;
+        if (configOptionsRaw && this.options.isSessionModeAllowed) {
+          const currentMode = normalizeSessionConfigOptions(configOptionsRaw).find(isAcpModeConfigOptionLike)?.currentValue;
+          if (typeof currentMode === 'string') this.publishRestrictedSessionMode(currentMode);
+        }
         if (!configOptionsRaw || !this.reconcileSessionConfigOptions(configOptionsRaw)) return;
         this.emit({
           type: 'event',
@@ -3203,31 +3241,43 @@ export class AcpBackend implements AgentBackend {
     }
   }
 
-  /** Require the declared native safety mode even when mode UI is disabled, and reject providers that do not advertise it. */
-  private async applyInitialSessionMode(sessionResponse: unknown): Promise<void> {
+  private async initializeSessionControls(sessionResponse: unknown): Promise<void> {
     const requiredModeId = this.options.initialSessionModeId;
-    if (requiredModeId === undefined) return;
-    const modeId = readNonBlankSessionControlIdentifier(requiredModeId);
-    const modes = asRecord(asRecord(sessionResponse)?.modes);
-    const availableModes = Array.isArray(modes?.availableModes) ? modes.availableModes : [];
-    if (!modeId || !availableModes.some((mode) => asRecord(mode)?.id === modeId)) {
-      throw new Error('The provider-required initial session mode was not advertised');
+    let acknowledgedModeId: string | undefined;
+    if (requiredModeId !== undefined) {
+      const modeId = readNonBlankSessionControlIdentifier(requiredModeId);
+      const modes = asRecord(asRecord(sessionResponse)?.modes);
+      const availableModes = Array.isArray(modes?.availableModes) ? modes.availableModes : [];
+      if (!modeId || !availableModes.some((mode) => asRecord(mode)?.id === modeId)) {
+        throw new Error('The provider-required initial session mode was not advertised');
+      }
+      // Require an explicit reset even when the provider already reports this mode.
+      await applyAcpSessionControl(() => this.connection!.peer.setSessionMode({ sessionId: this.acpSessionId!, modeId }));
+      acknowledgedModeId = modeId;
     }
-    // Display controls may be disabled while the transport still requires a safe native mode.
-    await applyAcpSessionControl(() => this.connection!.peer.setSessionMode({
-      sessionId: this.acpSessionId!,
-      modeId,
-    }));
+    this.seedSessionModesFromSessionResponse(sessionResponse, acknowledgedModeId);
+    this.seedSessionModelsFromSessionResponse(sessionResponse);
+    this.seedSessionConfigOptionsFromSessionResponse(sessionResponse);
   }
 
-  private seedSessionModesFromSessionResponse(sessionResponse: unknown): void {
+  private publishRestrictedSessionMode(modeId: string): void {
+    const state = this.sessionModeState;
+    if (!state?.availableModes.some((mode) => mode.id === modeId) || state.currentModeId === modeId) return;
+    this.sessionModeState = { ...state, currentModeId: modeId };
+    this.emit({ type: 'event', name: 'current_mode_update', payload: {
+      currentModeId: modeId,
+      ...(modeId === this.options.initialSessionModeId ? { completedModeId: state.currentModeId } : {}),
+    } });
+  }
+
+  private seedSessionModesFromSessionResponse(sessionResponse: unknown, acknowledgedModeId?: string): void {
     if (this.options.sessionModesEnabled === false) return;
     const response = asRecord(sessionResponse);
     if (!response) return;
     const modesRaw = asRecord(response.modes);
     if (!modesRaw) return;
 
-    const currentModeId = getString(modesRaw, 'currentModeId');
+    const currentModeId = acknowledgedModeId ?? getString(modesRaw, 'currentModeId');
     const availableModesRaw = Array.isArray(modesRaw.availableModes) ? modesRaw.availableModes : null;
     if (!currentModeId || !availableModesRaw) return;
 
@@ -3241,9 +3291,11 @@ export class AcpBackend implements AgentBackend {
         const description = getString(mode, 'description');
         return { id, name, ...(description ? { description } : {}) };
       })
-      .filter((mode): mode is SessionMode => Boolean(mode));
+      .filter((mode): mode is SessionMode => mode !== null
+        && (this.options.isSessionModeAllowed?.(mode.id, this.negotiatedAgentVersion) ?? true));
 
-    if (availableModes.length === 0) return;
+    if (availableModes.length === 0
+      || (this.options.isSessionModeAllowed && !availableModes.some((mode) => mode.id === currentModeId))) return;
 
     this.sessionModeState = { currentModeId, availableModes };
     this.emit({ type: 'event', name: 'session_modes_state', payload: this.sessionModeState });
@@ -3298,7 +3350,7 @@ export class AcpBackend implements AgentBackend {
 
   private normalizeSupportedSessionConfigOptions(raw: ReadonlyArray<unknown>): SessionConfigOption[] {
     const options = normalizeSessionConfigOptions(raw);
-    return this.options.sessionModesEnabled === false
+    return this.options.sessionModesEnabled === false || this.options.isSessionModeAllowed
       ? options.filter((option) => !isAcpModeConfigOptionLike(option))
       : options;
   }
@@ -3359,7 +3411,8 @@ export class AcpBackend implements AgentBackend {
     if (!normalizedConfigId) {
       throw new Error('Config ID is required');
     }
-    if (this.options.sessionModesEnabled === false
+    if ((this.options.sessionModesEnabled === false || this.options.isSessionModeAllowed)
+      && !(this.options.isSessionModeAllowed && normalizedConfigId === 'mode')
       && !this.sessionConfigOptionsState?.some((option) => option.id === normalizedConfigId)) {
       throw SessionControlApplyError.definitive(new Error('Config option is unavailable or disabled by provider policy'));
     }
@@ -3367,6 +3420,11 @@ export class AcpBackend implements AgentBackend {
     const normalizedValueId = normalizeConfigOptionValueId(valueId);
     if (normalizedValueId === null) {
       throw new Error('Config value is required');
+    }
+    if (this.options.isSessionModeAllowed && normalizedConfigId === 'mode') {
+      if (typeof normalizedValueId !== 'string') throw new Error('Mode ID is required');
+      await this.setSessionMode(normalizedSessionId, normalizedValueId);
+      return;
     }
 
     let modelUpdate: ReturnType<NonNullable<AcpSessionModelAdapter['resolveConfigOptionModelUpdate']>>;
@@ -4326,15 +4384,33 @@ export class AcpBackend implements AgentBackend {
     if (!normalizedModeId) {
       throw new Error('Mode ID is required');
     }
+    if (this.options.isSessionModeAllowed) {
+      if (!this.sessionModeState?.availableModes.some((mode) => mode.id === normalizedModeId)) {
+        throw SessionControlApplyError.definitive(new Error('Session mode is unavailable or disabled by provider policy'));
+      }
+      if (this.sessionModeState.currentModeId === normalizedModeId) return;
+    }
 
     const request: SetSessionModeRequest = { sessionId: normalizedSessionId, modeId: normalizedModeId };
     await applyAcpSessionControl(() => this.connection!.peer.setSessionMode(request));
+
+    if (this.options.isSessionModeAllowed) {
+      this.publishRestrictedSessionMode(normalizedModeId);
+      return;
+    }
 
     if (this.sessionModeState) {
       this.sessionModeState = { ...this.sessionModeState, currentModeId: normalizedModeId };
     }
 
     this.emit({ type: 'event', name: 'current_mode_update', payload: { currentModeId: normalizedModeId } });
+  }
+
+  async clearSessionModeOverride(sessionId: SessionId): Promise<void> {
+    const initialModeId = this.options.initialSessionModeId;
+    if (this.options.isSessionModeAllowed && initialModeId && this.sessionModeState) {
+      await this.setSessionMode(sessionId, initialModeId);
+    }
   }
 
   async setSessionModel(
@@ -4666,10 +4742,7 @@ export class AcpBackend implements AgentBackend {
         this.lastSelectedPermissionOptionIdByToolCallId.clear();
         await this.plans.reset();
         this.toolCalls.reset();
-        await this.applyInitialSessionMode(response);
-        this.seedSessionModesFromSessionResponse(response);
-        this.seedSessionModelsFromSessionResponse(response);
-        this.seedSessionConfigOptionsFromSessionResponse(response);
+        await this.initializeSessionControls(response);
         this.replayCapture = null;
         await this.startProviderTurnSource();
       } catch (error) {

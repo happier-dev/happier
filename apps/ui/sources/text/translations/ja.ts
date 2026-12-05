@@ -7875,6 +7875,7 @@ localTailscale: {
       stoppedCommandLabel: "停止したコマンド",
     },
     bashView: {
+      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
       backgroundNotice: "バックグラウンドに送りました。このステップは完了を待ちません。",
       commandDiffTitle: "生のコマンド",
       commandDiffHint:
@@ -8070,9 +8071,6 @@ localTailscale: {
       switchMode: "モードを切り替え",
       taskOutput: "タスクの出力",
       taskStop: "タスクを停止",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `ターミナル(cmd: ${cmd})`,

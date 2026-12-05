@@ -7603,6 +7603,7 @@ export const ru: TranslationStructure = {
       stoppedCommandLabel: "Остановленная команда",
     },
     bashView: {
+      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
       backgroundNotice: "Отправлено в фоновый режим — этот шаг не ждёт завершения.",
       commandDiffTitle: "Сырая команда",
       commandDiffHint:
@@ -7760,9 +7761,6 @@ export const ru: TranslationStructure = {
       switchMode: "Сменить режим",
       taskOutput: "Вывод задачи",
       taskStop: "Остановить задачу",
-    },
-    geminiExecute: {
-      cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
     },
     desc: {
       terminalCmd: ({ cmd }: { cmd: string }) => `Терминал(команда: ${cmd})`,

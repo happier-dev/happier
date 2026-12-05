@@ -7227,6 +7227,7 @@ export const en = {
             stoppedCommandLabel: 'Stopped command',
         },
         bashView: {
+            cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
             backgroundNotice: 'Sent to the background — this step does not wait for it to finish.',
             commandDiffTitle: 'Raw command',
             commandDiffHint: 'The command preview hides a short environment-cleanup prefix to keep it readable. The full raw command is shown below.',
@@ -7379,9 +7380,6 @@ export const en = {
             switchMode: 'Switch mode',
             taskOutput: 'Task output',
             taskStop: 'Stop task',
-        },
-        geminiExecute: {
-            cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
         },
         askUserQuestion: {
             submit: 'Submit Answer',

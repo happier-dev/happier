@@ -1,4 +1,4 @@
-import { type AgentId, getBuiltInAcpConfig, resolveAcpSessionMode } from '@happier-dev/agents';
+import { type AgentId, getBuiltInAcpConfig, resolveAcpAgentModeId, resolveAcpSessionMode } from '@happier-dev/agents';
 
 import type { AcpBackendOptions, AcpPermissionHandler } from '@/agent/acp/AcpBackend';
 import { HAPPIER_SESSION_ID_ENV_KEY, withCurrentHappierSessionId } from '@/agent/runtime/session/currentSessionIdEnv';
@@ -27,6 +27,8 @@ export type CatalogDefinedAcpBackendOptions = AgentFactoryOptions & Readonly<{
   isAuthenticationSetupFailure?: AcpBackendOptions['isAuthenticationSetupFailure'];
   sessionModelAdapter?: AcpBackendOptions['sessionModelAdapter'];
   initialSessionModeId?: AcpBackendOptions['initialSessionModeId'];
+  canUseAgentModes?: (agentVersion: string | undefined) => boolean;
+  projectPlanReview?: AcpBackendOptions['projectPlanReview'];
   /** Provider-owned transport policy; defaults to the catalog transport profile. */
   transportHandler?: AcpBackendOptions['transportHandler'];
   launch?: CatalogLaunch | PrepareCatalogLaunch;
@@ -53,6 +55,7 @@ export function createCatalogDefinedAcpBackend(
   const launch = typeof options.launch === 'function' ? undefined : options.launch ?? resolveDefaultLaunch();
 
   const env = { ...options.env, NODE_ENV: 'production', DEBUG: '' };
+  const canUseAgentModes = options.canUseAgentModes;
   const backend: AgentBackend = createAcpBackend({
     agentName: agentId,
     cwd: options.cwd,
@@ -70,6 +73,11 @@ export function createCatalogDefinedAcpBackend(
     isAuthenticationSetupFailure: options.isAuthenticationSetupFailure,
     sessionModelAdapter: options.sessionModelAdapter,
     sessionModesEnabled: config.supportsModes !== 'no',
+    isSessionModeAllowed: canUseAgentModes
+      ? (modeId, version) => modeId === options.initialSessionModeId
+        || (canUseAgentModes(version) && resolveAcpAgentModeId(agentId, modeId) !== null)
+      : undefined,
+    projectPlanReview: options.projectPlanReview,
     initialSessionModeId: options.initialSessionModeId,
     mcpServers: config.mcpServers === 'drop' ? undefined : options.mcpServers,
     permissionHandler: options.permissionHandler,

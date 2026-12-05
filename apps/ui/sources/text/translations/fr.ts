@@ -7183,6 +7183,7 @@ export const fr: TranslationStructure = {
             stoppedCommandLabel: 'Commande arrêtée',
         },
         bashView: {
+            cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
             backgroundNotice: 'Envoyé en arrière-plan — cette étape n’attend pas sa fin.',
             commandDiffTitle: 'Commande brute',
             commandDiffHint: 'L’aperçu de la commande masque un court préfixe de nettoyage d’environnement pour rester lisible. La commande brute complète est affichée ci-dessous.',
@@ -7335,9 +7336,6 @@ export const fr: TranslationStructure = {
             switchMode: 'Changer de mode',
             taskOutput: 'Sortie de la tâche',
             taskStop: 'Arrêter la tâche',
-        },
-        geminiExecute: {
-            cwd: ({ cwd }: { cwd: string }) => `📁 ${cwd}`,
         },
         askUserQuestion: {
             submit: 'Envoyer la réponse',
