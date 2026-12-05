@@ -14,6 +14,8 @@ export type AgentInputSendOptions = Readonly<{
     afterSend?: NewSessionAfterSendMode;
     structuredInputMetaOverrides?: Record<string, unknown>;
     inputTextOverride?: string;
+    /** Recovery submits historical text without consuming the current composer document. */
+    preserveDraft?: boolean;
     resetStart?: PendingResetStartBindingV1;
     sessionMessage?: SessionComposerMessageIntent;
     permissionRedirect?: readonly PermissionRedirectTarget[];

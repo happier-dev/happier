@@ -22,7 +22,7 @@ import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcq
 import { teamCredentialReconnectPresentation } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
 import { formatMoment } from '@/utils/datetime/formatMoment';
-import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { createProviderErrorV1, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 import type { PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { describeAgentReadinessCause } from '@/components/sessions/model/sessionReadinessPresentation';
@@ -469,6 +469,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     technicalLines: readonly Readonly<{ key: string; label: string; value: string }>[];
     reset: string | null;
     recovery: string | null;
+    recoveryAction: 'choose_model' | null;
     providerFailure?: Readonly<{ sourceLabel: string; recovery: ProviderConnectionReviewRecovery }>;
 }> {
     const resetAtMs = issue?.usageLimit?.resetAtMs;
@@ -498,7 +499,16 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
                 displayNameMode: binding.displaySnapshot.connectionDisplayNameMode }).sourceLabel,
             recovery: { action: 'review_connection', connectionId: binding.connectionId } satisfies ProviderConnectionReviewRecovery,
         } : null;
+    const providerCode = ProviderErrorCodeV1Schema.safeParse(issue?.code);
+    const nestedProviderCode = ProviderErrorCodeV1Schema.safeParse(`provider_${issue?.failureCause?.providerErrorCode}`);
+    const providerRecovery = providerCode.success ? createProviderErrorV1(providerCode.data).action
+        : nestedProviderCode.success ? createProviderErrorV1(nestedProviderCode.data).action : null;
+    const recoveryAction = providerRecovery === 'choose_model'
+        || (issue?.usageLimit?.limitCategory === 'plan_invalid' && issue.usageLimit.quotaScope === 'model')
+        || issue?.teamCredential?.reasonCode === 'access_removed'
+        ? 'choose_model' as const : null;
     return {
+        recoveryAction,
         ...(providerFailure ? { providerFailure } : {}),
         summary,
         unexplained: summary === t('errors.agentStoppedWithError'),

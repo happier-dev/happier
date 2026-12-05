@@ -62,13 +62,16 @@ describe('MessageView runtime failure rows', () => {
         ['opencode_provider_session_error', 'model_not_found'],
         ['codex_request_failed', 'permission_denied'],
         ['agent_session_error', 'permission_denied'],
+        ['codex_app_server_turn_failed', 'plan_invalid'],
+        ['team_credential', 'access_removed'],
     ])('recovers the committed input for %s only on an explicit action', async (code, providerErrorCode) => {
         const { MessageView } = await import('./MessageView');
         const { registerSessionComposerPresentationTarget } = await import('../presentation/sessionComposerPresentationTargets');
         const { SESSION_MODEL_PICKER_CHIP_KEY } = await import('../presentation/useSessionModelPickerEntry');
         const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
         const issue = { v: 1, scope: 'primary_session', status: 'failed', code, source: 'agent_session_error',
-            occurredAt: 1_000, failureCause: { phase: 'turn', failureReason: 'unknown', providerErrorCode } } as const;
+            occurredAt: 1_000, ...(providerErrorCode === 'plan_invalid' ? { usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'model', recoverability: 'manual', limitCategory: 'plan_invalid' } } : {}),
+            ...(providerErrorCode === 'access_removed' ? { source: 'team_credential', teamCredential: { v: 1, resourceId: 'removed', reasonCode: 'access_removed' } } : {}), failureCause: { phase: 'turn', failureReason: 'unknown', providerErrorCode } } as const;
         const failure = projectPersistedRows([{ id: 'failure', data: { type: 'message', message: 'Provider failed' },
             meta: { source: 'runtime', runtimeIssueV1: issue } }])[0]!;
         const input: Message = { kind: 'user-text', id: 'committed', seq: 1, localId: 'original', createdAt: 1,
@@ -83,15 +86,16 @@ describe('MessageView runtime failure rows', () => {
         const submitted: string[] = [];
         const openActionChip = vi.fn(() => true);
         const unregister = registerSessionComposerPresentationTarget({ serverId: 'home-a', sessionId: 's1' }, {
+            readSnapshot: () => ({ revision: 0, ref: { kind: 'session', sessionId: 's1' }, text: draft, references: [], attachments: [], layout: 'wrap', capabilities: { text: true, references: true, attachments: true, submit: true }, state: { focused: false, editable: true, submittable: true, submitting: false, running: false } }),
             readRevision: () => 0, replace: text => { draft = text; return 1; },
             // The mounted input is the UI boundary; its real submission owner is unchanged.
-            submitDraft: async () => { submitted.push(draft); draft = ''; return { ok: true, result: {} }; },
+            submitDraft: async options => { submitted.push(options?.inputTextOverride ?? draft); if (!options?.preserveDraft) draft = ''; return { ok: true, result: {} }; },
             openActionChip, hasActionChip: key => key === SESSION_MODEL_PICKER_CHIP_KEY,
         });
         try {
             const screen = await renderScreen(<MessageView message={failure} metadata={null} sessionId="s1" serverId="home-a" />, source);
             expect(draft).toBe('');
-            const modelNotFound = providerErrorCode === 'model_not_found';
+            const modelNotFound = ['model_not_found', 'plan_invalid', 'access_removed'].includes(providerErrorCode);
             const changeModel = screen.findAllByType(RoundButton).find(button => button.props.testID === 'transcript-turn-failure-change-model');
             expect(changeModel?.props.display).toBe(modelNotFound ? 'default' : undefined);
             expect(screen.findAllByType(RoundButton).find(button => button.props.testID === 'transcript-turn-failure-retry')?.props.display).toBe(modelNotFound ? 'secondary' : 'default');
@@ -99,12 +103,20 @@ describe('MessageView runtime failure rows', () => {
                 await screen.pressByTestIdAsync('transcript-turn-failure-change-model');
                 expect(openActionChip).toHaveBeenCalledWith(SESSION_MODEL_PICKER_CHIP_KEY, undefined);
             }
+            draft = 'Also mention the CLI flag rename.';
+            await screen.pressByTestIdAsync('transcript-turn-failure-retry');
+            expect(draft).toBe('Also mention the CLI flag rename.');
+            submitted.length = 0;
             await screen.pressByTestIdAsync('transcript-turn-failure-edit');
-            expect(draft).toBe(input.text);
+            expect(draft).toBe('Also mention the CLI flag rename.\n' + input.text);
             await screen.pressByTestIdAsync('transcript-turn-failure-retry');
             expect(submitted).toEqual([input.text]);
-            expect(draft).toBe('');
+            expect(draft).toBe('Also mention the CLI flag rename.\n' + input.text);
             expect(screen.findByTestId('transcript-event-runtime-issue')).not.toBeNull();
+            const historical = await renderScreen(<MessageView message={failure} metadata={null} sessionId="s1" serverId="home-a" />, { ...source, useSessionTurns: () => [...source.useSessionTurns(), { ...source.useSessionTurns()[0]!, turnId: 'newer', updatedAt: 2_000, lastRuntimeIssue: { ...issue, occurredAt: 2_000 } }] });
+            expect(historical.findByTestId('transcript-turn-failure-retry')).toBeNull();
+            expect(historical.findByTestId('transcript-turn-failure-change-model')).toBeNull();
+            expect(historical.findByTestId('transcript-turn-failure-edit')).not.toBeNull();
         } finally { await act(() => unregister()); }
     });
     afterEach(async () => {
@@ -145,6 +157,20 @@ describe('MessageView runtime failure rows', () => {
         expect(screen.getTextContent()).not.toContain('codex turn failed:');
     });
 
+    it('offers a failure\'s verification link as a labelled action under the notice', async () => {
+        const { MessageView } = await import('./MessageView');
+        const url = 'https://accounts.google.com/signin/continue?plt=x';
+        const preview = 'Account verification required';
+        const messages = projectPersistedRows([{ id: 'verify-failure', data: { type: 'message', message: preview },
+            meta: { source: 'runtime', runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed',
+                code: 'acp_turn_failed', source: 'agent_status_error', occurredAt: 1_000, sanitizedPreview: preview,
+                usageLimit: { v: 1, quotaScope: 'account', recoverability: 'wait', resetAtMs: null, retryAfterMs: null,
+                    action: { kind: 'open_url', labelKey: 'verify_account', url } } } } }]);
+        const screen = await renderScreen(<MessageView message={messages[0]!} metadata={null} sessionId="s1" />);
+        expect(screen.findByTestId('transcript-event-runtime-issue')).not.toBeNull();
+        expect(screen.findByTestId('transcriptEvent.openUrlAction')?.props.accessibilityLabel).toBe('message.eventActionVerifyAccount');
+    });
+
     it('renders a persisted turn failure as an error event row, not as assistant prose', async () => {
         const { MessageView } = await import('./MessageView');
         const messages = projectPersistedRows([
@@ -181,10 +207,12 @@ describe('MessageView runtime failure rows', () => {
         expect(screen.getTextContent()).toContain('session.transcriptFailureRepeated');
         expect(screen.findHostByTestId('transcript-event-runtime-issue-details-code')).toBeNull();
         await screen.pressByTestIdAsync('transcript-event-runtime-issue-details-toggle');
-        const details = screen.findHostByTestId('transcript-event-runtime-issue-details-code');
+        const details = screen.findHostByTestId('transcript-event-runtime-issue-details-toggle.body');
         expect(details).not.toBeNull();
+        expect(screen.getTextContent()).toContain('common.error');
+        expect(screen.getTextContent()).toContain('approvals.failureTechnicalLabels.phase');
         expect(screen.getTextContent()).toContain('agent_session_error');
-        expect(screen.getTextContent()).toContain('session.startFailure.requestId');
+        expect(screen.getTextContent()).toContain('approvals.failureTechnicalLabels.requestId');
         expect(screen.getTextContent()).toContain('initiator');
         expect(screen.getTextContent()).toContain('local_http_head');
     });

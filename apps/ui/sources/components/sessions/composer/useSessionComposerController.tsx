@@ -7292,6 +7292,9 @@ export function useSessionComposerController({
                         // Capture all semantic fields before an asynchronous send-choice prompt.
                         // The canonical draft owner later clears only this exact value/revision snapshot.
                         const semanticDraftSnapshot = captureComposerSemanticDraftCurrentnessSnapshot();
+                        const clearSubmittedDraft = (options?: Parameters<typeof clearSemanticDraftValuesAfterOutboundHandoff>[1]): ComposerSemanticDraftClearResult =>
+                            sendIntent?.preserveDraft ? { clearedFieldIds: [], textCleared: false }
+                                : clearSemanticDraftValuesAfterOutboundHandoff(semanticDraftSnapshot, options);
                         const submittedAttachmentDrafts = await attachmentDraftManager.prepareDraftsForSubmit();
                         if (submittedAttachmentDrafts.length > 0 && !attachmentsUploadsAvailable) {
                             Modal.alert(t('common.error'), describeUploadFailure(
@@ -7341,7 +7344,7 @@ export function useSessionComposerController({
                                         applySavedScmDiffSummaryResult(entry.key, response.result);
                                     }
                                 }
-                                clearSemanticDraftValuesAfterOutboundHandoff(semanticDraftSnapshot);
+                                clearSubmittedDraft();
                                 trackMessageSent();
                                 requestMountedTranscriptFollow();
                             } finally {
@@ -7539,7 +7542,7 @@ export function useSessionComposerController({
                                     },
                                     clearAcceptedSnapshot: (acceptedSnapshot) => {
                                         if (!acceptedOutboundAccountLifetime.isCurrent()) return false;
-                                        const cleared = clearSemanticDraftValuesAfterOutboundHandoff(semanticDraftSnapshot, {
+                                        const cleared = clearSubmittedDraft({
                                             repositoryFieldIds: sessionMessaging.kind !== 'post_update' && submittedPermissionMode !== null
                                                 ? ['extensions.happier.nextPromptPermissionModeV1'] : [],
                                         });
@@ -7793,7 +7796,7 @@ export function useSessionComposerController({
                             // wake and provider delivery continue through their canonical session/Pending
                             // projections and must not keep the submit button in a local sending state.
                             if (composerPresentationMountedRef.current) setIsComposerSending(false);
-                            const clearResult = clearSemanticDraftValuesAfterOutboundHandoff(semanticDraftSnapshot);
+                            const clearResult = clearSubmittedDraft();
                             semanticDraftFieldsClearedAtHandoff = clearResult.clearedFieldIds;
                             didClearTextAtOutboundHandoff = clearResult.textCleared;
                             if (composerPresentationMountedRef.current && clearResult.textCleared) {

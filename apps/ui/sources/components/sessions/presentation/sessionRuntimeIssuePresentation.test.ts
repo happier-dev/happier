@@ -85,6 +85,19 @@ async function useLanguage(language: string): Promise<void> {
     setPreferredLanguageFromSettings(language);
 }
 
+describe('model recovery', () => {
+    it.each([
+        { code: 'provider_model_not_found' },
+        { code: 'codex_app_server_turn_failed', usageLimit: { v: 1 as const, quotaScope: 'model' as const, limitCategory: 'plan_invalid' as const, recoverability: 'manual' as const, resetAtMs: null, retryAfterMs: null } },
+        { code: 'team_credential', source: 'team_credential' as const, teamCredential: { v: 1 as const, resourceId: 'removed', reasonCode: 'access_removed' as const } },
+    ])('offers the model picker for $code', shape => {
+        expect(presentSessionRuntimeIssue({ v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', occurredAt: 1000, ...shape }).recoveryAction).toBe('choose_model');
+    });
+    it('does not turn an account plan refusal into a model repair', () => {
+        expect(presentSessionRuntimeIssue({ v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', code: 'codex_app_server_turn_failed', occurredAt: 1000, usageLimit: { v: 1, quotaScope: 'account', limitCategory: 'plan_invalid', recoverability: 'manual', resetAtMs: null, retryAfterMs: null } }).recoveryAction).toBeNull();
+    });
+});
+
 describe('closed startup-failure recovery copy', () => {
     it('retains the captured OpenCode turn cause and redacts its diagnostic text in both details projections', () => {
         // QUEUE-REPLAY-14-1203/row19-signed-history-28d.jsonl: accepted input, provider 404.

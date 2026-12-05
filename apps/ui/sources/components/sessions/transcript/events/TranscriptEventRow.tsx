@@ -762,7 +762,7 @@ export function TranscriptFailureNotice(props: Readonly<{
     issue: SessionRuntimeIssueV1 | null;
     recovery?: React.ReactNode;
 }>) {
-    const details = props.issue ? presentSessionRuntimeIssue(props.issue).details : null;
+    const technicalLines = props.issue ? presentSessionRuntimeIssue(props.issue).technicalLines : [];
     return (
         <View style={styles.container}>
             <HappierBodyEdgeContext.Provider value>
@@ -773,9 +773,11 @@ export function TranscriptFailureNotice(props: Readonly<{
                     title={props.text}
                     titleContent={props.findSourceRanges?.length
                         ? <FindHighlightedText text={props.text} ranges={props.findSourceRanges} selectable /> : undefined}
-                    diagnosticCode={details}
                 />
             </HappierBodyEdgeContext.Provider>
+            {technicalLines.length ? <View style={styles.failureRecovery}><TechnicalDetailsDisclosure
+                testID="transcript-event-runtime-issue-details-toggle"
+                title={t('approvals.technicalDetails')} lines={technicalLines} /></View> : null}
             {props.recovery ? <View style={styles.failureRecovery}>{props.recovery}</View> : null}
         </View>
     );

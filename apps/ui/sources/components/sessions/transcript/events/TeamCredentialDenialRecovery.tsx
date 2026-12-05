@@ -3,6 +3,8 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
+import { TurnFailureRecovery } from './TurnFailureRecovery';
+import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { useOpenedTeamCredentialDisplayNames } from '@/components/settings/teams/credentials/teamCredentialPrivateLabels';
 import { presentSessionTeamCredentialDenial } from '@/components/sessions/presentation/sessionTeamCredentialDenialPresentation';
 import { useSessionModelPickerEntry } from '@/components/sessions/presentation/useSessionModelPickerEntry';
@@ -51,6 +53,9 @@ export function TeamCredentialDenialRecovery(props: Readonly<{
     // Only a viewer who can change the model is offered the choice; a read-only viewer reads the refusal alone,
     // never a disabled step they cannot take.
     const offered = picker.offered;
+    if (accessRemoved && presentSessionRuntimeIssue(props.issue).recoveryAction === 'choose_model') {
+        return <TurnFailureRecovery issue={props.issue} address={props.address} />;
+    }
     return (
         <View style={styles.footer}>
             <Text variant="meta" selectable style={styles.name}>{credentialName ?? t('teams.credentials.unnamedCredential')}</Text>

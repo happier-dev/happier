@@ -193,7 +193,7 @@ describe('MessageView Team credential denial row', () => {
     } };
     const screen = await renderRow(projectFailure(meta), 'read-only');
     expect(screen.getTextContent()).toMatch(/session\.startFailure\.teamCredentialBinding\.access_removed/i);
-    expect(screen.getTextContent()).toContain('teams.credentials.unnamedCredential');
+    expect(screen.getTextContent()).not.toContain('teams.credentials.unnamedCredential');
     expect(screen.getTextContent()).not.toContain(RESOURCE_ID);
     expect(screen.getTextContent()).not.toContain(CREDENTIAL_NAME);
     expect(catalogReads).not.toHaveBeenCalled();

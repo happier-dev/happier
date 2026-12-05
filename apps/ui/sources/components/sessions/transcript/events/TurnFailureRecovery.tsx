@@ -7,6 +7,8 @@ import { readSessionComposerPresentationTargetAtAddress, requestRegisteredSessio
 import { useSessionModelPickerEntry } from '@/components/sessions/presentation/useSessionModelPickerEntry';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { alertComposerError } from '@/components/sessions/composer/alertComposerFailure';
+import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
@@ -31,29 +33,37 @@ export function TurnFailureRecovery(props: Readonly<{ issue: SessionRuntimeIssue
     const address = props.address;
     const mountedComposer = readSessionComposerPresentationTargetAtAddress(address);
     if (!mountedComposer) return null;
-    const modelNotFound = props.issue.failureCause?.providerErrorCode === 'model_not_found' || props.issue.code === 'provider_model_not_found';
+    const chooseModel = presentSessionRuntimeIssue(props.issue).recoveryAction === 'choose_model';
+    const newestFailedTurn = turns?.reduce<(NonNullable<typeof turns>)[number] | null>((latest, turn) => {
+        if (turn.status !== 'failed') return latest;
+        return !latest || (turn.lastRuntimeIssue?.occurredAt ?? turn.updatedAt) >= (latest.lastRuntimeIssue?.occurredAt ?? latest.updatedAt)
+            ? turn : latest;
+    }, null);
+    const newest = newestFailedTurn?.lastRuntimeIssue?.occurredAt === props.issue.occurredAt
+        && newestFailedTurn.lastRuntimeIssue.code === props.issue.code;
     const retry = async () => {
         const composer = readSessionComposerPresentationTargetAtAddress(address);
         if (!composer?.submitDraft) return;
-        composer.replace(text, composer.revision);
         try {
             // Same composer Send, including its current model and ordinary submitSessionUserMessage admission.
-            await composer.submitDraft({ inputTextOverride: text });
+            await composer.submitDraft({ inputTextOverride: text, preserveDraft: true });
         } catch (error) { alertComposerError(error); }
     };
     const edit = () => {
         const composer = readSessionComposerPresentationTargetAtAddress(address);
         if (!composer) return;
-        composer.replace(text, composer.revision);
+        const snapshot = composer.readSnapshot?.();
+        if (!snapshot) return;
+        composer.replace(snapshot.text ? `${snapshot.text}\n${text}` : text, snapshot.revision);
         requestRegisteredSessionComposerFocus(address);
     };
     return <View style={styles.actions}>
-        {modelNotFound && picker.offered ? <RoundButton testID="transcript-turn-failure-change-model" size="small" display="default"
+        {newest && chooseModel && picker.offered ? <RoundButton testID="transcript-turn-failure-change-model" size="small" display="default"
             title={t('session.providerBinding.chooseModelAction')} onPress={picker.open} /> : null}
-        {mountedComposer.submitDraft ? <RoundButton testID="transcript-turn-failure-retry" size="small" display={modelNotFound ? 'secondary' : 'default'}
+        {newest && mountedComposer.submitDraft ? <RoundButton testID="transcript-turn-failure-retry" size="small" display={chooseModel ? 'secondary' : 'default'}
             title={t('session.startFailure.sendAgain')} action={retry} /> : null}
-        <RoundButton testID="transcript-turn-failure-edit" size="small" display="secondary"
-            title={t('session.startFailure.editAndResend')} onPress={edit} />
+        <TextLinkButton testID="transcript-turn-failure-edit"
+            label={t('session.startFailure.editAndResend')} onPress={edit} />
     </View>;
 }
 
