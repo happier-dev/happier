@@ -4,6 +4,7 @@ import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from "@happier-dev/protocol";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { hostedVoiceBridgeTestEnv } from "@/app/api/routes/voice/hostedVoiceBridge.testkit";
+import { readHostedVoiceQuota } from "@/app/voice/hostedVoiceQuota";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -121,6 +122,14 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         expect(admitted).toMatchObject({ ok: true, allowance: { kind: "limited", value: 500_000 } });
         const refused = await inTx(tx => admitHostedAnalyticsEventsInTx(tx, { teamId: team.id }, 500_000, 1, cloudEnv));
         expect(refused).toMatchObject({ ok: false, error: "hosted_analytics_events_limit" });
+    });
+
+    it("bounds Cloud Voice sessions when no operator session setting is supplied", async () => {
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`,
+            plan: "pro", planSource: "manual" }, select: { id: true } });
+        const cloudEnv = { ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: "cloud", VOICE_MAX_SESSION_SECONDS: undefined };
+        const quota = await inTx(tx => readHostedVoiceQuota(tx, account.id, cloudEnv, new Date()));
+        expect(quota).toMatchObject({ ok: true, maxSessionSeconds: 1_200 });
     });
 
     afterEach(() => {

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from './b2';
 
@@ -73,6 +74,7 @@ export async function eraseBackupVaultForAccount(accountId: string, env: NodeJS.
 /** Claim destructive cleanup before contacting B2; a renewal must wait until it finishes. */
 export async function eraseExpiredBackupVaultForAccount(accountId: string, env: NodeJS.ProcessEnv,
     now = new Date()): Promise<boolean | null> {
+    const claimId = randomUUID();
     const claimed = await inTx(async tx => {
         const [lapse, active] = await Promise.all([
             tx.simpleCache.findUnique({ where: { key: lapseKey(accountId) }, select: { value: true } }),
@@ -82,8 +84,9 @@ export async function eraseExpiredBackupVaultForAccount(accountId: string, env: 
         const lapsedAt = new Date(lapse.value).getTime();
         if (!Number.isFinite(lapsedAt) || now.getTime() < lapsedAt + GRACE_MS) return false;
         const key = deletingKey(accountId);
-        await tx.simpleCache.upsert({ where: { key }, create: { key, value: '1' }, update: {} });
-        return true;
+        const claim = await tx.simpleCache.upsert({ where: { key }, create: { key, value: claimId },
+            update: {}, select: { value: true } });
+        return claim.value === claimId;
     }, { isolationLevel: 'Serializable' });
     if (!claimed) return null;
     let erased = false;
@@ -91,7 +94,7 @@ export async function eraseExpiredBackupVaultForAccount(accountId: string, env: 
         erased = await eraseBackupVaultForAccount(accountId, env);
         return erased;
     } finally {
-        if (!erased) await inTx(tx => tx.simpleCache.deleteMany({ where: { key: deletingKey(accountId) } }));
+        if (!erased) await inTx(tx => tx.simpleCache.deleteMany({ where: { key: deletingKey(accountId), value: claimId } }));
     }
 }
 

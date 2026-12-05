@@ -438,6 +438,40 @@ describe('Backup Vault B2 admission', () => {
         expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.deleting.v1:${accountId}` } })).toBeNull();
     });
 
+    it('keeps a cleanup claim exclusive until its B2 attempt finishes', async () => {
+        await markBackupVaultAttached(accountId);
+        await db.simpleCache.create({ data: { key: `backup-vault.lapsed-at.v1:${accountId}`,
+            value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
+        let releaseFirst!: () => void;
+        const firstRelease = new Promise<void>(resolve => { releaseFirst = resolve; });
+        let firstEntered!: () => void;
+        const entered = new Promise<void>(resolve => { firstEntered = resolve; });
+        let authorizations = 0;
+        vi.stubGlobal('fetch', vi.fn<typeof fetch>(async input => {
+            const path = new URL(String(input)).pathname;
+            if (!path.endsWith('/b2_authorize_account')) throw new Error(`unexpected B2 operation: ${path}`);
+            if (++authorizations === 1) { firstEntered(); await firstRelease; }
+            return new Response('{}', { status: 503 });
+        }));
+        const first = eraseExpiredBackupVaultForAccount(accountId, process.env);
+        await entered;
+        const polar: PolarClient = { listSubscriptionsForRef: async () => [{ id: 'renewed-vault', product_id: productId,
+            status: 'active', recurring_interval: 'month', units: 1 }], listOrdersForRef: async () => [] };
+        let secondResult: boolean | null;
+        try {
+            secondResult = await eraseExpiredBackupVaultForAccount(accountId, process.env);
+            expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.deleting.v1:${accountId}` } })).not.toBeNull();
+            await expect(reconcileBillingForRef(accountId, { env: process.env, polar }))
+                .rejects.toThrow('backup_vault_cleanup_in_progress');
+        } finally {
+            releaseFirst();
+            expect(await first).toBe(false);
+        }
+        expect(secondResult).toBeNull();
+        await reconcileBillingForRef(accountId, { env: process.env, polar });
+        expect(await db.simpleCache.findUnique({ where: { key: `billing.polar-backup-vault.v1:${accountId}` } })).not.toBeNull();
+    });
+
     it('does not strand a newly minted key when cancellation finishes during issuance', async () => {
         await inTx(tx => writeVerifiedAccountBackupVaultInTx(tx, accountId, {
             productId, tierId: 'vault_100gb', storageBytes: 100 * GB,
