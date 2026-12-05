@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { PLANET_MOMENT_TIMINGS } from '@happier-dev/brand/planet';
 import { createLoadingMarkScene, glyphFrame, loadingMarkBreathS, loadingMarkDecodeS, planetGlyphLayer } from '@happier-dev/brand/glyph-scene';
 import { horizonPlanetGeometry } from '@happier-dev/brand/planet-placement';
+import { darkTheme, lightTheme } from '@/theme';
 import {
+  loadingMarkColour,
+  loadingMarkInk,
   loadingMarkLayers,
   loadingMarkOrigin,
   loadingMarkPhase,
@@ -194,5 +197,44 @@ describe('Loading planet timeline', () => {
     expect(frames.find(({ phase }) => phase.kind === 'landed')!.t).toBeLessThan(
       ready + 0.14 + 2 * FRAME,
     );
+  });
+
+  it('loads grey and takes the brand\'s colour across the existing resolve window on ready, then travels in colour', () => {
+    const ready = 2;
+    const frames = play(ready, { reducedMotion: false, toPlanet: true });
+    const colourOf = (phase: LoadingMarkPhase) => (phase.kind === 'assembly' ? phase.colour : null);
+    expect(frames.filter(({ t, phase }) => t < ready && phase.kind === 'assembly').every(({ phase }) => colourOf(phase) === 0)).toBe(true);
+    const resolving = frames.filter(({ t, phase }) => t >= ready && phase.kind === 'assembly');
+    expect(resolving.length).toBeGreaterThan(20);
+    resolving.forEach(({ t, phase }, i) => {
+      expect(colourOf(phase)).toBeCloseTo(loadingMarkColour(t - ready), 6);
+      if (i > 0) expect(colourOf(phase)!).toBeGreaterThan(colourOf(resolving[i - 1]!.phase)!);
+    });
+    // No added time: the colour fills the resolve window and the travel starts when it always did.
+    expect(colourOf(resolving.at(-1)!.phase)!).toBeGreaterThan(0.95);
+    expect(frames.find(({ phase }) => phase.kind === 'travel')!.t).toBeCloseTo(ready + L4.RESOLVE, 1);
+    expect(loadingMarkColour(L4.RESOLVE)).toBe(1);
+    // The layers carry the tone in the theme's ink; the travel opens Home's own colour layer.
+    const ink = loadingMarkInk(darkTheme)!;
+    const origin = loadingMarkOrigin(pane);
+    const target = { kind: 'planet', pane, layer: planetGlyphLayer({ geometry: horizonPlanetGeometry(pane, { phone: false }), digits: true }) } as const;
+    const middle = resolving[Math.floor(resolving.length / 2)]!.phase;
+    const layers = loadingMarkLayers(createLoadingMarkScene(), middle, origin, target, ink);
+    expect(layers.every((layer) => 'tone' in layer && layer.tone?.ink === ink && layer.tone.colour === colourOf(middle))).toBe(true);
+    const travel = frames.find(({ phase }) => phase.kind === 'travel')!.phase;
+    expect(loadingMarkLayers(createLoadingMarkScene(), travel, origin, target, ink).some((layer) => 'tone' in layer && layer.tone)).toBe(false);
+  });
+
+  it('stays grey under reduced motion and when Home shows no planet the colour fills in before the cross-fade', () => {
+    expect(play(2, { reducedMotion: true, toPlanet: true }).every(({ phase }) => phase.kind !== 'assembly' || phase.colour === 0)).toBe(true);
+    const welcome = play(1, { reducedMotion: false, toPlanet: false }).filter(({ t, phase }) => t >= 1 + L4.RESOLVE && phase.kind === 'assembly');
+    expect(welcome.length).toBeGreaterThan(0);
+    expect(welcome.every(({ phase }) => phase.kind === 'assembly' && phase.colour === 1)).toBe(true);
+  });
+
+  it('draws the grey from the theme\'s own ink roles', () => {
+    expect(loadingMarkInk(lightTheme)).toEqual({ primary: [34, 34, 34], secondary: [88, 88, 93], tertiary: [108, 108, 112], canvas: [245, 245, 245] });
+    expect(loadingMarkInk(darkTheme)?.primary).toEqual([239, 239, 239]);
+    expect(loadingMarkInk(darkTheme)).toBe(loadingMarkInk(darkTheme));
   });
 });

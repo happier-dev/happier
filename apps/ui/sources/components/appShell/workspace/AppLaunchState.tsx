@@ -4,6 +4,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { createLoadingMarkScene, loadingMarkSize } from '@happier-dev/brand/glyph-scene';
 
 import type { GlyphMotion, GlyphSurfaceProps } from '@/components/atmosphere/glyph/glyphSurfaceTypes';
+import { loadingMarkColour, loadingMarkInk } from '@/components/atmosphere/moments/planetMomentTimeline';
+import type { LoadingMarkInk } from '@happier-dev/brand/glyph-scene';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { STILL_WAITING_AFTER_MS } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useSurfaceStateElapsedSeconds } from '@/components/ui/surfaces/useSurfaceStateElapsedSeconds';
@@ -43,21 +45,24 @@ export const AppLaunchState = React.memo(function AppLaunchState(
  * The Loading mark: live (breathing, digits gathering) unless reduced motion keeps its Still frame. The web curtain
  * (`whenStillWaiting`) starts on its Still frame, because the page is loading and rendering the app behind it and a
  * mark redrawn every frame takes the main thread from that work; it goes live only once the launch is still waiting.
+ * It is grey in the theme's ink while loading; as the curtain leaves, the brand's colour flows into it over the leave.
  */
-function LaunchMark({ whenStillWaiting = false }: Readonly<{ whenStillWaiting?: boolean }>) {
+function LaunchMark({ whenStillWaiting = false, leaving = false }: Readonly<{ whenStillWaiting?: boolean; leaving?: boolean }>) {
   const { theme } = useUnistyles();
   const colourScheme = theme.dark ? 'dark' : 'light';
+  const ink = loadingMarkInk(theme);
   if (useReducedMotionPreference()) return <StillMark theme={colourScheme} />;
-  return whenStillWaiting ? <StillWaitingLiveMark theme={colourScheme} /> : <LiveMark theme={colourScheme} live />;
+  return whenStillWaiting ? <StillWaitingLiveMark theme={colourScheme} ink={ink} leaving={leaving} />
+    : <LiveMark theme={colourScheme} ink={ink} leaving={leaving} live />;
 }
 
 /**
  * A launch that outlasts the app's one "still waiting" point (the surface states' own) shows it is alive: the mark
  * starts moving. A leaf, so the wait clock rerenders only the mark.
  */
-function StillWaitingLiveMark({ theme }: Readonly<{ theme: 'light' | 'dark' }>) {
+function StillWaitingLiveMark(props: Readonly<{ theme: 'light' | 'dark'; ink: LoadingMarkInk | undefined; leaving: boolean }>) {
   const stillWaiting = useSurfaceStateElapsedSeconds() >= STILL_WAITING_AFTER_MS / 1_000;
-  return <LiveMark theme={theme} live={stillWaiting} />;
+  return <LiveMark {...props} live={stillWaiting} />;
 }
 
 /** The native splash's poster is this frame: once it is on screen the splash fades and the mark carries on. */
@@ -96,7 +101,7 @@ function CurtainLayer({ leaving }: Readonly<{ leaving: boolean }>) {
   return (
     <View ref={layer} testID="launch-curtain" style={styles.curtain} pointerEvents="none"
       aria-hidden importantForAccessibility="no-hide-descendants" {...{ inert: true }}>
-      <LaunchMark whenStillWaiting />
+      <LaunchMark whenStillWaiting leaving={leaving} />
     </View>
   );
 }
@@ -128,7 +133,9 @@ const loadGlyphSurface = () => Platform.OS === 'web'
  * The live Loading mark, over its Still frame until it has painted. Its renderer loads once it is `live`; its scene
  * starts from the Still frame's moment, so the swap keeps the frame whenever it happens.
  */
-function LiveMark({ theme, live }: Readonly<{ theme: 'light' | 'dark'; live: boolean }>) {
+function LiveMark({ theme, ink, leaving, live }: Readonly<{
+  theme: 'light' | 'dark'; ink: LoadingMarkInk | undefined; leaving: boolean; live: boolean;
+}>) {
   const [surface, setSurface] = React.useState<React.ComponentType<GlyphSurfaceProps> | null>(null);
   const [ready, setReady] = React.useState(false);
   React.useEffect(() => {
@@ -139,15 +146,21 @@ function LiveMark({ theme, live }: Readonly<{ theme: 'light' | 'dark'; live: boo
     }, () => {});
     return () => { mounted = false; };
   }, [live]);
+  const leavingRef = React.useRef(leaving);
+  leavingRef.current = leaving;
   const scene = React.useMemo<GlyphSurfaceProps['scene']>(() => {
     const load = createLoadingMarkScene();
+    const leaveS = motionTokens.atmosphere.leaveFadeMs / 1_000;
     let startedAt: number | null = null;
+    let leftAt: number | null = null;
     return (seconds, readiness) => {
-      if (readiness === 'still') return load(0);
+      if (readiness === 'still') return load(0, undefined, 1, undefined, ink && { ink, colour: 0 });
       startedAt ??= seconds;
-      return load(seconds - startedAt);
+      if (leavingRef.current) leftAt ??= seconds;
+      const colour = leftAt === null ? 0 : loadingMarkColour(seconds - leftAt, leaveS);
+      return load(seconds - startedAt, undefined, 1, undefined, ink && { ink, colour });
     };
-  }, []);
+  }, [ink]);
   const motion = React.useMemo<GlyphMotion>(() => ({ kind: 'sequence', continues: () => true }), []);
   const onReady = React.useCallback<NonNullable<GlyphSurfaceProps['onReady']>>((status) => {
     setReady(status === 'ready');

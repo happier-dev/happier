@@ -1,4 +1,5 @@
 import type { GlyphPlanetGeometry } from './planet-placement.mjs';
+import type { PlanetRgb } from './planet.mjs';
 
 export type GlyphInk = readonly [number, number, number, number?];
 export type GlyphRect = Readonly<{ x: number; y: number; width: number; height: number }>;
@@ -6,6 +7,10 @@ export type GlyphPoint = Readonly<{ x: number; y: number }>;
 export type GlyphGrid = Readonly<{ cell: readonly [number, number]; cols: number; rows: number; origin: readonly [number, number] }>;
 export type GlyphInkMap = Readonly<{ rgba: Uint8Array; cols: number; rows: number }>;
 export type PlanetIntensity = 'quiet' | 'calm' | 'full';
+/** The theme's ink roles the grey Loading mark is drawn from (the app passes them in). */
+export type LoadingMarkInk = Readonly<{ primary: PlanetRgb; secondary: PlanetRgb; tertiary: PlanetRgb; canvas: PlanetRgb }>;
+/** A layer's colour: grey in `ink` at 0, the brand's colour at 1 (as without a tone), and between, colour flowing in from its lit side. */
+export type GlyphTone = Readonly<{ ink: LoadingMarkInk; colour: number }>;
 type Timing = Readonly<{ startS?: number; durationS: number }>;
 /** `from: 'centre'` resolves the cells behind a front leaving the centre instead of in scattered order. */
 type AssembleTiming = Timing & Readonly<{ from?: 'centre' }>;
@@ -28,6 +33,7 @@ export type PlanetGlyphOptions = Readonly<{
     soft?: boolean;
     /** How much of the Happier mark the body's outline is: 1 the mark (the Loading mark), 0 or absent the disc. */
     mark?: number;
+    tone?: GlyphTone;
 }>;
 export type MarkGlyphOptions = Readonly<{
     centre: GlyphPoint; size: number; ink: 'sunrise'; retypeS?: number; dissolve?: number; turn?: number; fill?: number;
@@ -46,6 +52,7 @@ export type TravellerGlyphOptions = Readonly<{
     stepMorphProgress?: number;
     /** Each particle fades in as it leaves and out as it arrives. */
     fade?: boolean;
+    tone?: GlyphTone;
 }>;
 export type FrontGlyphOptions = Readonly<{
     shape: 'superellipse' | 'circle' | 'roundRect' | 'horizontal';
@@ -63,6 +70,7 @@ export type FrontGlyphOptions = Readonly<{
     cover?: GlyphInk;
     /** The opening climb's band: a sparse share of cells behind the front, thinning away, across the same height. */
     sparse?: boolean;
+    tone?: GlyphTone;
 }>;
 export type PlanetGlyphLayer = PlanetGlyphOptions & Readonly<{ kind: 'planet'; intensity: PlanetIntensity }>;
 export type MarkGlyphLayer = MarkGlyphOptions & { kind: 'mark' };
@@ -151,10 +159,12 @@ export function loadingGatheringFlight(index: number, cycle: number, origin?: Pi
 /**
  * The Loading mark on its surface's clock: the Happier mark drawn as the glyph planet, breathing while digits gather
  * into it. The first moment is the Still frame (whole mark, no digit in flight); a mark that was not on screen passes
- * `decodeFromS`, the clock time from which it decodes in over `loadingMarkDecodeS`.
+ * `decodeFromS`, the clock time from which it decodes in over `loadingMarkDecodeS`. `tone` greys it in the theme's
+ * ink while loading and carries the brand's colour into it on ready; without one it is the colour mark.
  */
 export function createLoadingMarkScene(): (
     seconds: number, origin?: Pick<GlyphPlanetGeometry, 'cx' | 'cy' | 'R'>, digitOpacity?: number, decodeFromS?: number,
+    tone?: GlyphTone,
 ) => readonly [PlanetGlyphLayer, ...GlyphLayer[]];
 export function frontGlyphLayer(options: FrontGlyphOptions): FrontGlyphLayer;
 /** Pre-positioned cells packed as CSS x, CSS y, atlas index, R, G, B, and opacity. */

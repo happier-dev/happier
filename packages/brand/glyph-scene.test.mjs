@@ -515,3 +515,64 @@ test('the Home field is patchy, gives way around the planet and follows the inte
     for (let k = 3; k < mask.rgba.length; k += 4) { strong += mask.rgba[k]; faint += weak.rgba[k]; }
     assert.ok(Math.abs(faint / strong - 0.3) < 0.03, `strength ratio ${faint / strong}`);
 });
+
+// The theme's ink roles as the app passes them in (primary, secondary and tertiary ink, the launch canvas).
+const loadingInk = {
+    dark: { primary: [239, 239, 239], secondary: [166, 163, 159], tertiary: [142, 138, 134], canvas: [20, 19, 18] },
+    light: { primary: [34, 34, 34], secondary: [88, 88, 93], tertiary: [108, 108, 112], canvas: [245, 245, 245] },
+};
+const chroma = (rgb) => Math.max(...rgb) - Math.min(...rgb);
+const meanOf = (values) => values.reduce((sum, value) => sum + value, 0) / values.length;
+
+test('the Loading mark loads grey in the theme\'s ink, and colour 1 is the brand\'s colour mark byte for byte', async () => {
+    const { createLoadingMarkScene, loadingMarkSize, loadingMarkRadius } = await import('./glyph-scene.mjs');
+    const origin = { cx: loadingMarkSize / 2, cy: loadingMarkSize / 2, R: loadingMarkRadius };
+    for (const theme of ['light', 'dark']) {
+        const ink = loadingInk[theme];
+        for (const seconds of [0, 1.7]) {
+            const scene = createLoadingMarkScene();
+            const grey = loadingDraw(scene(seconds, undefined, 1, undefined, { ink, colour: 0 }), loadingMarkSize, seconds, theme);
+            const sprites = spritesOf(grey, () => true).filter(({ alpha }) => alpha > 0);
+            assert.ok(sprites.length > 200, `${theme}: ${sprites.length} sprites`);
+            // Ink, not colour: glyphs, lattice dots, halo and gathering digits carry no hue beyond the faint-glyph base.
+            assert.ok(meanOf(sprites.map(({ rgb }) => chroma(rgb))) < 6, `${theme} ${seconds}s: mean chroma ${meanOf(sprites.map(({ rgb }) => chroma(rgb)))}`);
+            const body = [];
+            for (let n = 0; n < grey.body.rgba.length; n += 4) if (grey.body.rgba[n + 3] > 0) body.push(chroma(grey.body.rgba.subarray(n, n + 3)));
+            assert.ok(Math.max(...body) <= 8, `${theme}: body wash chroma ${Math.max(...body)}`);
+            const colour = loadingDraw(createLoadingMarkScene()(seconds, undefined, 1, undefined, { ink, colour: 1 }), loadingMarkSize, seconds, theme);
+            assert.deepEqual(colour, loadingDraw(createLoadingMarkScene()(seconds), loadingMarkSize, seconds, theme), `${theme}: colour 1 is the colour mark`);
+        }
+        // On ready the colour flows in from the mark's lit side (warm first): partway, its warm side has more colour than its far side.
+        const partway = loadingDraw(createLoadingMarkScene()(0, undefined, 1, undefined, { ink, colour: 0.3 }), loadingMarkSize, 0, theme);
+        const ramp = spritesOf(partway, isRampInk);
+        const lit = ramp.filter(({ x }) => x < origin.cx - origin.R * 0.4), far = ramp.filter(({ x }) => x > origin.cx + origin.R * 0.4);
+        const litChroma = meanOf(lit.map(({ rgb }) => chroma(rgb))), farChroma = meanOf(far.map(({ rgb }) => chroma(rgb)));
+        assert.ok(litChroma > farChroma + 15, `${theme}: lit side ${litChroma.toFixed(0)} vs far side ${farChroma.toFixed(0)}`);
+    }
+});
+
+test('in light the grey mark\'s body is the primary ink deepened toward black and washed a step more, easing back with colour', async () => {
+    const { createLoadingMarkScene, loadingMarkSize, loadingMarkRadius } = await import('./glyph-scene.mjs');
+    const origin = { cx: loadingMarkSize / 2, cy: loadingMarkSize / 2, R: loadingMarkRadius };
+    const washInside = (frame) => {
+        const [cw, ch] = frame.grid.cell, cells = [];
+        for (let j = 0; j < frame.body.rows; j++) for (let i = 0; i < frame.body.cols; i++) {
+            if (markDepth(origin, (i + 0.5) * cw, (j + 0.5) * ch) < 0.2) continue;
+            const at = (j * frame.body.cols + i) * 4;
+            cells.push({ rgb: [...frame.body.rgba.subarray(at, at + 3)], alpha: frame.body.rgba[at + 3] });
+        }
+        return cells;
+    };
+    const draw = (theme, colour) => washInside(loadingDraw(createLoadingMarkScene()(0, undefined, 1, undefined, colour === undefined ? undefined : { ink: loadingInk[theme], colour }), loadingMarkSize, 0, theme));
+    const light = draw('light', 0);
+    // The light depth the owner chose (+1): primary ink deepened 65% toward black, wash 0.24 (the colour mark's is 0.19).
+    assert.ok(light.every(({ alpha }) => alpha === Math.round(255 * 0.24)), `light grey wash ${[...new Set(light.map(({ alpha }) => alpha))]}`);
+    // Its body ink, at full strength on its lit cells, is the primary ink 65% of the way to black; the planet's shading
+    // carries the page into it toward its far side.
+    assert.equal(Math.min(...light.flatMap(({ rgb }) => rgb)), Math.round(34 * 0.35), 'the deepened primary ink');
+    assert.ok(light.every(({ rgb }) => chroma(rgb) <= 2), 'neutral');
+    assert.ok(draw('light', undefined).every(({ alpha }) => alpha === Math.round(255 * 0.19)), 'the colour mark keeps its wash');
+    assert.ok(draw('dark', 0).every(({ alpha }) => alpha === Math.round(255 * 0.19)), 'dark keeps its wash');
+    const half = meanOf(draw('light', 0.5).map(({ alpha }) => alpha));
+    assert.ok(half < Math.round(255 * 0.24) && half > Math.round(255 * 0.19), `the wash eases back as colour flows in: ${half}`);
+});

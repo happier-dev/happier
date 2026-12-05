@@ -6,7 +6,8 @@ import { renderScreen } from '@/dev/testkit';
 import { horizonPlanetGeometry } from '@happier-dev/brand/planet-placement';
 import { createLoadingMarkScene, glyphFrame, planetGlyphLayer } from '@happier-dev/brand/glyph-scene';
 import { useHomeLoadingMoment, type HomePlanetHold } from './homeLoadingMoment';
-import { loadingMarkOrigin, type PlanetMomentTarget } from './planetMomentTimeline';
+import { createThemeFixture } from '@/dev/testkit';
+import { loadingMarkInk, loadingMarkOrigin, type PlanetMomentTarget } from './planetMomentTimeline';
 
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } =
@@ -179,9 +180,10 @@ describe('Home loading moment', () => {
     );
     await frames(1000);
     expect(screen.findByTestId('loading-planet.assembly')).not.toBeNull();
-    // One whole planet at rest: the Still frame, never a planet caught mid-decode.
+    // One whole planet at rest: the Still frame, never a planet caught mid-decode; grey in the theme's ink, no bloom.
+    const ink = loadingMarkInk(createThemeFixture())!;
     const whole = glyphFrame({ view: { w: pane.width, h: pane.height }, dpr: 1, theme: 'dark',
-      layers: createLoadingMarkScene()(0, loadingMarkOrigin(pane)) });
+      layers: createLoadingMarkScene()(0, loadingMarkOrigin(pane), 1, undefined, { ink, colour: 0 }) });
     expect(pixels.body).toEqual(whole.body?.rgba);
     // The reduced-motion resting planet has no changing fact to display while Home connects.
     expect(vi.getTimerCount()).toBe(0);

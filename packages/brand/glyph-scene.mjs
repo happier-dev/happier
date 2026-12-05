@@ -94,12 +94,13 @@ function loadingMarkRadiusAt(origin, since) {
  * it and gather into its edge, one after another, for as long as loading lasts. `seconds` is the surface's own
  * clock. Its first moment is the Still frame (the launch poster, reduced motion): the whole mark at rest, no
  * digit in flight. A mark that was not on screen before passes `decodeFromS`, the clock time at which it
- * decodes in through the shared front over `loadingMarkDecodeS`.
+ * decodes in through the shared front over `loadingMarkDecodeS`. `tone` greys it in the theme's ink while loading
+ * and carries the brand's colour into it on ready; without one it is the colour mark.
  */
 export function createLoadingMarkScene() {
     const particles = new Float32Array(loadingGatheringDigits * 8);
     const gathering = travellerGlyphLayer({ particles, ink: 'sunrise', planet: true, alpha: 0.9, fade: true });
-    return (seconds, origin = loadingMarkOrigin, digitOpacity = 1, decodeFromS) => {
+    return (seconds, origin = loadingMarkOrigin, digitOpacity = 1, decodeFromS, tone) => {
         const start = decodeFromS ?? 0;
         const since = Math.max(0, seconds - start);
         const breath = planetBreathAt(since * PLANET_BREATH_SECONDS / loadingMarkBreathS);
@@ -119,16 +120,17 @@ export function createLoadingMarkScene() {
         }
         const geometry = { ...origin, R, rotate: -1.5, halo: loadingMarkHalo, light: loadingMarkLight, glow: 1 + 0.25 * breath };
         const decoding = decodeFromS !== undefined && since < loadingMarkDecodeS;
-        const planet = planetGlyphLayer({ geometry, mark: 1, digits: false, retypeTimeS: since,
+        const toned = tone ? { tone } : {};
+        const planet = planetGlyphLayer({ geometry, mark: 1, digits: false, retypeTimeS: since, ...toned,
             ...decoding ? { assemble: { startS: start, durationS: loadingMarkDecodeS, from: 'centre' } } : {} });
-        const digits = { ...gathering, presentationTimeS: since, alpha: gathering.alpha * digitOpacity };
+        const digits = { ...gathering, ...toned, presentationTimeS: since, alpha: gathering.alpha * digitOpacity };
         if (!decoding) return [planet, digits];
         const progress = since / loadingMarkDecodeS;
         const reach = R * 1.25;
         const front = frontGlyphLayer({ shape: 'circle', origin: { x: origin.cx, y: origin.cy },
             rect: { x: origin.cx - reach, y: origin.cy - reach, width: reach * 2, height: reach * 2 },
             front: R * assemblyFront(progress), band: R * 0.16, ragged: R * 0.12,
-            alpha: 0.5 * (1 - smooth((progress - 0.55) / 0.45)), ink: 'sunrise', mode: 'decode' });
+            alpha: 0.5 * (1 - smooth((progress - 0.55) / 0.45)), ink: 'sunrise', mode: 'decode', ...toned });
         return [planet, front, digits];
     };
 }
@@ -262,6 +264,60 @@ const markWashLift = { dark: 0.08, light: 0 };
 const haloReach = 1.8;
 const glyphFieldInk = { light: [140, 135, 143], dark: [107, 105, 120] };
 
+// While the app loads, the Loading mark is grey: the Happier mark as the logo prints, drawn from the theme's ink roles
+// (the app passes them in; this package does not know the theme). When the app is ready the brand's colour flows into
+// it (`GlyphTone.colour` 0..1). In light the grey body is the primary ink deepened toward black and washed a step more
+// than the colour mark's, the mirror of dark's lift toward white (`markBodyLift`), so it stands off the paper as far
+// as dark's stands off the night (the owner's light depth, 2026-12-05: body 1.95:1 on the page, glyphs 9.3:1 on it).
+const markGreyLight = { deepen: 0.65, wash: 0.24 };
+/** How far ahead of the far side the lit side takes colour, along the body's run (warm first, blue last). */
+const colourSweep = 0.7;
+const mixRgb = (a, b, k) => [Math.round(mix(a[0], b[0], k)), Math.round(mix(a[1], b[1], k)), Math.round(mix(a[2], b[2], k))];
+const greyPalettes = new WeakMap();
+const tonedPalettes = new WeakMap();
+/** The grey mark's palette: body from primary ink on its lit side; halo, shading rose and rim in ink too. */
+function greyPalette(theme, ink) {
+    let known = greyPalettes.get(ink);
+    if (!known) greyPalettes.set(ink, known = {});
+    if (known[theme]) return known[theme];
+    const { primary, secondary, tertiary, canvas } = ink;
+    const light = theme === 'light';
+    const deep = mixRgb(primary, [0, 0, 0], markGreyLight.deepen);
+    known[theme] = {
+        ...PLANET_PALETTES[theme],
+        background: canvas,
+        body: light ? [[0, deep], [1, deep]] : [[0, primary], [0.45, secondary], [1, mixRgb(tertiary, canvas, 0.35)]],
+        halo: light ? [[0, primary], [0.5, secondary], [1, tertiary]] : [[0, secondary], [0.5, tertiary], [1, mixRgb(tertiary, canvas, 0.45)]],
+        rose: light ? secondary : tertiary,
+        rim: primary,
+        markWash: light ? markGreyLight.wash : markBodyWash,
+    };
+    return known[theme];
+}
+/** A layer's palette for its tone: grey at 0, the brand's own palette at 1, and between, colour flowing in from the lit side. */
+function tonedPalette(theme, tone) {
+    const progress = tone.colour;
+    if (!(progress < 1)) return PLANET_PALETTES[theme];
+    const grey = greyPalette(theme, tone.ink);
+    if (progress <= 0) return grey;
+    const last = tonedPalettes.get(tone.ink);
+    if (last?.theme === theme && last.progress === progress) return last.palette;
+    const colour = PLANET_PALETTES[theme];
+    const at = (position) => smooth(progress * (1 + colourSweep) - position * colourSweep);
+    const resample = (from, to) => Array.from({ length: 25 }, (_, n) => [n / 24, mixRgb(gradient(from, n / 24), gradient(to, n / 24), at(n / 24))]);
+    const palette = {
+        ...colour,
+        background: mixRgb(grey.background, colour.background, smooth(progress)),
+        body: resample(grey.body, colour.body),
+        halo: resample(grey.halo, colour.halo),
+        rose: mixRgb(grey.rose, colour.rose, at(0.5)),
+        rim: mixRgb(grey.rim, colour.rim, at(0)),
+        markWash: mix(grey.markWash, markBodyWash, smooth(progress)),
+    };
+    tonedPalettes.set(tone.ink, { theme, progress, palette });
+    return palette;
+}
+
 /** A cell's glyph ink: dark lifts each colour to full value, light deepens it (the brand's light dot ink). */
 function glyphInk(rgb, theme, background, into) {
     const peak = Math.max(rgb[0], rgb[1], rgb[2]);
@@ -361,7 +417,7 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                 }
                 if (washLift > 0) bodyRgb = bodyRgb.map((channel) => Math.round(mix(channel, 255, washLift)));
                 rgba.set(bodyRgb, n * 4);
-                cells.wash[n] = mix(glyphWash, markBodyWash, mark) * appearance;
+                cells.wash[n] = mix(glyphWash, palette.markWash ?? markBodyWash, mark) * appearance;
             }
             const amount = shade.light * sideLight(sx, sy, distance);
             // A phone cell crossing the circle, or any cell crossing the mark's outline, contains surface and halo
@@ -758,6 +814,7 @@ export function createGlyphFrameSampler() {
         if (capacity > storage.glyph.length) storage = { at: new Uint16Array(capacity * 2), glyph: new Uint8Array(capacity), rgba: new Uint8Array(capacity * 4) };
         const out = { ...storage, ink, dpr, width, height, count: 0, rampCell: null };
         const palette = PLANET_PALETTES[theme];
+        const paletteOf = (layer) => layer.tone ? tonedPalette(theme, layer.tone) : palette;
         let body;
         let field;
         for (const layer of layers) {
@@ -774,11 +831,11 @@ export function createGlyphFrameSampler() {
                     if (rampCell.length < cols * rows) rampCell = new Int32Array(cols * rows);
                     out.rampCell = rampCell.fill(-1, 0, cols * rows);
                 }
-                body = samplePlanet(out, grid, layer, time, theme, palette, previousBody);
+                body = samplePlanet(out, grid, layer, time, theme, paletteOf(layer), previousBody);
             }
             if (layer.kind === 'mark') sampleMark(out, grid, layer, time, theme, palette);
-            if (layer.kind === 'traveller') sampleTravellers(out, grid, layer, layer.presentationTimeS ?? time, theme, palette);
-            if (layer.kind === 'front') sampleFront(out, grid, layer, time, palette);
+            if (layer.kind === 'traveller') sampleTravellers(out, grid, layer, layer.presentationTimeS ?? time, theme, paletteOf(layer));
+            if (layer.kind === 'front') sampleFront(out, grid, layer, time, paletteOf(layer));
         }
         previousBody = body;
         const { count, at, rgba, glyph } = out;

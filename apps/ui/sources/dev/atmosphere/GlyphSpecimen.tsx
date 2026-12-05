@@ -8,7 +8,8 @@ import { createThemeHorizonGlyphSampler, themeHorizonGlyphCell } from '@happier-
 import { PairingQrMomentCanvas } from '@/components/auth/pairing/PairingQrMoment';
 import { GlyphSurface } from '@/components/atmosphere/glyph/GlyphSurface';
 import { sessionRippleLayer } from '@/components/atmosphere/sessionRipple';
-import { loadingMarkLayers, loadingMarkOrigin, loadingMarkPhase } from '@/components/atmosphere/moments/planetMomentTimeline';
+import { loadingMarkInk, loadingMarkLayers, loadingMarkOrigin, loadingMarkPhase } from '@/components/atmosphere/moments/planetMomentTimeline';
+import { darkTheme, lightTheme } from '@/theme';
 import { homeRiseFootFade } from '@/components/atmosphere/homePlanetPlacement';
 
 const pane = { width: 390, height: 520 };
@@ -24,8 +25,8 @@ const scene = [
 ] as const;
 
 export default function GlyphSpecimen() {
-    const { theme, opaque, cycles: requested, moment, at } = useLocalSearchParams<{
-        theme?: string; opaque?: string; cycles?: string; moment?: string; at?: string;
+    const { theme, opaque, cycles: requested, moment, at, colour } = useLocalSearchParams<{
+        theme?: string; opaque?: string; cycles?: string; moment?: string; at?: string; colour?: string;
     }>();
     const dark = theme === 'dark';
     const palette = dark ? 'dark' : 'light';
@@ -44,15 +45,17 @@ export default function GlyphSpecimen() {
         if (moment === 'ripple') return [sessionRippleLayer(options, seconds * 1000, {
             width: pane.width, theme: palette, reducedMotion: false,
         })];
-        // The Loading mark's first live frame, in its own box: the source of the launch posters. `at` samples its breath.
-        if (moment === 'launch') return loadingFrame(at === undefined ? 0 : seconds);
+        // The Loading mark's first live frame, in its own box: the source of the launch posters (grey, as it loads).
+        // `at` samples its breath, `colour` (0..1) its colour on ready.
+        const ink = loadingMarkInk(dark ? darkTheme : lightTheme);
+        if (moment === 'launch') return loadingFrame(at === undefined ? 0 : seconds, undefined, 1, undefined, ink && { ink, colour: Number(colour ?? '0') || 0 });
         if (moment === 'loading') {
             const target = { kind: 'planet', layer: planetGlyphLayer(options), pane } as const;
             const phase = loadingMarkPhase(seconds, seconds < 1 ? null : 1, { reducedMotion: false, toPlanet: true });
-            return loadingMarkLayers(loadingFrame, phase, loadingMarkOrigin(pane), target);
+            return loadingMarkLayers(loadingFrame, phase, loadingMarkOrigin(pane), target, ink);
         }
         return scene;
-    }, [at, dark, loadingFrame, moment, palette, themeFrame]);
+    }, [at, colour, dark, loadingFrame, moment, palette, themeFrame]);
     // Moments sample their layers on the surface clock: draw once at the requested time.
     const motion = React.useMemo(() => {
         const seconds = Number(at ?? '0.5') || 0;

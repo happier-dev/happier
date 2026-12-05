@@ -4,7 +4,16 @@ import {
   planetMomentFrame,
 } from '@happier-dev/brand/planet';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
-import { loadingMarkDecodeS, planetGlyphLayer, type createLoadingMarkScene, type GlyphLayer, type PlanetGlyphLayer } from '@happier-dev/brand/glyph-scene';
+import { themeHorizonInk } from '@/components/settings/appearance/themeHorizonInk';
+import type { Theme } from '@/theme';
+import {
+  loadingMarkDecodeS,
+  planetGlyphLayer,
+  type createLoadingMarkScene,
+  type GlyphLayer,
+  type LoadingMarkInk,
+  type PlanetGlyphLayer,
+} from '@happier-dev/brand/glyph-scene';
 import type { HomePane } from '../homePlanetPlacement';
 
 /**
@@ -30,21 +39,50 @@ export function loadingMarkOrigin(pane: HomePane): PlanetMomentOrigin {
   };
 }
 
+/**
+ * The Loading mark is grey while the app loads, drawn from the theme's ink roles, and takes the brand's colour when
+ * the app is ready. One ink per theme object.
+ */
+const inks = new WeakMap<Theme, LoadingMarkInk | undefined>();
+/** The theme's ink roles for the grey mark; none (the colour mark) when a role is not a colour the mark can draw. */
+export function loadingMarkInk(theme: Theme): LoadingMarkInk | undefined {
+  if (inks.has(theme)) return inks.get(theme);
+  const { text, background } = theme.colors;
+  const [primary, secondary, tertiary, canvas] = [text.primary, text.secondary, text.tertiary, background.canvas].map(themeHorizonInk);
+  const ink = primary && secondary && tertiary && canvas ? { primary, secondary, tertiary, canvas } : undefined;
+  inks.set(theme, ink);
+  return ink;
+}
+
+/**
+ * How much of the brand's colour the Loading mark carries `sinceReadyS` after the app is ready: it flows in across
+ * the hand-off's existing window (the resolve, or the launch curtain's leave), adding no time.
+ */
+export function loadingMarkColour(sinceReadyS: number, windowS: number = L4.RESOLVE): number {
+  return Math.min(1, Math.max(0, sinceReadyS / windowS));
+}
+
 /** What Home shows when Loading resolves: its resting planet or no planet. */
 export type PlanetMomentTarget =
   | Readonly<{ kind: 'planet'; layer: PlanetGlyphLayer; pane: HomePane }>
   | Readonly<{ kind: 'none' }>;
 
-/** The cold-start front reaches Home's exact layer once its travel finishes. */
+/**
+ * The cold-start front reaches Home's exact layer once its travel finishes. With `ink` the centred mark is grey in it
+ * until its colour flows in; the travel opens Home's own colour layer.
+ */
 export function loadingMarkLayers(
   loading: ReturnType<typeof createLoadingMarkScene>,
   phase: LoadingMarkPhase,
   origin: PlanetMomentOrigin,
   target: Extract<PlanetMomentTarget, { kind: 'planet' }> | null,
+  ink?: LoadingMarkInk,
 ): readonly GlyphLayer[] {
   if (phase.kind === 'none') return [];
   if (phase.kind === 'landed') return !phase.fast && target ? [target.layer] : [];
-  if (phase.kind === 'assembly') return loading(phase.seconds, origin, phase.orbitOpacity, phase.decode ? L4.GRACE : undefined);
+  if (phase.kind === 'assembly')
+    return loading(phase.seconds, origin, phase.orbitOpacity, phase.decode ? L4.GRACE : undefined,
+      ink ? { ink, colour: phase.colour } : undefined);
   if (!target) return [];
   const [departing] = loading(phase.seconds, origin, 0, L4.GRACE);
   const from = departing.geometry;
@@ -73,11 +111,15 @@ export function loadingMarkLayers(
 export type LoadingMarkPhase =
   /** The grace: nothing is drawn yet. */
   | Readonly<{ kind: 'none' }>
-  /** The centred mark on the moment's clock: decoding in from the grace (`decode`), then breathing while digits gather into it. */
+  /**
+   * The centred mark on the moment's clock: decoding in from the grace (`decode`), then breathing while digits gather
+   * into it; grey while loading, its `colour` (0..1) flowing in on ready.
+   */
   | Readonly<{
       kind: 'assembly';
       seconds: number;
       decode: boolean;
+      colour: number;
       orbitOpacity: number;
       opacity: number;
       cover: number;
@@ -104,7 +146,8 @@ export function loadingMarkPhase(
     const after = ready === null ? -1 : t - ready;
     if (after >= CROSSFADE_S) return { kind: 'landed', fast: false };
     const opacity = after < 0 ? 1 : 1 - after / CROSSFADE_S;
-    return { kind: 'assembly', seconds: 0, decode: false, orbitOpacity: 1, opacity, cover: opacity };
+    // Reduced motion: the grey Still frame, then the cross-fade to Home's colour; no bloom.
+    return { kind: 'assembly', seconds: 0, decode: false, colour: 0, orbitOpacity: 1, opacity, cover: opacity };
   }
   const seconds = t;
   const settled = ready === null ? null : Math.max(ready, L4.GRACE + loadingMarkDecodeS - L4.RESOLVE);
@@ -115,6 +158,7 @@ export function loadingMarkPhase(
       kind: 'assembly',
       seconds,
       decode: true,
+      colour: loadingMarkColour(after),
       orbitOpacity: options.toPlanet && after > 0 ? 1 - Math.min(1, after / L4.RESOLVE) : 1,
       opacity: 1,
       cover,
@@ -124,7 +168,7 @@ export function loadingMarkPhase(
     // Home shows no planet: the whole mark stays centred and cross-fades away.
     const fade = after - L4.RESOLVE;
     if (fade >= CROSSFADE_S) return { kind: 'landed', fast: false };
-    return { kind: 'assembly', seconds, decode: true, orbitOpacity: 1, opacity: 1 - fade / CROSSFADE_S, cover: 0 };
+    return { kind: 'assembly', seconds, decode: true, colour: loadingMarkColour(after), orbitOpacity: 1, opacity: 1 - fade / CROSSFADE_S, cover: 0 };
   }
   if (frame.rest) return { kind: 'landed', fast: false };
   const startS = settled + L4.RESOLVE;

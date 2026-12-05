@@ -1,12 +1,14 @@
 import * as React from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
+import { useUnistyles } from 'react-native-unistyles';
 import { PLANET_MOMENT_TIMINGS } from '@happier-dev/brand/planet';
 import { createLoadingMarkScene } from '@happier-dev/brand/glyph-scene';
 import { measureInWindow } from '@/components/ui/popover/measure';
 import { GlyphSurface } from '../glyph/GlyphSurface';
 import type { HomePane } from '../homePlanetPlacement';
 import {
+  loadingMarkInk,
   loadingMarkLayers,
   loadingMarkOrigin,
   loadingMarkPhase,
@@ -271,12 +273,14 @@ function HomeLoadingGlyph(props: Readonly<{
     if (ready && phase.current.kind !== 'landed') onStage('resolving', false, still);
   }, [onStage, ready, still]);
   const loadingScene = React.useMemo(createLoadingMarkScene, []);
+  // Grey in the theme's ink while loading; the brand's colour flows in on ready.
+  const ink = loadingMarkInk(useUnistyles().theme);
   const scene = React.useCallback((_seconds: number, readiness?: GlyphSurfaceReadiness) => {
     const visualPhase = readiness === 'still'
       ? loadingMarkPhase(GRACE, null, { reducedMotion: true, toPlanet: target !== null })
       : phase.current;
-    return loadingMarkLayers(loadingScene, visualPhase, props.origin ?? loadingMarkOrigin(pane), target);
-  }, [GRACE, loadingScene, pane, props.origin, target]);
+    return loadingMarkLayers(loadingScene, visualPhase, props.origin ?? loadingMarkOrigin(pane), target, ink);
+  }, [GRACE, ink, loadingScene, pane, props.origin, target]);
   const onFinalPaint = React.useCallback(() => { onStage('landed', false, still); }, [onStage, still]);
   const travel = kind === 'travel' || kind === 'landed';
   const size = travel && target ? target.pane : pane;
