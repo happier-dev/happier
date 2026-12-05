@@ -3824,6 +3824,20 @@ compatibility path do. Owner ruling 2026-10-31 "Voice relay audio encryption".
 
 ## Data encryption key (dataKey variant)
 
+Unreleased 0.3 Protocol derives a 32-byte content root and a separate 32-byte
+Account signing seed from the existing recovery secret. The content root derives
+distinct keys for each SELF envelope purpose, each Account-scoped ciphertext
+kind, and the Account's X-Wing recipient seed. The two initial branches use
+distinct derivation labels `Happier Content Root` and `Happier Account Signing`
+with path `v2`. A 0.2 classical account-link or terminal exchange that exposed
+the recovery secret also exposes keys derived from it.
+
+The fixed DEK suite table allocates tag `00` and 105 bytes for predecessor NaCl
+boxes, tag `01` and 73 bytes for purpose-bound SELF secretboxes, and tag `02`
+and 1169 bytes for recipient OTHER X-Wing draft-11 envelopes. Tag `00` is
+reserved for predecessor reads in the new profile. The existing box format
+below describes the predecessor profile.
+
 ```mermaid
 flowchart LR
     subgraph "Key Wrapping"
