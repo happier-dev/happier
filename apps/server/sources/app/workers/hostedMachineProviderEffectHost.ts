@@ -4,7 +4,6 @@ import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createFetchPluginHttpRuntime, type HttpService } from '@happier-dev/cli-common/plugins/http';
 import { createManagedNativeObservationWait } from '@happier-dev/cli-common/machines/managed/nativeObservationWait';
-import { warn } from '@/utils/logging/log';
 
 type Policy = Readonly<{ allowedOrigins: readonly string[]; allowedHttpsHostSuffixes?: readonly string[];
     allowedMethods: readonly string[] }>;
@@ -42,7 +41,7 @@ export function createManagedMachineProviderEffectContext(input: Policy & Readon
 }
 
 type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonly<{
-    machineProvisioners?: readonly Readonly<{ id: string; actions?: Readonly<{ acquire: string; destroy?: string }>;
+    machineProvisioners?: readonly Readonly<{ id: string; actions?: Readonly<{ acquire: string }>;
         reconciliation?: Readonly<{ action: string }>;
         bootstrapTransport?: Readonly<{ kind: string; exec: string }> }>[] }> }>;
     activateAccount: (api: PluginAccountApi, target?: Readonly<{ artifactId: string; exportName: string }>) => void }>;
@@ -82,32 +81,16 @@ export async function runManagedMachineProviderSandboxProvision(input: Policy & 
         throw new PluginError({ code: 'provider_unavailable' });
     }
     const nativeResource = parsedResource.data;
-    const cleanup = async () => {
-        const destroy = provisioner.actions?.destroy && handlers.get(provisioner.actions.destroy);
-        if (!destroy) throw new PluginError({ code: 'provider_unavailable' });
-        const cleanupContext = createManagedMachineProviderEffectContext({ ...input, signal: new AbortController().signal });
-        const outcome = await destroy({ resource: nativeResource } as never, cleanupContext) as { kind?: string };
-        if (outcome.kind !== 'confirmed') throw new PluginError({ code: 'provider_unavailable' });
-    };
+    const command = 'umask 077; mkdir -p "$HOME/.happier"; test -s "$HOME/.happier/installation-ed25519.pem" || openssl genpkey -algorithm Ed25519 -out "$HOME/.happier/installation-ed25519.pem"; openssl pkey -in "$HOME/.happier/installation-ed25519.pem" -pubout -outform DER | tail -c 32 | base64 | tr "+/" "-_" | tr -d "=\\n"';
+    const executed = await invoke(provisioner.bootstrapTransport.exec, { resource: nativeResource,
+        argv: ['sh', '-c', command], allowWake: false });
+    if (typeof executed.stdoutBase64 !== 'string' || (executed.termination as { observed?: { exitCode?: number } })?.observed?.exitCode !== 0)
+        throw new PluginError({ code: 'provider_unavailable' });
+    let publicKey: Uint8Array;
     try {
-        const command = 'umask 077; mkdir -p "$HOME/.happier"; test -s "$HOME/.happier/installation-ed25519.pem" || openssl genpkey -algorithm Ed25519 -out "$HOME/.happier/installation-ed25519.pem"; openssl pkey -in "$HOME/.happier/installation-ed25519.pem" -pubout -outform DER | tail -c 32 | base64 | tr "+/" "-_" | tr -d "=\\n"';
-        const executed = await invoke(provisioner.bootstrapTransport.exec, { resource: nativeResource,
-            argv: ['sh', '-c', command], allowWake: false });
-        if (typeof executed.stdoutBase64 !== 'string' || (executed.termination as { observed?: { exitCode?: number } })?.observed?.exitCode !== 0)
-            throw new PluginError({ code: 'provider_unavailable' });
-        let publicKey: Uint8Array;
-        try {
-            const encoded = new TextDecoder().decode(decodeBase64(executed.stdoutBase64, 'base64')).trim();
-            publicKey = decodeBase64(encoded, 'base64url');
-            if (publicKey.length !== 32 || encodeBase64(publicKey, 'base64url') !== encoded) throw new Error('Invalid public key');
-        } catch { throw new PluginError({ code: 'provider_unavailable' }); }
-        return { nativeResource, installationPublicKey: publicKey, cleanup };
-    } catch (error) {
-        try { await cleanup(); } catch (cleanupError) {
-            warn({ module: 'hosted-machine-provider-effect-host',
-                cleanupErrorName: cleanupError instanceof Error ? cleanupError.name : 'unknown' },
-            'Could not clean up failed sandbox provision');
-        }
-        throw error;
-    }
+        const encoded = new TextDecoder().decode(decodeBase64(executed.stdoutBase64, 'base64')).trim();
+        publicKey = decodeBase64(encoded, 'base64url');
+        if (publicKey.length !== 32 || encodeBase64(publicKey, 'base64url') !== encoded) throw new Error('Invalid public key');
+    } catch { throw new PluginError({ code: 'provider_unavailable' }); }
+    return { nativeResource, installationPublicKey: publicKey };
 }

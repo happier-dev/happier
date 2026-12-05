@@ -25,9 +25,7 @@ export type HostedPresetSandboxProvisioner = (input: Readonly<{
     job: HostedPresetControllerJobCapability;
     managed: Awaited<ReturnType<typeof admitHostedPresetSandbox>>['machine'];
     signal: AbortSignal;
-}>) => Promise<Omit<Parameters<typeof enrollHostedPresetSandboxInTx>[1], 'job' | 'managedId'> & {
-    cleanup?: () => Promise<void>;
-}>;
+}>) => Promise<Omit<Parameters<typeof enrollHostedPresetSandboxInTx>[1], 'job' | 'managedId'>>;
 
 export function createHostedPresetSandboxProvisioner(options: Readonly<{
     env?: NodeJS.ProcessEnv;
@@ -150,27 +148,18 @@ export function startHostedPresetWorker(options: Readonly<{
                 if (controller.signal.aborted) return;
                 const admitted = await admitHostedPresetSandbox({ job });
                 if (controller.signal.aborted) return;
-                const { cleanup, ...provisioned } = await provisionSandbox({ job, managed: admitted.machine,
+                const provisioned = await provisionSandbox({ job, managed: admitted.machine,
                     signal: controller.signal });
-                try {
-                    if (controller.signal.aborted) throw new ManagedMachineError('admission_unavailable');
-                    await inTx(async tx => {
-                        const enrolled = await enrollHostedPresetSandboxInTx(tx, {
-                            job, managedId: admitted.machine.id, ...provisioned,
-                        });
-                        const binding = await bindHostedPresetSandboxToAutomationRunInTx(tx, {
-                            job, managedId: admitted.machine.id, enrolledMachineId: enrolled.enrolledMachineId,
-                        });
-                        if (!binding.bound) throw new ManagedMachineError('admission_unavailable');
+                if (controller.signal.aborted) return;
+                await inTx(async tx => {
+                    const enrolled = await enrollHostedPresetSandboxInTx(tx, {
+                        job, managedId: admitted.machine.id, ...provisioned,
                     });
-                } catch (error) {
-                    try { await cleanup?.(); } catch (cleanupError) {
-                        warn({ module: 'hosted-preset-worker',
-                            cleanupErrorName: cleanupError instanceof Error ? cleanupError.name : 'unknown' },
-                        'Could not clean up failed sandbox enrollment');
-                    }
-                    throw error;
-                }
+                    const binding = await bindHostedPresetSandboxToAutomationRunInTx(tx, {
+                        job, managedId: admitted.machine.id, enrolledMachineId: enrolled.enrolledMachineId,
+                    });
+                    if (!binding.bound) throw new ManagedMachineError('admission_unavailable');
+                });
             } catch (error) {
                 onError(error);
             } finally {
