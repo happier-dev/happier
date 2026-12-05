@@ -74,14 +74,6 @@ async function applyMissingLegacyState(
     return null;
 }
 
-export async function readLegacyExternalSessionCandidates(input: OwnerContext & Readonly<{ machineId: string }>) {
-    const kv = store(input);
-    const version = await kv.read(stateKey);
-    if (version.value === null || !checkpoint.parse(version.value).complete) return null;
-    const pages = await kv.list(pagePrefix);
-    return pages.flatMap(row => candidatePage.parse(row.value)).filter(row => row.machineId === input.machineId);
-}
-
 /** One durable Account inventory. Per-Machine completion uses only the protected candidate IDs. */
 export async function discoverLegacyOwnedSessions(
     input: OwnerContext & Readonly<{ machineId: string }>,
