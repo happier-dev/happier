@@ -14,6 +14,7 @@ import { registerApiRoutes } from '@/app/api/api';
 import { resolveApiRateLimitPluginOptions } from '@/app/api/utils/apiRateLimitPolicy';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import { db } from '@/storage/db';
+import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { encrypt } from '../../../../../../cli/src/api/encryption';
@@ -117,7 +118,7 @@ describe('E2EE CLI pairing and retained Machine discovery (real SQLite)', () => 
             expect(await publish(MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, { machineId, capabilities: {
                 sessionSpawn: { protocolVersions: [1] }, externalActionExecutionAuthorization: { protocolVersions: [1] } } })).toMatchObject({ result: 'success' });
             const persisted = await db.machine.findUniqueOrThrow({ where: { id: machineId } });
-            expect(persisted).toMatchObject({ active: true, daemonState: updatedState,
+            expect(decodeMachineStoredContent(persisted)).toMatchObject({ active: true, daemonState: updatedState,
                 operationProtocolCapabilities: expect.objectContaining({ externalActionExecutionAuthorization: { protocolVersions: [1] } }) });
         } finally { await app.close(); }
     });
