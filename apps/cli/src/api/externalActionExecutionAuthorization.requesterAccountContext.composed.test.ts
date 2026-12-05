@@ -2905,7 +2905,11 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
 });
 
 
-it.each(['alice', 'bob'] as const)('carries CLI Session Delete through the original signed Action (custodian %s)', async custodianAccountId => {
+it.each([
+  { custodianAccountId: 'alice', approved: false },
+  { custodianAccountId: 'bob', approved: false },
+  { custodianAccountId: 'bob', approved: true },
+] as const)('carries CLI Session Delete through the original Action (custodian $custodianAccountId, approved $approved)', async ({ custodianAccountId, approved }) => {
   const events: string[] = [];
   const target = await home('plain', events, { custodianAccountId, originalOwnAction: 'session.delete',
     authenticationKind: 'terminal', ownExecution: { ok: true, result: { success: true } } });
@@ -2915,17 +2919,29 @@ it.each(['alice', 'bob'] as const)('carries CLI Session Delete through the origi
   const transport = createCliMachineActionTransport({ credentials: { token: token('terminal'), encryption: null,
     credentialProvenance: 'stored_session' }, serverId: 'home', serverIdentityId: homeIdentityId, serverHttpBaseUrl: target.url });
   const input = { sessionId: 'guest-own-session' };
+  const approval = { actionId: 'session.delete' as const, requestId: 'request-1',
+    inputDigest: computeActionInputApprovalDigestV1('session.delete', input),
+    reviewDigest: computeActionReviewDigestV1('session.delete', { actionArgs: input, preview: input }) };
   await expect(transport.callMachineAction({ machineId: 'alice-machine', method: 'session.delete', request: input,
     effectActionId: 'session.delete', exactMachine: true,
     authorization: { kind: 'session.write', sessionId: input.sessionId },
-    context: { surface: 'cli', authority: 'account_automation', serverId: 'home', serverIdentityId: homeIdentityId,
-      actionRequestId: 'request-1', actionCaller: { kind: 'host' } } })).resolves.toEqual({ success: true });
+    context: { surface: 'cli', authority: approved ? 'present_user' : 'account_automation', serverId: 'home', serverIdentityId: homeIdentityId,
+      actionRequestId: 'request-1', actionCaller: { kind: 'host' },
+      ...(approved ? { presentUserApproval: approval } : {}) } })).resolves.toEqual({ success: true });
   expect(raw).not.toHaveBeenCalled();
-  if (custodianAccountId === 'alice') {
+  if (custodianAccountId === 'alice' || approved) {
     expect(events).toEqual(['home-authorized', 'dispatch']);
     const delivered = ExternalActionExecutionAuthorizationRequestV1Schema.parse(target.readReceived());
     expect(delivered.executionAuthorization?.binding).toMatchObject({ actionId: 'session.delete', accountId: 'bob', custodianAccountId });
     expect(delivered.envelope).toMatchObject({ input });
+    if (approved) {
+      expect(openExternalActionRequesterAccountContextV1({ authorization: delivered.executionAuthorization,
+        installationPrivateKey: target.privateKey, purpose: { kind: 'external_action' }, machineId: 'alice-machine',
+        installationId: 'alice-installation', serverIdentityId: homeIdentityId, includeInvocation: true }))
+        .toMatchObject({ invocation: { surface: 'cli', authority: 'present_user',
+          presentUserConfirmation: { ...approval, accountId: 'bob', serverId: homeIdentityId,
+            target: { kind: 'machine', machineId: 'alice-machine' } } } });
+    }
   } else {
     expect(events).toEqual(['dispatch']);
     expect(ExternalActionRequestEnvelopeSchema.parse(target.readReceived())).toMatchObject({ input });
