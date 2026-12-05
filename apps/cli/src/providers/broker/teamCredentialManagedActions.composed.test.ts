@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import nacl from 'tweetnacl';
 import { Server } from 'socket.io';
-import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeAll, describe, expect, it, onTestFinished, vi, type TestContext } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
@@ -81,6 +81,15 @@ import { PLUGIN_MANIFEST as AGENT37 } from '../../../../../packages/plugins/mach
 import { PLUGIN_MANIFEST as BOAT } from '../../../../../packages/plugins/machine-boat/src/manifest';
 import { PLUGIN_MANIFEST as HETZNER } from '../../../../../packages/plugins/machine-hetzner/src/index';
 import { PLUGIN_MANIFEST as DIGITALOCEAN } from '../../../../../packages/plugins/machine-digitalocean/src/manifest';
+
+import { createLightSqliteHarness, createAccountTokenForTests } from '../../../../server/sources/testkit/lightSqliteHarness';
+import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
+import { db } from '../../../../server/sources/storage/db';
+import { createTeamDirectActionMaterialFixture } from '../../../../server/sources/app/teams/credentials/directActionMaterial.testkit';
+import { registerTeamRoutes } from '../../../../server/sources/app/teams/registerTeamRoutes';
+import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
+import { registerExternalActionRoutes } from '../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
+import { startTeamCredentialActionSocketPresence } from '../../../../server/sources/testkit/teamCredentialActionSocketPresence.testkit';
 
 const provider = vi.hoisted(() => ({ request: vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(),
   failures: [] as string[] }));
@@ -180,21 +189,26 @@ describe('two-Account Team provisioner managed entry point', () => {
       }
     } finally { await rm(directory, { recursive: true, force: true }); }
   });
-  it('lists only the admitted requester’s Hetzner options on a shared controller', async () => {
-    const { createLightSqliteHarness, createAccountTokenForTests } = await import('../../../../server/sources/testkit/lightSqliteHarness');
-    const { createAuthenticatedTestApp } = await import('../../../../server/sources/app/api/testkit/sqliteFastify');
-    const { db } = await import('../../../../server/sources/storage/db');
-    const { createTeamDirectActionMaterialFixture } = await import('../../../../server/sources/app/teams/credentials/directActionMaterial.testkit');
-    const { registerTeamRoutes } = await import('../../../../server/sources/app/teams/registerTeamRoutes');
-    const { registerQualifiedConnectedAccountCredentialRoutesV4 } = await import('../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4');
-    const { registerExternalActionRoutes } = await import('../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes');
-    const { startTeamCredentialActionSocketPresence } = await import('../../../../server/sources/testkit/teamCredentialActionSocketPresence.testkit');
-    const harness = await createLightSqliteHarness({ tempDirPrefix: 'shared-controller-catalog-', initAuth: true, initEncrypt: true, env: {
+  async function openHome({ signal, onTestFinished }: TestContext, tempDirPrefix: string): Promise<void> {
+    signal.throwIfAborted();
+    const opening = createLightSqliteHarness({ tempDirPrefix, initAuth: true, initEncrypt: true, env: {
       HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
       HAPPIER_FEATURE_CONNECTED_SERVICES__ENABLED: '1', HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
       HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_SERVER_IDENTITY_ID: homeId,
     } });
-    onTestFinished(() => harness.close());
+    // Vitest can time out while SQLite is still opening. Finish this attempt
+    // before another case can start using the process-wide database.
+    onTestFinished(async () => {
+      const harness = await opening.catch(() => undefined);
+      await harness?.close();
+    });
+    await opening;
+    signal.throwIfAborted();
+  }
+
+  it('lists only the admitted requester’s Hetzner options on a shared controller', async (test) => {
+    const { signal, onTestFinished } = test;
+    await openHome(test, 'shared-controller-catalog-');
     const service = HETZNER.contributes.connectedAccountDescriptors[0]!;
     const shared = await createTeamDirectActionMaterialFixture({ manifest: HETZNER, deliveryMode: 'brokered',
       serviceId: service.id, authenticationModeId: service.authentication.defaultModeId, homeServerIdentityId: homeId });
@@ -217,6 +231,7 @@ describe('two-Account Team provisioner managed entry point', () => {
     await db.accessKey.create({ data: { accountId: shared.recipient.id, machineId: source.id,
       sessionId: session.id, data: 'fixture-session-source' } });
     const app = createAuthenticatedTestApp({ authentication: 'real' });
+    onTestFinished(() => app.close());
     const inventoryReads: Array<{ accountId: string; signed: boolean }> = [];
     app.addHook('onResponse', async request => {
       if (request.method === 'GET' && request.routeOptions.url === '/v4/connect/qualified/accounts') {
@@ -228,16 +243,21 @@ describe('two-Account Team provisioner managed entry point', () => {
     registerExternalActionRoutes(app);
     const presence = startTeamCredentialActionSocketPresence(app);
     app.resolveCurrentSessionMachine = async request => request.accountId === shared.recipient.id && request.sessionId === session.id ? source.id : null;
-    onTestFinished(async () => { try { await presence.close(); } finally { await app.close(); } });
+    onTestFinished(() => presence.close());
     const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
     const accountToken = (accountId: string) => createAccountTokenForTests(accountId, { kind: 'account', authority: 'present_user' });
     const credentials = { token: await accountToken(shared.custodian.id), encryption: null } as const;
     const requesterToken = await accountToken(shared.recipient.id);
     await presence.connect({ baseUrl: serverUrl, token: credentials.token, accountId: shared.custodian.id,
       machineId: broker.id, installationId: brokerInstallationId, keys: brokerKeys });
-    const native = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [HETZNER.id],
+    const openingRuntime = createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [HETZNER.id],
       scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() } } });
-    onTestFinished(native.dispose);
+    onTestFinished(async () => {
+      const runtime = await openingRuntime.catch(() => undefined);
+      await runtime?.dispose();
+    });
+    const native = await openingRuntime;
+    signal.throwIfAborted();
     const api = createConnectedServiceCredentialApi(credentials);
     const getAccountEncryptionMode = () => api.getAccountEncryptionMode();
     const persistence = createQualifiedConnectedAccountDaemonPersistence({ credentials, getAccountEncryptionMode,
@@ -278,7 +298,7 @@ describe('two-Account Team provisioner managed entry point', () => {
     const list = async (context: ActionExecutorContext) => {
       const { ManagedMachineActionOutputSchemasV1 } = await import('@happier-dev/protocol/machines/managed/actionsV1');
       const result = await runWithServerHttpBaseUrl(serverUrl, () => driver.execute(actionId, input, {
-        requestId: context.actionRequestId!, context, signal: new AbortController().signal,
+        requestId: context.actionRequestId!, context, signal,
       }));
       return ManagedMachineActionOutputSchemasV1[actionId].parse(result).provisioners[0]?.credentialPurposes?.[0]?.options;
     };
@@ -289,7 +309,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       const prepared = await prepareExternalActionRequesterAccountAuthorizationResult({ actionId, input, requestId, target,
         machineId: controller.machineId, accountId: shared.recipient.id, accountEncryptionMode: 'plain',
         tokenEpochHint: shared.recipient.tokenEpoch, token: requesterToken, serverId: 'catalog-home', serverIdentityId: homeId,
-        serverHttpBaseUrl: serverUrl, installationId: origin ? source.installationId! : installationId,
+        serverHttpBaseUrl: serverUrl, signal, installationId: origin ? source.installationId! : installationId,
         privateKey: origin ? brokerKeys.secretKey : signing.secretKey,
         ...(origin ? { sourceMachineId: source.id, sessionActionOrigin: origin } : {}) });
       if (!('authorization' in prepared)) throw new Error(JSON.stringify(prepared));
@@ -334,21 +354,15 @@ describe('two-Account Team provisioner managed entry point', () => {
     { manifest: HETZNER, role: 'options' as const, brokerRealm: true },
     ...[HETZNER, DIGITALOCEAN].map(manifest => ({ manifest, role: 'acquire' as const, brokerRealm: true })),
   ];
-  it.each([
+  it.for([
     ...managedCases.map(item => ({ ...item, mismatchedGuestPin: false })),
     { manifest: HETZNER, role: 'acquire' as const, brokerRealm: true, mismatchedGuestPin: true },
   ])(
-    'runs $manifest.id $role brokerRealm=$brokerRealm mismatchedGuestPin=$mismatchedGuestPin with a signed native root', async ({ manifest, role, brokerRealm, mismatchedGuestPin }) => {
+    'runs $manifest.id $role brokerRealm=$brokerRealm mismatchedGuestPin=$mismatchedGuestPin with a signed native root', async ({ manifest, role, brokerRealm, mismatchedGuestPin }, test) => {
+    const { signal, onTestFinished } = test;
     const server = '../../../../server/sources/';
-    const { createLightSqliteHarness, createAccountTokenForTests }: typeof import('../../../../server/sources/testkit/lightSqliteHarness') = await import(server + 'testkit/lightSqliteHarness');
-    const { createAuthenticatedTestApp }: typeof import('../../../../server/sources/app/api/testkit/sqliteFastify') = await import(server + 'app/api/testkit/sqliteFastify');
-    const { db }: typeof import('../../../../server/sources/storage/db') = await import(server + 'storage/db');
-    const { createTeamDirectActionMaterialFixture }: typeof import('../../../../server/sources/app/teams/credentials/directActionMaterial.testkit') = await import(server + 'app/teams/credentials/directActionMaterial.testkit');
     const { registerTeamCredentialResourceRoutes }: typeof import('../../../../server/sources/app/teams/credentials/registerTeamCredentialResourceRoutes') = await import(server + 'app/teams/credentials/registerTeamCredentialResourceRoutes');
-    const { registerTeamRoutes }: typeof import('../../../../server/sources/app/teams/registerTeamRoutes') = await import(server + 'app/teams/registerTeamRoutes');
-    const { registerQualifiedConnectedAccountCredentialRoutesV4 }: typeof import('../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4') = await import(server + 'app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4');
     const { resolvePeerMediationGrantSigningConfig }: typeof import('../../../../server/sources/app/machines/peer/mediation/mintDirectRouteGrantV1') = await import(server + 'app/machines/peer/mediation/mintDirectRouteGrantV1');
-    const { registerExternalActionRoutes }: typeof import('../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes') = await import(server + 'app/api/routes/actions/registerExternalActionRoutes');
     const { createExternalActionDaemonDispatcher }: typeof import('../../../../server/sources/app/api/socket/externalActionDispatcher') = await import(server + 'app/api/socket/externalActionDispatcher');
     const { machinesRoutes }: typeof import('../../../../server/sources/app/api/routes/machines/machinesRoutes') = await import(server + 'app/api/routes/machines/machinesRoutes');
     const { registerPluginAvailabilityRoutes }: typeof import('../../../../server/sources/app/plugins/availability/routes') = await import(server + 'app/plugins/availability/routes');
@@ -357,15 +371,7 @@ describe('two-Account Team provisioner managed entry point', () => {
     const { changesRoutes }: typeof import('../../../../server/sources/app/api/routes/changes/changesRoutes') = await import(server + 'app/api/routes/changes/changesRoutes');
     const { registerManagedMachineRoutes }: typeof import('../../../../server/sources/app/machines/managed/managedRoutes') = await import(server + 'app/machines/managed/managedRoutes');
     const { createReleaseLessDeclarationV1 }: typeof import('../../../../server/sources/app/plugins/availability/currentDeclaration') = await import(server + 'app/plugins/availability/currentDeclaration');
-    const { startTeamCredentialActionSocketPresence }: typeof import('../../../../server/sources/testkit/teamCredentialActionSocketPresence.testkit') = await import(server + 'testkit/teamCredentialActionSocketPresence.testkit');
-    const harness = await createLightSqliteHarness({ tempDirPrefix: 'two-account-managed-', initAuth: true, initEncrypt: true, env: {
-      HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
-      HAPPIER_FEATURE_CONNECTED_SERVICES__ENABLED: '1',
-      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
-      HAPPIER_SERVER_IDENTITY_ID: homeId,
-    } });
-    let closeTransport: (() => Promise<void>) | undefined;
-    onTestFinished(async () => { try { await closeTransport?.(); } finally { await harness.close(); } });
+    await openHome(test, 'two-account-managed-');
     const bundled = loadCurrentBundledPluginLocatorResult({ pluginIds: [manifest.id] }).loadedPlugins[0];
     if (!bundled) throw new Error(`Missing admitted declaration for ${manifest.id}`);
     const descriptor = manifest.contributes.connectedAccountDescriptors[0]!;
@@ -394,6 +400,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       archiveDigestSha256: declaration.manifestDigestSha256,
       uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: new Date() } });
     const app = createAuthenticatedTestApp({ authentication: 'real' });
+    onTestFinished(() => app.close());
     let receiveAction: Parameters<typeof createExternalActionDaemonDispatcher>[0]['forwardRpc'];
     const signedControlOptions = (manifest.id === BOAT.id || manifest.id === HETZNER.id) && role === 'options' && brokerRealm;
     if (signedControlOptions) {
@@ -422,7 +429,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       }, async () => ({ ok: true }));
     }
     const presence = startTeamCredentialActionSocketPresence(app);
-    closeTransport = async () => { try { await presence.close(); } finally { await app.close(); } };
+    onTestFinished(() => presence.close());
     const materialRequests: unknown[] = [];
     app.addHook('preHandler', async request => { if (request.url.endsWith('/direct-material')) materialRequests.push(request.body); });
     const serverUrl = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -703,7 +710,7 @@ describe('two-Account Team provisioner managed entry point', () => {
         resolveAccountRuntime: async () => ({ runtimeRegistry: account.registry, managedProviderOperationAuthority: authority }),
         homeTarget: resolveHomeTargetFromDescriptor({ descriptor: { v: 1, homeServerIdentityId: homeId,
           canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https' as const, url: serverUrl }] }, authority: 'current_connection' }) };
-      const options = { requestId, context, signal: new AbortController().signal };
+      const options = { requestId, context, signal };
       let invoke: () => Promise<unknown>;
       let invokeAgentOptions: (() => Promise<ActionExecuteResult>) | undefined;
       const adapter = createDaemonManagedMachineActionAdapter({ credentials, machineId: controller.machineId,
