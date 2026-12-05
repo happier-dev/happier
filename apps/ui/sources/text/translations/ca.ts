@@ -9417,6 +9417,8 @@ settingsSession: {
                 },
             },
             conversationMode: 'Mode de conversa',
+            transcriptDelivery: 'En aturar el micròfon',
+            transcriptDeliveryComposer: 'Insereix al camp de missatge',
             conversationModeSubtitle: 'Directe a la sessió o mediador amb commit explícit',
             conversation: {
                 mode: {
@@ -9430,7 +9432,7 @@ settingsSession: {
                     silenceTitle: 'Temps de silenci (ms)',
                     minSpeechTitle: 'Parla mínima (ms)',
                     pushToTalkTitle: 'Prem per parlar',
-                    pushToTalkSubtitle: 'Aquest proveïdor transcriu una gravació acabada; toca el micròfon de nou per enviar. Tria el reconeixement de veu del dispositiu o el neuronal local per al mode mans lliures.',
+                    pushToTalkSubtitle: 'Aquest proveïdor transcriu una gravació acabada; toca el micròfon de nou per aturar la gravació. Tria el reconeixement de veu del dispositiu o el neuronal local per al mode mans lliures.',
                 },
                 customBackendIdSubtitle: 'Introdueix un ID de backend personalitzat.',
                 searchBackendsPlaceholder: 'Cerca backends',

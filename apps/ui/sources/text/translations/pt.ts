@@ -10074,6 +10074,8 @@ settingsSession: {
         },
       },
       conversationMode: "Modo de conversa",
+      transcriptDelivery: "Ao parar o microfone",
+      transcriptDeliveryComposer: "Inserir no campo de mensagem",
       conversationModeSubtitle:
         "Direto para a sessão ou mediador com commit explícito",
       conversation: {
@@ -10089,7 +10091,7 @@ settingsSession: {
           silenceTitle: "Tempo de silêncio (ms)",
           minSpeechTitle: "Fala mínima (ms)",
           pushToTalkTitle: "Pressione para falar",
-          pushToTalkSubtitle: "Este provedor transcreve uma gravação concluída; toque no microfone novamente para enviar. Para mãos livres, escolha o reconhecimento de voz do dispositivo ou o neural local.",
+          pushToTalkSubtitle: "Este provedor transcreve uma gravação concluída; toque no microfone novamente para parar a gravação. Para mãos livres, escolha o reconhecimento de voz do dispositivo ou o neural local.",
         },
         customBackendIdSubtitle: "Digite um id de backend personalizado.",
         searchBackendsPlaceholder: "Buscar backends",

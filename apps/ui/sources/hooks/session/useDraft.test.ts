@@ -2,10 +2,11 @@ import * as React from 'react';
 import renderer, { act } from 'react-test-renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { insertVoiceTranscriptIntoComposer, subscribeToVoiceComposerDraft } from '@/voice/local/voiceComposerDraft';
 import { useDraft, type SessionDraftTextSnapshot } from './useDraft';
 import { useComposerTextStore } from '@/components/sessions/agentInput/composerTextStore';
 import { TEXT_INPUT_LARGE_TEXT_VALUE_LENGTH_LIMIT } from '@/components/ui/forms/largeTextInputPolicy';
-import { flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
 
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -15,7 +16,7 @@ let onHarnessLayoutEffect: (() => void) | null = null;
 let sessionsById: Record<string, { draft: string | null; metadata?: any }>;
 const updateSessionDraftSpy = vi.fn();
 const patchSessionMetadataWithRetrySpy = vi.fn();
-const materializeExistingSessionDraftSpy = vi.fn(async (_sessionId: string) => undefined);
+const materializeExistingSessionDraftSpy = vi.fn(async (_sessionId: string): Promise<void> => undefined);
 const platformState = vi.hoisted(() => ({ os: 'web' as 'web' | 'ios' | 'android' }));
 const activeScopeState = vi.hoisted(() => ({
   value: null as Readonly<{ serverId: string; accountId: string }> | null,
@@ -289,7 +290,7 @@ type HarnessState = Readonly<{
   rerender: () => void;
 }>;
 
-async function renderHarness(params: { initialSessionId: string; active?: boolean }): Promise<{
+async function renderHarness(params: { initialSessionId: string; active?: boolean; voiceDraft?: boolean }): Promise<{
   getCurrent: () => HarnessState;
   getRenderCount: () => number;
   unmount: () => void;
@@ -305,6 +306,7 @@ async function renderHarness(params: { initialSessionId: string; active?: boolea
     const draftApi = useDraft(sessionId, textStore, {
       autoSaveInterval: 60_000,
       ...(typeof params.active === 'boolean' ? { active: params.active } : {}),
+      subscribeAfterHydration: params.voiceDraft ? subscribeToVoiceComposerDraft : undefined,
     });
     React.useLayoutEffect(() => {
       onHarnessLayoutEffect?.();
@@ -392,6 +394,46 @@ describe('useDraft', () => {
     expect(materializeExistingSessionDraftSpy).toHaveBeenCalledTimes(1);
     expect(materializeExistingSessionDraftSpy).toHaveBeenCalledWith('s1');
     harness.unmount();
+  });
+
+  it.each(['before', 'after'])('appends dictation delivered %s saved draft hydration', async (delivery) => {
+    const hydration = createDeferred<void>();
+    materializeExistingSessionDraftSpy.mockImplementationOnce(() => hydration.promise);
+    const harness = await renderHarness({ initialSessionId: 's2', voiceDraft: true });
+    try {
+      if (delivery === 'before') {
+        await act(async () => insertVoiceTranscriptIntoComposer('s2', ' dictated '));
+      }
+      await act(async () => {
+        sessionsById.s2.draft = 'existing';
+        draftRepositoryHarness.notify('s2');
+        hydration.resolve();
+      });
+      if (delivery === 'after') {
+        await act(async () => insertVoiceTranscriptIntoComposer('s2', ' dictated '));
+      }
+      expect(harness.getCurrent().value).toBe('existing dictated');
+      expect(sessionsById.s2.draft).toBe('existing dictated');
+    } finally {
+      harness.unmount();
+    }
+  });
+
+  it('appends queued and subsequent dictation when exact draft materialization fails', async () => {
+    const hydration = createDeferred<void>();
+    materializeExistingSessionDraftSpy.mockImplementationOnce(() => hydration.promise);
+    sessionsById.s2.draft = 'existing';
+    const harness = await renderHarness({ initialSessionId: 's2', voiceDraft: true });
+    try {
+      await act(async () => insertVoiceTranscriptIntoComposer('s2', 'queued'));
+      expect(harness.getCurrent().value).toBe('existing');
+      await act(async () => hydration.reject(new Error('Draft transport unavailable')));
+      expect(harness.getCurrent().value).toBe('existing queued');
+      await act(async () => insertVoiceTranscriptIntoComposer('s2', 'later'));
+      expect(sessionsById.s2.draft).toBe('existing queued later');
+    } finally {
+      harness.unmount();
+    }
   });
 
   it('publishes a large web edit to the local canonical replica immediately while debouncing remote flush', async () => {

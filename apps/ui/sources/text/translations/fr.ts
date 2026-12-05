@@ -9472,6 +9472,8 @@ settingsSession: {
                 },
             },
             conversationMode: 'Mode conversation',
+            transcriptDelivery: 'À l’arrêt du micro',
+            transcriptDeliveryComposer: 'Insérer dans le champ de message',
             conversationModeSubtitle: 'Directement dans la session, ou agent vocal avec commit explicite',
             conversation: {
                 mode: {
@@ -9485,7 +9487,7 @@ settingsSession: {
                     silenceTitle: 'Délai de silence (ms)',
                     minSpeechTitle: 'Parole minimale (ms)',
                     pushToTalkTitle: 'Appuyer pour parler',
-                    pushToTalkSubtitle: 'Ce fournisseur transcrit un enregistrement terminé : touche à nouveau le micro pour envoyer. Pour le mode mains libres, choisis la reconnaissance vocale de l’appareil ou neuronale locale.',
+                    pushToTalkSubtitle: 'Ce fournisseur transcrit un enregistrement terminé : touche à nouveau le micro pour arrêter l’enregistrement. Pour le mode mains libres, choisis la reconnaissance vocale de l’appareil ou neuronale locale.',
                 },
                 customBackendIdSubtitle: 'Saisis un id de backend personnalisé.',
                 searchBackendsPlaceholder: 'Rechercher des backends',
