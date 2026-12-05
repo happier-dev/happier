@@ -172,6 +172,17 @@ describe('A creation as its transcript run and composer line (machine-pick-1204 
     expect(run?.failure?.cause).toContain('(Error managed_start_refused)');
   });
 
+  it('reads a one-off the draft still holds from its acquisition, with the failed stage\'s recorded time', () => {
+    const run = presentManagedCreationRun('vercel-1', { kind: 'failed', code: 'target_unavailable',
+      operation: { ...operation, actionId: 'machines.managed.acquire', state: 'failed',
+        progress: { kind: 'phase', phase: 'machines.managed.acquire', label: 'Creating', steps: [
+          { id: 'machines.managed.acquire', label: 'Create', state: 'failed', startedAt: 1000, settledAt: 5000 }] },
+        error: { errorCode: 'target_unavailable', error: 'target_unavailable' } } });
+    expect(run?.steps.map(step => [step.id, step.state, step.durationMs])).toEqual([
+      ['create', 'failed', 4000], ['install', 'pending', undefined], ['setup', 'pending', undefined], ['ready', 'pending', undefined]]);
+    expect(run?.failure?.cause).toContain('target_unavailable)');
+  });
+
   it('has no run before Send admits an operation', () => {
     expect(presentManagedCreationRun('Guest', { kind: 'idle' })).toBeNull();
   });

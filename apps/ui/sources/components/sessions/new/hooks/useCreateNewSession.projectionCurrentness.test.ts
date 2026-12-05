@@ -998,6 +998,44 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'failed', code: 'policy_denied_field' });
         } finally { await hook.unmount(); }
     });
+    // Owner ruling 2026-12-05: the creation stands above the draft's composer; no Session exists until the machine is ready.
+    it('keeps a refused creation on the draft with its ways forward, and Retry sends the same draft again', async () => {
+        const { presentNewSessionManagedRun } = await import('./screenModel/newSessionManagedRun');
+        const selection = await createManagedDraft();
+        managedActionHttp = await createExternalActionAccountHttpBoundary({ serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: 'account-a', machineId: 'controller',
+            installationId: 'installation', actionId: 'machines.managed.acquire', tokenEpoch: 0,
+            execute: input => { managedAcquireRequests.push(input); return null; },
+            failure: () => ({ errorCode: 'policy_denied_field', error: 'policy_denied_field' }),
+        });
+        managedDeleteSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['ui'] } });
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        storage.getState().applySettingsForScope({ serverId: runtime.serverId, accountId: 'account-a' },
+            { ...storage.getState().settings, actionsSettingsV1: managedDeleteSettings }, 1);
+        const hook = await mount(null, false, { managedMachineSelection: selection,
+            selectedMachineId: null, selectedMachine: null, launchUserAttemptId: 'fresh-send',
+            promptStore: createNewSessionPromptStore('Fix the flaky checkout test'),
+            onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => { throw new Error('unexpected_enrollment'); } });
+        try {
+            await act(async () => { await hook.getCurrent().handleCreateSession({ managedMachineOnly: true }); });
+            const changeMachine = vi.fn();
+            const editSettings = vi.fn();
+            const cancel = vi.fn();
+            const current = hook.getCurrent();
+            const run = presentNewSessionManagedRun({ selection, acquisition: null, select: () => {},
+                progress: current.managedMachineCreationProgress, retryInstallation: current.retryManagedMachineInstallation,
+                retryCreation: current.retryManagedMachineCreation, changeMachine, editSettings, cancel });
+            expect(run).toMatchObject({ kind: 'run', onChooseAnother: changeMachine, onEditSettings: editSettings, onCancel: cancel });
+            expect(run?.kind === 'run' && run.failure?.cause).toContain('policy_denied_field)');
+            // No Session was asked for, and the draft keeps its text.
+            expect(spawnRequests).toEqual([]);
+            expect(hook.params.promptStore.getPrompt()).toBe('Fix the flaky checkout test');
+            await act(async () => { if (run?.kind === 'run') run.onRetry?.(); });
+            await vi.waitFor(() => expect(managedAcquireRequests).toHaveLength(2));
+            expect(managedAcquireRequests[1]).toMatchObject({ selection: selection.selection });
+            expect(spawnRequests).toEqual([]);
+        } finally { await hook.unmount(); }
+    });
     it.each(['', 'Keep my drafted prompt'])('creates a Machine in the composer without starting a Session or changing its prompt (%s)', async prompt => {
         const { Modal } = await import('@/modal');
         const selection = await createManagedDraft();

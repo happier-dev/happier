@@ -15,12 +15,10 @@ import type { SessionAuthoringDraft } from '@/components/sessions/authoring/draf
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 
 installSettingsViewCommonModuleMocks({ text: async () => vi.importActual<typeof import('@/text')>('@/text') });
-// Positioning belongs to the DOM boundary; keep badge and popover content real.
-vi.mock('@/components/ui/popover', async (importOriginal) =>
-    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 afterEach(() => standardCleanup());
 
 import { buildNewSessionScreenVariantModel } from './buildNewSessionScreenVariantModel';
+import { ManagedRunTranscriptSurface, type ManagedRunPresentation } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
 
 const selection = createManagedMachineSelectionDraft({
     selection: { kind: 'preset', homeId: 'home', id: 'preset', revision: 3 },
@@ -56,6 +54,12 @@ function buildVariant(useEnhancedSessionWizard: boolean, managedMachineDraft: Ne
     return model.variant === 'simple' ? model.simpleProps : model.wizardProps.footer;
 }
 
+/** The run as the composer slot draws it: the real surface, no status-row popover. */
+function renderRun(run: ManagedRunPresentation | null | undefined) {
+    if (!run) throw new Error('expected a managed run');
+    return renderScreen(React.createElement(ManagedRunTranscriptSurface, { presentation: run, phone: false }));
+}
+
 describe('buildNewSessionScreenVariantModel', () => {
     it.each([false, true])('presents deferred preset progress before private reviewed facts are available (wizard=%s)', async wizard => {
         const sealed = sealManagedMachinePresetContentV1({ presetId: 'preset', mode: 'plain',
@@ -67,15 +71,13 @@ describe('buildNewSessionScreenVariantModel', () => {
                 controller: { machineId: 'controller', installationId: 'installation' } },
             presetContentOverride: { content: sealed.content },
         });
-        const badge = buildVariant(wizard, { selection: deferred, acquisition: null,
-            select: vi.fn(), retryInstallation: vi.fn(), progress: { kind: 'acquiring', managedId: 'paid', operation } })
-            .statusBadges?.find(item => item.key === 'managed-machine-progress');
-        expect(badge?.label).toBe('Waiting for guest SSH');
-        const screen = await renderScreen(React.createElement(React.Fragment, null, badge?.renderPopover?.({
-            open: true, anchorRef: React.createRef(), onRequestClose: () => {},
-        })));
-        expect(screen.getTextContent()).toContain('Deferred guest');
-        await screen.unmount();
+        const run = buildVariant(wizard, { selection: deferred, acquisition: null,
+            select: vi.fn(), retryInstallation: vi.fn(), progress: { kind: 'acquiring', managedId: 'paid', operation } }).managedRun;
+        const screen = await renderRun(run);
+        try {
+            expect(screen.findByTestId('pendingMessages.managedRun.title')?.props.children)
+                .toBe(t('managedMachines.creation.starting', { name: 'Deferred guest' }));
+        } finally { await screen.unmount(); }
     });
 
     it.each([false, true])('discloses only the Team source selected by creation operands (wizard=%s)', (wizard) => {
@@ -118,132 +120,84 @@ describe('buildNewSessionScreenVariantModel', () => {
         }
     });
 
-    it.each([false, true])('offers Delete alongside failed-setup recovery without installation retry (wizard=%s)', async (wizard) => {
-        const deleteMachine = vi.fn();
-        const retrySetup = vi.fn();
-        const continueWithoutSetup = vi.fn();
-        const draft: NewSessionManagedMachineDraftModel & { deleteMachine: () => void } = {
+    // Owner ruling 2026-12-05: a one-off's creation stands above the composer, never in a status-row popover.
+    it.each([false, true])('mounts the run above the composer and leaves the status row to ordinary status (wizard=%s)', (wizard) => {
+        const props = buildVariant(wizard, { selection, acquisition: { requestId: 'send', managedId: 'paid', selection: selection.selection },
+            select: vi.fn(), retryInstallation: vi.fn(), progress: { kind: 'acquiring', managedId: 'paid', operation } });
+        expect(props.statusBadges?.map(badge => badge.key)).toEqual(['ordinary']);
+        expect(props.managedRun).toMatchObject({ kind: 'run', failure: null,
+            title: t('managedMachines.creation.starting', { name: 'Guest' }) });
+        expect(props.managedRun?.kind === 'run' && props.managedRun.steps.map(step => [step.id, step.state])).toEqual([
+            ['create', 'running'], ['install', 'pending'], ['setup', 'pending'], ['ready', 'pending']]);
+    });
+
+    it('offers Cancel while it runs, and an unreachable controller stops claiming running work', async () => {
+        const cancel = vi.fn();
+        const draft: NewSessionManagedMachineDraftModel = {
             selection, acquisition: { requestId: 'send', managedId: 'paid', selection: selection.selection },
-            select: vi.fn(), retryInstallation: vi.fn(), retrySetup, continueWithoutSetup, deleteMachine,
-            progress: { kind: 'failed', managedId: 'paid', code: 'setup_failed', retrySetupAvailable: true,
-                machineSetup: { setup: { scripts: [{ body: 'echo setup' }] }, state: 'failed', errorCode: 'setup_failed' } },
+            select: vi.fn(), retryInstallation: vi.fn(), cancel, progress: { kind: 'acquiring', managedId: 'paid', operation },
         };
-        const badge = buildVariant(wizard, draft).statusBadges?.find(item => item.key === 'managed-machine-progress');
-        const screen = await renderScreen(React.createElement(React.Fragment, null, badge?.renderPopover?.({
-            open: true, anchorRef: React.createRef(), onRequestClose: () => {},
-        })));
+        const screen = await renderRun(buildVariant(false, draft).managedRun);
         try {
-            expect(screen.findByTestId('managed-machine-progress-retry')).toBeNull();
-            const remove = screen.findByTestId('managed-machine-progress-delete');
-            expect(remove).not.toBeNull();
-            await act(async () => remove!.props.onPress());
-            await act(async () => screen.findByTestId('managed-machine-progress-retry-setup')!.props.onPress());
-            await act(async () => screen.findByTestId('managed-machine-progress-skip-setup')!.props.onPress());
-            expect(deleteMachine).toHaveBeenCalledOnce();
-            expect(retrySetup).toHaveBeenCalledOnce();
-            expect(continueWithoutSetup).toHaveBeenCalledOnce();
+            expect(screen.findByTestId('pendingMessages.managedRun.retry')).toBeNull();
+            await act(async () => screen.findByTestId('pendingMessages.managedRun.cancel')!.props.onPress());
+            expect(cancel).toHaveBeenCalledOnce();
         } finally { await screen.unmount(); }
-    });
-    it('projects Set up after Join from the durable stage instead of showing allocation waiting', async () => {
-        const draft: NewSessionManagedMachineDraftModel = {
-            selection, acquisition: { requestId: 'send', managedId: 'paid', selection: selection.selection },
-            select: vi.fn(), retryInstallation: vi.fn(),
-            progress: { kind: 'setup_pending', managedId: 'paid', machineId: 'guest', state: 'pending',
-                machineSetup: { setup: { scripts: [{ body: 'echo setup' }] }, state: 'pending' } },
-        };
-        const badge = buildVariant(false, draft).statusBadges?.find(item => item.key === 'managed-machine-progress');
-        expect(badge?.label).toBe(t('managedMachines.creation.setup'));
-        expect(badge?.tone).toBe('neutral');
-        const screen = await renderScreen(React.createElement(React.Fragment, null, badge?.renderPopover?.({
-            open: true, anchorRef: React.createRef(), onRequestClose: () => {},
-        })));
-        const checklist = screen.findAll(node => node.props?.testID === 'managed-machine-progress-steps' && Array.isArray(node.props.steps))[0];
-        expect(checklist?.props.steps.map((step: { key: string; state: string }) => [step.key, step.state])).toEqual([
-            ['create', 'done'], ['install', 'done'], ['join', 'done'], ['setup', 'upcoming'],
-        ]);
-        await screen.unmount();
-    });
-    it('shows only observed stages and binds cancellation and archive choice to local draft actions', async () => {
-        const canceled = vi.fn();
-        const changed = vi.fn();
-        const draft: NewSessionManagedMachineDraftModel = {
-            selection, acquisition: { requestId: 'send', managedId: 'paid', selection: selection.selection },
-            select: vi.fn(), retryInstallation: vi.fn(), cancel: canceled, updateArchiveEffect: changed,
-            progress: { kind: 'acquiring', managedId: 'paid', operation },
-        };
-        const badge = buildVariant(false, draft).statusBadges?.find(item => item.key === 'managed-machine-progress');
-        expect(badge).toBeDefined();
-        const screen = await renderScreen(React.createElement(React.Fragment, null, badge?.renderPopover?.({
-            open: true, anchorRef: React.createRef(), onRequestClose: () => {},
-        })));
-        const checklist = screen.findAll(node => node.props?.testID === 'managed-machine-progress-steps' && Array.isArray(node.props.steps))[0];
-        expect(checklist?.props.steps).toEqual([expect.objectContaining({ key: 'native.boot', title: 'Waiting for guest SSH', state: 'running' })]);
-        expect(screen.getTextContent()).not.toContain('No bill');
-        const archive = screen.findAll(node => node.props?.testIDPrefix === 'managed-machine-progress-archive')[0];
-        await act(async () => archive?.props.onSelectTab('stop'));
-        expect(changed).toHaveBeenCalledWith('stop');
-        await act(async () => screen.findByTestId('managed-machine-progress-cancel')?.props.onPress());
-        expect(canceled).toHaveBeenCalledOnce();
+        const stale = buildVariant(false, { ...draft, progress: { kind: 'acquiring', managedId: 'paid', operation,
+            operationObservation: 'unavailable' } }).managedRun;
+        expect(stale?.kind === 'run' && stale.steps.some(step => step.state === 'running')).toBe(false);
     });
 
-    it.each([false, true])('mounts observed managed progress alongside ordinary composer status (wizard=%s)', (wizard) => {
-        const draft: NewSessionManagedMachineDraftModel = {
+    it('projects Set up after the machine joined from the durable stage', () => {
+        const run = buildVariant(false, {
             selection, acquisition: { requestId: 'send', managedId: 'paid', selection: selection.selection },
             select: vi.fn(), retryInstallation: vi.fn(),
-            progress: { kind: 'acquiring', managedId: 'paid', operation },
-        };
-        const props = buildVariant(wizard, draft);
-        expect(props.statusBadges?.map(badge => badge.key)).toEqual(['ordinary', 'managed-machine-progress']);
-        expect(props.statusBadges?.[1]).toMatchObject({ label: 'Waiting for guest SSH', tone: 'neutral' });
+            progress: { kind: 'setup_pending', managedId: 'paid', machineId: 'guest', state: 'running',
+                machineSetup: { setup: { scripts: [{ body: 'echo setup' }] }, state: 'running' } },
+        }).managedRun;
+        expect(run?.kind === 'run' && run.steps.map(step => [step.id, step.state])).toEqual([
+            ['create', 'succeeded'], ['install', 'succeeded'], ['setup', 'running'], ['ready', 'pending']]);
     });
 
-    it('uses the operation owner observation when the controller is no longer reachable', () => {
-        const draft: NewSessionManagedMachineDraftModel = {
-            selection, acquisition: { requestId: 'send', managedId: 'paid', selection: selection.selection },
-            select: vi.fn(), retryInstallation: vi.fn(),
-            progress: { kind: 'acquiring', managedId: 'paid', operation, operationObservation: 'unavailable' },
-        };
-        const badge = buildVariant(false, draft).statusBadges?.find(item => item.key === 'managed-machine-progress');
-        expect(badge?.label).not.toBe('Waiting for guest SSH');
-        expect(badge?.tone).toBe('neutral');
-    });
-
-    it('offers installation retry only when the creation owner confirmed a retained native resource', async () => {
-        const retryInstallation = vi.fn();
-        const deleteMachine = vi.fn();
-        const failedOperation: ActionOperationSnapshotV1 = { ...operation, state: 'failed', settledAt: 2,
-            error: { errorCode: 'installation_failed', error: 'Native install failed' } };
-        for (const available of [false, true]) {
-            const draft: NewSessionManagedMachineDraftModel = {
-                selection, acquisition: { requestId: 'send', managedId: 'paid', selection: selection.selection },
-                select: vi.fn(), retryInstallation, deleteMachine,
-                progress: { kind: 'failed', code: 'installation_failed', managedId: 'paid',
-                    operation: failedOperation, retryInstallationAvailable: available },
-            };
-            const badge = buildVariant(false, draft).statusBadges?.find(item => item.key === 'managed-machine-progress');
-            const screen = await renderScreen(React.createElement(React.Fragment, null, badge?.renderPopover?.({
-                open: true, anchorRef: React.createRef(), onRequestClose: () => {},
-            })));
-            const retry = screen.findByTestId('managed-machine-progress-retry');
-            expect(Boolean(retry)).toBe(available);
-            if (retry) await act(async () => retry.props.onPress());
-            const remove = screen.findByTestId('managed-machine-progress-delete');
-            expect(Boolean(remove)).toBe(available);
-            if (remove) await act(async () => remove.props.onPress());
-            await screen.unmount();
+    it.each([
+        ['nothing was created', { kind: 'failed', code: 'policy_denied_field' }, 'retryCreation'],
+        ['the install failed on a kept resource', { kind: 'failed', code: 'installation_failed', managedId: 'paid',
+            retryInstallationAvailable: true }, 'retryInstallation'],
+        ['setup failed on the joined machine', { kind: 'failed', managedId: 'paid', code: 'setup_failed', retrySetupAvailable: true,
+            machineSetup: { setup: { scripts: [{ body: 'echo setup' }] }, state: 'failed', errorCode: 'setup_failed' } }, 'retrySetup'],
+    ] as const)('keeps the draft when %s: typed cause, Retry, Change machine, Edit settings and Cancel', async (_case, progress, retryOwner) => {
+        const actions = { retryCreation: vi.fn(), retryInstallation: vi.fn(), retrySetup: vi.fn(),
+            changeMachine: vi.fn(), editSettings: vi.fn(), cancel: vi.fn() };
+        const run = buildVariant(true, { selection, acquisition: null, select: vi.fn(), ...actions,
+            progress: progress as NewSessionManagedMachineDraftModel['progress'] }).managedRun;
+        expect(run?.kind === 'run' && run.failure?.cause).toContain(`${progress.code})`);
+        const screen = await renderRun(run);
+        try {
+            expect(screen.findByTestId('pendingMessages.managedRun.title')?.props.children)
+                .toBe(t('managedMachines.creation.startFailed', { name: 'Guest' }));
+            for (const id of ['retry', 'chooseAnother', 'editSettings', 'cancel']) {
+                await act(async () => screen.findByTestId(`pendingMessages.managedRun.${id}`)!.props.onPress());
+            }
+        } finally { await screen.unmount(); }
+        expect(actions[retryOwner]).toHaveBeenCalledOnce();
+        for (const other of ['retryCreation', 'retryInstallation', 'retrySetup'] as const) {
+            if (other !== retryOwner) expect(actions[other]).not.toHaveBeenCalled();
         }
-        expect(retryInstallation).toHaveBeenCalledOnce();
-        expect(deleteMachine).toHaveBeenCalledOnce();
+        expect(actions.changeMachine).toHaveBeenCalledOnce();
+        expect(actions.editSettings).toHaveBeenCalledOnce();
+        expect(actions.cancel).toHaveBeenCalledOnce();
     });
 
-    it.each([false, true])('removes creation progress after retirement or real enrollment (wizard=%s)', (wizard) => {
+    it.each([false, true])('draws nothing after retirement or once the machine is ready, the Session taking over (wizard=%s)', (wizard) => {
         const draft: NewSessionManagedMachineDraftModel = {
             selection, acquisition: null, select: vi.fn(), retryInstallation: vi.fn(), progress: { kind: 'idle' },
         };
         for (const managed of [draft, { ...draft, selection: null,
             progress: { kind: 'enrollment_pending' as const, managedId: 'paid' } },
             { ...draft, progress: { kind: 'ready' as const, managedId: 'paid', machineId: 'guest' } }]) {
-            expect(buildVariant(wizard, managed).statusBadges?.map(badge => badge.key)).toEqual(['ordinary']);
+            const props = buildVariant(wizard, managed);
+            expect(props.managedRun).toBeNull();
+            expect(props.statusBadges?.map(badge => badge.key)).toEqual(['ordinary']);
         }
     });
 

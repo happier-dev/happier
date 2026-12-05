@@ -144,7 +144,8 @@ import { useNewSessionServerTargetState } from '@/components/sessions/new/hooks/
 import { useNewSessionActiveServerSource } from '@/components/sessions/new/hooks/serverTarget/useNewSessionActiveServerSource';
 import { useNewSessionBackendTargetState } from '@/components/sessions/new/hooks/screenModel/useNewSessionBackendTargetState';
 import { useNewSessionMachinePathState } from '@/components/sessions/new/hooks/screenModel/useNewSessionMachinePathState';
-import { managedMachineCreationIntent, type ManagedMachineSelectionDraft, type ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { isDeferredManagedMachineAuthorPresetDraft, managedMachineCreationIntent, type ManagedMachineSelectionDraft, type ManagedMachineAcquisitionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { useManagedMachineConfigurator } from '@/components/sessions/new/components/machineSelection/ManagedMachineSelectionOffers';
 import { buildNewSessionLaunchIntentSignature, type NewSessionPreparedInstructions } from '../modules/newSessionLaunchIntent';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { useMachinePoolGroups } from '@/components/sessions/new/hooks/machines/useMachinePoolGroups';
@@ -511,6 +512,12 @@ export type NewSessionStatusTrailingActions = (state: Readonly<{
     shouldBottomAnchor: boolean;
     draftAction: Pick<ReturnType<typeof useMountedActionExecution>, 'execute' | 'isCurrent'>;
 }>) => React.ReactNode;
+
+/** A one-off's reviewed launch choices seed its step two again (Edit settings); only an object of choices is a query. */
+function readLaunchChoiceSelectors(choices: unknown): Readonly<{ optionsSelectors?: Readonly<Record<string, unknown>> }> {
+    return typeof choices === 'object' && choices !== null && !Array.isArray(choices)
+        ? { optionsSelectors: choices as Readonly<Record<string, unknown>> } : {};
+}
 
 export function useNewSessionScreenModel(input?: Readonly<{
     /** Exact selected Project identity; directories never infer project authority. */
@@ -4340,6 +4347,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         managedMachineCreationProgress,
         retainedManagedMachine,
         retryManagedMachineInstallation,
+        retryManagedMachineCreation,
         retryManagedMachineSetup,
         continueWithoutManagedMachineSetup,
         deleteManagedMachineAfterFailedSetup,
@@ -4783,6 +4791,22 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const requestComposerPicker = React.useCallback((kind: 'model' | 'folder') => {
         setComposerPickerRequest({ kind, key: randomUUID() });
     }, []);
+    // A failed one-off's ways forward (owner ruling 2026-12-05): the machine picker, or its step two with the reviewed
+    // values kept. Choosing either replaces the selection, so the next Send starts a fresh creation.
+    const changeManagedMachine = React.useCallback(() => {
+        setComposerPickerRequest({ kind: 'machine', key: randomUUID() });
+    }, []);
+    const managedOneOffConfiguration = React.useMemo(() => managedMachineSelection && targetServerId
+        && !isDeferredManagedMachineAuthorPresetDraft(managedMachineSelection) && managedMachineSelection.selection.kind === 'one-off'
+        ? { serverId: targetServerId, provisioner: buildQualifiedPluginContributionKey(managedMachineSelection.receipt.launch.provider),
+            ...(managedMachineSelection.receipt.controller ? { controller: managedMachineSelection.receipt.controller } : {}),
+            ...readLaunchChoiceSelectors(managedMachineSelection.receipt.launch.choices) }
+        : undefined, [managedMachineSelection, targetServerId]);
+    const configureManagedOneOff = useManagedMachineConfigurator({ serverId: targetServerId ?? '',
+        binding: temporaryComputerTargetBinding, initialConfiguration: managedOneOffConfiguration,
+        onUse: useManagedMachine, startsSession: managedMachineStartsSession });
+    const editManagedMachineSettings = React.useMemo(() => managedOneOffConfiguration
+        ? () => configureManagedOneOff(null) : undefined, [configureManagedOneOff, managedOneOffConfiguration]);
     const linkedTargetRows = React.useMemo<readonly PromptLinkTargetRow[]>(() => {
         if (!expandedPromptLink) return [];
         const { engine, model, project, pr } = expandedPromptLink;
@@ -5211,6 +5235,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         managedMachineDraft: { selection: managedMachineSelection, acquisition: managedMachineAcquisition,
             onAcquisitionChange: onManagedMachineAcquisitionChange,
             select: selectManagedMachine, progress: managedMachineCreationProgress, retryInstallation: retryManagedMachineInstallation,
+            retryCreation: retryManagedMachineCreation, changeMachine: changeManagedMachine, editSettings: editManagedMachineSettings,
             ...(retainedManagedMachine ? { retainedMachine: { machine: retainedManagedMachine.machine,
                 inspect: () => router.push(machineCollectionHref({ kind: 'managed', managedId: retainedManagedMachine.machine.id,
                     serverId: retainedManagedMachine.serverId }) as never) } } : {}),

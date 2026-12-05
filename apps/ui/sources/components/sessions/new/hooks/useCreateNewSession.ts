@@ -580,6 +580,7 @@ export function useCreateNewSession(params: Readonly<{
     /** The draft's retained resource row while no operation reports for it: its stages and "Setup interrupted" (58d U5). */
     retainedManagedMachine: Readonly<{ machine: ManagedMachineV1; serverId: string }> | null;
     retryManagedMachineInstallation: () => void;
+    retryManagedMachineCreation: () => void;
     retryManagedMachineSetup: () => void;
     continueWithoutManagedMachineSetup: () => void;
     deleteManagedMachineAfterFailedSetup: () => void;
@@ -2982,6 +2983,10 @@ export function useCreateNewSession(params: Readonly<{
     const retryManagedMachineInstallation = React.useCallback(() => {
         void handleCreateSession({ ...lastCreateOptionsRef.current, managedMachineRetryInstallation: true, managedMachineSetupRecovery: undefined });
     }, [handleCreateSession]);
+    // A failure no same-resource retry covers (nothing was created, or creation was refused): send the draft again.
+    const retryManagedMachineCreation = React.useCallback(() => {
+        void handleCreateSession({ ...lastCreateOptionsRef.current, managedMachineRetryInstallation: undefined, managedMachineSetupRecovery: undefined });
+    }, [handleCreateSession]);
     const retryManagedMachineSetup = React.useCallback(() => {
         if (!managedAcquisitionRef.current?.managedId || !latestParamsRef.current.managedMachineSelection) return;
         void handleCreateSession({ ...lastCreateOptionsRef.current, managedMachineRetryInstallation: undefined, managedMachineSetupRecovery: 'retry' });
@@ -3037,6 +3042,6 @@ export function useCreateNewSession(params: Readonly<{
     }) : undefined;
 
     return { handleCreateSession, newSessionAfterSendMode, handOffLaunchToBackground, providerLaunchError, profileLaunchFailure, retryProviderLaunch, managedMachineCreationProgress, retainedManagedMachine,
-        retryManagedMachineInstallation, retryManagedMachineSetup, continueWithoutManagedMachineSetup,
+        retryManagedMachineInstallation, retryManagedMachineCreation, retryManagedMachineSetup, continueWithoutManagedMachineSetup,
         deleteManagedMachineAfterFailedSetup, cancelManagedMachineCreation };
 }

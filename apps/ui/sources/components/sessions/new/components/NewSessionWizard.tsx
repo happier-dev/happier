@@ -91,6 +91,7 @@ import type { SessionModelPickerExperimentalConfirmationController } from '@/com
 import {
     NewSessionLaunchPendingPreview,
 } from '@/components/sessions/new/components/NewSessionLaunchPendingPreview';
+import { NewSessionManagedRunSlot } from '@/components/sessions/new/components/NewSessionManagedRunSlot';
 import type { NewSessionLaunchAttempt } from '@/components/sessions/new/modules/newSessionLaunchAttempt';
 import { NewSessionProviderLaunchError } from '@/components/sessions/new/components/NewSessionProviderLaunchError';
 import { NewSessionRequesterFolderHint } from '@/components/sessions/new/components/NewSessionRequesterFolderHint';
@@ -274,6 +275,8 @@ export interface NewSessionWizardFooterProps {
     connectionStatus?: React.ComponentProps<typeof AgentInput>['connectionStatus'];
     statusBadges?: React.ComponentProps<typeof AgentInput>['statusBadges'];
     composerTopContent?: React.ReactNode;
+    /** The one-off machine this draft is creating, drawn directly above the composer. */
+    managedRun?: import('@/components/sessions/pending/ManagedRunTranscriptSurface').ManagedRunPresentation | null;
     composerPickerRequest?: NewSessionSimplePanelProps['composerPickerRequest'];
     composerBottomContent?: React.ReactNode;
     statusTrailingActions?: React.ComponentProps<typeof AgentInput>['statusTrailingActions'];
@@ -778,6 +781,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                     <PluginContextualResourceStoreProvider>
                                         {props.footer.composerDocument?.beforeComposer}
                                         {props.footer.composerTopContent}
+                                        <NewSessionManagedRunSlot presentation={props.footer.managedRun} />
                                         <NewSessionWizardComposerInput
                                         composerReservedHeight={12 + newSessionBottomPadding}
                                         promptStore={promptStore}

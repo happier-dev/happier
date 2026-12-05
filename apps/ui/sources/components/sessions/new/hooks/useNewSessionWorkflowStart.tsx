@@ -28,11 +28,10 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { managedMachineCreationIntent, type ManagedMachineAcquisitionDraft, type ManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
-import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
 import type { ManagedMachineCreationProgress } from '@/components/settings/machines/managed/managedMachineCreation';
 import { runNewManagedWorkflowCreation, type AcceptedManagedWorkflowCreation } from '../modules/newManagedWorkflowCreation';
 import type { NewSessionManagedMachineDraftModel } from './newSessionScreenModelTypes';
-import { buildNewSessionManagedProgressBadge } from './screenModel/newSessionManagedProgressBadge';
+import { presentNewSessionManagedRun } from './screenModel/newSessionManagedRun';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useComposerTextSource, useComposerTextValue, type ComposerTextSource } from '@/components/sessions/agentInput/composerTextStore';
@@ -244,21 +243,18 @@ export function useNewSessionWorkflowStart(params: Readonly<{
     const managedProgress = React.useMemo(() => managedState?.attempt === managedAttempt.current
         && sameStrictJsonValue(managedMachineCreationIntent(managedState?.attempt.draft), managedMachineCreationIntent(props.managedMachineDraft?.selection))
         ? managedState?.progress : undefined, [managedState, props.managedMachineDraft?.selection]);
-    const managedFailure = managedProgress?.kind === 'failed'
-        ? resolveSystemTaskFailureMessage({ code: managedProgress.code, message: null }) ?? t('newSession.failedToStart') : null;
     const managedMachineDraft: NewSessionManagedMachineDraftModel | undefined = selection && props.managedMachineDraft ? {
         ...props.managedMachineDraft, creationScope: 'task', progress: managedProgress ?? { kind: 'idle' },
         cancel: () => { retireManagedAttempt(); props.managedMachineDraft?.cancel?.(); },
         retryInstallation: () => { const values = submittedValues.current; if (values) void submit(values.inputs, values.roleOverrides, { retryInstallation: true }, values.directory); },
+        retryCreation: () => { const values = submittedValues.current; if (values) void submit(values.inputs, values.roleOverrides, undefined, values.directory); },
         retrySetup: () => { const values = submittedValues.current; if (values) void submit(values.inputs, values.roleOverrides, { setupRecovery: 'retry' }, values.directory); },
         continueWithoutSetup: () => { const values = submittedValues.current; if (values) void submit(values.inputs, values.roleOverrides, { setupRecovery: 'skip' }, values.directory); },
         // Delete remains available through the admitted Machine's canonical detail/review owner.
         deleteMachine: undefined,
     } : undefined;
-    const managedProgressBadge = buildNewSessionManagedProgressBadge(managedMachineDraft);
-    const hostStatusBadges = props.statusBadges;
-    const statusBadges = React.useMemo(() => managedProgressBadge
-        ? [...(hostStatusBadges ?? []), managedProgressBadge] : hostStatusBadges, [hostStatusBadges, managedProgressBadge]);
+    // The machine this run creates stands above its composer, as a Session draft's does (owner ruling 2026-12-05).
+    const managedRun = presentNewSessionManagedRun(managedMachineDraft);
     const retainedWhere = React.useMemo(() => fixedProject === undefined ? null : createWorkflowStartPlacementChips({
         target: fixedProject, machineName: retainedMachine.name ?? fixedProject.machineId,
         machineHomeDir: retainedMachine.homeDir,
@@ -283,7 +279,8 @@ export function useNewSessionWorkflowStart(params: Readonly<{
             || !targetIsCurrent || workflowDecision?.state !== 'enabled'}
         pending={managedBusy || runNow.isPending(pendingRunId.current ?? '')}
         reconciling={runNow.stateFor(pendingRunId.current ?? '') === 'reconciling'}
-        startProblem={managedFailure ? { message: managedFailure } : runNow.refusal}
+        // A creation's failure is said once, by the run above the composer.
+        startProblem={runNow.refusal}
         // The page's machine, folder and Agent controls describe the next start, so the review of a
         // request already sent shows its own Where instead of them.
         authoringControls={retained || selection.repositoryProject ? undefined : { machineName: props.machineName, machinePopover: props.machinePopover,
@@ -291,6 +288,6 @@ export function useNewSessionWorkflowStart(params: Readonly<{
             onRemoveFolder: props.onRemoveFolder, pathPopover: props.pathPopover }}
         extraActionChips={retained || selection.repositoryProject ? retainedWhere ?? undefined : props.agentInputExtraActionChips}
         // The host's own status row (a docked draft's status, new draft, collapse and close) stays in every mode.
-        statusBadges={statusBadges} statusTrailingActions={props.statusTrailingActions} />} />;
-    return { chip, composer, managedMachineDraft };
+        statusBadges={props.statusBadges} statusTrailingActions={props.statusTrailingActions} />} />;
+    return { chip, composer, managedMachineDraft, managedRun };
 }

@@ -25,36 +25,44 @@ const MARK_PX = 16;
 const CAUSE_GLYPH_PX = 12;
 
 /**
- * What the Session's machine is doing for the queued message, read from the owners the composer line reads
- * (`describeManagedCreationProgress`, the managed-wake projection): never a second progress source.
+ * What a machine is doing for a message, read from the owners the composer reads (`presentManagedCreationRun`, the
+ * managed-wake projection): never a second progress source. It stands above the queued row in a Session's transcript
+ * (machine-pick-1204 G), or directly above the composer while a one-off the draft holds is created (owner ruling
+ * 2026-12-05): one progress surface per flow.
  * `run`: several stages (a machine being created) on one content-sized surface. `line`: one-stage work (waking an
  * asleep machine) as a compact status line. `ready`: the run collapsed to its result.
  */
-export type SessionManagedRunPresentation =
+export type ManagedRunPresentation =
   | Readonly<{
       kind: 'run';
-      /** The queued row the work is for; the surface stands directly above it. */
-      rowId: string;
       title: string;
       mark: React.ReactNode;
       steps: readonly DeploymentStepV1[];
       activeStepStartedAtMs: number | null;
       /** The owner's typed failure, its code kept (`errors.errorWithCode`). */
       failure: Readonly<{ cause: string }> | null;
+      /** A fact the person must act on while it runs ("Keep Happier open until … joins"), with its device glyph. */
+      note?: Readonly<{ text: string; icon: 'device-mobile' | 'laptop' | 'globe' }>;
       busy: boolean;
+      /** Running: stop the work. Failed: leave it (a draft keeps its text and drops the machine). */
       onCancel?: () => void;
       onRetry?: () => void;
+      /** Opens the machine picker. */
       onChooseAnother?: () => void;
+      /** Reopens the machine's settings with its values kept (a one-off's step two). */
+      onEditSettings?: () => void;
     }>
   | Readonly<{
       kind: 'line';
-      rowId: string;
       label: string;
       startedAtMs: number | null;
       busy: boolean;
       onCancel?: () => void;
     }>
-  | Readonly<{ kind: 'ready'; rowId: string; text: string }>;
+  | Readonly<{ kind: 'ready'; text: string }>;
+
+/** A Session's run, tied to the queued row it is for: the surface stands directly above that row. */
+export type SessionManagedRunPresentation = ManagedRunPresentation & Readonly<{ rowId: string }>;
 
 /** The presented Session's run, provided beside its composer; the pending block that holds the row draws it. */
 export const SessionManagedRunContext =
@@ -62,7 +70,7 @@ export const SessionManagedRunContext =
 
 export function ManagedRunTranscriptSurface(
   props: Readonly<{
-    presentation: SessionManagedRunPresentation;
+    presentation: ManagedRunPresentation;
     /** A phone gives the surface the queue's whole width and folds the stage strip to dots. */
     phone: boolean;
   }>,
@@ -77,7 +85,7 @@ export function ManagedRunTranscriptSurface(
 
 function ManagedRunSurface(
   props: Readonly<{
-    presentation: Extract<SessionManagedRunPresentation, { kind: 'run' }>;
+    presentation: Extract<ManagedRunPresentation, { kind: 'run' }>;
     phone: boolean;
   }>,
 ) {
@@ -110,6 +118,16 @@ function ManagedRunSurface(
           testID="pendingMessages.managedRun.steps"
         />
       </View>
+      {run.note ? (
+        <View style={[styles.cause, styles.fitted]} testID="pendingMessages.managedRun.note">
+          <View style={styles.mark}>
+            <Icon name={run.note.icon} size={CAUSE_GLYPH_PX} color={theme.colors.text.secondary} />
+          </View>
+          <Text variant="meta" style={styles.causeText}>
+            {run.note.text}
+          </Text>
+        </View>
+      ) : null}
       {run.failure ? (
         <View style={[styles.cause, styles.fitted]} testID="pendingMessages.managedRun.cause">
           <View style={styles.mark}>
@@ -125,27 +143,52 @@ function ManagedRunSurface(
         </View>
       ) : null}
       {failed ? (
-        run.onChooseAnother || run.onRetry ? (
-          <View style={[styles.caption, styles.fitted]}>
-            {run.onChooseAnother ? (
-              <RoundButton
-                size="small"
-                display="ghost"
-                disabled={run.busy}
-                title={t('managedMachines.creation.useAnotherMachine')}
-                onPress={run.onChooseAnother}
-                testID="pendingMessages.managedRun.chooseAnother"
-              />
+        run.onCancel || run.onChooseAnother || run.onEditSettings || run.onRetry ? (
+          <View style={[styles.caption, styles.failureCaption, styles.fitted]}>
+            {/* Leaving is the quiet way out at the leading edge; the ways forward close the trailing edge, Retry last. */}
+            {run.onCancel ? (
+              <View style={[styles.textAction, styles.leading]}>
+                <TextLinkButton
+                  size="meta"
+                  tone="quiet"
+                  label={t('common.cancel')}
+                  disabled={run.busy}
+                  onPress={run.onCancel}
+                  testID="pendingMessages.managedRun.cancel"
+                />
+              </View>
             ) : null}
-            {run.onRetry ? (
-              <RoundButton
-                size="small"
-                disabled={run.busy}
-                title={t('common.retry')}
-                onPress={run.onRetry}
-                testID="pendingMessages.managedRun.retry"
-              />
-            ) : null}
+            <View style={styles.forward}>
+              {run.onChooseAnother ? (
+                <RoundButton
+                  size="small"
+                  display="ghost"
+                  disabled={run.busy}
+                  title={t('managedMachines.creation.changeMachine')}
+                  onPress={run.onChooseAnother}
+                  testID="pendingMessages.managedRun.chooseAnother"
+                />
+              ) : null}
+              {run.onEditSettings ? (
+                <RoundButton
+                  size="small"
+                  display="ghost"
+                  disabled={run.busy}
+                  title={t('managedMachines.creation.editSettings')}
+                  onPress={run.onEditSettings}
+                  testID="pendingMessages.managedRun.editSettings"
+                />
+              ) : null}
+              {run.onRetry ? (
+                <RoundButton
+                  size="small"
+                  disabled={run.busy}
+                  title={t('common.retry')}
+                  onPress={run.onRetry}
+                  testID="pendingMessages.managedRun.retry"
+                />
+              ) : null}
+            </View>
           </View>
         ) : null
       ) : run.onCancel ? (
@@ -174,7 +217,7 @@ function ElapsedWords(props: Readonly<{ label: string; startedAtMs: number }>) {
 
 function ManagedRunLine(
   props: Readonly<{
-    presentation: Extract<SessionManagedRunPresentation, { kind: 'line' }>;
+    presentation: Extract<ManagedRunPresentation, { kind: 'line' }>;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -294,6 +337,22 @@ const styles = StyleSheet.create((theme) => ({
     paddingHorizontal: theme.space.s16,
     borderTopWidth: 1,
     borderTopColor: theme.colors.border.divider,
+  },
+  // A failure's ways forward wrap under each other before they squeeze the surface (a phone's width).
+  failureCaption: {
+    flexWrap: 'wrap',
+    rowGap: theme.space.s6,
+  },
+  leading: {
+    marginRight: 'auto',
+  },
+  forward: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    gap: theme.space.s6,
+    marginLeft: 'auto',
   },
   // A text action keeps a 24 px band, the hit height of its row (lab `.ta8`).
   textAction: {

@@ -40,7 +40,9 @@ import type { AutomationDefinitionRun } from '@/sync/domains/automations/automat
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { NavigationLargeTitleProvider } from '@/components/ui/layout/navigationTitleChrome';
-import { buildNewSessionManagedProgressBadge } from '@/components/sessions/new/hooks/screenModel/newSessionManagedProgressBadge';
+import { presentNewSessionManagedRun } from '@/components/sessions/new/hooks/screenModel/newSessionManagedRun';
+import { NewSessionManagedRunSlot } from '@/components/sessions/new/components/NewSessionManagedRunSlot';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -197,11 +199,14 @@ const FIRST_RUN_SERVICES = { kind: 'ready', scope: 'app', rows: [], runningCount
 const noComposerSuggestions = async () => [];
 
 /**
- * `?create=` frames (lab af-create): a Vercel sandbox this device creates, at the real creation badge adapter and
- * the row facts 58B-U1 records. `A` installing (bound), `J` joining (installed), `Jd` joining that joins after a
- * few seconds (the badge leaves), `Ip` Setup interrupted after install, `Iu` interrupted with no install fact.
+ * `?create=` frames: a Vercel sandbox the draft creates, drawn above the composer by the real run adapter (owner ruling
+ * 2026-12-05, machine-pick-1204 G) from the row facts 58B-U1 records. This device does the work in `A` installing
+ * (bound), `J` joining (installed) and `Jd` joining that joins after a few seconds (the run leaves; the Session takes
+ * over); `Ip` Setup interrupted after install, `Iu` interrupted with no install fact. A controller does the work in
+ * `R` running (Install Happier at 0:09), `F` failed (the provider's typed refusal: Retry, Change machine, Edit settings,
+ * Cancel) and `D` ready (every stage done, the moment before the Session opens).
  */
-const CREATE_FRAMES = ['A', 'J', 'Jd', 'Ip', 'Iu'] as const;
+const CREATE_FRAMES = ['A', 'J', 'Jd', 'Ip', 'Iu', 'R', 'F', 'D'] as const;
 export type HomeCreateFixtureFrame = typeof CREATE_FRAMES[number];
 export function isHomeCreateFixtureFrame(value: unknown): value is HomeCreateFixtureFrame {
     return CREATE_FRAMES.includes(value as HomeCreateFixtureFrame);
@@ -226,9 +231,27 @@ function createFixture(providerKey: string | null | undefined) {
         retentionCapabilities: declaration?.descriptor.retention ?? { supportedIntents: ['start' as const, 'stop' as const, 'resume' as const, 'delete' as const] } };
 }
 
-/** The creation badge as the composer model builds it for an Account-created machine (no controller: this device works). */
-function useCreateFixtureBadge(frame: HomeCreateFixtureFrame | null | undefined, homeId: string | null, providerKey?: string | null) {
-    const [archiveEffect, setArchiveEffect] = React.useState<'keep' | 'stop' | 'delete'>('keep');
+const CREATE_CONTROLLER = { machineId: 'dev-controller', installationId: 'dev-installation' } as const;
+
+/** The controller's acquire operation for `R`, `F` and `D`: the phase and recorded stages the creation owner reports. */
+function createFixtureOperation(frame: 'R' | 'F' | 'D', nowMs: number): ActionOperationSnapshotV1 {
+    const base: ActionOperationSnapshotV1 = { version: 1, operationId: 'dev-create', revision: 1, actionId: 'machines.managed.acquire',
+        state: 'running', scope: { accountId: 'dev', machineId: CREATE_CONTROLLER.machineId }, title: 'Create machine',
+        createdAt: nowMs - 15_000, startedAt: nowMs - 15_000, cancellation: 'supported' };
+    if (frame === 'F') return { ...base, state: 'failed', settledAt: nowMs - 2_000,
+        progress: { kind: 'phase', phase: 'machines.managed.acquire', label: 'Creating', steps: [
+            { id: 'machines.managed.acquire', label: 'Create', state: 'failed', startedAt: nowMs - 6_000, settledAt: nowMs - 2_000 }] },
+        // Observed on repo-dev's Vercel acquire, 2026-12-04; the provider's typed refusal is kept.
+        error: { errorCode: 'target_unavailable', error: 'target_unavailable', failureCause: { phase: 'machines.managed.acquire',
+            errorClass: 'Error', errorCode: 'provider_unavailable', httpStatus: null } } };
+    return { ...base, progress: { kind: 'phase', phase: 'ssh.installCli', label: 'Installing', steps: [
+        { id: 'machines.managed.acquire', label: 'Create', state: 'succeeded', startedAt: nowMs - 15_000, settledAt: nowMs - 9_000 },
+        { id: 'ssh.installCli', label: 'Install', state: 'running', startedAt: nowMs - 9_000 },
+    ] } };
+}
+
+/** The run the composer model builds for a creation the draft holds, above the composer (no Session yet). */
+function useCreateFixtureRun(frame: HomeCreateFixtureFrame | null | undefined, homeId: string | null, providerKey?: string | null) {
     // `Jd` only: the join lands once, a few seconds after the frame opens (dev fixture, never a product timer).
     const [joined, setJoined] = React.useState(false);
     React.useEffect(() => {
@@ -239,23 +262,32 @@ function useCreateFixtureBadge(frame: HomeCreateFixtureFrame | null | undefined,
     return React.useMemo(() => {
         if (!frame || !homeId) return null;
         const fixture = createFixture(providerKey);
-        const selection = createManagedMachineSelectionDraft({ archiveEffect,
+        const controlled = frame === 'R' || frame === 'F' || frame === 'D';
+        const selection = createManagedMachineSelectionDraft({ archiveEffect: 'keep',
             selection: { kind: 'preset', homeId, id: `${fixture.launch.provider.localId}-preset`, revision: 1 },
             receipt: { launch: fixture.launch, optionStatus: 'current', prerequisites: [],
+                ...(controlled ? { controller: CREATE_CONTROLLER } : {}),
                 billing: fixture.billing, retentionCapabilities: fixture.retentionCapabilities,
                 retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
         });
         const row: ManagedMachineV1 = { ...fixture.row, homeId, ...(frame === 'A' || frame === 'Iu' ? {} : { bootstrapInstalled: true }) };
         const retainedMachine = { machine: row, inspect: NEVER_OPENS };
         const creating = frame === 'A' || frame === 'J' || frame === 'Jd';
-        return buildNewSessionManagedProgressBadge({ selection, acquisition: null, select: NEVER_OPENS,
-            retryInstallation: NEVER_OPENS, cancel: NEVER_OPENS, retainedMachine,
-            ...(joined ? { progress: { kind: 'ready' as const, managedId: row.id, machineId: `guest-${fixture.launch.name}` } }
-                : creating ? { progress: { kind: 'acquiring' as const, managedId: row.id }, updateArchiveEffect: setArchiveEffect,
-                    archiveChoiceAvailability: { supportedEffects: ['keep', 'stop', 'delete'], nativeUnsupportedEffects: [] } }
-                : { progress: { kind: 'idle' as const } }),
+        const actions = { select: NEVER_OPENS, retryInstallation: NEVER_OPENS, retryCreation: NEVER_OPENS, cancel: NEVER_OPENS,
+            changeMachine: NEVER_OPENS, editSettings: NEVER_OPENS };
+        const nowMs = Date.now();
+        return presentNewSessionManagedRun({ selection, acquisition: null, retainedMachine, ...actions,
+            ...(controlled ? { progress: frame === 'D'
+                ? { kind: 'setup_pending' as const, managedId: row.id, machineId: `guest-${fixture.launch.name}`, state: 'running' as const,
+                    machineSetup: { setup: { scripts: [{ body: 'pnpm install' }] }, state: 'succeeded' as const } }
+                : frame === 'F' ? { kind: 'failed' as const, code: 'target_unavailable', managedId: row.id,
+                    operation: createFixtureOperation('F', nowMs) }
+                : { kind: 'acquiring' as const, managedId: row.id, operation: createFixtureOperation('R', nowMs) } }
+            : joined ? { progress: { kind: 'ready' as const, managedId: row.id, machineId: `guest-${fixture.launch.name}` } }
+            : creating ? { progress: { kind: 'acquiring' as const, managedId: row.id } }
+            : { progress: { kind: 'idle' as const } }),
         });
-    }, [archiveEffect, frame, homeId, joined, providerKey]);
+    }, [frame, homeId, joined, providerKey]);
 }
 
 /**
@@ -266,10 +298,8 @@ function useCreateFixtureBadge(frame: HomeCreateFixtureFrame | null | undefined,
 function FirstRunComposer(props: Readonly<{ create?: HomeCreateFixtureFrame | null; createProvider?: string | null; agent?: string | null }>) {
     const [value, setValue] = React.useState(props.create ? CREATE_PROMPT : '');
     const serverId = useResolvedActiveServerSelection().activeServerId;
-    // The Home a created machine joins is named by its identity, as the badge's Join stage reads it.
-    const createBadge = useCreateFixtureBadge(props.create, serverId ? getServerProfileById(serverId)?.serverIdentityId ?? serverId : null, props.createProvider);
-    const [openBadge, setOpenBadge] = React.useState<string | null>(createBadge?.key ?? null);
-    const statusBadges = React.useMemo(() => createBadge ? [createBadge] : undefined, [createBadge]);
+    // The Home a created machine joins is named by its identity, as the run's interrupted cause reads it.
+    const createRun = useCreateFixtureRun(props.create, serverId ? getServerProfileById(serverId)?.serverIdentityId ?? serverId : null, props.createProvider);
     const machinePopover = React.useMemo<AgentInputContentPopoverConfig>(() => ({
         renderContent: ({ maxHeight, requestClose, inline }) => (
             <NewSessionMachineSelectionContent
@@ -294,6 +324,7 @@ function FirstRunComposer(props: Readonly<{ create?: HomeCreateFixtureFrame | nu
     return (
         <ItemGroup surface="none" header="none">
             <View testID="hub-composer">
+                <NewSessionManagedRunSlot presentation={createRun} />
                 <AgentInput
                     value={value}
                     onChangeText={setValue}
@@ -306,9 +337,6 @@ function FirstRunComposer(props: Readonly<{ create?: HomeCreateFixtureFrame | nu
                     onPermissionModeChange={NEVER_OPENS}
                     machineName={props.create ? createFixture(props.createProvider).launch.name : null}
                     machinePopover={machinePopover}
-                    statusBadges={statusBadges}
-                    activeStatusBadgeKey={createBadge ? openBadge : undefined}
-                    onActiveStatusBadgeKeyChange={createBadge ? setOpenBadge : undefined}
                     messageHistory="none"
                     // As Home's composer card: the page column supplies the edges.
                     contentPaddingHorizontal={0}

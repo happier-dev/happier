@@ -23,6 +23,7 @@ export function useNewSessionCreateSessionAction(params: UseNewSessionCreateSess
     managedMachineCreationProgress: UseCreateNewSessionResult['managedMachineCreationProgress'];
     retainedManagedMachine: UseCreateNewSessionResult['retainedManagedMachine'];
     retryManagedMachineInstallation: UseCreateNewSessionResult['retryManagedMachineInstallation'];
+    retryManagedMachineCreation: UseCreateNewSessionResult['retryManagedMachineCreation'];
     retryManagedMachineSetup: UseCreateNewSessionResult['retryManagedMachineSetup'];
     continueWithoutManagedMachineSetup: UseCreateNewSessionResult['continueWithoutManagedMachineSetup'];
     deleteManagedMachineAfterFailedSetup: UseCreateNewSessionResult['deleteManagedMachineAfterFailedSetup'];

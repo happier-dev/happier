@@ -158,6 +158,8 @@ export type NewSessionSimplePanelProps = Readonly<{
     selectedMachineId?: string | null;
     /** New's Workflow continuation consumes the same reviewed managed creation draft. */
     managedMachineDraft?: NewSessionManagedMachineDraftModel;
+    /** The one-off machine this draft is creating, drawn directly above the composer. */
+    managedRun?: import('@/components/sessions/pending/ManagedRunTranscriptSurface').ManagedRunPresentation | null;
     isTemporaryComputer?: boolean;
     selectedMachineHomeDir?: string | null;
     profilePopover?: React.ComponentProps<typeof AgentInput>['profilePopover'];

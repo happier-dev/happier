@@ -1,0 +1,231 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { standardCleanup } from '@/dev/testkit';
+import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
+import { createManagedMachineSelectionDraft } from '@/sync/domains/state/newSessionManagedMachineDraft';
+import { t } from '@/text';
+
+import type { NewSessionManagedMachineDraftModel } from '../newSessionScreenModelTypes';
+import { presentNewSessionManagedRun } from './newSessionManagedRun';
+
+installSettingsViewCommonModuleMocks({
+  text: async () => vi.importActual<typeof import('@/text')>('@/text'),
+});
+afterEach(() => standardCleanup());
+
+const accountReceipt = {
+  launch: {
+    provider: { pluginId: 'machine.vercel', localId: 'sandbox' },
+    schemaVersion: 1,
+    name: 'vercel-1',
+    choices: {},
+  },
+  optionStatus: 'current' as const,
+  prerequisites: [],
+  billing: {
+    location: 'cloud' as const,
+    stoppedBilling: 'not-billed' as const,
+  },
+  retentionCapabilities: {
+    supportedIntents: ['stop' as const, 'delete' as const],
+  },
+  retention: { kind: 'until-delete' as const },
+  wakeOnAcceptedMessage: false,
+};
+const CONTROLLER = { machineId: 'controller', installationId: 'installation' };
+const selectionFor = (controller?: typeof CONTROLLER) =>
+  createManagedMachineSelectionDraft({
+    selection: { kind: 'preset', homeId: 'home', id: 'preset', revision: 1 },
+    receipt: { ...accountReceipt, ...(controller ? { controller } : {}) },
+  });
+const row: ManagedMachineV1 = {
+  id: 'managed-1',
+  homeId: 'home',
+  custodianAccountId: 'account',
+  launch: accountReceipt.launch,
+  allocation: 'bound',
+  creationState: 'active',
+  desired: 'start',
+  desiredWhen: 'now',
+  intentRevision: 1,
+  retention: { kind: 'until-delete' },
+  wakeOnAcceptedMessage: false,
+  resource: {
+    contributionRef: { pluginId: 'machine.vercel', localId: 'sandbox' },
+    schemaVersion: 1,
+    value: { id: 'sbx_1' },
+  },
+};
+
+function draft(
+  overrides: Partial<NewSessionManagedMachineDraftModel>,
+): NewSessionManagedMachineDraftModel {
+  return {
+    selection: selectionFor(CONTROLLER),
+    acquisition: null,
+    select: () => {},
+    retryInstallation: () => {},
+    progress: { kind: 'idle' },
+    ...overrides,
+  };
+}
+const stepStates = (run: ReturnType<typeof presentNewSessionManagedRun>) =>
+  run?.kind === 'run' ? run.steps.map((step) => [step.id, step.state]) : null;
+
+describe('a one-off creation above the composer (owner ruling 2026-12-05)', () => {
+  it.each(['home_not_guest_reachable', 'native_install_failed'] as const)(
+    'says a failed creation through the shared failure owner, never its raw diagnostic (%s)',
+    (errorCode) => {
+      const raw =
+        errorCode === 'native_install_failed'
+          ? 'installer diagnostic with commands'
+          : 'home_not_guest_reachable';
+      const operation: ActionOperationSnapshotV1 = {
+        version: 1,
+        operationId: 'creation',
+        revision: 1,
+        actionId: 'machines.managed.acquire',
+        state: 'failed',
+        scope: { accountId: 'owner', machineId: 'controller' },
+        title: 'Create Guest',
+        createdAt: 1,
+        cancellation: 'unsupported',
+        error: { errorCode, error: raw },
+      };
+      const run = presentNewSessionManagedRun(
+        draft({ progress: { kind: 'failed', code: errorCode, operation } }),
+      );
+      expect(run?.kind === 'run' && run.failure?.cause).toContain(
+        t(
+          errorCode === 'native_install_failed'
+            ? 'newSession.failedToStart'
+            : 'managedMachines.creation.homeNotGuestReachable',
+        ),
+      );
+      if (errorCode === 'native_install_failed') expect(run?.kind === 'run' && run.failure?.cause).not.toContain(raw);
+    },
+  );
+
+  it.each([
+    ['preset_limit_reached', 'machinePresets.limitWaits'],
+    ['some_unknown_code', 'newSession.failedToStart'],
+  ] as const)(
+    'says what stopped an acquire refused before any operation exists (%s)',
+    (code, expected) => {
+      const run = presentNewSessionManagedRun(
+        draft({ progress: { kind: 'failed', code } }),
+      );
+      expect(run?.kind === 'run' && run.failure?.cause).toContain(t(expected));
+      expect(stepStates(run)?.[0]).toEqual(['create', 'failed']);
+    },
+  );
+
+  it('asks to keep this device open only while it does the work itself', () => {
+    const here = presentNewSessionManagedRun(
+      draft({ selection: selectionFor(), progress: { kind: 'acquiring' } }),
+    );
+    expect(here?.kind === 'run' && here.note?.text).toBe(
+      t('managedMachines.creation.keepOpen', { name: 'vercel-1' }),
+    );
+    expect(stepStates(here)).toEqual([
+      ['create', 'running'],
+      ['install', 'pending'],
+      ['setup', 'pending'],
+      ['ready', 'pending'],
+    ]);
+    // The row says the sandbox is bound and installed while this device still joins it: Install is current.
+    const joining = presentNewSessionManagedRun(
+      draft({
+        selection: selectionFor(),
+        progress: { kind: 'acquiring', managedId: row.id },
+        retainedMachine: {
+          machine: { ...row, bootstrapInstalled: true },
+          inspect: () => {},
+        },
+      }),
+    );
+    expect(stepStates(joining)?.slice(0, 2)).toEqual([
+      ['create', 'succeeded'],
+      ['install', 'running'],
+    ]);
+    // A controller does the work, or the guest joins on its own: nothing holds this device.
+    expect(
+      presentNewSessionManagedRun(draft({ progress: { kind: 'acquiring' } })),
+    ).not.toHaveProperty('note');
+    const enrolling = presentNewSessionManagedRun(
+      draft({
+        selection: selectionFor(),
+        progress: { kind: 'enrollment_pending', managedId: row.id },
+      }),
+    );
+    expect(enrolling).not.toHaveProperty('note');
+    expect(stepStates(enrolling)?.slice(0, 2)).toEqual([
+      ['create', 'succeeded'],
+      ['install', 'running'],
+    ]);
+  });
+
+  it('reads a retained, bound, unjoined machine as Setup interrupted with the same-resource Retry', () => {
+    const retryInstallation = vi.fn();
+    const base = draft({
+      selection: selectionFor(),
+      retryInstallation,
+      cancel: vi.fn(),
+    });
+    const run = presentNewSessionManagedRun({
+      ...base,
+      retainedMachine: { machine: row, inspect: () => {} },
+    });
+    expect(run).toMatchObject({
+      kind: 'run',
+      title: t('managedMachines.creation.interruptedTitle'),
+      activeStepStartedAtMs: null,
+    });
+    expect(run?.kind === 'run' && run.failure?.cause).toContain(t('managedMachines.creation.interruptedMayBill'));
+    // Nothing is running: no spinner stage, and the install it cannot confirm is not drawn done.
+    expect(stepStates(run)?.some(([, state]) => state === 'running')).toBe(
+      false,
+    );
+    expect(stepStates(run)?.[1]).toEqual(['install', 'pending']);
+    if (run?.kind === 'run') run.onRetry?.();
+    expect(retryInstallation).toHaveBeenCalledOnce();
+    // Joined, or never bound: not interrupted, so nothing stands above the composer.
+    expect(
+      presentNewSessionManagedRun({
+        ...base,
+        retainedMachine: {
+          machine: { ...row, enrolledMachineId: 'guest-1' },
+          inspect: () => {},
+        },
+      }),
+    ).toBeNull();
+    expect(
+      presentNewSessionManagedRun({
+        ...base,
+        retainedMachine: {
+          machine: { ...row, allocation: 'may-exist', resource: undefined },
+          inspect: () => {},
+        },
+      }),
+    ).toBeNull();
+  });
+
+  it('leaves a sandbox Session start to its own surface', () => {
+    expect(
+      presentNewSessionManagedRun(
+        draft({
+          progress: {
+            kind: 'session_starting',
+            operationAddress: {
+              serverId: 'home',
+              machineId: 'controller',
+              operationId: 'spawn',
+            },
+          },
+        }),
+      ),
+    ).toBeNull();
+  });
+});

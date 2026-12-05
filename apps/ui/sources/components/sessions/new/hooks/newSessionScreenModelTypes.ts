@@ -60,10 +60,16 @@ export type NewSessionManagedMachineDraftModel = Readonly<{
     /** The retained resource row while no operation reports for it (its stages, or Setup interrupted), and its page. */
     retainedMachine?: Readonly<{ machine: ManagedMachineV1; inspect: () => void }>;
     retryInstallation: () => void;
+    /** Sends the draft again after a failure no same-resource retry covers (nothing was created, or it was refused). */
+    retryCreation?: () => void;
     retrySetup?: () => void;
     continueWithoutSetup?: () => void;
     deleteMachine?: () => void;
     cancel?: () => void;
+    /** Opens the composer's machine picker. */
+    changeMachine?: () => void;
+    /** Reopens a one-off's step two with the reviewed values kept. */
+    editSettings?: () => void;
     updateArchiveEffect?: (effect: ManagedMachineSelectionDraft['archiveEffect']) => void;
     archiveChoiceAvailability?: ManagedMachineArchiveChoiceAvailability | null;
 }>;

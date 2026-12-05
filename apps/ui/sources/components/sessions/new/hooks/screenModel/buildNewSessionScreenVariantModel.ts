@@ -18,7 +18,7 @@ import type {
     NewSessionBotCreationModel,
     NewSessionInstructionsCreationModel,
 } from '@/components/sessions/new/hooks/newSessionScreenModelTypes';
-import { buildNewSessionManagedProgressBadge } from './newSessionManagedProgressBadge';
+import { presentNewSessionManagedRun } from './newSessionManagedRun';
 import { buildSessionIsolationProgressBadge } from './sessionIsolationProgressBadge';
 import { buildSessionAuthoringCredentialOperands } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { presentActionApproval } from '@/components/approvals/actionApprovalPresentation';
@@ -62,9 +62,10 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
     const creationReviewSummary = selectedSources.length ? presentActionApproval({
         actionId: 'session.spawn_new', actionArgs, preview: { teamCredentialSources: selectedSources },
     }).summary : null;
-    // A created machine and a policy sandbox are different starts; at most one reports progress for this Send.
-    const managedProgressBadge = buildNewSessionManagedProgressBadge(params.managedMachineDraft)
-        ?? buildSessionIsolationProgressBadge(params.sessionIsolation);
+    // A created machine and a policy sandbox are different starts; at most one reports progress for this Send. A one-off
+    // the draft creates stands above the composer (owner ruling 2026-12-05); a sandbox start keeps its composer badge.
+    const managedRun = presentNewSessionManagedRun(params.managedMachineDraft);
+    const managedProgressBadge = managedRun ? null : buildSessionIsolationProgressBadge(params.sessionIsolation);
     // A Bot is an ordinary composer and an ordinary first turn (lab `b-new`): never the wizard.
     if (!params.useEnhancedSessionWizard || params.botCreation) {
         const simpleProps: NewSessionSimpleScreenProps = {
@@ -72,6 +73,7 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
             creationReviewSummary,
             onReviewCredentialVisibility: params.creationReview?.onReviewCredentialVisibility,
             managedMachineDraft: params.managedMachineDraft,
+            managedRun,
             ...(managedProgressBadge ? { statusBadges: [...(params.simplePanelProps.statusBadges ?? []), managedProgressBadge] } : {}),
             checkoutCreationDraft: params.checkoutCreationDraft,
             setCheckoutCreationDraft: params.setCheckoutCreationDraft,
@@ -120,6 +122,7 @@ export function buildNewSessionScreenVariantModel(params: Readonly<{
                 creationReviewSummary,
                 onReviewCredentialVisibility: params.creationReview?.onReviewCredentialVisibility,
                 requesterIsolation: params.requesterIsolation,
+                managedRun,
                 ...(managedProgressBadge ? { statusBadges: [...(params.wizardFooterProps.statusBadges ?? []), managedProgressBadge] } : {}),
             },
         },

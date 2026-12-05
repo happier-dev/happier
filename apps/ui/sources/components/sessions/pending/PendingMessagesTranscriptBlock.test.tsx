@@ -878,9 +878,11 @@ describe('PendingMessagesTranscriptBlock', () => {
             const onRetry = vi.fn();
             const failed = await renderWithRun({ kind: 'run', rowId: 'p1', title: 'Couldn’t start vercel-node22-7f3a', mark: null,
                 steps: [{ id: 'create', label: 'Create machine', state: 'failed', durationMs: 4_000 }], activeStepStartedAtMs: null,
-                failure: { cause: 'Vercel refused (Error managed_start_refused)' }, busy: false, onCancel, onRetry }, ['p1']);
+                // A Session's failed start offers no Cancel: the Session exists, so its ways forward are Retry or another machine.
+                failure: { cause: 'Vercel refused (Error managed_start_refused)' }, busy: false, onRetry }, ['p1']);
             expect(failed.findByTestId('pendingMessages.managedRun.cause')).not.toBeNull();
             expect(failed.findByTestId('pendingMessages.managedRun.cancel')).toBeNull();
+            expect(failed.findByTestId('pendingMessages.managedRun.editSettings')).toBeNull();
             await act(async () => { invokeTestInstanceHandler(failed.findByTestId('pendingMessages.managedRun.retry')!, 'onPress'); });
             expect(onRetry).toHaveBeenCalledTimes(1);
             await failed.unmount();

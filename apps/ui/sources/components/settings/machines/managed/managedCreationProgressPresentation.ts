@@ -135,31 +135,81 @@ const RUN_STEP_STATE: Readonly<Record<ManagedCreationProgressStep['state'], Depl
   done: 'succeeded', running: 'running', upcoming: 'pending', failed: 'failed',
 };
 
+const DRAFT_CREATION_STAGES = ['create', 'install', 'setup', 'ready'] as const;
+
 /**
- * The same creation as the transcript's run surface and the composer's one short line read it (machine-pick-1204 group
- * G): its title, its observed stages in the shared step-strip shape, the typed cause with its code once it failed, and
- * "Starting {name} · 2 of 4". Null until Send admits an operation with stages to show.
+ * A one-off creation the draft still holds (no Session yet: owner ruling 2026-12-05): Create machine, Install Happier,
+ * Set up, Ready from the creation owner's own facts. Acquisition is one sequential operation, so reaching a stage means
+ * the earlier ones finished; a pending enrollment has its resource, and a setup row exists only on a joined machine.
+ * `localStages` are the retained row's recorded stages while this device runs the Account recipe with no operation.
+ */
+function draftCreationSteps(
+  progress: ManagedMachineCreationProgress,
+  described: ReturnType<typeof describeManagedCreationProgress>,
+  localStages?: Readonly<{ create: ManagedCreationProgressStep['state']; install: ManagedCreationProgressStep['state'] }>,
+): ManagedCreationProgressStep[] {
+  if (progress.kind === 'idle' || progress.kind === 'ready' || progress.kind === 'session_starting') return [];
+  if (progress.kind === 'approval') return DRAFT_CREATION_STAGES.map(id => ({ id, state: 'upcoming' }));
+  const { setup, operation, failed } = described;
+  const phaseStage = creationStageId(operation?.progress?.kind === 'phase' ? operation.progress.phase : undefined);
+  const setupState: ManagedCreationProgressStep['state'] | null = !setup ? null
+    : progress.kind === 'failed' || setup.state === 'failed' ? 'failed'
+      : setup.state === 'succeeded' || setup.state === 'skipped' ? 'done'
+        : setup.state === 'running' ? 'running' : 'upcoming';
+  const current: ManagedCreationProgressStep['id'] = setup ? 'setup'
+    : progress.kind === 'enrollment_pending' ? 'install'
+      : phaseStage === 'install' || phaseStage === 'setup' ? phaseStage
+        : progress.kind === 'failed' && progress.retryInstallationAvailable ? 'install'
+          : localStages && localStages.create === 'done' ? 'install' : 'create';
+  const currentState: ManagedCreationProgressStep['state'] = setupState
+    ?? (failed ? 'failed' : progress.kind === 'enrollment_pending' ? 'running'
+      : localStages ? localStages[current === 'install' ? 'install' : 'create']
+        : described.observedStatus && described.observedStatus.tone !== 'active' ? 'upcoming' : 'running');
+  const currentIndex = DRAFT_CREATION_STAGES.indexOf(current as (typeof DRAFT_CREATION_STAGES)[number]);
+  return DRAFT_CREATION_STAGES.map((id, index) => {
+    const recorded = operation?.progress?.steps?.filter(step => creationStageId(step.id) === id) ?? [];
+    const last = recorded.at(-1);
+    const startedAt = recorded.find(step => step.startedAt !== undefined)?.startedAt;
+    const state: ManagedCreationProgressStep['state'] = index < currentIndex ? 'done'
+      : index === currentIndex ? currentState
+        : id === 'ready' && setupState === 'done' ? 'done' : 'upcoming';
+    return { id, state, ...(startedAt !== undefined ? { startedAt } : {}),
+      ...(last?.settledAt !== undefined && (state === 'done' || state === 'failed') ? { settledAt: last.settledAt } : {}) };
+  });
+}
+
+/**
+ * The same creation as the run surface and the composer's one short line read it (machine-pick-1204 group G): its
+ * title, its observed stages in the shared step-strip shape, the typed cause with its code once it failed, and
+ * "Starting {name} · 2 of 4". A Session's start reads its spawn operation; a one-off the draft still holds reads the
+ * acquisition (`draftCreationSteps`). Null when there is nothing running or failed to show.
  */
 export function presentManagedCreationRun(
   machineName: string,
   progress: ManagedMachineCreationProgress,
-  options?: Readonly<{ projectFiles?: boolean }>,
+  options?: Readonly<{
+    projectFiles?: boolean;
+    localStages?: Parameters<typeof draftCreationSteps>[2];
+  }>,
 ) {
   const described = describeManagedCreationProgress(machineName, progress, options);
-  if (described.steps.length === 0) return null;
-  const steps: DeploymentStepV1[] = described.steps.map(step => ({
+  const runSteps = progress.kind === 'session_starting' ? described.steps
+    : draftCreationSteps(progress, described, options?.localStages);
+  if (runSteps.length === 0) return null;
+  const steps: DeploymentStepV1[] = runSteps.map(step => ({
     id: step.id, label: CREATION_STAGE_TITLE[step.id](), state: RUN_STEP_STATE[step.state],
     ...(step.startedAt !== undefined && step.settledAt !== undefined
       ? { durationMs: step.settledAt - step.startedAt } : {}),
   }));
-  const currentIndex = described.steps.findIndex(step => step.state === 'running' || step.state === 'failed');
+  const currentIndex = runSteps.findIndex(step => step.state === 'running' || step.state === 'failed');
   const code = progress.kind === 'failed' ? progress.code : described.operation?.error?.errorCode;
   const cause = described.failureMessage ?? (described.failed ? t('newSession.failedToStart') : null);
   return {
     title: described.failed ? t('managedMachines.creation.startFailed', { name: machineName })
+      : progress.kind === 'approval' ? t('managedMachines.creation.approval', { name: machineName })
       : t('managedMachines.creation.starting', { name: machineName }),
     steps,
-    activeStepStartedAtMs: described.steps.find(step => step.state === 'running')?.startedAt ?? null,
+    activeStepStartedAtMs: runSteps.find(step => step.state === 'running')?.startedAt ?? null,
     failure: described.failed && cause ? { cause: code ? t('errors.errorWithCode', { message: cause, code }) : cause } : null,
     line: described.failed ? t('managedMachines.creation.startFailedQueued')
       : currentIndex >= 0 ? t('managedMachines.creation.startingStep', { name: machineName, current: currentIndex + 1, total: steps.length })

@@ -26,6 +26,7 @@ import { useComposerTextSelector } from '@/components/sessions/agentInput/compos
 import { isNewSessionComposerEditable } from '@/components/sessions/new/hooks/screenModel/useNewSessionComposerDocument';
 import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
 import { useNewSessionWorkflowStart } from '../hooks/useNewSessionWorkflowStart';
+import { NewSessionManagedRunSlot } from './NewSessionManagedRunSlot';
 import { useNewSessionEmbeddedHost, useNewSessionHostNavigation } from '../navigation/newSessionHost';
 import { router as appRouter, type Href } from 'expo-router';
 import { useNewSessionBackgroundLaunchStatus } from './useNewSessionBackgroundLaunchStatus';
@@ -198,6 +199,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         {props.composerTopContent ? (
                             <View ref={embeddedHost?.composerTopContentRef} collapsable={false}>{props.composerTopContent}</View>
                         ) : null}
+                        <NewSessionManagedRunSlot presentation={workflowSelected ? workflowStart.managedRun : props.managedRun} />
                         {/* Only a policy lock earns a line of its own; an inherited Team or Group default is named in the permission picker. */}
                         {props.permissionModeLock ? <Item
                             testID="new-session-managed-permission"
