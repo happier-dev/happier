@@ -1631,6 +1631,7 @@ export async function startDaemonSessionControlRuntime(
     ) => ReturnType<typeof awaitTrackedRunnerAgentSessionOpen>;
     /** New Session intent: keep the session host ready until `signal` (or daemon shutdown) aborts. */
     prestartSessionHost: (signal: AbortSignal) => Promise<void>;
+    setSessionHostIdleWarmth: (enabled: boolean, canAllocate: () => boolean) => Promise<void>;
     installExternalSessionHostOperations(
       operations: ExternalSessionHostOperationSet,
     ): ReturnType<
