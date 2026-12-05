@@ -15,7 +15,7 @@ import { resolveApiRateLimitPluginOptions } from '@/app/api/utils/apiRateLimitPo
 import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { registerAuthEmailApplicationLinkTarget } from '@/app/auth/email/resolveAuthEmailDelivery';
-import { GROWTH_MEDIA_DELIVERY_PATH } from '@/app/growth/growthMediaDelivery';
+import { GROWTH_MEDIA_DELIVERY_PATH, type GrowthMediaBinding } from '@/app/growth/growthMediaDelivery';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
 import { runHostedGrowthSocialPublish, startGrowthWorker } from '@/app/workers/growthWorker';
@@ -132,7 +132,7 @@ it('serves a Growth worker’s encrypted media through a separate API instance a
     const get = (url: URL) => separateApi.inject({ method: 'GET', url: url.pathname + url.search });
     const occurrence = new AbortController();
     const publish = (
-        selected: typeof media.binding,
+        selected: GrowthMediaBinding,
         occurrenceSignal: AbortSignal,
         fetchMedia: (url: URL) => Promise<void>,
     ) => runHostedGrowthSocialPublish({
