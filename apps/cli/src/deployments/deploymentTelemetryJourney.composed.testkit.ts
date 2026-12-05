@@ -62,6 +62,8 @@ import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
 import { createOwnServerDeploymentRuntimeForHost } from './targets/ownServer/ownServerDeploymentHostRuntime';
+import { restoreOwnServerServicesForHost } from './targets/ownServer/restoreOwnServerServicesForHost';
+import type { EnsureEnvironmentServices } from '@/plugins/runtime/invocation/services/environmentServiceRecovery';
 import { createS0DeploymentDaemonIngress, installationBoundary, readS0ControllerCredentials, readS0Installation } from './deploymentDaemonIngress.composed.testkit';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
@@ -398,20 +400,44 @@ export function registerProductionTelemetrySetupJourney(support: Readonly<{
                     machineIdByAccountId: { ...registration.machineIdByAccountId, [home.accountId]: home.machineId },
                 }));
                 cleanup.push(async () => { lifetime.abort(); });
+                const ensureServiceObservations: EnsureEnvironmentServices = async scope => {
+                    const lease = await pluginReloadController.acquireRuntimeRegistry();
+                    try {
+                        const owner = lease.registry.projectManagedServices;
+                        const failures = await owner.restoreEnvironmentServices(
+                            { serverId: home.serverId, machineId: home.machineId, environmentId: scope?.environmentId },
+                            () => restoreOwnServerServicesForHost({
+                                ...lease.registry, serverId: home.serverId, machineId: home.machineId,
+                                environmentId: scope?.environmentId, installationId: home.installationId, owner, signal: lifetime.signal,
+                                resolveRuntime: async () => ({
+                                    serverId: home.serverId, machineId: home.machineId, accountId: home.accountId,
+                                    credentials, serverHttpBaseUrl: home.baseUrl, isCurrent: async () => !lifetime.signal.aborted,
+                                }),
+                                isCurrent: () => !lifetime.signal.aborted,
+                            }),
+                            lifetime.signal,
+                        );
+                        const failure = failures.find(row => !scope || row.environmentId === scope.environmentId
+                            && (!scope.serviceId || row.serviceId === scope.serviceId)
+                            && (!scope.composeService || row.identity?.kind === 'deployment' && row.identity.composeService === scope.composeService));
+                        if (failure) throw { ok: false, errorCode: failure.failureCause?.errorCode ?? 'service_unavailable',
+                            error: 'Service restoration is unavailable', failureCause: failure.failureCause };
+                    } finally { await lease.release(); }
+                };
                 const runtime = createOwnServerDeploymentRuntimeForHost({ credentials,
                     resolveRequesterIdentity: support.sourceRequesterForHome(home), serverId: home.serverId,
-                    serverHttpBaseUrl: home.baseUrl, machineId: home.machineId,
+                    serverHttpBaseUrl: home.baseUrl, machineId: home.machineId, ensureServiceObservations,
                     acquirePluginRuntimeRegistryLease: () => pluginReloadController.acquireRuntimeRegistry(),
                     signal: lifetime.signal });
                 let metadataPort: MachineMetadataFieldPortV1 | undefined;
-                const daemon = await createS0DeploymentDaemonIngress({ home, installRolesReceiver: true,
+                const daemon = await createS0DeploymentDaemonIngress({ home, installRolesReceiver: true, ensureServiceObservations,
                     ...(limaGuest ? { nativeDomainSetup: true,
                         configureRpc: (_rpc, context) => { metadataPort = context.captureMetadataPort(); return []; } } : {}),
                     resolveDeploymentRequesterIdentity: support.sourceRequesterForHome(home),
                     createDeploymentActionDeps: requester => createDaemonDeploymentActionDeps({
                         resolveRequesterIdentity: support.sourceRequesterForHome(home), credentials: requester?.credentials ?? credentials,
                         serverId: home.serverId, serverHttpBaseUrl: requester?.serverHttpBaseUrl ?? home.baseUrl,
-                        machineId: home.machineId, runtime,
+                        machineId: home.machineId, runtime, ensureServiceObservations,
                         ...(requester ? { savedSecretOperationContext: requester.savedSecretOperationContext } : {}),
                     }) });
                 cleanup.push(() => daemon.close());

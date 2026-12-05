@@ -538,6 +538,16 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
     let runtimeFacts: ProjectNativeRuntimeFacts = { configuration: input.environment?.facts?.configuration ?? null,
         observedAt: null, freshness: 'unavailable' };
     const imageProofs = new Map(input.environment?.facts?.containerImages.map(image => [image.id, image]));
+    const projectNativeContainers = (rows: readonly Container[]): readonly ProjectNativeContainerObservation[] =>
+        rows.map(({ id, composeProject, service, containerName, networkNames, pid, restartCount, restartPolicy, nativeImageId, configurationMatches }) => {
+            const proof = imageProofs.get(id);
+            return { id, composeProject, service, ...(configurationMatches === undefined ? {} : { configurationMatches }),
+                ...(containerName ? { containerName } : {}), ...(networkNames ? { networkNames } : {}),
+                ...(pid === undefined ? {} : { pid }),
+                ...(restartCount === undefined ? {} : { restartCount }), ...(restartPolicy ? { restartPolicy } : {}),
+                ...(nativeImageId ? { nativeImageId } : {}),
+                ...(proof && proof.nativeImageId === nativeImageId ? { imageConfigDigest: proof.imageConfigDigest } : {}) };
+        });
     const run = async (args: readonly string[], signal?: AbortSignal,
         options?: Omit<Parameters<ProjectNativeToolchainIo['run']>[0], 'command' | 'args' | 'cwd' | 'env' | 'signal'>
             & Readonly<{ stageOutput?: ProjectNativeStageOutput }>) => {
@@ -707,6 +717,19 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
                 && ids.every(id => containerIds.includes(id)) ? launch?.secretRedactionLease : undefined;
         },
         nativeContainers: () => nativeContainers,
+        async refreshNativeContainers(options) {
+            options?.signal?.throwIfAborted();
+            if (cleared) return null;
+            if (nativeContainers !== null) return nativeContainers;
+            if (engineSubscription) {
+                await engineSubscription.refresh();
+                options?.signal?.throwIfAborted();
+                if (nativeContainers !== null) return nativeContainers;
+            }
+            const rows = await read(options?.signal);
+            options?.signal?.throwIfAborted();
+            return rows ? projectNativeContainers(rows) : null;
+        },
         async nativeDocker(options) {
             if (cleared || !launch?.cwd || !engineId) throw new PluginError({ code: 'service_unavailable', message: 'The native generation is unavailable' });
             const env = Object.fromEntries(Object.entries(launch.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
@@ -793,15 +816,7 @@ function createNativeComposeServiceCapture(input: NativeComposeServiceInput) {
                         ...(startedAtMs === undefined && memoryBytes === undefined ? {} : { accounting: {
                             ...(startedAtMs === undefined ? {} : { startedAtMs }), ...(memoryBytes === undefined ? {} : { memoryBytes }) } }),
                         ...(healthSince === undefined ? {} : { healthSince }) };
-                    const next = engineRows?.map(({ id, composeProject, service, containerName, networkNames, pid, restartCount, restartPolicy, nativeImageId, configurationMatches }) => {
-                        const proof = imageProofs.get(id);
-                        return { id, composeProject, service, ...(configurationMatches === undefined ? {} : { configurationMatches }),
-                            ...(containerName ? { containerName } : {}), ...(networkNames ? { networkNames } : {}),
-                            ...(pid === undefined ? {} : { pid }),
-                            ...(restartCount === undefined ? {} : { restartCount }), ...(restartPolicy ? { restartPolicy } : {}),
-                            ...(nativeImageId ? { nativeImageId } : {}),
-                            ...(proof && proof.nativeImageId === nativeImageId ? { imageConfigDigest: proof.imageConfigDigest } : {}) };
-                    }) ?? null;
+                    const next = engineRows ? projectNativeContainers(engineRows) : null;
                     if (JSON.stringify(next) !== JSON.stringify(nativeContainers)) {
                         const attribution = (rows: typeof nativeContainers) => rows?.map(({ id, composeProject, service, pid }) => ({ id, composeProject, service, pid })) ?? null;
                         const changed = JSON.stringify(attribution(next)) !== JSON.stringify(attribution(nativeContainers));

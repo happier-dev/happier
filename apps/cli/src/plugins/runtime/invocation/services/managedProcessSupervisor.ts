@@ -213,6 +213,7 @@ export type ProjectBuiltinNativeLifecycle = Readonly<{
     observe?(listener: (observation: ManagedServiceNativeObservationV1) => void,
         options?: Readonly<{ signal?: AbortSignal }>): Promise<Readonly<{ dispose(): Promise<void> }>>;
     nativeContainers?(): readonly ProjectNativeContainerObservation[] | null;
+    refreshNativeContainers?(options?: Readonly<{ signal?: AbortSignal }>): Promise<readonly ProjectNativeContainerObservation[] | null>;
     nativeDocker?(options?: Readonly<{ signal?: AbortSignal }>): Promise<ProjectNativeDockerPort>;
     /** Exact aliases from this already-admitted native capture; never performs native IO. */
     nativeInstances?(): readonly ManagedServiceNativeInstanceV1[] | undefined;

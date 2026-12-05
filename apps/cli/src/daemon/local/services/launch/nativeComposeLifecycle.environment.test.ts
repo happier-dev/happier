@@ -655,6 +655,9 @@ describe('Environment project native activation', () => {
                 await nextTurn();
                 expect(native.lifecycle.nativeContainers!()).toMatchObject([{ nativeImageId: observedNativeImage }]);
                 expect(native.lifecycle.nativeContainers!()![0]).not.toHaveProperty('imageConfigDigest');
+                nativeEvents!.event({ Type: 'container', Action: 'restart', Actor: { ID: 'a'.repeat(64) } });
+                expect(native.lifecycle.nativeContainers!()).toBeNull();
+                expect(await native.lifecycle.refreshNativeContainers!()).toMatchObject([{ id: 'a'.repeat(64), service: 'web' }]);
                 const latest = native.lifecycle.runtimeFacts!();
                 nativeEvents!.disconnected();
                 expect(native.lifecycle.runtimeFacts!()).toMatchObject({ configuration: effective.configuration,

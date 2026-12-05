@@ -322,7 +322,9 @@ export function createOwnServerDomainNative(host: Readonly<{
                         effectActionId: job.actionId })
                     : (await ApiClient.create(host.credentials)).getMachine(host.machineId, { signal }));
             const privateNetworks = admittedPrivateNetworks ?? machine?.daemonState?.reachability?.privateNetworks ?? [];
-            const observed = service?.readNativeContainers?.();
+            const observed = service?.readNativeContainers?.()
+                ?? (job.kind !== 'domainDns' && !withoutWorkload && nativeService
+                    ? await service?.refreshNativeContainers?.({ signal }) : undefined);
             const replicas = job.kind === 'domainDns' ? [] : observed?.filter(container => container.service === serviceName).map(container => {
                 if (!container.containerName || !container.networkNames) return serviceUnavailable(job, 'container_identity');
                 return { containerName: container.containerName, networkNames: [...container.networkNames] };

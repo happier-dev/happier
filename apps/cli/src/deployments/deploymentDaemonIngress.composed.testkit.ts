@@ -110,6 +110,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         ingress: Pick<ExternalActionIngressOwner, 'prepareRequesterAccountContext' | 'resolveEncryption' | 'resolveTarget'>;
     }>): ReturnType<DaemonExternalActionExecutorFactory>;
     machineServiceAction?: NonNullable<Parameters<typeof createCliActionExecutorFromCredentials>[0]['machineActionDirectTargetTransport']>['machineServiceAction'];
+    ensureServiceObservations?: import('@/plugins/runtime/invocation/services/environmentServiceRecovery').EnsureEnvironmentServices;
     resolveDeploymentRequesterIdentity?: DeploymentSourceRequesterIdentityResolver;
     resolveRequesterSessionBootstrap?: Parameters<typeof prepareInstalledRequesterAccountActionContext>[0]['resolveRequesterSessionBootstrap'];
     isSessionCallerCurrent?: Parameters<typeof createDaemonApprovalExecutionOriginCurrentnessFromCredentials>[0]['isSessionCallerCurrent'];
@@ -277,6 +278,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
                 isCurrent: async () => !signal.aborted && !daemonLifetime.signal.aborted,
             },
             acquirePluginRuntimeRegistryLease: () => pluginReloadController.acquireRuntimeRegistry(),
+            ...(input.ensureServiceObservations ? { ensureServiceObservations: input.ensureServiceObservations } : {}),
             ...(input.nativeDomainSetup ? { captureNativeSetup: () => nativeDomainSetup! } : {}),
         });
     }

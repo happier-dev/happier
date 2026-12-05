@@ -247,6 +247,7 @@ export type ProjectManagedServiceHandle = ManagedServiceHandle & ProjectManagedS
     captureAccounting?(signal: AbortSignal): Promise<ReturnType<NonNullable<ProjectBuiltinNativeLifecycle['captureAccounting']>>>;
     /** Incumbent capture only; this read never inspects the engine or opens custody. */
     readNativeContainers?: ProjectBuiltinNativeLifecycle['nativeContainers'];
+    refreshNativeContainers?: ProjectBuiltinNativeLifecycle['refreshNativeContainers'];
     readNativeDocker?: ProjectBuiltinNativeLifecycle['nativeDocker'];
     readNativeRuntimeFacts?: ProjectBuiltinNativeLifecycle['runtimeFacts'];
 }>;
@@ -4810,6 +4811,13 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                         if (!isCurrent()) return null;
                         const native = request.processSpec.mode;
                         return native.kind === 'native' ? native.builtinLifecycle?.nativeContainers?.() ?? null : null;
+                    },
+                } : {}),
+                ...(request.processSpec.mode.kind === 'native' && request.processSpec.mode.builtinLifecycle?.refreshNativeContainers ? {
+                    async refreshNativeContainers(options?: Readonly<{ signal?: AbortSignal }>) {
+                        if (!isCurrent()) return null;
+                        const native = request.processSpec.mode;
+                        return native.kind === 'native' ? (await native.builtinLifecycle?.refreshNativeContainers?.(options)) ?? null : null;
                     },
                 } : {}),
                 ...(request.processSpec.mode.kind === 'native' && request.processSpec.mode.builtinLifecycle?.nativeDocker ? {

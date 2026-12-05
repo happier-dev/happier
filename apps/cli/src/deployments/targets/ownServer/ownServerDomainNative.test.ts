@@ -202,6 +202,7 @@ it.each([
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', verify: true, collectorTopology: 'wrongNetwork' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', collectorTopology: 'userspaceAdd' },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', collectorTopology: 'boundAdd' },
+    { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', collectorTopology: 'boundAdd', refreshedContainers: true },
     { encryptionMode: 'plain', missingEngine: false, mismatchedEngine: false, cutover: false, connectorRetirement: 'none', collectorTopology: 'userspacePublicAdd', publicListener: true },
 ] as const)('settles captured $encryptionMode Domain custody (cutover: $cutover, missing engine: $missingEngine, mismatched engine: $mismatchedEngine, connector: $connectorRetirement, artifact refusal: $artifactRefusal, diagnostic: $diagnostic, Desktop: $desktop, preview: $preview, public: $publicListener, DNS: $dns, collector topology: $collectorTopology, offer: $offer)', async scenario => withSocketTempDir(async directory => {
     const { encryptionMode, missingEngine, mismatchedEngine, cutover, connectorRetirement } = scenario;
@@ -462,8 +463,12 @@ it.each([
                 nativeEffects: { keys: [] }, processSpec: { mode: { kind: 'native', builtinLifecycle: {
                     async inspect() { return { phase: 'running', readiness: 'ready', endpoint: 'http://127.0.0.1:4318' }; },
                     async stop() { return { status: 'stopped' }; },
-                    nativeContainers: () => [{ id: 'collector', composeProject: 'collector-instance', service: 'collector',
+                    nativeContainers: () => ('refreshedContainers' in scenario && scenario.refreshedContainers) ? null : [{ id: 'collector', composeProject: 'collector-instance', service: 'collector',
                         containerName: 'retired-generation-web-42', networkNames: [] }],
+                    ...('refreshedContainers' in scenario && scenario.refreshedContainers ? {
+                        refreshNativeContainers: async () => [{ id: 'collector', composeProject: 'collector-instance', service: 'collector',
+                            containerName: 'retired-generation-web-42', networkNames: [] }],
+                    } : {}),
                     nativeDocker: async () => ({ engineId: 's0-docker-engine', async run(args, signal, inputBytes) {
                         signal?.throwIfAborted();
                         const output = spawnSync(process.execPath, [docker.executablePath, ...args], { encoding: 'utf8',
