@@ -16,10 +16,12 @@ const AUTOMATION_SCHEDULE_DATABASE_RECOVERY_MS = 10_000;
 /** Private query-memory budget; it does not cap due work in one pass. */
 const AUTOMATION_SCHEDULE_SCAN_PAGE_SIZE = 128;
 
-async function findNextScheduleTrigger() {
+type ScheduleDeadlineFilter = { lte: Date } | { gt: Date };
+
+async function findNextScheduleTrigger(after: Date) {
     let scanCursor: AutomationScheduleScanCursor | null = null;
     do {
-        const page = await findEligibleDueScheduleTriggerPage({ scanCursor });
+        const page = await findEligibleScheduleTriggerPage({ nextRunAt: { gt: after }, scanCursor });
         if (page.eligible[0]) return page.eligible[0];
         scanCursor = page.continuationCursor;
     } while (scanCursor !== null);
@@ -28,8 +30,8 @@ async function findNextScheduleTrigger() {
 
 export type AutomationScheduleScanCursor = Readonly<{ nextRunAt: Date; id: string }>;
 
-async function findDueScheduleTriggers(
-    now: Date | undefined,
+async function findScheduleTriggerCandidates(
+    nextRunAt: ScheduleDeadlineFilter,
     cursor: AutomationScheduleScanCursor | null,
 ) {
     return await db.automationTrigger.findMany({
@@ -37,7 +39,7 @@ async function findDueScheduleTriggers(
             kind: "schedule",
             enabled: true,
             deletedAt: null,
-            nextRunAt: now ? { lte: now } : { not: null },
+            nextRunAt,
             automation: { enabled: true, deletedAt: null },
             ...(cursor === null
                 ? {}
@@ -61,14 +63,14 @@ async function findDueScheduleTriggers(
  * Runs are then removed in memory. A full page returns an ephemeral cursor so
  * the process-local worker can yield before continuing.
  */
-async function findEligibleDueScheduleTriggerPage(params: Readonly<{
-    now?: Date;
+async function findEligibleScheduleTriggerPage(params: Readonly<{
+    nextRunAt: ScheduleDeadlineFilter;
     scanCursor?: AutomationScheduleScanCursor | null;
     shouldStop?: () => boolean;
 }>) {
     if (params.shouldStop?.()) return { eligible: [], continuationCursor: null };
-    const candidates = await findDueScheduleTriggers(
-        params.now,
+    const candidates = await findScheduleTriggerCandidates(
+        params.nextRunAt,
         params.scanCursor ?? null,
     );
     if (candidates.length === 0 || params.shouldStop?.()) {
@@ -111,7 +113,11 @@ export async function runAutomationScheduleWorkerPass(params: Readonly<{
 }>> {
     let progressed = false;
     let failed = false;
-    const page = await findEligibleDueScheduleTriggerPage(params);
+    const page = await findEligibleScheduleTriggerPage({
+        nextRunAt: { lte: params.now },
+        scanCursor: params.scanCursor,
+        shouldStop: params.shouldStop,
+    });
     type DueScheduleCandidate = Readonly<{ id: string; revision: number; nextRunAt: Date }>;
     const candidatesByAccount = new Map<string, DueScheduleCandidate[]>();
     for (const candidate of page.eligible) {
@@ -186,9 +192,9 @@ export async function runAutomationScheduleWorkerPass(params: Readonly<{
             }
         }
     }
-    // Continuation already owns the next page's cursor; its immediate wake
-    // ignores deadlines. Find the next deadline once, after the scan finishes.
-    const next = page.continuationCursor === null ? await findNextScheduleTrigger() : null;
+    // An occurrence refused during this pass can retain its due row. Arm the
+    // next future deadline after finishing the due scan, including any continuation.
+    const next = page.continuationCursor === null ? await findNextScheduleTrigger(params.now) : null;
     return {
         progressed,
         failed,
@@ -221,7 +227,6 @@ export function startAutomationScheduleWorker(): Readonly<{ stop: () => Promise<
         scanFailed = false;
         const nextDueAt = lastPass.nextDueAt;
         if (stopped) return;
-        if (!failed && nextDueAt !== null && nextDueAt.getTime() <= Date.now() && !lastPass.progressed) return;
         const deadline = failed ? Date.now() + AUTOMATION_SCHEDULE_DATABASE_RECOVERY_MS : nextDueAt?.getTime();
         if (deadline === undefined) return;
         cancelTimer = armDeadlineTimer(deadline, () => {

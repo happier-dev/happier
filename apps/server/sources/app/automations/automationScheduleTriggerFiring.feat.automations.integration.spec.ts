@@ -311,7 +311,7 @@ describe("Automation schedule trigger firing (integration)", () => {
             .resolves.toMatchObject({ nextRunAt: null, remainingOccurrences: 1, enabled: false });
     });
 
-    it("skips an inconsistent Account without preventing a ready sibling Account from firing", async () => {
+    it("retains a refused occurrence and arms the later deadline for a ready Account", async () => {
         await seedTwoScheduleTriggers();
         const inconsistentAccountId = accountId;
         const inconsistentAutomationId = automationId;
@@ -320,10 +320,18 @@ describe("Automation schedule trigger firing (integration)", () => {
         // not a mocked transition result.
         await db.account.update({ where: { id: accountId }, data: { encryptionMode: "e2ee" } });
         await seedTwoScheduleTriggers(false, `${MACHINE_ID}-ready`);
-        await db.automationTrigger.updateMany({ where: { automationId }, data: { nextRunAt: dueAt } });
+        const later = new Date(dueAt.getTime() + 60_000);
+        await db.automationTrigger.updateMany({ where: { automationId }, data: { nextRunAt: later } });
 
-        await runAutomationScheduleWorkerPass({ now: dueAt });
+        await expect(runAutomationScheduleWorkerPass({ now: dueAt })).resolves.toMatchObject({
+            progressed: false, failed: false, nextDueAt: later,
+        });
+        await expect(db.automationTrigger.count({
+            where: { automationId: inconsistentAutomationId, enabled: true, nextRunAt: dueAt },
+        })).resolves.toBe(2);
+        await expect(readRuns()).resolves.toHaveLength(0);
 
+        await runAutomationScheduleWorkerPass({ now: later });
         await expect(db.automationRun.count({ where: { accountId: inconsistentAccountId,
             automationId: inconsistentAutomationId } })).resolves.toBe(0);
         await expect(readRuns()).resolves.toHaveLength(2);
@@ -397,8 +405,9 @@ describe("Automation schedule trigger firing (integration)", () => {
             } while (cursor !== null);
         } finally { release(); }
         expect(result!.nextDueAt).toEqual(future);
-        // One due scan and one final deadline scan, each proportional to real pages.
-        expect(scans).toBe(2 * (heldCount / 128 + 1));
+        // The due pages and their empty tail are read once. The next deadline
+        // query starts after the due window and skips all retained due rows.
+        expect(scans).toBe(heldCount / 128 + 2);
         await expect(readRuns()).resolves.toHaveLength(heldCount);
     });
 
