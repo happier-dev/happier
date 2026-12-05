@@ -799,6 +799,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
     const summaryDemandKey = getUsageQuerySessionInputDemand(summaryQuery, nowMs);
     const active = captureActiveServerAccountScopeLifetime();
     const idsByQuery = new Map<string, readonly string[]>();
+    const schedule = createTaskLimiter(sessionOpeningConcurrency);
     const readProjected = async (query: UsageQuery, sessionIds: readonly string[] | undefined,
         phaseSignal: AbortSignal | undefined,
         consumeResult: (row: UsageSessionEvidenceResponse['results'][number]) => Promise<void>,
@@ -831,7 +832,6 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                     observeAdmission(row.sessionId, new SessionPartsHttpError(row.detail.status, row.detail.body));
                 } else if (row.detail?.status === 200 || row.workFacts) observeAdmission(row.sessionId, true);
             };
-            const schedule = createTaskLimiter(sessionOpeningConcurrency);
             const opening = new Set<Promise<void>>();
             let openingFailure: { error: unknown } | undefined;
             const queueRow = async (row: UsageSessionEvidenceResponse['results'][number]) => {
@@ -972,10 +972,20 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                 const summary = await openSummaries(sessionIds, candidateSessionIds);
                 return { ids: summary.body.requests[0]!.sessionIds, inputs: summary.inputs };
             }
+            const extend: string[] = [];
+            const missingWork: string[] = [];
+            for (const id of sessionIds) {
+                if (priorWork.get(id)?.session.usageWorkFactsV1) extend.push(id);
+                else missingWork.push(id);
+            }
+            if (!extend.length) {
+                const summary = await openSummaries(sessionIds);
+                return { ids: sessionIds, inputs: summary.inputs };
+            }
+
             const coachKinds = factKinds.filter(kind => kind !== 'work');
-            const extend = sessionIds.filter(id => priorWork.get(id)?.session.usageWorkFactsV1);
             const extended = new Map<string, SelectedInput>();
-            if (extend.length) await readProjected(query, extend, ownerSignal, async row => {
+            const coach = readProjected(query, extend, ownerSignal, async row => {
                 await openAuthority();
                 try {
                     const value = row.workFacts ? await openCompact(row, coachKinds, priorWork.get(row.sessionId)!) : await openDetail(row);
@@ -984,11 +994,18 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
                     extended.set(row.sessionId, { error });
                 }
             }, undefined, coachKinds);
-            // A changed Session admission or missing Work fact needs both facts
-            // from the ordinary exact reader. Unchanged Sessions spend Work once.
-            const missing = sessionIds.filter(id => !extended.has(id));
-            if (missing.length) {
-                const refreshed = await openSummaries(missing);
+            const full = missingWork.length ? openSummaries(missingWork) : undefined;
+            // Both reads borrow this summary's authority until their row opening finishes.
+            const [coachResult, fullResult] = await Promise.allSettled([coach, full]);
+            if (coachResult.status === 'rejected') throw coachResult.reason;
+            if (fullResult.status === 'rejected') throw fullResult.reason;
+            if (fullResult.value) {
+                for (const [id, input] of fullResult.value.inputs) extended.set(id, input);
+            }
+            // Only a changed admission has to wait for the Coach read before requesting both facts.
+            const changedAdmission = extend.filter(id => !extended.has(id));
+            if (changedAdmission.length) {
+                const refreshed = await openSummaries(changedAdmission);
                 for (const [id, input] of refreshed.inputs) extended.set(id, input);
             }
             return { ids: sessionIds, inputs: extended };

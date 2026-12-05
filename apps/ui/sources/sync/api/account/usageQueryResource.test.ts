@@ -958,8 +958,9 @@ describe('usage query captured Resource adapter', () => {
   });
 
   it('settles census-sized Overview Activity before Coach without reading any Work fact twice', async () => {
-    // The 82E QA A broad compact read selected 5,560 Sessions.
-    const count = 5_560;
+    // The 82F QA A broad read selected 5,562 Sessions, including 38 that needed Work in the Coach follow-up.
+    const count = 5_562;
+    const turnOnlyIds = new Set(Array.from({ length: 38 }, (_, index) => `scoped-fact-${index}`));
     const historicalIds = Array.from({ length: 8 }, (_, index) => `scoped-fact-${count + index}`);
     const facts = Array.from({ length: count + historicalIds.length }, (_, index) => {
       const id = `scoped-fact-${index}`;
@@ -996,17 +997,21 @@ describe('usage query captured Resource adapter', () => {
         results: ids.map(id => {
           const records = facts[Number(id.slice('scoped-fact-'.length))]!;
           const selected = records.filter(fact => (input.workFactKinds ?? ['work']).includes(fact.kind));
-          workBytes += selected.reduce((bytes, fact) => fact.kind === 'work' ? bytes + Buffer.byteLength(JSON.stringify(fact)) : bytes, 0);
+          const turnOnly = includeHistoricalAccounting && !demand.sessionIds && turnOnlyIds.has(id);
+          workBytes += selected.reduce((bytes, fact) => !turnOnly && fact.kind === 'work'
+            ? bytes + Buffer.byteLength(JSON.stringify(fact)) : bytes, 0);
           coachRecords += selected.filter(fact => fact.kind === 'coach').length;
           return { sessionId: id, workFacts: { session: { id, seq: 1, createdAt: 0, updatedAt: 900, active: false,
             metadataVersion: 1, agentStateVersion: 1, metadataLayoutVersion: 1, encryptionMode: 'plain',
             dataEncryptionKey: null, viewerRole: 'owner', access: ownerSessionAccess.effectiveAccess },
-            records: selected.map(fact => ({ kind: fact.kind, content: { t: 'plain', v: projectNativeJsonValueForTransport(fact) } })) } };
+            records: selected.map(fact => ({ kind: fact.kind,
+              content: turnOnly ? null : { t: 'plain', v: projectNativeJsonValueForTransport(fact) } })) },
+            ...(turnOnly ? { turns: { status: 200, body: { v: 1, sessionId: id, updatedAt: 900, turns: [] } } } : {}) };
         }) });
       if (includeHistoricalAccounting) {
         const kinds = input.workFactKinds ?? [];
         mixedReads.push({ ids: demand.sessionIds, kinds, bytes: Buffer.byteLength(body), workBytes });
-        if (kinds.includes('coach')) {
+        if (kinds.includes('coach') && !kinds.includes('work')) {
           coachEntered.resolve();
           await releaseCoach.promise;
         }
@@ -1041,6 +1046,9 @@ describe('usage query captured Resource adapter', () => {
       await Promise.race([coachEntered.promise, batch]);
       expect(mixedReads.filter(read => read.ids === undefined).map(read => read.kinds)).toEqual([['work']]);
       await vi.waitFor(() => expect(activityAdmitted).toBe(count + historicalIds.length));
+      await vi.waitFor(() => expect(mixedReads.filter(read => read.kinds.includes('coach') && read.kinds.includes('work'))
+        .flatMap(read => read.ids ?? []).sort(), 'known missing Work must be requested while the Coach-only body is held')
+        .toEqual([...turnOnlyIds].sort()));
     } finally {
       releaseCoach.resolve();
       await batch;
@@ -1049,14 +1057,19 @@ describe('usage query captured Resource adapter', () => {
     for (const slice of mixed.results) {
       expect(slice.howYouWork?.sessionCoverage).toMatchObject({ selected: count + historicalIds.length, admitted: count + historicalIds.length });
     }
-    expect(mixedReads.map(read => read.kinds)).toEqual([['work'], ['work'], ['coach']]);
-    expect([...mixedReads[1]!.ids!].sort()).toEqual([...historicalIds].sort());
-    expect(mixedReads[2]!.ids).toHaveLength(count + historicalIds.length);
-    expect(mixedReads[2]!.workBytes).toBe(0);
-    expect(mixedReads[2]!.bytes, 'Coach-only wire bytes including the eight historical Sessions')
+    const workReads = mixedReads.filter(read => !read.kinds.includes('coach'));
+    const coachReads = mixedReads.filter(read => read.kinds.includes('coach') && !read.kinds.includes('work'));
+    const fullReads = mixedReads.filter(read => read.kinds.includes('coach') && read.kinds.includes('work'));
+    expect(workReads).toHaveLength(2);
+    expect([...workReads[1]!.ids!].sort()).toEqual([...historicalIds].sort());
+    expect(coachReads).toHaveLength(1);
+    expect(coachReads[0]!.ids).toHaveLength(count + historicalIds.length - turnOnlyIds.size);
+    expect(coachReads[0]!.workBytes).toBe(0);
+    expect(fullReads).toHaveLength(1);
+    expect(coachReads[0]!.bytes + fullReads[0]!.bytes, 'Coach follow-up bytes with the historical and turn-only Sessions')
       .toBeLessThan(standaloneCoachBytes);
     expect(coachRecords).toBe(count * 2 + historicalIds.length);
-    expect(reads, 'the mixed window adds one Work discovery, a historical Work read and one exact Coach read').toBe(5);
+    expect(reads, 'the mixed window adds one broad read and three exact phase reads').toBe(6);
   });
 
   it('reuses one complete transcript conversion across work-only and Coach fact scopes', async () => {
