@@ -1,5 +1,5 @@
 import { z } from 'zod/mini';
-import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { ProviderConnectionIdSchema } from '@happier-dev/plugin-sdk/providers';
 
 const ModelSelectionSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('pinned'), id: z.string().check(z.trim(), z.minLength(1), z.maxLength(128)) }),
