@@ -90,6 +90,11 @@ export function asProtocolZod<TInput, TOutput>(
         // explicitly opting in; no rejected value can become a parsed output.
         return value as unknown as TOutput;
       }));
+      // The neutral parser is synchronous even in an async parent. Zod wraps
+      // transforms in promises there, and record keys require a direct result.
+      const parse = adapter._zod.parse;
+      adapter._zod.run = adapter._zod.parse = (payload, context) =>
+        parse(payload, context.async ? { ...context, async: false } : context);
       // Each native adapter projects its own canonical write or stored-read
       // document only when a JSON exporter actually traverses it.
       adapter._zod.processJSONSchema = (_context, jsonSchema, params) => {

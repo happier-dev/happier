@@ -114,6 +114,23 @@ it('allows other work between schema documents in one decoded declaration', asyn
   }
 });
 
+it('admits targeted Surface maps in decoded writer declarations', async () => {
+  const surface = { required: true, inputSchema: { type: 'object' }, presentation: 'content' };
+  const claimWithSurface = (role: string) => ({
+    claims: [{ manifest: manifest({ contributes: { pluginContributionPoints: [{
+      id: 'sources',
+      protocols: [{ id: 'triage-sources', version: 1, operations: {}, surfaces: { [role]: surface } }],
+    }] } }) }],
+  });
+  const parse = (role: string) => parsePluginAvailabilityCollectionWritersClaimBatchV1(
+    claimWithSurface(role), async () => {}, { decodedJson: true },
+  );
+  const [claim] = (await parse('detail'))?.claims ?? [];
+  expect(claim && 'manifest' in claim && claim.manifest.contributes.pluginContributionPoints[0]?.protocols[0]?.surfaces)
+    .toEqual({ detail: surface });
+  expect(await parse('INVALID')).toBeNull();
+});
+
 it('reads per-Machine declaration identities without inventing an Account-selected declaration', () => {
   const declaration = { declarationDigestSha256: `sha256:${'c'.repeat(64)}` };
   const read = { availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null,
