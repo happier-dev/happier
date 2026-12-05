@@ -167,7 +167,9 @@ export function selectAttentionSubjects<T extends MachineAttentionSubject>(subje
             const l = left.attention.level === 'needs_you' ? 0 : 1;
             const r = right.attention.level === 'needs_you' ? 0 : 1;
             if (l !== r) return l - r;
-            return (selectHeadlineReason(left.attention)?.since ?? 0) - (selectHeadlineReason(right.attention)?.since ?? 0);
+            // Oldest reason first; equal ones by name, so an inventory re-sort never reorders an open list.
+            return (selectHeadlineReason(left.attention)?.since ?? 0) - (selectHeadlineReason(right.attention)?.since ?? 0)
+                || left.name.localeCompare(right.name);
         });
 }
 

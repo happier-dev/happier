@@ -629,6 +629,54 @@ describe('Machine-list settlement through sync and the real store', () => {
         expect(inventory.read().status).toBe('idle');
     });
 
+    it('opens an online Machine\'s daemon state after a fixed number of crypto opens, whatever the offline fleet size', async () => {
+        // QA A (502 Machines, 4 online, BUILD-5 1205): the online rows' daemon state, and so Needs you, opened only after
+        // every offline Machine's name did, about 30 s after the census arrived. Count the crypto opens that run before it.
+        const secret = new Uint8Array(32).fill(17);
+        const opensBeforeOnlineDaemonState = async (offlineCount: number) => {
+            const inventory = createInventory();
+            const encryption = await Encryption.create(secret);
+            encryption.configureNativeCryptoWorker({ routing: { mode: 'off' } });
+            const key = new Uint8Array(32).fill(23);
+            const envelope = encodeBase64(await encryption.encryptEncryptionKey(key), 'base64');
+            const offline = Array.from({ length: offlineCount }, (_, index) => createPlainMachineRowFixture({ id: `offline-${index}`, accountId: 'account-1' }));
+            const online = createPlainMachineRowFixture({ id: 'online', accountId: 'account-1' });
+            const rows = [...offline, online];
+            await encryption.initializeMachines(new Map(rows.map(row => [row.id, key])));
+            const cipher = encryption.getMachineEncryption(online.id)!;
+            const metadata = createMachineFixture().metadata!;
+            const ciphertext = await cipher.encryptMetadata(metadata);
+            const daemonCiphertext = await cipher.encryptDaemonState({ status: 'running' });
+            for (const row of offline) Object.assign(row, { active: false, activeAt: 1, metadata: ciphertext, daemonState: null,
+                daemonStateVersion: 0, dataEncryptionKey: envelope, access: { ...row.access!, resourceMode: 'e2ee' } });
+            Object.assign(online, { active: true, activeAt: Date.now(), metadata: ciphertext, daemonState: daemonCiphertext,
+                daemonStateVersion: 1, dataEncryptionKey: envelope, access: { ...online.access!, resourceMode: 'e2ee' } });
+            let opens = 0;
+            let opensAtDaemonState: number | null = null;
+            const decrypt = platformCrypto.decryptAsyncAES;
+            // Count native crypto only; sync ordering, publication, encryption and the store stay real.
+            const spy = vi.spyOn(platformCrypto, 'decryptAsyncAES').mockImplementation(async (...args) => { opens += 1; return decrypt(...args); });
+            const unsubscribe = storage.subscribe(() => {
+                if (opensAtDaemonState === null && storage.getState().machines.online?.daemonState != null) opensAtDaemonState = opens;
+            });
+            try {
+                await fetchAndApplyMachines({ ...inventory.callbacks,
+                    credentials: { ...credentials, secret: encodeBase64(secret, 'base64url') },
+                    expectedAccountMode: 'e2ee', encryption, machineDataKeys: new Map(), machineDisplayHydrationConcurrencyLimit: 4,
+                    request: async () => Response.json(rows),
+                    displayFirst: true,
+                });
+                expect(storage.getState().machines.online?.daemonState).toEqual({ status: 'running' });
+                return opensAtDaemonState;
+            } finally { unsubscribe(); spy.mockRestore(); storage.setState(initialState, true); }
+        };
+        const fleet = await opensBeforeOnlineDaemonState(40);
+        const larger = await opensBeforeOnlineDaemonState(160);
+        expect(fleet).not.toBeNull();
+        // Four times the offline Machines must not delay the online one's daemon state by a single open.
+        expect(larger).toBe(fleet);
+    });
+
     it('does not settle on a socket row while the full Home list is still in flight', async () => {
         const inventory = createInventory();
         const response = createDeferred<Response>();

@@ -32,6 +32,14 @@ describe('machine sentences (MPG-28)', () => {
         expect(selectAttentionSubjects(fleet).map(subject => subject.name)).toEqual(['edge-1', 'nl2']);
     });
 
+    // QA A: four machines on one host share a disk reason with the same start; their order followed the inventory's
+    // and changed when it re-sorted, reordering an open popover (BUILD-5 1205). Equal reasons order by name.
+    it('orders machines with the same worst reason by name, whatever order the inventory gives', () => {
+        const same = ['nl-c', 'nl-a', 'nl-b'].map(name => ({ name, attention: { level: 'needs_you' as const, reasons: [memory] } }));
+        expect(selectAttentionSubjects(same).map(subject => subject.name)).toEqual(['nl-a', 'nl-b', 'nl-c']);
+        expect(selectAttentionSubjects([...same].reverse()).map(subject => subject.name)).toEqual(['nl-a', 'nl-b', 'nl-c']);
+    });
+
     it('titles the fleet by how many need a look, one machine by its reason, and a calm fleet as calm', () => {
         expect(describeFleetTitle({ subjects: fleet, reportingCount: 3 })).toBe('2 machines need a look');
         expect(describeFleetTitle({ subjects: [fleet[1]!], reportingCount: 1 })).toBe('edge-1 is short on memory');
