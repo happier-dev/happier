@@ -1,13 +1,15 @@
 import { executeSocialScheduledPostActionV1 } from '@happier-dev/protocol/growth/socialScheduledPostClientV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 
+import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
+
 type HttpRequest = Readonly<{ method: string; path: string; body?: unknown }>;
 
 /** Host-only body transport; admitted requester headers are minted for this exact request. */
 export function createCliCloudSocialPostAction(deps: Readonly<{
   home: string;
   admit: (context: ActionExecutorContext) => Promise<unknown | null>;
-  resolveHeaders: (context: ActionExecutorContext, actionId: string, request: HttpRequest) => Promise<Readonly<Record<string, string>>>;
+  resolveHeaders: (context: ActionExecutorContext, actionId: string, request: HttpRequest) => Promise<Readonly<Record<string, string>> | null>;
   fetchImpl: (url: string, init?: RequestInit) => Promise<Response>;
 }>): NonNullable<ActionExecutorDeps['cloudSocialPostAction']> {
   return async args => {
@@ -17,6 +19,7 @@ export function createCliCloudSocialPostAction(deps: Readonly<{
       transfer: args.context.cloudSocialPost,
       request: async request => {
         const headers = await deps.resolveHeaders(args.context, args.actionId, request);
+        if (headers === null) throw createExternalActionHeaderRefusalError();
         const response = await deps.fetchImpl(new URL(request.path, deps.home).toString(), {
           method: request.method,
           headers: { ...headers, ...(request.body ? { 'Content-Type': 'application/json' } : {}) },

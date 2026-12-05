@@ -152,22 +152,29 @@ export function createConnectedAccountHostRuntimeInvoker(params: Readonly<{
         assertCurrent: () => Promise<void>,
         register: (value: string) => void,
     ): PluginConnectedAccountRuntimeConfiguration {
-        return Object.freeze({ ...source,
-            ...(source.exchangeConfidentialOAuth ? { async exchangeConfidentialOAuth(request, options) {
-                await assertCurrent();
-                const value = await source.exchangeConfidentialOAuth!(request, options);
-                await assertCurrent();
-                register(value.accessToken);
-                register(value.refreshToken);
-                return value;
-            } } : {}),
+        const guarded: PluginConnectedAccountRuntimeConfiguration = {
+            ...source,
+            ...(source.exchangeConfidentialOAuth ? {
+                async exchangeConfidentialOAuth(
+                    ...args: Parameters<NonNullable<PluginConnectedAccountRuntimeConfiguration['exchangeConfidentialOAuth']>>
+                ) {
+                    await assertCurrent();
+                    const value = await source.exchangeConfidentialOAuth!(...args);
+                    await assertCurrent();
+                    register(value.accessToken);
+                    register(value.refreshToken);
+                    return value;
+                },
+            } : {}),
             async getSecret(fieldId, options) {
-            await assertCurrent();
-            const value = await source.getSecret(fieldId, options);
-            await assertCurrent();
-            if (value !== null) register(value);
-            return value;
-        } });
+                await assertCurrent();
+                const value = await source.getSecret(fieldId, options);
+                await assertCurrent();
+                if (value !== null) register(value);
+                return value;
+            },
+        };
+        return Object.freeze(guarded);
     }
 
     async function createContext(input: ConnectedAccountRuntimeAuthenticationInvocation): Promise<AuthenticationInvocationContext> {
@@ -246,24 +253,8 @@ export function createConnectedAccountHostRuntimeInvoker(params: Readonly<{
                 ...policy.serviceBinding, networkRevocationSignal: configurationRevocationSignal,
             });
             const services = params.createServices(seed, serviceBinding);
-            const configuration: PluginConnectedAccountRuntimeConfiguration = Object.freeze({
-                ...input.context.configuration,
-                ...(input.context.configuration.exchangeConfidentialOAuth ? { async exchangeConfidentialOAuth(request, options) {
-                    await assertCurrent();
-                    const value = await input.context.configuration.exchangeConfidentialOAuth!(request, options);
-                    await assertCurrent();
-                    params.registerRawForRedaction(seed, value.accessToken);
-                    params.registerRawForRedaction(seed, value.refreshToken);
-                    return value;
-                } } : {}),
-                async getSecret(fieldId, options) {
-                    await assertCurrent();
-                    const value = await input.context.configuration.getSecret(fieldId, options);
-                    await assertCurrent();
-                    if (value !== null) params.registerRawForRedaction(seed, value);
-                    return value;
-                },
-            });
+            const configuration = guardConfiguration(input.context.configuration, assertCurrent,
+                value => params.registerRawForRedaction(seed, value));
             const attemptCredentials: PluginConnectedAccountCredentialStore = Object.freeze({
                 async get(key: string, options?: Readonly<{ signal?: AbortSignal }>) {
                     await assertCurrent();
@@ -408,24 +399,8 @@ export function createConnectedAccountHostRuntimeInvoker(params: Readonly<{
                     return value;
                 },
             });
-            const configuration: PluginConnectedAccountRuntimeConfiguration = Object.freeze({
-                ...input.context.configuration,
-                ...(input.context.configuration.exchangeConfidentialOAuth ? { async exchangeConfidentialOAuth(request, options) {
-                    await assertCurrent();
-                    const value = await input.context.configuration.exchangeConfidentialOAuth!(request, options);
-                    await assertCurrent();
-                    params.registerRawForRedaction(seed, value.accessToken);
-                    params.registerRawForRedaction(seed, value.refreshToken);
-                    return value;
-                } } : {}),
-                async getSecret(fieldId, options) {
-                    await assertCurrent();
-                    const value = await input.context.configuration.getSecret(fieldId, options);
-                    await assertCurrent();
-                    if (value !== null) params.registerRawForRedaction(seed, value);
-                    return value;
-                },
-            });
+            const configuration = guardConfiguration(input.context.configuration, assertCurrent,
+                value => params.registerRawForRedaction(seed, value));
             if ('realm' in lease && lease.realm === 'account') {
                 const context: ConnectedAccountPortableReadContext = Object.freeze({
                     plugin: seed.plugin,
