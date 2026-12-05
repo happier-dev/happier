@@ -1034,8 +1034,9 @@ describe("plugin webhook durable delivery admission", () => {
         const now = new Date();
         for (const trigger of triggers) {
             const definitionEnvelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({
-                mode: 'plain', binding: { v: 1, automationId: trigger.automationId, triggerId: trigger.id,
-                    triggerRevision: trigger.revision, triggerKind: 'pluginEvent', eventRef, sourceSelectorId: trigger.sourceSelectorId! },
+                mode: 'plain', binding: { v: 1, automationId: trigger.automationId, triggerId: AutomationTriggerIdSchema.parse(trigger.id),
+                    triggerRevision: trigger.revision, triggerKind: 'pluginEvent', eventRef,
+                    sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(trigger.sourceSelectorId) },
                 definition: { v: 1, sourceInstanceId: 'github:repository:42', sourceConfig: {}, displayLabel: 'example/app',
                     filter: null, maximumObservationAgeMs: null },
             });
@@ -1073,7 +1074,7 @@ describe("plugin webhook durable delivery admission", () => {
             accountId: account.id, automationId: last.automationId, triggerId: last.id,
             expectedRevision: last.revision, enabled: false,
             trigger: { kind: "schedule", schedule: { kind: "interval", scheduleExpr: null, everyMs: 60_000, timezone: null } },
-            onDeletedWebhookConsumer: (consumer: typeof last) => consumers.push(consumer),
+            onDeletedWebhookConsumer: (consumer: (typeof consumers)[number]) => { consumers.push(consumer); },
         } as const;
         const result = await updateAutomationTrigger(mutation);
         expect(result?.triggers.find(trigger => trigger.id === last.id)).toMatchObject({ webhookEndpointId: null });

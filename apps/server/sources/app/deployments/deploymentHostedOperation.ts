@@ -106,8 +106,11 @@ export async function admitHostedDeploymentInTx(tx: Tx, requesterAccountId: stri
     const [gitTarget, candidate, credentialAdmitted] = await Promise.all([
         readHostedDeploymentGitTargetInTx(tx, requesterAccountId, loaded, link),
         'contentArtifactId' in input ? readPlainDeploymentReceiptContentInTx(tx, requesterAccountId, loaded.admission.owner, input)
-            : prior && hasDeploymentReceiptContentV1(prior)
-                ? readPlainDeploymentReceiptContentInTx(tx, requesterAccountId, loaded.admission.owner, prior) : null,
+            : prior && hasDeploymentReceiptContentV1(prior) && prior.contentHeaderVersion !== null && prior.contentBodyVersion !== null
+                ? readPlainDeploymentReceiptContentInTx(tx, requesterAccountId, loaded.admission.owner, {
+                    contentArtifactId: prior.contentArtifactId, contentHeaderVersion: prior.contentHeaderVersion,
+                    contentBodyVersion: prior.contentBodyVersion,
+                }) : null,
         admitHostedDeploymentCredentialPinInTx(tx, requesterAccountId, credential),
     ]);
     if (!gitTarget.ok) return gitTarget;
