@@ -1467,12 +1467,13 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
         await act(async () => refresh.resolve());
         await waitForHomeGovernance(() => expect(first.getCurrent().loadingMore).toBe(false));
         expect(first.getCurrent().definitions).toBe(before); expect(second.getCurrent().definitions).toBe(before);
-        // Both inventory and exact reads agree that the record was deleted.
-        home.answer(serverId, `GET ${artifactHeaderRoute}`, { body: await artifactHeaderPage([definitionId]) });
-        home.answer(serverId, `GET /v1/artifacts/${secondId}`, { status: 404, body: { error: 'not_found' } });
-        // A retained refresh does not toggle loadingMore. The genuine Artifact
-        // wake queues a recheck even if the remount's equal answer is still pending.
-        await act(async () => publishHomeAccountChange(serverId, [secondId], { changeKinds: ['artifact'] }));
+        // Delete at the Home boundary so its inventory and batch reads see the same state.
+        await act(async () => {
+            const response = await home.artifacts(serverId).handle(`/v1/artifacts/${secondId}`, { method: 'DELETE' });
+            expect(response?.ok).toBe(true);
+            // A retained refresh does not toggle loadingMore. Its wake queues a recheck.
+            publishHomeAccountChange(serverId, [secondId], { changeKinds: ['artifact'] });
+        });
         await waitForHomeGovernance(() => {
             expect(first.getCurrent().definitions.map(row => row.definitionId)).toEqual([definitionId]);
             expect(first.getCurrent().hasMore).toBe(false);
@@ -1690,25 +1691,27 @@ describe('Workflow library reads through real Account Actions and HTTP', () => {
 
     it('reopens from last-good rows with zero reads and catches up only the definition that changed while closed', async () => {
         await saved();
-        const definitionReads = () => home.requests.filter(request => request.method === 'GET'
-            && new URL(request.path, request.serverUrl).pathname.startsWith('/v1/artifacts')).length;
+        const definitionReads = () => home.requests.filter(request =>
+            new URL(request.path, request.serverUrl).pathname.startsWith('/v1/artifacts'));
         const first = await renderHook(() => useWorkflowDefinitionLibrary()); await waitLoaded(first);
         const rows = first.getCurrent().definitions;
         await first.unmount();
-        const beforeReopen = definitionReads();
+        const beforeReopen = definitionReads().length;
         const reopened = await renderHook(() => useWorkflowDefinitionLibrary());
         await act(async () => {});
         expect(reopened.getCurrent().status).toBe('loaded');
         expect(reopened.getCurrent().definitions).toBe(rows);
-        expect(definitionReads() - beforeReopen).toBe(0);
+        expect(definitionReads()).toHaveLength(beforeReopen);
         await reopened.unmount();
         // A wake while nothing shows the library reads nothing; the next open reads that one row.
         await act(async () => { await saved(secondId, 'Created while closed'); });
         const inventory = artifactInventoryReads().length;
-        const beforeCatchUp = definitionReads();
+        const beforeCatchUp = definitionReads().length;
         const again = await renderHook(() => useWorkflowDefinitionLibrary());
         await waitForHomeGovernance(() => expect(again.getCurrent().definitions.map(row => row.definitionId)).toContain(secondId));
-        expect(definitionReads() - beforeCatchUp).toBe(1);
+        expect(definitionReads().slice(beforeCatchUp)).toMatchObject([
+            { method: 'POST', path: '/v1/artifacts/read', input: { artifactIds: [secondId] } },
+        ]);
         expect(artifactInventoryReads()).toHaveLength(inventory);
         await again.unmount();
     });
@@ -1791,7 +1794,7 @@ describe('Workflow Run windows through real Account storage', () => {
         const before = home.requestsFor(route).length;
         const fullReloads = () => home.requestsFor(route).slice(before).filter(read => {
             const request = WorkflowRunListRequestV1Schema.parse((read.input as { request: unknown }).request);
-            return request.runIds === undefined && request.sourceArtifactId === undefined;
+            return request.runIds === undefined && request.sourceArtifactId === undefined && request.sourceArtifactIds === undefined;
         });
         for (const id of artifactIds) await act(async () => publishHomeAccountChange(serverId, [id], {
             changeKinds: ['artifact'], artifactKinds: [deriveArtifactStoredKindV1({ kind: 'document' })],
@@ -1808,10 +1811,10 @@ describe('Workflow Run windows through real Account storage', () => {
         expect(hook.getCurrent().hasMore).toBe(windowId === 'all');
         const current = { ...changed, revision: changed.revision + 1 };
         home.answer(serverId, route, { body: await runPage(windowId === 'all' ? [current, untouched] : [current]) });
-        await act(async () => publishHomeAccountChange(serverId, [definitionId], { changeKinds: ['artifact'] }));
+        await act(async () => publishHomeAccountChange(serverId, [definitionId, secondId], { changeKinds: ['artifact'] }));
         await waitForHomeGovernance(() => expect(hook.getCurrent().rows.find(row => row.id === selected.id)?.revision).toBe(current.revision));
         expect(home.requestsFor(route)).toHaveLength(before + 2);
-        expect(home.requestsFor(route).at(-1)?.input).toMatchObject({ request: { sourceArtifactId: definitionId } });
+        expect(home.requestsFor(route).at(-1)?.input).toMatchObject({ request: { sourceArtifactIds: [definitionId, secondId] } });
         expect(fullReloads()).toHaveLength(0);
         const materialized = { ...current, revision: current.revision + 1 };
         await act(async () => {
@@ -1824,7 +1827,7 @@ describe('Workflow Run windows through real Account storage', () => {
         await act(async () => storage.getState().removeWorkflowRun(untouched.id));
         await act(async () => publishHomeAccountChange(serverId, [definitionId], { changeKinds: ['artifact'] }));
         await waitForHomeGovernance(() => expect(hook.getCurrent().runIds).toContain(selected.id));
-        expect(home.requestsFor(route)[before + 2]?.input).toMatchObject({ request: { sourceArtifactId: definitionId } });
+        expect(home.requestsFor(route)[before + 2]?.input).toMatchObject({ request: { sourceArtifactIds: [definitionId] } });
     });
 
     it.each([
@@ -1844,7 +1847,7 @@ describe('Workflow Run windows through real Account storage', () => {
         home.answer(serverId, route, { body: projection ? membershipPage([]) : await runPage([]) });
         await act(async () => publishHomeAccountChange(serverId, [definitionId], { changeKinds: ['artifact'] }));
         await waitForHomeGovernance(() => expect(hook.getCurrent().runIds).toEqual([]));
-        expect(home.requestsFor(route)[before]?.input).toMatchObject({ request: { sourceArtifactId: definitionId,
+        expect(home.requestsFor(route)[before]?.input).toMatchObject({ request: { sourceArtifactIds: [definitionId],
             ...(windowId === 'attention' ? { attention: 'required' } : {}) } });
         expect(storage.getState().workflowRunListWindows[runWindowKey(windowId)]?.sourceArtifactIdsByRunId).toEqual({});
         const beforeRegrant = home.requestsFor(route).length;
@@ -1859,7 +1862,7 @@ describe('Workflow Run windows through real Account storage', () => {
             changeKinds: ['artifact'], artifactKinds: [deriveArtifactStoredKindV1({ kind: 'workflow-definition.v1' })],
         }));
         await waitForHomeGovernance(() => expect(hook.getCurrent().runIds).toEqual([selected.id]));
-        expect(home.requestsFor(route)[beforeRegrant]?.input).toMatchObject({ request: { sourceArtifactId: definitionId,
+        expect(home.requestsFor(route)[beforeRegrant]?.input).toMatchObject({ request: { sourceArtifactIds: [definitionId],
             ...(windowId === 'attention' ? { attention: 'required' } : {}) } });
         expect((home.requestsFor(route)[beforeRegrant]?.input as { request: { runIds?: string[] } }).request.runIds).toBeUndefined();
         expect(artifactInventoryReads()).toHaveLength(beforeInventory);
@@ -2488,6 +2491,24 @@ describe('Automation attention through real HTTP and the shared Run store', () =
         });
         await waitForHomeGovernance(() => expect(hook.getCurrent().runIds).toEqual(['run-fresh', 'run-initial']));
         expect(attentionReads()).toHaveLength(2);
+    });
+
+    it('loads several cold saved definitions in one Artifact request', async () => {
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        await saved(definitionId, 'First workflow');
+        await saved(secondId, 'Second workflow');
+        const before = home.requests.length;
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        const hook = await renderHook(() => useWorkflowDefinitionLibrary({
+            definitionIds: [definitionId, secondId, definitionId], accountLifetime: lifetime,
+        }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().status).toBe('loaded'));
+        expect(hook.getCurrent().definitions.map(row => row.definitionId)).toEqual([definitionId, secondId]);
+        const reads = home.requests.slice(before).filter(request => request.path.startsWith('/v1/artifacts'));
+        expect(reads.map(({ method, path, input }) => ({ method, path, input }))).toEqual([
+            { method: 'POST', path: '/v1/artifacts/read', input: expect.objectContaining({ artifactIds: [definitionId, secondId] }) },
+        ]);
+        await hook.unmount();
     });
 
     it('NDP-07a: reuses activeDefinitionLibrary for scoped definitionIds without duplicate workflow.definition.list calls', async () => {

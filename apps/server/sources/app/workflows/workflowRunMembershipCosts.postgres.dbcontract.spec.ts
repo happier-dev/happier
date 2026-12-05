@@ -138,6 +138,34 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Workflow live m
         } finally { await app.close(); }
     });
 
+    it('reads multiple saved sources in one membership query with the same authorization cost', async () => {
+        const first = await fixture(5);
+        const second = await fixture(5);
+        await db.teamMembership.create({ data: { teamId: second.teamIds[0]!, accountId: first.actor.id, role: 'member' } });
+        const app = createAuthenticatedTestApp();
+        registerWorkflowRunStorageRoutes(app);
+        await app.ready();
+        try {
+            const read = async (sourceArtifactIds: string[]) => {
+                queries.length = 0;
+                const response = await app.inject({ method: 'POST', url: '/v3/automations/runs/workflow-storage',
+                    headers: { 'x-test-user-id': first.actor.id }, payload: { operation: 'list',
+                        request: { sourceArtifactIds, projection: 'membership' }, pageByteLimit: 1_000_000 } });
+                expect(response.statusCode).toBe(200);
+                const page: { runs: { id: string }[]; nextCursor?: string } = response.json();
+                expect(page.nextCursor).toBeUndefined();
+                expect(queries.filter(event => /^SELECT\b.*\bFROM\s+"public"\."AutomationRun"(?:\s|$)/s.test(event.query.trimStart())))
+                    .toHaveLength(1);
+                return { ids: page.runs.map(run => run.id).sort(), costs: costs() };
+            };
+            const single = await read([first.artifact.id]);
+            expect(single.ids).toEqual([...first.runIds].sort());
+            const batch = await read([first.artifact.id, second.artifact.id, first.artifact.id]);
+            expect(batch.ids).toEqual([...first.runIds, second.runIds[0]!].sort());
+            expect(batch.costs).toEqual(single.costs);
+        } finally { await app.close(); }
+    });
+
     it('serves access-only membership without private columns and withdraws real Team access on the next request', async () => {
         const f = await fixture(5);
         await db.workflowRunInvocation.createMany({ data: f.runIds.map(runId => ({ id: randomUUID(), runId,

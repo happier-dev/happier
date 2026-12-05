@@ -8,6 +8,7 @@ import {
     encodePlainArtifactStoredContent,
     sealEncryptedDataKeyEnvelopeV1,
 } from "@happier-dev/protocol";
+import { ArtifactReadBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import tweetnacl from 'tweetnacl';
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -100,10 +101,12 @@ describe("artifactsRoutes (AccountChange integration)", () => {
             expect(exact.statusCode).toBe(200);
             expect(exact.json()).toMatchObject({ ownerAccountId: owner.id, ownerDisplayName: 'Maya Rowan' });
             const selected = await app.inject({ method: 'POST', url: '/v1/artifacts/read', headers,
-                payload: { artifactIds: [ids[0], 'missing'] } });
+                payload: { artifactIds: [ids[0], ids[1], 'missing'] } });
             expect(selected.statusCode).toBe(200);
-            expect(selected.json().items).toEqual([
+            expect(ArtifactReadBatchResponseV1Schema.parse(selected.json()).items).toEqual([
                 { artifactId: ids[0], ok: true, artifact: exact.json(), recipientCensus: mode === 'plain' ? null : expect.any(Object) },
+                { artifactId: ids[1], ok: true, artifact: expect.objectContaining({ id: ids[1] }),
+                    recipientCensus: mode === 'plain' ? null : expect.any(Object) },
                 { artifactId: 'missing', ok: false, error: 'artifact_not_found', status: 404, retryable: false },
             ]);
             if (mode === 'e2ee') {

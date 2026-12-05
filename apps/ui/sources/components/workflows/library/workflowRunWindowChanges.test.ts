@@ -43,7 +43,7 @@ describe('refreshWorkflowRunWindowChanges', () => {
         });
     });
 
-    it('starts selections concurrently and publishes their bodies together in selection order', async () => {
+    it('batches changed sources and publishes them with separately selected Run bodies', async () => {
         const lifetime = createLifetime();
         const storeId = workflowRunListWindowStoreKey('all', lifetime.scope);
         const existingRun = createWorkflowRunSummaryFixture({
@@ -74,23 +74,8 @@ describe('refreshWorkflowRunWindowChanges', () => {
             metadataByRunId: Record<string, null>;
             nextCursor?: string;
         }>();
-        const thirdSelectionDeferred = createDeferred<{
-            runs: ReturnType<typeof createWorkflowRunSummaryFixture>[];
-            metadataByRunId: Record<string, null>;
-            nextCursor?: string;
-        }>();
-
-        const startedFilters: Array<{ runIds?: readonly string[]; sourceArtifactId?: string }> = [];
-        listWorkflowRunsMock.mockImplementation((input: { filter: { runIds?: readonly string[]; sourceArtifactId?: string } }) => {
-            startedFilters.push({
-                runIds: input.filter.runIds,
-                sourceArtifactId: input.filter.sourceArtifactId,
-            });
-            if (input.filter.runIds) return firstSelectionDeferred.promise;
-            if (input.filter.sourceArtifactId === 'src-a') return secondSelectionDeferred.promise;
-            if (input.filter.sourceArtifactId === 'src-b') return thirdSelectionDeferred.promise;
-            throw new Error(`unexpected filter: ${JSON.stringify(input.filter)}`);
-        });
+        listWorkflowRunsMock.mockImplementation((input: { filter: { runIds?: readonly string[] } }) =>
+            input.filter.runIds ? firstSelectionDeferred.promise : secondSelectionDeferred.promise);
 
         const controller = new AbortController();
         const refreshPromise = refreshWorkflowRunWindowChanges(
@@ -100,9 +85,9 @@ describe('refreshWorkflowRunWindowChanges', () => {
             controller.signal,
         );
 
-        await vi.waitFor(() => {
-            expect(startedFilters).toHaveLength(3);
-        }, { timeout: 250 });
+        expect(listWorkflowRunsMock.mock.calls.map(([input]) => input.filter)).toEqual([
+            { runIds: ['run-1'] }, { sourceArtifactIds: ['src-a', 'src-b'] },
+        ]);
 
         const run1 = createWorkflowRunSummaryFixture({ id: 'run-1', createdAt: '2026-09-08T10:03:00.000Z' });
         const runA = createWorkflowRunSummaryFixture({ id: 'run-a', sourceArtifactId: 'src-a', createdAt: '2026-09-08T10:02:00.000Z' });
@@ -114,8 +99,7 @@ describe('refreshWorkflowRunWindowChanges', () => {
             publications.push(Object.values(state.workflowRunsById).map(row => row.id));
         }, { workflowRunsById: runIds.map(id => workflowRunStoreKey(id, lifetime.scope)) });
         try {
-            thirdSelectionDeferred.resolve({ runs: [runB], metadataByRunId: { [runB.id]: null } });
-            secondSelectionDeferred.resolve({ runs: [runA], metadataByRunId: { [runA.id]: null } });
+            secondSelectionDeferred.resolve({ runs: [runA, runB], metadataByRunId: { [runA.id]: null, [runB.id]: null } });
             firstSelectionDeferred.resolve({ runs: [run1], metadataByRunId: { [run1.id]: null } });
 
             await expect(refreshPromise).resolves.toBe('changed');
@@ -143,8 +127,8 @@ describe('refreshWorkflowRunWindowChanges', () => {
             workflowRunsById: {},
         });
 
-        listWorkflowRunsMock.mockImplementation((input: { filter: { sourceArtifactId?: string } }) => {
-            if (input.filter.sourceArtifactId === 'src-a') {
+        listWorkflowRunsMock.mockImplementation((input: { filter: { sourceArtifactIds?: readonly string[] } }) => {
+            if (input.filter.sourceArtifactIds) {
                 return Promise.reject(new Error('selection_failed'));
             }
             return Promise.resolve({
@@ -156,7 +140,7 @@ describe('refreshWorkflowRunWindowChanges', () => {
         const controller = new AbortController();
         await expect(refreshWorkflowRunWindowChanges(
             'all',
-            { summaryCurrent: false, sourceArtifactIds: ['src-a', 'src-b'] },
+            { summaryCurrent: false, runIds: ['run-b'], sourceArtifactIds: ['src-a', 'src-b'] },
             lifetime,
             controller.signal,
         )).rejects.toThrow('selection_failed');

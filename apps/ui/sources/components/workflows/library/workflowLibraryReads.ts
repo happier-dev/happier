@@ -326,12 +326,17 @@ function createDefinitionLibraryReader(captureLifetime: () => ServerAccountScope
                 const exactIds = previous.scopeKey === scopeKey && previous.status === 'loaded'
                     ? changedArtifactIds ?? definitionIds : definitionIds;
                 if (exactIds) {
-                    const pages = await Promise.all(exactIds.map(definitionId => listWorkflowDefinitions({ definitionId,
-                        signal: controller.signal, ...(addressed ? { accountLifetime: lifetime } : {}) })));
-                    if (!isCurrent() || definitionsInFlight?.deletionInvalidated) return;
+                    const incoming: WorkflowLibraryDefinition[] = [];
+                    let cursor: string | undefined;
+                    do {
+                        const page = await listWorkflowDefinitions({ definitionIds: exactIds, cursor,
+                            signal: controller.signal, ...(addressed ? { accountLifetime: lifetime } : {}) });
+                        if (!isCurrent() || definitionsInFlight?.deletionInvalidated) return;
+                        for (const row of page.definitions) incoming.push(row);
+                        cursor = page.nextCursor;
+                    } while (cursor);
                     const current = definitionsCell.get();
                     const changed = new Set(exactIds);
-                    const incoming = pages.flatMap(page => page.definitions);
                     const definitions = retainKeyedRows(current.definitions,
                         [...incoming, ...current.definitions.filter(row => !changed.has(row.definitionId))], row => row.definitionId);
                     const next = { ...current, status: 'loaded' as const, failure: null, definitions,

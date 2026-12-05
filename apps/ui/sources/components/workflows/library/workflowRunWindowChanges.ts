@@ -28,6 +28,7 @@ export async function refreshWorkflowRunWindowChanges(
     const window = before.workflowRunListWindows[storeId];
     if (!window) return 'changed';
     const sources = change.sourceArtifactIds;
+    const sourceIds = new Set(sources);
     const filter = buildWorkflowRunListFilter(windowId);
     const attentionOnly = filter.attention === 'required' && Object.keys(filter).every(key => key === 'attention');
     // A server-confirmed non-attention write cannot change membership of an attention-only window.
@@ -66,7 +67,7 @@ export async function refreshWorkflowRunWindowChanges(
     // A wake covering an exact selection is already the whole window read.
     if (!sources?.length && filter.runIds?.every(id => selectedIds.has(id))) return 'changed';
     const previousIds = new Set(window.runIds.filter(id => selectedIds.has(id)
-        || sources?.includes(window.sourceArtifactIdsByRunId?.[id] ?? '')));
+        || sourceIds.has(window.sourceArtifactIdsByRunId?.[id] ?? '')));
     const currentIds = new Set<string>();
     const fetched = new Map<string, ReturnType<typeof workflowRunRowFromSummary>>();
     const fetchedWaits = filter.includeActiveWaits
@@ -75,7 +76,7 @@ export async function refreshWorkflowRunWindowChanges(
         ...(change.runIds?.length ? [{ runIds: change.runIds }] : []),
         // The source query discovers newly visible Runs; exact windows retain
         // their own Run selection through the base filter above.
-        ...(sources?.map(sourceArtifactId => ({ sourceArtifactId })) ?? []),
+        ...(sources?.length ? [{ sourceArtifactIds: sources }] : []),
     ];
     const selectionResults = await Promise.all(selections.map(async (selection) => {
         const pages: Awaited<ReturnType<typeof listWorkflowRuns>>[] = [];

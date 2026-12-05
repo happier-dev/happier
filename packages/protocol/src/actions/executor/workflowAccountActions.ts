@@ -174,7 +174,7 @@ export function parseWorkflowActionInput<T>(schema: Readonly<{ parse: (input: un
 }
 
 type DefinitionActions = Readonly<{
-  list: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.list']['parse']>) => Promise<WorkflowActionResult>;
+  list: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.list']['parse']>, signal?: AbortSignal) => Promise<WorkflowActionResult>;
   get: (input: ReturnType<typeof WorkflowDefinitionGetRequestV1Schema.parse>) => Promise<WorkflowActionResult>;
   create: (input: ReturnType<typeof WorkflowActionInputSchemasV1['workflow.definition.create']['parse']>, context?: WorkflowIngressContextV1,
     caller?: WorkflowActionExecuteArgs['context']) => Promise<WorkflowActionResult>;
@@ -309,9 +309,9 @@ export function createWorkflowActionExecutor(deps: Readonly<{
       }
       if (actionId === 'workflow.definition.list') {
         const input = parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input);
-        if (!input.includeRepo || input.cursor) return await deps.definitions.list(input);
+        if (!input.includeRepo || input.cursor) return await deps.definitions.list(input, rawArgs.context.signal);
         if (!deps.repositoryDefinitions) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
-        const library = await deps.definitions.list(input);
+        const library = await deps.definitions.list(input, rawArgs.context.signal);
         if (readActionFailureEnvelope(library)) return library;
         const catalog = await deps.repositoryDefinitions.list(rawArgs.context, context);
         return WorkflowActionOutputSchemasV1[actionId].parse({

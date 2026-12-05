@@ -8,6 +8,7 @@ import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '@happier
 import { createWorkflowRunUsageAccumulatorV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowBigIntV1, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, type WorkflowInvocationLifecycleV1, type WorkflowRunOriginV1, type WorkflowRunSummaryV1, type WorkflowRunLastStartedSummaryV1, type WorkflowUsageV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { computeCanonicalDomainSeparatedDigest } from '@happier-dev/protocol/crypto/canonicalDigest';
 import { parseAutomationRunFailureDetailStoredEnvelopeV1, validateAutomationRunFailureDetailStoredEnvelopeOuterForModeV1,
     type AutomationRunPreExecutionFailureV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
@@ -1559,10 +1560,13 @@ export async function listMachineControlWorkflowRuns(params: PageOptions & Reado
 /** Every collection filter narrows the same owner-or-live-Team audience. */
 export type WorkflowRunCallerScope = Readonly<{ accountId: string; sourceArtifactId?: string }>;
 async function workflowRunCallerScopeWhereTx(tx: Tx, scope: WorkflowRunCallerScope & Readonly<{
-    runId?: string; runIds?: readonly string[];
+    runId?: string; runIds?: readonly string[]; sourceArtifactIds?: string[];
 }>): Promise<Prisma.AutomationRunWhereInput> {
-    let sourceArtifactIds = scope.sourceArtifactId ? [scope.sourceArtifactId] : undefined;
-    if (scope.runId || scope.runIds !== undefined) {
+    const sourceWhere = scope.sourceArtifactIds === undefined
+        ? (scope.sourceArtifactId ? { sourceArtifactId: scope.sourceArtifactId } : {})
+        : { sourceArtifactId: { in: scope.sourceArtifactIds } };
+    let sourceArtifactIds = scope.sourceArtifactIds ?? (scope.sourceArtifactId ? [scope.sourceArtifactId] : undefined);
+    if ((scope.runId || scope.runIds !== undefined) && sourceArtifactIds?.length !== 0) {
         // Discover only the exact selection's source facts. This is not access
         // admission: the same live Team/source owner below decides which
         // selected Runs the actor may observe.
@@ -1570,7 +1574,7 @@ async function workflowRunCallerScopeWhereTx(tx: Tx, scope: WorkflowRunCallerSco
             workflowCustodyState: { not: null },
             ...(scope.runId ? { id: scope.runId } : {}),
             ...(scope.runIds ? { AND: [{ id: { in: [...scope.runIds] } }] } : {}),
-            ...(scope.sourceArtifactId ? { sourceArtifactId: scope.sourceArtifactId } : {}),
+            ...sourceWhere,
             NOT: { accountId: scope.accountId },
         }, select: { sourceArtifactId: true } });
         sourceArtifactIds = [...new Set(selected.flatMap(run => run.sourceArtifactId ? [run.sourceArtifactId] : []))];
@@ -1578,7 +1582,7 @@ async function workflowRunCallerScopeWhereTx(tx: Tx, scope: WorkflowRunCallerSco
     const visibility = sourceArtifactIds?.length === 0 ? [] : await withWorkflowRunAccess(() => resolveWorkflowRunVisibilityScopesInTx(tx, {
         actorAccountId: scope.accountId, ...(sourceArtifactIds === undefined ? {} : { sourceArtifactIds }),
     }));
-    return { ...(scope.sourceArtifactId ? { sourceArtifactId: scope.sourceArtifactId } : {}), OR: [
+    return { ...sourceWhere, OR: [
         { accountId: scope.accountId },
         ...visibility.map(scope => ({ sourceArtifactId: scope.sourceArtifactId, visibleTeamId: { in: [...scope.visibleTeamIds] } })),
     ] };
@@ -1607,6 +1611,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     invocationProvenance?: readonly Readonly<{ runId: string; invocationRecordIds: readonly string[] }>[];
     includeActiveWaits?: WorkflowRunListRequestV1['includeActiveWaits'];
     originSessionId?: string; originDiscussionId?: string; targetSessionId?: string; underSessionId?: string; automationId?: string; triggerId?: string; machineId?: string; sourceArtifactId?: string;
+    sourceArtifactIds?: readonly string[];
     projection?: "membership" | "activity";
 }>) {
     if (params.limit !== undefined && (!Number.isSafeInteger(params.limit) || params.limit <= 0)) throw new WorkflowRunServiceError("invalid_input");
@@ -1629,7 +1634,12 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     // pagination. Exact-ID and attention pages include the same held projection as detail.
     // Destinations remain private; the Action owner filters opened snapshots.
     // Bind its selection to the same storage cursor to reject cross-filter replay.
-    const queryKey = JSON.stringify({ accountId: params.accountId, sourceArtifactId: params.sourceArtifactId ?? null, runId: params.runId ?? null,
+    const sourceArtifactIds = params.sourceArtifactIds === undefined ? undefined
+        : params.sourceArtifactId === undefined ? [...new Set(params.sourceArtifactIds)].sort()
+            : params.sourceArtifactIds.includes(params.sourceArtifactId) ? [params.sourceArtifactId] : [];
+    const queryKey = JSON.stringify({ accountId: params.accountId, sourceArtifactId: params.sourceArtifactId ?? null,
+        ...(sourceArtifactIds === undefined ? {} : { sourceArtifactIds: computeCanonicalDomainSeparatedDigest("workflow-run-list-sources-v1", sourceArtifactIds) }),
+        runId: params.runId ?? null,
         runIds: params.runIds ? [...params.runIds].sort() : null, invocationProvenance: params.invocationProvenance ?? null,
         origin: params.origin ?? null, states: [...(params.states ?? [])].sort(), attention: params.attention ?? null, originSessionId: params.originSessionId ?? null, targetSessionId: params.targetSessionId ?? null, underSessionId: params.underSessionId ?? null, automationId: params.automationId ?? null, machineId: params.machineId ?? null,
         ...(params.triggerId ? { triggerId: params.triggerId } : {}),
@@ -1735,7 +1745,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         capture: async tx => {
             // Public membership consumes the captured access scope, not private key readiness.
             const readPageKeys = membershipOnly ? null : createWorkflowRunKeyProjectionReader(params.accountId);
-            const callerScope = await workflowRunCallerScopeWhereTx(tx, params);
+            const callerScope = await workflowRunCallerScopeWhereTx(tx, { ...params, sourceArtifactIds });
             return { callerScope, readPageKeys,
                 batch: await captureBatch(tx, callerScope, readPageKeys, afterDate, afterId, wanted) };
         },

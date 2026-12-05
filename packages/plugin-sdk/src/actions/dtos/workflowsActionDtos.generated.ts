@@ -306,6 +306,7 @@ export type WorkflowsActionInputById = {
         originSessionId?: string | undefined;
         sourceArtifactId?: string | undefined;
         runIds?: string[] | undefined;
+        sourceArtifactIds?: string[] | undefined;
         includeRunDisplay?: boolean | undefined;
     };
     readonly "workflow.run.list": {
@@ -320,6 +321,7 @@ export type WorkflowsActionInputById = {
             invocationRecordIds: string[];
         }[];
         sourceArtifactId?: string | undefined;
+        sourceArtifactIds?: string[] | undefined;
         starter?: 'current_account' | undefined;
         origin?: 'automation' | 'direct' | undefined;
         states?: ('cancelled' | 'claimed' | 'dispatch_failed' | 'expired' | 'failed' | 'interrupted' | 'missed' | 'outcome_uncertain' | 'pause_requested' | 'paused' | 'queued' | 'running' | 'skipped' | 'succeeded' | 'waiting_for_review')[] | undefined;
@@ -462,6 +464,7 @@ export type WorkflowsActionInputById = {
         limit?: number | undefined;
         includeRepo?: true | undefined;
         definitionId?: string | undefined;
+        definitionIds?: string[] | undefined;
         workflow?: string | undefined;
     };
     readonly "workflow.definition.get": {

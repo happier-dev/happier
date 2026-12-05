@@ -1969,6 +1969,7 @@ export function createAccountArtifactStore(params: Readonly<{
   return {
     ...store,
     readBodies: readListBodies,
+    readMany: readArtifactContents,
     readArtifactContents,
     backfillQueryHints,
     decideCanvasEditProposal: async (

@@ -8,7 +8,7 @@ import { prepareArtifactHeaderForBodyV1 } from '../../artifacts/artifactHeaderRe
 import { createWorkflowDefinitionActions, type WorkflowDefinitionArtifactOperations } from './workflowDefinitions.js';
 import { createWorkflowActionExecutor, normalizeWorkflowActionThrownError } from './workflowAccountActions.js';
 import { createWorkflowAccountRunActionOwner } from './workflowRunActions.js';
-import { WorkflowDefinitionGetResultV1Schema, WorkflowDefinitionListResultV1Schema, WORKFLOW_DEFINITION_PLUGIN_CURSOR_PREFIX_V1 } from '../../workflows/actionsV1.js';
+import { WorkflowDefinitionGetResultV1Schema, WorkflowDefinitionListRequestV1Schema, WorkflowDefinitionListResultV1Schema, WorkflowRunListRequestV1Schema, WORKFLOW_DEFINITION_PLUGIN_CURSOR_PREFIX_V1 } from '../../workflows/actionsV1.js';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../externalActionLimits.js';
 import { resolveInputOptions } from '../../inputs/inputOptions.js';
 import { ActionExecuteFailureSchema } from '../actionExecutionResult.js';
@@ -41,6 +41,56 @@ function readEmptyTriggerSummaries() {
     list: async () => ({ automations: [], nextCursor: null }), listDetails: unused, get: unused, create: unused, reconcile: unused, delete: unused,
   }, openContext: unused, sealContext: unused, newId: unused, resolveWorkflow: unused }).readWorkflowSummaries([]);
 }
+
+it('accepts plural exact Workflow list inputs alongside the existing singular requests', () => {
+  const ids = ['retained-workflow', definitionId, 'retained-workflow'];
+  expect(WorkflowDefinitionListRequestV1Schema.parse({ definitionIds: ids })).toEqual({ definitionIds: ids });
+  expect(WorkflowDefinitionListRequestV1Schema.parse({ definitionId })).toEqual({ definitionId });
+  expect(WorkflowDefinitionListRequestV1Schema.safeParse({ definitionIds: ids, definitionId }).success).toBe(false);
+  expect(WorkflowDefinitionListRequestV1Schema.safeParse({ definitionIds: [null] }).success).toBe(false);
+  expect(WorkflowRunListRequestV1Schema.parse({ sourceArtifactIds: ids, projection: 'membership' }))
+    .toEqual({ sourceArtifactIds: ids, projection: 'membership' });
+  expect(WorkflowRunListRequestV1Schema.parse({ sourceArtifactId: definitionId })).toEqual({ sourceArtifactId: definitionId });
+  expect(WorkflowRunListRequestV1Schema.safeParse({ sourceArtifactIds: [null] }).success).toBe(false);
+});
+
+it('serves a saved-definition selection through one exact Artifact batch, skipping missing items', async () => {
+  const ids = [definitionId, 'retained-saved-workflow'];
+  const revision = { headerVersion: 1, bodyVersion: 1 };
+  const readMany = vi.fn(async (requested: readonly string[]) => requested.map(artifactId => ({
+    status: 'fulfilled' as const,
+    value: ids.includes(artifactId) ? {
+      artifactId, revision, ownerAccountId: 'owner', access: 'owner' as const, updatedAt: 1,
+      header: { kind: 'workflow-definition.v1', definitionId: artifactId, revision, metadata: { title: artifactId } },
+      body: JSON.stringify({ kind: 'workflow-definition.v1', definition }),
+    } : null,
+  })));
+  const unused = (): never => { throw new Error('unexpected Artifact operation'); };
+  const definitions = createWorkflowDefinitionActions({
+    artifactStore: { read: unused, readMany, list: unused, create: unused, update: unused, delete: unused },
+    encodeListCursor: unused, assertDefinitionWriteAllowed: unused,
+    readPluginWorkflows: unused, readWorkflowTriggerSummaries: readEmptyTriggerSummaries,
+  });
+  const execute = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions, runs: { execute: unused } });
+  const input = { definitionIds: [ids[0], 'missing', ids[1], ids[0]] };
+  const list = (request: unknown) => execute({
+    actionId: 'workflow.definition.list', input: request, context: { surface: 'ui' },
+  });
+  const page = WorkflowDefinitionListResultV1Schema.parse(await list(input));
+  expect(page.definitions.map(row => [row.definitionId, row.stepCount])).toEqual(ids.map(id => [id, 1]));
+  expect(page.nextCursor).toBeUndefined();
+  expect(readMany.mock.calls.map(([requested]) => requested)).toEqual([[ids[0], 'missing', ids[1]]]);
+
+  const first = WorkflowDefinitionListResultV1Schema.parse(await list({ ...input, limit: 1 }));
+  expect(first.definitions.map(row => row.definitionId)).toEqual([ids[0]]);
+  expect(first.nextCursor).toEqual(expect.any(String));
+  const tail = WorkflowDefinitionListResultV1Schema.parse(await list({ ...input, cursor: first.nextCursor }));
+  expect(tail.definitions.map(row => row.definitionId)).toEqual([ids[1]]);
+  expect(tail.nextCursor).toBeUndefined();
+  expect(readMany.mock.lastCall).toEqual([['missing', ids[1]], undefined]);
+  expect(await list({ definitionIds: ids, cursor: first.nextCursor })).toMatchObject({ ok: false, errorCode: 'invalid_input' });
+  expect(await list({ definitionIds: [] })).toEqual({ definitions: [] });
+});
 
 describe('shared workflow definition create', () => {
   it.each(['saved', 'plugin'] as const)('sizes each %s Workflow row once instead of reserializing growing page prefixes', async (kind) => {

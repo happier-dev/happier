@@ -14164,6 +14164,15 @@ selectors retain their shapes. No wire epoch, runtime ABI, persisted format or
 released-client contract changes; the inspected 0.2 predecessor at `0cdd7fb1fcc`
 has no Workflow definition Action owner.
 
+The unreleased 0.3 Workflow list requests also accept exact saved-definition
+`definitionIds` and Run `sourceArtifactIds`. Duplicate IDs are read once. An
+empty selection returns an empty page. The definition Action reads through the
+existing Account Artifact batch route and keeps the requested order. Run source
+selection intersects the existing audience and other supplied filters. Keep
+the selection when following a continuation. Earlier strict development readers
+require a matching caller and owner for the plural fields. Singular requests
+remain valid across this change.
+
 The unreleased 0.3 `shell.column.get` result adds optional closed `items`
 metadata (id, label, availability/reason, effective placement and page kind).
 Matching development Protocol and answering-client readers supply this projection;

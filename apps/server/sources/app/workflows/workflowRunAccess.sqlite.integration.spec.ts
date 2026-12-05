@@ -511,6 +511,46 @@ describe("Workflow Run live Team access (real SQLite)", () => {
         }
     });
 
+    it("selects several saved sources in one authorized Workflow Run storage request", async () => {
+        const first = await fixture();
+        const second = await fixture();
+        const hidden = await fixture();
+        await db.teamMembership.create({ data: { teamId: second.team.id, accountId: first.viewer.id, role: "member" } });
+        const sourceArtifactIds = [first.artifact.id, second.artifact.id, first.artifact.id, hidden.artifact.id];
+        await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
+            const read = async (request: object) => await app.inject({ method: "POST", url: "/v3/automations/runs/workflow-storage",
+                headers: { "x-test-user-id": first.viewer.id }, payload: { operation: "list", request, pageByteLimit: 1_000_000 } });
+            const batch = await read({ sourceArtifactIds, projection: "membership" });
+            expect(batch.statusCode).toBe(200);
+            const parsePage = (body: { projection: unknown; runs: unknown; nextCursor?: unknown }) =>
+                WorkflowRunListResultV1Schema.parse({ projection: body.projection, runs: body.runs,
+                    nextCursor: body.nextCursor, metadataByRunId: {} });
+            const page = parsePage(batch.json());
+            expect(page.projection).toBe("membership");
+            expect(page.runs.map(run => run.id).sort()).toEqual([first.runId, second.runId].sort());
+            expect(page.nextCursor).toBeUndefined();
+
+            const narrow = await read({ sourceArtifactIds, runIds: [second.runId], projection: "membership" });
+            expect(narrow.statusCode).toBe(200);
+            expect(parsePage(narrow.json()).runs.map(run => run.id)).toEqual([second.runId]);
+            const head = await read({ sourceArtifactIds, projection: "membership", limit: 1 });
+            expect(head.statusCode).toBe(200);
+            const firstPage = parsePage(head.json());
+            expect(firstPage.nextCursor).toEqual(expect.any(String));
+            const tail = await read({ sourceArtifactIds: [...new Set(sourceArtifactIds)].reverse(),
+                projection: "membership", cursor: firstPage.nextCursor });
+            expect(tail.statusCode).toBe(200);
+            expect([...firstPage.runs, ...parsePage(tail.json()).runs].map(run => run.id).sort())
+                .toEqual([first.runId, second.runId].sort());
+            const wrong = await read({ sourceArtifactIds: [first.artifact.id], projection: "membership", cursor: firstPage.nextCursor });
+            expect(wrong.statusCode).toBe(422);
+            expect(wrong.json()).toMatchObject({ error: "invalid_input" });
+            const empty = await read({ sourceArtifactIds: [], projection: "membership" });
+            expect(empty.statusCode).toBe(200);
+            expect(parsePage(empty.json()).runs).toEqual([]);
+        });
+    });
+
     it("every Run list filter discovers the same accessible Team Runs and immediately honors revocation", async () => {
         const f = await fixture();
         const automation = await db.automation.create({ data: { accountId: f.owner.id, name: "Team trigger",

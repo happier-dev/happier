@@ -11,7 +11,7 @@ import {
 } from '../../workflows/workflowDefinitionV1.js';
 import { WorkflowDefinitionCreateRequestV1Schema, WorkflowDefinitionUpdateRequestV1Schema,
   WORKFLOW_DEFINITION_PLUGIN_CURSOR_PREFIX_V1, workflowDefinitionListCursorPhaseV1,
-  type WorkflowDefinitionListResultV1 } from '../../workflows/actionsV1.js';
+  type WorkflowDefinitionListRequestV1, type WorkflowDefinitionListResultV1 } from '../../workflows/actionsV1.js';
 import { WorkflowDefinitionImportRequestV1Schema, WorkflowDefinitionImportResultV1Schema,
   WorkflowDefinitionExportRequestV1Schema } from '../../workflows/actionsV1.js';
 import { parseWorkflowDocumentJsonIngressV1, parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentJsonV1,
@@ -31,6 +31,8 @@ import type { ArtifactKindCoverageV1 } from '../../artifacts/artifactKindV1.js';
 import { artifactSavedByFromActionContextV1, type ArtifactBodyV1, type ArtifactRevisionProvenanceV1, type ArtifactSavedByV1 } from '../../artifacts/artifactBinaryV1.js';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '../../artifacts/artifactSharingV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
+import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorTimeV1 } from '../../pagination/keysetCursorV1.js';
 import { sameWorkflowDefinitionAuthoringContentV1 } from '../../workflows/workflowAuthoringEqualityV1.js';
 import { WorkflowDefinitionIdV1Schema } from '../../workflows/workflowIdsV1.js';
 import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
@@ -282,12 +284,24 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       return saved === null ? portable
         : { definitionId: saved.definitionId, revision: saved.revision, metadata: saved.metadata, ...portable };
     },
-    list: async ({ limit, cursor: inputCursor, workflow, definitionId }: Readonly<{ cursor?: string; limit?: number; workflow?: string; definitionId?: string }>): Promise<WorkflowDefinitionListResultV1> => {
+    list: async ({ limit, cursor: inputCursor, workflow, definitionId, definitionIds }: WorkflowDefinitionListRequestV1,
+      signal?: AbortSignal): Promise<WorkflowDefinitionListResultV1> => {
       const exactArtifactId = definitionId ?? (workflow !== undefined && parseWorkflowDefinitionRefV1(workflow)?.kind === 'artifact' ? workflow : undefined);
       if (workflow !== undefined && exactArtifactId === undefined) {
         const source = await resolveWorkflowPluginSourceV1(workflow, { readPluginWorkflows });
         return { definitions: [], pluginWorkflows: source === null ? [] : [source] };
       }
+      const batchIds = definitionIds === undefined ? undefined : [...new Set(definitionIds)];
+      const exactSelection = exactArtifactId !== undefined || batchIds !== undefined;
+      const batchQueryKey = batchIds === undefined ? undefined
+        : computeCanonicalDomainSeparatedDigest('workflow-definition-list-selection-v1', batchIds);
+      const batchCursor = batchQueryKey !== undefined && inputCursor ? decodeKeysetCursorV1(inputCursor, batchQueryKey) : undefined;
+      const batchOffset = batchCursor === undefined ? 0
+        : batchCursor.status === 'ok' ? readKeysetCursorTimeV1(batchCursor.parts[0]) : null;
+      if (batchOffset === null || (batchCursor && batchOffset >= batchIds!.length)) {
+        throw Object.assign(new Error('workflow_definition_cursor_invalid'), { code: 'invalid_input' });
+      }
+      const batchPositions = batchIds === undefined ? undefined : new Map(batchIds.map((id, index) => [id, index]));
       const definitions: WorkflowDefinitionListResultV1['definitions'] = [];
       let definitionBytes = 0;
       const pluginPage = async (start: number) => {
@@ -313,7 +327,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
         }
         return { definitions, ...(pluginWorkflows.length ? { pluginWorkflows } : {}) };
       };
-      if (inputCursor && workflowDefinitionListCursorPhaseV1(inputCursor) !== 'artifacts') {
+      if (!exactSelection && inputCursor && workflowDefinitionListCursorPhaseV1(inputCursor) !== 'artifacts') {
         const offset = inputCursor.slice(PLUGIN_WORKFLOW_CURSOR_PREFIX.length);
         if (!/^(0|[1-9]\d*)$/u.test(offset) || !Number.isSafeInteger(Number(offset))) {
           throw Object.assign(new Error('workflow_definition_cursor_invalid'), { code: 'invalid_input' });
@@ -330,11 +344,26 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       do {
         let page: Awaited<ReturnType<Store['list']>>;
         try {
-          if (exactArtifactId !== undefined) {
-            const artifact = await params.artifactStore.read(exactArtifactId);
-            page = { items: artifact === null ? [] : [{ ...artifact,
+          if (exactSelection) {
+            const toListItem = (artifact: WorkflowDefinitionArtifactReadResult) => ({ ...artifact,
               headerVersion: artifact.revision.headerVersion, bodyVersion: artifact.revision.bodyVersion,
-              updatedAt: artifact.updatedAt ?? 0 }] };
+              updatedAt: artifact.updatedAt ?? 0 });
+            if (batchIds !== undefined) {
+              if (batchIds.length === 0) return { definitions };
+              if (!params.artifactStore.readMany) throw Object.assign(new Error('artifact_batch_read_unavailable'), { code: 'target_unavailable' });
+              const ids = batchIds.slice(batchOffset);
+              const results = await params.artifactStore.readMany(ids, signal ? { signal } : undefined);
+              if (results.length !== ids.length) throw new Error('artifact_read_batch_invalid');
+              page = { items: results.flatMap((result, index) => {
+                if (result.status === 'rejected') throw result.reason;
+                if (result.value === null) return [];
+                if (result.value.artifactId !== ids[index]) throw new Error('artifact_read_batch_invalid');
+                return [toListItem(result.value)];
+              }) };
+            } else {
+              const artifact = await params.artifactStore.read(exactArtifactId!);
+              page = { items: artifact === null ? [] : [toListItem(artifact)] };
+            }
           } else {
             page = await params.artifactStore.list({ limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, cursor, kind: 'workflow-definition.v1', coarseKind: 'other', includeBody: false });
           }
@@ -381,7 +410,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           });
         // Every listed legacy body of the page is opened together, so the store's batch
         // owner answers them in one read instead of one round trip per row.
-        const legacyIds = exactArtifactId !== undefined ? [] : listedRows
+        const legacyIds = exactSelection ? [] : listedRows
           .filter(({ artifact, readableHeader }) => readableHeader && artifact.bodyVersion !== undefined && readableHeader.previewSteps === undefined)
           .map(({ artifact }) => artifact.artifactId);
         const legacyOpenings = new Map<string, Readonly<{ ok: true; definition: WorkflowDefinitionV1 } | { ok: false; error: unknown }>>();
@@ -421,7 +450,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
             else {
               try {
                 // An exact read already carries its body; a listed legacy row opens it through the batch owner.
-                const opened = exactArtifactId !== undefined ? openDefinitionBody(artifact.body) : (() => {
+                const opened = exactSelection ? openDefinitionBody(artifact.body) : (() => {
                   const legacy = legacyOpenings.get(artifact.artifactId)!;
                   if (!legacy.ok) throw legacy.error;
                   return legacy.definition;
@@ -462,12 +491,14 @@ export function createWorkflowDefinitionActions(params: Readonly<{
               metadata: displayMetadata.success ? displayMetadata.data : null, ...facts,
               contentStatus: 'unavailable', stepCount: null, contentUnavailableReason: reason };
           const isExhaustedAtPageEnd = page.items.at(-1)?.artifactId === artifact.artifactId && !page.nextCursor;
-          const rowCursor = exactArtifactId === undefined ? params.encodeListCursor(artifact) : undefined;
+          const rowCursor = batchQueryKey === undefined
+            ? (exactSelection ? undefined : params.encodeListCursor(artifact))
+            : encodeKeysetCursorV1({ queryKey: batchQueryKey, parts: [batchPositions!.get(artifact.artifactId)! + 1] });
           // Measure each row once, including commas, then add the exact empty
           // page framing. Resizing every accumulated prefix made a library
           // refresh quadratic while Start was trying to publish its Run.
-          const nextCursor = exactArtifactId !== undefined ? undefined : isExhaustedAtPageEnd
-            ? (params.readPluginWorkflows ? `${PLUGIN_WORKFLOW_CURSOR_PREFIX}0` : undefined) : rowCursor;
+          const nextCursor = isExhaustedAtPageEnd
+            ? (!exactSelection && params.readPluginWorkflows ? `${PLUGIN_WORKFLOW_CURSOR_PREFIX}0` : undefined) : rowCursor;
           const continuation = nextCursor ? { nextCursor } : {};
           const addedBytes = measureSerializedValidatedStrictPluginJsonUtf8Bytes(definition, 'workflowDefinition')
             + (definitions.length === 0 ? 0 : 1);
@@ -487,7 +518,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       } while (cursor);
       // Do not let a slow/offline daemon gate readable Account rows. Existing
       // opaque continuation carries plugin discovery, including an empty phase.
-      return { definitions, ...(exactArtifactId === undefined && params.readPluginWorkflows ? { nextCursor: `${PLUGIN_WORKFLOW_CURSOR_PREFIX}0` } : {}) };
+      return { definitions, ...(!exactSelection && params.readPluginWorkflows ? { nextCursor: `${PLUGIN_WORKFLOW_CURSOR_PREFIX}0` } : {}) };
     },
     read,
     get,

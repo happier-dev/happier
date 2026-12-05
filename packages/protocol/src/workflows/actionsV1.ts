@@ -254,6 +254,8 @@ export const WorkflowRunListRequestV1Schema = lazyZodSchema(() => z.strictObject
     invocationRecordIds: z.array(WorkflowInvocationRecordIdSchema),
   }))),
   sourceArtifactId: zMini.optional(WorkflowDefinitionIdV1Schema),
+  /** Select Runs from these saved sources within the same caller audience and other filters. */
+  sourceArtifactIds: z.optional(z.array(WorkflowDefinitionIdV1Schema)),
   /** Select the authenticated starter while retaining the server-owned Run audience. */
   starter: z.optional(z.literal('current_account')),
   origin: z.optional(z.enum(['automation', 'direct'])),
@@ -672,14 +674,21 @@ export const WorkflowDefinitionListRequestV1Schema = lazyZodSchema(() => z.stric
   includeRepo: z.optional(z.literal(true)),
   /** Exact saved identity, including retained non-UUID Artifact ids. */
   definitionId: z.optional(WorkflowDefinitionIdV1Schema),
+  /** Exact saved identities, with the same selection supplied on continuation. */
+  definitionIds: z.optional(z.array(WorkflowDefinitionIdV1Schema)),
   /** Exact saved/plugin demand does not traverse the saved-definition collection. */
   workflow: z.optional(WorkflowDefinitionRefV1StringSchema.check(z.refine(value => {
     const ref = parseWorkflowDefinitionRefV1(value);
     return ref?.kind === 'artifact' || ref?.kind === 'plugin';
   }))),
-}).check(z.refine(value => (value.workflow === undefined && value.definitionId === undefined)
-  || (value.cursor === undefined && value.limit === undefined && value.includeRepo === undefined
-    && (value.workflow === undefined || value.definitionId === undefined)))));
+}).check(z.refine(value => {
+  if (value.definitionIds !== undefined) {
+    return value.workflow === undefined && value.definitionId === undefined && value.includeRepo === undefined;
+  }
+  return (value.workflow === undefined && value.definitionId === undefined)
+    || (value.cursor === undefined && value.limit === undefined && value.includeRepo === undefined
+      && (value.workflow === undefined || value.definitionId === undefined));
+})));
 export const WorkflowRepositoryConsentV1Schema = lazyZodSchema(() => z.enum(['trusted', 'review_required', 'changed_since_approved']));
 const workflowRepositoryIdentityFields = () => ({ workflow: WorkflowRepositoryRefV1Schema, path: WorkflowRepositoryPathV1Schema });
 const workflowRepositoryReceiptFields = () => ({ ...workflowRepositoryIdentityFields(), digest: WorkflowRepositoryDigestV1Schema,

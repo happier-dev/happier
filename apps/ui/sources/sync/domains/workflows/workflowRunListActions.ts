@@ -54,6 +54,7 @@ export type WorkflowRunListFilter = Readonly<{
     runIds?: readonly string[];
     invocationProvenance?: readonly Readonly<{ runId: string; invocationRecordIds: readonly string[] }>[];
     sourceArtifactId?: string;
+    sourceArtifactIds?: readonly string[];
     starter?: WorkflowRunListRequestV1['starter'];
     /** `attention: 'required'` asks the server's indexed predicate, not a cached page. */
     attention?: 'required';

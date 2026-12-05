@@ -62,6 +62,7 @@ export function registerDemoWorkflow(backend: DemoBackend, demo: DemoStory, cloc
         const args = WorkflowDefinitionListRequestV1Schema.parse(input ?? {});
         const ref = parseWorkflowDefinitionRefV1(args.workflow);
         const matches = !args.cursor && (args.definitionId === undefined || args.definitionId === definitionId)
+            && (args.definitionIds === undefined || args.definitionIds.includes(definitionId))
             && (args.workflow === undefined || (ref?.kind === 'artifact' && ref.artifactId === definitionId));
         return ok({ definitions: matches ? [{
             kind: 'workflow-definition.v1', definitionId, revision, metadata, access, ownerAccountId: initial.run.ownerAccountId,
@@ -96,6 +97,7 @@ export function registerDemoWorkflow(backend: DemoBackend, demo: DemoStory, cloc
         const candidates = [...runs.values()].map(({ step }) => step.run).filter(run =>
             (!args.runId || args.runId === run.id) && (!args.runIds || args.runIds.includes(run.id))
             && (!args.sourceArtifactId || args.sourceArtifactId === run.sourceArtifactId)
+            && (args.sourceArtifactIds === undefined || (run.sourceArtifactId !== null && args.sourceArtifactIds.includes(run.sourceArtifactId)))
             && (!args.machineId || args.machineId === run.machineId) && (!args.states || args.states.includes(run.state))
             && (!args.origin || args.origin === run.origin.kind) && (!args.attention || run.attentionRequired)
             && !args.originSessionId && !args.originDiscussionId && !args.targetSessionId && !args.underSessionId

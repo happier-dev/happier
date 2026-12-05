@@ -89,6 +89,7 @@ export async function listWorkflowDefinitions(params: Readonly<{
     limit?: number;
     workflow?: string;
     definitionId?: string;
+    definitionIds?: readonly string[];
     signal?: AbortSignal;
     accountLifetime?: ServerAccountScopeLifetime | null;
 }> = {}): Promise<WorkflowDefinitionListResultV1> {
@@ -97,6 +98,7 @@ export async function listWorkflowDefinitions(params: Readonly<{
         ...(params.limit === undefined ? {} : { limit: params.limit }),
         ...(params.workflow === undefined ? {} : { workflow: params.workflow }),
         ...(params.definitionId === undefined ? {} : { definitionId: params.definitionId }),
+        ...(params.definitionIds === undefined ? {} : { definitionIds: params.definitionIds }),
     });
     return callDefinitionAction({
         actionId: 'workflow.definition.list',
