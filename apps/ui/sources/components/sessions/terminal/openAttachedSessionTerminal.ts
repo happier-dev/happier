@@ -8,7 +8,7 @@ import { getStorage, useMachine, useServerScopedMachine } from '@/sync/domains/s
 
 import { openEmbeddedTerminalInDockLocation } from './embeddedTerminalDocking';
 import { setSessionTerminalMode } from './sessionTerminalMode';
-import { useSessionTerminalAvailability } from './useSessionTerminalAvailability';
+import { useSessionTerminalAvailability, type TerminalDisabledReason } from './useSessionTerminalAvailability';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
@@ -19,7 +19,7 @@ export type AttachedSessionTerminalUnavailableReason =
     | 'missing_session'
     | 'session_not_attachable'
     | 'missing_machine'
-    | 'terminal_disabled'
+    | TerminalDisabledReason
     | 'cli_update_required';
 
 /**
@@ -34,8 +34,12 @@ export function resolveAttachedTerminalUnavailableMessage(
     switch (reason) {
         case 'missing_machine':
             return t('terminalEmbedded.errors.missingMachineTarget');
-        case 'terminal_disabled':
-            return t('terminalEmbedded.errors.disabled');
+        case 'terminal_disabled_local':
+            return t('terminalEmbedded.errors.disabledLocal');
+        case 'terminal_disabled_server':
+            return t('terminalEmbedded.errors.disabledServer');
+        case 'terminal_disabled_unavailable':
+            return t('terminalEmbedded.errors.disabledUnavailable');
         case 'cli_update_required':
             return t('deps.ui.notAvailableUpdateCli');
         case 'session_not_attachable':
@@ -75,12 +79,11 @@ export function useOpenAttachedSessionTerminal(sessionId: string | null, serverI
     const unavailableReason: AttachedSessionTerminalUnavailableReason | null = sessionAttachability !== null
         ? sessionAttachability
         : !machineTarget
-                    ? 'missing_machine'
-                    : !terminalAvailability.terminalEnabled
-                        ? 'terminal_disabled'
-                        : machine?.metadata?.daemonTerminalSessionAttachSupported !== true
-                            ? 'cli_update_required'
-                            : null;
+            ? 'missing_machine'
+            : terminalAvailability.terminalDisabledReason
+                ?? (machine?.metadata?.daemonTerminalSessionAttachSupported !== true
+                    ? 'cli_update_required'
+                    : null);
     const available = unavailableReason === null;
     const open = React.useCallback(() => {
         if (!available) return;

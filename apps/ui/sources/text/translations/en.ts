@@ -19285,6 +19285,9 @@ const enTerminalEmbedded = {
     machineUnreachable: 'Machine is unreachable.',
     disabled:
       'Terminal support is disabled by the daemon configuration. Enable it and restart the daemon.',
+    disabledLocal: "The embedded terminal is turned off in this app. If the option is available, turn it on in Settings → Features.",
+    disabledServer: "The embedded terminal is unavailable on this Home. Ask the Home’s operator to check whether it is supported and enabled.",
+    disabledUnavailable: "The embedded terminal is not available here.",
     notFound: 'Terminal session not found. Try restarting.',
     cwdDenied:
       'The daemon does not have permission to use this working directory.',

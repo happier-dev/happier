@@ -1017,8 +1017,22 @@ describe('AskUserQuestionView', () => {
         )).toBeUndefined();
     });
 
-    it('explains when a terminal-only dialog cannot open an attached terminal', async () => {
-        daemonSessionAttachSupported = false;
+    it.each([
+        { localEnabled: true, serverEnabled: true, cliSupported: false, key: 'deps.ui.notAvailableUpdateCli' },
+        { localEnabled: false, serverEnabled: true, cliSupported: true, key: 'terminalEmbedded.errors.disabledLocal' },
+        { localEnabled: true, serverEnabled: false, cliSupported: true, key: 'terminalEmbedded.errors.disabledServer' },
+    ])('explains a terminal-only dialog blocked by $key', async ({ localEnabled, serverEnabled, cliSupported, key }) => {
+        if (!serverEnabled) {
+            await account.restore({
+                serverIdentityId: 'srv_server_a',
+                features: createRootLayoutFeaturesResponse({ features: { terminal: { embeddedPty: { enabled: false } } } }),
+                machines: [createMachineFixture({ id: 'machine-1', activeAt: Date.now() })],
+            });
+        }
+        if (!localEnabled) {
+            storage.getState().applySettingsLocal({ featureToggles: { 'terminal.embeddedPty': false } });
+        }
+        daemonSessionAttachSupported = cliSupported;
         const screen = await renderView(makeTool({
             input: {
                 happierDialog: {
@@ -1033,7 +1047,7 @@ describe('AskUserQuestionView', () => {
 
         expect(screen.findAllByProps({ testID: 'ask-user-question.open-attached-terminal' })).toHaveLength(0);
         expect(screen.findByProps({ testID: 'ask-user-question.attached-terminal-unavailable' })).toBeTruthy();
-        expect(findTestInstanceByTypeContainingText(screen, 'Text', 'deps.ui.notAvailableUpdateCli')).toBeTruthy();
+        expect(findTestInstanceByTypeContainingText(screen, 'Text', key)).toBeTruthy();
         expect(screen.findAllByProps({ testID: 'ask-user-question.submit' })).toHaveLength(0);
     });
 
