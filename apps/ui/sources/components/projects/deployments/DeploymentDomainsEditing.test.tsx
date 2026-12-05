@@ -404,9 +404,9 @@ it.each([false, true])('keeps retained Domains visible as unattached after runti
   const { screen, controller, settle } = await renderDomains(detail, [predecessor, current], domainActions(detail));
   try {
     await settle('project-deployments.environment.domains.current-domain');
-    const { Status } = await import('@happier-dev/plugin-ui');
-    const state = (domainId: string) => screen.findAllByType(Status)
-      .find(node => node.props.testID === `project-deployments.environment.domains.${domainId}.state`)?.props.label;
+    // Where an address stands is its second line's state word (BAG Q9: no State column).
+    const state = (domainId: string) => screen.root.findAll(node => typeof node.props?.label === 'string'
+      && node.props.testID === `project-deployments.environment.domains.${domainId}.state`)[0]?.props.label;
     expect(state('predecessor-domain')).toBe('Unattached');
     expect(state('current-domain')).toBe(noCurrentLink ? 'Unattached' : 'Serving');
     expect(screen.getTextContent()).toContain('old.example.test');
@@ -420,10 +420,9 @@ it('keeps a failed retained Domain recovery available', async () => {
   const { screen, controller, settle } = await renderDomains(detail, [failed], domainActions(detail));
   try {
     await settle('project-deployments.environment.domains.failed-retained');
-    const { Status } = await import('@happier-dev/plugin-ui');
     const { t } = await import('@/text');
-    expect.soft(screen.findAllByType(Status).find(node =>
-      node.props.testID === 'project-deployments.environment.domains.failed-retained.state')?.props.label)
+    expect.soft(screen.root.findAll(node => typeof node.props?.label === 'string'
+      && node.props.testID === 'project-deployments.environment.domains.failed-retained.state')[0]?.props.label)
       .toBe(t('projects.deployments.domainStateFailed'));
     expect.soft(screen.findByTestId('project-deployments.environment.domains.failed-retained.checkAgain')).not.toBeNull();
   } finally { await screen.unmount(); controller.retire(); }
@@ -544,8 +543,11 @@ describe('Environment → Domains: add form (P6)', () => {
       expect(await settle('project-deployments.environment.domains.provider-domain')).not.toBeNull();
       const { Text } = await import('@/components/ui/text/Text');
       // The record to add is the row's selectable second line ("Add TXT … → value").
+      // The line's words, through the state word's fragment beside them.
+      const textOf = (value: unknown): string => typeof value === 'string' ? value : Array.isArray(value) ? value.map(textOf).join('')
+        : React.isValidElement<{ children?: unknown }>(value) ? textOf(value.props.children) : '';
       expect(screen.findAllByType(Text).some(node => node.props.selectable === true
-        && String(node.props.children).includes('TXT _validation.app.example.test → retained-provider-value'))).toBe(true);
+        && textOf(node.props.children).includes('TXT _validation.app.example.test → retained-provider-value'))).toBe(true);
     } finally { await screen.unmount(); controller.retire(); }
   });
 
@@ -1533,7 +1535,7 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
     } finally { await screen.unmount(); controller.retire(); }
   });
 
-  it('draws each address with where it reaches, its certificate and its state (lab envDom)', async () => {
+  it('draws each address with where it reaches, its certificate and where it stands (lab envDom, siaR3 Q9 marks)', async () => {
     const detail = createDeploymentEnvironmentDetailV1();
     const expiresAt = Date.UTC(2027, 0, 8);
     const serving = { ...domain('serving', 'billing.example.com'), health: { availability: 'observed' as const, unavailableReason: null,
@@ -1554,8 +1556,8 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
       expect(text).toContain(`Automatic · expires ${new Date(expiresAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`);
       expect(screen.findByTestId('project-deployments.environment.domains.serving.state')).not.toBeNull();
       expect(text).toContain('Serving');
-      // A waiting address says what it needs and carries the record to add, with Check again beside it.
-      expect(text).toContain('No DNS record yet');
+      // A waiting address shows DNS, route and HTTPS as marks and carries the record to add, with Check again at its end.
+      expect(screen.findByTestId('project-deployments.environment.domains.waiting.readiness.dns')).not.toBeNull();
       expect(screen.findByTestId('project-deployments.environment.domains.waiting.line')).not.toBeNull();
       expect(text).toContain('Add an A or AAAA record');
       expect(screen.findByTestId('project-deployments.environment.domains.waiting.checkAgain')).not.toBeNull();

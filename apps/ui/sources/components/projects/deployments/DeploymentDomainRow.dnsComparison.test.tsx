@@ -15,7 +15,8 @@ vi.mock(
   async () =>
     (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
 );
-vi.mock('@/sync/store/hooks', () => ({
+vi.mock('@/sync/store/hooks', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/sync/store/hooks')>(),
   useMachineDisplayNamesById: () => ({}),
 }));
 
@@ -126,6 +127,45 @@ it('opens Points elsewhere beneath the address row: the check runs once and its 
     });
     // Reopening keeps the answer it already has instead of checking again.
     expect(verify).toHaveBeenCalledOnce();
+  } finally {
+    await screen.unmount();
+  }
+});
+
+// BAG Q9 (lab siaR3-q9a): DNS, route and HTTPS read as three marks under the host, the row's actions follow its
+// readiness at its end (Check again while it needs a look, Copy and Open once it serves), and the state is never cut.
+it('says DNS, route and HTTPS apart on an address that needs a look, and Copy and Open on one that serves', async () => {
+  const { t } = await import('@/text');
+  const serving = mismatchRow();
+  const servingRow = { ...serving, title: 'demo.example.test', domain: { ...serving.domain, id: 'dom-live', state: 'active' as const,
+    dnsHealth: { status: 'up' as const, cause: { kind: 'dns' as const, reason: 'dns_ready', vantage: 'sameMachine', observerMachineId: 'machine-1' },
+      evidence: serving.domain.dnsHealth!.evidence } },
+    content: { ...serving.content, hostname: 'demo.example.test' } } as DomainItem & { attached: boolean };
+  const screen = await renderScreen(
+    <DeploymentDomainsList
+      testID="domains"
+      items={[mismatchRow(), servingRow]}
+      accountId="acct-1"
+      serverId="srv-1"
+      demand={{ mounted: true, visible: true, focused: true }}
+      disabled={false}
+      actions={{ verify: vi.fn(async () => undefined), remove: vi.fn() }}
+    />,
+  );
+  try {
+    const ids = screen.root.findAll((node) => typeof node.props?.testID === 'string').map((node) => node.props.testID as string);
+    // Three marks, one per readiness step: the name is the failing one.
+    expect(ids).toEqual(expect.arrayContaining([`${ROW}.readiness.dns`, `${ROW}.readiness.route`, `${ROW}.readiness.https`]));
+    expect(screen.getTextContent()).toContain(t('projects.deployments.editors.domainReadinessRoute'));
+    // Check again is the row's end action, never a control stacked under the host.
+    const controls = screen.root.findAll((node) => node.props?.testID === `${ROW}.checkAgain`);
+    expect(controls.length).toBeGreaterThan(0);
+    // A serving address offers Copy and Open, and no marks.
+    expect(ids).toEqual(expect.arrayContaining(['project-deployments.environment.domains.dom-live.address.copy',
+      'project-deployments.environment.domains.dom-live.address.open']));
+    expect(ids).not.toContain('project-deployments.environment.domains.dom-live.readiness.dns');
+    // The needs-a-look row keeps no State column that could cut its word.
+    expect(screen.getTextContent()).not.toContain(t('projects.deployments.editors.domainColumnState'));
   } finally {
     await screen.unmount();
   }

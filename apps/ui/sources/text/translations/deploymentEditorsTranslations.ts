@@ -115,6 +115,8 @@ type DeploymentEditorsTranslations = Readonly<{
   domainColumnEnvironment: string;
   domainColumnCertificate: string;
   domainColumnState: string;
+  /** A Domain row's readiness marks (lab siaR3 Q9): DNS and HTTPS are protocol names; the route is a word. */
+  domainReadinessRoute: string;
   domainServing: string;
   /** A platform's own stable address (*.vercel.app, *.workers.dev), listed first and read-only. */
   domainBuiltIn: string;
@@ -491,6 +493,7 @@ export const deploymentEditorsTranslations = {
     domainColumnEnvironment: 'Environment',
     domainColumnCertificate: 'Certificate',
     domainColumnState: 'State',
+    domainReadinessRoute: 'Route',
     domainServing: 'Serving',
     ...generatedAddressCopy,
     ...addressChoiceCopy.en,
@@ -629,6 +632,7 @@ export const deploymentEditorsTranslations = {
     domainColumnEnvironment: 'Окружение',
     domainColumnCertificate: 'Сертификат',
     domainColumnState: 'Состояние',
+    domainReadinessRoute: 'Маршрут',
     domainServing: 'Работает',
     ...generatedAddressCopy,
     ...addressChoiceCopy.ru,
@@ -766,6 +770,7 @@ export const deploymentEditorsTranslations = {
     domainColumnEnvironment: 'Środowisko',
     domainColumnCertificate: 'Certyfikat',
     domainColumnState: 'Stan',
+    domainReadinessRoute: 'Trasa',
     domainServing: 'Działa',
     ...generatedAddressCopy,
     ...addressChoiceCopy.pl,
@@ -904,6 +909,7 @@ export const deploymentEditorsTranslations = {
     domainColumnEnvironment: 'Entorno',
     domainColumnCertificate: 'Certificado',
     domainColumnState: 'Estado',
+    domainReadinessRoute: 'Ruta',
     domainServing: 'Sirviendo',
     ...generatedAddressCopy,
     ...addressChoiceCopy.es,
@@ -1042,6 +1048,7 @@ export const deploymentEditorsTranslations = {
     domainColumnEnvironment: 'Environnement',
     domainColumnCertificate: 'Certificat',
     domainColumnState: 'État',
+    domainReadinessRoute: 'Route',
     domainServing: 'En service',
     ...generatedAddressCopy,
     ...addressChoiceCopy.fr,
@@ -1180,6 +1187,7 @@ export const deploymentEditorsTranslations = {
     domainColumnEnvironment: 'Ambiente',
     domainColumnCertificate: 'Certificato',
     domainColumnState: 'Stato',
+    domainReadinessRoute: 'Percorso',
     domainServing: 'Attivo',
     ...generatedAddressCopy,
     ...addressChoiceCopy.it,
@@ -1317,6 +1325,7 @@ export const deploymentEditorsTranslations = {
     domainColumnEnvironment: 'Ambiente',
     domainColumnCertificate: 'Certificado',
     domainColumnState: 'Estado',
+    domainReadinessRoute: 'Rota',
     domainServing: 'Servindo',
     ...generatedAddressCopy,
     ...addressChoiceCopy.pt,
@@ -1455,6 +1464,7 @@ export const deploymentEditorsTranslations = {
     domainColumnEnvironment: 'Entorn',
     domainColumnCertificate: 'Certificat',
     domainColumnState: 'Estat',
+    domainReadinessRoute: 'Ruta',
     domainServing: 'En servei',
     ...generatedAddressCopy,
     ...addressChoiceCopy.ca,
@@ -1592,6 +1602,7 @@ export const deploymentEditorsTranslations = {
     domainColumnEnvironment: 'Umgebung',
     domainColumnCertificate: 'Zertifikat',
     domainColumnState: 'Status',
+    domainReadinessRoute: 'Route',
     domainServing: 'Aktiv',
     ...generatedAddressCopy,
     ...addressChoiceCopy.de,
@@ -1729,6 +1740,7 @@ export const deploymentEditorsTranslations = {
     domainColumnEnvironment: '环境',
     domainColumnCertificate: '证书',
     domainColumnState: '状态',
+    domainReadinessRoute: '路由',
     domainServing: '正在服务',
     ...generatedAddressCopy,
     ...addressChoiceCopy['zh-Hans'],
@@ -1866,6 +1878,7 @@ export const deploymentEditorsTranslations = {
     domainColumnEnvironment: '環境',
     domainColumnCertificate: '憑證',
     domainColumnState: '狀態',
+    domainReadinessRoute: '路由',
     domainServing: '服務中',
     ...generatedAddressCopy,
     ...addressChoiceCopy['zh-Hant'],
@@ -2003,6 +2016,7 @@ export const deploymentEditorsTranslations = {
     domainColumnEnvironment: '環境',
     domainColumnCertificate: '証明書',
     domainColumnState: '状態',
+    domainReadinessRoute: 'ルート',
     domainServing: '稼働中',
     ...generatedAddressCopy,
     ...addressChoiceCopy.ja,

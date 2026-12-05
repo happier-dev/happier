@@ -43,6 +43,9 @@ import { FailureInvestigationActions } from '@/components/inbox/detail/FailureIn
 import { DomainDnsComparisonFacts, domainDnsComparisonTitle } from './DomainDnsComparison';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { temporaryAddressAudienceLabel, temporaryAddressStoppedSubtitle } from '@/sync/domains/local/services/publicPreview/presentation';
+import { WorkStatusGlyph } from '@/components/work/status/WorkStatusGlyph';
+import { resolveWorkStatusTone, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
+import { DeploymentLiveAddressActions } from './deploymentLiveAddress';
 
 export type { DomainCredentialRole, DomainItem } from './deploymentDomainAttention';
 
@@ -112,10 +115,11 @@ export function projectDeploymentBuiltInAddresses(items: readonly DomainItem[], 
 }
 
 /**
- * The domain list (lab `envDom` / `svcDom`): one row per address with its host and the line that matters (the
- * record to add, a redirect, password protection), then Reaches, Certificate and State columns and the row's ⋯.
- * The shared Collection list draws the columns on a wide page and folds them on a phone, where the state stays at
- * the row's end. The Environment's Domains tab and Services → Domains both draw it; the Account-wide view adds its
+ * The domain list (lab `envDom` / `svcDom`, siaR3 Q9): one row per address with its host, then a line that says where
+ * it stands: "Serving", or DNS, route and HTTPS as three marks while it is not yet reachable, with the line that
+ * matters (the record to add, a redirect, password protection). Reaches and Certificate columns follow, and the row
+ * ends in what its readiness offers (Check again, or Copy and Open once it serves) and its ⋯. The shared Collection
+ * list draws the columns on a wide page and folds them on a phone, where the host keeps only its ⋯. The Environment's Domains tab and Services → Domains both draw it; the Account-wide view adds its
  * Project bands (`groups`) and an Environment column (`environmentTitle`).
  */
 export function DeploymentDomainsList<Item extends DomainRowItem>(props: Readonly<{
@@ -190,8 +194,9 @@ export function DeploymentDomainsList<Item extends DomainRowItem>(props: Readonl
           : <EnvironmentNameCell title={environmentTitle(item)} /> }] : []),
       ...(routed ? [{ key: 'certificate', title: t('projects.deployments.editors.domainColumnCertificate'), minWidth: 120, priority: 2,
         listColumn: true, render: (item: Item | BuiltInAddressRow) => isBuiltInAddress(item) ? null : <DomainCertificate item={item} /> }] : []),
-      // The state and the row's ⋯ share the last column, so the bar's titles stay over their figures.
-      { key: 'state', title: t('projects.deployments.editors.domainColumnState'), minWidth: 128, priority: 4, listColumn: true,
+      // The row ends in what its readiness offers and its ⋯; where it stands is its second line, which wraps whole
+      // instead of a column that cut it ("Needs a loo…", BAG Q9).
+      { key: 'actions', title: '', minWidth: 128, priority: 4, listColumn: true,
         align: 'end', control: true, render: (item) => isBuiltInAddress(item) ? <BuiltInAddressEnd row={item} context={context} />
           : <DomainRowEnd item={item} context={context} /> },
     ],
@@ -201,7 +206,6 @@ export function DeploymentDomainsList<Item extends DomainRowItem>(props: Readonl
       : `project-deployments.environment.domains.${item.domain.id}`,
     columnTitles: {
       title: t('projects.deployments.editors.domainColumnDomain'),
-      titleMeta: t('projects.deployments.editors.domainColumnState'),
     },
   }), [context, environmentTitle, routed, theme.colors.text.secondary]);
   return (
@@ -308,12 +312,10 @@ function domainRowFacts(item: DomainRowItem, context: DomainRowContext): DomainR
 function domainRowControlsShown(item: DomainRowItem, facts: DomainRowFacts, context: DomainRowContext): boolean {
   const { attention, state, failure } = facts;
   if (failure || attention?.variant === 'danger') return true;
-  const checkAgain = Boolean(attention) && attention?.checkAgain !== false && Boolean(context.actions?.verify)
-    && state !== 'removing';
   const observation = item.content.providerObservation;
   const addRecords = Boolean(context.actions?.addDnsRecords) && state !== 'removing' && observation?.state === 'pending'
     && observation.dns.length > 0;
-  return checkAgain || addRecords || Boolean(observation?.failureCause) || facts.comparisonShown;
+  return addRecords || Boolean(observation?.failureCause) || facts.comparisonShown;
 }
 
 /** The list's row context, for the module-level row hook. */
@@ -336,16 +338,6 @@ function useDomainRowItem<Row extends DomainRowItem | BuiltInAddressRow>(row: Ro
     () => (domain ? { ...row, domainRowControls: shown, domainRowFacts: facts } : row),
     [domain, facts, row, shown],
   );
-}
-
-/** State: what needs the person, in its colour; a settled healthy address says it is serving, quietly. */
-function DomainStateCell(props: Readonly<{ item: DomainRowItem; context: DomainRowContext }>) {
-  const { attention, state } = domainRowFacts(props.item, props.context);
-  const testID = `project-deployments.environment.domains.${props.item.domain.id}.state`;
-  if (attention) return <Status tone={attention.variant} label={attention.label} presentation="inline" testID={testID} />;
-  return state === 'active'
-    ? <Status tone="secondary" label={t('projects.deployments.editors.domainServing')} presentation="inline" indicator={false} testID={testID} />
-    : null;
 }
 
 /** A built-in address says what it is; the platform keeps it, so there is nothing to check, change or remove. */
@@ -377,10 +369,68 @@ function rowMenusShown(context: DomainRowContext): boolean {
   return Boolean(context.actions) && !context.disabled;
 }
 
+/**
+ * The row's end follows its readiness (lab siaR3 Q9): Check again while it needs a look, Copy and Open once it
+ * serves (the live address's own actions), then its ⋯. A phone keeps only the ⋯, which carries Check again.
+ */
 function DomainRowEnd(props: Readonly<{ item: DomainRowItem; context: DomainRowContext }>) {
+  const { item, context } = props;
+  const { attention, state } = domainRowFacts(item, context);
+  const id = `project-deployments.environment.domains.${item.domain.id}`;
+  const hostname = item.content.hostname;
+  const serving = !attention && state === 'active' && hostname;
+  const checkAgain = !serving && attention && attention.checkAgain !== false && context.actions?.verify && state !== 'removing';
   return <View style={styles.rowEnd}>
-    <DomainStateCell item={props.item} context={props.context} />
-    <DomainRowMenu item={props.item} context={props.context} />
+    {serving ? <DeploymentLiveAddressActions url={`https://${hostname}`} serverId={context.serverId} accountId={context.accountId}
+      testIDPrefix={`${id}.address`} openEmphasis="secondary" />
+      : checkAgain ? <RoundButton testID={`${id}.checkAgain`} size="small" display="secondary" title={t('projects.deployments.domainCheckAgain')}
+        disabled={context.disabled} onPress={() => void verifyDomainWithEvidence(item, context)} /> : null}
+    <DomainRowMenu item={item} context={context} />
+  </View>;
+}
+
+type DomainReadinessMark = Readonly<{ key: 'dns' | 'route' | 'https'; label: string; status: WorkStatusPresentation }>;
+
+/**
+ * DNS, route and HTTPS as three marks (lab siaR3 Q9) for an address of ours that does not serve yet or needs a look;
+ * null for one that serves, a provider's own address, a temporary address (its provider owns the name) and one being
+ * removed, which say where they stand in a word. Each mark reads its own owner's fact: the DNS readiness, the Domain's
+ * route lifecycle, the outside certificate check.
+ */
+function domainReadinessMarks(item: DomainRowItem, facts: DomainRowFacts): readonly DomainReadinessMark[] | null {
+  const { content } = item;
+  if (!item.attached || content.target.kind === 'provider' || content.target.kind === 'telemetry' || !content.hostname
+    || content.temporaryProviderObservation || readDeploymentDomainTemporaryMachineIdV1(content)) return null;
+  const { state, attention } = facts;
+  if (state !== 'pending' && state !== 'applying' && state !== 'active' && state !== 'warning' && state !== 'failed') return null;
+  if (state === 'active' && !attention) return null;
+  const dns = projectDeploymentDomainDnsReadinessV1(item.domain.dnsHealth).state;
+  const dnsStep = dns === 'ready' ? 'succeeded' : dns === 'missing' || dns === 'not_this_machine' ? 'outcome_unknown' : 'pending';
+  const routeStep = state === 'active' || state === 'warning' ? 'succeeded' : state === 'failed' ? 'failed'
+    : state === 'applying' ? 'running' : 'pending';
+  const certificate = item.health?.certificate.state;
+  const httpsStep = certificate === 'valid' ? 'succeeded' : certificate === 'expiresSoon' ? 'outcome_unknown'
+    : certificate === 'invalid' || certificate === 'expired' ? 'failed'
+    : dnsStep === 'succeeded' && routeStep === 'succeeded' ? 'running' : 'pending';
+  // The deploy step strip's glyph grammar (check, spinner, waiting, failed); a step that needs the person is a warning,
+  // never the needs-you shape's conversation mark, since there is nothing to answer, only something to fix.
+  const mark = (key: DomainReadinessMark['key'], label: string, step: 'succeeded' | 'outcome_unknown' | 'failed' | 'running' | 'pending') => {
+    const status = resolveWorkStatusTone({ kind: 'deployment', facts: { state: step, word: label } });
+    return { key, label, status: step === 'outcome_unknown' ? { ...status, glyph: 'warning' as const } : status };
+  };
+  return [mark('dns', 'DNS', dnsStep), mark('route', t('projects.deployments.editors.domainReadinessRoute'), routeStep),
+    mark('https', 'HTTPS', httpsStep)];
+}
+
+function DomainReadinessMarks(props: Readonly<{ id: string; marks: readonly DomainReadinessMark[] }>) {
+  const { theme } = useUnistyles();
+  return <View style={styles.marks}>
+    {props.marks.map(mark => <View key={mark.key} style={styles.mark} testID={`${props.id}.readiness.${mark.key}`}>
+      <WorkStatusGlyph status={mark.status} testIDSuffix={`${props.id}.readiness.${mark.key}`} />
+      <Text variant="meta" style={{ color: mark.status.tone === 'attention' ? theme.colors.state.attention.textForeground
+        : mark.status.tone === 'danger' ? theme.colors.state.danger.foreground : mark.status.bucket === 'working'
+          ? theme.colors.text.primary : theme.colors.text.secondary }}>{mark.label}</Text>
+    </View>)}
   </View>;
 }
 
@@ -450,7 +500,9 @@ function domainBylineLead(item: DomainItem, context: DomainRowContext): Readonly
 function domainBylineShown(item: DomainItem, context: DomainRowContext, columns: boolean): boolean {
   // A phone always has one: the Environment, else the route its missing Reaches column would say.
   if (!columns) return true;
-  return domainBylineLead(item, context).lead !== null
+  // Where the address stands is its second line on every width (no State column cuts it).
+  const { attention, state } = domainRowFacts(item as DomainRowItem, context);
+  return attention !== null || state === 'active' || domainBylineLead(item, context).lead !== null
     || domainRouteMachineIds(item.domain.routedReplicas?.replicas, context.ownMachineId).length > 0;
 }
 
@@ -461,9 +513,12 @@ function domainBylineShown(item: DomainItem, context: DomainRowContext, columns:
 function DomainByline(props: Readonly<{ item: DomainRowItem; context: DomainRowContext; columns: boolean; environment: string | null }>) {
   const { theme } = useUnistyles();
   const { item, context } = props;
-  // A phone has no State column: the state word leads the line, in the one wrapping run (DomainStateLine's anatomy).
-  const { attention, state } = domainRowFacts(item, context);
-  const stateWord = props.columns ? null : attention ? { variant: attention.variant, label: attention.label }
+  // Where the address stands leads the line on every width, in the one wrapping run (DomainStateLine's anatomy):
+  // DNS, route and HTTPS as marks while an address of ours is not reachable yet, else its state word.
+  const facts = domainRowFacts(item, context);
+  const { attention, state } = facts;
+  const marks = domainReadinessMarks(item, facts);
+  const stateWord = marks ? null : attention ? { variant: attention.variant, label: attention.label }
     : state === 'active' ? { variant: 'neutral' as const, label: t('projects.deployments.editors.domainServing') } : null;
   const { content } = item;
   // Where the address leads, by Machine name, unless it is only the Machine the page already names; raw ids stay out.
@@ -477,7 +532,15 @@ function DomainByline(props: Readonly<{ item: DomainRowItem; context: DomainRowC
   // A phone has no Environment column: the line names it first.
   const parts = [props.columns ? null : props.environment, lead, routedOn].filter(Boolean);
   const line = parts.length > 0 ? parts.join(' · ') : props.columns ? null : domainRoute(content);
-  if (!line && !stateWord) return null;
+  if (!line && !stateWord && !marks) return null;
+  const id = `project-deployments.environment.domains.${item.domain.id}`;
+  // The marks say which step stands; the line beside them says only what the person can do about it (the comparison
+  // toggle names a mismatch, so the line never repeats it).
+  if (marks) return <View style={styles.marksLine} testID={`${id}.line`}>
+    <DomainReadinessMarks id={id} marks={marks} />
+    {line ? <Text variant="meta" numberOfLines={records.length > 0 ? undefined : 2} selectable={records.length > 0}
+      style={[styles.marksText, { color: theme.colors.text.secondary }]}>{line}</Text> : null}
+  </View>;
   // A record to add is copied character by character: it wraps whole instead of ending in an ellipsis.
   return <Text variant="meta" {...(records.length > 0 ? {} : { numberOfLines: 2 })} selectable={records.length > 0}
     style={{ color: theme.colors.text.secondary }}
@@ -490,7 +553,7 @@ function DomainByline(props: Readonly<{ item: DomainRowItem; context: DomainRowC
   </Text>;
 }
 
-/** Check again beside an address that needs the person, then its investigation and a failed change's details. */
+/** A failed address's investigation and recovery beside it, a failed change's details, and the DNS comparison toggle. */
 function DomainRowControls(props: Readonly<{ item: DomainRowItem; context: DomainRowContext }>) {
   const { item, context } = props;
   const facts = domainRowFacts(item, context);
@@ -510,10 +573,6 @@ function DomainRowControls(props: Readonly<{ item: DomainRowItem; context: Domai
   const adoptTunnel = adopt && recovery.success && state !== 'removing' ? (
     <RoundButton testID={`${id}.adopt`} size="small" display="secondary" title={t('projects.deployments.domainAdoptTunnel')}
       disabled={context.disabled} onPress={() => adopt(item, recovery.data)} />
-  ) : null;
-  const checkAgain = !adoptTunnel && attention && attention.checkAgain !== false && verify && state !== 'removing' ? (
-    <RoundButton testID={`${id}.checkAgain`} size="small" display="secondary" title={t('projects.deployments.domainCheckAgain')}
-      disabled={context.disabled} onPress={() => void verifyWithEvidence()} />
   ) : null;
   // Only a failed address carries the investigation beside it (lab svcDom: a row says its state; G5); the
   // investigation keeps its own outcome and placement line, so it stays in the row rather than a menu.
@@ -535,10 +594,9 @@ function DomainRowControls(props: Readonly<{ item: DomainRowItem; context: Domai
   const providerDetails = providerCause ? presentActionFailureTechnicalDetails({ error: providerCause.errorCode ?? providerCause.phase,
     errorCode: providerCause.errorCode ?? providerCause.phase, failureCause: providerCause }, 'deployment') : null;
   if (!domainRowControlsShown(item, facts, context)) return null;
-  const actions = adoptTunnel || addRecords || checkAgain || investigate ? <View style={styles.controls}>
+  const actions = adoptTunnel || addRecords || investigate ? <View style={styles.controls}>
     {adoptTunnel}
     {addRecords}
-    {checkAgain}
     {/* The investigation can say why it has no actions in a sentence: on a phone it takes its own line and wraps
         there, never running past the edge beside Check again. */}
     {investigate ? <View style={narrowWindow ? styles.investigateLine : styles.investigate}>{investigate}</View> : null}
@@ -707,4 +765,10 @@ const styles = StyleSheet.create((theme) => ({
   investigateLine: { flexBasis: '100%', minWidth: 0 },
   controlStack: { gap: theme.space.s4 },
   comparison: { paddingTop: theme.space.s4 },
+  // It shrinks within the row's line beside the comparison toggle, so a phone wraps it instead of running under the ⋯.
+  marksLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s12, rowGap: theme.space.s2,
+    minWidth: 0, flexShrink: 1 },
+  marks: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
+  mark: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
+  marksText: { flexShrink: 1, minWidth: 0 },
 }));

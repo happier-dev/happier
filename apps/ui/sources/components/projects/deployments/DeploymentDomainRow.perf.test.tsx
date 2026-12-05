@@ -13,7 +13,8 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 vi.mock('@/sync/ops/actionOperations', () => ({
   getActionOperation: vi.fn(),
 }));
-vi.mock('@/sync/store/hooks', () => ({
+vi.mock('@/sync/store/hooks', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/sync/store/hooks')>(),
   useMachineDisplayNamesById: () => ({}),
 }));
 
