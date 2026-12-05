@@ -68,6 +68,24 @@ it('draws only the steered Agents, folds the busy rest into one line, and keeps 
   } finally { chart.unmount(); }
 });
 
+it.each([390, 1200])('omits slots for unwitnessed Human loop figures at %i', width => {
+  const chart = mountThroughReactNativeWeb(
+    <UsageSteeringTide {...common} width={width} label="Human loop" model={{ night: null, rows: [
+      { agentId: null, steersByHour: Array(24).fill(1), phoneAnswersByHour: Array(24).fill(null),
+        steers: 24, busyMs: null, perBusyHour: null, phoneAnswers: null },
+    ] }} labels={{ clock: hour => `${hour}:00`, unknownAgent: 'Agent not reported', perBusyHourHeader: 'Steers per busy hour',
+      fromPhoneHeader: 'From phone', perBusyHourUnit: 'steers / busy hour', answers: 'answers',
+      rate: value => value === null ? '—' : String(value), count: value => value === null ? '—' : String(value),
+      detail: steers => `${steers} steers`, caption: 'Accepted steering', unsteered: names => names.join(', '),
+      values: { show: 'Exact values', hide: 'Hide values', agentColumn: 'Agent and hour', steersColumn: 'Steers' } }} />);
+  try {
+    expect(chart.container.textContent).not.toMatch(/From phone|answers|steers \/ busy hour|—/);
+    const values = chart.container.querySelector<HTMLElement>('button,[role="button"]')!;
+    act(() => values.click());
+    expect(chart.container.querySelector('[role="table"]')?.textContent).not.toContain('From phone');
+  } finally { chart.unmount(); }
+});
+
 it('gives Run-length one exact-values keyboard entry regardless of distribution size', () => {
   const chart = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={renderDatum}>
     <UsageRunLength {...common} label="Run-length" model={{ openCount: 0, croppedCount: 0, rows: Array.from({ length: 20 }, (_, index) => ({

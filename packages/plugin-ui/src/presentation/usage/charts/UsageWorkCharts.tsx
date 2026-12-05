@@ -134,11 +134,15 @@ export function UsageSteeringTide(props: UsageChartBaseProps & Readonly<{ agents
   const folded = props.model.rows.filter((row) => !rows.includes(row));
   const rowHeight = phone ? 46 : 52;
   const height = rows.length * rowHeight + 22;
-  const figuresWidth = phone ? 0 : 300;
+  const hasRate = rows.some(row => row.perBusyHour !== null);
+  const hasPhoneAnswers = rows.some(row => row.phoneAnswers !== null);
+  const hasPhoneValues = hasPhoneAnswers || props.model.rows.some(row => row.phoneAnswersByHour.some(value => value !== null));
+  const hasFigures = hasRate || hasPhoneAnswers || rows.some(row => row.steers !== null);
+  const figuresWidth = phone || !hasFigures ? 0 : 300;
   const name = (id: string | null) => agentOf(props.agents, id)?.shortName ?? agentOf(props.agents, id)?.name ?? (id ?? props.labels.unknownAgent);
   const colour = (id: string | null) => agentOf(props.agents, id)?.color ?? ink.neutral;
   const max = Math.max(1, ...rows.flatMap((row) => row.steersByHour.filter((value): value is number => value !== null)));
-  const chartWidth = width === null ? 0 : phone ? width : width - figuresWidth - 24;
+  const chartWidth = width === null ? 0 : figuresWidth > 0 ? width - figuresWidth - 24 : width;
   const axis = phone ? 0 : 98;
   const plot = chartWidth - axis;
   const night = props.model.night;
@@ -175,44 +179,51 @@ export function UsageSteeringTide(props: UsageChartBaseProps & Readonly<{ agents
             const steers = row?.steersByHour[hour] ?? null;
             const answers = row?.phoneAnswersByHour[hour] ?? null;
             if (!row || (steers === null && answers === null)) return undefined;
+            const phoneCount = answers === null ? '' : `${props.labels.fromPhoneHeader}: ${props.labels.count(answers)}`;
             return { key: `${index}-${hour}`, testID: props.testID ? `${props.testID}-hour-${index}-${hour}` : undefined,
               bounds: { x: axis + hour / 24 * plot, y: index * rowHeight, width: plot / 24, height: rowHeight },
-              datum: { keyboard: false, label: `${props.label} · ${name(row.agentId)} · ${props.labels.clock(hour)}`, value: props.labels.count(steers),
-                subtitle: `${props.labels.fromPhoneHeader}: ${props.labels.count(answers)}`, color: colour(row.agentId) } };
+              datum: { keyboard: false, label: `${props.label} · ${name(row.agentId)} · ${props.labels.clock(hour)}`,
+                value: steers === null ? phoneCount : props.labels.count(steers),
+                ...(steers !== null && answers !== null ? { subtitle: phoneCount } : {}), color: colour(row.agentId) } };
           }} /> : null}
       </ChartDrawing>
-      {!phone && width !== null ? <View style={{ width: figuresWidth }}>
+      {figuresWidth > 0 && width !== null ? <View style={{ width: figuresWidth }}>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 }}>
-          <HappierText style={text.caption}>{props.labels.perBusyHourHeader}</HappierText>
-          <HappierText style={text.caption}>{props.labels.fromPhoneHeader}</HappierText>
+          {hasRate ? <HappierText style={text.caption}>{props.labels.perBusyHourHeader}</HappierText> : null}
+          {hasPhoneAnswers ? <HappierText style={text.caption}>{props.labels.fromPhoneHeader}</HappierText> : null}
         </View>
         {rows.map((row) => <View key={row.agentId ?? 'unknown'} style={{ height: rowHeight, flexDirection: 'row', alignItems: 'center', gap: 10, borderTopWidth: 1, borderColor: ink.grid }}>
-          <HappierText tabularNumbers style={{ ...text.strong, width: 32 }}>{props.labels.rate(row.perBusyHour)}</HappierText>
-          <View style={{ flex: 1, gap: 4 }}>
-            <View style={{ height: 4, borderRadius: 2, backgroundColor: ink.track, overflow: 'hidden' }}>
-              {row.perBusyHour !== null ? <View style={{ width: `${Math.round(Math.min(1, row.perBusyHour / maxRate) * 100)}%`, height: 4, borderRadius: 2, backgroundColor: colour(row.agentId) }} /> : null}
-            </View>
-            <HappierText style={text.caption} numberOfLines={1}>{props.labels.detail(row.steers, row.busyMs)}</HappierText>
-          </View>
-          <View style={{ alignItems: 'flex-end', minWidth: 52 }}>
+          {row.perBusyHour !== null ? <HappierText tabularNumbers style={{ ...text.strong, width: 32 }}>{props.labels.rate(row.perBusyHour)}</HappierText> : null}
+          {row.perBusyHour !== null || row.steers !== null ? <View style={{ flex: 1, gap: 4 }}>
+            {row.perBusyHour !== null ? <View style={{ height: 4, borderRadius: 2, backgroundColor: ink.track, overflow: 'hidden' }}>
+              <View style={{ width: `${Math.round(Math.min(1, row.perBusyHour / maxRate) * 100)}%`, height: 4, borderRadius: 2, backgroundColor: colour(row.agentId) }} />
+            </View> : null}
+            {row.steers !== null ? <HappierText style={text.caption} numberOfLines={1}>{props.labels.detail(row.steers, row.busyMs)}</HappierText> : null}
+          </View> : null}
+          {row.phoneAnswers !== null ? <View style={{ alignItems: 'flex-end', minWidth: 52 }}>
             <HappierText tabularNumbers style={text.strong}>{props.labels.count(row.phoneAnswers)}</HappierText>
             <HappierText style={text.caption}>{props.labels.answers}</HappierText>
-          </View>
+          </View> : null}
         </View>)}
       </View> : null}
     </View>
     {phone ? <View>{rows.map((row) => <View key={row.agentId ?? 'unknown'} style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8, paddingVertical: 6, borderTopWidth: 1, borderColor: ink.grid }}>
       <HappierText style={{ ...text.body, flex: 1 }}>{name(row.agentId)}</HappierText>
-      <HappierText tabularNumbers style={text.strong}>{props.labels.rate(row.perBusyHour)}</HappierText>
-      <HappierText style={text.caption}>{props.labels.perBusyHourUnit}</HappierText>
+      {row.perBusyHour !== null ? <>
+        <HappierText tabularNumbers style={text.strong}>{props.labels.rate(row.perBusyHour)}</HappierText>
+        <HappierText style={text.caption}>{props.labels.perBusyHourUnit}</HappierText>
+      </> : null}
     </View>)}</View> : null}
     {folded.length ? <HappierText style={text.caption} testID={props.testID ? `${props.testID}-unsteered` : undefined}>
       {props.labels.unsteered(folded.map((row) => name(row.agentId)))}</HappierText> : null}
     <UsageChartValues lead={<UsageChartCaption theme={props.theme}>{props.labels.caption}</UsageChartCaption>} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
-      table={{ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.steersColumn }, { label: props.labels.fromPhoneHeader }],
-        rows: props.model.rows.flatMap(row => row.steersByHour.map((steers, hour) => [
-          `${name(row.agentId)} · ${props.labels.clock(hour)}`, props.labels.count(steers), props.labels.count(row.phoneAnswersByHour[hour] ?? null),
-        ])) }} />
+      table={{ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.steersColumn },
+        ...(hasPhoneValues ? [{ label: props.labels.fromPhoneHeader }] : [])],
+        rows: props.model.rows.flatMap(row => row.steersByHour.map((steers, hour) => {
+          const answers = row.phoneAnswersByHour[hour] ?? null;
+          return [`${name(row.agentId)} · ${props.labels.clock(hour)}`, steers === null ? '' : props.labels.count(steers),
+            ...(hasPhoneValues ? [answers === null ? '' : props.labels.count(answers)] : [])];
+        })) }} />
   </UsageChartColumn>;
 }
 
