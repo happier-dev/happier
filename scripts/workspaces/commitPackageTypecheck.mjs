@@ -2295,9 +2295,10 @@ export async function runRollingVerdictRound({ scopes, head, recorded, run, log,
   const retrying = new Set();
   const stalled = new Set();
   let lastApp, lastScope;
+  const verdictScopes = scopes.filter(scope => scope === 'packages' || ROLLING_TURN_SCOPES.includes(scope));
   for (;;) {
     const current = head();
-    const pending = scopes.filter(scope => recorded(scope) !== current && !stalled.has(scope));
+    const pending = verdictScopes.filter(scope => recorded(scope) !== current && !stalled.has(scope));
     if (!pending.length) return scopes.some(scope => recorded(scope) !== current) ? current : undefined;
     let eligible = pending.filter(scope => !tried.has(scope));
     if (!eligible.length) {
