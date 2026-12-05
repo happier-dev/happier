@@ -217,9 +217,14 @@ test('locale publication bounds serving Metro maps to two generations (owner dec
         let readGraph;
         // Metro supplies this callback for its actual graph read and ends it at shutdown.
         const metro = {
-            getBundler: () => ({ getDeltaBundler: () => ({
-                unstable_setDependencyConsumption(read) { readGraph = read; },
-            }) }),
+            getBundler: () => ({
+                getBundler: () => ({
+                    async transformFile() { throw new Error('locale-retention fixture does not transform files'); },
+                }),
+                getDeltaBundler: () => ({
+                    unstable_setDependencyConsumption(read) { readGraph = read; },
+                }),
+            }),
             end: async () => {},
         };
         protectMetroDependencyConsumption(metro, uiPackageDir);

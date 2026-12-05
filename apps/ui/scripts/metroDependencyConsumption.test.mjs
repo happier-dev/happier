@@ -37,8 +37,11 @@ test('Metro watcher and HTTP/HMR readers consume completed installs and stop on 
   config.resolver.useWatchman = false;
   config.resolver.blockList = [/[\\/](?:\.project|filemap|transforms)(?:[\\/]|$)/];
   config.resolver.nodeModulesPaths = [join(repo, 'node_modules')];
+  // This fixture lives outside the checkout's package resolution hierarchy.
+  const metroRuntimeRoot = dirname(require.resolve('metro-runtime/package.json'));
+  config.resolver.extraNodeModules = { 'metro-runtime': metroRuntimeRoot };
   config.maxWorkers = 1;
-  config.watchFolders = [root, dirname(require.resolve('metro-runtime/package.json'))];
+  config.watchFolders = [root, metroRuntimeRoot];
   config.fileMapCacheDirectory = join(root, 'filemap'); await mkdir(config.fileMapCacheDirectory);
   config.cacheStores = [new (require('metro-cache').FileStore)({ root: join(root, 'transforms') })];
   config.reporter = { update() {} };
@@ -251,7 +254,10 @@ test('finite CI exports close without starting a live Plugin UI inventory produc
     const metro = {
       getBundler: () => ({
         getDeltaBundler: () => ({ unstable_setDependencyConsumption() {} }),
-        getBundler: () => ({ getWatcher() { watcherReads++; throw new Error('finite Metro has no live watcher'); } }),
+        getBundler: () => ({
+          async transformFile() { throw new Error('finite-close fixture does not transform files'); },
+          getWatcher() { watcherReads++; throw new Error('finite Metro has no live watcher'); },
+        }),
       }),
       async end() { closed = true; },
     };
