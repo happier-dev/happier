@@ -125,12 +125,14 @@ it('settles an aborted read while its shared connection watch is still opening',
   const target = descriptor.target;
   const snapshot = JSON.stringify({ descriptor, ownWriteRevision: 0, relationRevisions: [] });
   const digest = `sha256:${computeSha256HexDigest(snapshot)}`;
-  const admission = Promise.withResolvers<{ digest: string }>();
-  const opened = Promise.withResolvers<void>();
+  let admitWatch!: (value: { digest: string }) => void;
+  const admission = new Promise<{ digest: string }>(resolve => { admitWatch = resolve; });
+  let markOpened!: () => void;
+  const opened = new Promise<void>(resolve => { markOpened = resolve; });
   const fixture = await createHostFixture('cancelled-waiter', {
     watchResource() {
-      opened.resolve();
-      return admission.promise;
+      markOpened();
+      return admission;
     },
     readResource: async () => ({ digest, contentType: 'application/json', bytes: new TextEncoder().encode(snapshot) }),
   });
@@ -140,14 +142,14 @@ it('settles an aborted read while its shared connection watch is still opening',
   const reading = client.operation({ operation: 'describe', target }, request.signal).catch(settled);
   const otherReader = client.describe(target, new AbortController().signal);
   try {
-    await opened.promise;
+    await opened;
     request.abort();
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(settled).toHaveBeenCalledWith(request.signal.reason);
-    admission.resolve({ digest });
+    admitWatch({ digest });
     await expect(otherReader).resolves.toMatchObject({ descriptor, connection: 'watch' });
   } finally {
-    admission.resolve({ digest });
+    admitWatch({ digest });
     client.dispose();
     await Promise.allSettled([reading, otherReader]);
     await fixture.dispose();
