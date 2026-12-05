@@ -522,6 +522,7 @@ async function callExecutionRunControlRpc(
     params: ExecutionRunRpcContext & Readonly<{
         methodSuffix: string;
         request: unknown;
+        executionRunStart?: boolean;
         transportTimeoutMs?: number | null;
     }>,
 ): Promise<ExecutionRunServiceResult<unknown>> {
@@ -819,6 +820,7 @@ export async function ensureOrStartExecutionRun(
     return await callExecutionRunControlRpc({
         ...params,
         methodSuffix: SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START,
+        executionRunStart: readExecutionRunRequestRunId(params.request) === null,
         transportTimeoutMs: null,
     });
 }

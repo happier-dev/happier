@@ -1555,6 +1555,44 @@ describe('effectful execution-run controls', () => {
         callSessionRpc.mockResolvedValue({ ok: true });
     });
 
+    it('preserves the admitted child choice when rowless ensure-or-start refuses to create a run', async () => {
+        const backendTarget = { kind: 'builtInAgent', agentId: 'claude' } as const;
+        const childChoice = projectExecutionRunChildChoiceV1({
+            agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: backendTarget.agentId }),
+            parentRouteCompatibility: 'incompatible',
+        });
+        const executionRunStart = { v: 1, runCreation: 'noRunCreated' } as const;
+        callSessionRpc.mockResolvedValueOnce({
+            ok: false,
+            errorCode: 'execution_run_child_choice_required',
+            details: { executionRunStart, childChoice, ignored: 'unrecognized detail' },
+        });
+
+        await expect(ensureOrStartExecutionRun({
+            token: 'token',
+            sessionId: 'sess-1',
+            mode: 'plain',
+            ctx: null,
+            request: {
+                runId: null,
+                resume: false,
+                start: {
+                    intent: 'delegate',
+                    backendTarget,
+                    instructions: 'Delegate to a different Agent.',
+                    permissionMode: 'read_only',
+                    retentionPolicy: 'ephemeral',
+                    runClass: 'bounded',
+                    ioMode: 'request_response',
+                },
+            },
+        })).resolves.toEqual({
+            ok: false,
+            code: 'execution_run_child_choice_required',
+            details: { executionRunStart, childChoice },
+        });
+    });
+
     it.each([
         ['execution.run.ensure', ensureExecutionRun],
         ['execution.run.ensureOrStart', ensureOrStartExecutionRun],
