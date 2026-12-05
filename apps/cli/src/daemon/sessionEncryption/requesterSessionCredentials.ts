@@ -402,6 +402,7 @@ export type AdmittedRequesterSessionBootstrap = Readonly<{
   subscribeAccountSettings: SavedSecretOperationContextV1['subscribeAccountSettings'];
   subscribeSessionFollowRules: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['subscribeSessionFollowRules'];
   subscribeConnectedAccounts: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['subscribeConnectedAccounts'];
+  subscribeEncryptionCurrentness?: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['subscribeWitness'];
   hasCurrentConnectedAccountChangesObserver: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['hasCurrentConnectedAccountChangesObserver'];
   subscribeSessionFollowSources: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness>['subscribeSessionFollowSources'];
   /** Admitted custody, local Home and encryption identity; never a Machine re-admission. */
@@ -659,6 +660,7 @@ async function prepareRequesterSessionBootstrapForAccount(
         && await approvalProfilePublication.ensureCurrent(signal), subscribeAccountSettings: settingsPublication.subscribe,
       subscribeSessionFollowRules: accountObservation.subscribeSessionFollowRules,
       subscribeConnectedAccounts: accountObservation.subscribeConnectedAccounts,
+      subscribeEncryptionCurrentness: accountObservation.subscribeWitness,
       hasCurrentConnectedAccountChangesObserver: accountObservation.hasCurrentConnectedAccountChangesObserver,
       subscribeSessionFollowSources: accountObservation.subscribeSessionFollowSources,
       refreshAccountSettings: settingsPublication.refresh,

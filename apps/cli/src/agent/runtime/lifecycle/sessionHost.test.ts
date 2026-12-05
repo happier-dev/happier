@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { EventEmitter, once } from 'node:events';
 import { captureProcessBirthWitness } from '@/daemon/processIdentity';
@@ -324,6 +325,53 @@ describe('session host', () => {
       home.close();
       await closed;
     }
+  });
+
+  it('borrows only the exact protected Session bearer and retires its stream independently', async () => {
+    const held = createSessionHostAccountCurrentness();
+    const accountId = 'account-a';
+    const serverId = configuration.activeServerId;
+    const origin = 'http://127.0.0.1:7777';
+    const makeCredentials = (sessionId: string, token: string) => ({
+      token, encryption: null,
+      requesterSessionCredentialScope: {
+        serverId, serverHttpBaseUrl: origin,
+        requesterSession: { sessionId, attribution: { accountId, serverId, machineId: 'machine', installationId: 'installation' } },
+      },
+    });
+    const first = makeCredentials('session-a', 'protected-a');
+    const second = makeCredentials('session-b', 'protected-b');
+    const firstLifetime = new AbortController();
+    const secondLifetime = new AbortController();
+    const witness = { mode: 'plain', version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null } as const;
+    const scope = (sessionId: string, token: string) => ({
+      accountId, serverId,
+      requester: { sessionId, bearerDigest: createHash('sha256').update(token).digest('hex') },
+    });
+    held.hold(scope('session-a', first.token), firstLifetime.signal)(witness);
+    held.hold(scope('session-b', second.token), secondLifetime.signal)({ ...witness, version: 2 });
+
+    await runWithServerHttpBaseUrl(origin, async () => {
+      const account = { accountId, credentialEpoch: 0 };
+      expect(held.attach(account, makeCredentials('session-a', second.token))).toBeUndefined();
+      const releaseFirst = held.attach(account, first);
+      const releaseSecond = held.attach(account, second);
+      const observed = (token: string) => readObservedAccountEncryptionCurrentnessWitness({ serverBaseUrl: origin, token });
+      try {
+        expect(releaseFirst).toBeTypeOf('function');
+        expect(releaseSecond).toBeTypeOf('function');
+        await expect(observed(first.token)).resolves.toMatchObject({ version: 1 });
+        await expect(observed(second.token)).resolves.toMatchObject({ version: 2 });
+        firstLifetime.abort();
+        expect(observed(first.token)).toBeNull();
+        await expect(observed(second.token)).resolves.toMatchObject({ version: 2 });
+      } finally {
+        firstLifetime.abort();
+        secondLifetime.abort();
+        releaseFirst?.();
+        releaseSecond?.();
+      }
+    });
   });
 
   it('refuses Account witness publication from a peer other than the owning daemon', async () => {

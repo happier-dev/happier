@@ -673,12 +673,27 @@ const HOST_HOLD_PATH = '/v1/session-host/hold';
 const HOST_LIVE_WORK_PATH = '/v1/session-host/live-work';
 const HOST_ACCOUNT_CURRENTNESS_PATH = '/v1/session-host/account-currentness';
 
-const SessionHostAccountCurrentnessScopeSchema = z.strictObject({
+const sessionHostAccountCurrentnessScope = {
   accountId: z.string().check(z.minLength(1)),
-  credentialEpoch: z.int().check(z.gte(0)),
   serverId: z.string().check(z.minLength(1)),
-});
+};
+const SessionHostAccountCurrentnessScopeSchema = z.union([
+  z.strictObject({ ...sessionHostAccountCurrentnessScope, credentialEpoch: z.int().check(z.gte(0)) }),
+  z.strictObject({ ...sessionHostAccountCurrentnessScope, requester: z.strictObject({
+    sessionId: z.string().check(z.minLength(1)),
+    bearerDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/u)),
+  }) }),
+]);
 export type SessionHostAccountCurrentnessScope = z.infer<typeof SessionHostAccountCurrentnessScopeSchema>;
+export function describeProtectedSessionHostAccountCurrentness(input: Readonly<{
+  accountId: string; serverId: string; sessionId: string; token: string;
+}>): SessionHostAccountCurrentnessScope {
+  return { accountId: input.accountId, serverId: input.serverId, requester: {
+    sessionId: input.sessionId,
+    bearerDigest: createHash('sha256').update(input.token).digest('hex'),
+  } };
+}
+
 type AccountCurrentnessListener = (witness: AccountEncryptionCurrentnessResponse | null) => void;
 const SESSION_HOST_CLOSING = 'session_host_closing';
 const SESSION_NOT_HOSTED = 'session_not_hosted';

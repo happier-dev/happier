@@ -63,7 +63,7 @@ export type DaemonSessionHost = Readonly<{
    * Ensure the session host process exists (launched through the daemon's runner launch owner),
    * then add this Session to it. No process is started when the host already runs.
    */
-  addSession(request: SessionHostAddRequest): Promise<
+  addSession(request: SessionHostAddRequest, source?: SessionHostAccountCurrentnessSource): Promise<
     | Readonly<{ status: 'added'; session: HostedSessionHandle }>
     | Readonly<{ status: 'failed'; result: SpawnSessionResult }>
   >;
@@ -105,9 +105,11 @@ export type DaemonSessionHost = Readonly<{
   }>): number;
 }>;
 
+export type SessionHostAccountCurrentnessSource = Omit<Parameters<typeof publishLocalSessionHostAccountCurrentness>[0], 'hostPid'>;
+
 type ReadAccountCurrentnessSource = (
   account: NonNullable<NonNullable<SessionHostAddRequest['launch']>['account']>,
-) => Omit<Parameters<typeof publishLocalSessionHostAccountCurrentness>[0], 'hostPid'> | undefined;
+) => SessionHostAccountCurrentnessSource | undefined;
 
 type HostExit = Readonly<{ code: number | null; signal: NodeJS.Signals | null }>;
 type HostLaunchResult = RunningHost | Extract<SpawnSessionResult, { type: 'error' }>;
@@ -173,11 +175,10 @@ export function createDaemonSessionHost(params: Readonly<{
 }>): DaemonSessionHost {
   let currentHost: HostLaunch | null = null;
   const usedHosts = new WeakSet<RunningHost>();
-  const currentnessStreams = new WeakMap<RunningHost, {
-    scope: NonNullable<ReturnType<ReadAccountCurrentnessSource>>['scope'];
-    subscribe: NonNullable<ReturnType<ReadAccountCurrentnessSource>>['subscribe'];
+  type CurrentnessStream = SessionHostAccountCurrentnessSource & {
     connection: ReturnType<typeof publishLocalSessionHostAccountCurrentness>;
-  }>();
+  };
+  const currentnessStreams = new WeakMap<RunningHost, Map<string, CurrentnessStream>>();
   let standby: RunningHost | null = null;
   let warmEnabled = false;
   let canAllocateWarmHost = () => true;
@@ -294,7 +295,7 @@ export function createDaemonSessionHost(params: Readonly<{
 
   type AddResult = Awaited<ReturnType<DaemonSessionHost['addSession']>>
     | Readonly<{ status: 'closing'; result: SpawnSessionResult }>;
-  const addToHost = async (request: SessionHostAddRequest): Promise<AddResult> => {
+  const addToHost = async (request: SessionHostAddRequest, protectedSource?: SessionHostAccountCurrentnessSource): Promise<AddResult> => {
     const host = await ensureHost();
     if ('type' in host) return { status: 'failed' as const, result: host };
     if (!await host.ready) {
@@ -303,21 +304,26 @@ export function createDaemonSessionHost(params: Readonly<{
         errorMessage: `Session host PID ${host.pid} exited before it was ready`,
       } };
     }
-    const source = request.launch?.account ? params.readAccountCurrentnessSource?.(request.launch.account) : undefined;
+    const source = protectedSource ?? (request.launch?.account ? params.readAccountCurrentnessSource?.(request.launch.account) : undefined);
     if (source) {
-      let stream = currentnessStreams.get(host);
-      if (stream?.scope.accountId !== source.scope.accountId
-        || stream.scope.credentialEpoch !== source.scope.credentialEpoch
-        || stream.scope.serverId !== source.scope.serverId || stream.subscribe !== source.subscribe) {
-        stream?.connection.release();
-        const opened = { scope: source.scope, subscribe: source.subscribe, connection: publishLocalSessionHostAccountCurrentness({ ...source, hostPid: host.pid }) };
-        currentnessStreams.set(host, opened);
-        void opened.connection.closed.then(() => {
-          if (currentnessStreams.get(host) === opened) currentnessStreams.delete(host);
-        });
-        stream = opened;
+      let streams = currentnessStreams.get(host);
+      if (!streams) {
+        streams = new Map();
+        currentnessStreams.set(host, streams);
       }
-      await stream.connection.admitted;
+      const key = 'requester' in source.scope ? 'session:' + source.scope.requester.sessionId : 'installed';
+      const previous = streams.get(key);
+      if (previous?.subscribe === source.subscribe && JSON.stringify(previous.scope) === JSON.stringify(source.scope)) {
+        await previous.connection.admitted;
+      } else {
+        previous?.connection.release();
+        const opened = { ...source, connection: publishLocalSessionHostAccountCurrentness({ ...source, hostPid: host.pid }) };
+        streams.set(key, opened);
+        void opened.connection.closed.then(() => {
+          if (streams.get(key) === opened) streams.delete(key);
+        });
+        await opened.connection.admitted;
+      }
     }
     usedHosts.add(host);
     const session = addLocalSessionHostSession({ hostPid: host.pid, request });
@@ -379,11 +385,11 @@ export function createDaemonSessionHost(params: Readonly<{
       const host = await currentHost?.outcome;
       if (host && !('type' in host)) await retireIdleHost(host);
     },
-    addSession: async (request) => {
-      const first = await addToHost(request);
+    addSession: async (request, source) => {
+      const first = await addToHost(request, source);
       if (first.status !== 'closing') return first;
       // The retiring host did not admit the Session. Use the current host or launch one.
-      const second = await addToHost(request);
+      const second = await addToHost(request, source);
       return second.status === 'closing' ? { status: 'failed' as const, result: second.result } : second;
     },
     adoptReattachedSessions: ({ trackedSessions, observeExit, readPersistedLifecycle, stopReattachedSession, observeLiveWork, isCurrentRuntime }) => {

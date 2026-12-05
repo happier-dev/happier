@@ -893,8 +893,12 @@ export async function readStoredCredentials(
   if (requesterCredentialFile !== undefined) {
     const { readRequesterSessionCredentialsForChild } = await import('./daemon/sessionEncryption/requesterSessionCustody');
     const credentials = await readRequesterSessionCredentialsForChild(requesterCredentialFile);
-    return options.serverId === undefined || credentials?.requesterSessionCredentialScope?.serverId === serverId
-      ? credentials : null;
+    if (options.serverId !== undefined && credentials?.requesterSessionCredentialScope?.serverId !== serverId) return null;
+    if (credentials?.requesterSessionCredentialScope?.requesterSession) {
+      const { observeProtectedSessionHostAccountCurrentness } = await import('./agent/runtime/lifecycle/sessionHostAccountCurrentness');
+      observeProtectedSessionHostAccountCurrentness(credentials);
+    }
+    return credentials;
   }
   const apiToken = resolveCliApiToken();
   if (apiToken) {

@@ -19,7 +19,7 @@ import type {
 } from '../agentRuntime/sessionBridgeAuthorization';
 import type { SpawnLifecycleCallbacks } from './createSpawnLifecycleCallbacks';
 import { spawnRegularProcessAndWaitForWebhook } from './spawnRegularProcessAndWaitForWebhook';
-import type { DaemonSessionHost } from '../sessionHost/daemonSessionHost';
+import type { SessionHostAccountCurrentnessSource, DaemonSessionHost } from '../sessionHost/daemonSessionHost';
 import type { SessionHostLaunchRecordV1 } from '@/session/transport/rpc/localSessionRpcChannel';
 import { spawnTmuxHostedSessionAndWaitForWebhook } from './spawnTmuxHostedSessionAndWaitForWebhook';
 import { spawnAdapterHostedSessionAndWaitForWebhook } from './spawnAdapterHostedSessionAndWaitForWebhook';
@@ -110,6 +110,7 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
   releaseHostHold?: () => void;
   /** The Machine Account this launch was admitted under, for the session host's launch record. */
   sessionHostLaunchAccount?: SessionHostLaunchRecordV1['account'];
+  sessionHostProtectedCurrentness?: SessionHostAccountCurrentnessSource;
 }>): Promise<SpawnSessionResult> {
   // This child is the custodian controller, before native Agent UID delegation.
   // Keep its physical cwd accessible; the Session carries its admitted directory
@@ -182,7 +183,8 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
     params.logDebug('[DAEMON RUN] Joining already-live session host (skipping subprocess preflight)');
     args.push(...sessionControlArgs);
     return await spawnRegularProcessAndWaitForWebhook({
-      ...(params.sessionHost ? { sessionHost: params.sessionHost, releaseHostHold: params.releaseHostHold } : {}),
+      ...(params.sessionHost ? { sessionHost: params.sessionHost, releaseHostHold: params.releaseHostHold,
+        sessionHostProtectedCurrentness: params.sessionHostProtectedCurrentness } : {}),
       ...(params.sessionHost && params.sessionHostLaunchAccount ? { sessionHostLaunchAccount: params.sessionHostLaunchAccount } : {}),
       memoryHighBytes: params.memoryHighBytes,
       args,
@@ -424,7 +426,8 @@ export async function routeSpawnModeAndWaitForWebhook(input: Readonly<{
   }
 
   return await spawnRegularProcessAndWaitForWebhook({
-    ...(params.sessionHost ? { sessionHost: params.sessionHost, releaseHostHold: params.releaseHostHold } : {}),
+    ...(params.sessionHost ? { sessionHost: params.sessionHost, releaseHostHold: params.releaseHostHold,
+        sessionHostProtectedCurrentness: params.sessionHostProtectedCurrentness } : {}),
     ...(params.sessionHost && params.sessionHostLaunchAccount ? { sessionHostLaunchAccount: params.sessionHostLaunchAccount } : {}),
     memoryHighBytes: params.memoryHighBytes,
     args,

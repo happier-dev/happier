@@ -55,8 +55,9 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
           : undefined;
         const release = launch.account && credentials ? accountCurrentness.attach(launch.account, credentials) : undefined;
         try {
-          await dispatchCli({ args, terminalRuntime, rawArgv: [...process.argv.slice(0, 2), ...argv],
-            ...(sessionStart ? { sessionStart } : {}) });
+          await accountCurrentness.withProtectedCustody(() =>
+            dispatchCli({ args, terminalRuntime, rawArgv: [...process.argv.slice(0, 2), ...argv],
+              ...(sessionStart ? { sessionStart } : {}) }));
         } finally {
           release?.();
         }

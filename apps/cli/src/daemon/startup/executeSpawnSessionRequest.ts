@@ -1,3 +1,4 @@
+import { describeProtectedSessionHostAccountCurrentness } from '@/session/transport/rpc/localSessionRpcChannel';
 import { observeTransitionTargetSpawn } from '@/session/agentTransition/failedFirstLaunch';
 import { randomUUID } from 'node:crypto';
 import { projectSessionCommandSecretCustody } from '@/daemon/sessions/sessionSecretRequests';
@@ -1937,7 +1938,19 @@ export async function executeSpawnSessionRequest(
             // custody and API tokens keep their per-launch read in the Session).
             const sessionHostLaunchIdentity = params.sessionHost && !requesterRuntime && params.machineId
                 ? readStoredCredentialLaunchIdentity(params.credentials) : null;
+            const protectedBootstrap = requesterRuntime?.bootstrap;
+            const protectedSessionId = protectedBootstrap?.getBoundSessionId();
+            const sessionHostProtectedCurrentness = params.sessionHost && protectedBootstrap?.subscribeEncryptionCurrentness
+                && protectedSessionId && protectedSessionId === launchExistingSessionId && launchOptions.requesterSessionCredentialFile
+                ? {
+                    scope: describeProtectedSessionHostAccountCurrentness({
+                        sessionId: protectedSessionId, accountId: protectedBootstrap.attribution.accountId,
+                        serverId: protectedBootstrap.attribution.serverId, token: protectedBootstrap.credentials.token,
+                    }),
+                    subscribe: protectedBootstrap.subscribeEncryptionCurrentness,
+                } : undefined;
             let spawnResult = await routeSpawnModeAndWaitForWebhook({
+                ...(sessionHostProtectedCurrentness ? { sessionHostProtectedCurrentness } : {}),
                 ...(params.sessionHost ? { sessionHost: params.sessionHost, releaseHostHold } : {}),
                 ...(sessionHostLaunchIdentity && params.machineId
                     ? { sessionHostLaunchAccount: { ...sessionHostLaunchIdentity, machineId: params.machineId,
