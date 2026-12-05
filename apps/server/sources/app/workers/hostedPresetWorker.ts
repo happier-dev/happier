@@ -41,13 +41,16 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
             const content = ManagedMachinePresetStoredContentV1Schema.safeParse(presetContent?.content);
             const launch = content.success && content.data.t === 'plain' ? content.data.v.launch : undefined;
             const ref = 'bootstrapCredentialRef' in managed ? managed.bootstrapCredentialRef : undefined;
-            if (!launch || !isJsonObject(launch.choices) || !ref) throw new ManagedMachineError('provider_unavailable');
+            if (!launch || !isJsonObject(launch.choices) || ref?.resourceRevision === undefined) {
+                throw new ManagedMachineError('provider_unavailable');
+            }
+            const { resourceId, resourceRevision } = ref;
             const targetKey = readHostedMachineProvisionerTargetKey(launch.provider.pluginId, launch.provider.localId);
             if (!targetKey) throw new ManagedMachineError('provider_unavailable');
             const credential = await inReadSnapshot(async tx => {
                 const minted = await mintManagedMachineSecretUseInTx(tx, {
                     managedMachineId: managed.id, requesterAccountId: job.requesterAccountId,
-                    resourceId: ref.resourceId, expectedRevision: ref.resourceRevision,
+                    resourceId, expectedRevision: resourceRevision,
                     jobId: job.requestId, workerIdentity: 'runtime_worker', hostedPreset: true,
                     expiresAt: new Date(Date.now() + 60_000),
                 });
@@ -65,7 +68,7 @@ export function createHostedPresetSandboxProvisioner(options: Readonly<{
                 plugin, pluginId: plugin.manifest.id, localId: target.localId, managedId: managed.id,
                 choices: launch.choices, signal, fetch: request,
                 ...policy,
-                bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, ref),
+                bindMaterializer: context => createHostedMachineMaterializer(target, provider, credential, context, { resourceId, resourceRevision }),
             });
         }
         const token = env.HAPPIER_HOSTED_PRESET_PROVISIONER_TOKEN?.trim();

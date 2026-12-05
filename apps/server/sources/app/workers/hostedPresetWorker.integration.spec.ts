@@ -15,7 +15,7 @@ import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createHostedPresetSandboxProvisioner, startHostedPresetWorker } from './hostedPresetWorker';
 import { ManagedMachineError, readStoredOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
-import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { emitHostedPresetWake, subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
@@ -343,9 +343,8 @@ it.each(['consented', 'edited-after-admission', 'unconsented', 'missing-ref'] as
             if (input.job.presetId === presetId && scenario === 'edited-after-admission') {
                 const row = await db.managedMachinePreset.findFirstOrThrow({ where: { id: presetId } });
                 const snapshot = readStoredOpaquePresetLaunch(row.launch);
-                const content = snapshot.content;
-                if (content.t !== 'plain' || !isJsonObject(content.v) || !isJsonObject(content.v.launch))
-                    throw new Error('Expected the saved E2B launch');
+                const content = ManagedMachinePresetStoredContentV1Schema.parse(snapshot.content);
+                if (content.t !== 'plain') throw new Error('Expected the saved E2B launch');
                 await db.managedMachinePreset.updateMany({ where: { id: presetId }, data: {
                     revision: { increment: 1 },
                     launch: { ...snapshot, content: { t: 'plain', v: {
