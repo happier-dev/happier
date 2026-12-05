@@ -1072,10 +1072,6 @@ export function readWorkspacePluginAppPageAddress(ref: DestinationRef) {
         ? { pluginId, localId, subPath } : null;
 }
 
-const BARE_SESSION_DETAILS_EXCLUDED_PARAMS = [
-    'id', 'workspacePathname', ...SESSION_PANE_URL_PARAM_KEYS.filter(key => key !== 'right' && key !== 'bottom'),
-];
-
 /** The inverse URL projection for the focused tab's destination. */
 export function hrefForDestinationRef(
     catalog: readonly CompactAppDestination[],
@@ -1085,7 +1081,11 @@ export function hrefForDestinationRef(
     if (ref.kind === 'session' && params.id && isSessionDetailsWorkspacePath(params.workspacePathname)) {
         // The pane URL mirror can hold a selected resource in the Session ref.
         // Keep the workspace address bare so re-admission preserves its identity.
-        return appendQuery(`/session/${encodedSegment(params.id)}/details`, params, BARE_SESSION_DETAILS_EXCLUDED_PARAMS);
+        // Pane tab builders reach this catalog through file target presentation. Read the
+        // URL owner's keys at projection time, after that import cycle has initialized.
+        const excludedParams = ['id', 'workspacePathname',
+            ...SESSION_PANE_URL_PARAM_KEYS.filter(key => key !== 'right' && key !== 'bottom')];
+        return appendQuery(`/session/${encodedSegment(params.id)}/details`, params, excludedParams);
     }
     if (params.workspacePathname) {
         const target = resolveDestinationRefFromHref(catalog, params.workspacePathname);

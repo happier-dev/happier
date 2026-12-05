@@ -9,14 +9,13 @@ import {
     type SessionNewSessionSeedOutcome,
 } from '@happier-dev/protocol/plugins/ui';
 
-import { openOrdinaryNewSessionSeed } from '@/components/sessions/new/newSessionSeedNavigation';
+import type { openOrdinaryNewSessionSeed } from '@/components/sessions/new/newSessionSeedNavigation';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
 import { actionOperationSelectors } from '@/sync/domains/actionOperations/actionOperationSelectors';
-import { observeActionOperationByRequestId } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
 
 import {
     createPluginSurfaceHostApiError,
@@ -199,7 +198,9 @@ export function createPluginOpenNewSessionHandler(input: PluginOpenNewSessionBin
                     if (source.kind === 'unavailable') return { kind: 'unavailable', reason: 'origin_unavailable' };
                     teamModelSeed = source.seed;
                 }
-                return (input.openNewSession ?? openOrdinaryNewSessionSeed)({
+                const openNewSession = input.openNewSession
+                    ?? (await import('@/components/sessions/new/newSessionSeedNavigation')).openOrdinaryNewSessionSeed;
+                return openNewSession({
                     seed,
                     ...(teamModelSeed === undefined ? {} : { teamModelSeed }),
                     pluginId: input.pluginId,
@@ -227,6 +228,7 @@ export function createPluginOpenNewSessionHandler(input: PluginOpenNewSessionBin
                 // The finite result owner also joins immediate completions when
                 // the transport answered before its snapshot reached this client.
                 if (!operation && (signal?.aborted || !isCurrent()) && options?.targetedOperation) {
+                    const { observeActionOperationByRequestId } = await import('@/sync/domains/actionOperations/observeActionOperationByRequestId');
                     operation = await observeActionOperationByRequestId({ ...scope,
                         machineId: input.executionTarget.machineId,
                         requestIdentity: { requestId: admittedRequestId,

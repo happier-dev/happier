@@ -1,5 +1,4 @@
 import { PluginUiPresentActionFailureRequestV1Schema } from '@happier-dev/protocol/plugins/ui';
-import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import {
     PLUGIN_UI_HOST_METHODS_V1,
     PluginUiHostMethodV1Schema,
@@ -468,7 +467,9 @@ export function createPluginSurfaceHostApi(
         if (request.method === 'context') return surfaceContext;
         if (request.method === 'presentActionFailure') {
             const parsed = PluginUiPresentActionFailureRequestV1Schema.safeParse(request.payload);
-            return parsed.success ? presentActionExecutionFailure(parsed.data) : createPluginSurfaceHostApiError('invalid_payload');
+            if (!parsed.success) return createPluginSurfaceHostApiError('invalid_payload');
+            return import('@/sync/ops/actions/resolveActionExecutionFailureMessage')
+                .then(({ presentActionExecutionFailure }) => presentActionExecutionFailure(parsed.data));
         }
 
         const handler = handlers[request.method];
