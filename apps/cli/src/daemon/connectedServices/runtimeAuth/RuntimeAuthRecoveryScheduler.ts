@@ -1380,7 +1380,7 @@ export class RuntimeAuthRecoveryScheduler {
             : await deps.recover({
               sessionId: intent.sessionId,
               switchesThisTurn: intent.switchesThisTurn,
-              classification: intent.classification,
+              classification: { ...intent.classification, replayedFailureObservedAtMs: intent.armedAtMs },
               resumePromptMode: readResumePromptMode(intent.resumePromptMode),
               source: 'scheduler_retry',
               // Predecessor waits have no attempt id; their existing durable key

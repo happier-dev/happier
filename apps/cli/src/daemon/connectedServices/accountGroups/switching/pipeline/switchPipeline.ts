@@ -619,6 +619,7 @@ export type ConnectedServiceAuthGroupSwitchPipelineRequest = Readonly<{
   retryAtMs?: number | null;
   retryAfterMs?: number | null;
   resetsAtMs?: number | null;
+  replayedFailureObservedAtMs?: number;
   limitCategory?: string | null;
   quotaScope?: string | null;
   providerLimitId?: string | null;

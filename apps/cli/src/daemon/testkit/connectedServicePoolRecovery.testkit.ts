@@ -64,6 +64,8 @@ export const POOL_RECOVERY_START_MS = Date.UTC(2026, 10, 4);
 export async function createConnectedServicePoolRecoveryFixture(input: Readonly<{
   window?: 'five_hour' | 'seven_day';
   allExhausted?: boolean;
+  /** With allExhausted: the failed member reopens first and every other member days later. */
+  failedResetsFirst?: boolean;
   drift?: boolean;
   serverOutageMs?: number;
   quotaProbeUnavailable?: boolean;
@@ -88,7 +90,9 @@ export async function createConnectedServicePoolRecoveryFixture(input: Readonly<
   const profiles = input.drift ? ['A', 'A-prime', 'B', 'C'] : ['A', 'B', 'C'];
   const failedProfile = input.drift ? 'A-prime' : 'A';
   const resetAt = (input.enrichedSecondProducer ? 1793871333659 : POOL_RECOVERY_START_MS) + 120_000;
-  const profileResetAt = (profileId: string) => resetAt + (input.allExhausted && profileId !== 'B' ? 60_000 : 0);
+  const profileResetAt = (profileId: string) => input.failedResetsFirst
+    ? resetAt + (profileId === failedProfile ? 0 : 2 * 86_400_000)
+    : resetAt + (input.allExhausted && profileId !== 'B' ? 60_000 : 0);
   let unavailableUntil = POOL_RECOVERY_START_MS;
   const serverClient = axios.create({ adapter: async config => {
     const response = { data: {}, headers: {}, config, status: now() < unavailableUntil ? 503 : 200, statusText: '' };

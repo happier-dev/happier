@@ -497,7 +497,15 @@ export function createDaemonConnectedServiceAuthGroupSwitchCoordinator(params: R
       let runtimeStateRevision = input.loaded.runtimeStateRevision;
       let existingState = input.loaded.memberStatesByProfileId.get(observedProfileId) ?? null;
       let policy = input.loaded.policy;
+      // A durable retry replays an old failure. Keep its original time, or each retry would
+      // restart the member's limiter cooldown and block the very account it is waiting for.
+      const observedAtMs = input.replayedFailureObservedAtMs ?? params.nowMs();
       for (let attempt = 0; attempt < 2; attempt += 1) {
+        // Already recorded, or newer evidence exists: the replay has nothing to add.
+        if (
+          input.replayedFailureObservedAtMs !== undefined
+          && (existingState?.lastObservedAtMs ?? -1) >= observedAtMs
+        ) return;
         try {
           const nextMemberState = buildObservedFailureMemberRuntimeState({
             existing: existingState,
@@ -510,11 +518,11 @@ export function createDaemonConnectedServiceAuthGroupSwitchCoordinator(params: R
               retryAtMs: input.retryAtMs,
               retryAfterMs: input.retryAfterMs,
               resetsAtMs: input.resetsAtMs,
-              nowMs: params.nowMs(),
+              nowMs: observedAtMs,
             }),
             ...(input.resetsAtMs === undefined ? {} : { providerResetsAtMs: input.resetsAtMs }),
             planType: input.planType,
-            observedAtMs: params.nowMs(),
+            observedAtMs,
           });
           if (
             nextMemberState.autoDisabledReason === 'model_not_entitled'
