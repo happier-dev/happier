@@ -147,9 +147,9 @@ The shared preset retains the server's data host and the daemon's fixed Machine.
 
 ## Select the UI provider
 
-Source QA defaults to the existing shared web export of the stack's revision (+ overlay) with matching build options on the serving host. Without a matching publication, it reports why and falls back to borrowed dev Expo. Default selection never builds a new export. New QA stacks record their checkout's repository producer; retained stacks can set it below. Use the reported consumer UI URL: its `server` and Account/stack URLs are runtime parameters, never bundle inputs, so borrowers share the producer's bundle per platform.
+For functional and visual QA, use the shared borrowed Expo or adopt an already-built cut export with matching inputs. Use the reported consumer URL. Its server and Account/stack URLs are runtime parameters, so borrowers share the producer's bundle per platform.
 
-`--ui=export` explicitly requests a finite producer-owned web export; `--ui=borrowed` explicitly selects live dev Expo. Unchanged captured inputs/options reuse the validated export through the existing source-bundle publication owner; each stack retains its own serving path. Executable app-local configuration remains private because its inputs are not captured. `--no-ui` requests a headless source worker.
+`--ui=borrowed` selects the shared Expo origin across hosts. If it is unavailable, fail closed and report the exact consumer URL (`?server=…&happier_hmr=0`). Never fall back to an export. Reserve `--ui=export` for named cuts and adopt the published export when available. `--no-ui` requests a headless source worker.
 
 The producer stack is human-owned infrastructure. Unless the human explicitly asks you to operate that producer, never run `dev`, `start`, `stop`, or `restart` against it. If its required server, daemon, or Expo endpoint is unavailable, report the producer prerequisite and continue only the consumer work that remains valid; do not recover the producer by taking over its lifecycle.
 
@@ -228,6 +228,8 @@ For browser QA, use the generated consumer-origin URL with its consumer `server`
 Installed native development clients may use the advertised or tunnelled producer Metro endpoint, but `happier_hmr=0` does not disable native Fast Refresh.
 
 If borrowed Expo is degraded, park only UI/QA-UI until `Expo READY`; server/daemon starts and reloads continue normally. Do not create a competing Metro or export as fallback.
+
+On each `agent-qa-*` worker, keep at most two bundle generations and prune older generations once the reload settles.
 
 Server and daemon run from retained source bundles (or explicitly selected built output) and never hot-reload. Borrowed UI has a weaker, moving-source boundary:
 1. Open the consumer URL with `happier_hmr=0` once.

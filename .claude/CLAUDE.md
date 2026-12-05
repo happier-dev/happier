@@ -59,16 +59,22 @@ Before briefing a lane whose change renders anything (new state, control, copy, 
   redundant status narration.
 - **Lane reports live in per-lane files; ONLY the orchestrator writes the shared TRACKING.md.**
   Lanes write `subagents/<lane>.md` (or `lanes/<lane>.md`); the orchestrator merges one-line
-  statuses into the ledger. (Proven: ~20 lanes, zero ledger injection churn.) A lane report's first
-  lines are its current verdict block, replaced in place, never prepended. `DONE` means
-  the lane's deciding checks ran green under root **Validation** and its vertical is committed (or the
-  report names the exact producer commit it waits on), per root AGENTS.md "Standing commit authority". Otherwise write
-  `IMPLEMENTED_NOT_VERIFIED` plus the owed check, or `BLOCKED` plus the prerequisite. Only the
-  final handoff uses a terminal verdict; follow [waiting.md's exact first-line convention](references/waiting.md) for interim and final reports.
-- **Lane reports stay short:** follow root board/report hygiene.
+  statuses into the ledger. Line 1 is the current verdict, replaced in place.
+  Use `IN PROGRESS` during work. At handoff use `DONE` for committed work with green deciding checks,
+  `IMPLEMENTED_NOT_VERIFIED` with the owed check, or `BLOCKED` with the missing prerequisite.
+  Follow [waiting.md's first-line convention](references/waiting.md).
+- **Lane reports stay within 150 lines.** Archive closed rows when `TRACKING.md` exceeds 30 KB.
   - **Format:** the verdict block comes first, then a row table (check → verdict → evidence pointer), then residual risk.
   - **Raw evidence:** observations, counts and logs go to JSON or log files under the lane's evidence folder, pointed to rather than pasted.
   - **Reruns:** a resumed or relaunched lane replaces sections in place instead of appending history.
+- **Brief the full lane up front.** Include all follow-up work in the initial brief. An ended
+  run cannot be resumed (`resume: true` returns not-running).
+- **Test recurring cut failures end to end.** After two fix-forward cuts on the same flow,
+  add one composed end-to-end test that covers the whole flow before another cut.
+- **Land complete live-path and shared-tree diffs in one step and commit immediately.**
+  Keep the shared tree loadable. On 12-05 an absolute symlink into the shared tree broke routed
+  sync, a missing import broke routed dispatch, a `node:crypto` import in `cli-common` broke
+  the shared web bundle, and deleting an export with a live importer broke Home boot.
 - **Subagent final messages:** keep it short: what the reader must do, the result, and pointers; never paste logs or large output; detail lives in the lane report.
 - **Reviewer ≠ author remains mandatory for corridor and ship gates.** Large plans reference the
   root constitution and repository skills rather than copying a private operating manual. Plan-local
@@ -152,7 +158,7 @@ older bytes over shared source. This lexical guard is not a shell or Python sand
   material transition: record it before starting the next unit, so a crashed lane loses at most
   one gate. Do not create per-microchange packets or ledger churn.
 - **Live verification closes the lane's own line.** When a later live replay verifies a lane that
-  ended `IMPLEMENTED_NOT_VERIFIED` or `PARTIAL`, the orchestrator updates that lane report's line 1
+  ended `IMPLEMENTED_NOT_VERIFIED`, the orchestrator updates that lane report's line 1
   (citing the replay) in the same ledger update, so status lines don't go stale.
 - **Check the board for an existing claim right before launching a lane on a routed spec.** On 2026-10-26 two orchestrators launched the same Claude UI fix a minute apart. Before granting a fixture slot after reload, follow [Stack's fixture-daemon ownership rule](../apps/stack/AGENTS.md#stacks).
 - **Stalled/killed agent ≠ lost work.** Before re-running, check its artifacts (report, evidence

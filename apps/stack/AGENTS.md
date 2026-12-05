@@ -68,12 +68,14 @@ and a capture whose consumed bytes equal the revision's is adopted instead.
 `--source-after=<ISO timestamp>` remains accepted as an extra capture-time
 boundary. The reload log names the selected revision and PREPARED prints each
 component's `rev`; check it before attributing a loaded fix. A producer failure retains the incumbent and reports the reason and
-recovery action; it never falls back to a consumer compiler. QA defaults to the
-completed shared web export of the Stack's revision (+ overlay) on the serving
-host. Without one it reports the reason and falls back to borrowed Expo; default
-selection never builds. `--ui=export` explicitly requests a finite producer-owned
-export of that revision. Registered built-runtime publication remains a separate
-supported contract.
+recovery action; it never falls back to a consumer compiler. Functional and visual QA uses borrowed shared Expo
+(`?happier_hmr=0`) or adopts an existing cut export. Never run `--ui=export`
+on a non-cut SHA. The named-cut export gate landed in `bafb34477a1`. Build at
+most one production web export per named cut on nl3 and relay the immutable
+output to the other hosts. Shared workers use the shared install and export.
+Private full installs and private web exports are forbidden. Keep the latest two
+named cuts on each host (`a0539b396c0`). Never compress or delete session or agent
+logs. Registered built-runtime publication remains supported.
 
 Do not create a dedicated stack merely because testing or QA involves stack services. When a human explicitly requests a dedicated, isolated, stable, controlled, snapshot-backed, or manual-restart QA stack, invoke `.agents/skills/happier-controlled-stack-qa`; that skill owns creation, session-wide reuse of one remembered stack, runtime selection, reload boundaries, borrowed Expo, and teardown. Additional or replacement stacks require an explicit human request.
 
