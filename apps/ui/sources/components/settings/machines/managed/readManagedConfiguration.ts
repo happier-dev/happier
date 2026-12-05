@@ -22,7 +22,7 @@ type ConfigurationRead = Readonly<{ kind: 'retired' }> | Readonly<{
 export async function readManagedConfiguration(input: Readonly<{
     binding: ServerCredentialAccountScopeBinding;
     client: ReturnType<typeof createManagedProvisionerClient>;
-    nativeInput: ManagedMachineActionInputV1<'machines.provisioners.check'>;
+    nativeInput: Extract<ManagedMachineActionInputV1<'machines.provisioners.check'>, { contribution: unknown }>;
     occurrenceId: string;
     provisioner?: Pick<MachineProvisionerContributionV1, 'credentialPurposeRequirements'>;
     selectors?: NativeSelectors | ((signal: AbortSignal) => Promise<MachinePresetCollectionSettledResult<NativeSelectors>>);

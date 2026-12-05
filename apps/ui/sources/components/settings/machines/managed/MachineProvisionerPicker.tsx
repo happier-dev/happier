@@ -23,7 +23,7 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { t } from '@/text';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { useManagedProvisioners } from './useManagedProvisioners';
-import { readManagedProvisionerAvailability } from './managedProvisionerAvailability';
+import { readManagedProvisionerAvailabilities } from './managedProvisionerAvailability';
 import { describeManagedProvisionerReadiness } from './managedProvisionerReadiness';
 import { describeManagedProvisionerFailure, useManagedProvisionerPresentation, useManagedProvisionerRuntimeHost } from './useManagedProvisionerPresentation';
 import { MachineProvisionerFlowTiles, MachineProvisionerSections, MachineProvisionerSectionsSkeleton } from './MachineProvisionerSections';
@@ -141,11 +141,10 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
         const retirement = binding.onRetire(() => abort.abort());
         // The last answers stay while this read runs, even across a refreshed binding of the same Account;
         // a settled read replaces them, and another Account never sees them.
-        // Each provisioner settles on its own: a slow or failed check never holds back the others' answers.
+        // The controller returns one group of answers. Account-hosted checks can settle independently.
         const current = () => !abort.signal.aborted && binding.isCurrent();
-        // Coalesce concurrent check arrivals into one commit per animation frame (or microtask in non-DOM runtimes)
-        // so 26 parallel checks do not trigger 26 full-catalog re-renders while still publishing each answer promptly.
-        let pendingChecks: Record<string, Awaited<ReturnType<typeof readManagedProvisionerAvailability>>> | null = null;
+        type Availability = Awaited<ReturnType<typeof readManagedProvisionerAvailabilities>[number]>;
+        let pendingChecks: Record<string, Availability> | null = null;
         let flushHandle: number | null = null;
         let microtaskScheduled = false;
         const flushChecks = () => {
@@ -155,7 +154,7 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
             pendingChecks = null;
             if (batch && current()) setChecks(previous => ({ ...previous, ...batch }));
         };
-        const enqueueCheck = (id: string, result: Awaited<ReturnType<typeof readManagedProvisionerAvailability>>) => {
+        const enqueueCheck = (id: string, result: Availability) => {
             pendingChecks ??= {};
             pendingChecks[id] = result;
             if (flushHandle !== null || microtaskScheduled) return;
@@ -168,18 +167,21 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
         };
         const readChecks = async () => {
           try {
-            await Promise.all(provisioners.map(async provisioner => {
+            const requests = provisioners.flatMap(provisioner => {
               const id = buildQualifiedPluginContributionKey(provisioner.contribution);
-              if (!isCurrentFor(id)) return;
+              if (!isCurrentFor(id)) return [];
               const placement = readMachineProvisionerHostAvailability({ ...(accountHost && accountHost !== 'unavailable' ? accountHost : { host: 'native' as const }),
                   provisioner: provisioner.descriptor, acquireExecutionTarget: provisioner.acquireExecutionTarget, controller });
-              if (!placement.available || placement.requiresController) return;
+              if (!placement.available || placement.requiresController) return [];
               const checkController = placement.controller;
-              const result = await readManagedProvisionerAvailability({ binding, client: catalog.client!, occurrenceId: provisioner.occurrenceId,
-                  nativeInput: { homeId: catalog.homeId!, ...(checkController ? { controller: checkController } : {}), contribution: provisioner.contribution },
-                  signal: abort.signal, onApprovalPending });
-              if (current()) enqueueCheck(id, result);
-            }));
+              return [{ id, occurrenceId: provisioner.occurrenceId,
+                  nativeInput: { homeId: catalog.homeId!, ...(checkController ? { controller: checkController } : {}), contribution: provisioner.contribution } }];
+            });
+            await Promise.all(readManagedProvisionerAvailabilities({ binding, client: catalog.client!, signal: abort.signal, onApprovalPending }, requests)
+                .map(async (read, index) => {
+                    const result = await read;
+                    if (current()) enqueueCheck(requests[index]!.id, result);
+                }));
           } finally {
             if (flushHandle !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(flushHandle);
             flushChecks();

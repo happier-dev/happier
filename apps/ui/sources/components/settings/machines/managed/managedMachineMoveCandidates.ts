@@ -41,7 +41,7 @@ export async function readManagedMachineMoveCandidates(input: Readonly<{
         const provisioner = catalog.value.provisioners.find(candidate => sameStrictJsonValue(candidate.contribution, machine.launch.provider)
             && candidate.descriptor.schemaVersion === machine.launch.schemaVersion && candidate.descriptor.billing.location === 'cloud');
         if (!provisioner) return unavailable;
-        const checked = await client.read('machines.provisioners.check', { homeId: machine.homeId, controller,
+        const checked = await client.readCheck({ homeId: machine.homeId, controller,
             contribution: machine.launch.provider, credentials: projectRetainedManagedCredentialSelectionsV1(machine.launch.credentials) }, options);
         if (!current()) return unavailable;
         if (checked.kind === 'failed') return { ...unavailable, failure: checked };

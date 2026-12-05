@@ -5365,6 +5365,18 @@ require('node:fs').writeFileSync(${JSON.stringify(deleteRecord)}, JSON.stringify
         expect(MachineProvisionersListResultV1Schema.parse(await list(foreign))).toEqual({ controller, provisioners: [] });
         expect(foreign.activations()).toBe(0);
     });
+    it('checks the requested controller provisioners with independent typed outcomes in request order', async () => {
+        const native = nativeFixture({ credentialPurposes: [] });
+        const reader = createManagedMachineAcquisitionDriver({ token: 'token', serverUrl: 'https://home.example', homeId: 'home',
+            controller, runtimeRegistry: native.runtimeRegistry, ...accountInputs });
+        const contribution = input.selection.launch.provider;
+        const result = await reader.execute('machines.provisioners.check', { homeId: 'home', controller,
+            contributions: [{ ...contribution, localId: 'not-installed' }, contribution] }, { requestId: 'check-batch' });
+        expect(result).toMatchObject({ checks: [
+            { ok: false, errorCode: 'provider_unavailable' },
+            { ok: true, result: { available: true } },
+        ] });
+    });
     it('returns no catalog entry for a different qualified provisioner without activating native code', async () => {
         const native = nativeFixture({ credentialPurposes: [] });
         const reader = createManagedMachineAcquisitionDriver({ token: 'token', serverUrl: 'https://home.example', homeId: 'home',

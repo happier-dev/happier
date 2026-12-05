@@ -89,7 +89,7 @@ export async function prepareUiManagedProvisionerAdmission(
     if (request.actionId === 'machines.provisioners.check' || request.actionId === 'machines.provisioners.options') {
         const actionId = request.actionId;
         const input = ManagedMachineActionInputSchemasV1[actionId].parse(request.input);
-        if (input.controller) return null;
+        if ('contributions' in input || input.controller) return null;
         if (!account?.serverIdentityId) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
         if (input.homeId !== account.serverIdentityId) return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
         const selected = await readPluginAccountAvailability(account.accountLifetime.scope)

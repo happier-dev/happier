@@ -32,7 +32,7 @@ import { ManagedMetadataControlAdmissionOutputV1Schema, projectManagedMetadataCo
     type ManagedDeleteTailnetWarningV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { settleManagedMachineResize } from '@happier-dev/cli-common/machines/managed';
 import { ManagedControllerRequestFailureDetailsV1Schema, type ManagedControllerRequestFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { readActionFailureCauseV1, projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionExecuteFailure, readActionFailureCauseV1, projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { invalidActionOutputFailure, readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { core } from 'zod/mini';
 import { MANAGED_POLICY_PROOF_HEADER, createManagedPolicyProofV1, encodeManagedPolicyProofV1, isManagedCreationCleanupV1,
@@ -79,6 +79,9 @@ import { createManagedNativeObservationWait } from './nativeObservationWait';
 import { prepareManagedSessionSshTrust } from './enrollmentSshTrust';
 import { createManagedSshSessionTransport } from './sessionSshTransport';
 import { projectContributedActionFailure } from '@/plugins/runtime/invocation/actions/contributedActionFailure';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { MachineProvisionerCheckResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import type { ProvisionerProbeInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { MachineProvisionerContributionV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import type { ProjectSetupOperationContext } from '@/workspaces/projectSetup/projectSetupExecution';
 import { measureSessionLaunchPhase, startSessionLaunchPhase } from '@/session/creation/sessionLaunchTiming';
@@ -1498,9 +1501,7 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                 } });
             }
             if (action === 'machines.provisioners.check' || action === 'machines.provisioners.options') {
-                const probe = ManagedMachineActionInputSchemasV1[action].parse(parsed);
-                const selection = input.runtimeRegistry.readAccountExecutionSelection?.(probe.contribution.pluginId);
-                if (selection?.kind === 'unavailable') throw new ManagedMachineControllerError(selection.code);
+                const request = ManagedMachineActionInputSchemasV1[action].parse(parsed);
                 const entries = (input.runtimeRegistry.contributes.machineProvisioners ?? []).flatMap(provider => {
                     const occurrenceId = input.runtimeRegistry.readPluginOccurrenceId?.(provider.pluginId);
                     return occurrenceId ? [{ contribution: provider.identity, occurrenceId, descriptor: provider.definition,
@@ -1509,7 +1510,10 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                             .declaration.execution.target as ManagedProvisionerDiscoveryEntry['acquireExecutionTarget'],
                     }] : [];
                 });
-                const result = await executeManagedProvisionerDiscovery({ actionId: action, value: probe, entries,
+                const executeProbe = async (probe: ReturnType<typeof ProvisionerProbeInputV1Schema.parse>) => {
+                    const selection = input.runtimeRegistry.readAccountExecutionSelection?.(probe.contribution.pluginId);
+                    if (selection?.kind === 'unavailable') throw new ManagedMachineControllerError(selection.code);
+                    const result = await executeManagedProvisionerDiscovery({ actionId: action, value: probe, entries,
                     invoke: async (provider, role, roleInput) => {
                 const pluginId = provider.contribution.pluginId;
                 const localId = provider.descriptor.actions[role]!;
@@ -1583,7 +1587,21 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
                         const homeWarning = result.available ? readManagedGuestHomeWarning(input.homeTarget) : null;
                         return projectNativeJsonValueForTransport(homeWarning ? { ...result, ...homeWarning } : result);
                 }
-                return projectNativeJsonValueForTransport(result);
+                    return projectNativeJsonValueForTransport(result);
+                };
+                if (!('contributions' in request)) return await executeProbe(request);
+                const checks = await Promise.all(request.contributions.map(async contribution => {
+                    const probe = { homeId: request.homeId, controller: request.controller, contribution };
+                    try {
+                        const result = MachineProvisionerCheckResultV1Schema.parse(await executeProbe(probe));
+                        return { ok: true as const, result };
+                    } catch (error) {
+                        options.signal?.throwIfAborted();
+                        return projectActionExecuteFailure(error instanceof ManagedMachineControllerError ? error.toActionFailure(action)
+                            : { ok: false, ...normalizeActionExecutorThrownError(error, action) });
+                    }
+                }));
+                return projectNativeJsonValueForTransport({ checks });
             }
             if (action === 'machines.managed.acquire') {
                 const acquisition = ManagedAcquireInputV1Schema.parse(parsed);

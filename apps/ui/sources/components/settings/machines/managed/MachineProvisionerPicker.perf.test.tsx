@@ -9,6 +9,7 @@ import {
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
 import type { MachineProvisionersListResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { ProvisionersCheckBatchInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -147,15 +148,16 @@ describe('MachineProvisionerPicker open cost contracts', () => {
     const machineRow = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'owner', machine }), installationId: 'inst-1' };
 
     const vercelDescriptor = vercelManifest.contributes.machineProvisioners[0]!;
-    const controllerProvisioners: MachineProvisionersListResultV1['provisioners'] = [
-      {
-        contribution: { pluginId: vercelManifest.id, localId: vercelDescriptor.id },
+    const controllerProvisioners: MachineProvisionersListResultV1['provisioners'] = Array.from({ length: 26 }, (_, index) => {
+      const localId = index === 0 ? vercelDescriptor.id : `test-offer-${index}`;
+      return {
+        contribution: { pluginId: vercelManifest.id, localId },
         occurrenceId: 'occ:vercel',
         credentialPurposes: [],
-        acquireExecutionTarget: 'account',
-        descriptor: vercelDescriptor,
-      },
-    ];
+        acquireExecutionTarget: 'daemon',
+        descriptor: { ...vercelDescriptor, id: localId },
+      };
+    });
 
     const sectionsRead = new Set<string>();
     const actionKey = buildQualifiedPluginContributionKey({ pluginId: vercelManifest.id, localId: 'repair' });
@@ -232,7 +234,11 @@ describe('MachineProvisionerPicker open cost contracts', () => {
       actionId: 'machines.provisioners.check',
       tokenEpoch: 0,
       requesterInvocation: 'optional',
-      execute: () => ({ available: true }),
+      execute: input => {
+        const batch = ProvisionersCheckBatchInputV1Schema.parse(input);
+        expect(batch.contributions).toEqual(controllerProvisioners.map(offer => offer.contribution));
+        return { checks: batch.contributions.map(() => ({ ok: true, result: { available: true } })) };
+      },
     });
     const installedMachineRow = { ...machineRow, installationPublicKey: listBoundary.machine.installationPublicKey };
     harness.answer(serverId, 'POST /v1/machines/read-batch', {
@@ -249,7 +255,11 @@ describe('MachineProvisionerPicker open cost contracts', () => {
     try {
       await waitForHomeGovernance(() => {
         const cards = screen.tree.findAll((node) => Array.isArray(node.props.cards)).flatMap((node) => node.props.cards);
-        expect(cards.some((c) => c.id === buildQualifiedPluginContributionKey({ pluginId: vercelManifest.id, localId: vercelDescriptor.id }))).toBe(true);
+        const cardsById = new Map(cards.map(card => [card.id, card]));
+        for (const offer of controllerProvisioners) {
+          expect(cardsById.get(buildQualifiedPluginContributionKey(offer.contribution))?.needsSetup).toBeUndefined();
+          expect(cardsById.has(buildQualifiedPluginContributionKey(offer.contribution))).toBe(true);
+        }
       });
       await new Promise((resolve) => setTimeout(resolve, 150));
 
@@ -257,6 +267,12 @@ describe('MachineProvisionerPicker open cost contracts', () => {
       expect(sectionsRead.has('resourcesById')).toBe(false);
       expect(sectionsRead.has('familiesById.connectedAccounts')).toBe(false);
       expect(harness.requestsFor('/v1/actions/machines.provisioners.list')).toHaveLength(1);
+      expect(harness.requestsFor('/v1/actions/machines.provisioners.check')).toHaveLength(1);
+      expect(harness.requestsFor('/v1/actions/machines.provisioners.check/execution-authorization')).toHaveLength(1);
+      const projectionReads = boundary.rpc.mock.calls.flatMap(([request]) =>
+        request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+          ? [request.payload.sectionRead ? 'section' : 'manifest'] : []);
+      expect(projectionReads).toEqual(['manifest', 'section', 'section']);
       // Vercel is already answered by controller, Lima is unconditionally controller-local: zero bundled declaration loads!
       expect(loadVercelSpy).not.toHaveBeenCalled();
       expect(loadLimaSpy).not.toHaveBeenCalled();

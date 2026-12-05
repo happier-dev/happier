@@ -130,5 +130,12 @@ export function createManagedProvisionerClient(scope: ServerAccountScope, homeId
             aborted: () => ({ kind: 'failed', code: 'aborted' }), ...(options?.signal ? { signal: options.signal } : {}),
         });
     }
-    return Object.freeze({ execute, read });
+    async function readCheck(input: Extract<ManagedMachineActionInputV1<'machines.provisioners.check'>, { contribution: unknown }>,
+        options?: MachinePresetCollectionOptions<ManagedMachineActionOutputV1<'machines.provisioners.check'>>,
+    ): Promise<ManagedProvisionerReadResult<MachineProvisionerCheckResultV1>> {
+        const result = await read('machines.provisioners.check', input, options);
+        if (result.kind === 'failed') return result;
+        return 'checks' in result.value ? { kind: 'failed', code: 'invalid_action_output' } : { kind: 'succeeded', value: result.value };
+    }
+    return Object.freeze({ execute, read, readCheck });
 }

@@ -17,6 +17,7 @@ import { PluginLocalizedStringV2Schema } from '../../plugins/contributions/publi
 import { MachineProvisionersListResultV1Schema, MachineProvisionerCheckResultV1Schema, MachineProvisionerOptionsResultV1Schema, MachineProvisionerContributionV1Schema, MachineProvisionerResizeResultV1Schema } from '../../plugins/contributions/machineProvisioners.js';
 import * as actionOperations from '../../actions/operations/v1.js';
 import { ActionOperationIdentifierV1Schema } from '../../actions/operations/identifierV1.js';
+import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
 import { BugReportMachineDiagnosticsSnapshotSchema } from '../../bugs/reports/machineDiagnostics.js';
 import { SharedSavedSecretCreateInputV1Schema } from '../../account/settings/savedSecretResourceActionsV1.js';
 import { MachineRetentionPolicyV1Schema } from '../../account/settings/machineRetentionDefaultsV1.js';
@@ -843,12 +844,25 @@ export const ManagedBootstrapCredentialCreateV1Schema = lazyZodSchema(() => z.st
 export const ProvisionersListInputV1Schema = lazyZodSchema(() => z.strictObject({ homeId: id(), controller: mini.optional(ManagedControllerV1Schema),
   contribution: mini.optional(asProtocolZod(PluginContributionIdentityV1Schema)) }));
 export const ProvisionerProbeInputV1Schema = lazyZodSchema(() => z.strictObject({ homeId: id(), controller: z.optional(ManagedControllerV1Schema), contribution: asProtocolZod(PluginContributionIdentityV1Schema), credentials: mini.optional(ManagedCredentialSelectionsV1Schema), selectors: mini.optional(PluginJsonValueV2Schema) }));
+export const ProvisionersCheckBatchInputV1Schema = lazyZodSchema(() => z.strictObject({
+  homeId: id(),
+  controller: ManagedControllerV1Schema,
+  contributions: z.array(asProtocolZod(PluginContributionIdentityV1Schema)).check(z.minLength(1)),
+}));
+const ProvisionerCheckActionInputV1Schema = lazyZodSchema(() => z.union([ProvisionerProbeInputV1Schema, ProvisionersCheckBatchInputV1Schema]));
+const ProvisionerCheckActionOutputV1Schema = lazyZodSchema(() => z.union([
+  MachineProvisionerCheckResultV1Schema,
+  z.strictObject({ checks: z.array(z.union([
+    z.strictObject({ ok: z.literal(true), result: MachineProvisionerCheckResultV1Schema }),
+    ActionExecuteFailureSchema,
+  ])) }),
+]));
 export const ProvisionerOptionsInputV1Schema = lazyZodSchema(() => z.strictObject({ homeId: id(), controller: z.optional(ManagedControllerV1Schema), contribution: asProtocolZod(PluginContributionIdentityV1Schema), credentials: mini.optional(ManagedCredentialSelectionsV1Schema), selectors: PluginJsonValueV2Schema }));
 
 export const ManagedMachineActionInputSchemasV1 = {
 
   'machines.provisioners.list': ProvisionersListInputV1Schema,
-  'machines.provisioners.check': ProvisionerProbeInputV1Schema,
+  'machines.provisioners.check': ProvisionerCheckActionInputV1Schema,
   'machines.provisioners.options': ProvisionerOptionsInputV1Schema,
   'machines.managed.acquire': ManagedAcquireInputV1Schema,
   'machines.managed.credentials.install': lazyZodSchema(() => ManagedCredentialInstallInputV1Schema),
@@ -876,7 +890,7 @@ export const ManagedMachineActionInputSchemasV1 = {
 } as const;
 export const ManagedMachineActionOutputSchemasV1: {
   readonly 'machines.provisioners.list': z.ZodMiniLazy<typeof MachineProvisionersListResultV1Schema>;
-  readonly 'machines.provisioners.check': z.ZodMiniLazy<typeof MachineProvisionerCheckResultV1Schema>;
+  readonly 'machines.provisioners.check': z.ZodMiniLazy<typeof ProvisionerCheckActionOutputV1Schema>;
   readonly 'machines.provisioners.options': z.ZodMiniLazy<typeof MachineProvisionerOptionsResultV1Schema>;
   readonly 'machines.managed.acquire': typeof ManagedAcceptedV1Schema;
   readonly 'machines.managed.credentials.install': typeof ManagedCredentialDeliveryResultV1Schema;
@@ -904,7 +918,7 @@ export const ManagedMachineActionOutputSchemasV1: {
 } = {
 
   'machines.provisioners.list': lazyZodSchema(() => z.lazy(() => MachineProvisionersListResultV1Schema)),
-  'machines.provisioners.check': lazyZodSchema(() => z.lazy(() => MachineProvisionerCheckResultV1Schema)),
+  'machines.provisioners.check': lazyZodSchema(() => z.lazy(() => ProvisionerCheckActionOutputV1Schema)),
   'machines.provisioners.options': lazyZodSchema(() => z.lazy(() => MachineProvisionerOptionsResultV1Schema)),
   'machines.managed.acquire': ManagedAcceptedV1Schema,
   'machines.managed.credentials.install': lazyZodSchema(() => ManagedCredentialDeliveryResultV1Schema),
