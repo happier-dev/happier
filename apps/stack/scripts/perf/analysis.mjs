@@ -39,6 +39,8 @@ export function networkRouteClass(endpoint, method = 'GET') {
       'access-context', 'query', 'responsibility', 'read-batch'].includes(segment)) return 'session-fixed-route';
     return method === 'GET' ? 'session-exact' : 'other';
   }
+  if (method === 'GET' && path === '/v1/machines') return 'machine-list';
+  if (method === 'GET' && path === '/v1/artifacts') return 'artifact-list';
   if (method === 'GET' && /^\/v1\/machines\/[^/]+$/.test(path)) return 'machine-exact';
   return 'other';
 }

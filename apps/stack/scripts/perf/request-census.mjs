@@ -13,8 +13,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { deflateRawSync } from 'node:zlib';
 import { networkRouteClass, safeUrl, socketFrameClassification } from './analysis.mjs';
 
-// Route classes whose response is a full list or snapshot rather than a row or delta.
-export const SNAPSHOT_ROUTE_CLASSES = Object.freeze(['session-read-batch', 'session-list', 'organization-full']);
+// Route classes that materialize collections, including paged reads.
+export const SNAPSHOT_ROUTE_CLASSES = Object.freeze(['session-read-batch', 'session-list', 'organization-full', 'machine-list', 'artifact-list']);
 const TOTALS = ['requests', 'socketEvents', 'snapshotReads', 'commits', 'renders'];
 const RESPONSE_BYTE_FIELDS = { httpEncoded: 'encoded', httpDecoded: 'decoded' };
 
@@ -52,7 +52,7 @@ export function summarizeCensusFlow({ requests = [], frames = [], probe = null, 
     assets: assets.length, assetsCached: 0, assetEncoded: 0, assetDecoded: 0, wsUp: 0, wsDown: 0, wsFramesUp: 0, wsFramesDown: 0, wsDownMaxFrame: 0, wsDownFramesOver1KiB: 0,
     repeatedResponses: 0, repeatedEncoded: 0 };
   const seenBodies = new Set();
-  let snapshotReads = 0, socketEvents = 0;
+  let snapshotReads = 0, socketEvents = 0, firstSocketEventAt = Infinity;
   for (const request of requests) {
     const key = censusRouteKey(request.method, request.url);
     routes[key] = (routes[key] ?? 0) + 1;
@@ -69,7 +69,7 @@ export function summarizeCensusFlow({ requests = [], frames = [], probe = null, 
       const bodyKey = `${key} ${request.bodyHash}`;
       if (seenBodies.has(bodyKey)) { bytes.repeatedResponses++; bytes.repeatedEncoded += request.encodedBytes ?? 0; } else seenBodies.add(bodyKey);
     }
-    const routeClass = networkRouteClass(new URL(safeUrl(request.url), 'http://relative.invalid').pathname, request.method);
+    const routeClass = networkRouteClass(request.url, request.method);
     routeClasses[routeClass] = (routeClasses[routeClass] ?? 0) + 1;
     if (SNAPSHOT_ROUTE_CLASSES.includes(routeClass)) snapshotReads++;
   }
@@ -90,6 +90,9 @@ export function summarizeCensusFlow({ requests = [], frames = [], probe = null, 
     const row = socketFrameClassification(frame.payload ?? '', frame.opcode ?? 1);
     if (row.kind !== 'event') continue;
     socketEvents++;
+    if (frame.direction === 'received' && Number.isFinite(frame.timestamp)) {
+      firstSocketEventAt = Math.min(firstSocketEventAt, frame.timestamp);
+    }
     const key = `${frame.direction} ${row.event}/${row.type}`;
     socket[key] = (socket[key] ?? 0) + 1;
     socketBytes[key] = (socketBytes[key] ?? 0) + size;
@@ -101,7 +104,29 @@ export function summarizeCensusFlow({ requests = [], frames = [], probe = null, 
       for (const kind of accountChangeKinds(frame.payload)) wakeKinds[kind] = (wakeKinds[kind] ?? 0) + 1;
     }
   }
-  return { requests: requests.length, socketEvents, snapshotReads, routes, routeClasses, socket, wakeKinds, bytes, routeBytes, socketBytes, ...(Object.keys(routeFields).length ? { routeFields } : {}), ...(Object.keys(socketFields).length ? { socketFields } : {}), ...summarizeProbe(probe) };
+  const repeatReadsAfterSocket = repeatedReadsAfter(requests, firstSocketEventAt);
+  return { requests: requests.length, socketEvents, snapshotReads, routes, routeClasses, socket, wakeKinds, bytes, routeBytes, socketBytes, repeatReadsAfterSocket, ...(Object.keys(routeFields).length ? { routeFields } : {}), ...(Object.keys(socketFields).length ? { socketFields } : {}), ...summarizeProbe(probe) };
+}
+
+// Three identical reads after a socket event surface a poll candidate. Timing alone
+// cannot establish the triggering callback. Exact URLs and digests stay in memory.
+function repeatedReadsAfter(requests, firstSocketEventAt) {
+  const routes = {};
+  if (!Number.isFinite(firstSocketEventAt)) return routes;
+  const repeated = new Map();
+  for (const request of requests) {
+    if (request.method !== 'GET' || !request.bodyHash || !(request.timestamp > firstSocketEventAt)) continue;
+    const key = JSON.stringify([request.url, request.bodyHash]);
+    const entry = repeated.get(key) ?? { url: request.url, count: 0 };
+    entry.count++;
+    repeated.set(key, entry);
+  }
+  for (const { url, count } of repeated.values()) {
+    if (count < 3) continue;
+    const key = censusRouteKey('GET', url);
+    routes[key] = (routes[key] ?? 0) + count;
+  }
+  return routes;
 }
 
 // What permessage-deflate would put on the wire for the received text frames:
@@ -267,7 +292,7 @@ function recorder(cdp, serverOrigin, { shapes = false } = {}) {
     if (!window || url.startsWith('data:') || url.startsWith('blob:')) return;
     const kind = method === 'OPTIONS' || event.type === 'Preflight' ? 'preflight' : isServer(url) ? 'request' : 'asset';
     if (kind !== 'asset') lastRequestAt = Date.now();
-    const row = { method, url, requestBytes: postData ? Buffer.byteLength(postData) : 0, encodedBytes: 0, decodedBytes: 0, cached: false };
+    const row = { method, url, timestamp: event.timestamp, requestBytes: postData ? Buffer.byteLength(postData) : 0, encodedBytes: 0, decodedBytes: 0, cached: false };
     inflight.set(event.requestId, { kind, row, window });
     window[kind === 'request' ? 'requests' : kind === 'preflight' ? 'preflights' : 'assets'].push(row);
   });
@@ -295,7 +320,7 @@ function recorder(cdp, serverOrigin, { shapes = false } = {}) {
   for (const [method, direction] of [['Network.webSocketFrameReceived', 'received'], ['Network.webSocketFrameSent', 'sent']]) {
     cdp.on(method, event => {
       if (!window) return;
-      const frame = { direction, opcode: event.response.opcode, payload: event.response.payloadData };
+      const frame = { direction, timestamp: event.timestamp, opcode: event.response.opcode, payload: event.response.payloadData };
       if (shapes && frame.opcode === 1 && frame.payload.length >= 512) {
         try { frame.fieldWeights = jsonFieldWeights(JSON.parse(frame.payload.slice(frame.payload.indexOf('[')))[1]); } catch {}
       }
@@ -377,6 +402,9 @@ async function runLive(options) {
       if (await evaluate(cdp, 'document.visibilityState') !== 'visible') throw new Error('page was hidden during the flow');
       flows[flow] = { status: 'ok', ...(await rec.stop()), ...detail };
       console.log(`requests ${flows[flow].requests}, socket events ${flows[flow].socketEvents}, snapshot reads ${flows[flow].snapshotReads}, commits ${flows[flow].commits}, renders ${flows[flow].renders}, blocked ${flows[flow].blockedMs} ms`);
+      for (const [route, count] of Object.entries(flows[flow].repeatReadsAfterSocket)) {
+        console.log(`  Repeated after socket event: ${route} ×${count}`);
+      }
     } catch (error) {
       const partial = await rec.stop().catch(() => ({}));
       flows[flow] = { status: 'failed', reason: String(error.message).slice(0, 120), ...partial };
@@ -504,7 +532,7 @@ async function runLive(options) {
 }
 
 export function formatCensusTable(run) {
-  const lines = ['| flow | requests | socket events | full snapshot reads | commits | renders | blocked ms | top routes | socket events by type | account-change kinds | top renders |', '|---|---:|---:|---:|---:|---:|---:|---|---|---|---|'];
+  const lines = ['| flow | requests | socket events | list/snapshot reads | commits | renders | blocked ms | top routes | socket events by type | account-change kinds | top renders |', '|---|---:|---:|---:|---:|---:|---:|---|---|---|---|'];
   const top = (map, n = 6) => Object.entries(map ?? {}).sort((a, b) => b[1] - a[1]).slice(0, n).map(([k, v]) => `${k} ×${v}`).join('; ');
   for (const [flow, row] of Object.entries(run.flows)) {
     if (row.status !== 'ok') { lines.push(`| ${flow} | ${row.status} | | | | | | ${row.reason ?? ''} | | | |`); continue; }

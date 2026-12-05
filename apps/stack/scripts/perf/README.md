@@ -570,9 +570,15 @@ attaches to a QA browser you already started with `dev-targets browser start`
 (through `cdp.mjs`), drives one fixed sequence and counts, per flow, server
 requests by route (`METHOD /path` with ids as `:id`), socket events by
 `direction event/type` (this directory's `socketFrameClassification`, plus the
-change kinds of `account-change` wakes), and full snapshot reads (route classes
-`session-read-batch`, `session-list`, `organization-full` from
-`networkRouteClass`). No headers, bodies, query values or text are saved.
+change kinds of `account-change` wakes), and list or snapshot reads. The
+`snapshotReads` total includes Session batches and lists, full organization
+reads, Machine lists and Artifact lists. Scoped organization reads are
+separate. Re-measure budgets that predate this classification on the same
+workload before comparing that total. The census covers browser traffic.
+It reports a possible poll when three GETs for the same URL return the same
+body after an incoming socket event in one flow. The report shows only the
+sanitized route and count. Event ordering leaves the initiating callback
+unknown. No headers, bodies, query values or text are saved.
 It also installs this directory's PERF probe (`browser-probe.js`, counts mode)
 on every document, so each flow records React `commits` and `renders` (budgeted
 totals), long-task `blockedMs` and the most-rendered components; `--attribution`

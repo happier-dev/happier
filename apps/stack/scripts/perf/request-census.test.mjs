@@ -26,6 +26,22 @@ test('a flow counts requests by route, socket events by type and full snapshot r
   assert.equal(censusRouteKey('GET', 'http://s.test/v1/features?x=1'), 'GET /v1/features');
 });
 
+test('full Machine and Artifact reads count as snapshots, and scoped organization reads do not', () => {
+  const flow = summarizeCensusFlow({ requests: [
+    { method: 'GET', url: '/v1/machines' },
+    { method: 'GET', url: '/v1/machines/example' },
+    { method: 'GET', url: '/v1/artifacts' },
+    { method: 'POST', url: '/v1/artifacts' },
+    { method: 'GET', url: '/v2/session-organization?includeFolders=false' },
+    { method: 'GET', url: '/v2/session-organization' },
+  ] });
+  assert.equal(flow.snapshotReads, 3);
+  assert.deepEqual(flow.routeClasses, {
+    'machine-list': 1, 'machine-exact': 1, 'artifact-list': 1, other: 1,
+    'organization-scoped': 1, 'organization-full': 1,
+  });
+});
+
 test('any count above its budget fails, including a route the budget never saw', () => {
   const ok = { status: 'ok', requests: 3, socketEvents: 1, snapshotReads: 1, routes: { 'GET /v2/changes': 2, 'POST /v2/sessions/read-batch': 1 }, socket: { 'received update/new-message': 1 } };
   const budgets = budgetsFromRuns([{ flows: { turn: ok } }], 'bed');
@@ -87,6 +103,20 @@ test('a flow sums bytes up and down per route, preflights, cached assets, socket
   assert.equal(flow.bytes.repeatedEncoded, 900);
   assert.deepEqual(flow.routeBytes['GET /v2/changes'], { count: 2, up: 0, encoded: 1800, decoded: 8000 });
   assert.equal(flow.socketBytes['received update/new-message'], frame('new-message').payload.length);
+});
+
+test('reports repeated GETs of the same response only after an observed socket event', () => {
+  const reads = [1, 3, 4, 5].map(timestamp => ({
+    method: 'GET', url: '/v2/changes?after=PRIVATE', bodyHash: 'response', timestamp,
+  }));
+  const changed = { ...reads[3], bodyHash: 'different' };
+  const paged = { ...reads[3], url: '/v2/changes?after=OTHER' };
+  const inbound = { ...frame('account-change'), timestamp: 2 };
+  assert.deepEqual(summarizeCensusFlow({ requests: reads, frames: [inbound] }).repeatReadsAfterSocket, {
+    'GET /v2/changes': 3,
+  });
+  assert.deepEqual(summarizeCensusFlow({ requests: reads, frames: [{ ...inbound, timestamp: 5 }] }).repeatReadsAfterSocket, {});
+  assert.deepEqual(summarizeCensusFlow({ requests: [...reads.slice(0, 3), changed, paged], frames: [inbound] }).repeatReadsAfterSocket, {});
 });
 
 test('received socket frames above 1 KiB get a permessage-deflate estimate, smaller with a shared context', () => {
