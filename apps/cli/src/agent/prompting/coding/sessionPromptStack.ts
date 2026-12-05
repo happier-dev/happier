@@ -78,6 +78,7 @@ export type SessionPromptStackInput = Readonly<{
   projectPreparation?: SessionProjectPromptStackPreparation;
   /** Already-admitted context; explicit [] withholds private Project inference. */
   projectEntries?: readonly PromptStackEntryV1[];
+  admittedProjectKey?: string | null;
   /** One Session uses the Design context it prepared at start. */
   projectDesignPrompt?: string | null;
   includeProjectDesign?: boolean;
@@ -206,7 +207,7 @@ export async function prepareSessionPromptStackInputs(input: SessionPromptStackI
     if (!input.credentials && (workspaceId !== undefined || projectId !== undefined)) return unavailable(undefined, 'project_association');
     const projectInput = {
       metadata, signal: input.signal, machineId: input.machineId, directory: input.directory, serverId,
-      operationContext: input.operationContext,
+      operationContext: input.operationContext, admittedProjectKey: input.admittedProjectKey,
     };
     const projectResolution = input.projectEntries === undefined && input.credentials
       ? await (input.projectPreparation

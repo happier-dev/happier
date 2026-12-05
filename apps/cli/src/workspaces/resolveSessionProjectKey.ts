@@ -1,5 +1,5 @@
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { projectWorkspaceRefV1, resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
 import { readProjectAccountRows, type ProjectAccountRowsReadInput, type ProjectAccountRowsSelection } from './projectAccountRows';
@@ -11,6 +11,8 @@ import { classifyHomeReadPreparationError } from '@/agent/prompts/library/homeRe
 export type SessionProjectPromptStackInput = Readonly<{
   credentials: StoredCredentials; metadata: unknown; signal?: AbortSignal; machineId: string; directory?: string; serverId?: string;
   operationContext?: SavedSecretOperationContextV1;
+  /** Home's accepted Session association. Undefined still needs classification. */
+  admittedProjectKey?: string | null;
 }>;
 export type SessionProjectKeyResolution = Readonly<{ kind: 'none' }>
   | Readonly<{ kind: 'resolved'; projectKey: string; workspaceRef: WorkspaceRefV1 }>
@@ -37,6 +39,7 @@ export async function readSessionProjectAccountRows(input: SessionProjectPromptS
 export async function resolveSessionProjectKey(input: SessionProjectPromptStackInput,
   readRows: SessionProjectAccountRowsReader = readProjectAccountRows): Promise<SessionProjectKeyResolution> {
   input.signal?.throwIfAborted();
+  if (input.admittedProjectKey === null) return { kind: 'none' };
   const pending = { kind: 'pending', reason: 'project_association_unavailable' } as const;
   const serverId = input.serverId ?? input.credentials.requesterSessionCredentialScope?.serverId ?? configuration.activeServerId;
   const metadata = input.metadata && typeof input.metadata === 'object' && !Array.isArray(input.metadata)
@@ -46,9 +49,15 @@ export async function resolveSessionProjectKey(input: SessionProjectPromptStackI
   if ((typeof directory !== 'string' || !directory.trim())
     && resolveSessionProjectKeyV1(metadata, serverId, []).kind === 'none') return { kind: 'none' };
   const homeId = await resolveServerProfileHomeIdentityId(serverId) ?? serverId;
+  const admittedProjectKey = input.admittedProjectKey;
+  const workspaceId = metadata && Reflect.get(metadata, 'workspaceId');
+  const checkoutSelection = admittedProjectKey && typeof workspaceId === 'string' && workspaceId.trim()
+    ? { key: { kind: 'workspace-ref', serverId: homeId, id: workspaceId } } as const
+    : null;
   let snapshot: Awaited<ReturnType<typeof readProjectAccountRows>>;
   try {
-    snapshot = await readSessionProjectAccountRows(input, { kinds: ['workspace-ref'], serverId: homeId }, readRows);
+    snapshot = await readSessionProjectAccountRows(input,
+      checkoutSelection ?? { kinds: ['workspace-ref'], serverId: homeId }, readRows);
   }
   catch (error) {
     input.signal?.throwIfAborted();
@@ -59,9 +68,16 @@ export async function resolveSessionProjectKey(input: SessionProjectPromptStackI
     return pending;
   }
   input.signal?.throwIfAborted();
+  if (checkoutSelection) {
+    const ref = snapshot.workspaceRefs.find(candidate => candidate.id === checkoutSelection.key.id
+      && candidate.serverId === homeId && projectWorkspaceRefV1(candidate).projectKey === admittedProjectKey);
+    if (ref && admittedProjectKey) return { kind: 'resolved', projectKey: admittedProjectKey, workspaceRef: ref };
+    return pending;
+  }
   const resolved = resolveSessionProjectKeyV1(metadata, homeId, snapshot.workspaceRefs);
   if (resolved.kind === 'none') return resolved;
-  if (resolved.kind !== 'resolved' || !resolved.ref) return pending;
+  if (resolved.kind !== 'resolved' || !resolved.ref
+    || (admittedProjectKey !== undefined && resolved.projectKey.projectKey !== admittedProjectKey)) return pending;
   const project = resolved.projectKey;
   return { kind: 'resolved', projectKey: project.projectKey, workspaceRef: resolved.ref };
 }

@@ -156,6 +156,27 @@ describe('commitDaemonLaunchSession', () => {
     expect(network.fetchAccountEncryptionCurrentness).not.toHaveBeenCalled();
   });
 
+  it('persists the selected permission intent in the initial Session row', async () => {
+    const getOrCreateSession = vi.fn(async (request: { metadata: Record<string, unknown> }) => ({
+      id: 'birth-permissions',
+      sessionCreationOutcome: { disposition: 'created' as const, organizationPlacement: { folderId: null, tagIds: [] } },
+      launchWitness: {
+        accountEncryptionMode: 'plain' as const,
+        rawSession: plainSessionRow('birth-permissions', request.metadata),
+      },
+    }));
+    const result = await commitDaemonLaunchSession({
+      api: { getOrCreateSession } as never, credentials, directory: '/repo', accountSettings: {},
+      options: { directory: '/repo', permissionMode: 'read-only', permissionModeUpdatedAt: 123 },
+    });
+
+    expect(result).toMatchObject({ ok: true, session: { created: true } });
+    expect(getOrCreateSession.mock.calls[0]?.[0].metadata).toMatchObject({
+      permissionMode: 'read-only',
+      permissionModeUpdatedAt: 123,
+    });
+  });
+
   it('commits a brokered Provider-model slot and carries only the Home witness through attach', async () => {
     const binding = { v: 1 as const, slot: { kind: 'provider_model' as const }, resourceId: 'accepted-resource',
       expectedResourceRevision: 3, deliveryMode: 'brokered' as const, teamId: 'team-1' };

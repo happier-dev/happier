@@ -1,3 +1,4 @@
+import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, SessionOwnerMetadataEnvelopeV1Schema, SessionSharedMetadataV1Schema, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
@@ -154,6 +155,7 @@ function tryReadExistingSessionAgentState(params: Readonly<{
 function buildAttachSnapshot(params: Readonly<{
   rawSession: Readonly<{
     projectKey?: string | null;
+    projectKeyNone?: true;
     acceptedTeamCredentialBinding?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialBindingIntentV1 | null;
     manager?: SessionManagerV1;
     origin?: SessionAwarenessOriginV1;
@@ -183,11 +185,12 @@ function buildAttachSnapshot(params: Readonly<{
   });
   if (agentState === undefined) return undefined;
   const pendingExecutionRunIds = readPendingExecutionRunIds(params.rawSession);
+  const projectKey = readSessionProjectKeyProjection(params.rawSession);
 
   return {
     ...(params.rawSession.acceptedTeamCredentialBinding !== undefined
       ? { acceptedTeamCredentialBinding: params.rawSession.acceptedTeamCredentialBinding } : {}),
-    ...(params.rawSession.projectKey !== undefined ? { projectKey: params.rawSession.projectKey } : {}),
+    ...(projectKey !== undefined ? { projectKey } : {}),
     ...(params.rawSession.manager ? { manager: params.rawSession.manager } : {}),
     ...(params.rawSession.origin ? { origin: params.rawSession.origin } : {}),
     metadata: params.metadataRecord as Metadata,

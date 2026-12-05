@@ -1,3 +1,4 @@
+import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { requestOriginHeaders } from './client/requestOrigin';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
@@ -858,6 +859,7 @@ export class ApiClient {
           };
         };
 
+        const projectKey = readSessionProjectKeyProjection(raw);
         if (sessionEncryptionMode === 'plain') {
           const decodedMetadata = JSON.parse(String(raw.metadata ?? 'null'));
           const { metadata: runtimeMetadata, ownerMetadata } = resolveReturnedMetadata(decodedMetadata);
@@ -869,7 +871,7 @@ export class ApiClient {
           opts.signal?.throwIfAborted();
           return {
             id: raw.id,
-            ...(raw.projectKey !== undefined ? { projectKey: raw.projectKey } : {}),
+            ...(projectKey !== undefined ? { projectKey } : {}),
             seq: raw.seq,
             ...(raw.archivedAt === undefined ? {} : { archivedAt: raw.archivedAt }),
             workDepth: typeof raw.workDepth === 'number' ? raw.workDepth : 0,
@@ -932,7 +934,7 @@ export class ApiClient {
 
         return {
           id: raw.id,
-          ...(raw.projectKey !== undefined ? { projectKey: raw.projectKey } : {}),
+          ...(projectKey !== undefined ? { projectKey } : {}),
           seq: raw.seq,
           ...(raw.archivedAt === undefined ? {} : { archivedAt: raw.archivedAt }),
           workDepth: typeof raw.workDepth === 'number' ? raw.workDepth : 0,

@@ -9381,10 +9381,12 @@ describe('runHostSessionRuntime', () => {
     ).toHaveBeenCalledTimes(1);
   });
 
-  it('publishes initial active facts and runtime models in one publisher acquisition after durable custody', async () => {
+  it('publishes initial active facts, runtime models and modes in one publisher acquisition after durable custody', async () => {
     const harness = createHarness();
     const order: string[] = [];
-    let metadata: any = {
+    const controlPublications: Metadata[] = [];
+    let metadata: Metadata = {
+      ...harness.session.getMetadataSnapshot(),
       path: '/tmp/workspace',
       permissionMode: 'default',
     };
@@ -9403,6 +9405,14 @@ describe('runHostSessionRuntime', () => {
         return { dispose: () => undefined };
       },
     };
+    const modesSnapshot = { currentModeId: 'build', modes: [{ id: 'build', name: 'Build' }] };
+    harness.runtime.modes = {
+      read: () => modesSnapshot,
+      subscribe: (listener: (snapshot: typeof modesSnapshot) => void) => {
+        listener(modesSnapshot);
+        return { dispose: () => undefined };
+      },
+    };
     harness.session.getMetadataSnapshot = () => metadata;
     harness.session.updateMetadata.mockImplementation(async (update: unknown) => {
       const previous = metadata;
@@ -9414,6 +9424,10 @@ describe('runHostSessionRuntime', () => {
         && next.sessionModelsV1 !== undefined
       ) {
         order.push('models');
+      }
+      if (JSON.stringify(previous.sessionModelsV1) !== JSON.stringify(next.sessionModelsV1)
+        || JSON.stringify(previous.sessionModesV2) !== JSON.stringify(next.sessionModesV2)) {
+        controlPublications.push(next);
       }
       metadata = next;
     });
@@ -9433,6 +9447,11 @@ describe('runHostSessionRuntime', () => {
     });
     harness.deps.runSessionLoopLifecycleFn = async () => {
       order.push('loop');
+      expect(controlPublications.map(({ sessionModesV2, sessionModelsV1 }) => ({
+        mode: sessionModesV2?.currentModeId,
+        model: sessionModelsV1?.currentModelId,
+        activeModel: sessionModelsV1?.activeSelectionV1?.selection.modelId,
+      }))).toEqual([{ mode: 'build', model: 'current-model', activeModel: 'current-model' }]);
       expect(order).toEqual([
         'claim',
         'refresh',
@@ -9443,7 +9462,11 @@ describe('runHostSessionRuntime', () => {
     };
 
     await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
-    expect(harness.session.updateMetadataAsCurrentPublisher).toHaveBeenCalledTimes(1);
+    expect(metadata.sessionModesV2).toMatchObject({
+      agentId: 'qwen',
+      currentModeId: 'build',
+      availableModes: [{ id: 'build', name: 'Build' }],
+    });
     expect(metadata.sessionModelsV1).toMatchObject({
       agentId: 'qwen',
       availableModels: [{ id: 'current-model', name: 'Current model' }],

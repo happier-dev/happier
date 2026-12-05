@@ -404,6 +404,8 @@ export type CommittedLaunchMetadataOptionsV1 = Readonly<{
   initialSessionRolesV1?: SessionRolesV1;
   capabilitySelection?: SessionCapabilitySelectionV1;
   initialTitle?: string;
+  permissionMode?: SessionStateFieldWriteValue<'intent.permissionMode'>['permissionMode'];
+  permissionModeUpdatedAt?: number;
   modelSelection?: SessionModelSelection;
   teamCredentialBindings?: SessionTeamCredentialBindingIntentListV1;
   sessionConfigOptionOverrides?: AcpConfigOptionOverridesV1;
@@ -526,6 +528,9 @@ export function buildCommittedLaunchMetadata(input: Readonly<{
     const agentModeId = input.agentModeId?.trim();
     if (agentModeId) metadata = applyAcpSessionModeIntentSessionMetadata(metadata, {
         v: 1, modeId: agentModeId, updatedAt: input.agentModeUpdatedAt ?? Date.now(),
+    });
+    if (options.permissionMode) metadata = applyPermissionModeIntentSessionMetadata(metadata, {
+        v: 1, permissionMode: options.permissionMode, updatedAt: options.permissionModeUpdatedAt ?? Date.now(),
     });
     if (options.modelSelection) {
         const model = options.modelSelection;

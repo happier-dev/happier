@@ -124,7 +124,8 @@ export type SessionPromptPlanResolver = {
 /** One full-plan producer for native startup and immediately-before-dispatch revisions. */
 export function createSessionPromptPlanResolver(params: Readonly<{
   opts: HostSessionRuntimeRunOptions;
-  session: Pick<ApiSessionClient, 'sessionId' | 'getMetadataSnapshot' | 'enqueueSessionEventCommitted'>;
+  session: Pick<ApiSessionClient, 'sessionId' | 'getMetadataSnapshot' | 'enqueueSessionEventCommitted'>
+    & Partial<Pick<ApiSessionClient, 'getProjectKey'>>;
   agentId: string;
   /** The Session's own Agent facts; absent → the current catalog. */
   agentCatalog?: Parameters<typeof resolveAgentToolsDelivery>[1];
@@ -193,7 +194,9 @@ export function createSessionPromptPlanResolver(params: Readonly<{
     // transports. Join them before composition, retaining the final Account
     // fences rather than serializing these reads or reusing an older plan.
     const sessionMetadata = params.session.getMetadataSnapshot();
-    const shouldResolveComputeGuidance = toolDelivery !== 'unsupported' && isSessionHappierToolsEnabled(sessionMetadata);
+    const admittedProjectKey = params.session.getProjectKey?.();
+    const shouldResolveComputeGuidance = admittedProjectKey !== null
+      && toolDelivery !== 'unsupported' && isSessionHappierToolsEnabled(sessionMetadata);
     const knownMetadataWorkspaceId = typeof sessionMetadata?.workspaceId === 'string' && sessionMetadata.workspaceId.trim().length > 0
       ? sessionMetadata.workspaceId.trim()
       : null;
@@ -223,7 +226,7 @@ export function createSessionPromptPlanResolver(params: Readonly<{
         const prepared = await prepareSessionPromptStackInputs({
           credentials: params.opts.credentials, metadata: sessionMetadata, sessionId: params.session.sessionId,
           machineId: params.machineId, directory: params.directory, signal, serverId,
-          operationContext,
+          operationContext, admittedProjectKey,
           includeProjectDesign: true, projectDesignPrompt,
           accountContext: { ...accountContext, settings: params.opts.accountSettingsContext?.settings ?? null },
         });

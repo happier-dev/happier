@@ -198,6 +198,7 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
   }> | null;
   initialActiveSelection?: SessionActiveModelSelection | null;
   initialActiveTarget?: AuthorizedSessionModelTransitionTarget;
+  applyInitialMetadata?: (metadata: Metadata) => Metadata;
   readAppliedTeamCredentialModel?: () => TeamCredentialProviderModelSelectionV1 | null | undefined;
   readAppliedConnectedAccountSelection?: () => ConnectedAccountSessionModelRefV2 | null;
   session: ModelPublisherSession;
@@ -410,9 +411,8 @@ export function createSessionRuntimeModelsPublisher(params: Readonly<{
       }
       lastPublished = desired;
       await params.session.updateMetadataAsCurrentPublisher((metadata) => {
-        const current = startupTarget
-          ? applyStartupTargetFacts(metadata, startupTarget)
-          : metadata;
+        const withTarget = startupTarget ? applyStartupTargetFacts(metadata, startupTarget) : metadata;
+        const current = startupTarget && params.applyInitialMetadata ? params.applyInitialMetadata(withTarget) : withTarget;
         if (desired) return { ...current, sessionModelsV1: desired };
         const { sessionModelsV1: _removed, ...rest } = current;
         return rest;

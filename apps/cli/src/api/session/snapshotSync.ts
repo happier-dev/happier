@@ -1,3 +1,4 @@
+import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
 import type { AgentState, Metadata } from '../types';
 import type { StoredCredentials } from '@/persistence';
 import { decodeBase64, decrypt } from '../encryption';
@@ -144,7 +145,7 @@ export async function fetchSessionSnapshotUpdateFromServer(opts: {
         latestTurnStatusObservedAt?: number;
     } = {};
     if (raw.archivedAt !== undefined) out.archivedAt = raw.archivedAt;
-    out.projectKey = raw.projectKey;
+    out.projectKey = readSessionProjectKeyProjection(raw);
     out.organization = {
         ...(raw.manager ? { manager: raw.manager } : {}),
         ...(raw.origin ? { origin: raw.origin } : {}),

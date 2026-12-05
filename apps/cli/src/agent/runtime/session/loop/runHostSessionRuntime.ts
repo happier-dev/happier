@@ -226,7 +226,7 @@ import { createHostWorkerUpdatePublication } from '@/agent/runtime/session/conte
 import { resolveInitialHostSessionModelSelection } from '@/agent/runtime/session/loop/resolveInitialModelSelection';
 import { resolveModelSelectionSource } from '@/providers/sessions/resolveModelSelectionSource';
 import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
-import { createSessionRuntimeModesPublisher } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
+import { applySessionRuntimeModes, createSessionRuntimeModesPublisher } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
 import type { RuntimeTurnOperations } from '@/agent/runtime/turns/runtimeTurnOperations';
 import type { HostCurrentSessionPresentationService } from '@/agent/runtime/state/currentSessionUiTypes';
 import { createCurrentSessionPresentationHost, type CurrentSessionPresentationHost } from '@/session/presentation/currentSessionPresentationService';
@@ -3905,6 +3905,10 @@ async function runHostedSessionRuntime(
             )
               ? latestExactActiveSelectionFact
               : null;
+        const initialModes = runtimeModesPublisher ? undefined : hookRuntime.modes?.read();
+        const applyInitialMetadata = (metadata: Metadata): Metadata => initialModes
+          ? applySessionRuntimeModes(metadata, config.policyAgentId, initialModes)
+          : metadata;
         if (!runtimeModelsPublisher && hookRuntime.models) {
           runtimeModelsPublisher = createSessionRuntimeModelsPublisher({
             agentId: config.policyAgentId,
@@ -3912,6 +3916,7 @@ async function runHostedSessionRuntime(
             runnerProcessIdentity,
             initialActiveSelection: activeSelection,
             initialActiveTarget: activeTarget,
+            applyInitialMetadata,
             readAppliedConnectedAccountSelection: () => modelTransitionCoordinator!.readActiveTarget().connectedAccountSelection ?? null,
             ...(hookRuntime.readAppliedTeamCredentialModel
               ? { readAppliedTeamCredentialModel: hookRuntime.readAppliedTeamCredentialModel.bind(hookRuntime) }
@@ -3922,7 +3927,7 @@ async function runHostedSessionRuntime(
         } else {
           await traceStartupAuthority('active_model_facts', claimedSession,
             () => claimedSession.updateMetadataAsCurrentPublisher((current) =>
-              applyActiveModelFacts(current, activeTarget, policyAgentId, activeSelection)));
+              applyInitialMetadata(applyActiveModelFacts(current, activeTarget, policyAgentId, activeSelection))));
         }
         if (runtimeModelsPublisher) {
           const publisher = runtimeModelsPublisher;

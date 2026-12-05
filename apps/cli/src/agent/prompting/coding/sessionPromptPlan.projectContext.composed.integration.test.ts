@@ -49,6 +49,7 @@ let projectDesignReadable: boolean;
 let retainedDesign: ReturnType<typeof storedDocument> | undefined;
 let admittedRoute: string;
 let catalogReads: number;
+let projectRowRequests: string[];
 let catalogReadAvailable: boolean;
 let beforeCatalogResponse: (() => Promise<void>) | undefined;
 let selectedProfileId: string | null;
@@ -103,6 +104,7 @@ beforeEach(async () => {
   projectDesignReadable = true;
   retainedDesign = undefined;
   catalogReads = 0;
+  projectRowRequests = [];
   catalogReadAvailable = false;
   beforeCatalogResponse = undefined;
   selectedProfileId = 'focused';
@@ -140,6 +142,7 @@ beforeEach(async () => {
     if (request.headers.authorization !== `Bearer ${credentials.token}`) { status = 401; data = { error: 'wrong_account' }; }
     else if (path === '/v1/account/encryption') data = { mode: 'plain', updatedAt: 1 };
     else if (path === '/v1/account/project-rows/list' || path === '/v1/account/project-rows/read') {
+      projectRowRequests.push(path);
       let body = '';
       for await (const chunk of request) body += String(chunk);
       data = projectAccountRowsReadHttpResponse(rows, path, JSON.parse(body)).data;
@@ -226,7 +229,7 @@ afterEach(async () => {
 
 async function resolver(withAccount: boolean, withProject: boolean, worker = false,
   operationContext?: SavedSecretOperationContextV1, observeAccountLibrary = true, rawAccountSettings: Record<string, unknown> = {},
-  profileTitleUpdates?: 'disabled', promptBridge = daemonBridge) {
+  profileTitleUpdates?: 'disabled', promptBridge = daemonBridge, admittedProjectKey?: string | null) {
   const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
   const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
   const settings = accountSettingsParse(rawAccountSettings);
@@ -253,6 +256,7 @@ async function resolver(withAccount: boolean, withProject: boolean, worker = fal
     session: { sessionId: 'context-session', enqueueSessionEventCommitted: async event => {
       notices.push(event); return { persisted: true, delivered: false };
     },
+      getProjectKey: () => admittedProjectKey,
       getMetadataSnapshot: () => createTestMetadata({
       path: withProject ? '/tmp/project' : '/tmp/unassociated',
       ...(withAccount && selectedProfileId ? { profileId: worker ? 'worker-profile' : selectedProfileId } : {}),
@@ -277,6 +281,22 @@ it('prepares Account → Profile → current Source Project → Session before R
   expect(positions.every(position => position >= 0)).toBe(true);
   expect(positions).toEqual([...positions].sort((left, right) => left - right));
   expect(text).not.toContain('CONTEXT_PERSONAL');
+});
+
+it('uses the admitted unassociated Session on a plain reply without reading Project rows', async () => {
+  const prepare = await resolver(true, false, false, undefined, true, {}, undefined, daemonBridge, null);
+  const text = await prepare({ baseOverride: 'CONTEXT_BASE' });
+  expect(text).toContain('CONTEXT_SESSION');
+  expect(text).not.toContain('CONTEXT_SOURCE');
+  expect(projectRowRequests).toEqual([]);
+});
+
+it('uses the admitted Project checkout without listing every Project on a plain reply', async () => {
+  const prepare = await resolver(true, true, false, undefined, true, {}, undefined, daemonBridge, 'project');
+  const text = await prepare({ baseOverride: 'CONTEXT_BASE' });
+  expect(text).toContain('CONTEXT_SOURCE');
+  expect(text).toContain('CONTEXT_SESSION');
+  expect(projectRowRequests).toEqual(['/v1/account/project-rows/read']);
 });
 
 it('inherits the selected Design snapshot for the requester and keeps it through publication', async () => {
