@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { Script } from 'node:vm';
@@ -10,10 +11,22 @@ import { buildProductionProofPageBundle } from '../tools/iroh/buildProductionPro
 
 const scriptsDir = dirname(fileURLToPath(import.meta.url));
 const uiDir = resolve(scriptsDir, '..');
+const require = createRequire(import.meta.url);
 const runtimeControlSource = resolve(
   uiDir,
   'sources/components/settings/server/localControl/PersonalHomeRuntimeControlSection.tsx',
 );
+
+test('the web cli-common boundary refuses explicit Node imports even when a resolver supplies a file', () => {
+  const { createNodeBuiltinBoundary } = require('./metroNodeBuiltinBoundary.cjs');
+  const repoRoot = resolve(uiDir, '../..');
+  const check = createNodeBuiltinBoundary({ repoRoot, stubDirectory: join(uiDir, 'sources/platform/nodeShims') });
+  const context = { originModulePath: join(repoRoot, 'packages/cli-common/src/accountService/index.ts') };
+  const resolution = { type: 'sourceFile', filePath: join(repoRoot, 'node_modules/fs-polyfill/index.js') };
+  assert.throws(() => check(context, 'node:fs', 'web', resolution), { type: 'NotFoundError' });
+  assert.equal(check(context, 'fs', 'web', resolution), resolution);
+  assert.equal(check(context, 'node:fs', 'ios', resolution), resolution);
+});
 
 test('the web UI runtime-path helper stays on a browser-safe cli-common leaf graph', async () => {
   const source = readFileSync(runtimeControlSource, 'utf8');

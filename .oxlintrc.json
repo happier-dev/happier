@@ -30,6 +30,21 @@
   ],
   "overrides": [
     {
+      "files": [
+        "apps/cli/src/settings/**/*Store.ts",
+        "apps/cli/src/settings/secrets/hydrateSavedSecretCatalog.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": ["error", {
+          "patterns": [{
+            "regex": "(?:^|/)(?:accountEncryptionCurrentness|connectedServiceCredentialApi)(?:\\.[cm]?[jt]s)?$",
+            "importNames": ["fetchAccountEncryptionCurrentness", "fetchAccountEncryptionCurrentnessFromServer"],
+            "message": "Use readAccountEncryptionCurrentnessForRead for read-only access. Stores that also write or seal should use resolveCliAccountStorageContext with the appropriate usage."
+          }]
+        }]
+      }
+    },
+    {
       "files": ["apps/ui/**/*.{js,jsx,ts,tsx,mjs,cjs,mts,cts}"],
       "rules": {
         "no-restricted-imports": ["error", {

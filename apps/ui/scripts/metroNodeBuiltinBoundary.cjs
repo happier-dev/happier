@@ -16,16 +16,21 @@ function isWithin(root, filePath) {
 // evaluates as `undefined` only when the importing code runs ("Class extends value
 // undefined" on Send). Fail the graph at the import site instead, for every platform.
 function createNodeBuiltinBoundary({ repoRoot, stubDirectory }) {
+  const cliCommonRoot = path.join(repoRoot, "packages", "cli-common");
   const isStub = (resolution) => resolution?.type === "empty"
     || (resolution?.type === "sourceFile" && isWithin(stubDirectory, resolution.filePath));
   return function refuseStubbedFirstPartyNodeBuiltin(context, moduleName, platform, resolution) {
-    if (!nodeBuiltinSpecifiers.has(moduleName) || !isStub(resolution)) return resolution;
+    const explicitWebBuiltin = platform === "web" && moduleName.startsWith("node:");
+    const stubbedBuiltin = nodeBuiltinSpecifiers.has(moduleName) && isStub(resolution);
+    if (!explicitWebBuiltin && !stubbedBuiltin) return resolution;
     const origin = String(context?.originModulePath ?? "");
     if (!isWithin(repoRoot, origin) || /[\\/]node_modules[\\/]/u.test(origin)) return resolution;
+    if (!stubbedBuiltin && !isWithin(cliCommonRoot, origin)) return resolution;
+    const reason = stubbedBuiltin ? "where it resolves to an empty stub. " : "from cli-common. ";
     throw Object.assign(
       new Error(
         `First-party module ${path.relative(repoRoot, origin)} imports Node builtin "${moduleName}" into the ${platform ?? "unknown"} UI graph, `
-          + "where it resolves to an empty stub. Move the Node-only code behind a Node-only module or package subpath "
+          + reason + "Move the Node-only code behind a Node-only module or package subpath "
           + "that this graph does not import.",
       ),
       { type: "NotFoundError", filename: origin },

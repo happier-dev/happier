@@ -34,6 +34,30 @@ test('UI protocol imports use published subpaths while other packages may use th
   assert.equal(result.code, 1, result.stdout + result.stderr);
 });
 
+test('CLI settings stores use the currentness reader through the read owner', async (t) => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-currentness-import-policy-' });
+  await mkdir(fixture.path('apps/cli/src/settings/prompts'), { recursive: true });
+  await copyLintConfig(fixture);
+  const sources = {
+    'apps/cli/src/settings/prompts/promptLibraryStore.ts': [
+      "import { fetchAccountEncryptionCurrentness as read } from '@/api/client/accountEncryptionCurrentness';",
+      "import { fetchAccountEncryptionCurrentnessFromServer } from '../../api/client/connectedServiceCredentialApi.js';",
+      "import { AccountEncryptionCurrentnessUnavailableError } from '@/api/client/accountEncryptionCurrentness';",
+      "import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';",
+    ].join('\n'),
+    'apps/cli/src/settings/prompts/writePrompt.ts':
+      "import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';\n",
+  };
+  await Promise.all(Object.entries(sources).map(([file, source]) => writeFile(fixture.path(file), source)));
+  const result = await runNodeCapture([oxlint, '--format=json'], { cwd: fixture.root });
+  const diagnostics = JSON.parse(result.stdout).diagnostics;
+  assert.deepEqual(diagnostics.map(row => [row.filename, row.labels[0].span.line]), [
+    ['apps/cli/src/settings/prompts/promptLibraryStore.ts', 1],
+    ['apps/cli/src/settings/prompts/promptLibraryStore.ts', 2],
+  ]);
+  assert.equal(result.code, 1, result.stdout + result.stderr);
+});
+
 test('root lint policy catches defects in authored code and both UI contribution paths', async (t) => {
   const fixture = await createTempFixture(t, {
     prefix: 'happier-oxlint-policy-',
