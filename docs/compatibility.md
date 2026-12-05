@@ -12447,6 +12447,18 @@ distinct sample counts and exclusion reasons. A summary-only read leaves these
 unrequested exact facts `not_loaded`; it never substitutes endpoint estimates.
 No migration, new store, wire epoch or predecessor adapter is added.
 
+Unreleased 0.3 Usage can read day summaries for already addressed provider
+accounts with one Account-authenticated POST to
+`/v4/connect/qualified/provider-account-usage/day-summaries/read-batch`.
+Results follow request order and carry each record's summary content and
+coverage or its typed refusal. Newly resolved addresses, standalone reads and
+producer callers use the singleton read. Usage can send selected sources in one POST to
+`/v2/pending/reset-starts/read-batch`. The reset read retains bound rows the
+requester can see through shared Sessions and returns Account-owner unbound
+rows once. The existing singleton read uses the same server owner. Matching
+0.3 UI and Home provide the batched paths. The 0.2 frontier at `4cea355dfa7`
+has neither Usage read family.
+
 Unreleased 0.3 deployment lifecycle observations and repository receipt investigation
 summaries optionally carry `builtSha`, the provider-observed commit. The requested
 `sourceIntent.sha` stays unchanged; historical observations without `builtSha` remain

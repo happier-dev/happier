@@ -106,6 +106,7 @@ import {
 } from "@/app/session/sessionWriteService";
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { log, warn } from "@/utils/logging/log";
 import {
@@ -200,6 +201,13 @@ export async function listPendingResetStartsForSource(params: Readonly<{
     actorUserId: string; authentication: SessionAccessAuthentication; source: PendingResetStartsReadInputV1['source'];
 }>): Promise<PendingResetStartsReadResultV1> {
     const { source } = PendingResetStartsReadInputV1Schema.parse({ source: params.source });
+    return listPendingResetStarts({ actorUserId: params.actorUserId, authentication: params.authentication, sources: [source] });
+}
+
+export async function listPendingResetStarts(params: Readonly<{
+    actorUserId: string; authentication: SessionAccessAuthentication; sources: readonly PendingResetStartsReadInputV1['source'][];
+}>): Promise<PendingResetStartsReadResultV1> {
+    const sourceKeys = new Set(params.sources.map(createCanonicalJsonSigningInput));
     return inReadSnapshot(async tx => {
         const accessWhere = await buildSessionAccessWhere({ mode: 'effective_access_v1', tx,
             accountId: params.actorUserId, capability: 'readTranscript', authentication: params.authentication });
@@ -212,7 +220,7 @@ export async function listPendingResetStartsForSource(params: Readonly<{
         // metadata before loading any per-Session or installed-Machine authority.
         const candidates = rows.flatMap(row => {
             const action = PendingRequestedActionV1StoredSchema.safeParse(row.requestedAction);
-            if (!action.success || action.data.kind === 'reset_start' && !isDeepStrictEqual(action.data.reset.source, source)) return [];
+            if (!action.success || action.data.kind === 'reset_start' && !sourceKeys.has(createCanonicalJsonSigningInput(action.data.reset.source))) return [];
             const owned = row.session.accountId === params.actorUserId && row.session.archivedAt === null;
             const receipt = owned ? readPendingOwnerInputAdmission({ sessionId: row.sessionId, accountId: params.actorUserId, pending: row }) : undefined;
             if (action.data.kind !== 'reset_start' && (!owned || row.messageRole !== 'user' || row.authorAccountId !== params.actorUserId || !receipt)) return [];

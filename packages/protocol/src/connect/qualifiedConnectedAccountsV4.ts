@@ -1,6 +1,8 @@
 import { ConnectedAccountDirectExportProjectionV1Schema } from './pluginConnectedAccountAuthenticationV2.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
+export const PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH = '/v4/connect/qualified/provider-account-usage/day-summaries/read-batch';
+
 /** A listed scope that the saved credential cannot enter needs a fresh sign-in. */
 export const CONNECTED_ACCOUNT_SCOPE_SWITCH_REQUIRES_RECONNECT = 'scope_switch_requires_reconnect';
 export { ConnectedAccountAccessModeV1Schema, type ConnectedAccountAccessModeV1 } from './connectedAccountAccessModeV1.js';
@@ -116,6 +118,7 @@ export const QUALIFIED_CONNECTED_ACCOUNT_V4_ROUTES = Object.freeze([
   ['GET', '/v4/connect/qualified/provider-account-usage/history'],
   ['PUT', '/v4/connect/qualified/provider-account-usage/history'],
   ['GET', '/v4/connect/qualified/provider-account-usage/day-summaries'],
+  ['POST', PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH],
   ['PUT', '/v4/connect/qualified/provider-account-usage/day-summaries'],
   ['GET', '/v4/connect/qualified/provider-account-usage/record'],
   ['DELETE', '/v4/connect/qualified/provider-account-usage/record'],

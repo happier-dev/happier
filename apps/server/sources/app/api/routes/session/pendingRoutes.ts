@@ -15,6 +15,7 @@ import {
     enqueuePendingMessage,
     enqueuePendingTemplateOnboarding,
     listPendingMessages,
+    listPendingResetStarts,
     listPendingResetStartsForSource,
     blockPendingDelivery,
     markPendingActivationFailed,
@@ -46,7 +47,7 @@ import { SessionStoredMessageContentSchema, StrictSessionStoredMessageContentEnv
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { PendingActivationFailureQueryV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
-import { PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { PENDING_RESET_STARTS_READ_BATCH_PATH, PendingResetStartsReadBatchInputV1Schema, PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import {
     emitPendingChanged,
 } from "@/app/session/pending/publishPendingMutation";
@@ -211,6 +212,13 @@ export function sessionPendingRoutes(app: Fastify) {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, 'session.pending') },
     }, async request => listPendingResetStartsForSource({ actorUserId: request.userId,
         authentication: readSessionAccessAuthenticationFromRequest(request), source: request.body.source }));
+    app.post(PENDING_RESET_STARTS_READ_BATCH_PATH, {
+        preHandler: app.authenticate,
+        schema: { body: PendingResetStartsReadBatchInputV1Schema, response: { 200: PendingResetStartsReadResultV1Schema } },
+        config: { restrictedCredentialBinding: { scope: 'account' },
+            rateLimit: resolveApiHotEndpointRateLimit(process.env, 'session.pending') },
+    }, async request => listPendingResetStarts({ actorUserId: request.userId,
+        authentication: readSessionAccessAuthenticationFromRequest(request), sources: request.body.sources }));
     registerSessionPendingResource(app, false);
     registerSessionPendingResource(app, true);
 }

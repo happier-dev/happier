@@ -78,6 +78,10 @@ export type PendingResetStartReleaseResponseV1 = z.infer<typeof PendingResetStar
 export const PendingResetStartsReadInputV1Schema = lazyZodSchema(() => z.strictObject({
   source: QualifiedConnectedServiceUsageSourceV4Schema,
 }));
+export const PENDING_RESET_STARTS_READ_BATCH_PATH = '/v2/pending/reset-starts/read-batch';
+export const PendingResetStartsReadBatchInputV1Schema = lazyZodSchema(() => z.strictObject({
+  sources: z.array(QualifiedConnectedServiceUsageSourceV4Schema).check(z.minLength(1)),
+}));
 export const PendingResetStartsReadResultV1Schema = lazyZodSchema(() => z.strictObject({
   entries: z.array((<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(PendingResetStartCancelInputV1Schema, { serverId: true }), {
     reset: PendingResetStartBindingV1Schema,

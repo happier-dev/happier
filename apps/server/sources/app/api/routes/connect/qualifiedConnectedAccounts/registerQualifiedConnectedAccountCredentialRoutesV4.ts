@@ -5,8 +5,10 @@ import { Readable } from 'node:stream';
 import { QualifiedProviderAccountUsageHistoryRequestV4Schema, QualifiedProviderAccountUsageHistoryResponseV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { ProviderAccountUsagePageProjectionReadV1Schema, ProviderAccountUsagePageProjectionWriteV1Schema } from '@happier-dev/protocol/connect/providerAccountUsagePageProjection';
 import { ProviderAccountUsageDaySummaryReadV1Schema, ProviderAccountUsageDaySummaryWriteV1Schema,
+    ProviderAccountUsageDaySummaryBatchReadV1Schema, ProviderAccountUsageDaySummaryBatchResponseV1Schema,
     ProviderAccountUsageDaySummaryResponseV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { projectProviderAccountUsageRecordV4 } from '../providerAccountUsage/recordStorage';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedConnectedAccountCredentialDeleteResponseV4Schema, QualifiedConnectedAccountConfigurationPatchV4Schema, QualifiedConnectedAccountCredentialErrorV4Schema, QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialDeleteV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountRefreshLeaseV4Schema, QualifiedConnectedAccountRefreshLeaseResponseV4Schema, QualifiedConnectedAccountQuotaQueryV4Schema, QualifiedConnectedAccountQuotaResponseV4Schema, QualifiedConnectedAccountSuccessV4Schema, QualifiedConnectedServiceUsageSourceResolutionV4Schema, QualifiedProviderAccountUsageWriteV4Schema, QualifiedProviderAccountUsageWriteSuccessV4Schema, QualifiedProviderAccountUsageRecordQueryV4Schema, QualifiedProviderAccountUsageReadErrorV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { ManagedResourceDispositionV1Schema } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountConfigurationTargetV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountGroupCreateV4Schema, QualifiedConnectedAccountGroupPatchV4Schema, QualifiedConnectedAccountGroupRuntimeStatePatchV4Schema, QualifiedConnectedAccountGroupMemberAddV4Schema, QualifiedConnectedAccountGroupMemberMutationV4Schema, QualifiedConnectedAccountGroupMemberDeleteV4Schema, QualifiedConnectedAccountGroupActiveAccountV4Schema, QualifiedConnectedAccountGroupIncarnationV4Schema, QualifiedConnectedAccountGroupRefSchema, QualifiedConnectedAccountGroupListResponseV4Schema, QualifiedConnectedAccountGroupResponseV4Schema, QualifiedConnectedServiceUsageSourceV4Schema, QualifiedProviderAccountUsageRecordResponseV4Schema, QualifiedConnectedAccountServiceRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
@@ -1405,6 +1407,22 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
         if (result.status === 'storage_mode_mismatch') return reply.code(409).send({ error: 'provider_account_usage_storage_mode_mismatch' });
         reply.header('cache-control', 'no-store');
         return reply.send({ summaries: result.summaries, missingDays: result.missingDays });
+    });
+
+    app.post(PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, {
+        preHandler: app.authenticate,
+        schema: { body: ProviderAccountUsageDaySummaryBatchReadV1Schema, response: { 200: ProviderAccountUsageDaySummaryBatchResponseV1Schema } },
+    }, async (request, reply) => {
+        const results = await Promise.all(request.body.queries.map(async query => {
+            const result = await readQualifiedProviderAccountUsageDaySummaries({ accountId: request.userId, ...query });
+            if (result.status !== 'resolved') return { recordId: query.recordId, status: result.status };
+            return { recordId: query.recordId, status: result.status,
+                summaries: result.summaries.map(({ dayStartAtMs, payload: { content, coverage } }) => ({ dayStartAtMs, content, coverage })),
+                missingDays: result.missingDays.map(({ dayStartAtMs, coverage }) => ({ dayStartAtMs, coverage })),
+            };
+        }));
+        reply.header('cache-control', 'no-store');
+        return reply.send({ results });
     });
 
     app.put('/v4/connect/qualified/provider-account-usage/day-summaries', {

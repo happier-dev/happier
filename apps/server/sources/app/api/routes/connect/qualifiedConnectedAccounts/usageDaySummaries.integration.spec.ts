@@ -88,6 +88,20 @@ describe('qualified usage day summaries', () => {
             const summaryReply = await writeSummary();
             expect(summaryReply.statusCode, summaryReply.body).toBe(200);
             expect(summaryReply.json()).toEqual({ success: true });
+            const query = { recordId: first.recordId, includeCoverage: true };
+            const singleton = await app.inject({ method: 'GET', url: `${accepted}/day-summaries?${new URLSearchParams({ query: JSON.stringify(query) })}`, headers });
+            expect(singleton.statusCode, singleton.body).toBe(200);
+            expect(singleton.json().summaries).toHaveLength(1);
+            const { dayStartAtMs, payload: { content, coverage } } = singleton.json().summaries[0];
+            const missing = { ...query, recordId: 'paug_v1_nonexistent-record' };
+            const batch = await app.inject({ method: 'POST', url: `${accepted}/day-summaries/read-batch`, headers, payload: { queries: [query, missing] } });
+            expect(batch.statusCode, batch.body).toBe(200);
+            expect(batch.json()).toEqual({ results: [
+                { recordId: query.recordId, status: 'resolved', summaries: [{ dayStartAtMs, content, coverage }], missingDays: singleton.json().missingDays },
+                { recordId: missing.recordId, status: 'not_found' },
+            ] });
+            expect(Buffer.byteLength(JSON.stringify(batch.json().results[0].summaries)))
+                .toBeLessThan(Buffer.byteLength(JSON.stringify(singleton.json().summaries)));
             const rewritten = await read(coalesced.nextCursor);
             expect(readProviderAccountUsageDayChangeV1(rewritten.changes)).toEqual({ recordId: first.recordId, dayStartAtMs: firstDay,
                 afterCursor: coalesced.nextCursor, throughCursor: rewritten.nextCursor,

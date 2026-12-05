@@ -9,7 +9,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { backoff } from '@/utils/timing/time';
 
 import { ProviderAccountUsageRecordIdSchema, type ProviderAccountUsageRecordId, type ProviderAccountUsageSnapshotV1 } from '@happier-dev/protocol/connect/account-usage-primitives';
-import { QualifiedProviderAccountUsageOwnershipErrorV4Schema, QualifiedProviderAccountUsageReadErrorV4Schema, QualifiedProviderAccountUsageRecordResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedProviderAccountUsageOwnershipErrorV4Schema, QualifiedProviderAccountUsageReadErrorV4Schema, QualifiedProviderAccountUsageRecordResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { z } from 'zod/mini';
 import { ConnectedServiceQuotaGetInputV1Schema, QualifiedProviderAccountUsageHistoryRequestV4Schema, QualifiedProviderAccountUsageHistoryResponseV4Schema, openProviderAccountUsageRecordV4, createProviderAccountUsageHistoryEntryOpenerV4, projectProviderAccountUsageEnteredPriceV1, projectProviderAccountUsageQuotaReadV1, ProviderAccountUsageReadErrorV1, type ConnectedServiceQuotaGetInputV1, type ConnectedServiceQuotaGetResultV1, type ProviderAccountUsageHistoryWitnessV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { QualifiedConnectedServiceUsageSourceResolveV4Schema, QualifiedConnectedServiceUsageSourceResolutionV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -18,7 +18,7 @@ import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domain
 import type { AccountScopedCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { UsagePacingTargetsV1 } from '@happier-dev/protocol/account/settings/usagePacingPreferencesV1';
 import type { ServerFetch } from '@/sync/http/client';
-import { PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema,
+import { PENDING_RESET_STARTS_READ_BATCH_PATH, PendingResetStartsReadBatchInputV1Schema, PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema,
     type PendingResetStartsReadResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { evaluatePendingResetStartReadinessV1 } from '@happier-dev/protocol/sessions/pending/pendingResetStartReadinessV1';
 import type { ProviderAccountUsageWaitingWorkV1 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
@@ -42,7 +42,9 @@ import { createScopedResolutionSingleFlight, type ScopedResolutionSingleFlight }
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveActiveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
-import { PROVIDER_ACCOUNT_USAGE_DAY_MS, ProviderAccountUsageDaySummaryReadV1Schema, ProviderAccountUsageDaySummaryResponseV1Schema,
+import { PROVIDER_ACCOUNT_USAGE_DAY_MS,
+    type ProviderAccountUsageDaySummaryBatchReadV1Schema, ProviderAccountUsageDaySummaryBatchResponseV1Schema,
+    ProviderAccountUsageDaySummaryReadV1Schema, ProviderAccountUsageDaySummaryResponseV1Schema,
     buildProviderAccountUsageDaySummaryV1, openProviderAccountUsageDaySummaryV1, type ProviderAccountUsageDaySummaryV1,
     type StoredProviderAccountUsageDaySummaryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import type { ProviderAccountUsageDayChangeV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
@@ -140,6 +142,9 @@ export type ProviderAccountUsageQuotaReadOptions = Readonly<{
     material?: AccountScopedCryptoMaterial; signal?: AbortSignal; nowMs?: number;
     expectedActiveServer?: ExpectedActiveServerFetchBasis; targets?: UsagePacingTargetsV1;
     includePendingWork?: boolean;
+    readResetStarts?: typeof readProviderAccountPendingResetStarts;
+    readDaySummaryBody?: (credentials: AuthCredentials, query: DaySummaryBatchQuery,
+        options: UsageReadTransportOptions) => Promise<DaySummaryBody | null>;
     /** Day facts and current-window operands; exact observations are acquired only when separately demanded. */
     historyView?: 'daily';
     exactHistoryRange?: Readonly<{ startAtMs: number; endAtMs: number }>;
@@ -158,6 +163,10 @@ export type ProviderAccountUsageQuotaReadOptions = Readonly<{
         onViewFailure?(source: ConnectedServiceQuotaGetInputV1['source'], queryKeys: readonly string[], error: unknown): void;
     }>;
 }>;
+
+export type ProviderAccountUsageQuotaActionOptions = Pick<ProviderAccountUsageQuotaReadOptions,
+    'readAllHistory' | 'projectionDocuments' | 'includePendingWork' | 'readResetStarts' | 'readDaySummaryBody' |
+    'historyView' | 'exactHistoryRange' | 'dayChange' | 'changesCursor' | 'addressedReads'>;
 
 function subtractHistoryRange(range: HistoryRange, removed: HistoryRange): HistoryRange[] {
     if (removed.endAtMs <= range.startAtMs || removed.startAtMs >= range.endAtMs) return [range];
@@ -180,9 +189,11 @@ export async function getProviderAccountUsageQuota(credentials: AuthCredentials,
         const historyPage = history && !request.projection && !inputOptions.readAllHistory
             ? requestProviderAccountUsageHistoryPage(credentials, { recordId, history }, transportOptions) : undefined;
         const summaryQuery = request.projection ? !inputOptions.dayChange ? {
-            recordId, includeCoverage: true, ...(inputOptions.historyView === 'daily' ? {} : { range: request.projection.range }),
+            recordId, includeCoverage: true as const, ...(inputOptions.historyView === 'daily' ? {} : { range: request.projection.range }),
         } : undefined : history ? { recordId, range: history.range } : undefined;
-        const summaryBody = summaryQuery && requestProviderAccountUsageDaySummaryBody(credentials, summaryQuery, transportOptions);
+        const summaryBody = summaryQuery && (inputOptions.readDaySummaryBody && summaryQuery.includeCoverage === true
+            ? inputOptions.readDaySummaryBody(credentials, summaryQuery, transportOptions)
+            : requestProviderAccountUsageDaySummaryBody(credentials, summaryQuery, transportOptions));
         // Keep early transport failures settled while record identity and Account mode are admitted.
         void historyPage?.catch(() => {});
         void summaryBody?.catch(() => {});
@@ -894,33 +905,73 @@ async function readProviderAccountUsageWaitingWork(credentials: AuthCredentials,
         const basis = { ...held, entries };
         return { ...project(basis), basis };
     }
-    const body = PendingResetStartsReadInputV1Schema.parse({ source: input.source });
+    const read = await (options.readResetStarts ?? readProviderAccountPendingResetStarts)(credentials, input.source, options);
+    throwIfAborted(options.signal); options.assertCurrent?.();
+    if (read.status === 'unavailable') return finish(read);
+    const { entries, unboundEntries } = read.value;
+    if (documents && projection && entries.some(entry => entry.authorityCurrent)) await projection.readCoverage();
+    const witnessedEntries = await Promise.all(entries.map(async entry => ({ entry, witness: await readWitness(entry) })));
+    options.assertCurrent?.();
+    const operands = { entries: witnessedEntries, unboundEntries };
+    const basis = documents && throughCursor !== undefined ? {
+        accountMode: options.accountMode, credentialScope, materialType: options.material?.type,
+        materialBytes: materialBytes?.slice(), throughCursor, ...operands,
+    } : undefined;
+    return { ...project(operands), basis };
+}
+
+type PendingResetStartsObservation = Readonly<{ status: 'available'; value: PendingResetStartsReadResultV1 }>
+    | Extract<ProviderAccountUsageWaitingWorkV1, { status: 'unavailable' }>;
+
+async function requestPendingResetStarts(credentials: AuthCredentials, path: string, body: unknown,
+    options: UsageReadTransportOptions): Promise<PendingResetStartsObservation> {
     let response: UsageHttpObservation;
     try {
-        response = await acquireProviderUsageHttp(credentials, '/v2/pending/reset-starts/read', {
+        response = await acquireProviderUsageHttp(credentials, path, {
             method: 'POST', signal: options.signal, headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
         }, options);
     } catch (error) {
         if (options.signal?.aborted) throw error;
         options.assertCurrent?.();
-        return finish({ status: 'unavailable', reason: 'read_failed' });
+        return { status: 'unavailable', reason: 'read_failed' };
     }
     options.assertCurrent?.();
-    if (response.status === 404 || response.status === 405) return finish({ status: 'unavailable', reason: 'unsupported' });
-    if (response.status === 401 || response.status === 403) return finish({ status: 'unavailable', reason: 'authority_unavailable' });
-    if (!response.ok) return finish({ status: 'unavailable', reason: 'read_failed' });
+    if (response.status === 404 || response.status === 405) return { status: 'unavailable', reason: 'unsupported' };
+    if (response.status === 401 || response.status === 403) return { status: 'unavailable', reason: 'authority_unavailable' };
+    if (!response.ok) return { status: 'unavailable', reason: 'read_failed' };
     const parsed = PendingResetStartsReadResultV1Schema.safeParse(response.json);
-    if (!parsed.success) return finish({ status: 'unavailable', reason: 'read_failed' });
-    if (documents && projection && parsed.data.entries.some(entry => entry.authorityCurrent)) await projection.readCoverage();
-    const witnessedEntries = await Promise.all(parsed.data.entries.map(async entry => ({ entry, witness: await readWitness(entry) })));
-    options.assertCurrent?.();
-    const operands = { entries: witnessedEntries, unboundEntries: parsed.data.unboundEntries };
-    const basis = documents && throughCursor !== undefined ? {
-        accountMode: options.accountMode, credentialScope, materialType: options.material?.type,
-        materialBytes: materialBytes?.slice(), throughCursor, ...operands,
-    } : undefined;
-    return { ...project(operands), basis };
+    return parsed.success ? { status: 'available', value: parsed.data } : { status: 'unavailable', reason: 'read_failed' };
+}
+
+function readProviderAccountPendingResetStarts(credentials: AuthCredentials, source: ConnectedServiceQuotaGetInputV1['source'],
+    options: UsageReadTransportOptions): Promise<PendingResetStartsObservation> {
+    return requestPendingResetStarts(credentials, '/v2/pending/reset-starts/read', PendingResetStartsReadInputV1Schema.parse({ source }), options);
+}
+
+/** One lazy acquisition for a finite Usage read. Standalone quota Actions keep the singleton transport. */
+export function createProviderAccountPendingResetStartsBatch(sources: readonly ConnectedServiceQuotaGetInputV1['source'][]):
+    typeof readProviderAccountPendingResetStarts {
+    const body = PendingResetStartsReadBatchInputV1Schema.parse({ sources });
+    let acquisition: Promise<{ status: 'available'; entriesBySource: ReadonlyMap<string, PendingResetStartsReadResultV1['entries']>;
+        unboundEntries: PendingResetStartsReadResultV1['unboundEntries'] } | Extract<PendingResetStartsObservation, { status: 'unavailable' }>> | undefined;
+    return async (credentials, source, options) => {
+        acquisition ??= requestPendingResetStarts(credentials, PENDING_RESET_STARTS_READ_BATCH_PATH, body, options).then(read => {
+            if (read.status === 'unavailable') return read;
+            const entriesBySource = new Map<string, PendingResetStartsReadResultV1['entries']>();
+            for (const entry of read.value.entries) {
+                const key = createCanonicalJsonSigningInput(entry.reset.source);
+                const entries = entriesBySource.get(key);
+                if (entries) entries.push(entry);
+                else entriesBySource.set(key, [entry]);
+            }
+            return { status: 'available' as const, entriesBySource, unboundEntries: read.value.unboundEntries };
+        });
+        const read = await acquisition;
+        if (read.status === 'unavailable') return read;
+        return { status: 'available', value: { entries: read.entriesBySource.get(createCanonicalJsonSigningInput(source)) ?? [],
+            unboundEntries: read.unboundEntries } };
+    };
 }
 
 type UsageReadTransportOptions = Pick<ProviderAccountUsageQuotaReadOptions,
@@ -1031,25 +1082,63 @@ async function requestProviderAccountUsageDaySummaries(credentials: AuthCredenti
     return await openProviderAccountUsageDaySummaries(query, options, await requestProviderAccountUsageDaySummaryBody(credentials, query, options));
 }
 
-function requestProviderAccountUsageDaySummaryBody(credentials: AuthCredentials,
-    query: ReturnType<typeof ProviderAccountUsageDaySummaryReadV1Schema.parse>, options: UsageReadTransportOptions) {
-    return requestProviderAccountUsageRead(credentials, `/v4/connect/qualified/provider-account-usage/day-summaries?${new URLSearchParams({ query:
+type DaySummaryQuery = z.infer<typeof ProviderAccountUsageDaySummaryReadV1Schema>;
+type DaySummaryBatchQuery = z.infer<typeof ProviderAccountUsageDaySummaryBatchReadV1Schema>['queries'][number];
+type DaySummaryBatchRecord = z.infer<typeof ProviderAccountUsageDaySummaryBatchResponseV1Schema>['results'][number];
+type DaySummaryBody = Pick<Extract<DaySummaryBatchRecord, { status: 'resolved' }>, 'summaries' | 'missingDays'>;
+
+/** Batch known addresses without holding one history behind another source's resolution. */
+export function createProviderAccountDaySummaryBatch(queries: readonly DaySummaryBatchQuery[]) {
+    const queriesByKey = new Map(queries.map(query => [createCanonicalJsonSigningInput(query), query]));
+    const acquire = async (credentials: AuthCredentials, options: UsageReadTransportOptions) => {
+        const requested = [...queriesByKey.values()];
+        const response = await acquireProviderUsageHttp(credentials, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, {
+            method: 'POST', signal: options.signal,
+            headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ queries: requested }),
+        }, options);
+        const read = admitProviderAccountUsageRead(response);
+        if (read === null) throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_unavailable');
+        const { results } = ProviderAccountUsageDaySummaryBatchResponseV1Schema.parse(read.json);
+        if (results.length !== requested.length || results.some((result, index) => result.recordId !== requested[index]?.recordId)) {
+            throw new ProviderAccountUsageReadErrorV1('provider_account_usage_identity_mismatch');
+        }
+        return new Map([...queriesByKey.keys()].map((key, index) => [key, results[index]!] as const));
+    };
+    let acquired: ReturnType<typeof acquire> | undefined;
+    const read: NonNullable<ProviderAccountUsageQuotaReadOptions['readDaySummaryBody']> = async (credentials, query, options) => {
+        const key = createCanonicalJsonSigningInput(query);
+        if (!queriesByKey.has(key)) return requestProviderAccountUsageDaySummaryBody(credentials, query, options);
+        const result = (await (acquired ??= acquire(credentials, options))).get(key)!;
+        if (result.status === 'not_found') return null;
+        if (result.status === 'storage_mode_mismatch') throw new ProviderAccountUsageReadErrorV1('provider_account_usage_content_mode_mismatch');
+        const { summaries, missingDays } = result;
+        return { summaries, missingDays };
+    };
+    return read;
+}
+
+async function requestProviderAccountUsageDaySummaryBody(credentials: AuthCredentials, query: DaySummaryQuery, options: UsageReadTransportOptions): Promise<DaySummaryBody | null> {
+    const read = await requestProviderAccountUsageRead(credentials, `/v4/connect/qualified/provider-account-usage/day-summaries?${new URLSearchParams({ query:
         encodeQualifiedConnectedAccountV4StructuredQueryValue(ProviderAccountUsageDaySummaryReadV1Schema, query) }).toString()}`, options);
+    if (read === null) return null;
+    const { summaries, missingDays } = ProviderAccountUsageDaySummaryResponseV1Schema.parse(read.json);
+    return { summaries: summaries.map(({ dayStartAtMs, payload: { content, coverage } }) => ({ dayStartAtMs, content, coverage })), missingDays };
 }
 
 async function openProviderAccountUsageDaySummaries(query: ReturnType<typeof ProviderAccountUsageDaySummaryReadV1Schema.parse>,
-    options: ProviderAccountUsageQuotaReadOptions, read: Awaited<ReturnType<typeof requestProviderAccountUsageDaySummaryBody>>) {
+    options: ProviderAccountUsageQuotaReadOptions, read: DaySummaryBody | null) {
     if (!read) return null;
-    const { summaries, missingDays } = ProviderAccountUsageDaySummaryResponseV1Schema.parse(read.json);
+    const { summaries, missingDays } = read;
     const assertCurrent = () => { throwIfAborted(options.signal); options.assertCurrent?.(); };
     const opened = await mapCryptoBatchWithYield(summaries, summary => {
         assertCurrent();
         return openProviderAccountUsageDaySummaryV1({ recordId: query.recordId,
-            dayStartAtMs: summary.dayStartAtMs, accountMode: options.accountMode, material: options.material, content: summary.payload.content });
+            dayStartAtMs: summary.dayStartAtMs, accountMode: options.accountMode, material: options.material, content: summary.content });
     });
     assertCurrent();
     const coverage = query.includeCoverage ? new Map(opened.map((summary, index): [number, DayHistoryEvidence] =>
-        [summary.dayStartAtMs, { summary, coverage: summaries[index]!.payload.coverage }])) : undefined;
+        [summary.dayStartAtMs, { summary, coverage: summaries[index]!.coverage }])) : undefined;
     if (coverage) for (const day of missingDays) coverage.set(day.dayStartAtMs, {
         summary: coverage.get(day.dayStartAtMs)?.summary, coverage: day.coverage,
     });

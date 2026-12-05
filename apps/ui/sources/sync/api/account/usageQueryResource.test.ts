@@ -56,7 +56,9 @@ import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema
 import { buildProviderAccountUsageMaterialChangesV1, readProviderAccountUsageChangedRecordIdsV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import { QualifiedConnectedAccountQuotaResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedProviderAccountUsageHistoryRequestV4Schema, ProviderAccountUsagePageProjectionReadV1Schema, ProviderAccountUsagePageProjectionWriteV1Schema, ConnectedServiceQuotaGetResultV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
-import { ProviderAccountUsageDaySummaryReadV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { ProviderAccountUsageDaySummaryBatchReadV1Schema,
+  ProviderAccountUsageDaySummaryReadV1Schema, ProviderAccountUsageDaySummaryResponseV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { buildProviderAccountUsageScopeKey } from '@/sync/domains/connectedServices/accountUsage/providerAccountUsageLoadRoute';
@@ -208,6 +210,22 @@ async function context(route: Parameters<typeof serveAccountHomes>[0]['route'],
         }
       }
       if (response) return response;
+      if (request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) {
+        const path = PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH.replace(/\/read-batch$/, '');
+        const { queries } = ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(request.body);
+        const results = await Promise.all(queries.map(async query => {
+          const url = new URL(path, request.url);
+          url.searchParams.set('query', JSON.stringify(query));
+          const selected = await route({ ...request, path, url, method: 'GET', body: undefined });
+          if (!selected || selected.status === 404) return { recordId: query.recordId, status: 'not_found' };
+          if (selected.status === 409) return { recordId: query.recordId, status: 'storage_mode_mismatch' };
+          if (!selected.ok) throw new Error(`Unexpected summary fixture status ${selected.status}`);
+          const { summaries, missingDays } = ProviderAccountUsageDaySummaryResponseV1Schema.parse(await selected.json());
+          return { recordId: query.recordId, status: 'resolved',
+            summaries: summaries.map(({ dayStartAtMs, payload: { content, coverage } }) => ({ dayStartAtMs, content, coverage })), missingDays };
+        }));
+        return Response.json({ results });
+      }
       const machineRead = createPlainMachineReadHttpResponseFixture(request.path, {
         method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
       }, 'account-a', { activeAt: Date.now() });
@@ -7780,6 +7798,63 @@ describe('usage query captured Resource adapter', () => {
       await expect.poll(() => entry.getSnapshot().pending).toBe('idle');
       expect(reads(sourcePath), 'After reset recovery, empty reconnect catch-ups do not repeat quota acquisition').toBe(beforeReset + 3);
     } finally { heldAccounting?.resolve(); release(); }
+  });
+
+  it.each([1, 12])('reads day summaries and reset starts once for %i already addressed connected accounts', async count => {
+    const now = Date.now();
+    const refs = Array.from({ length: count }, (_, index) => ({
+      service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: `fanout-${index}`,
+    }));
+    const sources = refs.map(ref => ({ bindingKind: 'account' as const, ref }));
+    const snapshots = refs.map(ref => {
+      const recordKey = { providerId: 'codex', accountSubjectId: ref.accountId, subjectKind: 'account' as const, quotaScope: 'account' as const };
+      return ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
+        providerId: 'codex', accountSubject: { kind: 'providerSubject', id: ref.accountId }, observedAtMs: now, fetchedAtMs: now,
+        staleAfterMs: 60_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', meters: [] });
+    });
+    const unboundEntries = [{ sessionId: 'waiting-session', localId: 'waiting-input', authorityCurrent: true }];
+    const captured = await context(request => {
+      if (request.path === '/v4/connect/qualified/quotas') {
+        const requestedRef = JSON.parse(request.url.searchParams.get('ref')!);
+        const index = refs.findIndex(ref => ref.accountId === requestedRef.accountId);
+        const ref = refs[index]!;
+        const metadata = { fetchedAt: now, staleAfterMs: 60_000, status: 'ok' };
+        return Response.json({ ref, metadata, sourceResolution: { source: sources[index], recordId: snapshots[index]!.recordId,
+          providerAccountId: ref.accountId, fetchedAt: now, staleAfterMs: 60_000 },
+          content: { t: 'plain', v: { v: 1, ref, activeAccountId: ref.accountId, fetchedAt: now,
+            staleAfterMs: 60_000, planLabel: null, accountLabel: null, meters: [] } } });
+      }
+      if (request.path.endsWith('/sources/resolve')) {
+        const source = JSON.parse(request.url.searchParams.get('source')!);
+        const snapshot = snapshots[refs.findIndex(ref => ref.accountId === source.ref.accountId)]!;
+        return Response.json({ source, recordId: snapshot.recordId, providerAccountId: source.ref.accountId, fetchedAt: now, staleAfterMs: 60_000 });
+      }
+      if (request.path.endsWith('/record')) {
+        const index = snapshots.findIndex(snapshot => snapshot.recordId === request.url.searchParams.get('recordId'));
+        return Response.json({ content: { t: 'plain', v: snapshots[index] },
+          metadata: { fetchedAt: now, staleAfterMs: 60_000, status: 'ok' }, sources: [sources[index]] });
+      }
+      if (request.path.endsWith('/day-summaries')) return Response.json({ summaries: [], missingDays: [] });
+      if (request.path.endsWith('/history')) return Response.json({ projection: null, complete: false });
+      if (request.path.includes('/pending/reset-starts/read')) return Response.json({ entries: [], unboundEntries });
+      return undefined;
+    }, { connectedAccountsV4: refs.map(ref => ({ ref, status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+      credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] })) });
+    const basis = getActiveServerSnapshot();
+    const credentialScope = [basis.serverId, String(basis.generation), resolveAuthCredentialsScopeKey(captured.credentials)].join('\u0000');
+    const quotaContexts = refs.map(ref => ({ credentials: captured.credentials, ref,
+      serverBasis: { serverId: basis.serverId, generation: basis.generation }, credentialScope }));
+    for (const quotaContext of quotaContexts) loadQualifiedQuotaSnapshotOnce(buildQualifiedQuotaSnapshotScopeKey(quotaContext), quotaContext);
+    await expect.poll(() => quotaContexts.every(quotaContext => getQualifiedQuotaSnapshotEntry(buildQualifiedQuotaSnapshotScopeKey(quotaContext)).usageRecordId)).toBe(true);
+    const query = normalizeUsageQuery({ period: { relative: 'year' }, includeQuota: true, includeQuotaHistory: true,
+      includeQuotaExactHistory: false, includeAccounting: false, includeCoach: false,
+      includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false });
+    const batch = await readUiUsageQueryBatch(captured, { queries: [query] });
+    const quota = batch.results[0]?.quota ?? [];
+    expect(quota).toHaveLength(count);
+    expect(quota.map(read => read.waitingWork)).toEqual(sources.map(() => ({ status: 'available', entries: [], unboundEntries })));
+    expect(home!.requests.filter(request => request.path.includes('/pending/reset-starts/read'))).toHaveLength(1);
+    expect(home!.requests.filter(request => request.path.includes('/provider-account-usage/day-summaries'))).toHaveLength(1);
   });
 
   it.each(['ready', 'partial'] as const)('recalculates plan fit from %s persisted prices across shared allowance reads without reacquiring A or B', async catalogStatus => {

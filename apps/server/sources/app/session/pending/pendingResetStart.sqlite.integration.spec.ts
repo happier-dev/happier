@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import Fastify from 'fastify';
+import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import type { Socket } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
@@ -16,6 +18,9 @@ import { getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { machineUpdateHandler } from '@/app/api/socket/machineUpdateHandler';
 import { VERIFIED_MACHINE_INSTALLATION_ID_SOCKET_DATA_KEY } from '@/app/api/socket/machineSocketInstallationProof';
 import { auth } from '@/app/auth/auth';
+import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
+import { sessionPendingRoutes } from '@/app/api/routes/session/pendingRoutes';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { deletePendingMessage, enqueuePendingMessage, materializeNextPendingMessage, updatePendingRequestedAction, listPendingResetStartsForSource } from './pendingMessageService';
 
 const authentication = createPresentUserSessionAccessAuthentication();
@@ -222,6 +227,51 @@ describe('Pending reset start custody (real SQLite)', () => {
         expect(await listPendingResetStartsForSource(read)).toMatchObject({
             unboundEntries: [{ sessionId: f.session.id, localId: f.params.localId, authorityCurrent: false }],
         });
+    });
+
+    it('reads reset starts for twelve sources with one Pending read and one unbound projection', async () => {
+        const heldInput = await fixture();
+        const unbound = await fixture(true, heldInput.params.actorUserId);
+        const foreign = await fixture();
+        expect(await updatePendingRequestedAction({ ...heldInput.params, requestedAction: held })).toMatchObject({ ok: true });
+        const sources = [reset.source, ...Array.from({ length: 11 }, (_, i) => ({
+            ...reset.source, ref: { ...reset.source.ref, accountId: `other-${i}` },
+        }))];
+        const token = await auth.createToken(heldInput.params.actorUserId, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' });
+        const headers = { authorization: `Bearer ${token}` };
+        const app = Fastify().withTypeProvider<ZodTypeProvider>();
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        enableAuthentication(app);
+        sessionPendingRoutes(app);
+        let pendingReads = 0;
+        let pendingRows = 0;
+        const stop = observeSqliteRequests({ after: ({ model, action }, rows) => {
+            if (model === 'SessionPendingMessage' && action === 'findMany' && Array.isArray(rows)) {
+                pendingReads += 1;
+                pendingRows += rows.length;
+            }
+        } });
+        try {
+            const control = await app.inject({ method: 'POST', url: '/v2/pending/reset-starts/read', headers, payload: { source: reset.source } });
+            expect(control.statusCode, control.body).toBe(200);
+            const expected = PendingResetStartsReadResultV1Schema.parse(control.json());
+            expect(expected.entries).toEqual([{ sessionId: heldInput.session.id, localId: heldInput.params.localId, reset, authorityCurrent: true }]);
+            expect(expected.unboundEntries).toEqual([{ sessionId: unbound.session.id, localId: unbound.params.localId, authorityCurrent: true }]);
+            expect(pendingRows).toBe(2);
+            pendingReads = 0;
+            pendingRows = 0;
+            const response = await app.inject({ method: 'POST', url: '/v2/pending/reset-starts/read-batch', headers, payload: { sources } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(PendingResetStartsReadResultV1Schema.parse(response.json())).toEqual(expected);
+            expect(response.body.length).toBe(control.body.length);
+            expect(response.body).not.toContain(foreign.session.id);
+            expect(pendingReads).toBe(1);
+            expect(pendingRows).toBe(2);
+        } finally {
+            stop();
+            await app.close();
+        }
     });
 
     it('preserves every distinct target beyond the SQLite access-query batch boundary', async () => {

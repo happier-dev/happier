@@ -359,7 +359,7 @@ export async function readUiUsageModelPrices(context: UsageQueryAccountContext, 
 async function withUiConnectedServiceReader<T>(context: UsageQueryAccountContext, signal: AbortSignal | undefined,
     consume: (read: (input: ConnectedServiceQuotaGetInputV1) => Promise<ConnectedServiceQuotaGetResultV1>,
         readSelection: (input: ConnectedServicePoolSelectionGetRequestV1) => Promise<ConnectedServicePoolSelectionGetResponseV1>) => Promise<T>,
-    quotaReadOptions?: Pick<import('./apiProviderAccountUsage').ProviderAccountUsageQuotaReadOptions, 'readAllHistory' | 'includePendingWork' | 'historyView' | 'exactHistoryRange' | 'dayChange' | 'changesCursor' | 'addressedReads'>) {
+    quotaReadOptions?: Omit<import('./apiProviderAccountUsage').ProviderAccountUsageQuotaActionOptions, 'projectionDocuments'>) {
     const [{ captureLazyActionAccountContext }, { createUiConnectedServiceAction }] = await Promise.all([
         import('@/sync/ops/actions/actionAccountContext'), import('@/sync/ops/actions/connectedServiceActionDeps'),
     ]);
@@ -662,13 +662,23 @@ async function readOpenedQuotaHistory(context: UsageQueryAccountContext,
         const { sync } = await import('@/sync/sync');
         const { serverId, accountId } = context.accountLifetime.scope;
         const changesCursor = sync?.readAppliedAccountChangesCursor?.(serverId, accountId);
+        const batchApi = range && !context.callerContext && requestedIndices.length > 1
+            ? await import('./apiProviderAccountUsage') : undefined;
+        const batchSources = requestedIndices.map(index => admissions[index]!.source);
+        const readResetStarts = batchApi?.createProviderAccountPendingResetStartsBatch(batchSources);
+        const summaryQueries = range && !dayChange ? requestedIndices.flatMap(index => {
+            const recordId = recordIds[index];
+            return recordId ? [{ recordId, includeCoverage: true as const, ...(daily ? {} : { range }) }] : [];
+        }) : [];
+        const readDaySummaryBody = summaryQueries.length > 1 ? batchApi?.createProviderAccountDaySummaryBatch(summaryQueries) : undefined;
         await withUiConnectedServiceReader(context, signal, async read => Promise.all(requestedIndices.map(async index => {
             const { source } = scope.sources[index]!;
             try {
                 await read({ source, ...(range ? { projection: { range, resolution: 'accepted_observations' as const } } : {}) });
                 publishProgress(index, undefined, true);
             } catch (error) { failSource(index, error); }
-        })), { includePendingWork: !!range, changesCursor, dayChange, addressedReads, ...(daily ? { historyView: 'daily', exactHistoryRange } : {}), readAllHistory: {
+        })), { includePendingWork: !!range, readResetStarts, readDaySummaryBody,
+            changesCursor, dayChange, addressedReads, ...(daily ? { historyView: 'daily', exactHistoryRange } : {}), readAllHistory: {
             views,
             onProgress: (value, projectedViews) => publishProgress(indexForSource(value.source), projectedViews),
             onViewFailure: (source, queryKeys, error) => failSource(indexForSource(source), error, queryKeys),

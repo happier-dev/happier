@@ -44,6 +44,20 @@ export const ProviderAccountUsageDaySummaryResponseV1Schema = lazyZodSchema(() =
     rewriteOnly: z.optional(z.literal(true)),
     precedingSummary: z.optional(z.strictObject({ dayStartAtMs: Day, payload: StoredProviderAccountUsageDaySummaryV1Schema })) })),
 }));
+export const ProviderAccountUsageDaySummaryBatchReadV1Schema = lazyZodSchema(() => z.strictObject({
+  queries: z.array(z.strictObject({ recordId: ProviderAccountUsageRecordIdSchema,
+    range: ProviderAccountUsageDaySummaryReadV1Schema.shape.range, includeCoverage: z.literal(true) })).check(z.minLength(1)),
+}));
+export const ProviderAccountUsageDaySummaryBatchResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  results: z.array(z.discriminatedUnion('status', [
+    z.strictObject({ recordId: ProviderAccountUsageRecordIdSchema, status: z.literal('resolved'),
+      summaries: z.array(z.strictObject({ dayStartAtMs: Day, content: ProviderAccountUsageDaySummaryContentV1Schema,
+        coverage: ProviderAccountUsageDaySummaryCoverageV1Schema })),
+      missingDays: z.array(z.strictObject({ dayStartAtMs: Day, coverage: ProviderAccountUsageDaySummaryCoverageV1Schema })) }),
+    z.strictObject({ recordId: ProviderAccountUsageRecordIdSchema, status: z.literal('not_found') }),
+    z.strictObject({ recordId: ProviderAccountUsageRecordIdSchema, status: z.literal('storage_mode_mismatch') }),
+  ])),
+}));
 export const ProviderAccountUsageDaySummaryWriteV1Schema = lazyZodSchema(() => z.strictObject({
   recordId: ProviderAccountUsageRecordIdSchema, dayStartAtMs: Day, payload: StoredProviderAccountUsageDaySummaryV1Schema,
 }));
