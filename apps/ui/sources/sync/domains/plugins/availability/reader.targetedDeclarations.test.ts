@@ -7,7 +7,7 @@ import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plu
 import { createPluginAccountAvailabilityReaderStore } from './reader';
 import type { PluginHostBundledUiTargetedDeclaration } from './bundledPluginUiArtifactInventory';
 
-it('holds the exact renderer and operation scope without acquiring the supplier execution declaration', async () => {
+it('resolves target points, renderers and operations without acquiring execution declarations', async () => {
     const targetId = 'com.acme.channels';
     const supplierId = 'com.acme.supplier';
     const resultSchema = defineProtocolObject({ eligible: defineProtocolLiteral(true) }, { policy: 'closed' }).jsonSchema;
@@ -41,13 +41,20 @@ it('holds the exact renderer and operation scope without acquiring the supplier 
         pluginContributionPoints: [], ui: { renderers: contributes.ui.renderers },
     } };
     const loadScope = vi.fn(async () => scoped);
+    const loadTargetScope = vi.fn(async (): Promise<PluginHostBundledUiTargetedDeclaration> => ({
+        id: targetId, contributes: { pluginContributionPoints: target.contributes.pluginContributionPoints,
+            actions: [], targetedPluginContributions: [], ui: { renderers: [] } },
+    }));
     const scope = { serverId: 'srv-test', accountId: 'account-test' };
     const snapshot = { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] };
     const identity = (pluginId: string) => ({ pluginId, pluginVersion: '1.0.0', packageName: `@acme/${pluginId}`,
         displayName: pluginId, entriesById: {} });
     const loadFull = vi.fn(async () => ({ ...identity(supplierId), normalizedManifest: supplier }));
+    const loadFullTarget = vi.fn(async () => ({ ...identity(targetId), normalizedManifest: target }));
     const store = createPluginAccountAvailabilityReaderStore({ hostBundledUi: [
-        { ...identity(targetId), normalizedManifest: target },
+        { ...identity(targetId), presentationManifest: { ...target, contributes: { ...target.contributes,
+            pluginContributionPoints: [] } }, loadDeclaration: loadFullTarget,
+            loadTargetedDeclarations: { [targetId]: loadTargetScope } },
         { ...identity(supplierId), presentationManifest: { ...supplier, contributes: { ...contributes,
             actions: [], targetedPluginContributions: [] } }, targetedPluginIds: [targetId],
             loadDeclaration: loadFull, loadTargetedDeclarations: { [targetId]: loadScope } },
@@ -58,6 +65,8 @@ it('holds the exact renderer and operation scope without acquiring the supplier 
         reader.ensureAccountTargetDeclarations(targetId, { targetedOnly: true }),
         reader.ensureAccountTargetDeclarations(targetId, { targetedOnly: true }),
     ]);
+    expect(loadTargetScope).toHaveBeenCalledTimes(1);
+    expect(loadFullTarget).toHaveBeenCalledTimes(0);
     expect(loadScope).toHaveBeenCalledTimes(1);
     expect(loadFull).toHaveBeenCalledTimes(0);
 
@@ -72,6 +81,9 @@ it('holds the exact renderer and operation scope without acquiring the supplier 
     expect(reader.readCurrentAccountTargetedRendererSupplier(targetId, supplierId)?.rendererEntriesById)
         .toEqual(rendererEntriesById);
     expect(reader.readCurrentAccountTargetedRendererSupplier('com.acme.other', supplierId)).toBeNull();
+    expect(reader.readCurrentAccountExecution(targetId)).toMatchObject({
+        kind: 'unavailable', code: 'plugin_ui_declaration_pending',
+    });
     expect(reader.readCurrentAccountExecution(supplierId)).toMatchObject({
         kind: 'unavailable', code: 'plugin_ui_declaration_pending',
     });

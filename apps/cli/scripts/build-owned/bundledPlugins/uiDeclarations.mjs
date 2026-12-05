@@ -35,13 +35,13 @@ export async function projectBundledPluginUiDeclaration({ packageName, packageVe
   };
 }
 
-/** Foreign targets acquire bound Actions and the exact declared renderer chains. */
-export function projectBundledPluginUiExternalTargetDeclarations({ normalizedManifest, entriesById }) {
+/** Publish target-owned points, bound Actions and their exact renderer chains. */
+export function projectBundledPluginUiTargetDeclarations({ normalizedManifest, entriesById }) {
   const { id, contributes } = normalizedManifest;
   const contributionsByTarget = new Map();
+  if (contributes.pluginContributionPoints.length > 0) contributionsByTarget.set(id, []);
   for (const contribution of contributes.targetedPluginContributions) {
     const targetPluginId = contribution.target.pluginId;
-    if (targetPluginId === id) continue;
     let rows = contributionsByTarget.get(targetPluginId);
     if (!rows) {
       rows = [];
@@ -51,9 +51,10 @@ export function projectBundledPluginUiExternalTargetDeclarations({ normalizedMan
   }
   const declarations = [];
   for (const [targetPluginId, rows] of contributionsByTarget) {
+    const ownsTarget = targetPluginId === id;
     const surfaceBindings = rows.flatMap(row => Object.values(row.surfaces ?? {}));
     // A child with its own points is given its full semantic context.
-    if (surfaceBindings.length > 0 && contributes.pluginContributionPoints.length > 0) continue;
+    if (!ownsTarget && surfaceBindings.length > 0 && contributes.pluginContributionPoints.length > 0) continue;
     const actionIds = new Set(rows.flatMap(row => Object.values(row.operations)));
     const rendererIds = new Set(surfaceBindings.flatMap(({ renderer, fallbackRenderers }) => [renderer, ...(fallbackRenderers ?? [])]));
     const rendererEntriesById = Object.fromEntries([...rendererIds].flatMap(rendererId => {
@@ -63,7 +64,7 @@ export function projectBundledPluginUiExternalTargetDeclarations({ normalizedMan
     declarations.push({ targetPluginId, manifest: { id, contributes: {
       actions: contributes.actions.filter(action => actionIds.has(action.id)),
       targetedPluginContributions: rows,
-      pluginContributionPoints: [],
+      pluginContributionPoints: ownsTarget ? contributes.pluginContributionPoints : [],
       ui: { renderers: contributes.ui.renderers.filter(renderer => rendererIds.has(renderer.id)) },
     }, ...(Object.keys(rendererEntriesById).length === 0 ? {} : { rendererEntriesById }) } });
   }

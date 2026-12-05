@@ -423,7 +423,7 @@ test('declaration data stays outside Metro JavaScript as schema fields grow', as
   } finally { await rm(fixture.repoRoot, { recursive: true, force: true }); }
 });
 
-test('each external operation target loads only its bundled contribution and Actions', async () => {
+test('each operation target loads only its bundled contribution and Actions', async () => {
   const fixture = await createFixture();
   try {
     await addSecondPlugin(fixture.repoRoot);
@@ -493,6 +493,28 @@ test('each external operation target loads only its bundled contribution and Act
     assert.ok(JSON.stringify(mounted).length < 10000);
     assert.equal(typeof surfaceSupplier.loadTargetedDeclarations['happier.other'], 'function');
     assert.deepEqual(Array.from(surfaceSupplier.targetedPluginIds), ['happier.other', 'happier.second']);
+
+    const protocol = { id: 'acme.fixture/completions', version: 1 };
+    manifest.contributes.pluginContributionPoints = [{ id: 'completions', maxContributionsPerContributor: 1, protocols: [{
+      ...protocol, operations: { complete: { required: true, input: { kind: 'contributorDefined' },
+        resultSchema: { type: 'object' }, action: { surfaces: ['plugin', 'ui'], dangerLevel: 'safe' } } },
+    }] }];
+    manifest.contributes.targetedPluginContributions.push({ id: 'self-completion',
+      target: { pluginId: 'happier.fixture', pointId: 'completions' }, protocol, operations: { complete: 'complete' } });
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    const withOwner = await generateBundledPluginUiArtifacts({ repoRoot: fixture.repoRoot, mode: 'write' });
+    const loadedPaths = [];
+    const ownerInventory = readEmittedPluginUiInventory(await readFile(withOwner.outputPath, 'utf8'), undefined,
+      path => loadedPaths.push(path));
+    const owner = ownerInventory.BUNDLED_PLUGIN_UI_APP_DECLARATIONS.find(row => row.pluginId === supplier.pluginId);
+    assert.equal(typeof owner.loadTargetedDeclarations?.[owner.pluginId], 'function');
+    const self = await owner.loadTargetedDeclarations[owner.pluginId]();
+    assert.equal(loadedPaths.length, 1);
+    assert.ok(loadedPaths[0].endsWith('/targeted-declaration.json.bundle'));
+    assert.deepEqual(Array.from(self.contributes.pluginContributionPoints, row => row.id), ['completions']);
+    assert.deepEqual(Array.from(self.contributes.targetedPluginContributions, row => row.id), ['self-completion']);
+    assert.deepEqual(Array.from(self.contributes.actions, row => row.id), ['complete']);
+    assert.ok(JSON.stringify(self).length < 2000, 'unrelated execution schemas stay out of the owner asset');
   } finally {
     await rm(fixture.repoRoot, { recursive: true, force: true });
   }

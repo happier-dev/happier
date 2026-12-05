@@ -31,8 +31,8 @@ export declare function projectBundledPluginUiDeclaration(
   input: ProjectionInput & { manifest: unknown },
 ): Promise<BundledPluginUiDeclaration>;
 
-/** Projects the bindings and referenced Actions and renderers of each foreign target. */
-export declare function projectBundledPluginUiExternalTargetDeclarations(
+/** Projects each target’s points, bindings and referenced Actions and renderers. */
+export declare function projectBundledPluginUiTargetDeclarations(
   declaration: BundledPluginUiDeclaration,
 ): {
   targetPluginId: string;
