@@ -277,6 +277,11 @@ export type HappierFieldProps = Readonly<{
    * the meta role in the muted ink. It never replaces the description.
    */
   aside?: string;
+  /**
+   * One quiet action at the trailing end of the label's line, where the value comes from (a key form's
+   * "Create one on Vercel ↗", lab credentials crConnect). The label keeps the rest of the line and wraps before it.
+   */
+  labelAction?: ReactNode;
   /** What to enter, before the control. */
   description?: string;
   /**
@@ -331,6 +336,10 @@ function combineAccessibilityHints(...hints: readonly (string | undefined)[]): s
 /** The label and its aside share one line of text: a space parts them, so they wrap and read as one name. */
 const HAPPIER_FIELD_ASIDE_SEPARATOR = '\u2002';
 
+/** The label's line when it carries an action: the label takes the room left, the action sits at the far end on its baseline. */
+const FIELD_LABEL_LINE_STYLE = { flexDirection: 'row', alignItems: 'baseline', gap: HAPPIER_SPACE_STEPS.s12 } as const;
+const FIELD_LABEL_TEXT_STYLE = { flex: 1, minWidth: 0 } as const;
+
 /** How far a field that cannot be used right now (disabled, or waiting on its choices) recedes. */
 export const HAPPIER_FIELD_DISABLED_OPACITY = 0.5;
 
@@ -366,6 +375,22 @@ export function HappierField(props: HappierFieldProps) {
       issueHint: issue,
     }),
   };
+  const label = (
+    <HappierLabel theme={props.theme}>
+      {props.label}
+      {/* Required fields carry no mark; in a mixed form the optional ones say so, quietly, after their name. */}
+      {marksOptional && !props.required ? (
+        <HappierText style={{ color: props.theme.colors.mutedText }}>
+          {` ${localization?.translate('happier.plugin-ui.form.optional', 'optional') ?? 'optional'}`}
+        </HappierText>
+      ) : null}
+      {props.aside ? (
+        <HappierText style={{ ...hintStyle, color: props.theme.colors.mutedText }}>
+          {`${HAPPIER_FIELD_ASIDE_SEPARATOR}${props.aside}`}
+        </HappierText>
+      ) : null}
+    </HappierLabel>
+  );
   return (
     <HappierFieldIssueContext.Provider value={issueSemantics}>
       <HappierFieldScopeContext.Provider value>
@@ -374,20 +399,12 @@ export function HappierField(props: HappierFieldProps) {
         {...(rowLayout === null ? { onLayout: handleLayout } : {})}
         style={[{ gap: props.theme.spacing.xsmall, opacity: props.disabled ? HAPPIER_FIELD_DISABLED_OPACITY : 1 }, props.style]}
       >
-        <HappierLabel theme={props.theme}>
-          {props.label}
-          {/* Required fields carry no mark; in a mixed form the optional ones say so, quietly, after their name. */}
-          {marksOptional && !props.required ? (
-            <HappierText style={{ color: props.theme.colors.mutedText }}>
-              {` ${localization?.translate('happier.plugin-ui.form.optional', 'optional') ?? 'optional'}`}
-            </HappierText>
-          ) : null}
-          {props.aside ? (
-            <HappierText style={{ ...hintStyle, color: props.theme.colors.mutedText }}>
-              {`${HAPPIER_FIELD_ASIDE_SEPARATOR}${props.aside}`}
-            </HappierText>
-          ) : null}
-        </HappierLabel>
+        {props.labelAction ? (
+          <View style={FIELD_LABEL_LINE_STYLE}>
+            <View style={FIELD_LABEL_TEXT_STYLE}>{label}</View>
+            {props.labelAction}
+          </View>
+        ) : label}
         {description ? (
           <HappierText nativeID={issueSemantics.descriptionId} style={{
             ...hintStyle,

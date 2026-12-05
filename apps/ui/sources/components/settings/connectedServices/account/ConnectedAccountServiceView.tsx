@@ -59,6 +59,7 @@ import {
     resolveConnectedAccountModeTitle,
     resolveConnectedAccountSetupMethodDescription,
     resolveConnectedAccountSetupMethodIcon,
+    resolveConnectedAccountSetupMethodSwitchLabels,
     resolveConnectedAccountSetupMethodTitle,
 } from '../model/resolveConnectedAccountModeTitle';
 import { ConnectedAccountFormSection } from './ConnectedAccountFormSection';
@@ -1795,6 +1796,7 @@ const ConnectedAccountServiceController = React.memo(
     // One projection of a mode's declared `setup` for both guides: a manual key's, and a browser mode's own client.
     const presentSetup = (setup: NonNullable<Extract<typeof activeMode, { kind: 'manual' }>['setup']>) => ({
         consoleUrl: setup.url,
+        service: brand,
         steps: setup.checklist.map(step => resolveProjectedLocalizedText(step, localizeServiceText)),
         copyValue: setup.command && { label: resolveProjectedLocalizedText(setup.command.label, localizeServiceText),
             value: setup.command.value },
@@ -2080,6 +2082,7 @@ const ConnectedAccountServiceController = React.memo(
         const ranked = panelIntent.kind === 'add'
             ? rankConnectedAccountSetupModes(description?.descriptor.authentication.modes ?? declaredAuthentication?.modes ?? [], leadModeId)
             : reconnectOAuthMode && savedManualMode ? rankConnectedAccountSetupModes([reconnectOAuthMode, savedManualMode]) : [];
+        const switchLabels = resolveConnectedAccountSetupMethodSwitchLabels(ranked.map((entry) => entry.mode), brand, localizeServiceText);
         // Declared methods can be chosen before an execution host is requested.
         // The initial Account-only description is not a native sign-in failure.
         const choosingMethod = panelIntent.kind === 'add' && !hasExplicitAuthenticationIntent
@@ -2166,13 +2169,15 @@ const ConnectedAccountServiceController = React.memo(
                 state={waitingForReconnectMethods || browserMachineInventoryLoading && !installation ? 'preparing'
                     : installation || browserMachineUnavailableCode || choosingMethod || offersFreshOAuth || flowActive || awaitsMachineChoice
                     || hasAccountDirectSetup && !machineId ? 'ready' : description === null && !errorCode ? 'preparing' : 'ready'}
-                methods={ranked.map((entry) => {
+                methods={ranked.map((entry, index) => {
                     const description = resolveConnectedAccountSetupMethodDescription(entry.mode, brand);
+                    const switchLabel = switchLabels[index];
                     return {
                         id: entry.mode.id,
                         title: resolveConnectedAccountSetupMethodTitle(entry.mode, localizeServiceText),
                         icon: resolveConnectedAccountSetupMethodIcon(entry.mode),
                         ...(description ? { description: description.text, descriptionNeeded: description.needed } : {}),
+                        ...(switchLabel ? { switchLabel } : {}),
                     };
                 })}
                 activeMethodId={offersFreshOAuth ? reconnectOAuthMode?.id : activeMode?.id ?? activeModeId}

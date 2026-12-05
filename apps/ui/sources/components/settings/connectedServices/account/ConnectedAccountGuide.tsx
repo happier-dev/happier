@@ -42,6 +42,8 @@ function ConsoleStep(props: Readonly<{ step: string; wholeLine: boolean; linkLab
 /** How to create a credential, as its declaration says; presentation only, the owner still validates it. */
 export type ConnectedAccountGuideContent = Readonly<{
     consoleUrl: string;
+    /** The service the console belongs to, named by the field's link ("Create one on Vercel"). */
+    service?: string;
     steps?: readonly string[];
     /** A one-line guide for a declaration without steps. */
     createKeyTitle?: string;
@@ -52,17 +54,34 @@ export type ConnectedAccountGuideContent = Readonly<{
 }>;
 
 /**
+ * Where the credential comes from, as one link beside its field's label (lab credentials crConnect "Create one on
+ * Vercel ↗"): it opens the declared console, where the service's own steps are.
+ */
+export function ConnectedAccountGuideLink(props: Readonly<{ guide: ConnectedAccountGuideContent }>): React.ReactElement {
+    const { guide } = props;
+    return (
+        <TextLinkButton presentation="inline" size="meta" tone="strong" trailingIcon="arrow-square-out"
+            label={guide.service ? t('connectedServicesSettings.keyCreateOn', { service: guide.service }) : t('connectedServicesSettings.keyOpenConsole')}
+            testID="connected-account-manual:open-console" onPress={() => openExternalUrl(guide.consoleUrl)} />
+    );
+}
+
+/**
  * The guide at the head of a credential form (lab crGuide): numbered steps on the sheet's one left edge,
  * the first being the link to the console (with no steps, that link is the line), then the permissions.
  */
-export function ConnectedAccountGuide(props: Readonly<{ guide: ConnectedAccountGuideContent }>): React.ReactElement {
+export function ConnectedAccountGuide(props: Readonly<{
+    guide: ConnectedAccountGuideContent;
+    /** The console is a link beside the field it fills ({@link ConnectedAccountGuideLink}): the steps stay with it. */
+    stepsInLink?: boolean;
+}>): React.ReactElement {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const { guide } = props;
     const steps = guide.steps?.length ? guide.steps : guide.createKeyTitle ? [guide.createKeyTitle] : [];
     return (
         <View style={styles.guide} testID="connected-account-manual:guide">
-            <View style={styles.steps} accessibilityRole="list">
+            {props.stepsInLink ? null : <View style={styles.steps} accessibilityRole="list">
                 {(steps.length > 0 ? steps : [t('connectedServicesSettings.keyOpenConsole')]).map((step, index) => (
                     <View key={index} style={styles.step} testID={`connected-account-manual:step:${index}`}>
                         {steps.length > 1 ? <Text style={styles.stepNumber}>{index + 1}</Text> : null}
@@ -73,7 +92,7 @@ export function ConnectedAccountGuide(props: Readonly<{ guide: ConnectedAccountG
                         ) : <Text style={styles.stepText}>{step}</Text>}
                     </View>
                 ))}
-            </View>
+            </View>}
             {guide.copyValue ? (
                 <View style={styles.copy} testID="connected-account-manual:copy-value">
                     <Text style={styles.copyLabel}>{guide.copyValue.label}</Text>

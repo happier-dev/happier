@@ -57,6 +57,38 @@ export function resolveConnectedAccountSetupMethodDescription(
     };
 }
 
+type SetupMethodSwitchMode = Pick<PluginConnectedAccountAuthenticationModeV2, 'kind' | 'title'>
+    & Readonly<{ apiKey?: true; credentialOrigin?: string }>;
+
+/** A credential the person pastes (a key or token), as opposed to a sign-in elsewhere or a login read from a computer. */
+function isPastedCredential(mode: SetupMethodSwitchMode): boolean {
+    return mode.kind === 'manual' && mode.credentialOrigin !== 'native_import';
+}
+
+/**
+ * Each of exactly two setup methods named as the other one's quiet alternative ("Paste a token instead", "Sign in with
+ * Vercel instead"; Providers ORCH ruling 5, lab credentials crConnect triageWait). Only a pair that is one method and its
+ * fallback reads that way: two pasted credentials (Gemini's API key and service account) stay peers in one choice, and
+ * three or more methods are a choice too, so every label is undefined then (`ConnectedServiceSetupFlowBody`).
+ */
+export function resolveConnectedAccountSetupMethodSwitchLabels(
+    modes: readonly SetupMethodSwitchMode[],
+    service: string,
+    localize?: (value: Parameters<typeof resolveProjectedLocalizedText>[0]) => string,
+): readonly (string | undefined)[] {
+    if (modes.length !== 2 || modes.every(isPastedCredential)) return modes.map(() => undefined);
+    return modes.map((mode) => {
+        if (mode.kind === 'oauthDeviceCode') return t('connectedServicesSettings.methodInsteadCode');
+        if (mode.kind === 'oauthAuthorizationCode') {
+            const declared = resolveProjectedLocalizedText(mode.title, localize);
+            return declared ? t('connectedServicesSettings.methodInstead', { method: declared })
+                : t('connectedServicesSettings.methodInsteadBrowser', { service });
+        }
+        if (mode.credentialOrigin === 'native_import') return t('connectedServicesSettings.methodInsteadImport');
+        return t(mode.apiKey === true ? 'connectedServicesSettings.methodInsteadApiKey' : 'connectedServicesSettings.methodInsteadToken');
+    });
+}
+
 /** A setup method's glyph in its choice row (lab connect-oauth): where the sign-in goes, or what it reads. */
 export function resolveConnectedAccountSetupMethodIcon(mode: PluginConnectedAccountAuthenticationModeV2): 'arrow-up-right' | 'key' | 'laptop' {
     if (mode.kind === 'oauthAuthorizationCode') return 'arrow-up-right';

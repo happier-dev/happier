@@ -22,6 +22,15 @@ export const setupFidelityCopy = {
     keyShapeAnthropic: 'Looks like an Anthropic key',
     manualFieldInvalid: ({ field }: { field: string }) => `Enter a valid ${field}.`,
     keyOpenConsole: 'Open console',
+    // A key field's source, beside its label (lab credentials crConnect): opens the console the service declares.
+    keyCreateOn: ({ service }: { service: string }) => `Create one on ${service}`,
+    // The one other way to sign in, as a quiet link under the chosen one's flow (lab crConnect triageWait).
+    methodInsteadToken: 'Paste a token instead',
+    methodInsteadApiKey: 'Paste an API key instead',
+    methodInsteadImport: 'Import a saved login instead',
+    methodInsteadCode: 'Use a code instead',
+    methodInsteadBrowser: ({ service }: { service: string }) => `Sign in with ${service} instead`,
+    methodInstead: ({ method }: { method: string }) => `${method} instead`,
     keyPermissionsTitle: 'Permissions it needs',
     keySave: 'Save key',
     keyRedirectUrl: 'Redirect URL',

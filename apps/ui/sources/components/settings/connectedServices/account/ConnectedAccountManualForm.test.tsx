@@ -8,6 +8,11 @@ import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
 import { PluginConfigurationSettingFieldV2Schema, PluginSettingFieldV2Schema } from '@happier-dev/protocol/plugins/contributions/settings';
+import { HappierField } from '@happier-dev/plugin-ui/presentation';
+
+// Opening a URL leaves the app (the platform's browser hand-off): the one boundary the console link reaches.
+vi.mock('@/utils/url/requestOpenExternalUrl', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/utils/url/requestOpenExternalUrl')>()), requestOpenExternalUrl: vi.fn() }));
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -223,6 +228,25 @@ describe('ConnectedAccountManualForm', () => {
         expect(screen.tree.findAll((node) => node.props.testID === 'connected-account-manual:open-console').length).toBeGreaterThan(0);
         // The link closes the steps; no field row carries its own "create one" line or link.
         expect(screen.tree.findAll((node) => node.type === Item && node.props.subtitleAccessory)).toHaveLength(0);
+    });
+
+    // Providers ORCH ruling 6 (lab credentials crConnect expired): in the Connect sheet the key's source is one link beside
+    // its field's label, opening the declared console; the numbered steps stay on the page form.
+    it('offers a guided key\'s console as one link beside the key field\'s label in the Connect sheet, with no steps', async () => {
+        const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
+        const { requestOpenExternalUrl } = await import('@/utils/url/requestOpenExternalUrl');
+        const screen = await renderScreen(<ListPresentationProvider value="page" pageInsets="contained">
+            <ConnectedAccountManualForm embedded title="Access token" submitting={false} fields={[fields[1]]}
+                guided={{ consoleUrl: 'https://vercel.example/tokens', service: 'Vercel', steps: ['Create an access token in [Vercel account settings].', 'Choose the team.', 'Copy the token.'] }}
+                onSubmit={vi.fn()} />
+        </ListPresentationProvider>);
+        expect(screen.tree.findAll((node) => typeof node.props.testID === 'string'
+            && node.props.testID.startsWith('connected-account-manual:step:'))).toHaveLength(0);
+        const tokenField = screen.tree.find((node) => node.type === HappierField && node.props.label === 'API token');
+        expect(tokenField.props.labelAction).toBeTruthy();
+        await pressTestInstanceAsync(screen.tree.find((node) => node.props.testID === 'connected-account-manual:open-console'
+            && typeof node.props.onPress === 'function'));
+        expect(requestOpenExternalUrl).toHaveBeenCalledWith('https://vercel.example/tokens');
     });
 
     it('lists per-feature permissions in the guide', async () => {

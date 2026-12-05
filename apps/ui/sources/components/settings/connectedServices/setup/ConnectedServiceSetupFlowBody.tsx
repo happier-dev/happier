@@ -14,6 +14,7 @@ import { useOptionalHappierUiTypography } from '@happier-dev/plugin-ui/environme
 import { useHappierSegmentedChoiceColors, usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -30,6 +31,11 @@ export type ConnectedServiceSetupMethod = Readonly<{
     descriptionNeeded?: boolean;
     /** Its glyph in a choice row: where the sign-in goes, or what it reads. */
     icon?: IconName;
+    /**
+     * It is the one other way of a pair that reads as a method and its fallback, named as the link that switches to it
+     * ("Paste a token instead"), from the method's title owner; absent where the pair are peers.
+     */
+    switchLabel?: string;
 }>;
 
 /**
@@ -47,6 +53,15 @@ const MethodDescribedByRow = React.createContext(false);
  */
 function methodsAsRows(methods: readonly ConnectedServiceSetupMethod[], labelsFit: boolean | null): boolean {
     return methods.length > 3 || labelsFit === false || methods.some((method) => method.descriptionNeeded === true);
+}
+
+/**
+ * A method and its fallback (a browser sign-in and a pasted token; Providers ORCH ruling 5, lab credentials crConnect
+ * triageWait): the chosen one's flow and one quiet link under it to the other, at every width; never a choice control.
+ */
+function alternateOf(methods: readonly ConnectedServiceSetupMethod[], activeMethodId: string | null): ConnectedServiceSetupMethod | null {
+    if (methods.length !== 2 || methods.some((method) => !method.switchLabel)) return null;
+    return methods.find((method) => method.id !== activeMethodId) ?? null;
 }
 
 /** A segment's label at its chosen weight, the widest it is drawn (the segmented control's own label step). */
@@ -159,7 +174,8 @@ export function ConnectedServiceSetupFlowBody(props: Readonly<{
     const activeMethodId = props.activeMethodId && methods.some((method) => method.id === props.activeMethodId)
         ? props.activeMethodId
         : methods[0]?.id ?? null;
-    const choosing = methods.length > 1 && activeMethodId !== null;
+    const alternate = activeMethodId !== null ? alternateOf(methods, activeMethodId) : null;
+    const choosing = methods.length > 1 && activeMethodId !== null && alternate === null;
     const asRows = choosing && methodsAsRows(methods, labels.fit);
     const steps = props.state === 'preparing' || !props.flow ? (
         <SurfaceStateCard
@@ -233,6 +249,13 @@ export function ConnectedServiceSetupFlowBody(props: Readonly<{
                     {props.flow}
                 </MethodDescribedByRow.Provider>
             ) : null}
+            {alternate?.switchLabel ? (
+                <View style={styles.alternate}>
+                    <TextLinkButton presentation="inline" size="meta" label={alternate.switchLabel}
+                        testID={`connected-service-setup:method:${alternate.id}`} disabled={props.methodsDisabled}
+                        onPress={() => props.onSelectMethod?.(alternate.id)} />
+                </View>
+            ) : null}
         </View>
     );
 }
@@ -246,6 +269,11 @@ const stylesheet = StyleSheet.create((theme) => ({
     rowFlow: {
         // The choice row already leaves its own 12 px below the description.
         gap: theme.space.s16,
+    },
+    // The link keeps its own width (it starts its line); the box around it is what centres under the flow.
+    alternate: {
+        alignSelf: 'center',
+        maxWidth: '100%',
     },
 }));
 

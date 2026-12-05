@@ -16,7 +16,7 @@ import { ConnectedServiceSetupFlowActions } from '../setup/ConnectedServiceSetup
 import { ConnectedAccountAdvancedFields } from './ConnectedAccountAdvancedFields';
 import { ConnectedAccountConfigurationSecretField } from './ConnectedAccountConfigurationSecretField';
 import { ConnectedAccountFormSection } from './ConnectedAccountFormSection';
-import { ConnectedAccountGuide, type ConnectedAccountGuideContent } from './ConnectedAccountGuide';
+import { ConnectedAccountGuide, ConnectedAccountGuideLink, type ConnectedAccountGuideContent } from './ConnectedAccountGuide';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -312,6 +312,9 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
         setInvalidFieldIds((current) => current.filter((id) => !secretIds.has(id)));
     };
     const basicFields = fields.filter((field) => field.presentation?.advanced !== true);
+    // In the Connect sheet the key's source is one link beside its field's label (lab credentials crConnect, Providers
+    // ORCH ruling 6), on the first key the guide is for; what the steps ask to copy or allow still shows above it.
+    const linkedFieldId = guided && inSheet ? basicFields.find((field) => field.secret === true)?.id ?? null : null;
     const advancedFields = fields.filter((field) => field.presentation?.advanced === true);
     const renderFieldRow = (field: ManualAuthenticationField) => {
         // A choice with one option is no choice: its declared value is submitted without asking.
@@ -328,7 +331,8 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
         const savedMode = field.secret === true && mode === 'saved';
         if (inSheet && !savedMode) {
             return <HappierField key={field.id} theme={pluginTheme} label={title} description={description || undefined}
-                hint={guidedKey ? guided.shapeHint : undefined}>
+                hint={guidedKey ? guided.shapeHint : undefined}
+                labelAction={guided && field.id === linkedFieldId ? <ConnectedAccountGuideLink guide={guided} /> : undefined}>
                 {fieldControl(field)}
             </HappierField>;
         }
@@ -410,7 +414,8 @@ function ConnectedAccountManualFormBody(props: ConnectedAccountManualFormProps) 
                     onSelect={index => chooseSecretMode(index === 0 ? 'new' : 'saved')}
                 />
             ) : null}
-            {guided && mode === 'new' ? contentRow(<ConnectedAccountGuide guide={guided} />) : null}
+            {guided && mode === 'new' && (!linkedFieldId || guided.copyValue || guided.permissions?.length)
+                ? contentRow(<ConnectedAccountGuide guide={guided} stepsInLink={linkedFieldId !== null} />) : null}
             {/* One order on every key sheet: the secret, the settings it needs, the optional name, then what is folded. */}
             {basicFields.map(renderFieldRow)}
             {props.configuration ? configuration.basicContent : null}

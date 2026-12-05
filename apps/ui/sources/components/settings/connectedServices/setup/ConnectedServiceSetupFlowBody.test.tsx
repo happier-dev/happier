@@ -156,6 +156,36 @@ describe('Connected service setup flow body', () => {
     expect(onSelectMethod).not.toHaveBeenCalled();
   });
 
+  // Providers ORCH ruling 5 (lab credentials crConnect triageWait): a sign-in and its fallback are the chosen method's flow
+  // and one quiet link to the other, at every width; never a choice control stacked above another one.
+  it('shows a method and its alternative as the chosen flow and one quiet link to the other, on a sheet and a phone', async () => {
+    const methods = [
+      { id: 'oauth', title: 'Sign in with Vercel', switchLabel: 'Sign in with Vercel instead' },
+      { id: 'token', title: 'Access token', switchLabel: 'Paste a token instead' },
+    ];
+    for (const width of [1440, 390]) {
+      viewport.width = width;
+      const onSelectMethod = vi.fn();
+      const screen = await renderScreen(<ConnectedServiceSetupFlowBody state="ready" activeMethodId="oauth" onSelectMethod={onSelectMethod}
+        flow={<FlowMarker />} methods={methods} />);
+      await layOut(screen, width === 390 ? 342 : 512, { 'Sign in with Vercel': 128, 'Access token': 90 });
+      expect(screen.tree.findAllByType(HappierSegmentedChoice)).toHaveLength(0);
+      expect(screen.tree.findAllByType(HappierRadioChoiceList)).toHaveLength(0);
+      expect(collectRenderedTestIds(screen.tree.toJSON()).filter((id) => id === 'flow-marker')).toHaveLength(1);
+      // The active method offers no control of its own; the link names the other one.
+      expect(screen.findHostByTestId('connected-service-setup:method:oauth')).toBeNull();
+      expect(screen.getTextContent()).toContain('Paste a token instead');
+      expect(screen.getTextContent()).not.toContain('Sign in with Vercel instead');
+      await screen.pressByTestIdAsync('connected-service-setup:method:token');
+      expect(onSelectMethod).toHaveBeenCalledWith('token');
+      await screen.unmount();
+    }
+    const token = await renderScreen(<ConnectedServiceSetupFlowBody state="ready" activeMethodId="token" onSelectMethod={() => {}}
+      flow={<FlowMarker />} methods={methods} />);
+    expect(token.getTextContent()).toContain('Sign in with Vercel instead');
+    expect(token.findHostByTestId('connected-service-setup:method:oauth')).not.toBeNull();
+  });
+
   it('keeps a running flow in place of the press once a method started', async () => {
     const screen = await renderScreen(
       <ConnectedServiceSetupFlowBody

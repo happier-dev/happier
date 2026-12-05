@@ -513,9 +513,9 @@ it('offers the declared Cloudflare OAuth default before repairing a saved manual
     const screen = await renderScreen(<PortableSetup credentials={fixture.credentials} service={cloudflare}
         reconnectAccountId={ref.accountId} onCancel={() => {}} />);
     try {
-        // Cloudflare can require a Machine on web. The method choice still leads with OAuth.
-        await vi.waitFor(() => expect(screen.findHostByTestId('connected-service-setup:method:oauth')?.props.accessibilityState?.checked).toBe(true));
-        expect(screen.findHostByTestId('connected-service-setup:method:token')).not.toBeNull();
+        // Cloudflare can require a Machine on web. The sheet still leads with OAuth; the token is its one quiet alternative.
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-service-setup:method:token')).not.toBeNull());
+        expect(screen.findHostByTestId('connected-service-setup:method:oauth')).toBeNull();
         expect(fixture.creates).toBe(0);
     } finally { await screen.unmount(); }
 }));

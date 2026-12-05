@@ -2942,7 +2942,8 @@ describe('ConnectedAccountSetupController real ownership', () => {
             expect(screen.findHostByTestId('connected-service-setup:method:manual')?.props.accessibilityState?.disabled).toBe(false);
             await screen.pressByTestIdAsync('connected-service-setup:method:manual');
             await vi.waitFor(() => expect(cancelled, JSON.stringify({ rendered: screen.getTextContent(), authenticationCommands })).toBe(true));
-            expect(screen.findHostByTestId('connected-service-setup:method:manual')?.props.accessibilityState?.checked).toBe(true);
+            // The manual method is now the one shown: its link gives way to the link back to the other method.
+            expect(screen.findHostByTestId('connected-service-setup:method:manual')).toBeNull();
             await act(async () => gate.resolve(null));
             await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
             expect(screen.findHostByTestId('connected-account-configuration:endpoint')).toBeNull();
