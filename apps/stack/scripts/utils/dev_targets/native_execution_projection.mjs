@@ -269,50 +269,53 @@ export async function prepareCommandProtocolExports({
   if (current.prepared) return;
 
   const lender = current.lender ?? executorRepository;
-  const { mountInstalledNodeModules } = await import('../../../../../scripts/workspaces/buildInputConvergence.mjs');
+  const { mountInstalledNodeModules, withBuildInputDependencies } = await import('../../../../../scripts/workspaces/buildInputConvergence.mjs');
   const { withTemporaryDependencyModules } = await import('../proc/temporary_dependency_modules.mjs');
   const withProtocolTools = async (sourceDir, { replace = false } = {}) => {
     return await withTemporaryDependencyModules({
       repoDir: repository, scopeDirs: ['', 'packages/protocol'], replace, signal,
-      stage: async staging => {
+      // Only mounting needs exclusion from the lender's installer. The finite
+      // build uses publication validation below, as other captured builds do.
+      stage: staging => withDependencyConsumption({
+        installDir: sourceDir, env: readEnv, signal, stableCheckout: true,
+      }, async () => {
         for (const dir of ['', 'packages/protocol']) {
           await mountInstalledNodeModules({
             sourceModules: join(sourceDir, dir, 'node_modules'),
             targetModules: join(staging, dir, 'node_modules'), excludedNames: ['@happier-dev', '.cache'],
           });
         }
-      },
+      }),
     }, async () => {
       await prepare();
       return true;
     });
   };
-  const mutation = { installDir: repository, env: readEnv, signal, waitForTemporaryView: true, replacesBorrowedView: true };
+  // Replacement belongs to the target checkout, even while its root modules
+  // link to the executor. Never take the lender's writer turn for this build.
+  const mutation = { installDir: repository, env: readEnv, signal, waitForTemporaryView: true, replacesBorrowedView: true, checkoutLock: true };
   const compatible = async () => {
     const installed = await readiness(lender);
     if (!installed || installed.required) return false;
     const target = await inspectDependencyInputs({ installDir: repository });
     return installed.installedIdentity === target.installIdentity;
   };
-  if (await compatible() && await withDependencyConsumption({
-    installDir: lender, env: readEnv, signal, stableCheckout: true,
+  if (await compatible() && await withDependencyRefreshLock(mutation, () => withBuildInputDependencies({
+    sourceDir: lender, env: readEnv, signal,
   }, async () => {
+    if (!await compatible()) return false;
     if (current.lender) {
-      // A linked basis takes this same read lease; compatible tools need no mutation.
-      if (await inspectBorrowedNodeModulesLink(repository) !== join(lender, 'node_modules') || !await compatible()) return false;
+      if (await inspectBorrowedNodeModulesLink(repository) !== join(lender, 'node_modules')) return false;
       await prepare();
       return true;
     }
-    return await withDependencyRefreshLock(mutation, async () => {
-      if (!await compatible()) return false;
-      const installed = await readiness(repository);
-      if (installed && !installed.required) {
-        await prepare();
-        return true;
-      }
-      return await withProtocolTools(lender);
-    });
-  })) return;
+    const installed = await readiness(repository);
+    if (installed && !installed.required) {
+      await prepare();
+      return true;
+    }
+    return await withProtocolTools(lender);
+  }))) return;
 
   const { withBasisDependencyInstall } = await import('./basis_dependency_install.mjs');
   const { readWorkspacePackages } = await import('../../../../../packages/cli-common/sourceRuntimeEntries.mjs');
