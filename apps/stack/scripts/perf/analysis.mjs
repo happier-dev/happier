@@ -217,7 +217,8 @@ const projectLogField = (key, value) => {
 };
 
 function readJourneyModule(prefix) {
-  if (prefix.includes('[Session launch] Phase timing')) return 'session-launch';
+  if (prefix.includes('[Session launch] Phase timing')
+      || prefix.includes('[DAEMON RUN] Spawn preparation phase')) return 'session-launch';
   if (prefix.includes('] Startup phase ')) return 'session-runtime';
   if (prefix.includes('[NativeAgentSession] Turn phase')) return 'session-turn';
   if (prefix.includes('[WORKFLOW] Run phase')) return 'workflow-run';

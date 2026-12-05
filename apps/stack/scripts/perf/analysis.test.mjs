@@ -84,6 +84,21 @@ test('journey captures preserve creation, send and run identity across CLI log b
   assert.ok(!JSON.stringify(result).includes('private body'));
 });
 
+test('Session creation includes daemon preparation only when its operation is known', () => {
+  const result = summarizeLogs([
+    '[00:00:01.100] [DAEMON RUN] Spawn preparation phase {"phase":"account_settings","operationId":"op-1","durationMs":95,"elapsedMs":100}',
+    '[00:00:01.150] [DAEMON RUN] Spawn preparation phase {"phase":"request_admission","durationMs":40}',
+    '[00:00:01.200] [DAEMON RUN] Spawn preparation phase {"phase":"session_commit","operationId":"op-1","sessionId":"session-1","durationMs":100}',
+    '[00:00:01.250] [HOST] Startup phase {"phase":"startup_presentation","sessionId":"session-1","durationMs":50}',
+  ].join('\n'), { startMs: 1000, endMs: 1300, date: '1970-01-01' });
+
+  assert.deepEqual(result.journeyPhases.map(({ kind, identity, spans }) => [
+    kind, identity, spans.map(({ phase, durationMs }) => [phase, durationMs]),
+  ]), [
+    ['session-creation', ['op-1'], [['account_settings', 95], ['session_commit', 100], ['startup_presentation', 50]]],
+  ]);
+});
+
 test('out-of-order CPU samples normalize before window clipping without altering raw evidence', () => {
   const profile = { startTime: 1000, endTime: 11000, nodes: [
     { id: 1, callFrame: { scriptId: '1', url: '/work.js', functionName: 'work', lineNumber: 0, columnNumber: 0 } },
