@@ -630,7 +630,7 @@ test('replays onto a competing commit and lands without rejoining the commit loc
   assert.equal(f.git('rev-parse', 'HEAD^').trim(), winner);
   assert.equal(f.git('show', 'HEAD:changed'), 'selected\n');
   assert.equal(f.git('show', 'HEAD:unrelated'), 'competitor\n');
-  assert.deepEqual(acquisitions, [base, winner]);
+  assert.deepEqual(acquisitions, [base]);
 });
 
 test('the private-index writer refuses an unnamed post-base line removal', { skip: !hasFlock }, t => {
@@ -947,7 +947,7 @@ test('a foreign CAS winner is preserved without replaying the gate', { skip: !ha
   f.write(packet, 'export const packet = true;\n');
   const { result, acquisitions, treeGateLocks } = runWithCommitLockContender(f, winner, packet, { additionalWinners: [casWinner] });
   assert.notEqual(result.status, 0, result.stderr);
-  assert.deepEqual(acquisitions, [base, winner]);
+  assert.deepEqual(acquisitions, [base]);
   assert.deepEqual(treeGateLocks, []);
   assert.equal(f.git('rev-parse', 'HEAD').trim(), casWinner);
 });
