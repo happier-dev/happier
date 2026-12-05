@@ -11567,6 +11567,16 @@ requires UI, daemon and server to move together; no Machine alias for
 
 ## Runtime-backed Stack and daemon artifacts
 
+In current 0.3 development, `source_immutable_payload.mjs` shares identical sealed
+runtime files, guest payloads and captured runtime dependencies across all completed
+retained bundles on the same filesystem. Publication tries the selected predecessor
+first, then the remaining bundles, including when there is no selected predecessor.
+Executable bits and ownership must match; read-only permission differences do not
+prevent sharing. Each new bundle acquires its own hardlink before publication,
+without changing a published inode. Windows retains private copies because its
+read-only-file removal semantics differ. Stack selections point to the shared
+bundle; obsolete per-stack runtime trees remain the runtime reaper's responsibility.
+
 The CLI daemon is one component of the named-stack runtime format; it is not a
 second runtime owner. In current 0.3 development, source validation and default
 source QA resolve first-party source through `happier-source`. Repository CLI

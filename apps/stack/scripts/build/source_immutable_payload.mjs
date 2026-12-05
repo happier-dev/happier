@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { link, lstat, mkdtemp, readdir, rename, rmdir, unlink } from 'node:fs/promises';
-import { basename, dirname, join, relative, sep } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 
 async function statIfPresent(path) {
   try { return await lstat(path); }
@@ -15,19 +15,21 @@ async function fileDigest(path, signal) {
 }
 
 function sameSealedPayload(source, target) {
-  return source?.isFile() && target?.isFile() && target.nlink === 1
+  return source?.isFile() && target?.isFile()
     && source.dev === target.dev && source.ino !== target.ino
     && source.uid === target.uid && source.gid === target.gid
-    && (source.mode & 0o222) === 0 && source.mode === (target.mode & ~0o222)
+    && (source.mode & 0o222) === 0 && (source.mode & 0o111) === (target.mode & 0o111)
     && source.size === target.size;
 }
 
 async function sharePayloadFiles(source, output, options) {
-  const { temporary, signal, onRefused } = options;
+  const { temporary, signal, onRefused, shared, digests } = options;
+  if (shared.has(output)) return;
   signal?.throwIfAborted();
   const previous = await statIfPresent(source);
   if (!previous || previous.isSymbolicLink()) return;
-  const next = await lstat(output);
+  const next = await statIfPresent(output);
+  if (!next || next.isSymbolicLink()) return;
   if (previous.isDirectory() && next.isDirectory()) {
     for (const name of await readdir(output)) {
       await sharePayloadFiles(join(source, name), join(output, name), options);
@@ -48,9 +50,17 @@ async function sharePayloadFiles(source, output, options) {
   }
   try {
     if (!sameSealedPayload(await lstat(temporary), next)) return;
-    const [oldDigest, newDigest] = await Promise.all([fileDigest(temporary, signal), fileDigest(output, signal)]);
+    const digest = async (path, info) => {
+      const key = `${info.dev}:${info.ino}`;
+      if (!digests.has(key)) digests.set(key, fileDigest(path, signal));
+      return await digests.get(key);
+    };
+    const [oldDigest, newDigest] = await Promise.all([digest(temporary, previous), digest(output, next)]);
     signal?.throwIfAborted();
-    if (oldDigest === newDigest) await rename(temporary, output);
+    if (oldDigest === newDigest) {
+      await rename(temporary, output);
+      shared.add(output);
+    }
   } finally {
     await unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
   }
@@ -70,26 +80,32 @@ async function ownedDirectory(root, path) {
 export async function shareSourceImmutablePayload({ bundleRoot, outputDir, record, retainedRuntime, signal, onRefused }) {
   // Existing POSIX retirement only rewrites directory permissions. Windows
   // removal can change a read-only file's attributes, so it keeps private copies.
-  if (process.platform === 'win32' || record?.component !== 'daemon' || !retainedRuntime?.runtimeDir) return;
-  const precedingBundle = dirname(dirname(retainedRuntime.runtimeDir));
-  if (precedingBundle === outputDir || dirname(precedingBundle) !== bundleRoot
-    || !/^(?:bundle|runtime)-/.test(basename(precedingBundle))
-    || relative(precedingBundle, retainedRuntime.runtimeDir) !== join('apps', 'cli')
-    || relative(outputDir, record.runtimeDir) !== join('apps', 'cli')) return;
-  if (!(await statIfPresent(join(precedingBundle, 'source-bundle.json')))?.isFile()) return;
-  const roots = [join('apps', 'cli', 'authoring', 'node_modules')];
-  if (record.guestPayload?.root === join(outputDir, 'guest-payload')
-    && retainedRuntime.guestPayload?.root === join(precedingBundle, 'guest-payload')) roots.push('guest-payload');
-  if (record.runtimeDependencyClosure?.captured && retainedRuntime.runtimeDependencyClosure?.captured) {
+  if (process.platform === 'win32' || !['daemon', 'server'].includes(record?.component)) return;
+  if (typeof record.runtimeDir !== 'string') return;
+  if (relative(outputDir, record.runtimeDir) !== join('apps', record.component === 'daemon' ? 'cli' : 'server')) return;
+  const roots = [relative(outputDir, record.runtimeDir)];
+  if (record.guestPayload?.root === join(outputDir, 'guest-payload')) roots.push('guest-payload');
+  if (record.runtimeDependencyClosure?.captured) {
     roots.push('runtime-dependencies');
   }
+  const bundles = (await readdir(bundleRoot, { withFileTypes: true }))
+    .filter(entry => entry.isDirectory() && /^(?:bundle|runtime)-/.test(entry.name))
+    .map(entry => join(bundleRoot, entry.name)).filter(directory => directory !== outputDir);
+  // Try the selected predecessor first, then every other retained completed
+  // bundle. No pool or extra lifetime authority: a link keeps its inode alive.
+  const selected = retainedRuntime?.runtimeDir && dirname(dirname(retainedRuntime.runtimeDir));
+  bundles.sort((a, b) => Number(b === selected) - Number(a === selected));
   const scratch = await mkdtemp(join(outputDir, '.immutable-payload-'));
   try {
-    for (const root of roots) {
-      const path = root.split(sep);
-      if (await ownedDirectory(precedingBundle, path) && await ownedDirectory(outputDir, path)) {
-        await sharePayloadFiles(join(precedingBundle, root), join(outputDir, root),
-          { temporary: join(scratch, 'link'), signal, onRefused });
+    const options = { temporary: join(scratch, 'link'), signal, onRefused: onRefused ?? (() => {}),
+      shared: new Set(), digests: new Map() };
+    for (const precedingBundle of bundles) {
+      if (!(await statIfPresent(join(precedingBundle, 'source-bundle.json')))?.isFile()) continue;
+      for (const root of roots) {
+        const path = root.split(sep);
+        if (await ownedDirectory(precedingBundle, path) && await ownedDirectory(outputDir, path)) {
+          await sharePayloadFiles(join(precedingBundle, root), join(outputDir, root), options);
+        }
       }
     }
   } finally {

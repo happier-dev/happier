@@ -862,7 +862,7 @@ export async function withSourceBundlePublication({ stackBaseDir, outputDir, rec
   try {
     // Hash private output before publication custody. Every adopted inode has
     // its own name, independently of retirement of the previous graph.
-    if (retainedRuntime) {
+    if (record) {
       const shareStarted = performance.now();
       try {
         await shareSourceImmutablePayload({ bundleRoot, outputDir, record, retainedRuntime, signal,
