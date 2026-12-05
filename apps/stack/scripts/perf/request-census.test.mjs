@@ -219,3 +219,22 @@ test('attributes an identical request to the second caller within the same journ
   assert.equal(result.attribution.find(row => row.owner === 'reconnect').repeated, 1);
   assert.equal(result.attribution.find(row => row.owner === 'warmup').repeated, 0);
 });
+
+test('projects measured bytes and duration by origin and only budgets complete proxy bytes', () => {
+  const route = 'GET /v2/changes';
+  const request = (process, durationMs, responseBodyWireBytes) => ({
+    method: 'GET', url: '/v2/changes', process, durationMs, responseBodyWireBytes,
+  });
+  const daemonRequests = [request('daemon', 8, 24), request('daemon', 4, 0)];
+  const missing = summarizeCensusFlow({ requests: [...daemonRequests, request('session-host', 5)] });
+  assert.deepEqual(missing.attribution.find(row => row.process === 'daemon').measurements, {
+    durationMs: { count: 2, total: 12 }, responseBodyWireBytes: { count: 2, total: 24 },
+  });
+  assert.equal(missing.attribution.find(row => row.process === 'session-host').measurements.responseBodyWireBytes, undefined);
+  assert.equal(missing.bytes.httpBodyWire, undefined);
+  assert.equal(missing.routeBytes[route].bodyWire, undefined);
+
+  const full = summarizeCensusFlow({ requests: [...daemonRequests, request('session-host', 5, 6)] });
+  assert.equal(full.bytes.httpBodyWire, 30);
+  assert.equal(full.routeBytes[route].bodyWire, 30);
+});

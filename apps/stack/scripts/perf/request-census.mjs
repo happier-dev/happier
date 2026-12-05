@@ -56,6 +56,7 @@ export function summarizeCensusFlow({ flow = 'unspecified', requests = [], frame
     assets: assets.length, assetsCached: 0, assetEncoded: 0, assetDecoded: 0, wsUp: 0, wsDown: 0, wsFramesUp: 0, wsFramesDown: 0, wsDownMaxFrame: 0, wsDownFramesOver1KiB: 0,
     repeatedResponses: 0, repeatedEncoded: 0 };
   const seenBodies = new Set();
+  const missingBodyWire = new Set();
   let snapshotReads = 0, socketEvents = 0, firstSocketEventAt = Infinity;
   for (const request of requests) {
     const key = censusRouteKey(request.method, request.url);
@@ -67,6 +68,8 @@ export function summarizeCensusFlow({ flow = 'unspecified', requests = [], frame
     }
     const row = routeBytes[key] ??= { count: 0, up: 0, encoded: 0, decoded: 0 };
     row.count++; row.up += request.requestBytes ?? 0; row.encoded += request.encodedBytes ?? 0; row.decoded += request.decodedBytes ?? 0;
+    if (isByteCount(request.responseBodyWireBytes)) row.bodyWire = (row.bodyWire ?? 0) + request.responseBodyWireBytes;
+    else missingBodyWire.add(key);
     bytes.up += request.requestBytes ?? 0; bytes.httpEncoded += request.encodedBytes ?? 0; bytes.httpDecoded += request.decodedBytes ?? 0;
     // A response whose body equals an earlier one for the same route in this flow carried nothing new.
     if (request.bodyHash) {
@@ -76,6 +79,10 @@ export function summarizeCensusFlow({ flow = 'unspecified', requests = [], frame
     const routeClass = networkRouteClass(request.url, request.method);
     routeClasses[routeClass] = (routeClasses[routeClass] ?? 0) + 1;
     if (SNAPSHOT_ROUTE_CLASSES.includes(routeClass)) snapshotReads++;
+  }
+  for (const route of missingBodyWire) delete routeBytes[route].bodyWire;
+  if (requests.length && !missingBodyWire.size) {
+    bytes.httpBodyWire = Object.values(routeBytes).reduce((total, row) => total + row.bodyWire, 0);
   }
   for (const preflight of preflights) bytes.preflightEncoded += preflight.encodedBytes ?? 0;
   for (const asset of assets) {
@@ -158,6 +165,14 @@ function summarizeRequestAttribution({ flow, requests, frames, pushWindows, usab
     };
     groups.set(key, entry);
     entry.row.count++;
+    for (const metric of ['durationMs', 'requestBytes', 'encodedBytes', 'decodedBytes', 'responseBodyWireBytes']) {
+      const observed = request[metric];
+      if (!Number.isFinite(observed) || observed < 0) continue;
+      const measurements = entry.row.measurements ??= {};
+      const measurement = measurements[metric] ??= { count: 0, total: 0 };
+      measurement.count++;
+      measurement.total += observed;
+    }
     const readOnly = request.readOnly ?? readOnlyMethods.has(request.method);
     const exact = Object.hasOwn(request, 'fingerprint') ? request.fingerprint
       : readOnlyMethods.has(request.method) ? request.url : undefined;
@@ -406,7 +421,8 @@ function recorder(cdp, serverOrigin, { shapes = false } = {}) {
     if (!window || url.startsWith('data:') || url.startsWith('blob:')) return;
     const kind = method === 'OPTIONS' || event.type === 'Preflight' ? 'preflight' : isServer(url) ? 'request' : 'asset';
     if (kind !== 'asset') lastRequestAt = Date.now();
-    const row = { method, url, timestamp: event.timestamp, requestBytes: postData ? Buffer.byteLength(postData) : 0, encodedBytes: 0, decodedBytes: 0, cached: false };
+    const requestBytes = postData === undefined ? event.request.hasPostData ? null : 0 : Buffer.byteLength(postData);
+    const row = { method, url, timestamp: event.timestamp, requestBytes, cached: false };
     if (kind === 'request') {
       const header = Object.entries(event.request.headers ?? {}).find(([name]) => name.toLowerCase() === REQUEST_ORIGIN_HEADER)?.[1];
       row.origin = readRequestOrigin(header);
@@ -428,14 +444,21 @@ function recorder(cdp, serverOrigin, { shapes = false } = {}) {
   });
   cdp.on('Network.responseReceived', event => {
     const entry = inflight.get(event.requestId);
-    if (entry && (event.response.fromDiskCache || event.response.fromServiceWorker || event.response.fromPrefetchCache)) entry.row.cached = true;
+    if (!entry) return;
+    entry.row.status = event.response.status;
+    entry.row.cached = Boolean(event.response.fromDiskCache || event.response.fromServiceWorker || event.response.fromPrefetchCache);
   });
-  cdp.on('Network.dataReceived', event => { const entry = inflight.get(event.requestId); if (entry) entry.row.decodedBytes += event.dataLength; });
+  cdp.on('Network.dataReceived', event => {
+    const entry = inflight.get(event.requestId);
+    if (entry) entry.decodedBytes = (entry.decodedBytes ?? 0) + event.dataLength;
+  });
   cdp.on('Network.loadingFinished', event => {
     const entry = inflight.get(event.requestId);
     if (!entry) return;
     inflight.delete(event.requestId);
     entry.row.encodedBytes = event.encodedDataLength;
+    entry.row.durationMs = (event.timestamp - entry.row.timestamp) * 1000;
+    entry.row.decodedBytes = entry.row.method === 'HEAD' || [204, 304].includes(entry.row.status) ? 0 : entry.decodedBytes;
     if (entry.kind !== 'request' || isPolling(entry.row.url)) return;
     // Only a digest of the body is kept, to recognise a response repeated within the flow.
     entry.window.pending.push(cdp.send('Network.getResponseBody', { requestId: event.requestId })

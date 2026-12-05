@@ -642,6 +642,11 @@ journey instrumentation. Put these timestamps on the same clock. The
 browser path observes WebSocket RPC frames, with Engine.IO long-polling RPC
 attribution requiring fixture-side observations.
 
+Observation rows can also carry `durationMs`, `requestBytes`, `encodedBytes`,
+`decodedBytes`, and proxy `responseBodyWireBytes`. Attribution groups sum
+these measurements and record how many rows supplied each field. Proxy
+body-wire budget totals require a measurement on every request in the group.
+
 It also installs this directory's PERF probe (`browser-probe.js`, counts mode)
 on every document, so each flow records React `commits` and `renders` (budgeted
 totals), long-task `blockedMs` and the most-rendered components; `--attribution`
@@ -702,6 +707,11 @@ existing journey fixtures, verifies the loaded revision, and writes the
 saved census object at that path. It must exit nonzero when fixture setup or
 revision verification fails. Keep credentials inside the fixture's locator
 and out of argv and capture files.
+
+Run the existing journey driver with `--stack=agent-qa-<lane>-bed` to use a
+registered disposable QA bed. Use that bed's shared Expo URL with
+`happier_hmr=0` and its `server` parameter. Direct journey routes preserve
+the server selection in the starting URL.
 
 The existing post-commit kick starts census replay under its separate worker
 lock. Each fixture selects the latest landed first-parent head at admission.

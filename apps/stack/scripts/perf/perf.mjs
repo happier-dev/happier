@@ -85,7 +85,7 @@ async function journey(id, options, runtime = {}) {
   if (!['export', 'dev'].includes(options['ui-mode'])) throw new Error('--ui-mode=export|dev is required');
   if (!['timing', 'counts'].includes(options['capture-mode'])) throw new Error('--capture-mode=timing|counts is required');
   if (!options.cdp || !options.url || !options['home-selector']) throw new Error('--cdp, --url, --home-selector are required');
-  if (!runtime.startHostObserver && options.stack && options.stack !== 'agent-qa-perf') throw new Error('PERF-E2E only uses agent-qa-perf');
+  if (options.stack !== undefined && typeof options.stack !== 'string') throw new Error('--stack requires a name');
   const backendProfileRoles = parseBackendProfileRoles(options['backend-profile'] ?? definition.backendProfiles);
   const profiling = options.profiling === true || options.profiling === 'true' || definition.profiling === true || Boolean(definition.assertions?.settledHome);
   const output = resolve(options.out ?? join(repo, '.happier/qa/perf', session, `${id}-${options.cache}-${Date.now()}`));
@@ -154,7 +154,13 @@ async function journey(id, options, runtime = {}) {
     phase = step.op;
     marks.push({ phase, atMs: Date.now() });
     if (runtime.runStep && await runtime.runStep(step, { capture, browser, signal: abort.signal })) { /* Fixture action consumed by the existing journey window. */ }
-    else if (step.op === 'open') await browser(['open', step.path ? new URL(step.path, options.url).href : options.url]);
+    else if (step.op === 'open') {
+      const base = new URL(options.url);
+      const destination = step.path ? new URL(step.path, base) : base;
+      if (destination.origin !== base.origin) throw new Error('Journey route left the QA UI origin');
+      if (base.searchParams.has('server')) destination.searchParams.set('server', base.searchParams.get('server'));
+      await browser(['open', destination.href]);
+    }
     else if (step.op === 'home') await browser(['wait', options['home-selector']]);
     else if (step.op === 'idle') await delay(step.ms, undefined, { signal: abort.signal });
     else if (step.op === 'browser') await browser(step.args);
@@ -170,7 +176,7 @@ async function journey(id, options, runtime = {}) {
   try {
     capture = await startCapture({ cdp: options.cdp, pageId: options['page-id'], cache: options.cache, captureMode: options['capture-mode'], signal: abort.signal,
       profiling, outputDir: output, measurementDurationMs: definition.measurementDurationMs });
-    phase = 'host-observer-setup'; logObserver = await (runtime.startHostObserver ?? startHostObserver)();
+    phase = 'host-observer-setup'; logObserver = await (runtime.startHostObserver ?? startHostObserver)(options.stack);
     // Keep our CDP observer alive after SIGINT: finish and cleanup need it.
     // Child browser commands are interrupted separately by the command owner.
     if (viewportDeclaration) await browser(['set', 'viewport', ...viewportDeclaration.split('x')]);

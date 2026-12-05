@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline';
 import os from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { EventEmitter } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import { isLogRecordStart, parseLogRecords, shouldIncludeLogRecord } from './analysis.mjs';
 import { isPidOwnedByStack } from '../utils/proc/ownership.mjs';
 import { startBackendCapture } from './backend-capture.mjs';
@@ -177,16 +178,22 @@ async function observeHost(options) {
   }
 }
 
-export async function startHostObserver() {
+export async function startHostObserver(stackName = 'agent-qa-perf') {
+  if (stackName !== 'agent-qa-perf') {
+    if (!/^agent-qa-[a-z0-9-]+-bed$/u.test(stackName)) throw new Error('Perf observer requires a named disposable QA bed');
+    const { readQaBedProfile } = await import('../stack/qa_bed.mjs');
+    const rootDir = fileURLToPath(new URL('../../', import.meta.url));
+    if (!await readQaBedProfile({ rootDir, stackName })) throw new Error('Perf observer requires a registered disposable QA bed');
+  }
   const { loadDevTargetsConfig } = await import('../utils/dev_targets/config.mjs');
   const { resolveRemoteStackStatePaths } = await import('../utils/dev_targets/remote_commands.mjs');
   const { runDevTargetCommand } = await import('../utils/dev_targets/executor.mjs');
   const { spawnProc } = await import('../utils/proc/proc.mjs');
-  const { config, path: configPath } = await loadDevTargetsConfig({ stackName: 'agent-qa-perf' });
+  const { config, path: configPath } = await loadDevTargetsConfig({ stackName });
   const targetName = config.runtimePlacement.server.target;
   if (!targetName || targetName !== config.runtimePlacement.daemon.target) throw new Error('Perf observer requires the configured colocated server/daemon');
   const target = config.targets.find(candidate => candidate.name === targetName);
-  const paths = resolveRemoteStackStatePaths(target, { stackName: 'agent-qa-perf', runtimeMode: 'controlled' });
+  const paths = resolveRemoteStackStatePaths(target, { stackName, runtimeMode: 'controlled' });
   const signalBus = new EventEmitter(), pending = new Map(), records = [];
   let worker, readiness, terminal, nextId = 0, stopTask, executionEnded = false;
   let acceptReady, rejectReady;
@@ -198,7 +205,7 @@ export async function startHostObserver() {
     pending.clear();
   };
   const completion = runDevTargetCommand({ target, stackBaseDir: dirname(configPath),
-    commandArgs: ['node', 'apps/stack/scripts/perf/host-snapshot.mjs', JSON.stringify({ observe: true, stack: 'agent-qa-perf', stackBaseDir: paths.stackBaseDir })],
+    commandArgs: ['node', 'apps/stack/scripts/perf/host-snapshot.mjs', JSON.stringify({ observe: true, stack: stackName, stackBaseDir: paths.stackBaseDir })],
     controlStdin: true, silent: true, workspacePreparation: 'skip', dependencyAdmission: 'skip', provenance: 'skip',
     onLine: ({ stream, line }) => {
       if (stream !== 'stdout' || !line.startsWith('HAPPIER_PERF_')) return;
