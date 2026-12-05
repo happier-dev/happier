@@ -96,9 +96,10 @@ export async function withDependencyRefreshLock({ installDir, env = process.env,
   if (checkoutPath && checkoutPath !== lockPath && !dependencyWriters.getStore()?.get(checkoutPath)?.active) {
     // Readers before a borrowed link moves lock its lender. Readers after it
     // moves lock this checkout. Drain and exclude both for a finite replacement.
+    // Descendants consume the replaced checkout, so forward its custody.
     const options = { installDir, env, signal, wait, isRequired, waitForTemporaryView, replacesBorrowedView };
     return await withDependencyRefreshLock({ ...options, checkoutLock: true },
-      () => withDependencyRefreshLock(options, action));
+      checkoutCustody => withDependencyRefreshLock(options, () => action(checkoutCustody)));
   }
   const inherited = dependencyWriters.getStore();
   const owner = inherited?.get(lockPath);

@@ -433,7 +433,7 @@ test('finite worker validation keeps private links and caches and recovers inter
   await assert.rejects(stat(interruptedTemp), { code: 'ENOENT' });
 });
 
-for (const basis of ['matching', 'changed']) {
+for (const basis of ['matching', 'changed', 'linked']) {
   test(`a command replica with ${basis} legacy dependencies uses shared installs and restores its original paths`, {
     skip: process.platform !== 'linux' ? 'Linux command scratch custody' : false,
   }, async t => {
@@ -467,6 +467,11 @@ for (const basis of ['matching', 'changed']) {
       await mkdir(dirname(original), { recursive: true });
       await writeFile(original, 'original private installation');
     }
+    if (basis === 'linked') {
+      await writeFile(join(workerRepoDir, 'node_modules/legacy-tool'), 'original private installation');
+      await rm(join(repoDir, 'node_modules'), { recursive: true });
+      await symlink(join(workerRepoDir, 'node_modules'), join(repoDir, 'node_modules'), 'dir');
+    }
     const originalInodes = await Promise.all(originals.map(path => stat(path).then(info => info.ino)));
     let retainedOriginals = originals;
     if (basis === 'changed') {
@@ -489,15 +494,22 @@ for (const basis of ['matching', 'changed']) {
     if (basis === 'changed') await writeFile(join(repoDir, 'pnpm-lock.yaml'), '# changed installation\n');
     const failure = new Error('payload failed');
     for (const fail of [false, true]) {
-      const operation = withRemoteValidationDependencies({ repoDir, workerRepoDir, env, log: () => {} }, async ({ borrowed }) => {
+      const operation = withRemoteValidationDependencies({ repoDir, workerRepoDir, env, log: () => {} }, async ({ borrowed, env: validationEnv }) => {
         assert.equal(borrowed, true, 'legacy paths must not dispatch the private installer');
         assert.equal(await readFile(join(repoDir, 'node_modules/external-tool/index.cjs'), 'utf8'), 'shared installation');
         assert.equal(await readFile(join(repoDir, 'node_modules/@happier-dev/example/owner'), 'utf8'), repoDir);
-        for (const original of originals) await assert.rejects(access(original), { code: 'ENOENT' });
+        for (const original of basis === 'linked' ? originals.slice(1) : originals) {
+          await assert.rejects(access(original), { code: 'ENOENT' });
+        }
         if (basis === 'changed') {
           assert.deepEqual(await Promise.all(retainedOriginals.map(path => stat(path).then(info => info.ino))), originalInodes);
           for (const original of retainedOriginals) assert.equal(await readFile(original, 'utf8'), 'original private installation');
         }
+        const admission = spawnSync(process.execPath, ['--input-type=module', '-e', `
+          import { withDependencyConsumption } from ${JSON.stringify(new URL('../proc/dependency_refresh.mjs', import.meta.url).href)};
+          await withDependencyConsumption({ installDir: process.argv[1], wait: false }, () => {});
+        `, repoDir], { env: validationEnv, encoding: 'utf8' });
+        assert.equal(admission.status, 0, admission.stderr || admission.stdout);
         if (fail) throw failure;
       });
       if (fail) await assert.rejects(operation, error => error === failure);
@@ -506,7 +518,7 @@ for (const basis of ['matching', 'changed']) {
       for (const original of originals) assert.equal(await readFile(original, 'utf8'), 'original private installation');
     }
     const installationDirs = await readFile(installs, 'utf8').catch(error => error.code === 'ENOENT' ? '' : Promise.reject(error));
-    if (basis === 'matching') assert.equal(installationDirs, '');
+    if (basis !== 'changed') assert.equal(installationDirs, '');
     else {
       assert.equal(installationDirs.trim().split('\n').length, 1, 'changed identity installs only once');
       assert.notEqual(installationDirs.trim(), repoDir);
