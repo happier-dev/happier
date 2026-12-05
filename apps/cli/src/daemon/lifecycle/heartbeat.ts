@@ -326,9 +326,11 @@ export function startDaemonHeartbeatLoop(params: Readonly<{
       await cleanupPidMapIfUntracked(spawnResourceCleanupByPid);
       await cleanupPidMapIfUntracked(sessionAttachCleanupByPid);
 
-      // Check if daemon needs update
-      // If version on disk is different from the one in package.json - we need to restart
-      // BIG if - does this get updated from underneath us on npm upgrade?
+      // Check if daemon needs update. resolveComparableCliVersion reports the version a
+      // relaunch from disk would load (the dist build-output stamp), so a self-restart
+      // fires only when the on-disk build genuinely differs from the one we are running.
+      // A source checkout has no such stamp and returns our own version, which avoids the
+      // restart loop that compared against the source package.json (issue #1125).
       const projectVersion = resolveComparableCliVersion({
         fallbackVersion: currentCliVersion,
         projectRootPath: projectPath(),

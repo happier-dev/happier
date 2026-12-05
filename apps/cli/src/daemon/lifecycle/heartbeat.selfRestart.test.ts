@@ -56,7 +56,7 @@ describe('startDaemonHeartbeatLoop daemon self-restart', () => {
     vi.useRealTimers();
   });
 
-  it('does not permanently lock the heartbeat loop if reading package.json throws', async () => {
+  it('does not permanently lock the heartbeat loop if reading the build manifest throws', async () => {
     happyHomeDir = join(tmpdir(), `happier-cli-heartbeat-self-restart-${Date.now()}-${Math.random().toString(36).slice(2)}`);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
     mkdirSync(join(happyHomeDir, 'logs'), { recursive: true });
@@ -78,7 +78,7 @@ describe('startDaemonHeartbeatLoop daemon self-restart', () => {
       .mockImplementationOnce(() => {
         throw new Error('boom');
       })
-      .mockReturnValue(JSON.stringify({ version: '1.0.0' }) as any);
+      .mockReturnValue(JSON.stringify({ fingerprint: 'abc', builtAt: 'now', fileCount: 1, toolVersion: '2', buildVersion: '1.0.0' }) as any);
 
     vi.mocked(spawnDetachedDaemonStartSync).mockResolvedValue({ unref: vi.fn() } as any);
     vi.mocked(readDaemonState).mockResolvedValue({
@@ -121,6 +121,65 @@ describe('startDaemonHeartbeatLoop daemon self-restart', () => {
     expect(spawnDetachedDaemonStartSync).not.toHaveBeenCalled();
   }, 15_000);
 
+  it('does not self-restart in a source checkout whose build manifest records no buildVersion (#1125)', async () => {
+    // Regression guard: after a pull/rebase bumps package.json without a rebuild, the
+    // source dist carries no buildVersion stamp. The daemon must keep running rather
+    // than restart into the same stale dist forever.
+    happyHomeDir = join(tmpdir(), `happier-cli-heartbeat-source-checkout-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    process.env.HAPPIER_HOME_DIR = happyHomeDir;
+    mkdirSync(join(happyHomeDir, 'logs'), { recursive: true });
+    process.env.HAPPIER_DAEMON_HEARTBEAT_INTERVAL = '1';
+    process.env.HAPPIER_DAEMON_RESTART_VERIFY_TIMEOUT_MS = '25';
+    process.env.HAPPIER_DAEMON_RESTART_VERIFY_POLL_MS = '5';
+
+    vi.resetModules();
+
+    let tick: (() => Promise<void>) | undefined;
+    vi.spyOn(global, 'setInterval').mockImplementation(((handler: (...args: any[]) => any) => {
+      tick = handler as unknown as () => Promise<void>;
+      return 1 as any;
+    }) as any);
+
+    // Build manifest present but with no buildVersion (a source `yarn build`), even
+    // though the running daemon's baked version has drifted behind package.json.
+    vi.mocked(readFileSync).mockReturnValue(
+      JSON.stringify({ fingerprint: 'abc', builtAt: 'now', fileCount: 1, toolVersion: '2' }) as any,
+    );
+    vi.mocked(spawnDetachedDaemonStartSync).mockResolvedValue({ unref: vi.fn() } as any);
+    vi.mocked(readDaemonState).mockResolvedValue({
+      pid: process.pid,
+      httpPort: 4001,
+      startedAt: Date.now(),
+      startedWithCliVersion: '1.0.0',
+      lastHeartbeatAt: Date.now(),
+    });
+
+    const { startDaemonHeartbeatLoop } = await import('./heartbeat');
+
+    const interval = startDaemonHeartbeatLoop({
+      pidToTrackedSession: new Map(),
+      spawnResourceCleanupByPid: new Map(),
+      sessionAttachCleanupByPid: new Map(),
+      getApiMachineForSessions: () => null,
+      controlPort: 8765,
+      fileState: {
+        pid: process.pid,
+        httpPort: 8765,
+        startedAt: Date.now(),
+        startedWithCliVersion: '1.0.0',
+        daemonLogPath: '/tmp/daemon.log',
+      },
+      currentCliVersion: '1.0.0',
+      requestShutdown: vi.fn(),
+    });
+
+    expect(tick).toBeTypeOf('function');
+    await tick!();
+    expect(spawnDetachedDaemonStartSync).not.toHaveBeenCalled();
+
+    clearInterval(interval);
+  }, 15_000);
+
   it('uses start-sync and keeps the current daemon alive if replacement is not confirmed', async () => {
     happyHomeDir = join(tmpdir(), `happier-cli-heartbeat-self-restart-${Date.now()}-${Math.random().toString(36).slice(2)}`);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
@@ -139,7 +198,7 @@ describe('startDaemonHeartbeatLoop daemon self-restart', () => {
         return 1 as any;
       }) as any);
 
-    vi.mocked(readFileSync).mockReturnValue(JSON.stringify({ version: '2.0.0' }) as any);
+    vi.mocked(readFileSync).mockReturnValue(JSON.stringify({ fingerprint: 'abc', builtAt: 'now', fileCount: 1, toolVersion: '2', buildVersion: '2.0.0' }) as any);
     vi.mocked(spawnDetachedDaemonStartSync).mockResolvedValue({ unref: vi.fn() } as any);
     vi.mocked(readDaemonState).mockResolvedValue({
       pid: process.pid,
@@ -208,7 +267,7 @@ describe('startDaemonHeartbeatLoop daemon self-restart', () => {
           return 1 as any;
         }) as any);
 
-      vi.mocked(readFileSync).mockReturnValue(JSON.stringify({ version: '2.0.0' }) as any);
+      vi.mocked(readFileSync).mockReturnValue(JSON.stringify({ fingerprint: 'abc', builtAt: 'now', fileCount: 1, toolVersion: '2', buildVersion: '2.0.0' }) as any);
       let selfRestartCorrelationId = '';
       vi.mocked(spawnDetachedDaemonStartSync).mockImplementation(async (options) => {
         selfRestartCorrelationId = String(options?.env?.HAPPIER_DAEMON_SELF_RESTART_CORRELATION_ID ?? '');
@@ -310,7 +369,7 @@ describe('startDaemonHeartbeatLoop daemon self-restart', () => {
       return 1 as any;
     }) as any);
 
-    vi.mocked(readFileSync).mockReturnValue(JSON.stringify({ version: '1.0.0' }) as any);
+    vi.mocked(readFileSync).mockReturnValue(JSON.stringify({ fingerprint: 'abc', builtAt: 'now', fileCount: 1, toolVersion: '2', buildVersion: '1.0.0' }) as any);
     vi.mocked(spawnDetachedDaemonStartSync).mockResolvedValue({ unref: vi.fn() } as any);
     vi.mocked(readDaemonState).mockResolvedValue({
       pid: process.pid,
@@ -375,7 +434,7 @@ describe('startDaemonHeartbeatLoop daemon self-restart', () => {
       return 1 as any;
     }) as any);
 
-    vi.mocked(readFileSync).mockReturnValue(JSON.stringify({ version: '1.0.0' }) as any);
+    vi.mocked(readFileSync).mockReturnValue(JSON.stringify({ fingerprint: 'abc', builtAt: 'now', fileCount: 1, toolVersion: '2', buildVersion: '1.0.0' }) as any);
     vi.mocked(readDaemonState).mockReset().mockResolvedValue({
       pid: process.pid + 1,
       httpPort: 9876,
@@ -427,7 +486,7 @@ describe('startDaemonHeartbeatLoop daemon self-restart', () => {
       tick = handler as unknown as () => Promise<void>;
       return 1 as any;
     }) as any);
-    vi.mocked(readFileSync).mockReturnValue(JSON.stringify({ version: '1.0.0' }) as any);
+    vi.mocked(readFileSync).mockReturnValue(JSON.stringify({ fingerprint: 'abc', builtAt: 'now', fileCount: 1, toolVersion: '2', buildVersion: '1.0.0' }) as any);
     vi.mocked(readDaemonState).mockReset().mockResolvedValue({
       pid: process.pid,
       httpPort: 8765,
