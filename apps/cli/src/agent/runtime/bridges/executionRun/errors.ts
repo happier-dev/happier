@@ -19,6 +19,7 @@ import axios from 'axios';
 import { normalizeConnectedServiceUxDiagnosticV1, readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import { redactPluginInvocationResultData } from '@happier-dev/cli-common/plugins/registration';
 
 /** Publish the preparation refusal with its closed cause before Run creation. */
@@ -124,7 +125,8 @@ export function readExecutionRunProviderRefusal(error: unknown): ProviderErrorV1
 function readExecutionRunFailureCause(error: unknown, providerError?: ProviderErrorV1) {
   return providerError?.failureCause
     ?? ActionFailureCauseV1Schema.safeParse(error && typeof error === 'object' && 'failureCause' in error
-      ? error.failureCause : undefined).data;
+      ? error.failureCause : undefined).data
+    ?? (isPluginError(error) ? ActionFailureCauseV1Schema.safeParse(error.data.failureCause).data : undefined);
 }
 
 export function readTeamCredentialRefusal(error: unknown) {

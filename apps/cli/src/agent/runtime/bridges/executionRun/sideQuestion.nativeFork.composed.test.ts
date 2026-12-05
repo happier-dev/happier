@@ -2,8 +2,10 @@ import { expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import { createOpenCodeAgentRuntime } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime.js';
-import { managedServiceHandle } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit.js';
+import { createOpenCodeServerRuntimeAssembly } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.js';
+import { createContextFixture, managedServiceHandle } from '../../../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit.js';
 import { createExecutionRunProviderRefusal } from './errors';
 import { createNativeAgentSessionExecutionRunHostRuntime } from './nativeAgentExecutionRun';
 import { createNativeSessionBoundary, createVoiceSessionContextLease } from './testkit/nativeSessionContext';
@@ -178,6 +180,54 @@ it('does not dispatch Replay if the Run stops while the native fork is opening',
         expect(fixture.readHomeBoundary().filter(({ operation }) => /^GET .*\/messages\b/.test(operation))).toEqual([]);
       } finally {
         pendingFork.reject(new Error('Test disposed'));
+      }
+    },
+  });
+});
+
+it('publishes the child OpenCode managed service refusal while the parent service is still running', async () => {
+  const failureCause = {
+    phase: 'managed_service.establishment', errorClass: 'Error',
+    errorCode: 'plugin_managed_server_launch_denied', httpStatus: null,
+  } as const;
+  await withAdmittedSessionRun({
+    fork: true, directOwner: true, parentMetadata: parentResume,
+    run: async fixture => {
+      const sessionId = fixture.session.sessionId;
+      const releaseParentService = vi.fn();
+      const parentContext = createContextFixture({
+        managedServerBaseUrl: 'http://127.0.0.1:49213',
+        onManagedServerDispose: releaseParentService,
+      });
+      const parent = await createOpenCodeServerRuntimeAssembly({
+        ctx: parentContext, directory: '/repo', endpoint: { mode: 'managed-spawn' }, happierSessionId: sessionId,
+        request: { kind: 'create', sessionId, cwd: '/repo' },
+      });
+      try {
+        const childContext = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49214' });
+        vi.mocked(childContext.managedServices.supervise).mockRejectedValueOnce(new PluginError({
+          code: 'plugin_managed_service_establishment_failed', failureCause,
+        }));
+        fixture.nativeOpen.mockImplementationOnce(async () => {
+          expect(releaseParentService).not.toHaveBeenCalled();
+          const child = await createOpenCodeServerRuntimeAssembly({
+            ctx: childContext, directory: '/repo', endpoint: { mode: 'managed-spawn' }, executionRunId: 'native-child',
+            request: { kind: 'create', runId: 'native-child', cwd: '/repo', input: { text: 'Read parent context' },
+              profile: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
+          });
+          await child.dispose();
+          throw new Error('The child service should have been refused');
+        });
+        const started = await fixture.start({ intent: 'side_question', modelSelection: undefined, connectedServices: undefined, replay });
+        const bridge = fixture.bridge!;
+        await bridge.waitForTerminal(started.runId);
+        expect(childContext.managedServices.supervise).toHaveBeenCalledOnce();
+        expect(releaseParentService).not.toHaveBeenCalled();
+        expect(bridge.getPublic(started.runId)).toMatchObject({
+          status: 'failed', error: { code: 'plugin_managed_service_establishment_failed', failureCause },
+        });
+      } finally {
+        await parent.dispose();
       }
     },
   });
