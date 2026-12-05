@@ -149,9 +149,10 @@ describe('stored template preparation', () => {
         expect(new Set(services).size).toBe(services.length);
     });
 
-    it.each([{ itemId: 'mariadb', engine: 'mariadb', port: 3306, connectionVariable: 'MARIADB_URL' },
-        { itemId: 'mongodb', engine: 'mongo', port: 27017, connectionVariable: 'DATABASE_URL' }])(
-        'prepares packaged $itemId beside an existing app with generated credentials and private connectivity', async ({ itemId, engine, port, connectionVariable }) => {
+    it.each([{ itemId: 'mariadb', engine: 'mariadb', port: 3306, connectionVariable: 'MARIADB_URL',
+        logicalBackup: { adapter: 'mysql-v1', database: 'MARIADB_APP_DATABASE' } },
+        { itemId: 'mongodb', engine: 'mongo', port: 27017, connectionVariable: 'DATABASE_URL', logicalBackup: undefined }])(
+        'prepares packaged $itemId beside an existing app with generated credentials and private connectivity', async ({ itemId, engine, port, connectionVariable, logicalBackup }) => {
             const raw: unknown = JSON.parse(await readFile(new URL('../../../plugins/deployment-templates/resources/registry/apps.json', import.meta.url), 'utf8'));
             if (!raw || typeof raw !== 'object' || !('apps' in raw) || !Array.isArray(raw.apps)) throw new Error('Expected packaged app catalog');
             const selected: unknown = raw.apps.find((entry: unknown) => !!entry && typeof entry === 'object' && 'itemId' in entry && entry.itemId === itemId);
@@ -180,8 +181,7 @@ describe('stored template preparation', () => {
             expect(prepared.generatedSecrets).not.toHaveLength(0);
             expect(app.variables.filter(variable => variable.secret).every(variable => variable.default === undefined)).toBe(true);
             expect(prepared.template.volumes).toEqual(app.volumes);
-            // These engines cannot claim logical protection before the native adapters exist.
-            expect(app.data?.logicalBackup).toBeUndefined();
+            expect(stored.template?.data?.[0]?.logicalBackup).toEqual(logicalBackup);
             expect(app.volumes.every(volume => volume.persistent && !volume.backup)).toBe(true);
             expect(document.services.app.environment[connectionVariable]).toContain(`@${itemId}:${port}/`);
             if (engine === 'mongo') expect(document.services.app.environment[connectionVariable]).toContain('authSource=admin');
