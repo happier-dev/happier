@@ -182,13 +182,8 @@ export function runHostedGrowthSeoCrawl(job: SeoCrawlJob): Promise<CrawlResult> 
     return active?.crawl(job) ?? Promise.resolve({ ok: false, error: 'growth_worker_unavailable' });
 }
 
-/** Publish using the requester's already admitted credential and per-attachment Artifact keys. */
-export function runHostedGrowthSocialPublish(job: SocialPublishJob): Promise<SocialPublishResult> {
-    return active?.publish(job) ?? Promise.resolve({ ok: false, error: 'growth_worker_unavailable' });
-}
-
 /** Dispatch any verified hosted Growth job through the active growth_worker lifecycle. */
 export function runHostedGrowthJob(job: HostedGrowthJob): Promise<CrawlResult | SocialPublishResult> {
     if (job.kind === 'seo_crawl') return runHostedGrowthSeoCrawl(job);
-    return runHostedGrowthSocialPublish(job);
+    return active?.publish(job) ?? Promise.resolve({ ok: false, error: 'growth_worker_unavailable' });
 }

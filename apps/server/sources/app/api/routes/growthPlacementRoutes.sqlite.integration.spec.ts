@@ -18,7 +18,7 @@ import { registerAuthEmailApplicationLinkTarget } from '@/app/auth/email/resolve
 import { GROWTH_MEDIA_DELIVERY_PATH, type GrowthMediaBinding } from '@/app/growth/growthMediaDelivery';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
-import { runHostedGrowthSocialPublish, startGrowthWorker } from '@/app/workers/growthWorker';
+import { runHostedGrowthJob, startGrowthWorker } from '@/app/workers/growthWorker';
 import { db } from '@/storage/db';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -135,7 +135,8 @@ it('serves a Growth worker’s encrypted media through a separate API instance a
         selected: GrowthMediaBinding,
         occurrenceSignal: AbortSignal,
         fetchMedia: (url: URL) => Promise<void>,
-    ) => runHostedGrowthSocialPublish({
+    ) => runHostedGrowthJob({
+        kind: 'social_publish',
         provider: 'instagram', grant: JSON.stringify({ identity, token: 'test-token' }),
         parts: [{ text: 'Scheduled post', media: [attachment] }],
         admittedMedia: new Map([[attachment, { media: { ...media, binding: selected }, key }]]),
@@ -174,7 +175,7 @@ it('serves a Growth worker’s encrypted media through a separate API instance a
             expect((await get(url)).rawPayload).toEqual(plaintext);
         });
         expect(published).toMatchObject({ ok: true, value: { status: 'published' } });
-        expect((await get(issued!)).statusCode).toBe(410);
+        expect((await get(issued!)).statusCode).toBe(404);
         expect((await publish({ ...binding, attempt: 2 }, occurrence.signal, async () => {
             throw new Error('A retry must not issue a second grant for the same occurrence and blob');
         }))).toEqual({ ok: false, error: 'media_delivery_unavailable' });
@@ -198,7 +199,7 @@ it('serves a Growth worker’s encrypted media through a separate API instance a
             throw new Error('Vendor connection closed');
         })).resolves.toMatchObject({ ok: false });
         expect(failedFetchStatus).toBe(200);
-        expect((await get(failed!)).statusCode).toBe(410);
+        expect((await get(failed!)).statusCode).toBe(404);
 
         const stranger = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
         for (const substitution of [{ requesterAccountId: stranger.id }, { revision: binding.revision + 1 }]) {

@@ -64,7 +64,8 @@ function createHostedGrowthMediaDelivery(env: NodeJS.ProcessEnv) {
                 const row = await db.repeatKey.findUnique({ where: { key }, select: { expiresAt: true, value: true } });
                 if (!row) return { status: 404 };
                 const now = new Date(Math.max(requestedAt, Date.now()));
-                if (!row.value || row.expiresAt <= now) return { status: 410 };
+                if (!row.value) return { status: 404 };
+                if (row.expiresAt <= now) return { status: 410 };
                 const { sealed, requests } = storedGrantSchema.parse(JSON.parse(row.value));
                 const updated = await db.repeatKey.updateMany({
                     where: { key, value: row.value, expiresAt: { gt: now } },
