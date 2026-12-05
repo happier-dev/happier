@@ -2771,7 +2771,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     preparationEnvironment = prepared.environment;
                 }
                 else {
-                    if (originalRequest.actionId !== 'deployments.deploy' || 'deploymentId' in originalInput || 'sourceDeploymentId' in originalInput) return failure('invalid_parameters');
+                    if (originalRequest.actionId !== 'deployments.deploy' || 'deploymentId' in originalInput || 'sourceDeploymentId' in originalInput || 'hostedCredential' in originalInput) return failure('invalid_parameters');
                     if (originalInput.serverId !== host.serverId) return failure('server_scope_mismatch');
                     preparationEnvironment = await admitCandidateRequest({ environmentId: originalInput.environmentId, context: originalRequest.context,
                         ...(originalInput.sourceIntent ? { sourceIntent: originalInput.sourceIntent } : {}),

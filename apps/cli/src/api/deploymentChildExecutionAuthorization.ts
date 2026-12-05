@@ -38,7 +38,7 @@ export async function assertReviewedDeploymentArchiveSourceForHost(input: Readon
     if (!root) return refuse();
     // Explicit roots already pin the exact prepared Artifact. Legacy semantic
     // roots do not promise an event SHA and retain their existing admission.
-    if ('contentArtifactId' in root || root.sha === undefined && root.sourceIntent === undefined) return;
+    if ('contentArtifactId' in root || 'hostedCredential' in root || root.sha === undefined && root.sourceIntent === undefined) return;
     const store = readRequesterDeploymentArtifactStore(input.authorization);
     const projection = input.authorization.requesterHttpProjection;
     if (!store || !projection) return refuse();
