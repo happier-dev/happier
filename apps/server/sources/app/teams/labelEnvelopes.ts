@@ -12,10 +12,8 @@ import {
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { markAccountsChanged } from '@/app/changes/markAccountChanged';
 import {
-  RESOURCE_RECIPIENT_ACCOUNT_SELECT,
   projectStoredResourceRecipientEnvelopeCensusV1,
   readRequiredResourceRecipientEnvelopeRejectionV1,
-  resolveSavedSecretAudienceAccountIdsInTx,
   readTeamResourceRecipientAccountsInTx,
 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { readMachinePoolPublicationAudienceInTx } from '@/app/machines/pools/machinePoolAccess';
@@ -355,26 +353,13 @@ export async function repairTeamLabelEnvelopesInTx(
     [input.teamId],
     input.labels.map((item) => item.binding),
   );
-  const teamAudience = await resolveSavedSecretAudienceAccountIdsInTx(tx, {
-    accountIds: [],
-    teamIds: [input.teamId],
-    groupIds: [],
-  });
-  const audienceIds = [
-    ...new Set([
-      ...teamAudience,
-      ...rows.flatMap((row) =>
-        row.extraAudienceAccountId ? [row.extraAudienceAccountId] : [],
-      ),
-    ]),
-  ];
-  const accounts = await tx.account.findMany({
-    where: { id: { in: audienceIds } },
-    select: RESOURCE_RECIPIENT_ACCOUNT_SELECT,
-  });
-  const recipientsById = new Map(
-    accounts.map((account) => [account.id, account]),
-  );
+  const { memberIdsByTeam, accountsById: recipientsById } =
+    await readTeamResourceRecipientAccountsInTx(
+      tx,
+      [input.teamId],
+      rows.flatMap(row => row.extraAudienceAccountId ?? []),
+    );
+  const teamAudience = memberIdsByTeam.get(input.teamId) ?? [];
   const writes: { row: StoredTeamLabel; prior: string; next: string }[] = [];
   for (const item of input.labels) {
     const row = rows.find((candidate) =>

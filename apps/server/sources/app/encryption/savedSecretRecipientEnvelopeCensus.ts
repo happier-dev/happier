@@ -1,4 +1,4 @@
-import { isTeamPrincipalRoleV1 } from "@happier-dev/protocol/teams";
+import { TEAM_PRINCIPAL_ROLES_V1 } from "@happier-dev/protocol/teams";
 import { parseEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 import type { SavedSecretResourceEnvelopeCensusRecipientV1 } from "@happier-dev/protocol/account/settings/savedSecretCatalogV1";
 import * as privacyKit from "privacy-kit";
@@ -13,6 +13,7 @@ import {
     type AccountDisplayProfileRow,
 } from "@/app/account/profile/accountDisplayProfile";
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 /** The current recipient rows every Team-readable resource seals to. */
 export const RESOURCE_RECIPIENT_ACCOUNT_SELECT = {
@@ -54,24 +55,52 @@ const ACTIVE_SAVED_SECRET_MEMBERSHIP_WHERE = {
     status: "active", account: { status: "active" },
 } as const;
 
-const ACTIVE_SAVED_SECRET_PRINCIPAL_MEMBERSHIP_WHERE = {
-    ...ACTIVE_SAVED_SECRET_MEMBERSHIP_WHERE, role: { not: "guest" },
-} as const;
+function teamAudienceMembershipWhere(teamIds: readonly string[]) {
+    return {
+        ...ACTIVE_SAVED_SECRET_MEMBERSHIP_WHERE,
+        teamId: { in: [...teamIds] },
+        role: { in: [...TEAM_PRINCIPAL_ROLES_V1] },
+        team: { archivedAt: null },
+    };
+}
+
+function groupAudienceMembershipWhere(groupIds: readonly string[]) {
+    return {
+        teamGroupId: { in: [...groupIds] },
+        group: { archivedAt: null, team: { archivedAt: null } },
+    };
+}
 
 async function readTeamAudienceAccountIdsInTx(tx: Tx, teamIds: readonly string[]) {
     const members = teamIds.length === 0 ? [] : await tx.teamMembership.findMany({
-        where: { teamId: { in: [...teamIds] }, ...ACTIVE_SAVED_SECRET_PRINCIPAL_MEMBERSHIP_WHERE,
-            team: { archivedAt: null } },
-        select: { teamId: true, accountId: true, role: true },
+        where: teamAudienceMembershipWhere(teamIds),
+        select: { teamId: true, accountId: true },
     });
     const byTeam = new Map(teamIds.map(teamId => [teamId, [] as string[]]));
-    for (const member of members) {
-        if (isTeamPrincipalRoleV1(member.role)) byTeam.get(member.teamId)?.push(member.accountId);
-    }
+    for (const member of members) byTeam.get(member.teamId)?.push(member.accountId);
     return byTeam;
 }
 
-/** Capture each Team recipient Account row once, including controller or Pool owners named by storage. */
+async function readTeamAudienceAccountsInTx(tx: Tx, teamIds: readonly string[]) {
+    return teamIds.length === 0 ? [] : tx.account.findMany({
+        where: { teamMemberships: { some: teamAudienceMembershipWhere(teamIds) } },
+        select: RESOURCE_RECIPIENT_ACCOUNT_SELECT,
+        orderBy: { id: "asc" },
+    });
+}
+
+/** Explicit Account grants and submitted envelope IDs have no membership relation to query. */
+export async function readExplicitResourceRecipientAccountsInTx(tx: Tx, accountIds: readonly string[]) {
+    const accounts: ResourceRecipientAccountRow[] = [];
+    for (const ids of portableQueryChunks({ values: [...new Set(accountIds)], bindingsPerValue: 1 })) {
+        accounts.push(...await tx.account.findMany({
+            where: { id: { in: [...ids] } }, select: RESOURCE_RECIPIENT_ACCOUNT_SELECT,
+        }));
+    }
+    return accounts;
+}
+
+/** Capture Team membership attribution and current keys without rebinding the member IDs. */
 export async function readTeamResourceRecipientAccountsInTx(
     tx: Tx,
     teamIds: readonly string[],
@@ -81,74 +110,80 @@ export async function readTeamResourceRecipientAccountsInTx(
     accountsById: ReadonlyMap<string, ResourceRecipientAccountRow>;
 }>> {
     const memberIdsByTeam = await readTeamAudienceAccountIdsInTx(tx, teamIds);
-    const accountIds = [...new Set([...additionalAccountIds, ...[...memberIdsByTeam.values()].flat()])];
-    const accounts = accountIds.length === 0 ? [] : await tx.account.findMany({
-        where: { id: { in: accountIds } }, select: RESOURCE_RECIPIENT_ACCOUNT_SELECT,
-    });
-    return { memberIdsByTeam, accountsById: new Map(accounts.map(account => [account.id, account])) };
+    const accounts = await readTeamAudienceAccountsInTx(tx, teamIds);
+    const accountsById = new Map(accounts.map(account => [account.id, account]));
+    const additionalAccounts = await readExplicitResourceRecipientAccountsInTx(
+        tx, additionalAccountIds.filter(id => !accountsById.has(id)),
+    );
+    for (const account of additionalAccounts) accountsById.set(account.id, account);
+    return { memberIdsByTeam, accountsById };
 }
 
-/**
- * The recipient-audience policy for Saved Secret resources and Team-readable
- * labels. The caller supplies only authoritative grants; the client never
- * expands Team membership or chooses encryption recipients.
- */
+type SavedSecretAudience = Readonly<{
+    /** Human-authored resources include their author; Team automation does not invent one. */
+    ownerAccountId?: string;
+    accountIds?: readonly string[];
+    teamIds?: readonly string[];
+    groupIds?: readonly string[];
+}>;
+
+function explicitAudienceAccountIds(input: SavedSecretAudience) {
+    return [
+        ...(input.ownerAccountId === undefined ? [] : [input.ownerAccountId]),
+        ...(input.accountIds ?? []),
+    ];
+}
+
+/** Resolve authoritative grants for callers that only need Account identities. */
 export async function resolveSavedSecretAudienceAccountIdsInTx(
     tx: Tx,
-    input: Readonly<{
-        /** Human-authored resources include their author; Team automation does not invent one. */
-        ownerAccountId?: string;
-        accountIds: readonly string[];
-        teamIds: readonly string[];
-        groupIds: readonly string[];
-    }>,
+    input: SavedSecretAudience,
 ): Promise<readonly string[]> {
-    const [teamMembers, groupMembers] = await Promise.all([
-        readTeamAudienceAccountIdsInTx(tx, input.teamIds),
-        input.groupIds.length === 0 ? [] : tx.teamGroupMembership.findMany({
-            where: {
-                teamGroupId: { in: [...input.groupIds] },
-                group: { archivedAt: null, team: { archivedAt: null } },
-                teamMembership: ACTIVE_SAVED_SECRET_MEMBERSHIP_WHERE,
-            },
-            select: { teamMembership: { select: { accountId: true } } },
-        }),
-    ]);
+    const groupIds = input.groupIds ?? [];
+    const teamMembers = await readTeamAudienceAccountIdsInTx(tx, input.teamIds ?? []);
+    const groupMembers = groupIds.length === 0 ? [] : await tx.teamGroupMembership.findMany({
+        where: {
+            ...groupAudienceMembershipWhere(groupIds),
+            teamMembership: ACTIVE_SAVED_SECRET_MEMBERSHIP_WHERE,
+        },
+        select: { teamMembership: { select: { accountId: true } } },
+    });
     return [...new Set([
-        ...(input.ownerAccountId === undefined ? [] : [input.ownerAccountId]),
-        ...input.accountIds,
+        ...explicitAudienceAccountIds(input),
         ...[...teamMembers.values()].flat(),
-        ...groupMembers.map((member) => member.teamMembership.accountId),
+        ...groupMembers.map(member => member.teamMembership.accountId),
     ])];
+}
+
+/** Read the exact current audience and its Account keys through the grant relations. */
+export async function readSavedSecretAudienceRecipientAccountsInTx(tx: Tx, input: SavedSecretAudience) {
+    const explicitIds = explicitAudienceAccountIds(input);
+    const groupIds = input.groupIds ?? [];
+    const teamAccounts = await readTeamAudienceAccountsInTx(tx, input.teamIds ?? []);
+    const groupAccounts = groupIds.length === 0 ? [] : await tx.account.findMany({
+        where: { teamMemberships: { some: {
+            ...ACTIVE_SAVED_SECRET_MEMBERSHIP_WHERE,
+            groupMemberships: { some: groupAudienceMembershipWhere(groupIds) },
+        } } },
+        select: RESOURCE_RECIPIENT_ACCOUNT_SELECT,
+    });
+    const accountsById = new Map([...teamAccounts, ...groupAccounts].map(account => [account.id, account]));
+    const explicitAccounts = await readExplicitResourceRecipientAccountsInTx(
+        tx, explicitIds.filter(id => !accountsById.has(id)),
+    );
+    for (const account of explicitAccounts) accountsById.set(account.id, account);
+    return { recipientAccountIds: [...new Set([...explicitIds, ...accountsById.keys()])], accountsById };
 }
 
 /** Current recipient rows and canonical readiness wire projection for a fresh or repaired resource revision. */
 export async function readSavedSecretAudienceRecipientEnvelopeCensusInTx(
     tx: Tx,
-    input: Readonly<{
-        ownerAccountId?: string;
-        accountIds?: readonly string[];
-        teamIds?: readonly string[];
-        groupIds?: readonly string[];
-        envelopes?: readonly ResourceRecipientEnvelopeRow[];
-    }>,
-): Promise<Readonly<{
-    recipientAccountIds: readonly string[];
-    recipients: readonly SavedSecretResourceEnvelopeCensusRecipientV1[];
-}>> {
-    const recipientAccountIds = await resolveSavedSecretAudienceAccountIdsInTx(tx, {
-        ownerAccountId: input.ownerAccountId,
-        accountIds: input.accountIds ?? [],
-        teamIds: input.teamIds ?? [],
-        groupIds: input.groupIds ?? [],
-    });
-    const accounts = recipientAccountIds.length === 0 ? [] : await tx.account.findMany({
-        where: { id: { in: [...recipientAccountIds] } },
-        select: RESOURCE_RECIPIENT_ACCOUNT_SELECT,
-    });
-    const accountsById = new Map(accounts.map((account) => [account.id, account]));
+    input: SavedSecretAudience & Readonly<{ envelopes?: readonly ResourceRecipientEnvelopeRow[] }>,
+) {
+    const { recipientAccountIds, accountsById } = await readSavedSecretAudienceRecipientAccountsInTx(tx, input);
     return {
         recipientAccountIds,
+        accountsById,
         recipients: projectSavedSecretRecipientEnvelopeCensusRecipientsV1({
             accounts: recipientAccountIds.flatMap((accountId) => {
                 const account = accountsById.get(accountId);

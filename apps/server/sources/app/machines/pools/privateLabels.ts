@@ -9,9 +9,8 @@ import * as privacyKit from 'privacy-kit';
 
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import {
-    RESOURCE_RECIPIENT_ACCOUNT_SELECT,
     readRequiredResourceRecipientEnvelopeRejectionV1,
-    resolveSavedSecretAudienceAccountIdsInTx,
+    readSavedSecretAudienceRecipientAccountsInTx,
     type ResourceRecipientEnvelopeRow,
 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import type { Tx } from '@/storage/inTx';
@@ -77,17 +76,10 @@ export async function prepareMachinePoolPrivateLabelsForWriteInTx(params: Readon
     if (validated.some((label) => label.kind !== 'available')) return { kind: 'invalid_mode' };
 
     if (mode.mode === 'e2ee') {
-        const expectedRecipientAccountIds = await resolveSavedSecretAudienceAccountIdsInTx(params.tx, {
-            ownerAccountId: params.authorAccountId,
-            accountIds: [],
-            teamIds: params.teamId === null ? [] : [params.teamId],
-            groupIds: [],
-        });
-        const accounts = expectedRecipientAccountIds.length === 0 ? [] : await params.tx.account.findMany({
-            where: { id: { in: [...expectedRecipientAccountIds] } },
-            select: RESOURCE_RECIPIENT_ACCOUNT_SELECT,
-        });
-        const recipientsById = new Map(accounts.map((account) => [account.id, account]));
+        const { recipientAccountIds: expectedRecipientAccountIds, accountsById: recipientsById } =
+            await readSavedSecretAudienceRecipientAccountsInTx(params.tx, {
+                ownerAccountId: params.authorAccountId, teamIds: params.teamId === null ? [] : [params.teamId],
+            });
         for (const label of labels) {
             const envelopes = toEnvelopeRows(label);
             if (envelopes === null || readRequiredResourceRecipientEnvelopeRejectionV1({

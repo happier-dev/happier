@@ -233,20 +233,18 @@ async function validatePresetRecipientsInTx(tx: Tx, context: PresetContext,
     const envelopes = readPresetRecipientEnvelopeRows(preset.recipients);
     if (envelopes === null) throw new ManagedMachineError('credential_unavailable');
     const census = await readPresetRecipientAudienceCensusInTx(tx, context, preset, envelopes);
-    await validatePresetRecipientEnvelopeCensusInTx(tx, census.recipientAccountIds, envelopes);
+    validatePresetRecipientEnvelopeCensus(census, envelopes);
 }
 
 /** Source saves and retained reports consume the same complete-audience envelope validator. */
-async function validatePresetRecipientEnvelopeCensusInTx(tx: Tx, recipientAccountIds: readonly string[],
-    envelopes: readonly ResourceRecipientEnvelopeRow[]): Promise<void> {
-    const recipientRows = recipientAccountIds.length === 0 ? [] : await tx.account.findMany({
-        where: { id: { in: [...recipientAccountIds] } },
-        select: RESOURCE_RECIPIENT_ACCOUNT_SELECT,
-    });
+function validatePresetRecipientEnvelopeCensus(
+    census: Awaited<ReturnType<typeof readSavedSecretAudienceRecipientEnvelopeCensusInTx>>,
+    envelopes: readonly ResourceRecipientEnvelopeRow[],
+): void {
     const rejection = readRequiredResourceRecipientEnvelopeRejectionV1({
-        expectedRecipientAccountIds: recipientAccountIds,
+        expectedRecipientAccountIds: census.recipientAccountIds,
         envelopes,
-        recipientsById: new Map(recipientRows.map((recipient) => [recipient.id, recipient])),
+        recipientsById: census.accountsById,
     });
     if (rejection !== null) throw new ManagedMachineError('credential_unavailable');
 }
@@ -638,7 +636,7 @@ export async function validateManagedPresetSnapshotRecipientsInTx(tx: Tx, row: S
     const envelopes = readPresetRecipientEnvelopeRows(recipients);
     if (envelopes === null) throw new ManagedMachineError('credential_unavailable');
     const census = await readManagedPresetSnapshotRecipientCensusInTx(tx, row, recipients);
-    await validatePresetRecipientEnvelopeCensusInTx(tx, census.recipientAccountIds, envelopes);
+    validatePresetRecipientEnvelopeCensus(census, envelopes);
 }
 
 type AccountManagedMachinePresetEncryptionMigrationResult = Readonly<{

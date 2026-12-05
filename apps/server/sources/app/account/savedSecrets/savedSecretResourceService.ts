@@ -70,6 +70,7 @@ import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublicatio
 import { deriveAccountRecipientEnvelopeReadinessFromRow, type AccountRecipientEnvelopeReadiness } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import {
     RESOURCE_RECIPIENT_ACCOUNT_SELECT,
+    readExplicitResourceRecipientAccountsInTx,
     projectResourceRecipientReadinessV1,
     projectStoredResourceRecipientEnvelopeCensusV1,
     readResourceRecipientEnvelopeRejectionV1,
@@ -1656,16 +1657,11 @@ async function writeSavedSecretResourceInTx(
         return { ok: false, error: "invalid_resource" };
     }
     if (input.encryptionMode === "e2ee") {
-        const recipientRows = recipientIds.length === 0
-            ? []
-            : await tx.account.findMany({
-                where: { id: { in: recipientIds } },
-                select: SAVED_SECRET_RECIPIENT_ACCOUNT_SELECT,
-            });
         const authorized = new Set(authorizedRecipientIds);
         if (envelopeRecipients.some((accountId) => !authorized.has(accountId))) {
             return { ok: false, error: "invalid_resource" };
         }
+        const recipientRows = await readExplicitResourceRecipientAccountsInTx(tx, envelopeRecipients);
         const recipientRowsById = new Map(recipientRows.map((account) => [account.id, account]));
         if (readSavedSecretRecipientEnvelopeRejection(requestedEnvelopes, recipientRowsById) !== null) {
             return { ok: false, error: "invalid_resource" };

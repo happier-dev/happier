@@ -44,13 +44,18 @@ function writeTx(params: Readonly<{
     return {
         account: {
             findUnique: async () => ({ encryptionMode: 'e2ee' }),
-            findMany: async () => [params.author, params.member],
-        },
-        teamMembership: {
-            findMany: async () => [
-                ...(params.includeAuthorInTeam() ? [{ accountId: params.author.id, role: 'member' }] : []),
-                { accountId: params.member.id, role: 'member' },
-            ],
+            async findMany({ where }: Parameters<Tx['account']['findMany']>[0] = {}) {
+                const accounts = [params.author, params.member];
+                if (where?.teamMemberships?.some) {
+                    return params.includeAuthorInTeam() ? accounts : [params.member];
+                }
+                const id = where?.id;
+                if (typeof id === 'object' && id !== null && Array.isArray(id.in)) {
+                    const ids = id.in;
+                    return accounts.filter(account => ids.includes(account.id));
+                }
+                throw new Error('Expected a Team membership filter or an explicit Account filter');
+            },
         },
     } as unknown as Tx;
 }

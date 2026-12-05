@@ -12,9 +12,8 @@ import * as privacyKit from 'privacy-kit';
 
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import {
-    RESOURCE_RECIPIENT_ACCOUNT_SELECT,
     readRequiredResourceRecipientEnvelopeRejectionV1,
-    resolveSavedSecretAudienceAccountIdsInTx,
+    readSavedSecretAudienceRecipientAccountsInTx,
     type ResourceRecipientEnvelopeRow,
 } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import type { Tx } from '@/storage/inTx';
@@ -97,21 +96,15 @@ export async function prepareTeamCredentialResourceDisplayNameForWriteInTx(param
     if (validated.kind !== 'available') return { kind: 'invalid_mode' };
 
     if (mode.mode === 'e2ee') {
-        const expectedRecipientAccountIds = await resolveSavedSecretAudienceAccountIdsInTx(params.tx, {
-            ownerAccountId: params.ownerAccountId,
-            accountIds: [],
-            teamIds: [params.teamId],
-            groupIds: [],
-        });
-        const accounts = expectedRecipientAccountIds.length === 0 ? [] : await params.tx.account.findMany({
-            where: { id: { in: [...expectedRecipientAccountIds] } },
-            select: RESOURCE_RECIPIENT_ACCOUNT_SELECT,
-        });
+        const { recipientAccountIds: expectedRecipientAccountIds, accountsById: recipientsById } =
+            await readSavedSecretAudienceRecipientAccountsInTx(params.tx, {
+                ownerAccountId: params.ownerAccountId, teamIds: [params.teamId],
+            });
         const envelopes = toEnvelopeRows(validated.stored);
         if (envelopes === null || readRequiredResourceRecipientEnvelopeRejectionV1({
             expectedRecipientAccountIds,
             envelopes,
-            recipientsById: new Map(accounts.map((account) => [account.id, account])),
+            recipientsById,
         }) !== null) return { kind: 'invalid_recipients' };
     }
 

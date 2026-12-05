@@ -30,6 +30,7 @@ import {
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
+import { readTeamLabelEnvelopeWorkInTx } from './labelEnvelopes';
 import { admitTeamMemberInTx } from './memberships/membershipService';
 import { TEAM_CHANGE_ENTITY_ID } from './teamChanges';
 import { registerTeamGroupRoutes } from './groups/registerTeamGroupRoutes';
@@ -93,33 +94,26 @@ describe('Team label envelope repair for credential, external-key and Pool label
     const queries: string[] = [];
     const client = await createDbMaintenanceClient('sqlite', undefined, { log: [{ emit: 'event', level: 'query' }] });
     onDbClientQuery(client, event => queries.push(event.query));
-    const transaction = db.$transaction;
-    db.$transaction = new Proxy(transaction, { apply(_target, _receiver, args) {
-      return Reflect.apply(client.$transaction, client, args);
-    } });
+    // The route opens a separate read-only snapshot, so observe the owner on this client.
+    const readWork = () => client.$transaction(tx => readTeamLabelEnvelopeWorkInTx(tx, owner.id));
     const parses = vi.spyOn(PrivateLabelStoredV1Schema, 'safeParse');
     const reparses = vi.spyOn(PrivateLabelStoredV1Schema, 'parse');
     const bindings = vi.spyOn(accountKeyBinding, 'verifyAccountContentKeyBindingV1');
     try {
-      const response = await app.inject({ method: 'GET', url: '/v2/teams/label-envelopes', headers: { 'x-test-user-id': owner.id } });
-      expect(response.statusCode).toBe(200);
-      const work = TeamLabelEnvelopeWorkV1Schema.parse(response.json());
+      const work = TeamLabelEnvelopeWorkV1Schema.parse(await readWork());
       expect(work.teams.flatMap(row => row.labels.map(label => label.binding.id))).toEqual([owedId]);
       expect(queries.filter(query => query.includes('TeamGroup') && query.startsWith('SELECT')).length).toBe(1);
       expect({ parses: parses.mock.calls.length, reparses: reparses.mock.calls.length }).toEqual({ parses: 0, reparses: 0 });
       await db.teamGroup.update({ where: { id: owedId }, data: { name: current } });
       bindings.mockClear();
       queries.length = 0;
-      const settled = await app.inject({ method: 'GET', url: '/v2/teams/label-envelopes', headers: { 'x-test-user-id': owner.id } });
-      expect(settled.statusCode).toBe(200);
-      expect(settled.json()).toEqual({ teams: [] });
+      expect(await readWork()).toEqual({ teams: [] });
       expect(queries.filter(query => query.includes('TeamGroup') && query.startsWith('SELECT'))).toHaveLength(1);
       expect(bindings).not.toHaveBeenCalled();
     } finally {
       bindings.mockRestore();
       parses.mockRestore();
       reparses.mockRestore();
-      db.$transaction = transaction;
       await client.$disconnect();
     }
   });
