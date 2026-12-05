@@ -121,10 +121,12 @@ describe('startDaemonHeartbeatLoop daemon self-restart', () => {
     expect(spawnDetachedDaemonStartSync).not.toHaveBeenCalled();
   }, 15_000);
 
-  it('does not self-restart in a source checkout whose build manifest records no buildVersion (#1125)', async () => {
+  it('does not self-restart in a source checkout whose dist build version matches the running daemon (#1125)', async () => {
     // Regression guard: after a pull/rebase bumps package.json without a rebuild, the
-    // source dist carries no buildVersion stamp. The daemon must keep running rather
-    // than restart into the same stale dist forever.
+    // on-disk dist is still built at the running daemon's version (its build manifest
+    // stamps that version), while package.json has drifted ahead. The old check
+    // compared package.json and looped forever; the daemon must now keep running
+    // because relaunching would load the same dist build.
     happyHomeDir = join(tmpdir(), `happier-cli-heartbeat-source-checkout-${Date.now()}-${Math.random().toString(36).slice(2)}`);
     process.env.HAPPIER_HOME_DIR = happyHomeDir;
     mkdirSync(join(happyHomeDir, 'logs'), { recursive: true });
@@ -140,10 +142,10 @@ describe('startDaemonHeartbeatLoop daemon self-restart', () => {
       return 1 as any;
     }) as any);
 
-    // Build manifest present but with no buildVersion (a source `yarn build`), even
-    // though the running daemon's baked version has drifted behind package.json.
+    // Build manifest stamps the version the on-disk dist was built from (1.0.0),
+    // matching the running daemon, even though package.json has since drifted ahead.
     vi.mocked(readFileSync).mockReturnValue(
-      JSON.stringify({ fingerprint: 'abc', builtAt: 'now', fileCount: 1, toolVersion: '2' }) as any,
+      JSON.stringify({ fingerprint: 'abc', builtAt: 'now', fileCount: 1, toolVersion: '2', buildVersion: '1.0.0' }) as any,
     );
     vi.mocked(spawnDetachedDaemonStartSync).mockResolvedValue({ unref: vi.fn() } as any);
     vi.mocked(readDaemonState).mockResolvedValue({

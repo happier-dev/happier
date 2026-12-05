@@ -41,9 +41,9 @@ describe('resolveComparableCliVersion', () => {
     ).toBe('2.0.0');
   });
 
-  it('falls back to the running version when the manifest records no buildVersion (source build)', () => {
-    // `yarn build` in a source checkout does not stamp a buildVersion, so there is
-    // no newer-build signal and the daemon must not self-restart.
+  it('falls back to the running version when the manifest records no buildVersion (pre-stamp dist)', () => {
+    // A dist built before the build-output stamp existed carries no buildVersion,
+    // so there is no newer-build signal and the daemon must not self-restart.
     expect(
       resolveComparableCliVersion({
         fallbackVersion: '1.2.3',

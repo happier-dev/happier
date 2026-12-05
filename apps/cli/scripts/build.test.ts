@@ -334,6 +334,53 @@ describe('buildCliDist', () => {
     }
   });
 
+  it('stamps the on-disk package.json version into the build manifest without a release override (#1125)', async () => {
+    // Every build path (source `yarn build`, npm `prepack`) must record the version
+    // the dist was compiled from so the daemon can tell whether relaunching would
+    // load a different build; only the explicit HAPPIER_CLI_BUILD_VERSION override
+    // rewrites the version, and it is absent here.
+    const packageRoot = createTempDirSync('happier-cli-build-stamp-version-');
+    try {
+      const packageJsonPath = join(packageRoot, 'package.json');
+      writeFileSync(packageJsonPath, JSON.stringify({
+        type: 'module',
+        module: './dist/index.mjs',
+        version: '0.2.27',
+      }), 'utf8');
+      mkdirSync(join(packageRoot, 'src'), { recursive: true });
+      writeFileSync(join(packageRoot, 'tsconfig.json'), '{}\n', 'utf8');
+      writeFileSync(join(packageRoot, 'tsconfig.build.json'), '{}\n', 'utf8');
+      writeFileSync(join(packageRoot, 'src', 'index.ts'), 'export const runtime = true;\n', 'utf8');
+
+      let bundledVersion = '';
+      let finalizedBuildVersion = '';
+      await buildCliDist({
+        packageRoot,
+        repoRoot: packageRoot,
+        skipLock: true,
+        env: { ...process.env },
+        rmDistImpl: async () => {},
+        resolveTypeScriptCliPathImpl: () => '/repo/node_modules/@typescript/native/bin/tsc',
+        runTypecheckImpl: () => {},
+        runPkgrollBuildImpl: ({ packageJsonPath: builtPackageJsonPath }: { packageJsonPath: string }) => {
+          bundledVersion = JSON.parse(readFileSync(builtPackageJsonPath, 'utf8')).version;
+        },
+        resolveDistRuntimeEntrypointsImpl: () => [],
+        finalizeDistImpl: ({ buildVersion }: { buildVersion?: string }) => {
+          finalizedBuildVersion = buildVersion ?? '';
+        },
+      });
+
+      // No override: the compiled version stays the package.json version, and the
+      // manifest stamps that same version.
+      expect(bundledVersion).toBe('0.2.27');
+      expect(finalizedBuildVersion).toBe('0.2.27');
+      expect(JSON.parse(readFileSync(packageJsonPath, 'utf8')).version).toBe('0.2.27');
+    } finally {
+      rmSync(packageRoot, { recursive: true, force: true });
+    }
+  });
+
   it('rejects an unimportable staged runtime before the CLI owner atomically replaces dist', async () => {
     const packageRoot = createTempDirSync('happier-cli-build-runtime-probe-');
     try {

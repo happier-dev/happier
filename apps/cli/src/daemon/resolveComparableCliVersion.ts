@@ -17,15 +17,21 @@ type ResolveComparableCliVersionOptions = {
  * The running daemon's own version is baked into its `dist` bundle at build time
  * and supplied here as `fallbackVersion`. The authoritative "version on disk" is
  * the build-output stamp recorded in `dist/.build-manifest.json` (`buildVersion`),
- * which shipped/release builds write and a newer managed build rewrites when it
- * replaces the bundle. Comparing the baked version against that stamp means the
- * daemon self-restarts only when relaunching would actually load a different build.
+ * which the CLI build writes with the version the bundle was compiled from — for
+ * every build path: source `yarn build`, npm `prepack`, and managed/release
+ * builds. Because the manifest is rewritten only when the bundle is rebuilt or
+ * replaced, comparing the baked running version against the stamp means the daemon
+ * self-restarts exactly when relaunching would load a different build, and a
+ * published or managed in-place upgrade still restarts onto the newer bundle.
  *
- * A source checkout (`yarn build`) does not stamp a `buildVersion`, so there is no
- * authoritative newer-build signal: we return `fallbackVersion`, i.e. the version
- * already running. This stops the self-restart loop that previously compared the
- * baked version against the source `package.json`, whose version drifts ahead of
- * `dist` after a pull/rebase without a rebuild (issue #1125).
+ * This stops the self-restart loop that previously compared the baked version
+ * against the source `package.json`, whose version drifts ahead of `dist` after a
+ * pull/rebase without a rebuild (issue #1125): the stamp tracks `dist`, not
+ * `package.json`, so a drifted checkout reports the version already running.
+ *
+ * A `dist` built before this stamp existed (or an unreadable manifest) carries no
+ * `buildVersion`; we then return `fallbackVersion`, the version already running,
+ * which is the fail-safe no-restart outcome.
  */
 export function resolveComparableCliVersion(options: ResolveComparableCliVersionOptions): string {
   const fallbackVersion = String(options.fallbackVersion ?? '').trim();
