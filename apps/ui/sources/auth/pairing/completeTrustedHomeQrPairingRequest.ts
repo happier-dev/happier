@@ -7,16 +7,10 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { runWithHomeCredentialRequestSignal } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { completeHomeQrRequest } from '@happier-dev/cli-common/homeEnrollment';
-import type { HomeQrInviteDirectionV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import type { HomeQrProvisioningContextV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 
-export type TrustedHomeQrCompletionContext = Readonly<{
-    direction: HomeQrInviteDirectionV2;
-    pairId: string;
-    homeServerIdentityId: string;
+export type TrustedHomeQrCompletionContext = Readonly<Omit<HomeQrProvisioningContextV2, 'requesterPublicKey'> & {
     target: HomeQrEnrollmentTarget;
-    qrSecret: Uint8Array;
-    issuedAtMs: number;
-    expiresAtMs: number;
 }>;
 
 export class InvalidTrustedHomeQrRequestError extends Error {

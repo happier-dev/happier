@@ -4,12 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import {
     computeHomeQrBindingProofV2,
-    deriveHomeQrBindingKeyV2,
     deriveHomeQrRendezvousSecretV2,
+    sealHomeQrProvisioningResponseV2,
     type HomeQrInviteV2,
 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import { HomeConnectionDescriptorV1Schema, type HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
-import { sealTerminalProvisioningV3TokenOnlyPayload } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 
 import { resolveHomeEnrollmentPresentation } from '@/auth/pairing/pairingPresentation';
@@ -143,12 +142,15 @@ function authorized(invite: HomeQrInviteV2, token: string): Response {
     return json(200, {
         state: 'authorized',
         tokenEncrypted: encodeBase64(encryptBox(new TextEncoder().encode(token), publicKey)),
-        response: encodeBase64(sealTerminalProvisioningV3TokenOnlyPayload({
-            terminalEphemeralPublicKey: publicKey,
-            pairingSecret: deriveHomeQrBindingKeyV2(decodeBase64(invite.qrSecretBase64Url, 'base64url')),
-            createdAtMs: invite.issuedAtMs, expiresAtMs: invite.expiresAtMs,
-            randomBytes: tweetnacl.randomBytes,
-        })),
+        response: encodeBase64(sealHomeQrProvisioningResponseV2({
+            direction: invite.direction,
+            pairId: invite.pairId,
+            homeServerIdentityId: invite.home.homeServerIdentityId,
+            requesterPublicKey: publicKey,
+            qrSecret: decodeBase64(invite.qrSecretBase64Url, 'base64url'),
+            issuedAtMs: invite.issuedAtMs,
+            expiresAtMs: invite.expiresAtMs,
+        }, { type: 'tokenOnly' }, tweetnacl.randomBytes)),
     });
 }
 

@@ -1,14 +1,13 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { completeHomeQrRequest } from '@happier-dev/cli-common/homeEnrollment';
-import { deriveHomeQrBindingKeyV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import { openHomeQrProvisioningResponseV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 
 import { createAccountCompletionTarget } from './accountCompletion';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import tweetnacl from 'tweetnacl';
-import { openTerminalProvisioningV3Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import type { HomeQrEnrollmentTarget } from './qrStart';
 
@@ -31,6 +30,7 @@ function complete(input: Readonly<{ homeServerIdentityId?: string; signal?: Abor
     return completeHomeQrRequest({
         target: createAccountCompletionTarget(target, 'home-b-token'),
         context: {
+            direction: 'requester_displays',
             pairId: 'pair-b', homeServerIdentityId: input.homeServerIdentityId ?? 'srv_home_b',
             qrSecret, issuedAtMs, expiresAtMs,
         },
@@ -55,7 +55,7 @@ describe('Home QR completion through the explicit UI target', () => {
         resetRuntimeFetch();
     });
 
-    it('sends the strict bound terminal-v3 admission body only to the selected Home', async () => {
+    it('sends the strict bound Home QR admission body only to the selected Home', async () => {
         endpointFetchMock.mockResolvedValueOnce(new Response(null, { status: 200 }));
 
         await expect(complete()).resolves.toBe('completed');
@@ -71,15 +71,15 @@ describe('Home QR completion through the explicit UI target', () => {
             homeServerIdentityId: 'srv_home_b',
             responseKind: 'tokenOnly',
         });
-        expect(openTerminalProvisioningV3Response({
-            payload: decodeBase64(body.response),
-            recipientSecretKeyOrSeed: keypair.secretKey,
-            terminalEphemeralPublicKey: keypair.publicKey,
-            pairingSecret: deriveHomeQrBindingKeyV2(qrSecret),
-            createdAtMs: issuedAtMs,
+        expect(openHomeQrProvisioningResponseV2({
+            direction: 'requester_displays',
+            pairId: 'pair-b',
+            homeServerIdentityId: 'srv_home_b',
+            requesterPublicKey: keypair.publicKey,
+            qrSecret,
+            issuedAtMs,
             expiresAtMs,
-            nowMs: Date.now(),
-        })).toEqual({ type: 'tokenOnly' });
+        }, decodeBase64(body.response), Date.now())).toEqual({ type: 'tokenOnly' });
     });
 
     it('forwards lifecycle cancellation to the authenticated completion request', async () => {

@@ -3382,23 +3382,13 @@ export {
 } from './crypto/cryptoGoldenVectors.js';
 
 export {
-  TERMINAL_PROVISIONING_V2_CONTENT_PRIVATE_KEY_BYTES,
-  TERMINAL_PROVISIONING_V2_PLAINTEXT_BYTES,
-  TERMINAL_PROVISIONING_V2_TOKEN_ONLY_PLAINTEXT_BYTES,
-  TERMINAL_PROVISIONING_V2_TOKEN_ONLY_TAG,
-  TERMINAL_PROVISIONING_V2_VERSION_BYTE,
   inspectTerminalProvisioningV3Payload,
   isTerminalProvisioningV3Payload,
-  openTerminalProvisioningV2Response,
   openTerminalProvisioningV3Response,
   openTerminalProvisioningV3Payload,
-  openTerminalProvisioningV2Payload,
-  parseTerminalProvisioningV2Plaintext,
   resolveTerminalProvisioningVariantV2,
-  sealTerminalProvisioningV2TokenOnlyPayload,
   sealTerminalProvisioningV3TokenOnlyPayload,
   sealTerminalProvisioningV3Payload,
-  sealTerminalProvisioningV2Payload,
   type TerminalProvisioningV2Response,
   type TerminalProvisioningVariantV2,
 } from './crypto/terminalProvisioningV2.js';
@@ -3420,8 +3410,10 @@ export {
   deriveHomeQrRendezvousSecretV2,
   deriveHomeQrRendezvousVerifierV2,
   encodeHomeQrInviteV2Payload,
+  openHomeQrProvisioningResponseV2,
   parseHomeQrInviteV2Payload,
   parseHomeQrPairingStatusV2,
+  sealHomeQrProvisioningResponseV2,
   verifyHomeQrBindingProofV2,
   verifyHomeQrRequesterProofV2,
   verifyHomeQrRendezvousSecretV2,
@@ -3431,6 +3423,7 @@ export {
   type HomeQrInviteDirectionV2,
   type HomeQrInviteV2,
   type HomeQrPairingStatusV2,
+  type HomeQrProvisioningContextV2,
   type HomeQrReverseInviteV2Material,
 } from './crypto/qrProvisioningV2.js';
 

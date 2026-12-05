@@ -2,8 +2,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     computeHomeQrBindingProofV2,
-    deriveHomeQrBindingKeyV2,
-    deriveHomeQrRendezvousSecretV2} from '@happier-dev/protocol/crypto/qrProvisioningV2';
+    deriveHomeQrRendezvousSecretV2,
+} from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import {
     tryWriteServerEnabledBitInPlace,
 } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -241,7 +241,7 @@ describe('trusted-Home-displayed QR two-client composition', () => {
                 direction: parsed.invite.direction,
                 pairId: parsed.invite.pairId,
                 homeServerIdentityId: descriptor.homeServerIdentityId,
-                bindingSecret: deriveHomeQrBindingKeyV2(qrSecret),
+                qrSecret,
                 bindingProof,
                 issuedAtMs: parsed.invite.issuedAtMs,
                 expiresAtMs: parsed.invite.expiresAtMs,

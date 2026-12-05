@@ -19,7 +19,7 @@ import {
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
-import { computeHomeQrBindingProofV2, createHomeQrReverseInviteV2, deriveHomeQrBindingKeyV2, deriveHomeQrRendezvousSecretV2, type HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import { computeHomeQrBindingProofV2, createHomeQrReverseInviteV2, deriveHomeQrRendezvousSecretV2, type HomeQrInviteV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { enrollmentPollingBackoffMs } from '@/auth/enrollment/enrollmentPollingBackoff';
 import { admitDirectHomeQrV2 } from '@happier-dev/cli-common/homeEnrollment';
@@ -297,7 +297,7 @@ export function useReversePairingSession(params: Readonly<{
                     direction: material.invite.direction,
                     pairId: material.invite.pairId,
                     homeServerIdentityId: descriptor.homeServerIdentityId,
-                    bindingSecret: deriveHomeQrBindingKeyV2(material.qrSecret),
+                    qrSecret: material.qrSecret,
                     bindingProof,
                     issuedAtMs: material.invite.issuedAtMs,
                     expiresAtMs: material.invite.expiresAtMs,

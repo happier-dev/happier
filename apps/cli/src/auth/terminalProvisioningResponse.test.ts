@@ -2,10 +2,8 @@ import { describe, expect, it } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import {
   sealBoxBundle,
-  sealTerminalProvisioningV2TokenOnlyPayload,
   sealTerminalProvisioningV3TokenOnlyPayload,
   sealTerminalProvisioningV3Payload,
-  TERMINAL_PROVISIONING_V2_TOKEN_ONLY_TAG,
 } from '@happier-dev/protocol';
 
 import {
@@ -226,40 +224,5 @@ describe('openTerminalProvisioningResponse', () => {
       nowMs: 2_000,
       supportsTokenOnly: false,
     })).toBeNull();
-  });
-
-  it('rejects an unauthenticated token-only v2 response during fail-closed activation', () => {
-    const payload = sealTerminalProvisioningV2TokenOnlyPayload({
-      recipientPublicKey: terminalPublicKey,
-      randomBytes: deterministicRandomBytes,
-    });
-
-    expect(openTerminalProvisioningResponse({
-      payload,
-      terminalSecretKey,
-      terminalPublicKey,
-      pairing,
-      nowMs: 2_000,
-    })).toBeNull();
-  });
-
-  it('strictly rejects unknown and trailing response variants', () => {
-    for (const plaintext of [
-      new Uint8Array([TERMINAL_PROVISIONING_V2_TOKEN_ONLY_TAG + 1]),
-      new Uint8Array([TERMINAL_PROVISIONING_V2_TOKEN_ONLY_TAG, 0]),
-    ]) {
-      const payload = sealBoxBundle({
-        plaintext,
-        recipientPublicKey: terminalPublicKey,
-        randomBytes: deterministicRandomBytes,
-      });
-      expect(openTerminalProvisioningResponse({
-        payload,
-        terminalSecretKey,
-        terminalPublicKey,
-        pairing,
-        nowMs: 2_000,
-      })).toBeNull();
-    }
   });
 });

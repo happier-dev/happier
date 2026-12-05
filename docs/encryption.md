@@ -8641,15 +8641,24 @@ the transition.
 
 ## Terminal pairing authentication
 
-Terminal pairing v3 adds a 32-byte request secret to the QR/deep link and authenticates the sealed
-provisioning response with HMAC-SHA-256. The requesting terminal keeps that secret in its private,
-short-lived pending state and does not include it in the relay auth request. Current approval writers
-require this v3 context and never emit an unbound legacy response.
+Terminal pairing v3 and both Home QR v2 display directions protect Account content material with
+the 32-byte secret shared through the QR code or deep link. The requester retains the secret only
+in private pairing state. The relay sees neither that secret nor the derived encryption key.
 
-Current terminal pairing is v3-only. An absent, malformed, expired, or unauthenticated v3 response
-fails closed; the reader does not reinterpret it as legacy v1/v2 material. `auth request --json`
-persists the complete v3 context in private pending-auth state so `auth wait` cannot accidentally
-lose the binding. Historical unbound terminal requests must be replaced with a fresh v3 request.
+Both flows derive an XSalsa20-Poly1305 key with HMAC-SHA-256 over a length-delimited transcript.
+The transcript binds the suite, direction, receiver public key, and validity window. For terminal
+pairing, the receiver public key also identifies the request at the relay. Home QR additionally binds
+the pair ID and Home identity. Each seal uses a fresh random nonce. A recorded response stays
+confidential if the receiver's X25519 private key is later recovered and the pairing secret stays
+private. Plain Accounts use the same authenticated envelope with a token-only marker.
+
+Current pairing clients reject expired, malformed, or unauthenticated provisioning responses.
+`auth request --json` persists the terminal's complete private pairing context for `auth wait`.
+An in-flight request using the retired format needs a fresh pairing link.
+
+The bearer-token box issued by the Home server and the account-directory Home login handoff
+each use an X25519 recipient box. Their sealers lack the private out-of-band pairing secret,
+so this content-material protection does not extend to those tokens.
 
 The development UI preserves a terminal request across sign-in before an Account scope exists,
 then binds it to the matching hydrated Account without renewing its expiry. Web pre-auth custody

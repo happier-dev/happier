@@ -13,6 +13,12 @@ import { decodeBase64, encodeBase64 } from './base64.js';
 import { encodeCanonicalLengthDelimited } from './canonicalDigest.js';
 import { createCanonicalJsonSigningInput } from './canonicalJson.js';
 
+import {
+  openPairingProvisioningResponse,
+  sealPairingProvisioningResponse,
+  type PairingProvisioningResponse,
+} from './pairingProvisioning.js';
+
 /**
  * Single canonical owner of the Home QR V2 invite payload, rendezvous/binding
  * derivations, and binding proof (lane-05 §6.2, A6 known-target amendment).
@@ -133,6 +139,39 @@ export type HomeQrBindingContextV2 = Readonly<{
 export type HomeQrBindingParamsV2 = Readonly<HomeQrBindingContextV2 & {
   qrSecret: Uint8Array;
 }>;
+
+export type HomeQrProvisioningContextV2 = Readonly<HomeQrBindingParamsV2 & {
+  issuedAtMs: number;
+}>;
+
+function homeQrProvisioningContext(context: HomeQrProvisioningContextV2) {
+  return {
+    suite: 'home-qr-v2',
+    outOfBandSecret: context.qrSecret,
+    recipientPublicKey: context.requesterPublicKey,
+    transcript: [context.direction, context.pairId, context.homeServerIdentityId],
+    issuedAtMs: context.issuedAtMs,
+    expiresAtMs: context.expiresAtMs,
+  } as const;
+}
+
+export function sealHomeQrProvisioningResponseV2(
+  context: HomeQrProvisioningContextV2,
+  material: PairingProvisioningResponse,
+  randomBytes: (length: number) => Uint8Array,
+): Uint8Array {
+  assertHomeQrBindingContextV2(context);
+  return sealPairingProvisioningResponse(homeQrProvisioningContext(context), material, randomBytes);
+}
+
+export function openHomeQrProvisioningResponseV2(
+  context: HomeQrProvisioningContextV2,
+  payload: Uint8Array,
+  nowMs: number,
+): PairingProvisioningResponse | null {
+  if (!HOME_QR_INVITE_DIRECTIONS_V2.includes(context.direction)) return null;
+  return openPairingProvisioningResponse(homeQrProvisioningContext(context), payload, nowMs);
+}
 
 const CanonicalHomeQrPairingExpiryV2Schema = lazyZodSchema(() => z.string().check(z.superRefine((value, context) => {
   const timestamp = Date.parse(value);

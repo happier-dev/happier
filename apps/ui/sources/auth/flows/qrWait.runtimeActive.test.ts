@@ -64,7 +64,7 @@ describe('authQRWait runtime active gating', () => {
             v2Context: {
                 pairId: 'pair-background',
                 homeServerIdentityId: target.homeServerIdentityId,
-                bindingSecret: new Uint8Array(32).fill(7),
+                qrSecret: new Uint8Array(32).fill(7),
                 bindingProof: 'proof',
                 direction: 'trusted_home_displays',
                 issuedAtMs,
@@ -95,7 +95,7 @@ describe('authQRWait runtime active gating', () => {
             v2Context: {
                 pairId: 'pair-background-cancel',
                 homeServerIdentityId: target.homeServerIdentityId,
-                bindingSecret: new Uint8Array(32).fill(7),
+                qrSecret: new Uint8Array(32).fill(7),
                 bindingProof: 'proof',
                 direction: 'trusted_home_displays',
                 issuedAtMs,
@@ -122,7 +122,7 @@ describe('authQRWait runtime active gating', () => {
             v2Context: {
                 pairId: 'pair-background-resume',
                 homeServerIdentityId: target.homeServerIdentityId,
-                bindingSecret: new Uint8Array(32).fill(7),
+                qrSecret: new Uint8Array(32).fill(7),
                 bindingProof: 'proof',
                 direction: 'trusted_home_displays',
                 issuedAtMs,

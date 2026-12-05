@@ -501,7 +501,7 @@ describe('approveTerminalAuthRequest', () => {
 
       const opened = openTerminalProvisioningV3Response({
         payload: decodePostedResponse(),
-        recipientSecretKeyOrSeed: terminalKeypair.secretKey,
+        recipientSecretKey: terminalKeypair.secretKey,
         terminalEphemeralPublicKey: terminalKeypair.publicKey,
         pairingSecret,
         createdAtMs,
@@ -595,7 +595,7 @@ describe('approveTerminalAuthRequest', () => {
       await completion;
       const opened = openTerminalProvisioningV3Response({
         payload: decodePostedResponse(),
-        recipientSecretKeyOrSeed: terminalKeypair.secretKey,
+        recipientSecretKey: terminalKeypair.secretKey,
         terminalEphemeralPublicKey: terminalKeypair.publicKey,
         pairingSecret,
         createdAtMs,
@@ -683,7 +683,7 @@ describe('approveTerminalAuthRequest', () => {
       expect(body?.responseKind).toBe('dataKey');
       const opened = openTerminalProvisioningV3Response({
         payload: new Uint8Array(Buffer.from(String(body?.response), 'base64')),
-        recipientSecretKeyOrSeed: terminalKeypair.secretKey,
+        recipientSecretKey: terminalKeypair.secretKey,
         terminalEphemeralPublicKey: terminalKeypair.publicKey,
         pairingSecret: new Uint8Array(32).fill(11),
         createdAtMs: pairing.createdAtMs,
@@ -930,7 +930,7 @@ describe('approveTerminalAuthRequest', () => {
         expect(body?.responseKind).toBe(expectedVariant);
         const opened = openTerminalProvisioningV3Response({
           payload: new Uint8Array(Buffer.from(String(body?.response), 'base64')),
-          recipientSecretKeyOrSeed: terminalKeypair.secretKey,
+          recipientSecretKey: terminalKeypair.secretKey,
           terminalEphemeralPublicKey: terminalKeypair.publicKey,
           pairingSecret,
           createdAtMs: pairing.createdAtMs,

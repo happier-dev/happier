@@ -68,7 +68,7 @@ export function openTerminalProvisioningResponse(params: Readonly<{
   if (isTerminalProvisioningV3Payload(params.payload)) {
     const opened = openTerminalProvisioningV3Response({
       payload: params.payload,
-      recipientSecretKeyOrSeed: params.terminalSecretKey,
+      recipientSecretKey: params.terminalSecretKey,
       terminalEphemeralPublicKey: params.terminalPublicKey,
       pairingSecret: params.pairing.secret,
       createdAtMs: params.pairing.createdAtMs,

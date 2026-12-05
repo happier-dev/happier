@@ -3,8 +3,11 @@ import { QRAuthKeyPair, type HomeQrEnrollmentTarget } from './qrStart';
 import { decryptBox } from '@/encryption/libsodium';
 import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { openTerminalProvisioningV3Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
-import type { HomeQrInviteDirectionV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import {
+    HOME_QR_SECRET_V2_BYTES,
+    openHomeQrProvisioningResponseV2,
+    type HomeQrProvisioningContextV2,
+} from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import tweetnacl from 'tweetnacl';
 import {
     ENROLLMENT_POLL_IDLE_DELAY_MS,
@@ -35,14 +38,8 @@ export type AuthQrWaitOptions = Readonly<{
     signal?: AbortSignal;
     /** Enrollment deadline; polling never continues past it. */
     expiresAtMs?: number;
-    v2Context?: Readonly<{
-        direction: HomeQrInviteDirectionV2;
-        pairId: string;
-        homeServerIdentityId: string;
-        bindingSecret: Uint8Array;
+    v2Context?: Readonly<Omit<HomeQrProvisioningContextV2, 'requesterPublicKey'> & {
         bindingProof: string;
-        issuedAtMs: number;
-        expiresAtMs: number;
     }>;
 }>;
 
@@ -153,7 +150,7 @@ export async function authQRWait(
         !context
         || !target.descriptor
         || context.homeServerIdentityId !== target.descriptor.homeServerIdentityId
-        || context.bindingSecret.length !== 32
+        || context.qrSecret.length !== HOME_QR_SECRET_V2_BYTES
         || !context.bindingProof
         || !Number.isSafeInteger(context.issuedAtMs)
         || !Number.isSafeInteger(context.expiresAtMs)
@@ -231,15 +228,11 @@ export async function authQRWait(
 
                     const responseBytes = decodeBoundedBase64(record.response, RESPONSE_MAX_CHARS);
                     if (!responseBytes) return terminal('malformed_response');
-                    const material = openTerminalProvisioningV3Response({
-                        payload: responseBytes,
-                        recipientSecretKeyOrSeed: keypair.secretKey,
-                        terminalEphemeralPublicKey: keypair.publicKey,
-                        pairingSecret: context.bindingSecret,
-                        createdAtMs: context.issuedAtMs,
-                        expiresAtMs: context.expiresAtMs,
-                        nowMs: Date.now(),
-                    });
+                    const material = openHomeQrProvisioningResponseV2(
+                        { ...context, requesterPublicKey: keypair.publicKey },
+                        responseBytes,
+                        Date.now(),
+                    );
                     if (!material) return terminal('malformed_response');
 
                     const credentials: AuthCredentials = material.type === 'tokenOnly'

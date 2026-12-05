@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { InteractiveSystemTaskKindMap } from '@happier-dev/cli-common/systemTasks';
 import type { BackgroundServiceSetupGuidance } from '@happier-dev/cli-common/systemTasks';
 import { buildBackgroundServiceSetupGuidance } from '@happier-dev/cli-common/systemTasks';
-import { deriveBoxPublicKeyFromSeed, openTerminalProvisioningV3Response } from '@happier-dev/protocol';
+import { deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed, openTerminalProvisioningV3Response } from '@happier-dev/protocol';
 import { describe, expect, it } from 'vitest';
 
 import { createFakeHappierCli, restoreEnvVar } from '../systemTasks/fakeHappierCli.testkit.js';
@@ -328,7 +328,7 @@ describe('hsetup local setup and repair dispatch', () => {
       });
       const opened = openTerminalProvisioningV3Response({
         payload: new Uint8Array(Buffer.from(String(promptData.response), 'base64')),
-        recipientSecretKeyOrSeed: fixture.seed,
+        recipientSecretKey: deriveBoxSecretKeyFromSeed(fixture.seed),
         terminalEphemeralPublicKey: new Uint8Array(Buffer.from(fixture.publicKeyB64, 'base64')),
         pairingSecret: fixture.pairingSecret,
         createdAtMs: fixture.createdAtMs,

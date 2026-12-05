@@ -30,7 +30,6 @@ import {
 } from '@/sync/domains/server/adoptHomeProfile';
 import {
     computeHomeQrBindingProofV2,
-    deriveHomeQrBindingKeyV2,
     deriveHomeQrRendezvousSecretV2,
     deriveHomeQrRendezvousVerifierV2,
     type HomeQrInviteV2,
@@ -936,7 +935,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                         direction: link.invite.direction,
                         pairId: link.invite.pairId,
                         homeServerIdentityId: link.invite.home.homeServerIdentityId,
-                        bindingSecret: deriveHomeQrBindingKeyV2(qrSecret),
+                        qrSecret,
                         bindingProof,
                         issuedAtMs: link.invite.issuedAtMs,
                         expiresAtMs: link.invite.expiresAtMs,

@@ -22,7 +22,7 @@ describe('terminalProvisioning', () => {
 
         expect(openTerminalProvisioningV3Payload({
             payload,
-            recipientSecretKeyOrSeed: terminalSecretKey,
+            recipientSecretKey: terminalSecretKey,
             terminalEphemeralPublicKey: terminalPublicKey,
             pairingSecret,
             createdAtMs: 1_000,

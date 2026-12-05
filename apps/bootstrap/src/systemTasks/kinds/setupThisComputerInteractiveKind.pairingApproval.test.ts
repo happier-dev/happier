@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   deriveBoxPublicKeyFromSeed,
+  deriveBoxSecretKeyFromSeed,
   openTerminalProvisioningV3Response,
 } from '@happier-dev/protocol';
 import { createEnrollMachineFlowExecutorFromHappierJsonExecutor, createSystemTasksRunner, type EnrollMachineFlowExecutor } from '@happier-dev/cli-common/systemTasks';
@@ -294,7 +295,7 @@ describe('setup.thisComputer.v1 pairing approval', () => {
     // pairing context; opening it proves the protocol and that no credential is carried.
     const opened = openTerminalProvisioningV3Response({
       payload: new Uint8Array(Buffer.from(String(promptData.response), 'base64')),
-      recipientSecretKeyOrSeed: fixture.seed,
+      recipientSecretKey: deriveBoxSecretKeyFromSeed(fixture.seed),
       terminalEphemeralPublicKey: new Uint8Array(Buffer.from(fixture.publicKeyB64, 'base64')),
       pairingSecret: fixture.pairingSecret,
       createdAtMs: fixture.createdAtMs,

@@ -11,7 +11,7 @@ import {
 import {
   computeHomeQrBindingProofV2,
   createHomeQrReverseInviteV2,
-  deriveHomeQrBindingKeyV2,
+  openHomeQrProvisioningResponseV2,
   deriveHomeQrRendezvousVerifierV2,
   encodeHomeQrInviteV2Payload,
 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
@@ -235,7 +235,7 @@ describe('auth approve request pairing context', () => {
         nowMs: Date.now(),
         ...(scenario === 'fallback label' ? {} : { requestedDeviceLabel: 'Fixture Browser' }),
       });
-      const { invite, qrSecret, requesterPublicKey, requesterSecretKey } = reverse;
+      const { invite, qrSecret, requesterPublicKey } = reverse;
       const link = `happier:///pair?v=2&payload=${encodeHomeQrInviteV2Payload(invite)}`;
       const expiresAt = new Date(invite.expiresAtMs).toISOString();
       const token = 'fixture-account-token';
@@ -312,11 +312,10 @@ describe('auth approve request pairing context', () => {
             pairId: invite.pairId, homeServerIdentityId: home.homeServerIdentityId,
             publicKey: Buffer.from(requesterPublicKey).toString('base64'), responseKind: 'dataKey',
           });
-          const opened = openTerminalProvisioningV3Response({
-            payload: Buffer.from(body.response, 'base64'), recipientSecretKeyOrSeed: requesterSecretKey,
-            terminalEphemeralPublicKey: requesterPublicKey, pairingSecret: deriveHomeQrBindingKeyV2(qrSecret),
-            createdAtMs: invite.issuedAtMs, expiresAtMs: invite.expiresAtMs, nowMs: Date.now(),
-          });
+          const opened = openHomeQrProvisioningResponseV2({
+            direction: invite.direction, pairId: invite.pairId, homeServerIdentityId: home.homeServerIdentityId,
+            requesterPublicKey, qrSecret, issuedAtMs: invite.issuedAtMs, expiresAtMs: invite.expiresAtMs,
+          }, Buffer.from(body.response, 'base64'), Date.now());
           if (opened?.type === 'dataKey') {
             openedContent = openAccountScopedBlobCiphertext({
               kind: 'account_settings', ciphertext, material: { type: 'dataKey', machineKey: opened.key },
@@ -413,7 +412,7 @@ describe('auth approve request pairing context', () => {
       expect(typeof body.response).toBe('string');
       const opened = openTerminalProvisioningV3Response({
         payload: new Uint8Array(Buffer.from(String(body.response), 'base64')),
-        recipientSecretKeyOrSeed: terminalKeypair.secretKey,
+        recipientSecretKey: terminalKeypair.secretKey,
         terminalEphemeralPublicKey: terminalKeypair.publicKey,
         pairingSecret,
         createdAtMs,

@@ -5,20 +5,14 @@ import tweetnacl from 'tweetnacl';
 import {
   inspectTerminalProvisioningV3Payload,
   isTerminalProvisioningV3Payload,
-  openTerminalProvisioningV2Response,
   openTerminalProvisioningV3Response,
   openTerminalProvisioningV3Payload,
-  openTerminalProvisioningV2Payload,
   resolveTerminalProvisioningVariantV2,
-  sealTerminalProvisioningV2TokenOnlyPayload,
   sealTerminalProvisioningV3TokenOnlyPayload,
   sealTerminalProvisioningV3Payload,
-  sealTerminalProvisioningV2Payload,
-  TERMINAL_PROVISIONING_V2_TOKEN_ONLY_TAG,
-  TERMINAL_PROVISIONING_V2_VERSION_BYTE,
 } from './terminalProvisioningV2.js';
-import { sealBoxBundle } from './boxBundle.js';
-import { encodeBase64 } from './base64.js';
+import { openBoxBundle } from './boxBundle.js';
+import { decodeBase64 } from './base64.js';
 
 function deterministicRandomBytesFactory(): (length: number) => Uint8Array {
   let counter = 1;
@@ -32,108 +26,6 @@ function deterministicRandomBytesFactory(): (length: number) => Uint8Array {
   };
 }
 
-describe('terminalProvisioningV2', () => {
-  it('seals and opens a v2 terminal provisioning payload', () => {
-    const contentPrivateKey = new Uint8Array(32).fill(7);
-    const terminalSecretKey = new Uint8Array(32).fill(9);
-    const terminalPublicKey = tweetnacl.box.keyPair.fromSecretKey(terminalSecretKey).publicKey;
-
-    const sealed = sealTerminalProvisioningV2Payload({
-      contentPrivateKey,
-      recipientPublicKey: terminalPublicKey,
-      randomBytes: deterministicRandomBytesFactory(),
-    });
-
-    const opened = openTerminalProvisioningV2Payload({
-      payload: sealed,
-      recipientSecretKeyOrSeed: terminalSecretKey,
-    });
-
-    expect(opened).not.toBeNull();
-    expect(Array.from(opened!)).toEqual(Array.from(contentPrivateKey));
-  });
-
-  it('rejects payloads with the wrong version byte', () => {
-    const contentPrivateKey = new Uint8Array(32).fill(3);
-    const terminalSecretKey = new Uint8Array(32).fill(2);
-    const terminalPublicKey = tweetnacl.box.keyPair.fromSecretKey(terminalSecretKey).publicKey;
-
-    const badPlaintext = new Uint8Array(33);
-    badPlaintext[0] = (TERMINAL_PROVISIONING_V2_VERSION_BYTE + 1) & 0xff;
-    badPlaintext.set(contentPrivateKey, 1);
-    const sealed = sealBoxBundle({
-      plaintext: badPlaintext,
-      recipientPublicKey: terminalPublicKey,
-      randomBytes: deterministicRandomBytesFactory(),
-    });
-
-    const opened = openTerminalProvisioningV2Payload({
-      payload: sealed,
-      recipientSecretKeyOrSeed: terminalSecretKey,
-    });
-
-    expect(opened).toBeNull();
-  });
-
-  it('rejects payloads that open but are malformed', () => {
-    const terminalSecretKey = new Uint8Array(32).fill(1);
-    const terminalPublicKey = tweetnacl.box.keyPair.fromSecretKey(terminalSecretKey).publicKey;
-
-    const malformedPlaintext = new Uint8Array([TERMINAL_PROVISIONING_V2_VERSION_BYTE, 1, 2, 3]); // too short
-    const malformedSealed = sealBoxBundle({
-      plaintext: malformedPlaintext,
-      recipientPublicKey: terminalPublicKey,
-      randomBytes: deterministicRandomBytesFactory(),
-    });
-
-    const malformedOpened = openTerminalProvisioningV2Payload({
-      payload: malformedSealed,
-      recipientSecretKeyOrSeed: terminalSecretKey,
-    });
-    expect(malformedOpened).toBeNull();
-  });
-
-  it('seals and opens an exact token-only variant without account E2EE material', () => {
-    const terminalSecretKey = new Uint8Array(32).fill(4);
-    const terminalPublicKey = tweetnacl.box.keyPair.fromSecretKey(terminalSecretKey).publicKey;
-
-    const sealed = sealTerminalProvisioningV2TokenOnlyPayload({
-      recipientPublicKey: terminalPublicKey,
-      randomBytes: deterministicRandomBytesFactory(),
-    });
-
-    expect(openTerminalProvisioningV2Response({
-      payload: sealed,
-      recipientSecretKeyOrSeed: terminalSecretKey,
-    })).toEqual({ type: 'tokenOnly' });
-    expect(openTerminalProvisioningV2Payload({
-      payload: sealed,
-      recipientSecretKeyOrSeed: terminalSecretKey,
-    })).toBeNull();
-  });
-
-  it('strictly rejects unknown and trailing token-only plaintext variants', () => {
-    const terminalSecretKey = new Uint8Array(32).fill(6);
-    const terminalPublicKey = tweetnacl.box.keyPair.fromSecretKey(terminalSecretKey).publicKey;
-    const candidates = [
-      new Uint8Array([TERMINAL_PROVISIONING_V2_TOKEN_ONLY_TAG + 1]),
-      new Uint8Array([TERMINAL_PROVISIONING_V2_TOKEN_ONLY_TAG, 0]),
-    ];
-
-    for (const plaintext of candidates) {
-      const sealed = sealBoxBundle({
-        plaintext,
-        recipientPublicKey: terminalPublicKey,
-        randomBytes: deterministicRandomBytesFactory(),
-      });
-      expect(openTerminalProvisioningV2Response({
-        payload: sealed,
-        recipientSecretKeyOrSeed: terminalSecretKey,
-      })).toBeNull();
-    }
-  });
-});
-
 describe('terminalProvisioningV3', () => {
   const terminalSecretKey = new Uint8Array(32).fill(9);
   const terminalPublicKey = tweetnacl.box.keyPair.fromSecretKey(terminalSecretKey).publicKey;
@@ -145,23 +37,40 @@ describe('terminalProvisioningV3', () => {
     expiresAtMs: 61_000,
   } as const;
 
-  it('keeps the shipped token-only and data-key bytes stable for fixed v3 vectors', () => {
-    const dataKeyPayload = sealTerminalProvisioningV3Payload({
-      contentPrivateKey: new Uint8Array(32).fill(7),
+  it('keeps content material confidential when only the receiver box key is exposed', () => {
+    const contentPrivateKey = new Uint8Array(32).fill(7);
+    const payload = sealTerminalProvisioningV3Payload({
       ...context,
-      randomBytes: deterministicRandomBytesFactory(),
-    });
-    const tokenOnlyPayload = sealTerminalProvisioningV3TokenOnlyPayload({
-      ...context,
+      contentPrivateKey,
       randomBytes: deterministicRandomBytesFactory(),
     });
 
-    expect(encodeBase64(dataKeyPayload)).toBe(
+    expect(openBoxBundle({
+      bundle: payload.subarray(4, -32),
+      recipientSecretKeyOrSeed: terminalSecretKey,
+    })).toBeNull();
+    expect(openTerminalProvisioningV3Response({
+      ...context,
+      payload,
+      recipientSecretKey: terminalSecretKey,
+      nowMs: 2_000,
+    })).toEqual({ type: 'dataKey', key: contentPrivateKey });
+  });
+
+  it('rejects both variants of the retired box-and-MAC envelope', () => {
+    for (const encoded of [
       'SFBWMwejfLwUIJPIt1XcGxDobLQmN0rRaqhT7QvfwLK4bRx8ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4A4QhrGjtxxNUAplUSOdxF+gWcqRefGz0wq3Mu8kAJwc5bu5qAHEnuHAX6kYACRJzIuHULCLyBM12KEo1/EJcyEzNXClcNP3k8OUxbqtH4Y6o',
-    );
-    expect(encodeBase64(tokenOnlyPayload)).toBe(
       'SFBWMwejfLwUIJPIt1XcGxDobLQmN0rRaqhT7QvfwLK4bRx8ISIjJCUmJygpKissLS4vMDEyMzQ1Njc4a56BVuZ6I82ZK5AygItuqumgtMGeXSWkfcLcvYBzG5CAqSS1aQha9vKjylaWnogZgA==',
-    );
+    ]) {
+      const payload = decodeBase64(encoded);
+      expect(inspectTerminalProvisioningV3Payload(payload)).toBeNull();
+      expect(openTerminalProvisioningV3Response({
+        ...context,
+        payload,
+        recipientSecretKey: terminalSecretKey,
+        nowMs: 2_000,
+      })).toBeNull();
+    }
   });
 
   it('authenticates the sealed content key with the QR-only secret', () => {
@@ -175,7 +84,7 @@ describe('terminalProvisioningV3', () => {
     expect(isTerminalProvisioningV3Payload(payload)).toBe(true);
     expect(openTerminalProvisioningV3Payload({
       payload,
-      recipientSecretKeyOrSeed: terminalSecretKey,
+      recipientSecretKey: terminalSecretKey,
       ...context,
       nowMs: 2_000,
     })).toEqual(contentPrivateKey);
@@ -196,7 +105,7 @@ describe('terminalProvisioningV3', () => {
     ]) {
       expect(openTerminalProvisioningV3Payload({
         ...candidate,
-        recipientSecretKeyOrSeed: terminalSecretKey,
+        recipientSecretKey: terminalSecretKey,
         terminalEphemeralPublicKey: terminalPublicKey,
         createdAtMs: context.createdAtMs,
         expiresAtMs: context.expiresAtMs,
@@ -213,7 +122,7 @@ describe('terminalProvisioningV3', () => {
     });
     expect(openTerminalProvisioningV3Payload({
       payload,
-      recipientSecretKeyOrSeed: terminalSecretKey,
+      recipientSecretKey: terminalSecretKey,
       ...context,
       nowMs: context.expiresAtMs + 1,
     })).toBeNull();
@@ -228,19 +137,19 @@ describe('terminalProvisioningV3', () => {
     expect(isTerminalProvisioningV3Payload(payload)).toBe(true);
     expect(openTerminalProvisioningV3Response({
       payload,
-      recipientSecretKeyOrSeed: terminalSecretKey,
+      recipientSecretKey: terminalSecretKey,
       ...context,
       nowMs: 2_000,
     })).toEqual({ type: 'tokenOnly' });
     expect(openTerminalProvisioningV3Payload({
       payload,
-      recipientSecretKeyOrSeed: terminalSecretKey,
+      recipientSecretKey: terminalSecretKey,
       ...context,
       nowMs: 2_000,
     })).toBeNull();
   });
 
-  it('rejects a v3 envelope whose sealed inner response has an unsupported length', () => {
+  it('rejects a v3 envelope with bytes appended to the ciphertext', () => {
     const tokenOnlyPayload = sealTerminalProvisioningV3TokenOnlyPayload({
       ...context,
       randomBytes: deterministicRandomBytesFactory(),
@@ -251,7 +160,7 @@ describe('terminalProvisioningV3', () => {
     expect(isTerminalProvisioningV3Payload(malformed)).toBe(false);
     expect(openTerminalProvisioningV3Response({
       payload: malformed,
-      recipientSecretKeyOrSeed: terminalSecretKey,
+      recipientSecretKey: terminalSecretKey,
       ...context,
       nowMs: 2_000,
     })).toBeNull();
@@ -265,7 +174,7 @@ describe('terminalProvisioningV3', () => {
     });
     expect(openTerminalProvisioningV3Payload({
       payload,
-      recipientSecretKeyOrSeed: new Uint8Array(32).fill(5),
+      recipientSecretKey: new Uint8Array(32).fill(5),
       ...context,
       nowMs: 2_000,
     })).toBeNull();
@@ -278,7 +187,7 @@ describe('terminalProvisioningV3', () => {
     });
     const base = {
       payload,
-      recipientSecretKeyOrSeed: terminalSecretKey,
+      recipientSecretKey: terminalSecretKey,
       terminalEphemeralPublicKey: terminalPublicKey,
       createdAtMs: 1_000,
       expiresAtMs: 61_000,
@@ -329,12 +238,12 @@ describe('terminalProvisioningV3 structural inspection', () => {
 
     // Structural inspection only: tampering the authentication tag keeps the
     // declared structure, while authenticated opening fails closed.
-    const tamperedMac = dataKeyPayload.slice();
-    tamperedMac[tamperedMac.length - 1] ^= 1;
-    expect(inspectTerminalProvisioningV3Payload(tamperedMac)).toEqual({ type: 'dataKey' });
+    const tamperedCiphertext = dataKeyPayload.slice();
+    tamperedCiphertext[tamperedCiphertext.length - 1] ^= 1;
+    expect(inspectTerminalProvisioningV3Payload(tamperedCiphertext)).toEqual({ type: 'dataKey' });
     expect(openTerminalProvisioningV3Payload({
-      payload: tamperedMac,
-      recipientSecretKeyOrSeed: new Uint8Array(32).fill(9),
+      payload: tamperedCiphertext,
+      recipientSecretKey: new Uint8Array(32).fill(9),
       ...inspectorContext,
       nowMs: 2_000,
     })).toBeNull();

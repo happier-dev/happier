@@ -1,9 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import {
-    sealTerminalProvisioningV3Payload,
-    sealTerminalProvisioningV3TokenOnlyPayload,
-} from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+import { sealHomeQrProvisioningResponseV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 
 import { encodeBase64 } from '@/encryption/base64';
 import { encryptBox } from '@/encryption/libsodium';
@@ -42,7 +39,7 @@ function createV2Context(overrides: Partial<NonNullable<AuthQrWaitOptions['v2Con
     return {
         pairId: 'pair-home-b',
         homeServerIdentityId: 'srv_home_b',
-        bindingSecret: new Uint8Array(32).fill(17),
+        qrSecret: new Uint8Array(32).fill(17),
         bindingProof: 'bound-proof',
         direction: 'trusted_home_displays' as const,
         issuedAtMs,
@@ -58,22 +55,11 @@ function authorizedV2(params: Readonly<{
     dataKey?: Uint8Array;
     rawResponse?: Uint8Array;
 }>) {
-    const response = params.rawResponse ?? (params.dataKey
-        ? sealTerminalProvisioningV3Payload({
-            contentPrivateKey: params.dataKey,
-            terminalEphemeralPublicKey: params.keypair.publicKey,
-            pairingSecret: params.context.bindingSecret,
-            createdAtMs: params.context.issuedAtMs,
-            expiresAtMs: params.context.expiresAtMs,
-            randomBytes: tweetnacl.randomBytes,
-        })
-        : sealTerminalProvisioningV3TokenOnlyPayload({
-            terminalEphemeralPublicKey: params.keypair.publicKey,
-            pairingSecret: params.context.bindingSecret,
-            createdAtMs: params.context.issuedAtMs,
-            expiresAtMs: params.context.expiresAtMs,
-            randomBytes: tweetnacl.randomBytes,
-        }));
+    const response = params.rawResponse ?? sealHomeQrProvisioningResponseV2(
+        { ...params.context, requesterPublicKey: params.keypair.publicKey },
+        params.dataKey ? { type: 'dataKey', key: params.dataKey } : { type: 'tokenOnly' },
+        tweetnacl.randomBytes,
+    );
     return {
         state: 'authorized',
         tokenEncrypted: encodeBase64(encryptBox(new TextEncoder().encode(params.token), params.keypair.publicKey)),

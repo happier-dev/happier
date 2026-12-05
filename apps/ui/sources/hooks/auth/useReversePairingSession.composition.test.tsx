@@ -2,12 +2,9 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import {
-    deriveHomeQrBindingKeyV2,
-    deriveHomeQrRendezvousVerifierV2} from '@happier-dev/protocol/crypto/qrProvisioningV2';
-import {
-    sealTerminalProvisioningV3Payload,
-    sealTerminalProvisioningV3TokenOnlyPayload,
-} from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+    deriveHomeQrRendezvousVerifierV2,
+    sealHomeQrProvisioningResponseV2,
+} from '@happier-dev/protocol/crypto/qrProvisioningV2';
 
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
@@ -212,22 +209,15 @@ describe('requester-displayed Home QR role composition', () => {
         const requesterPublicKey = decodeBase64(ready.invite.requesterPublicKeyBase64Url, 'base64url');
         const token = materialKind === 'tokenOnly' ? 'home-b-token' : 'home-b-data-key-token';
         const dataKey = new Uint8Array(Array.from({ length: 32 }, (_, index) => index + 1));
-        const sealedMaterial = materialKind === 'tokenOnly'
-            ? sealTerminalProvisioningV3TokenOnlyPayload({
-                terminalEphemeralPublicKey: requesterPublicKey,
-                pairingSecret: deriveHomeQrBindingKeyV2(qrSecret),
-                createdAtMs: ready.invite.issuedAtMs,
-                expiresAtMs: ready.invite.expiresAtMs,
-                randomBytes: tweetnacl.randomBytes,
-            })
-            : sealTerminalProvisioningV3Payload({
-                contentPrivateKey: dataKey,
-                terminalEphemeralPublicKey: requesterPublicKey,
-                pairingSecret: deriveHomeQrBindingKeyV2(qrSecret),
-                createdAtMs: ready.invite.issuedAtMs,
-                expiresAtMs: ready.invite.expiresAtMs,
-                randomBytes: tweetnacl.randomBytes,
-            });
+        const sealedMaterial = sealHomeQrProvisioningResponseV2({
+            direction: ready.invite.direction,
+            pairId: ready.invite.pairId,
+            homeServerIdentityId: descriptor.homeServerIdentityId,
+            requesterPublicKey,
+            qrSecret,
+            issuedAtMs: ready.invite.issuedAtMs,
+            expiresAtMs: ready.invite.expiresAtMs,
+        }, materialKind === 'tokenOnly' ? { type: 'tokenOnly' } : { type: 'dataKey', key: dataKey }, tweetnacl.randomBytes);
         authorizedResponse = {
             state: 'authorized',
             tokenEncrypted: encodeBase64(encryptBox(new TextEncoder().encode(token), requesterPublicKey)),

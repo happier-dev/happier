@@ -1,10 +1,9 @@
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveHomeQrBindingKeyV2 } from '@happier-dev/protocol/crypto/qrProvisioningV2';
 import {
-  sealTerminalProvisioningV3Payload,
-  sealTerminalProvisioningV3TokenOnlyPayload,
-  type TerminalProvisioningV2Response,
-} from '@happier-dev/protocol/crypto/terminalProvisioningV2';
+  sealHomeQrProvisioningResponseV2,
+  type HomeQrProvisioningContextV2,
+} from '@happier-dev/protocol/crypto/qrProvisioningV2';
+import type { TerminalProvisioningV2Response } from '@happier-dev/protocol/crypto/terminalProvisioningV2';
 
 import { CredentialRequestRedirectError } from '../homeTarget/credentialRequestRedirectPolicy.js';
 
@@ -34,13 +33,7 @@ export type HomeQrCompletionTarget = Readonly<{
 /** Seal locally supplied material for the requester already verified by the Home QR lifecycle. */
 export async function completeHomeQrRequest(params: Readonly<{
   target: HomeQrCompletionTarget;
-  context: Readonly<{
-    pairId: string;
-    homeServerIdentityId: string;
-    qrSecret: Uint8Array;
-    issuedAtMs: number;
-    expiresAtMs: number;
-  }>;
+  context: Omit<HomeQrProvisioningContextV2, 'requesterPublicKey'>;
   requesterPublicKey: Uint8Array;
   material: TerminalProvisioningV2Response;
   randomBytes: (length: number) => Uint8Array;
@@ -52,16 +45,7 @@ export async function completeHomeQrRequest(params: Readonly<{
   }
   if (signal?.aborted) throw new AccountCompletionError(0, true);
 
-  const common = {
-    terminalEphemeralPublicKey: requesterPublicKey,
-    pairingSecret: deriveHomeQrBindingKeyV2(context.qrSecret),
-    createdAtMs: context.issuedAtMs,
-    expiresAtMs: context.expiresAtMs,
-    randomBytes,
-  };
-  const sealed = material.type === 'tokenOnly'
-    ? sealTerminalProvisioningV3TokenOnlyPayload(common)
-    : sealTerminalProvisioningV3Payload({ ...common, contentPrivateKey: material.key });
+  const sealed = sealHomeQrProvisioningResponseV2({ ...context, requesterPublicKey }, material, randomBytes);
 
   let response: Response;
   try {

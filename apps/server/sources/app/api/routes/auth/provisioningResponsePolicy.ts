@@ -18,11 +18,10 @@ export type ProvisioningResponsePolicyResult =
     }>;
 
 /**
- * Server admission for an approver-supplied terminal-v3 response.
+ * Server admission for an approver-supplied terminal or Home QR provisioning response.
  *
- * The protocol owner identifies only the public outer variant. It deliberately makes no MAC or
- * private-key validity claim: the requester, which alone holds the QR binding secret and box key,
- * authenticates and opens the response. The server supplies the authoritative persisted Account
+ * The protocol owner identifies only the public outer variant. The requester authenticates and opens the
+ * response with the private pairing secret. The server supplies the authoritative persisted Account
  * mode/currentness decision and never derives or inspects private Account key material.
  */
 export function evaluateProvisioningResponsePolicy(input: Readonly<{
