@@ -102,7 +102,9 @@ export function alwaysOnPlanAdvantages(
           ? t(`${K}.advantage.deploys.short`, 'platform deploys')
           : t(`${K}.advantage.deploys`, 'deploys with no machine online'),
         glyph: glyph('globe'),
-        value: t(`${K}.advantage.deploys.value`, 'Vercel, Railway, Cloudflare'),
+        value: compact
+          ? t(`${K}.advantage.deploys.valueShort`, 'higher monthly limit')
+          : t(`${K}.advantage.deploys.value`, 'higher monthly limit on Vercel, Railway, Cloudflare'),
       },
     },
   );

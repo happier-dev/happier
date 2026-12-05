@@ -239,6 +239,7 @@ describe('Always-On placement choice', () => {
     );
     const short = phone.container.querySelector('[data-testid="check-perks"]')!.textContent!;
     expect(short.startsWith('cloud checks')).toBe(true);
+    expect(short).toContain('higher monthly limit');
     expect(short).not.toContain('even when your devices are off');
     phone.unmount();
   });
@@ -352,7 +353,7 @@ describe('Managed-server billing block', () => {
     expect(block.textContent).toContain('Looking after servers around the clock needs Always-On.');
     const facts = view.container.querySelector('[data-testid="managed-server-billing-facts"]')!.textContent;
     for (const value of ['3 included, +$4 each extra', '25, around the clock', '24/7, even when your devices are off',
-      'Vercel, Railway, Cloudflare', '60 min a month', '50 machines · 250 agents at once']) expect(facts).toContain(value);
+      'higher monthly limit on Vercel, Railway, Cloudflare', '60 min a month', '50 machines · 250 agents at once']) expect(facts).toContain(value);
     expect(block.textContent).toContain('If Pro ends, Fathom Cloud stops looking after it. Your servers keep running.');
     expect(block.textContent?.toLowerCase()).not.toContain('unlimited');
     view.unmount();
