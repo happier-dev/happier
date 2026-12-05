@@ -167,7 +167,15 @@ export function resolveProviderConnectionBrokerSource(
       input.machineId,
     );
   }
-  const record = resolution.record;
+  return projectProviderConnectionBrokerSource(input, resolution.record);
+}
+
+function projectProviderConnectionBrokerSource(
+  input: Pick<ResolveProviderConnectionBrokerSourceInput,
+    'source' | 'machineId' | 'endpointTemplateId' | 'protocol' | 'expectedCredentialTransport'
+    | 'accountSettings' | 'providerSettings' | 'savedSecretMaterializer' | 'registry'>,
+  record: ResolvedProviderConnectionRecord,
+): ResolveResult {
   if (!record.authorization.authorized) {
     return fail(record.authorization.errorCode, input.source, input.machineId);
   }
@@ -305,11 +313,11 @@ export function resolveProviderConnectionDirectSourceSnapshot(input: Readonly<{
     return fail('provider_credential_transport_unavailable', input.source, input.machineId);
   }
   const { endpoint } = candidate;
-  return resolveProviderConnectionBrokerSource({
+  return projectProviderConnectionBrokerSource({
     ...input,
     endpointTemplateId: endpoint.endpointTemplateId,
     protocol: endpoint.protocol,
-  });
+  }, resolution.record);
 }
 
 /**
@@ -656,10 +664,11 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
         registry,
         signal: request.signal,
       });
+      const providerSettings = readProviderSettingsForCli(accountSnapshot).settings;
       const resolution = resolveProviderConnectionForMachine({
         connectionId: request.source.connectionId,
         machineId: input.machineId,
-        providerSettings: readProviderSettingsForCli(accountSnapshot).settings,
+        providerSettings,
         registry,
         dnsEvidenceByEndpointUrl,
         ...(input.localCandidateUrlsByConnectionId
@@ -679,7 +688,7 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
       // only the protocol, so refuse ambiguity rather than guessing among
       // same-protocol Provider destinations.
       if (endpoints.length !== 1) return unavailable('endpoint_selection_unavailable');
-      const resolved = resolveProviderConnectionBrokerSource({
+      const resolved = projectProviderConnectionBrokerSource({
         source: request.source,
         machineId: input.machineId,
         endpointTemplateId: endpoints[0]!.endpointTemplateId,
@@ -688,16 +697,12 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
           ? { expectedCredentialTransport: exactSelection.credentialTransport }
           : {}),
         accountSettings: accountSnapshot.settings,
-        providerSettings: readProviderSettingsForCli(accountSnapshot).settings,
+        providerSettings,
         savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(accountSnapshot, {
           isCurrent: () => !request.signal.aborted,
         }),
         registry,
-        dnsEvidenceByEndpointUrl,
-        ...(input.localCandidateUrlsByConnectionId
-          ? { localCandidateUrlsByConnectionId: input.localCandidateUrlsByConnectionId }
-          : {}),
-      });
+      }, resolution.record);
       if (!resolved.ok) {
         preserveBrokerSourceHealthFailure(resolved.error);
         return unavailable('source_selection_unavailable');
