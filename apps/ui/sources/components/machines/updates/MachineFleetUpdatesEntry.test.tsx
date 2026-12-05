@@ -1,20 +1,73 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 
 import {
   createMachineFixture,
+  renderHook,
   renderScreen,
   standardCleanup,
 } from '@/dev/testkit';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storageStore';
+import * as machineFieldRead from '@/sync/store/machineFieldRead';
+import * as machineFieldSubscription from '@/sync/store/machineFieldSubscription';
+import * as fleetUpdates from './machineFleetUpdates';
 
 const { MachineFleetUpdatesEntry } = await import('./MachineFleetUpdatesEntry');
+const { useFleetUpdates } = await import('./useFleetUpdates');
 const baseline = storage.getState();
 afterEach(() => {
   standardCleanup();
   storage.setState(baseline, true);
+});
+
+it('sorts rows only for the open fleet and keeps its setup subscriptions through a rename', async () => {
+  const serverId = getActiveServerSnapshot().serverId;
+  const machines = Array.from({ length: 100 }, (_, index) => {
+    const row = machine(`fleet-${index}`, true, {
+      status: index === 99 ? 'drifted' : 'satisfied',
+      backend: 'apt', pendingSecurity: index === 99 ? 1 : 0, pendingAll: index === 99 ? 2 : 0,
+    });
+    return { ...row, metadata: { ...row.metadata!, displayName: `Machine ${index}` } };
+  });
+  storage.getState().applyMachines(machines, true, { sourceServerId: serverId });
+  const sorts = vi.spyOn(fleetUpdates, 'orderFleetUpdatesRows');
+  const reads = vi.spyOn(machineFieldRead, 'readMachineField');
+  const bindings = vi.spyOn(machineFieldSubscription, 'subscribeMachineFields');
+  const entry = await renderScreen(<MachineFleetUpdatesEntry serverId={serverId} item={{ testID: 'fleet-cost', title: 'Updates' }} />);
+  let detail: Awaited<ReturnType<typeof renderHook<ReturnType<typeof useFleetUpdates>>>> | undefined;
+  try {
+    expect(entry.root.findAll(node => node.props.testID === 'fleet-cost')[0]?.props.detail).toBe('1');
+    expect.soft(sorts).toHaveBeenCalledTimes(0);
+
+    detail = await renderHook(() => useFleetUpdates(serverId));
+    expect.soft(sorts).toHaveBeenCalledTimes(1);
+    expect(detail.getCurrent().rows).toHaveLength(100);
+    expect(detail.getCurrent().rows[0]).toMatchObject({ machineId: 'fleet-99', name: 'Machine 99', security: 1 });
+    expect(detail.getCurrent().summary.withUpdates).toBe(1);
+    expect(bindings.mock.calls.length).toBeGreaterThan(0);
+    expect(reads.mock.calls.length).toBeGreaterThanOrEqual(100);
+    bindings.mockClear();
+    reads.mockClear();
+
+    await act(async () => {
+      const current = storage.getState().machines['fleet-99']!;
+      storage.getState().applyMachines([{ ...current, metadataVersion: current.metadataVersion + 1,
+        metadata: { ...current.metadata!, displayName: 'Renamed machine' },
+      }], false, { sourceServerId: serverId });
+    });
+    expect(detail.getCurrent().rows[0]).toMatchObject({ machineId: 'fleet-99', name: 'Renamed machine', security: 1 });
+    expect(entry.root.findAll(node => node.props.testID === 'fleet-cost')[0]?.props.detail).toBe('1');
+    expect.soft(bindings).toHaveBeenCalledTimes(0);
+    expect.soft(reads).toHaveBeenCalledTimes(0);
+  } finally {
+    await detail?.unmount();
+    await entry.unmount();
+    sorts.mockRestore();
+    reads.mockRestore();
+    bindings.mockRestore();
+  }
 });
 
 const machine = (id: string, online: boolean, updates: object | null) =>

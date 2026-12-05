@@ -1,6 +1,5 @@
 import * as React from 'react';
 import type { ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { resolveManagedMachineWakeStateV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 
@@ -17,7 +16,8 @@ import {
 } from '@/sync/domains/machines/administration/useTargetSelection';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { storage, useActiveServerAccountScope, useSetting, useMachineListForServer, useMachineListForServerSelection, useServerScopedLaunchMachine } from '@/sync/domains/state/storage';
+import { storage, useActiveServerAccountScope, useSetting, useMachineListForServer, useManagedControllerCandidateIds, useServerScopedLaunchMachine } from '@/sync/domains/state/storage';
+import { isManagedControllerCandidate } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useIsMachineListSettled, useMachineListStatusForServer } from '@/sync/store/hooks';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -70,11 +70,6 @@ export type ManagedControllerScope = Readonly<{
  * their presence in this Home is not an invitation to use them as a controller. The choice is page-local, as the
  * draft it scopes is.
  */
-/** Installed controllers, including asleep ones, but never retired identities. */
-export function isManagedControllerCandidate(machine: Machine): boolean {
-  return !!machine.installationId && !machine.revokedAt && !isMachineReplaced(machine);
-}
-
 const NOOP_SUBSCRIBE = () => () => {};
 const IDLE_MANAGED_CONTROLLER_SCOPE: ManagedControllerScope = Object.freeze({
   controller: undefined,
@@ -86,10 +81,6 @@ const IDLE_MANAGED_CONTROLLER_SCOPE: ManagedControllerScope = Object.freeze({
   chip: null,
   selection: undefined,
 });
-
-function readControllerIds(machines: readonly Machine[]): string {
-  return JSON.stringify(machines.filter(isManagedControllerCandidate).map(machine => machine.id));
-}
 
 /** Provisioner calls use the same operation protocol required by external Action admission. */
 function supportsManagedControllerActions(machine: Machine): boolean {
@@ -154,7 +145,7 @@ export function useManagedControllerScope(
   const namedMachine = useServerScopedLaunchMachine(activeServerId, closedMachineId);
   const machines = React.useMemo(() => !active ? null : closedMachineId ? namedMachine ? [namedMachine] : [] : allMachines,
     [active, allMachines, closedMachineId, namedMachine]);
-  const controllerIdsKey = useMachineListForServerSelection(activeServerId, readControllerIds);
+  const controllerIds = useManagedControllerCandidateIds(activeServerId);
   const { inventoryRows: rows, pickerRows } = useMachineAdministrationTargetRows({
     enabled: active, accountScope: observationScope ?? undefined, selectedMachineId: closedMachineId, managedInventoryDemand: active && pickerOpen,
   });
@@ -163,7 +154,6 @@ export function useManagedControllerScope(
   const managedByMachineId = active ? machinesByEnrolledMachineIdByServerId[input.serverId] : undefined;
   const absentMachineIds = useAdmittedManagedMachineAbsentEnrolledIds(activeServerId, active ? binding : null);
   const controllerMachines = React.useMemo(() => (machines ?? []).filter(isManagedControllerCandidate), [machines]);
-  const controllerIds = React.useMemo(() => new Set(JSON.parse(controllerIdsKey) as string[]), [controllerIdsKey]);
   const eligible = React.useMemo(
     () =>
       controllerMachines.filter(machine => !absentMachineIds.has(machine.id)),

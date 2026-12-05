@@ -17,10 +17,11 @@ const NO_SERVERS: readonly string[] = Object.freeze([]);
  * through the Account's existing preset resource; an unopened or missing preset stays absent.
  */
 export function useMachineIsolationPresets(serverId: string, policy: MachineIsolationPolicyV1 | null) {
-    const configured = policy ? Object.entries(policy.configuredSandboxes) : [];
-    const demanded = configured.length > 0;
+    const configured = policy?.configuredSandboxes;
+    const presetIds = React.useMemo(() => [...new Set(Object.values(configured ?? {}).map(entry => entry.presetId))].sort(), [configured]);
+    const demanded = presetIds.length > 0;
     const serverIds = React.useMemo(() => (demanded ? [serverId] : NO_SERVERS), [demanded, serverId]);
-    const presets = useMachinePresets(serverIds);
+    const presets = useMachinePresets(serverIds, undefined, { presetIds });
     const list = presets.presetsByServerId[serverId];
     const state = presets.statesByServerId[serverId];
     const byEntry = React.useMemo(() => {

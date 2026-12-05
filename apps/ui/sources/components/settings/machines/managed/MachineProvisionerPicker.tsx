@@ -72,6 +72,8 @@ export type MachineProvisionerPickerProps = Readonly<{
         chosen?: string;
     }>;
 }>;
+type ProvisionerCardDemand = 'all' | Readonly<{ id: string; title: string }> | null;
+const NO_PROVISIONERS: MachineProvisionersListResultV1['provisioners'] = [];
 
 export function MachineProvisionerPicker(props: MachineProvisionerPickerProps) {
     useServerProfilesGeneration();
@@ -88,7 +90,7 @@ export function MachineProvisionerPicker(props: MachineProvisionerPickerProps) {
  * step), what waits for a computer, and the page-level line. The Add-a-machine picker paints it as sections; a
  * Machine's Add a sandbox sheet paints the same cards as its kind list.
  */
-export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProps) {
+export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProps, cardDemand: ProvisionerCardDemand = 'all') {
     const handler = React.useRef<(registration: ActionApprovalRegistration) => void>(() => {});
     const onApprovalPending = React.useCallback((registration: ActionApprovalRegistration) => handler.current(registration), []);
     // "Managed from": the Machine that runs the offers placed on a Machine. The invoking host can also place
@@ -103,9 +105,15 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
     const catalog = useManagedProvisioners(props.serverId, onApprovalPending, controller);
     // A conditional declaration is still an offer: the configurator evaluates its selected launch.
     // Billing describes cost, and cannot decide whether a contribution can sandbox this controller.
-    const provisioners = React.useMemo(() => props.sessionPlacement === 'controller-local'
-        ? catalog.provisioners.filter(provisioner => provisioner.descriptor.sessionPlacement?.kind === 'controller-local')
-        : catalog.provisioners, [catalog.provisioners, props.sessionPlacement]);
+    const readsCards = cardDemand !== null;
+    const allCards = cardDemand === 'all';
+    const selectedCard = cardDemand && cardDemand !== 'all' ? catalog.provisionersByKey.get(cardDemand.id) : undefined;
+    const provisioners = React.useMemo(() => {
+        if (!readsCards) return NO_PROVISIONERS;
+        const source = allCards ? catalog.provisioners : selectedCard ? [selectedCard] : NO_PROVISIONERS;
+        return props.sessionPlacement === 'controller-local'
+            ? source.filter(provisioner => provisioner.descriptor.sessionPlacement?.kind === 'controller-local') : source;
+    }, [readsCards, allCards, selectedCard, catalog.provisioners, props.sessionPlacement]);
     const { checks, setChecks, isCurrentFor } = catalog;
     const approval = useActionApprovalContinuation({ serverId: props.serverId, scopeKey: JSON.stringify([props.serverId, catalog.binding?.accountId]), onExecuted: () => {} });
     handler.current = approval.requestApproval;
@@ -116,15 +124,16 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
     } & ({ kind: 'pending' } | { kind: 'opened' }
         | { kind: 'failed'; outcome: NonNullable<ManagedProvisionerCard['repairFailure']> })> | null>(null);
     const compact = useViewportClass() === 'compact';
-    const presentation = useManagedProvisionerPresentation({ serverId: props.serverId, controller, accountScope: catalog.binding?.scope,
+    const presentation = useManagedProvisionerPresentation({ serverId: props.serverId, controller: readsCards ? controller : undefined,
+        accountScope: readsCards ? catalog.binding?.scope : undefined,
         purpose: props.presetOnly ? 'presentation' : 'picker', declarationsOnly: props.presetOnly, onApprovalPending });
     const { localized, markFor } = presentation;
-    const accountHost = useManagedProvisionerRuntimeHost({ serverId: props.serverId, accountScope: props.presetOnly ? undefined : catalog.binding?.scope });
+    const accountHost = useManagedProvisionerRuntimeHost({ serverId: props.serverId, accountScope: !readsCards || props.presetOnly ? undefined : catalog.binding?.scope });
     const repairAbort = React.useRef<AbortController | null>(null);
     React.useEffect(() => () => repairAbort.current?.abort(), [catalog.binding, controller]);
     React.useEffect(() => {
         const binding = catalog.binding;
-        if (props.presetOnly || !binding || !catalog.homeId || !catalog.client || catalog.reading) return;
+        if (!readsCards || props.presetOnly || !binding || !catalog.homeId || !catalog.client || catalog.reading) return;
         const needsAccountHost = provisioners.some(provisioner => needsRuntimeHost(provisioner, controller));
         if (needsAccountHost && accountHost === null) return;
         if (needsAccountHost && accountHost === 'unavailable') { setError('unavailable'); return; }
@@ -184,7 +193,7 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
             abort.abort();
             retirement.dispose();
         };
-    }, [props.presetOnly, catalog.binding, catalog.homeId, catalog.client, provisioners, catalog.reading, controller, onApprovalPending, accountHost, setChecks, isCurrentFor]);
+    }, [readsCards, props.presetOnly, catalog.binding, catalog.homeId, catalog.client, provisioners, catalog.reading, controller, onApprovalPending, accountHost, setChecks, isCurrentFor]);
     const open = (contribution: string, placedController: ManagedControllerV1 | undefined, connectPurpose?: string) => {
         if (!catalog.isCurrentFor(contribution)) return;
         const handoff = placedController ? { controller: placedController } : {};
@@ -204,8 +213,8 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
     // a card and the list of what waits for a computer name them the same way.
     const titleCounts = new Map<string, number>();
     const titledProvisioners = provisioners.map(provisioner => {
-        const title = localized(provisioner.contribution.pluginId, provisioner.descriptor.title);
-        titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
+        const title = cardDemand && cardDemand !== 'all' ? cardDemand.title : localized(provisioner.contribution.pluginId, provisioner.descriptor.title);
+        if (allCards) titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
         return { provisioner, title };
     });
     const titleOf = (title: string, kind: string | undefined) => (titleCounts.get(title) ?? 0) > 1 && kind
@@ -213,17 +222,18 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
     const cards: ManagedProvisionerCard[] = titledProvisioners.flatMap<ManagedProvisionerCard>(({ provisioner, title: baseTitle }) => {
         const kind = provisioner.descriptor.kindTitle ? localized(provisioner.contribution.pluginId, provisioner.descriptor.kindTitle) : undefined;
         const title = titleOf(baseTitle, kind);
+        const id = buildQualifiedPluginContributionKey(provisioner.contribution);
+        const isCurrent = isCurrentFor(id);
         // Discovery has no launch choices yet: conditional types stay offered for configuration.
         const local = readMachineProvisionerSessionPlacementV1(provisioner.descriptor, {})?.kind === 'controller-local';
-        if (props.presetOnly) return [{ id: buildQualifiedPluginContributionKey(provisioner.contribution), title,
+        if (props.presetOnly) return [{ id, title,
             description: provisioner.descriptor.description ? localized(provisioner.contribution.pluginId, provisioner.descriptor.description) : '',
             location: local ? 'local' : 'cloud', enrollmentRole: provisioner.descriptor.enrollmentRole,
             acquire: provisioner.acquireExecutionTarget === 'daemon' ? 'daemon' : 'account', canSetUpHere: true,
             mark: (size: number) => markFor(provisioner, size),
             status: { tone: 'none', label: '' }, action: { kind: 'choose', label: t('managedMachines.add.action.choose'),
-                onPress: () => open(buildQualifiedPluginContributionKey(provisioner.contribution), undefined), disabled: !catalog.isCurrentFor(buildQualifiedPluginContributionKey(provisioner.contribution)) } }];
+                onPress: () => open(id, undefined), disabled: !isCurrent } }];
         const location = provisioner.descriptor.billing.location;
-        const id = buildQualifiedPluginContributionKey(provisioner.contribution);
         const currentRepair = repairOperation?.id === id && repairOperation.binding === catalog.binding
             && repairOperation.controller?.machineId === controller?.machineId
             && repairOperation.controller?.installationId === controller?.installationId ? repairOperation : null;
@@ -276,7 +286,7 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
             status: { tone: offline ? 'none' : readiness.tone, label: statusLabel },
             // Its configurator picks the Machine that runs it: the card offers the same Choose as a ready one.
             action: placement.requiresController ? { kind: 'choose', label: t('managedMachines.add.action.choose'),
-                onPress: () => open(id, undefined), disabled: !catalog.isCurrentFor(id) || hostPending }
+                onPress: () => open(id, undefined), disabled: !isCurrent || hostPending }
             : offline ? { kind: 'choose', label: t('managedMachines.add.action.choose'), onPress: () => {}, disabled: true }
             : needsApp ? { kind: 'handoff', label: t('managedMachines.add.action.getTheApp'),
                 onPress: () => showManagedGetTheAppModal(title) }
@@ -308,11 +318,11 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
             } } : { kind: 'choose', label: t(connectPurpose ? 'managedMachines.add.action.connect' : 'managedMachines.add.action.choose'),
                 onPress: () => open(id, placement.controller, connectPurpose),
                 // Retained checks describe the card; its answering catalog owns whether the handoff is current.
-                ...(!catalog.isCurrentFor(id) || hostPending || !readiness.canConfigure
+                ...(!isCurrent || hostPending || !readiness.canConfigure
                     ? { disabled: true } : {}) } }];
     });
     const controllerName = scope.machine ? getMachineSentenceName(scope.machine) : '';
-    const failedCheck = Object.values(checks).find(result => result.kind === 'failed' && result.code !== 'credential_unavailable');
+    const failedCheck = allCards ? Object.values(checks).find(result => result.kind === 'failed' && result.code !== 'credential_unavailable') : undefined;
     const checkFailed = failedCheck?.kind === 'failed';
     const failure = catalog.error ?? error ?? (failedCheck?.kind === 'failed' ? failedCheck.code : null);
     // A list that loaded with some checks failed is a partial read: its cards stay, and the line says only that.
@@ -320,7 +330,7 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
     // The controller's own state, said once, and only about a catalog that answered: while the first read
     // runs, the skeleton holds the page and nothing asks for a Machine yet.
     // Account providers need no Machine (plan 58): "none online" is said only once the catalog has nothing else to offer.
-    const scopeState = props.presetOnly || catalog.loading ? null : !controller ? (scope.hasCandidates && (scope.hasOnlineCandidate || cards.length === 0)
+    const scopeState = !allCards || props.presetOnly || catalog.loading ? null : !controller ? (scope.hasCandidates && (scope.hasOnlineCandidate || cards.length === 0)
             ? <SurfaceStateCard testID="managed-picker.no-online-controller" kind="unavailable" size="line"
             title={t(scope.hasOnlineCandidate ? 'managedMachines.add.chooseController' : 'managedMachines.add.noOnlineController')} />
             : null)
@@ -337,9 +347,9 @@ export function useMachineProvisionerCatalog(props: MachineProvisionerPickerProp
                 ? t('machineDetailPage.isolation.add.noKinds', { machine: controllerName })
                 : t('managedMachines.providers.empty')} />
         : null;
-    const localResources = Object.values(checks).flatMap(result => result.kind === 'succeeded' && result.value.localResources
-        ? [result.value.localResources] : [])[0];
-    const localDescription = props.presetOnly ? '' : !compact && localResources?.availableCpuCores !== undefined && localResources.availableMemoryBytes !== undefined
+    const localResourceCheck = allCards ? Object.values(checks).find(result => result.kind === 'succeeded' && result.value.localResources) : undefined;
+    const localResources = localResourceCheck?.kind === 'succeeded' ? localResourceCheck.value.localResources : undefined;
+    const localDescription = !allCards || props.presetOnly ? '' : !compact && localResources?.availableCpuCores !== undefined && localResources.availableMemoryBytes !== undefined
         && localResources.availableDiskBytes !== undefined
         ? t('managedMachines.add.localDescription', { computer: controllerName, cores: String(localResources.availableCpuCores),
             memory: formatHappierDataBytes(localResources.availableMemoryBytes, { kind: 'memory' }), disk: formatHappierDataBytes(localResources.availableDiskBytes, { kind: 'storage' }) })

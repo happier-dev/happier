@@ -1,3 +1,4 @@
+import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { MachineReachabilityInspectResultV1Schema, MachineReachabilityPlanV1Schema, MachineServiceRowV1Schema } from '@happier-dev/protocol';
@@ -6,10 +7,11 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequ
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createMachineFixture, createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { act } from 'react-test-renderer';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
+import type { MachineNetworkModel } from './useMachineNetwork';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 const homes = createHomeGovernanceHarness();
@@ -208,6 +210,80 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
       expect(requests).toHaveLength(0);
       expect(hook.getCurrent()).toMatchObject({ state: 'needsManage', failure: null, read: { kind: 'unrequested' } });
     } finally { await hook.unmount(); }
+  });
+
+  it('cancels the retained Security Network inspect on hide and reads once on return', async () => {
+    const [{ MachineSecurityTab }, { MachineNetworkSection }, { MachinePageStateContext }, { RetainedPanelSurface },
+      { useManagedEnrolledMachine }] = await Promise.all([
+      import('../MachineSecurityTab'),
+      import('./MachineNetworkSection'),
+      import('../../page/machinePageContext'),
+      import('@/components/ui/panels/RetainedPanelSurface'),
+      import('@/components/settings/machines/managed/ManagedMachineSections'),
+    ]);
+    const actionId = 'machines.reachability.inspect';
+    const signals: AbortSignal[] = [];
+    homes.answer(serverId, `/v1/actions/${actionId}`, { select: async (body, request) => {
+      signals.push(request.signal!);
+      return { body: { v: 1, actionId, requestId: readEnvelope(body).requestId, execution: await execution } };
+    } });
+    const machine = createHydratedPlainMachineFixture({ id: observed.machineId, accountId: 'network-owner' });
+    const held = createDeferred<unknown>();
+    const fresh = createDeferred<unknown>();
+    function Page({ presented }: { presented: boolean }) {
+      const managedEnrolled = useManagedEnrolledMachine({ serverId, enrolledMachineId: undefined });
+      return createElement(MachinePageStateContext.Provider, { value: {
+        target: { machine, machineId: machine.id, serverId, requestedServerId: serverId, activeServerId: serverId,
+          machineName: 'Network Machine', machineSentenceName: 'Network Machine',
+          isServerSwitching: false, isHydratingMachine: false, switchReady: true },
+        managedEnrolled,
+        refreshKey: 0,
+        reload: async () => {},
+      } }, createElement(RetainedPanelSurface, { isActive: presented, suspendWhenHidden: true, children:
+        createElement(MachineSecurityTab, { serverId, machineId: machine.id, machineName: 'Network Machine', online: true,
+          params: { id: 'security', page: 'network' }, setParams: () => {} }) }));
+    }
+    const page = (presented: boolean) => createElement(Page, { presented });
+    execution = { ok: true, result: observed };
+    const screen = await renderScreen(page(true));
+    const network = (): MachineNetworkModel => screen.root.findByType(MachineNetworkSection).props.network;
+    try {
+      await vi.waitFor(() => expect(network().facts.observation?.revision).toBe(7));
+      execution = held.promise;
+      const refresh = network().refresh();
+      await vi.waitFor(() => expect(signals).toHaveLength(2));
+
+      await screen.update(page(false));
+      expect(signals[1]?.aborted).toBe(true);
+      held.resolve({ ok: true, result: { ...observed, observation: { ...observed.observation, revision: 8 } } });
+      await act(async () => { await refresh; await network().refresh(); });
+      expect(signals).toHaveLength(2);
+      expect(network().facts.observation?.revision).toBe(7);
+
+      execution = fresh.promise;
+      await screen.update(page(true));
+      await vi.waitFor(() => expect(signals).toHaveLength(3));
+      expect(signals[2]?.aborted).toBe(false);
+      expect(network().facts.observation?.revision).toBe(7);
+      await act(async () => {
+        fresh.resolve({ ok: true, result: { ...observed, observation: { ...observed.observation, revision: 9 } } });
+        await network().refresh();
+      });
+      expect(network().facts.observation?.revision).toBe(9);
+      expect(signals).toHaveLength(3);
+
+      execution = { ok: true, result: { kind: 'approval_request_created', artifactId: 'inspect-approval', actionId } };
+      void network().refresh();
+      await vi.waitFor(() => expect(network().approval?.artifactId).toBe('inspect-approval'));
+      const approval = network().approval;
+      await screen.update(page(false));
+      expect(approval?.signal?.aborted).toBe(true);
+      expect(signals).toHaveLength(4);
+    } finally {
+      held.resolve({ ok: true, result: observed });
+      fresh.resolve({ ok: true, result: observed });
+      await screen.unmount();
+    }
   });
 
   it('reads only on visible demand and reconnect, keeps pushed facts, and joins explicit in-flight refreshes', async () => {

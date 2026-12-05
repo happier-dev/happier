@@ -4853,15 +4853,18 @@ describe('managed Machine detail', () => {
                 retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, preset: { id: 'build', revision: 3, name: 'Build box' } } };
         const seen: Array<ManagedMachineHeaderIdentity | null> = [];
         const { MachinePageHeader } = await import('@/components/machines/page/MachinePageHeader');
+        const { MachinePagePresenceProvider } = await import('@/components/machines/page/machinePagePresence');
         const { PageHeader } = await import('@/components/ui/layout/PageHeader');
         const enrolled = createMachineFixture({ id: 'enrolled', metadata: { ...createMachineFixture().metadata!, host: 'lima-native-generated-id', platform: 'linux' } });
         function Probe(props: Readonly<{ machine?: ManagedMachineReadSnapshotV1 }>) {
             const identity = useManagedMachineHeaderIdentity(props.machine, target.id);
             seen.push(identity);
-            return <MachinePageHeader target={{ machineId: enrolled.id, requestedServerId: target.id, serverId: target.id,
-                activeServerId: target.id, machine: enrolled, machineName: 'lima-native-generated-id', machineSentenceName: 'lima-native-generated-id',
-                isServerSwitching: false, isHydratingMachine: false, switchReady: true }}
-                managedIdentity={identity} renaming={false} onRename={() => {}} />;
+            return <MachinePagePresenceProvider serverId={target.id} machineId={enrolled.id}>
+                <MachinePageHeader target={{ machineId: enrolled.id, requestedServerId: target.id, serverId: target.id,
+                    activeServerId: target.id, machine: enrolled, machineName: 'lima-native-generated-id', machineSentenceName: 'lima-native-generated-id',
+                    isServerSwitching: false, isHydratingMachine: false, switchReady: true }}
+                    managedIdentity={identity} renaming={false} onRename={() => {}} />
+            </MachinePagePresenceProvider>;
         }
         const screen = await renderScreen(<Probe machine={machine} />);
         expect(screen.tree.findByType(PageHeader).props.title).toBe('hz-build-2');

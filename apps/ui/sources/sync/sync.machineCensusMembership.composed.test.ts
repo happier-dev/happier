@@ -635,7 +635,7 @@ describe('Machine census membership through public Sync and real stores', () => 
             installationId: row.installationId, metadataVersion: fact.metadataVersion,
             operationProtocolCapabilitiesRevision: fact.revision,
             operationProtocolCapabilities: fixture.operationProtocolCapabilities, availability: { kind: 'available' } });
-        const { isManagedControllerCandidate } = await import('@/components/settings/machines/managed/useManagedControllerScope');
+        const { isManagedControllerCandidate } = await import('@/sync/domains/machines/identity/filterVisibleMachines');
         expect(isManagedControllerCandidate(storage.getState().machines[row.id]!)).toBe(true);
         expect(storage.getState().machineListByServerId[restored.serverId]?.find(machine => machine.id === row.id))
             .toBe(storage.getState().machines[row.id]);

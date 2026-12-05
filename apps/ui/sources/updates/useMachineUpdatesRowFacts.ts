@@ -6,11 +6,10 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { useStoreUpdateRowHost, type StoreUpdateRowFacts, type StoreUpdateRowHost } from '@/components/store/updates/StoreUpdateRow';
 import type { StoreUpdateEntry } from '@/components/store/updates/storeUpdatesModel';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
-import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { getStorage } from '@/sync/domains/state/storageStore';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { useServerScopedMachinePresentation } from '@/sync/store/hooks';
+import { useSessionActiveOnMachine } from '@/sync/store/sessionActiveMachineHooks';
 import { useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 import type { MachineAgentUpdateFact } from '@/agents/machineAgents/useMachineAgents';
 
@@ -35,30 +34,6 @@ export type MachineUpdatesRowFacts = Readonly<{
         host: StoreUpdateRowHost;
     }> | null;
 }>;
-
-/**
- * Narrow boolean subscription for whether this single Machine has any active session.
- * Subscribes only to `{ sessions: true }` so unrelated store writes (machines, settings, messages)
- * never run the selector, and unrelated session updates never re-render the Security tab.
- */
-function useMachineHasRunningSession(machineId: string): boolean {
-    const store = getStorage();
-    const subscribe = React.useCallback(
-        (listener: () => void) => store.subscribe(listener, { sessions: true }),
-        [store],
-    );
-    const getSnapshot = React.useCallback(() => {
-        const sessions = store.getState().sessions;
-        for (const key in sessions) {
-            const session = sessions[key];
-            if (session?.active && resolveSessionMachineId(session.metadata ?? null) === machineId) {
-                return true;
-            }
-        }
-        return false;
-    }, [machineId, store]);
-    return React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-}
 
 /**
  * Narrow single-machine updates rows for Machine → Security (`MachineSecuritySection`):
@@ -151,7 +126,7 @@ export function useMachineUpdatesRowFacts(input: Readonly<{
     actionOwner.current = { scope: updateScope, groups, check, executeItem };
     React.useEffect(() => registerUpdatesActionOwner(() => actionOwner.current), []);
 
-    const sessionsRunning = useMachineHasRunningSession(machineId);
+    const sessionsRunning = useSessionActiveOnMachine(machineId);
 
     const { execute: storeExecute, getSignal: storeGetSignal, ready: storeReady } = installed.execution;
     const storeApplied = installed.browserExtension.continuation;

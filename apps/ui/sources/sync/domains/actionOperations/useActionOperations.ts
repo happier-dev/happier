@@ -4,7 +4,8 @@ import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actio
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { useShallow } from 'zustand/react/shallow';
 
-import { actionOperationSelectors, createActionOperationSelectors, selectTerminalActionOperationState, type DeploymentTargetLinkOperationQuery, type TerminalActionOperationQuery } from './actionOperationSelectors';
+import { managedMachineReceiptKeys } from './managedMachineReceipts';
+import { actionOperationSelectors, createActionOperationSelectors, selectTerminalActionOperationState, type ActionOperationProjection, type DeploymentTargetLinkOperationQuery, type TerminalActionOperationQuery } from './actionOperationSelectors';
 import { actionOperationStore, isActionOperationTerminal, type ActionOperationReadOwner } from './actionOperationStore';
 import type { ActionOperationAddress, ActionOperationSessionAddress, ActionOperationProjectScriptQuery, ActionOperationProjectWorkspaceQuery, ActionOperationManagedMachineQuery, ActionOperationProjectServicesQuery } from './qualifiedActionOperation';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '../scope/serverAccountScope';
@@ -230,7 +231,54 @@ export function useProjectServiceActionOperations(query: ActionOperationProjectS
 }
 
 export function useManagedMachineActionOperation(query: ActionOperationManagedMachineQuery) {
-    return useActionOperationSelector(() => actionOperationSelectors.selectForManagedMachine(actionOperationStore.getSnapshot(), query));
+    const subscribe = React.useCallback((listener: () => void) =>
+        actionOperationStore.subscribeManagedMachineReceipts(managedMachineReceiptKeys(query), listener), [query]);
+    const read = () => actionOperationSelectors.selectForManagedMachine(actionOperationStore.getSnapshot(), query);
+    return React.useSyncExternalStore(subscribe, read, read);
+}
+
+export function useManagedMachineActionOperations(queries: ReadonlyMap<string, ActionOperationManagedMachineQuery>) {
+    const source = React.useMemo(() => {
+        const rowsByReceiptKey = new Map<string, string[]>();
+        for (const [row, query] of queries) {
+            for (const key of managedMachineReceiptKeys(query)) {
+                const rows = rowsByReceiptKey.get(key);
+                if (rows) rows.push(row);
+                else rowsByReceiptKey.set(key, [row]);
+            }
+        }
+
+        let current: ReadonlyMap<string, ActionOperationProjection> = new Map();
+        const refresh = (rows: Iterable<string>) => {
+            const state = actionOperationStore.getSnapshot();
+            let next: Map<string, ActionOperationProjection> | undefined;
+            for (const row of rows) {
+                const operation = actionOperationSelectors.selectForManagedMachine(state, queries.get(row)!);
+                if (operation === (current.get(row) ?? null)) continue;
+                next ??= new Map(current);
+                if (operation) next.set(row, operation);
+                else next.delete(row);
+            }
+            if (!next) return false;
+            current = next;
+            return true;
+        };
+        refresh(queries.keys());
+
+        return {
+            read: () => current,
+            subscribe(listener: () => void) {
+                const unsubscribe = actionOperationStore.subscribeManagedMachineReceipts([...rowsByReceiptKey.keys()], keys => {
+                    const rows = new Set(keys.flatMap(key => rowsByReceiptKey.get(key) ?? []));
+                    if (refresh(rows)) listener();
+                });
+                // Catch receipts delivered between creating this read source and installing its listener.
+                if (refresh(queries.keys())) listener();
+                return unsubscribe;
+            },
+        };
+    }, [queries]);
+    return React.useSyncExternalStore(source.subscribe, source.read, source.read);
 }
 
 /** The retained root owns Setup lifecycle when its surface reopens. */

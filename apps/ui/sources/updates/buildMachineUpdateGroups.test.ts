@@ -12,12 +12,13 @@ import type { MachineCapabilitiesSnapshot } from '@/hooks/server/useMachineCapab
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePresence';
 import { projectMachineAgent } from '@/agents/machineAgents/machineAgentModel';
-import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded } from '@/sync/domains/machines/reachability/machineReachability';
+import { clearMachineRequestReachabilityForTest, recordMachineRequestFailed, recordMachineRequestSucceeded, resolveMachineFleetPresence } from '@/sync/domains/machines/reachability/machineReachability';
 import { describeUpdatesGroupRow, partitionUncheckedItems, partitionUpdatesPageGroups } from '@/components/updates/describeUpdatesGroupRow';
 import { describeUpdateItem } from '@/components/updates/describeUpdateItem';
 
-import { buildMachineUpdateGroups, readUpdatableInstallables } from './buildMachineUpdateGroups';
+import { buildMachineUpdateGroups, buildMachineUpdateSummaryFacts, readUpdatableInstallables } from './buildMachineUpdateGroups';
 import { buildUpdatesSummary } from './items/buildUpdatesSummary';
+import type { UpdateItem } from './items/updateItem';
 
 function machine(id: string, metadata: Partial<NonNullable<Machine['metadata']>> = {}): Machine {
     const row = {
@@ -42,8 +43,36 @@ function machine(id: string, metadata: Partial<NonNullable<Machine['metadata']>>
 
 const NO_RUNS = new Map();
 
-describe('buildMachineUpdateGroups (what the always-mounted pill counts)', () => {
+describe('Machine Updates projections', () => {
     beforeEach(clearMachineRequestReachabilityForTest);
+
+    it.each([
+        { phase: 'required', status: 'required', state: 'required', action: { kind: 'run', verb: 'update' } },
+        { phase: 'ready', status: 'ready', state: 'ready', action: { kind: 'run', verb: 'restart' } },
+        { phase: 'failed', status: 'failed', state: 'failed', action: { kind: 'run', verb: 'retry' } },
+        { phase: 'none', status: 'offline', state: 'upToDate', action: { kind: 'none' } },
+        { phase: 'none', status: 'unchecked', state: 'upToDate', action: { kind: 'none' } },
+        { phase: 'completed', status: 'unchecked', state: 'upToDate', action: { kind: 'none' } },
+    ] as const)('shows $phase / $status in the closed pill and the detail summary', ({ phase, status, state, action }) => {
+        const accountScope = { serverId: 'home-a', accountId: 'updates-account' };
+        const row = { ...machine('mini'), active: status === 'unchecked', activeAt: status === 'unchecked' ? Date.now() : 0 };
+        publishMachineActivityForTest([row]);
+        const fleetPresence = resolveMachineFleetPresence(accountScope, row);
+        const appItem: UpdateItem = { id: 'app', subject: { kind: 'app' }, machineId: null, title: 'This app',
+            state, action, currentVersion: '1.0.0', latestVersion: '1.1.0', progressPercent: null, step: null,
+            managedBy: 'happier', failure: null, skipped: false };
+        const params = { thisMachineId: null, thisComputerItem: null, runs: NO_RUNS,
+            machineAgents: new Map(), snapshots: new Map(), installables: [] };
+        const completions = phase === 'completed' ? new Map([['mini:happier-cli', 'done' as const]]) : new Map();
+        const detail = buildMachineUpdateGroups({ ...params, accountScope, machines: [row] });
+        const closed = buildMachineUpdateSummaryFacts({ ...params, appItem, machineFacts: [{ id: row.id,
+            metadataPresent: true, happyCliVersion: '0.2.12', platform: 'darwin', cliUpdate: null,
+            online: fleetPresence.online, fleetPresence, executionEligible: fleetPresence.online === true,
+        }] });
+        const summary = buildUpdatesSummary(closed.items, completions, closed);
+        expect(summary).toMatchObject({ phase, status });
+        expect(summary).toEqual(buildUpdatesSummary([appItem, ...detail.groups.flatMap(group => group.items)], completions, detail));
+    });
 
     it('places the same reported Store app update on its runtime Machine and in Store Updates', () => {
         const detail = createDeploymentEnvironmentCollectionV1();

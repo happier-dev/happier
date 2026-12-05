@@ -12,7 +12,6 @@ import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwit
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { sync } from '@/sync/sync';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
-import { useMachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
 import { getMachineSentenceName, isMachineDisplayNamePending, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { t } from '@/text';
@@ -115,18 +114,6 @@ export type MachinePageTarget = Readonly<{
     /** Shared managed-enrollment observation so `MachinePageScreen` does not subscribe twice. */
     managedEnrolled?: ReturnType<typeof useManagedEnrolledMachine>;
 }>;
-
-export function useMachinePageOnline(serverId: string, machineId: string): boolean | null {
-    const presence = useMachinePresenceSummary(serverId, machineId);
-    return presence.reachability === 'unknown' ? null : presence.reachability === 'reachable';
-}
-
-export type MachinePagePresenceTarget = MachinePageTarget & Readonly<{ online: boolean | null }>;
-
-export function useMachinePagePresenceTarget(target: MachinePageTarget): MachinePagePresenceTarget {
-    const online = useMachinePageOnline(target.serverId, target.machineId);
-    return React.useMemo(() => ({ ...target, online }), [target, online]);
-}
 
 /**
  * The machine a Machines page (or one of its sub-pages) is about, from the route: which Home it

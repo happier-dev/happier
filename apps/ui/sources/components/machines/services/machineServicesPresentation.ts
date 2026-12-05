@@ -54,15 +54,9 @@ export function machineServiceGroupEnvironmentId(key: string): string | null {
  * The groups these rows fill, in reading order. Environments lead, ordered by their id so nothing moves when their
  * names arrive; groups no row fills are not drawn.
  */
-export function machineServiceGroupKeys(rows: readonly MachineServiceRowV1[]): readonly MachineServiceGroupKey[] {
-  const present = new Set(rows.map(machineServiceGroupOf));
+export function orderMachineServiceGroupKeys(present: ReadonlySet<MachineServiceGroupKey>): readonly MachineServiceGroupKey[] {
   const environments = [...present].filter(key => key.startsWith(ENVIRONMENT_GROUP_PREFIX)).sort();
   return [...environments, ...FIXED_GROUP_ORDER.filter(key => present.has(key))];
-}
-
-/** The distinct Environments visible rows belong to: the exact demand for their headers. */
-export function machineServiceEnvironmentIds(rows: readonly MachineServiceRowV1[]): readonly string[] {
-  return [...new Set(rows.flatMap(row => row.authority === 'project' && row.environmentId ? [row.environmentId] : []))].sort();
 }
 
 /** An Environment health warning needs its readable front door; the service's underlying health stays unchanged. */

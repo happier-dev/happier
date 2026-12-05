@@ -25,13 +25,33 @@ export type FleetUpdatesRow = FleetMachine &
     checkedAt: number | null;
   }>;
 
+function readOnlineUpdateObservation(online: boolean | null, entry: MachineUpdatesPageEntry | undefined) {
+  return online === true ? entry?.observation ?? null : null;
+}
+
+function hasPendingUpdates(security: number | null | undefined, all: number | null | undefined): boolean {
+  return (security ?? 0) > 0 || (all ?? 0) > 0;
+}
+
+export function countFleetMachinesWithUpdates(
+  online: readonly (boolean | null)[],
+  entries: readonly MachineUpdatesPageEntry[],
+): number {
+  let count = 0;
+  for (const [index, entry] of entries.entries()) {
+    const observation = readOnlineUpdateObservation(online[index] ?? null, entry);
+    if (hasPendingUpdates(observation?.pendingSecurity, observation?.pendingAll)) count += 1;
+  }
+  return count;
+}
+
 export function readFleetUpdatesRow(
   machine: FleetMachine,
   entry: MachineUpdatesPageEntry | undefined,
 ): FleetUpdatesRow {
   // An offline Machine's last answer is not today's count (lab fUpd: "—", never zero); when it last checked stays
   // true, so the row keeps it ("As of 14:02").
-  const observation = machine.online === true ? entry?.observation ?? null : null;
+  const observation = readOnlineUpdateObservation(machine.online, entry);
   const held = observation?.heldPackages?.length;
   return {
     ...machine,
@@ -85,7 +105,7 @@ export function summarizeFleetUpdates(
   let restarts = 0;
   const offline: string[] = [];
   for (const row of rows) {
-    const hasUpdates = (row.security ?? 0) > 0 || (row.all ?? 0) > 0;
+    const hasUpdates = hasPendingUpdates(row.security, row.all);
     if (hasUpdates || row.all !== null) checked += 1;
     if (hasUpdates) withUpdates += 1;
     security += row.security ?? 0;

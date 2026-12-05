@@ -20,6 +20,7 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { MachinePageHeader } = await import('./MachinePageHeader');
+const { MachinePagePresenceProvider } = await import('./machinePagePresence');
 const { MachineServicesTab } = await import('@/components/machines/services/MachineServicesTab');
 
 let serverId: string;
@@ -71,7 +72,9 @@ it('reads the role census once per Machine page open while the header and the Se
     await seedRoleEnvironment();
     const censusReads = () => homes.requests.filter(request => request.path.startsWith('/v1/deployments/machine-references')).length;
     const screen = await renderScreen(<>
-        <MachinePageHeader target={headerTarget()} managedIdentity={null} renaming={false} onRename={() => {}} />
+        <MachinePagePresenceProvider serverId={serverId} machineId={machineId}>
+            <MachinePageHeader target={headerTarget()} managedIdentity={null} renaming={false} onRename={() => {}} />
+        </MachinePagePresenceProvider>
         <MachineServicesTab serverId={serverId} machineId={machineId} machineName="nl3" online={true}
             params={{ id: 'services' }} setParams={() => {}} />
     </>);
@@ -98,7 +101,9 @@ it('renders the Machine page header with its exact deployment roles as translate
     const target = { machineId, requestedServerId: serverId, serverId, activeServerId: serverId, machine,
         machineName: 'nl3', machineSentenceName: 'nl3', online: true, isServerSwitching: false,
         isHydratingMachine: false, switchReady: true } as const;
-    const screen = await renderScreen(<MachinePageHeader target={target} managedIdentity={null} renaming={false} onRename={() => {}} />);
+    const screen = await renderScreen(<MachinePagePresenceProvider serverId={serverId} machineId={machineId}>
+        <MachinePageHeader target={target} managedIdentity={null} renaming={false} onRename={() => {}} />
+    </MachinePagePresenceProvider>);
     try {
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-detail-role-controller')).not.toBeNull());
         const text = screen.getTextContent();

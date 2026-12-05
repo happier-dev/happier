@@ -7,13 +7,44 @@ import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testk
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 const probe = vi.hoisted(() => ({
     rpc: vi.fn(),
     headerCommits: 0,
+    settingsCommits: 0,
+    exactPresenceObservers: 0,
     params: { id: 'page-machine', serverId: 'srv_machine_foreign', tab: 'overview' },
 }));
+vi.mock('@/sync/domains/machines/reachability/useMachinePresenceSummary', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/sync/domains/machines/reachability/useMachinePresenceSummary')>();
+    return {
+        ...actual,
+        useMachinePresenceSummary: (...args: Parameters<typeof actual.useMachinePresenceSummary>) => {
+            // Count the detail page's live online observers and let the actual sources run.
+            // Settings also has independent feature-specific Machine request demand.
+            const pageObserver = args[0] === probe.params.serverId && args[1] === probe.params.id
+                && /\b(?:useMachinePageTarget\.ts|machinePagePresence\.tsx):/.test(new Error().stack ?? '');
+            React.useEffect(() => {
+                if (!pageObserver) return;
+                probe.exactPresenceObservers += 1;
+                return () => { probe.exactPresenceObservers -= 1; };
+            }, [pageObserver]);
+            return actual.useMachinePresenceSummary(...args);
+        },
+    };
+});
+vi.mock('./MachineSettingsTab', async importOriginal => {
+    const actual = await importOriginal<typeof import('./MachineSettingsTab')>();
+    return {
+        ...actual,
+        MachineSettingsTab: (props: React.ComponentProps<typeof actual.MachineSettingsTab>) => {
+            React.useLayoutEffect(() => { probe.settingsCommits += 1; });
+            return <actual.MachineSettingsTab {...props} />;
+        },
+    };
+});
 vi.mock('./MachinePageHeader', async importOriginal => {
     const actual = await importOriginal<typeof import('./MachinePageHeader')>();
     return {
@@ -44,9 +75,73 @@ const { MachinePageScreen } = await import('./MachinePageScreen');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+const { MachineSettingsTab } = await import('./MachineSettingsTab');
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { t } = await import('@/text');
 
 beforeEach(() => { installReactDomPortalBoundaryForTests(); });
 afterEach(() => { standardCleanup(); vi.restoreAllMocks(); probe.rpc.mockReset(); });
+
+it('shares one exact presence observer across the wide header, tab counts, and Settings body', async () => {
+    probe.params.tab = 'settings';
+    const serverId = probe.params.serverId;
+    await prepareSessionDraftPersistenceStorage();
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://machine-foreign.example.test', serverIdentityId: serverId });
+    onTestFinished(() => connection.dispose());
+    const accountId = captureActiveServerAccountScopeLifetime()!.scope.accountId;
+    const startedAt = Date.now() - 150_000;
+    const machine = createMachineFixture({ id: 'page-machine', active: true, activeAt: startedAt,
+        presenceProtocolVersion: 1, storageMode: 'plain', isShared: false,
+        daemonState: { status: 'running', managedServices: { running: 9, failing: 0 } } });
+    storage.setState({ isDataReady: true, isSessionDraftsReady: true });
+    await publishMachineInventoryForTest({ serverId, accountId }, [machine]);
+    probe.rpc.mockImplementation(() => new Promise(() => {}));
+    const screen = await renderScreen(<AuthProvider initialCredentials={connection.credentials}><MachinePageScreen /></AuthProvider>);
+    onTestFinished(() => screen.unmount());
+    const body = () => screen.root.findByType(MachineSettingsTab);
+    const tabBar = () => {
+        const [bar] = screen.root.findAll(node => node.props.testIDPrefix === 'machine-page-tab'
+            && Array.isArray(node.props.tabs));
+        if (!bar) throw new Error('Expected the wide Machine detail tab bar');
+        return bar;
+    };
+    const count = () => {
+        const bar = tabBar();
+        const tabs: readonly { id: string; count?: string }[] = [...bar.props.tabs, ...bar.props.overflow.items];
+        return tabs.find(tab => tab.id === 'services')?.count;
+    };
+    await vi.waitFor(() => {
+        expect(body().props.online).toBe(true);
+        expect(count()).toBe('9');
+        expect(screen.getTextContent()).toContain(t('machineDetailPage.online'));
+    });
+    expect(probe.exactPresenceObservers).toBe(1);
+
+    const pulse = (active: boolean, activeAt: number) => act(async () => {
+        storage.getState().applyMachineActivityUpdates([{ id: machine.id, active, activeAt }],
+            { sourceServerId: serverId, sourceAccountId: accountId });
+    });
+    const settingsBefore = probe.settingsCommits;
+    const headerBefore = probe.headerCommits;
+    const onlineTabs = tabBar().props.tabs;
+    await pulse(true, startedAt + 1_000);
+    await pulse(true, startedAt + 2_000);
+    expect(probe.settingsCommits - settingsBefore).toBe(0);
+    expect(probe.headerCommits - headerBefore).toBe(0);
+    expect(tabBar().props.tabs).toBe(onlineTabs);
+    await pulse(false, startedAt + 2_000);
+    expect(body().props.online).toBe(false);
+    expect(count()).toBeUndefined();
+    expect(screen.getTextContent()).toContain(t('machineDetailPage.offlineFact', { lastSeen: t('time.minutesAgo', { count: 2 }) }));
+
+    const offlineSettings = probe.settingsCommits;
+    const offlineTabs = tabBar().props.tabs;
+    await pulse(false, Date.now());
+    expect(screen.getTextContent()).toContain(t('machineDetailPage.offlineFact', { lastSeen: t('time.justNow') }));
+    expect(probe.settingsCommits - offlineSettings).toBe(0);
+    expect(tabBar().props.tabs).toBe(offlineTabs);
+    expect(probe.exactPresenceObservers).toBe(1);
+});
 
 // The Overview still updates its vitals leaf. Its header and the whole Sandboxes tab
 // have no reason to commit when only a resource sample changes.

@@ -1,6 +1,7 @@
 import { canAdvanceActionOperationSnapshotV1, projectActionOperationListSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { createActionOperationAcknowledgementPersistence } from './actionOperationAcknowledgements';
 import { createWorkerStatusChanges } from './workerStatusChanges';
+import { EMPTY_MANAGED_RECEIPT_INDEX, reconcileManagedMachineReceipts } from './managedMachineReceipts';
 import { type ServerAccountScope } from '../scope/serverAccountScope';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionOperationSnapshotV1, ActionOperationStateV1, MachineServiceRowV1 } from '@happier-dev/protocol';
@@ -55,8 +56,11 @@ export function resolveActionOperationObservation(
     return snapshot.observation && !isActionOperationReviewHeld(snapshot) ? 'unavailable' : transportObservation;
 }
 
+type ManagedReceiptListener = (keys: readonly string[]) => void;
+
 export type ActionOperationStoreSnapshot = Readonly<{
     operationsByKey: ReadonlyMap<string, QualifiedActionOperation>;
+    managedMachineReceiptIndex: typeof EMPTY_MANAGED_RECEIPT_INDEX;
     machineObservationByKey: ReadonlyMap<string, ActionOperationObservation>;
     unavailableOperationKeys: ReadonlySet<string>;
     missingOperationOwnerByKey: ReadonlyMap<string, ActionOperationReadOwner>;
@@ -72,6 +76,7 @@ export type ActionOperationStore = Readonly<{
     retainNewSessionContinuation(address: ActionOperationAddress, resume: NonNullable<QualifiedActionOperation['resumeNewSession']>): boolean;
     takeNewSessionContinuation(address: ActionOperationAddress): QualifiedActionOperation['resumeNewSession'] | null;
     subscribe(listener: () => void): () => void;
+    subscribeManagedMachineReceipts(keys: readonly string[], listener: ManagedReceiptListener): () => void;
     readWorkerStatusRevision(scope: ServerAccountScope, machineId: string): number;
     subscribeWorkerStatus(scope: ServerAccountScope, machineIds: readonly string[], listener: () => void): () => void;
     mergeSnapshots(input: Readonly<{ serverId: string | null; snapshots: readonly ActionOperationSnapshotV1[]; snapshotComplete?: true }>): void;
@@ -118,6 +123,7 @@ export type ActionOperationStore = Readonly<{
 
 const EMPTY_STATE: ActionOperationStoreSnapshot = Object.freeze({
     operationsByKey: new Map(),
+    managedMachineReceiptIndex: EMPTY_MANAGED_RECEIPT_INDEX,
     machineObservationByKey: new Map(),
     unavailableOperationKeys: new Set<string>(),
     missingOperationOwnerByKey: new Map(),
@@ -183,7 +189,20 @@ export function createActionOperationStore(): ActionOperationStore {
     };
     const listeners = new Set<() => void>();
     const workerStatusChanges = createWorkerStatusChanges();
-    const publish = (next: ActionOperationStoreSnapshot, persist = true, changedOperationKeys: Iterable<string> = []) => {
+    const receiptListeners = new Map<string, Set<ManagedReceiptListener>>();
+    const publishReceiptChanges = (changed: ReadonlySet<string>) => {
+        const deliveries = new Map<ManagedReceiptListener, string[]>();
+        for (const key of changed) {
+            for (const listener of receiptListeners.get(key) ?? []) {
+                const keys = deliveries.get(listener);
+                if (keys) keys.push(key);
+                else deliveries.set(listener, [key]);
+            }
+        }
+        for (const [listener, keys] of deliveries) listener(keys);
+    };
+    const publish = (next: ActionOperationStoreSnapshot, persist = true, changedOperationKeys: ReadonlySet<string> | readonly string[] = [],
+        receiptDependencies: Readonly<{ observations?: Iterable<string>; requests?: Iterable<string> }> = {}) => {
         if (next.operationsByKey !== state.operationsByKey && next.missingOperationOwnerByKey.size > 0) {
             let missingOperationOwnerByKey: Map<string, ActionOperationReadOwner> | undefined;
             for (const key of changedOperationKeys) {
@@ -200,8 +219,11 @@ export function createActionOperationStore(): ActionOperationStore {
             persistence.save(next);
         }
         const previous = state;
-        state = next;
+        const { index, changed } = reconcileManagedMachineReceipts(previous, next, changedOperationKeys,
+            receiptDependencies.observations ?? [], receiptDependencies.requests ?? []);
+        state = next.managedMachineReceiptIndex === index ? next : Object.freeze({ ...next, managedMachineReceiptIndex: index });
         if (previous.operationsByKey !== next.operationsByKey) workerStatusChanges.publish(previous.operationsByKey, next.operationsByKey, changedOperationKeys);
+        publishReceiptChanges(changed);
         for (const listener of listeners) listener();
     };
 
@@ -236,7 +258,7 @@ export function createActionOperationStore(): ActionOperationStore {
             if (state.unavailableOperationKeys.has(key)) return;
             const unavailableOperationKeys = new Set(state.unavailableOperationKeys);
             unavailableOperationKeys.add(key);
-            publish(Object.freeze({ ...state, unavailableOperationKeys }));
+            publish(Object.freeze({ ...state, unavailableOperationKeys }), true, [key]);
         },
         retainNewSessionContinuation(address, resume) {
             const key = actionOperationAddressKey(address);
@@ -259,6 +281,20 @@ export function createActionOperationStore(): ActionOperationStore {
         },
         readWorkerStatusRevision: workerStatusChanges.read,
         subscribeWorkerStatus: workerStatusChanges.subscribe,
+        subscribeManagedMachineReceipts(keys, listener) {
+            for (const key of keys) {
+                const listeners = receiptListeners.get(key) ?? new Set<ManagedReceiptListener>();
+                listeners.add(listener);
+                receiptListeners.set(key, listeners);
+            }
+            return () => {
+                for (const key of keys) {
+                    const listeners = receiptListeners.get(key);
+                    listeners?.delete(listener);
+                    if (listeners?.size === 0) receiptListeners.delete(key);
+                }
+            };
+        },
         subscribe(listener) {
             listeners.add(listener);
             return () => listeners.delete(listener);
@@ -272,6 +308,7 @@ export function createActionOperationStore(): ActionOperationStore {
             let unavailableOperationKeys: Set<string> | null = null;
             let dismissedUnavailableOperationKeys: Set<string> | null = null;
 
+            const changedObservationKeys = new Set<string>();
             for (const snapshot of input.snapshots) {
                 hydrateScope({ serverId, accountId: snapshot.scope.accountId });
                 const incoming = qualifyActionOperationSnapshot(serverId, snapshot);
@@ -297,6 +334,7 @@ export function createActionOperationStore(): ActionOperationStore {
                 if ((machineObservationByKey ?? state.machineObservationByKey).get(incomingMachineKey) !== 'available') {
                     machineObservationByKey ??= new Map(state.machineObservationByKey);
                     machineObservationByKey.set(incomingMachineKey, 'available');
+                    changedObservationKeys.add(incomingMachineKey);
                 }
                 if (!advances && current?.snapshotComplete) continue;
                 const qualified = input.snapshotComplete ? Object.freeze({ ...incoming, snapshotComplete: true as const }) : incoming;
@@ -320,7 +358,7 @@ export function createActionOperationStore(): ActionOperationStore {
                 machineObservationByKey: machineObservationByKey ?? state.machineObservationByKey,
                 unavailableOperationKeys: unavailableOperationKeys ?? state.unavailableOperationKeys,
                 dismissedUnavailableOperationKeys: dismissedUnavailableOperationKeys ?? state.dismissedUnavailableOperationKeys,
-            }), true, input.snapshots.map(snapshot => actionOperationAddressKey({ serverId, operationId: snapshot.operationId })));
+            }), true, input.snapshots.map(snapshot => actionOperationAddressKey({ serverId, operationId: snapshot.operationId })), { observations: changedObservationKeys });
         },
         reobserveMachineAgentIsolation(input) {
             const key = actionOperationAddressKey(input);
@@ -474,7 +512,7 @@ export function createActionOperationStore(): ActionOperationStore {
                 unavailableOperationKeys: unavailableOperationKeys ?? state.unavailableOperationKeys,
                 dismissedUnavailableOperationKeys: dismissedUnavailableOperationKeys ?? state.dismissedUnavailableOperationKeys,
                 displayTitleByOperationKey: displayTitleByOperationKey ?? state.displayTitleByOperationKey,
-            }), true, new Set([...input.knownOperationKeys, ...listedOperationKeys]));
+            }), true, new Set([...input.knownOperationKeys, ...listedOperationKeys]), { observations: machineObservationByKey ? [scopedMachineKey] : [] });
         },
         retainAccountMachines(input) {
             const serverId = normalizeActionOperationServerId(input.serverId);
@@ -518,10 +556,12 @@ export function createActionOperationStore(): ActionOperationStore {
             }
             const retainedMachineKeys = new Set([...input.machineIds].map((machineId) => actionOperationMachineAddressKey({ serverId, machineId })));
             let machineObservationByKey: Map<string, ActionOperationObservation> | null = null;
+            const changedObservationKeys: string[] = [];
             for (const currentMachineKey of state.machineObservationByKey.keys()) {
                 if (!machineKeyHasServerId(currentMachineKey, serverId) || retainedMachineKeys.has(currentMachineKey)) continue;
                 machineObservationByKey ??= new Map(state.machineObservationByKey);
                 machineObservationByKey.delete(currentMachineKey);
+                changedObservationKeys.push(currentMachineKey);
             }
             if (!operationsByKey && !machineObservationByKey && !seenAtByOperationKey && !unavailableOperationKeys && !dismissedUnavailableOperationKeys && !dismissedRecentOperationKeys && !displayTitleByOperationKey) return;
             publish(Object.freeze({
@@ -533,7 +573,7 @@ export function createActionOperationStore(): ActionOperationStore {
                 unavailableOperationKeys: unavailableOperationKeys ?? state.unavailableOperationKeys,
                 dismissedUnavailableOperationKeys: dismissedUnavailableOperationKeys ?? state.dismissedUnavailableOperationKeys,
                 displayTitleByOperationKey: displayTitleByOperationKey ?? state.displayTitleByOperationKey,
-            }), true, changedOperationKeys);
+            }), true, changedOperationKeys, { observations: changedObservationKeys });
         },
         setMachineObservation(address, observation) {
             const serverId = normalizeActionOperationServerId(address.serverId);
@@ -542,7 +582,7 @@ export function createActionOperationStore(): ActionOperationStore {
             if (state.machineObservationByKey.get(key) === observation) return;
             const machineObservationByKey = new Map(state.machineObservationByKey);
             machineObservationByKey.set(key, observation);
-            publish(Object.freeze({ ...state, machineObservationByKey }));
+            publish(Object.freeze({ ...state, machineObservationByKey }), true, [], { observations: [key] });
         },
         setOperationDisplayTitle(address, title) {
             const serverId = normalizeActionOperationServerId(address.serverId);
@@ -587,7 +627,8 @@ export function createActionOperationStore(): ActionOperationStore {
                 : null;
             if (clearedFollowUpAttentionByRequestKey && followUpKey) clearedFollowUpAttentionByRequestKey.delete(followUpKey);
             const followUpAttentionByRequestKey = clearedFollowUpAttentionByRequestKey ?? state.followUpAttentionByRequestKey;
-            publish(Object.freeze({ ...state, seenAtByOperationKey, followUpAttentionByRequestKey }));
+            publish(Object.freeze({ ...state, seenAtByOperationKey, followUpAttentionByRequestKey }), true, [],
+                { requests: shouldClearFollowUp ? [followUpKey] : [] });
             return true;
         },
         markAllTerminalSeen(seenAt = Date.now()) {
@@ -660,12 +701,12 @@ export function createActionOperationStore(): ActionOperationStore {
             if (state.followUpAttentionByRequestKey.get(key) === message) return;
             const followUpAttentionByRequestKey = new Map(state.followUpAttentionByRequestKey);
             followUpAttentionByRequestKey.set(key, message);
-            publish(Object.freeze({ ...state, followUpAttentionByRequestKey }));
+            publish(Object.freeze({ ...state, followUpAttentionByRequestKey }), true, [], { requests: [key] });
         },
         reset() {
             persistence.reset();
             if (state === EMPTY_STATE) return;
-            publish(EMPTY_STATE, false, state.operationsByKey.keys());
+            publish(EMPTY_STATE, false, [...state.operationsByKey.keys()]);
         },
     };
     return store;

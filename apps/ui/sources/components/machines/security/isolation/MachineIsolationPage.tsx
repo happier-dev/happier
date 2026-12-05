@@ -263,11 +263,7 @@ function MachineIsolationConfiguredPage(
           const key = buildQualifiedPluginContributionKey(
             configured.provisioner,
           );
-          const provisioner = catalog.provisioners.find(
-            (candidate) =>
-              buildQualifiedPluginContributionKey(candidate.contribution) ===
-              key,
-          );
+          const provisioner = catalog.provisionersByKey.get(key);
           return {
             id,
             name:
@@ -305,7 +301,7 @@ function MachineIsolationConfiguredPage(
       policy.configuredSandboxes,
       policy.workKinds,
       presets.byEntry,
-      catalog.provisioners,
+      catalog.provisionersByKey,
       catalogSettled,
       running,
       serverId,

@@ -3,6 +3,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { MachineReachabilityInspectResultV1Schema, type MachineReachabilityInspectResultV1 } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { resumeActionExecutionResult, type ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
+import { followSignal, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { buildNetworkInspectInput, presentMachineNetwork, type MachineNetworkRead } from './networkSurface';
 import { inspectMachineNetwork } from './networkActions';
@@ -28,6 +29,7 @@ export function useMachineNetwork(input: Readonly<{
   /** Omit for the first admitted Environment; use inventory paging/selection for further Domains. */
   environmentId?: string | null;
 }>): MachineNetworkModel {
+  const presentation = useLayoutPresentationSignal();
   const { resolution, binding: lifetime } = useServerCredentialAccountScopeBinding(input.serverId);
   const services = useMachineServicesList({ serverId: input.serverId, machineId: input.machineId,
     active: input.enabled && !input.needsManage && input.reachable === true });
@@ -43,7 +45,7 @@ export function useMachineNetwork(input: Readonly<{
   const pending = React.useRef<Readonly<{ controller: AbortController; promise: Promise<void> }> | null>(null);
 
   const refresh = React.useCallback((): Promise<void> => {
-    if (!input.enabled || input.needsManage || input.reachable !== true || !lifetime) return Promise.resolve();
+    if (!presentation.get() || !input.enabled || input.needsManage || input.reachable !== true || !lifetime) return Promise.resolve();
     if (pending.current) return pending.current.promise;
     const controller = new AbortController();
     const retirement = lifetime.onRetire(() => controller.abort());
@@ -76,13 +78,14 @@ export function useMachineNetwork(input: Readonly<{
     })().finally(() => { if (pending.current?.controller === controller) pending.current = null; });
     pending.current = { controller, promise };
     return promise;
-  }, [input.enabled, input.needsManage, input.reachable, input.serverId, input.machineId, lifetime, key]);
+  }, [presentation, input.enabled, input.needsManage, input.reachable, input.serverId, input.machineId, lifetime, key]);
 
   // Visibility, reconnect and Account binding are demand. Content publications do not trigger native reads.
-  React.useEffect(() => {
+  React.useEffect(() => followSignal(presentation, presented => {
+    if (!presented) return;
     void refresh();
     return () => { pending.current?.controller.abort(); pending.current = null; };
-  }, [refresh]);
+  }), [presentation, refresh]);
 
   const unresolved = resolution.kind === 'resolving' || resolution.kind === 'bound' && lifetime === null;
   const read: MachineNetworkRead = input.enabled && !lifetime && !unresolved

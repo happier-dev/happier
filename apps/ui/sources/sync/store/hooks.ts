@@ -233,6 +233,7 @@ import {
 } from '../domains/session/listing/sessionListLookupState';
 import { resolveVisibleMachinesForActiveServerFromState } from './domains/machines/resolveMachinesForActiveServerFromState';
 import { areMachineLaunchInputsEqual } from './domains/areStoredMachinesEqual';
+import { readManagedControllerCandidateIds } from './domains/machines/machineInventory';
 import { machineInventoryPresentation } from './machineInventoryPresentation';
 import { linkMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { isMachineVisibleForSelection, isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
@@ -2694,6 +2695,11 @@ function readMachineListForServer(state: StorageState, serverId: string): Machin
     if (list) return list;
   }
   return null;
+}
+
+export function useManagedControllerCandidateIds(serverId: string): ReadonlySet<string> {
+  return getStorage()(React.useCallback((state: StorageState) => readManagedControllerCandidateIds(
+    serverId ? readMachineListForServer(state, serverId) : null), [serverId]));
 }
 
 /** One Home's visible list, with the facts semantics and presentation hold of `useMachineListByServerId`. */

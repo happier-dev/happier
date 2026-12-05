@@ -31,6 +31,7 @@ vi.mock('@/components/terminal/xterm/XtermTerminalView.web', () => ({
 }));
 
 const { MachinePageHeader } = await import('./MachinePageHeader');
+const { MachinePagePresenceProvider } = await import('./machinePagePresence');
 afterEach(() => standardCleanup());
 
 it.each([
@@ -83,9 +84,11 @@ it.each([
     rpc.mockResolvedValue({ ok: false, errorCode: 'terminal_forbidden', error: 'foreign_terminal' });
     const listReads = () => availabilityReads;
     const body = (presented: boolean) => <PluginSurfaceFocusEligibilityProvider active={presented}>
-        <MachinePageHeader target={{ machineId: machine.id, requestedServerId: serverId, serverId, activeServerId: serverId,
-            machine, machineName: 'Shared box', machineSentenceName: 'Shared box', isServerSwitching: false,
-            isHydratingMachine: false, switchReady: true }} managedIdentity={null} renaming={false} onRename={() => {}} />
+        <MachinePagePresenceProvider serverId={serverId} machineId={machine.id}>
+            <MachinePageHeader target={{ machineId: machine.id, requestedServerId: serverId, serverId, activeServerId: serverId,
+                machine, machineName: 'Shared box', machineSentenceName: 'Shared box', isServerSwitching: false,
+                isHydratingMachine: false, switchReady: true }} managedIdentity={null} renaming={false} onRename={() => {}} />
+        </MachinePagePresenceProvider>
     </PluginSurfaceFocusEligibilityProvider>;
     const screen = await renderScreen(body(false));
     try {
@@ -174,9 +177,11 @@ it.each([
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     await publishMachineInventoryForTest({ serverId, accountId: 'bob' }, [machine]);
     rpc.mockReset();
-    const screen = await renderScreen(<MachinePageHeader target={{ machineId: machine.id, requestedServerId: serverId,
-        serverId, activeServerId: serverId, machine, machineName: 'Box', machineSentenceName: 'Box', isServerSwitching: false,
-        isHydratingMachine: false, switchReady: true }} managedIdentity={null} renaming={false} onRename={() => {}} />);
+    const screen = await renderScreen(<MachinePagePresenceProvider serverId={serverId} machineId={machine.id}>
+        <MachinePageHeader target={{ machineId: machine.id, requestedServerId: serverId,
+            serverId, activeServerId: serverId, machine, machineName: 'Box', machineSentenceName: 'Box', isServerSwitching: false,
+            isHydratingMachine: false, switchReady: true }} managedIdentity={null} renaming={false} onRename={() => {}} />
+    </MachinePagePresenceProvider>);
     try {
         await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1));
         expect(list.mock.calls[0]).toEqual([expect.objectContaining({ serverId, machineId, machineShell: true }), expect.anything()]);

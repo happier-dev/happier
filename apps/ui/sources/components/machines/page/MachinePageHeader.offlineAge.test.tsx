@@ -27,6 +27,7 @@ vi.mock(
 );
 const { ModalProvider } = await import('@/modal');
 const { MachinePageHeader } = await import('./MachinePageHeader');
+const { MachinePagePresenceProvider } = await import('./machinePagePresence');
 const { MachineWorkingCountsProvider } = await import('@/components/machines/work/machineWorkingCounts');
 
 afterEach(() => {
@@ -98,12 +99,14 @@ async function withMachineHeader({ online, ageMs, readAttention }: {
   const screen = await renderScreen(
     <ModalProvider>
       <MachineWorkingCountsProvider>
-        <MachinePageHeader
-          target={target}
-          managedIdentity={null}
-          renaming={false}
-          onRename={() => {}}
-        />
+        <MachinePagePresenceProvider serverId={serverId} machineId={machine.id}>
+          <MachinePageHeader
+            target={target}
+            managedIdentity={null}
+            renaming={false}
+            onRename={() => {}}
+          />
+        </MachinePagePresenceProvider>
       </MachineWorkingCountsProvider>
     </ModalProvider>,
   );

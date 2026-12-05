@@ -3,6 +3,7 @@ import type { MachineIsolationGetResultV1 } from '@happier-dev/protocol/machines
 import type { RequesterDisclosureModel } from '@/components/machines/managed/requesterDisclosureNotice';
 import type { proposeMachineIsolationOutcome } from '@/sync/domains/machines/machineIsolationPolicy';
 import type { MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
+import type { ConfiguredSandboxSelection } from './configuredSandboxMachineChoices';
 import type { NewSessionLaunchApprovalNoticeState } from '../components/NewSessionLaunchApprovalNotice';
 import { describeRemoteWorkspaceOutcome, type RemoteWorkspaceOutcomeProps } from './remoteWorkspacePlacementPresentation';
 
@@ -17,6 +18,7 @@ export type SessionIsolationOutcomeInput = Readonly<{
     offline?: boolean;
     managedPresence?: MachineManagedPresence | null;
     placementPreset?: Readonly<{ presetId: string }> | null;
+    configuredSandbox?: ConfiguredSandboxSelection;
     remoteWorkspace?: RemoteWorkspaceOutcomeProps | null;
     sharedMachine?: Pick<RequesterDisclosureModel, 'owner' | 'machine'>;
     approval?: NewSessionLaunchApprovalNoticeState | null;
@@ -59,6 +61,10 @@ export function describeSessionIsolationOutcome(input: SessionIsolationOutcomeIn
     if (!machineName) return QUIET;
     if (snapshot.status !== 'ready') return { speaks: true, kind: 'unavailable', machine: machineName, reason: snapshot.status };
     if (input.offline) return { speaks: true, kind: 'offline', machine: machineName };
+    if (input.configuredSandbox) {
+        return { speaks: true, kind: 'sandbox', machine: machineName, presetId: input.configuredSandbox.presetId,
+            fresh: input.configuredSandbox.lifecycle === 'fresh' };
+    }
     if (outcome?.status === 'unavailable') return { speaks: true, kind: 'unavailable', machine: machineName, reason: outcome.reason };
     if (outcome?.choice.kind === 'sandbox') {
         return { speaks: true, kind: 'sandbox', machine: machineName, presetId: outcome.configuredSandbox?.presetId,

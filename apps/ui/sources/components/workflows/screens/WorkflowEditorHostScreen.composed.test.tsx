@@ -2629,6 +2629,68 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readBodyProps()!.projectTarget).toEqual(project);
         expect(readBodyProps()!.mountedDraftActions!.getSnapshot()!.dirty).toBe(false);
     });
+    it('runs a reopened Workflow in its chosen local Sandbox and returns to the Machine default after clearing it', async () => {
+        await prepareRunAdmissionFixture();
+        initializePersonalWhereWriter();
+        const source = { kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID } as const;
+        const provisioner = { pluginId: 'example.sandbox', localId: 'local' };
+        const defaultSandbox = { kind: 'sandbox', configuredSandboxId: 'default', lifecycle: 'shared-kept' } as const;
+        const chosenSandbox = { kind: 'sandbox', configuredSandboxId: 'development', lifecycle: 'shared-kept',
+            provisioner, presetId: 'development-preset' } as const;
+        const machine = createMachineFixture({
+            id: 'machine-1',
+            activeAt: Date.now(),
+            metadata: { ...createMachineFixture().metadata!, isolationPolicyV1: {
+                configuredSandboxes: {
+                    default: { provisioner, presetId: 'default-preset' },
+                    development: { provisioner, presetId: chosenSandbox.presetId },
+                },
+                workKinds: { sessions: { kind: 'directly' }, botsChannels: { kind: 'directly' }, automationsWorkflows: defaultSandbox },
+            } },
+        });
+        setEditorMachines([machine]);
+        const project = { machineId: machine.id, directory: '/saved-project', workspaceRefId: 'saved-workspace' };
+        getStorage().getState().applyAuthoringMemory({ workflowProjectTargetsByDefinitionId: { [source.definitionId]: project } });
+        let screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+        const openPlacement = async () => {
+            await screen.pressByTestIdAsync('workflow-editor-how-where-toggle');
+            await screen.pressByTestIdAsync('agent-input-machine-chip');
+        };
+        const save = async () => {
+            await screen.pressByTestIdAsync('workflow-editor-save');
+            await vi.waitFor(() => expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'saved' }));
+        };
+        const run = async () => {
+            const previousStarts = runStartSpy.mock.calls.length;
+            await act(async () => readBodyProps()!.onRunNow!());
+            await pressRunStart(screen);
+            expect(runStartSpy).toHaveBeenCalledTimes(previousStarts + 1);
+            const target = runStartSpy.mock.lastCall?.[1].externalActionTarget;
+            if (target?.kind !== 'machine' || !target.project) throw new Error('Expected the admitted Workflow project');
+            expect(target.project).toMatchObject(project);
+            return target.project.sessionPlacement;
+        };
+
+        await openPlacement();
+        await screen.pressByTestIdAsync('workflow-editor-machine-option:sandbox:development');
+        await save();
+        const saved = getStorage().getState().authoringMemory.workflowProjectTargetsByDefinitionId[source.definitionId];
+        expect(saved).toMatchObject({ ...project, sessionPlacement: { kind: 'machine', configuredSandbox: chosenSandbox } });
+        await screen.unmount();
+        screen = await renderRunEditor(<WorkflowEditorHostScreen source={source} />);
+        expect(readBodyProps()?.projectTarget).toEqual(saved);
+        expect(screen.findByTestId('workflow-editor-how-where-summary')?.props.children).toContain(chosenSandbox.presetId);
+
+        expect(await run()).toEqual(saved?.sessionPlacement);
+
+        await openPlacement();
+        await screen.pressByTestIdAsync('workflow-editor-machine-option:sandbox-default');
+        await save();
+        expect(getStorage().getState().authoringMemory.workflowProjectTargetsByDefinitionId[source.definitionId]).toEqual(project);
+        expect(screen.findByTestId('workflow-editor-how-where-summary')?.props.children).not.toContain(chosenSandbox.presetId);
+        expect(await run()).toBeUndefined();
+    });
+
     it('reports failed personal memory and saves it on the next Save without a definition write', async () => {
         initializePersonalWhereWriter();
         await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);

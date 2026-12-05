@@ -13,7 +13,7 @@ import { ManagedMachineActionInputSchemasV1 } from '@happier-dev/protocol/machin
 import { MachineProvisionersListResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createManagedControllerMachineFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import {
@@ -84,12 +84,18 @@ it('creates a new preset inside the sheet with one footer, then returns to the P
     contribution: { pluginId: 'sandbox.kinds', localId: 'ready' }, occurrenceId: 'occurrence-ready', credentialPurposes: [],
     acquireExecutionTarget: 'daemon', descriptor,
   }] });
+  let listReads = 0;
+  let readinessChecks = 0;
   await answerExternalActionAccountForHome(harness, serverId, { ...controller, actionId: 'machines.provisioners.list', tokenEpoch: 0,
-    requesterInvocation: 'optional', execute: async () => list, failure: () => null });
+    requesterInvocation: 'optional', execute: async () => { listReads++; return list; }, failure: () => null });
   await answerExternalActionAccountForHome(harness, serverId, { ...controller, actionId: 'machines.provisioners.check', tokenEpoch: 0,
-    requesterInvocation: 'optional', execute: async () => ({ available: true }), failure: () => null });
+    requesterInvocation: 'optional', execute: async () => { readinessChecks++; return { available: true }; }, failure: () => null });
   const { MachineIsolationAddSandboxModal } = await import('./MachineIsolationAddSandboxModal');
+  const { useManagedProvisioners } = await import('@/components/settings/machines/managed/useManagedProvisioners');
   const { ManagedMachineConfigurationView } = await import('@/components/settings/machines/managed/ManagedMachineConfigurationView');
+  const parentCatalog = await renderHook(() => useManagedProvisioners(serverId, undefined, controller));
+  await waitForHomeGovernance(() => expect(parentCatalog.getCurrent().current).toBe(true));
+  expect(readinessChecks).toBe(0);
   const setChrome = vi.fn();
   const onClose = vi.fn();
   const onAdded = vi.fn();
@@ -105,11 +111,23 @@ it('creates a new preset inside the sheet with one footer, then returns to the P
         await footer.update(setChrome.mock.calls.at(-1)![0].footer);
         expect(footer.findByTestId('machine-isolation-add.continue')?.props.disabled).not.toBe(true);
       });
+      expect(listReads).toBe(1);
+      expect(readinessChecks).toBe(1);
       await footer.pressByTestIdAsync('machine-isolation-add.continue');
     } finally { await footer.unmount(); }
     await waitForHomeGovernance(() => expect(screen.findByTestId('machine-isolation-add.new-preset')).not.toBeNull());
-    await screen.pressByTestIdAsync('machine-isolation-add.new-preset');
-    await waitForHomeGovernance(() => expect(screen.findAllByType(ManagedMachineConfigurationView).length).toBe(1));
+    const flatMap = Array.prototype.flatMap;
+    let projectedCards = 0;
+    const observe = vi.spyOn(Array.prototype, 'flatMap').mockImplementation(function (this: unknown[], project, thisArg) {
+      const first = this[0] as { provisioner?: { contribution?: { pluginId?: string } } } | undefined;
+      if (first?.provisioner?.contribution?.pluginId === 'sandbox.kinds') projectedCards += this.length;
+      return flatMap.call(this, project, thisArg);
+    });
+    try {
+      await screen.pressByTestIdAsync('machine-isolation-add.new-preset');
+      await waitForHomeGovernance(() => expect(screen.findAllByType(ManagedMachineConfigurationView).length).toBe(1));
+      expect(projectedCards).toBe(0);
+    } finally { observe.mockRestore(); }
     // The configurator publishes its own Save and Cancel as the sheet footer once its form reads; until then the
     // sheet drops the earlier steps' footer, so there is never a second set of actions.
     expect(setChrome.mock.calls.at(-1)![0].footer).toBeNull();
@@ -120,7 +138,13 @@ it('creates a new preset inside the sheet with one footer, then returns to the P
     expect(onAdded).not.toHaveBeenCalled();
     await waitForHomeGovernance(() => expect(screen.findByTestId('machine-isolation-add.new-preset')).not.toBeNull());
     const confirm = await renderScreen(setChrome.mock.calls.at(-1)![0].footer);
-    try { expect(confirm.findByTestId('machine-isolation-add.confirm')?.props.disabled).not.toBe(true); }
+    try {
+      expect(confirm.findByTestId('machine-isolation-add.confirm')?.props.disabled).not.toBe(true);
+      await confirm.pressByTestIdAsync('machine-isolation-add.back');
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-isolation-add.kind:sandbox.kinds/ready')).not.toBeNull());
+      await confirm.update(setChrome.mock.calls.at(-1)![0].footer);
+      expect(confirm.findByTestId('machine-isolation-add.continue')?.props.disabled).not.toBe(true);
+    }
     finally { await confirm.unmount(); }
-  } finally { await screen.unmount(); }
+  } finally { await screen.unmount(); await parentCatalog.unmount(); }
 });

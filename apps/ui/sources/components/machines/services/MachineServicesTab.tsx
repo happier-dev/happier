@@ -38,9 +38,8 @@ import { describeActionExecutionPrerequisite, presentActionExecutionFailure } fr
 import {
   compareMachineServices,
   machineServiceDisplayName,
-  machineServiceEnvironmentIds,
   machineServiceGroupEnvironmentId,
-  machineServiceGroupKeys,
+  orderMachineServiceGroupKeys,
   machineServiceIcon,
   machineServiceGroupOf,
   machineServiceStateSpeaks,
@@ -132,7 +131,8 @@ function MachineServicesList(
   const rows = list.rows ?? NO_ROWS;
   // Each Environment deployed here is its own group, named "<Source> · <Environment>" from the admitted headers of
   // exactly the visible Environments, and each Source's name read once (plan 30 §3.8).
-  const environmentIds = React.useMemo(() => machineServiceEnvironmentIds(rows), [rows]);
+  const serviceGroups = React.useMemo(() => projectMachineServicesList(rows), [rows]);
+  const { environmentIds } = serviceGroups;
   const environments = useMachineServiceEnvironments({ serverId: props.serverId, environmentIds, active: props.active });
   // The Machine's exact deployment roles (controller, build, edge…) come from the canonical reference census, which
   // answers even when nothing runs here; never from service names.
@@ -148,7 +148,10 @@ function MachineServicesList(
   // services right under its row. Nothing is open on arrival.
   // Every Environment shows its services on arrival (lab dMachineSvc); the person can put an Environment's away.
   const [closedEnvironments, setClosedEnvironments] = React.useState<ReadonlySet<string>>(NO_CLOSED_ENVIRONMENTS);
-  const items = React.useMemo(() => machineServicesListItems(rows, closedEnvironments), [rows, closedEnvironments]);
+  const items = React.useMemo(() => [
+    ...serviceGroups.environments.flatMap<ServicesListItem>(({ item, members }) => closedEnvironments.has(item.environmentId) ? [item] : [item, ...members]),
+    ...serviceGroups.loose,
+  ], [serviceGroups, closedEnvironments]);
   const toggleEnvironment = React.useCallback((environmentId: string) => setClosedEnvironments((current) => {
     const next = new Set(current);
     if (!next.delete(environmentId)) next.add(environmentId);
@@ -167,9 +170,9 @@ function MachineServicesList(
     const sourceOf = (environmentId: string) => environments.headers.get(environmentId)?.projectSourceId ?? null;
     const bands = new Map<string, { environments: number; services: number }>();
     let unbanded = 0;
-    for (const environmentId of environmentIds) {
-      const source = sourceOf(environmentId);
-      const services = rows.filter((row) => machineServiceGroupEnvironmentId(machineServiceGroupOf(row)) === environmentId).length;
+    for (const { item } of serviceGroups.environments) {
+      const source = sourceOf(item.environmentId);
+      const services = item.rows.length;
       if (source === null) { unbanded += 1; continue; }
       const band = bands.get(source) ?? { environments: 0, services: 0 };
       bands.set(source, { environments: band.environments + 1, services: band.services + services });
@@ -177,7 +180,7 @@ function MachineServicesList(
     const title = (source: string) => sourceNames.get(source) ?? t('machineServices.groups.deployed');
     const ordered = [...bands].sort(([left], [right]) => title(left).localeCompare(title(right)) || left.localeCompare(right));
     return {
-      axis: machineServiceListGroupKeys(rows).flatMap<HappierCollectionGroup>((key) => key === 'deployed' ? [
+      axis: serviceGroups.groupKeys.flatMap<HappierCollectionGroup>((key) => key === 'deployed' ? [
         ...ordered.map(([source, band]) => ({ key: `${SOURCE_GROUP_PREFIX}${source}`, title: title(source),
           description: [t('machineServices.groups.environments', { count: band.environments }),
             t('machineServices.environmentRow.services', { count: band.services })].join(' · ') })),
@@ -186,20 +189,16 @@ function MachineServicesList(
       ] : [{ key, title: t(`machineServices.groups.${key}`),
         ...(key === 'infrastructure' ? { description: t('machineServices.groups.infrastructureDescription') } : {}) }]),
       groupOf: (item: ServicesListItem): string => {
-        const group = listItemGroup(item);
-        if (group !== 'deployed') return group;
-        const environmentId = item.kind === 'environment' ? item.environmentId
-          : machineServiceGroupEnvironmentId(machineServiceGroupOf(item.row));
-        const source = environmentId === null ? null : sourceOf(environmentId);
-        return source === null ? group : `${SOURCE_GROUP_PREFIX}${source}`;
+        if (item.environmentId === null) return item.group;
+        const source = sourceOf(item.environmentId);
+        return source === null ? 'deployed' : `${SOURCE_GROUP_PREFIX}${source}`;
       },
     };
-  }, [environments, environmentIds, rows, sourceNames]);
+  }, [environments, serviceGroups, sourceNames]);
   const model = useHappierCollection<ServicesListItem>({
     items,
     keyOf: keyOfItem,
     groups,
-    order: compareListItems,
     openKey: null,
     onOpenChange: (key) => {
       if (key === null) return;
@@ -246,7 +245,7 @@ function MachineServicesList(
       ),
       // An open Environment's services sit one step in under its row (lab `services/exec` list), so they read as its
       // members: the whole member row moves in, its mark-to-title gap unchanged. The list draws one level.
-      wrapItem: (item, content) => item.kind === 'service' && listItemGroup(item) === 'deployed'
+      wrapItem: (item, content) => item.kind === 'service' && item.environmentId !== null
         ? <View style={{ paddingLeft: theme.space.s20 }}>{content}</View> : content,
       // The Environment row's disclosure says whether its services are shown, and its Open environment link stands
       // beside it at every width: a trailing action would take the row's end and shift its Port, Memory and Up cells
@@ -502,51 +501,48 @@ const NO_ROWS: readonly MachineServiceRowV1[] = [];
 const NO_NAMES: ReadonlyMap<string, string> = new Map();
 
 /** A Services list row: one deployed Environment (its services are its children), or one service. */
-type ServicesListItem =
-  | Readonly<{ kind: 'environment'; environmentId: string; rows: readonly MachineServiceRowV1[] }>
-  | Readonly<{ kind: 'service'; row: MachineServiceRowV1 }>;
-type ServicesListGroupKey = 'deployed' | Exclude<ReturnType<typeof machineServiceGroupOf>, `environment:${string}`>;
+type EnvironmentListItem = Readonly<{ kind: 'environment'; environmentId: string; rows: readonly MachineServiceRowV1[] }>;
+type ServiceListItem = Readonly<{ kind: 'service'; row: MachineServiceRowV1 }> & (
+  | Readonly<{ group: 'deployed'; environmentId: string }>
+  | Readonly<{ group: FixedServiceGroup; environmentId: null }>
+);
+type ServicesListItem = EnvironmentListItem | ServiceListItem;
+type FixedServiceGroup = Exclude<ReturnType<typeof machineServiceGroupOf>, `environment:${string}`>;
 const ENVIRONMENT_ITEM_PREFIX = 'environment-row:';
 const NO_CLOSED_ENVIRONMENTS: ReadonlySet<string> = new Set();
 const SOURCE_GROUP_PREFIX = 'source:';
 
-/** One row per Environment, each open one followed by its services, then every service no Environment keeps. */
-function machineServicesListItems(rows: readonly MachineServiceRowV1[], closed: ReadonlySet<string>): readonly ServicesListItem[] {
-  const byEnvironment = new Map<string, MachineServiceRowV1[]>();
-  const loose: ServicesListItem[] = [];
+/** Classify once per Services result. Disclosure only selects already ordered members. */
+function projectMachineServicesList(rows: readonly MachineServiceRowV1[]) {
+  const buckets = new Map<ReturnType<typeof machineServiceGroupOf>, MachineServiceRowV1[]>();
   for (const row of rows) {
-    const environmentId = machineServiceGroupEnvironmentId(machineServiceGroupOf(row));
-    if (environmentId === null) loose.push({ kind: 'service', row });
-    else byEnvironment.set(environmentId, [...(byEnvironment.get(environmentId) ?? []), row]);
+    const group = machineServiceGroupOf(row);
+    const bucket = buckets.get(group);
+    if (bucket) bucket.push(row);
+    else buckets.set(group, [row]);
   }
-  return [
-    ...[...byEnvironment].sort(([left], [right]) => left.localeCompare(right)).flatMap(([environmentId, members]) => [
-      { kind: 'environment' as const, environmentId, rows: members },
-      ...(!closed.has(environmentId) ? [...members].sort(compareMachineServices).map((row) => ({ kind: 'service' as const, row })) : []),
-    ]),
-    ...loose,
-  ];
-}
-
-/** The list's groups in reading order: every Environment in Deployed by Happier, then the fixed groups. */
-function machineServiceListGroupKeys(rows: readonly MachineServiceRowV1[]): readonly ServicesListGroupKey[] {
-  const keys = machineServiceGroupKeys(rows);
-  const deployed = keys.some((key) => machineServiceGroupEnvironmentId(key) !== null);
-  return [...(deployed ? ['deployed' as const] : []),
-    ...keys.filter((key): key is Exclude<typeof key, `environment:${string}`> => machineServiceGroupEnvironmentId(key) === null)];
-}
-
-function listItemGroup(item: ServicesListItem): ServicesListGroupKey {
-  if (item.kind === 'environment') return 'deployed';
-  const key = machineServiceGroupOf(item.row);
-  return machineServiceGroupEnvironmentId(key) === null ? key as Exclude<typeof key, `environment:${string}`> : 'deployed';
+  const environments: { item: EnvironmentListItem; members: ServiceListItem[] }[] = [];
+  const loose: ServiceListItem[] = [];
+  const groupKeys = new Set<'deployed' | FixedServiceGroup>();
+  for (const group of orderMachineServiceGroupKeys(new Set(buckets.keys()))) {
+    const members = buckets.get(group)!;
+    const environmentId = machineServiceGroupEnvironmentId(group);
+    if (environmentId === null) {
+      const fixed = group as FixedServiceGroup;
+      groupKeys.add(fixed);
+      for (const row of members.sort(compareMachineServices)) loose.push({ kind: 'service', row, group: fixed, environmentId });
+    } else {
+      groupKeys.add('deployed');
+      environments.push({
+        item: { kind: 'environment', environmentId, rows: members },
+        members: [...members].sort(compareMachineServices).map((row) => ({ kind: 'service', row, group: 'deployed', environmentId })),
+      });
+    }
+  }
+  const environmentIds = environments.map(({ item }) => item.environmentId);
+  environments.sort((left, right) => left.item.environmentId.localeCompare(right.item.environmentId));
+  return { environments, environmentIds, loose, groupKeys: [...groupKeys] };
 }
 
 const keyOfItem = (item: ServicesListItem) => item.kind === 'environment'
   ? `${ENVIRONMENT_ITEM_PREFIX}${item.environmentId}` : item.row.serviceId;
-
-/** The items arrive in reading order (Environments by id, so nothing moves when their names arrive). */
-function compareListItems(left: ServicesListItem, right: ServicesListItem): number {
-  return left.kind === 'service' && right.kind === 'service' && listItemGroup(left) !== 'deployed'
-    ? compareMachineServices(left.row, right.row) : 0;
-}

@@ -4,7 +4,7 @@ import type { PageColumn } from '@/components/ui/layout/contentWidthMode';
 
 import type { useManagedEnrolledMachine } from '@/components/settings/machines/managed/ManagedMachineSections';
 
-import { useMachinePagePresenceTarget, type MachinePageTarget, type MachinePagePresenceTarget } from './useMachinePageTarget';
+import type { MachinePageTarget } from './useMachinePageTarget';
 
 /**
  * What the machine page reads once and its Overview shows: the resolved machine, its managed record
@@ -25,11 +25,10 @@ export type MachinePageState = Readonly<{
 
 export const MachinePageStateContext = React.createContext<MachinePageState | null>(null);
 
-export function useMachinePageState(): Omit<MachinePageState, 'target'> & Readonly<{ target: MachinePagePresenceTarget }> {
+export function useMachinePageState(): MachinePageState {
     const state = React.useContext(MachinePageStateContext);
     if (!state) throw new Error('useMachinePageState must be used inside MachinePageScreen');
-    const target = useMachinePagePresenceTarget(state.target);
-    return React.useMemo(() => ({ ...state, target }), [state, target]);
+    return state;
 }
 
 /**

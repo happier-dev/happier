@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Platform, type View } from 'react-native';
 
 import { startMachinePickerOpenTelemetry } from './machinePickerOpenTelemetry';
+import { useConfiguredSandboxMachineChoices, type ConfiguredSandboxMachineChoice } from './configuredSandboxMachineChoices';
 
 import type { AgentInputContentPopoverConfig } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { NewSessionPathSelectionContent } from '@/components/sessions/new/components/NewSessionPathSelectionContent';
@@ -198,6 +199,7 @@ export type SessionMachineChoiceParams = Readonly<{
   /** The host's choice that is no particular Machine, listed first ("Your usual Machine"). */
   defaultChoice?: Omit<MachineSelectionDefaultOption, 'onSelect'> & Readonly<{ onChoose: () => void }>;
   leadingOptions?: MachineSelectionContentProps['leadingOptions'];
+  configuredSandboxChoice?: ConfiguredSandboxMachineChoice;
   /** The work a Session started here is; each reachable Machine row then says what it does there. */
   isolationWorkKind?: MachineIsolationWorkKind;
   /** Fired once when the machine picker popover content mounts (used to lazily warm candidate capabilities). */
@@ -235,6 +237,7 @@ type MachinePopoverRenderParams = Readonly<{
   awayMachinesChoosable: boolean;
   defaultChoice: SessionMachineChoiceParams['defaultChoice'];
   leadingOptions: SessionMachineChoiceParams['leadingOptions'];
+  configuredSandboxChoice: SessionMachineChoiceParams['configuredSandboxChoice'];
   isolationWorkKind: SessionMachineChoiceParams['isolationWorkKind'];
   onOpen: SessionMachineChoiceParams['onOpen'];
   measureWebPickerReady: boolean;
@@ -271,6 +274,14 @@ function SubscribedMachineSelectionContent(props: Readonly<{
     store.current.onOpen?.();
   }, [store]);
 
+  const sandboxChoices = useConfiguredSandboxMachineChoices({
+    choice: renderParams.configuredSandboxChoice,
+    machine: renderParams.selectedMachine,
+    serverId: renderParams.selectedServerId,
+    hasManagedPlacement: Boolean(renderParams.managedPlacementPreset),
+    testIdPrefix: renderParams.testIdPrefix,
+  });
+  const leadingOptions = sandboxChoices ?? renderParams.leadingOptions;
   const temporary = renderParams.temporaryComputers;
   // One shared row owner with the full-screen picker: the composer
   // popover and the picker route must never disagree about whether
@@ -389,9 +400,9 @@ function SubscribedMachineSelectionContent(props: Readonly<{
       {...(renderParams.awayMachinesChoosable
         ? { disableOfflineMachines: false, resolveMachineAvailability: AWAY_MACHINE_CHOOSABLE }
         : {})}
-      leadingOptions={renderParams.leadingOptions && {
-        selectedId: renderParams.leadingOptions.selectedId,
-        options: renderParams.leadingOptions.options.map(option => ({
+      leadingOptions={leadingOptions && {
+        selectedId: leadingOptions.selectedId,
+        options: leadingOptions.options.map(option => ({
           ...option,
           onSelect: () => {
             renderParams.machinePoolSelection.cancelPendingSelection();
@@ -486,6 +497,7 @@ export function useSessionMachineChoicePopover(
     awayMachinesChoosable: params.awayMachinesChoosable === true,
     defaultChoice: params.defaultChoice,
     leadingOptions: params.leadingOptions,
+    configuredSandboxChoice: params.configuredSandboxChoice,
     isolationWorkKind: params.isolationWorkKind,
     onOpen: params.onOpen,
     measureWebPickerReady: params.measureWebPickerReady === true,

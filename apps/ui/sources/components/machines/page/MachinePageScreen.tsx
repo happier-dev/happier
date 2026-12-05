@@ -44,7 +44,8 @@ import { MachineResourcesAskBlock } from '@/components/machines/resources/ask/Ma
 import { MachinePageTabBodies } from './MachinePageTabBodies';
 import { MachinePagePinnedBarContext, MachinePagePinnedBarHost, createMachinePagePinnedBarSlot } from './machinePagePinnedBar';
 import type { MachinePageTabId, MachinePageTabParams, MachinePageTabBarAccessoryProps } from './machinePageTabQuery';
-import { useMachinePageTarget, useMachinePageOnline, type MachinePageTarget } from './useMachinePageTarget';
+import { useMachinePageTarget, type MachinePageTarget } from './useMachinePageTarget';
+import { MachinePagePresenceProvider, useMachinePageOnline } from './machinePagePresence';
 import { useActiveServerAccountScope, useSetting } from '@/sync/domains/state/storage';
 import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
 import { isMobileWorkspaceCockpitEnabled } from '@/components/workspaceCockpit/mobileWorkspaceExperience';
@@ -95,6 +96,14 @@ const styles = StyleSheet.create(() => ({
  */
 export function MachinePageScreen() {
     const target = useMachinePageTarget('facts');
+    return (
+        <MachinePagePresenceProvider serverId={target.serverId} machineId={target.machineId}>
+            <MachinePageContent target={target} />
+        </MachinePagePresenceProvider>
+    );
+}
+
+function MachinePageContent({ target }: Readonly<{ target: MachinePageTarget }>) {
     const door = useMachinesDoor();
     const router = useRouter();
     const routeParams = useLocalSearchParams<Record<string, string>>();
@@ -190,11 +199,7 @@ export function MachinePageScreen() {
         Modal.show({ component: DetailNavigationCustomizer,
             props: resolveMachineNavigationCustomizer({ items: navigation.model.items, device: phone ? 'phone' : 'desktop' }) });
     }), { tag: 'MachinePageScreen.customize' });
-    // What the tabs count (lab mOv "Services 9", "Security • 3"), from the Machine's published facts.
     const inventoryAttention = useMachinePageInventoryAttentionCount(serverId, machineId, scope?.accountId ?? null);
-    const tabCounts = useMachinePageTabCounts(serverId, machineId, inventoryAttention.count);
-    const tabDescriptor = (item: (typeof navigation.model.items)[number]) => ({ id: item.id, label: item.title,
-        disabled: Boolean(item.disabledReason), unavailableReason: item.disabledReason ?? undefined, ...tabCounts.get(item.id) });
     const headerBackTitle = t('machine.back');
     const screenOptions = React.useMemo(() => ({
         // A phone draws its own way back on its line above the header (R2), so it hides the header it replaces.
@@ -254,28 +259,11 @@ export function MachinePageScreen() {
             {arrival === arrivalTarget ? <MachineArrivalHardening key={arrivalTarget} testID="machine-page.arrival-hardening"
                 serverId={serverId} machineId={machineId} machineName={machineName} /> : null}
             {cockpit ? <MachinePhonePageStrip model={navigation.model} onSelect={onSelectPage} /> : tabs.length > 1 ? (
-                // In the page column like every section, so the tabs line up with the header and the sheets.
-                <ItemGroup header="none" surface="none" style={styles.tabsGroup}>
-                <View testID="machine-page-tabs" style={styles.tabBar}>
-                    <View style={styles.tabs}>
-                    <SegmentedTabBar<string>
-                        role="tablist"
-                        segmentSizing="content"
-                        overflow={{ label: t('common.more'), testID: 'machine-page-tab.more',
-                            items: navigation.placements.overflow.map(tabDescriptor),
-                            orderedIds: navigation.placements.ordered.map(item => item.id),
-                            actions: [{ id: 'customize', label: t('navigationPlacement.customizeTabs'),
-                                testID: 'machine-page-tab.more.customize', onPress: customize }] }}
-                        tabs={navigation.placements.pinned.map(tabDescriptor)}
-                        activeTabId={navigation.model.activeId}
-                        onSelectTab={onSelectPage}
-                        accessibilityLabel={target.machineName}
-                        testIDPrefix="machine-page-tab"
-                    />
-                    </View>
-                    {BarAccessory ? <MachinePageBarAccessory Component={BarAccessory} serverId={serverId} machineId={machineId} params={tab.params} setParams={setTabParams} /> : null}
-                </View>
-                </ItemGroup>
+                <MachinePageTabBar navigation={navigation} serverId={serverId} machineId={machineId}
+                    machineName={target.machineName} inventoryAttentionCount={inventoryAttention.count}
+                    onSelectPage={onSelectPage} customize={customize}
+                    accessory={BarAccessory ? <MachinePageBarAccessory Component={BarAccessory} serverId={serverId} machineId={machineId}
+                        params={tab.params} setParams={setTabParams} /> : null} />
             ) : null}
             {rename.editor}
         </>
@@ -332,6 +320,47 @@ export function MachinePageScreen() {
     );
 }
 
+/** Only this tab chrome subscribes to counts; a crossing does not rerender the surrounding page. */
+function MachinePageTabBar({ navigation, serverId, machineId, machineName, inventoryAttentionCount, onSelectPage,
+    customize, accessory }: Readonly<{
+    navigation: ReturnType<typeof useMachinePageNavigation>;
+    serverId: string;
+    machineId: string;
+    machineName: string;
+    inventoryAttentionCount: number | null;
+    onSelectPage: (id: string) => void;
+    customize: () => void;
+    accessory: React.ReactNode;
+}>) {
+    const tabCounts = useMachinePageTabCounts(serverId, machineId, inventoryAttentionCount);
+    const tabDescriptor = (item: (typeof navigation.model.items)[number]) => ({ id: item.id, label: item.title,
+        disabled: Boolean(item.disabledReason), unavailableReason: item.disabledReason ?? undefined, ...tabCounts.get(item.id) });
+    return (
+        // In the page column like every section, so the tabs line up with the header and the sheets.
+        <ItemGroup header="none" surface="none" style={styles.tabsGroup}>
+            <View testID="machine-page-tabs" style={styles.tabBar}>
+                <View style={styles.tabs}>
+                    <SegmentedTabBar<string>
+                        role="tablist"
+                        segmentSizing="content"
+                        overflow={{ label: t('common.more'), testID: 'machine-page-tab.more',
+                            items: navigation.placements.overflow.map(tabDescriptor),
+                            orderedIds: navigation.placements.ordered.map(item => item.id),
+                            actions: [{ id: 'customize', label: t('navigationPlacement.customizeTabs'),
+                                testID: 'machine-page-tab.more.customize', onPress: customize }] }}
+                        tabs={navigation.placements.pinned.map(tabDescriptor)}
+                        activeTabId={navigation.model.activeId}
+                        onSelectTab={onSelectPage}
+                        accessibilityLabel={machineName}
+                        testIDPrefix="machine-page-tab"
+                    />
+                </View>
+                {accessory}
+            </View>
+        </ItemGroup>
+    );
+}
+
 function ManagedMachinePageHeader(props: Readonly<{
     target: MachinePageTarget;
     managedEnrolled: ReturnType<typeof useManagedEnrolledMachine>;
@@ -346,7 +375,7 @@ function ManagedMachinePageHeader(props: Readonly<{
 function MachinePageBarAccessory(props: Omit<MachinePageTabBarAccessoryProps, 'online'> & Readonly<{
     Component: React.ComponentType<MachinePageTabBarAccessoryProps>;
 }>) {
-    const online = useMachinePageOnline(props.serverId, props.machineId);
+    const online = useMachinePageOnline();
     const { Component, ...body } = props;
     return <Component {...body} online={online} />;
 }

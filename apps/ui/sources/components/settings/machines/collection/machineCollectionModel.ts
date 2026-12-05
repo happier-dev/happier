@@ -70,6 +70,8 @@ type MachineCollectionRowPresentation = Readonly<{
     presence: string;
     /** Compact native lifecycle word from the same presence projection. */
     presenceWord?: string;
+    /** Live last-seen timestamp when the roster presents its offline group. */
+    lastSeenAt?: number;
     /** Why this device cannot read the machine, when it is locked. */
     reason: string | null;
     enrollmentRecovery?: MachineEnrollmentRecovery;

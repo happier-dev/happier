@@ -1,4 +1,42 @@
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { isMachineVisibleForSelection, isManagedControllerCandidate } from '@/sync/domains/machines/identity/filterVisibleMachines';
+
+const EMPTY_CONTROLLER_IDS: ReadonlySet<string> = new Set();
+const controllerIdsByInventory = new WeakMap<readonly Machine[], ReadonlySet<string>>();
+const isControllerInInventory = (machine: Machine) => isMachineVisibleForSelection(machine) && isManagedControllerCandidate(machine);
+
+function indexControllerIds(machines: readonly Machine[]): ReadonlySet<string> {
+    const ids = new Set<string>();
+    for (const machine of machines) if (isControllerInInventory(machine)) ids.add(machine.id);
+    return ids.size === 0 ? EMPTY_CONTROLLER_IDS : ids;
+}
+
+/** Membership for launch consumers, advanced with the inventory's admitted row changes. */
+export function readManagedControllerCandidateIds(machines: readonly Machine[] | null): ReadonlySet<string> {
+    if (!machines) return EMPTY_CONTROLLER_IDS;
+    let ids = controllerIdsByInventory.get(machines);
+    if (!ids) { ids = indexControllerIds(machines); controllerIdsByInventory.set(machines, ids); }
+    return ids;
+}
+
+function carryControllerIds(current: Machine[] | null | undefined, next: Machine[], incoming: readonly Machine[], replace: boolean) {
+    const previous = current && controllerIdsByInventory.get(current);
+    if (!previous) return;
+    if (replace) {
+        const ids = indexControllerIds(next);
+        controllerIdsByInventory.set(next, ids.size === previous.size && [...ids].every(id => previous.has(id)) ? previous : ids);
+        return;
+    }
+    let updated: Set<string> | undefined;
+    for (const machine of incoming) {
+        const included = isControllerInInventory(machine);
+        if (included === (updated ?? previous).has(machine.id)) continue;
+        updated ??= new Set(previous);
+        if (included) updated.add(machine.id);
+        else updated.delete(machine.id);
+    }
+    controllerIdsByInventory.set(next, updated ?? previous);
+}
 
 /** Keyed and ordered views of the same admitted Home inventory. */
 export function indexMachineInventory(machines: readonly Machine[] | null | undefined): Record<string, Machine> {
@@ -31,6 +69,7 @@ export function mergeMachineInventory(
             const byId: Record<string, Machine> = { ...currentById };
             for (const machine of incoming) byId[machine.id] = machine;
             const machines = current.map((machine) => byId[machine.id]!);
+            carryControllerIds(current, machines, incoming, false);
             return { machines, byId };
         }
     }
@@ -42,5 +81,6 @@ export function mergeMachineInventory(
         && current.every((machine, index) => machine === machines[index])) {
         return { machines: current, byId: currentById };
     }
+    carryControllerIds(current, machines, incoming, replace);
     return { machines, byId: indexMachineInventory(machines) };
 }

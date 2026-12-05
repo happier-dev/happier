@@ -12,10 +12,10 @@ import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolve
 import { selectVisibleMachineInventory } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
 import {
+    createMachineFleetPresenceCounts,
     readMachineRequestReachabilityObservation,
     resolveMachineReachability,
     resolveMachineFleetPresence,
-    partitionMachineFleetPresence,
     type MachineFleetPresence,
     subscribeMachineRequestReachability,
 } from '@/sync/domains/machines/reachability/machineReachability';
@@ -25,6 +25,7 @@ import { getMachineSentenceName } from '@/utils/sessions/machineDisplayNames';
 
 import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import { readMachineActivity, subscribeMachineActivity } from '@/sync/domains/machines/machineActivity';
+import { retainShallow } from '@/sync/domains/state/structuralSharing';
 
 /**
  * What a pane header says about the machine a tab runs on ("~/happier on MacBook Pro", "MacBook Pro is
@@ -324,36 +325,48 @@ function useMachinePresenceScope(
 }
 
 const EMPTY_MEMBERSHIP: MachinePresenceMembership = { onlineMachineIds: [], selectableMachineIds: [], counts: { online: 0, offline: 0, unknown: 0 } };
+const subscribeToNoMembership = () => () => {};
+
+function updateMembership(ids: Set<string>, id: string, member: boolean): boolean {
+    if (!member) return ids.delete(id);
+    if (ids.has(id)) return false;
+    ids.add(id);
+    return true;
+}
 
 function createMachinePresenceMembershipSource(store: ReturnType<typeof getStorage>, targetServerId: string | null,
     scope: ReturnType<typeof useMachinePresenceScope>) {
     let cached = EMPTY_MEMBERSHIP;
     const readMachines = createVisiblePresenceInventoryReader(store, targetServerId);
     const readConnection = createFleetPresenceRowReader(scope);
-    const readSnapshot = (nowMs: number, changedActivity?: ChangedActivityRows) => {
+    const tally = createMachineFleetPresenceCounts<Machine>();
+    let online = new Set<string>();
+    let selectable = new Set<string>();
+    const readSnapshot = (nowMs: number, changedActivity?: ChangedActivityRows<Machine>) => {
         const resolveScopeId = captureServerProfileScopeResolver();
-        const machines = readMachines(resolveScopeId);
-        const onlineMachineIds: string[] = [];
-        const selectableMachineIds: string[] = [];
-        const { counts } = partitionMachineFleetPresence(machines, machine => {
+        const nextOnline = changedActivity ? online : new Set<string>();
+        const nextSelectable = changedActivity ? selectable : new Set<string>();
+        if (!changedActivity) tally.reset();
+        let onlineChanged = false;
+        let selectableChanged = false;
+        for (const machine of changedActivity ?? readMachines(resolveScopeId)) {
             const { presence, executionEligible } = readConnection(machine, nowMs, resolveScopeId, changedActivity);
-            if (presence.online === true) onlineMachineIds.push(machine.id);
-            if (executionEligible) selectableMachineIds.push(machine.id);
-            return presence;
-        });
-        onlineMachineIds.sort((left, right) => left.localeCompare(right));
-        selectableMachineIds.sort((left, right) => left.localeCompare(right));
-        const previous = cached;
-        const onlineChanged = onlineMachineIds.length !== previous.onlineMachineIds.length
-            || onlineMachineIds.some((id, index) => id !== previous.onlineMachineIds[index]);
-        const selectableChanged = selectableMachineIds.length !== previous.selectableMachineIds.length
-            || selectableMachineIds.some((id, index) => id !== previous.selectableMachineIds[index]);
-        const countsChanged = counts.online !== previous.counts.online || counts.offline !== previous.counts.offline || counts.unknown !== previous.counts.unknown;
-        if (onlineChanged || selectableChanged || countsChanged) {
+            tally.update(machine, presence);
+            onlineChanged = updateMembership(nextOnline, machine.id, presence.online === true) || onlineChanged;
+            selectableChanged = updateMembership(nextSelectable, machine.id, executionEligible) || selectableChanged;
+        }
+        if (!changedActivity) {
+            onlineChanged = nextOnline.size !== online.size || cached.onlineMachineIds.some(id => !nextOnline.has(id));
+            selectableChanged = nextSelectable.size !== selectable.size || cached.selectableMachineIds.some(id => !nextSelectable.has(id));
+            online = nextOnline;
+            selectable = nextSelectable;
+        }
+        const counts = retainShallow(cached.counts, tally.read());
+        if (onlineChanged || selectableChanged || counts !== cached.counts) {
             cached = {
-                onlineMachineIds: onlineChanged ? onlineMachineIds : previous.onlineMachineIds,
-                selectableMachineIds: selectableChanged ? selectableMachineIds : previous.selectableMachineIds,
-                counts: countsChanged ? counts : previous.counts,
+                onlineMachineIds: onlineChanged ? [...online].sort((left, right) => left.localeCompare(right)) : cached.onlineMachineIds,
+                selectableMachineIds: selectableChanged ? [...selectable].sort((left, right) => left.localeCompare(right)) : cached.selectableMachineIds,
+                counts,
             };
         }
         return cached;
@@ -369,11 +382,10 @@ type SharedMembershipSource = Readonly<{ source: ReturnType<typeof createMachine
  */
 const sharedMembershipSources = new Map<string, SharedMembershipSource>();
 
-/** App-wide consumers need membership, not heartbeat timestamps or machine presentation. */
-export function useMachinePresenceMembership(
+function useMachinePresenceMembershipSource(
     serverId: string | null,
     suppliedLifetime?: ServerAccountScopeLifetime | null,
-): MachinePresenceMembership {
+) {
     const store = getStorage();
     const targetServerId = serverId?.trim() || getActiveServerSnapshot().serverId;
     const scope = useMachinePresenceScope(targetServerId, suppliedLifetime);
@@ -395,7 +407,20 @@ export function useMachinePresenceMembership(
             if (entry.mounted === 0 && sharedMembershipSources.get(key) === entry) sharedMembershipSources.delete(key);
         };
     }, [entry, key]);
-    return React.useSyncExternalStore(entry.source.subscribe, entry.source.getSnapshot, entry.source.getSnapshot);
+    return entry.source;
+}
+
+/** App-wide consumers need membership, not heartbeat timestamps or machine presentation. */
+export function useMachinePresenceMembership(serverId: string | null, suppliedLifetime?: ServerAccountScopeLifetime | null): MachinePresenceMembership {
+    const source = useMachinePresenceMembershipSource(serverId, suppliedLifetime);
+    return React.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
+}
+
+/** Readers that only act on selectable Machines are independent of fleet counts. */
+export function useSelectableMachineIds(serverId: string, lifetime: ServerAccountScopeLifetime | null): readonly string[] {
+    const source = useMachinePresenceMembershipSource(serverId, lifetime);
+    const readIds = React.useCallback(() => lifetime ? source.getSnapshot().selectableMachineIds : EMPTY_MEMBERSHIP.selectableMachineIds, [lifetime, source]);
+    return React.useSyncExternalStore(lifetime ? source.subscribe : subscribeToNoMembership, readIds, readIds);
 }
 
 export type MachinePresenceTarget = Readonly<{
@@ -464,7 +489,7 @@ function createPresenceInputReader(targets: readonly MachinePresenceTarget[], ac
 }
 
 function samePresenceInputs(left: readonly unknown[], right: readonly unknown[]): boolean {
-    return left.length === right.length && left.every((value, index) => value === right[index]);
+    return left === right || (left.length === right.length && left.every((value, index) => value === right[index]));
 }
 
 /** One pushed presence source for React and imperative mounted Resource owners. */
@@ -542,31 +567,40 @@ export function createMachinePresenceSnapshotSource<T, Row extends PresenceMachi
         const subscriptions = new Map<Row, () => void>();
         const changed = new Set<Row>();
         const deadlines = new Map<Row, number>();
+        let wakeAt: number | null = null;
         const refresh = (exact = false, clockWoke = false) => {
             if (changed.size || clockWoke) {
                 const nowMs = Date.now();
+                let nextWake = clockWoke ? null : wakeAt;
                 for (const machine of changed) {
                     const deadline = subscriptions.has(machine) ? readMachineStatusNextRefreshAtMs(machine, nowMs) : null;
                     if (deadline === null) deadlines.delete(machine);
-                    else deadlines.set(machine, deadline);
+                    else {
+                        deadlines.set(machine, deadline);
+                        if (nextWake === null || deadline < nextWake) nextWake = deadline;
+                    }
                 }
-                scheduleDeadline(nowMs);
+                // A renewal can keep its earlier one-shot wake. Reconcile all
+                // held deadlines at that wake, and publish only rows that expired.
+                if (clockWoke) {
+                    for (const [machine, deadline] of deadlines) {
+                        if (deadline <= nowMs) {
+                            deadlines.delete(machine);
+                            changed.add(machine);
+                        } else if (nextWake === null || deadline < nextWake) nextWake = deadline;
+                    }
+                }
+                if (deadlines.size === 0) nextWake = null;
+                if (clockWoke || nextWake !== wakeAt) {
+                    wakeAt = nextWake;
+                    if (wakeAt === null) sessionListRuntimeClock.clearWake(token);
+                    else sessionListRuntimeClock.requestWake(token, wakeAt);
+                }
+                if (clockWoke && changed.size === 0) return;
             }
             invalidate(exact ? changed : undefined);
             changed.clear();
             listener();
-        };
-        const scheduleDeadline = (nowMs: number) => {
-            let nextDeadline = Number.POSITIVE_INFINITY;
-            for (const [machine, deadline] of deadlines) {
-                if (deadline <= nowMs) {
-                    deadlines.delete(machine);
-                    changed.add(machine);
-                }
-                else nextDeadline = Math.min(nextDeadline, deadline);
-            }
-            if (nextDeadline === Number.POSITIVE_INFINITY) sessionListRuntimeClock.clearWake(token);
-            else sessionListRuntimeClock.requestWake(token, nextDeadline);
         };
         const onActivity = () => {
             // A structural publication in the same arrival may already have

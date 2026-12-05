@@ -32,14 +32,8 @@ export function useMachineAddOptions(
     groups: readonly ActiveSelectionMachineGroup[],
     existingProjections?: ReturnType<typeof useMachinePoolProjections>,
 ): readonly MachineAddOption[] {
-    const paths = useMachineAddPaths();
-    const ownProjections = useMachinePoolProjections(existingProjections ? EMPTY_GROUPS : groups);
-    const projections = existingProjections ?? ownProjections;
-    const poolServerIdsKey = projections
-        .filter((projection) => projection?.featureStatus === 'enabled')
-        .map((projection) => projection!.serverId)
-        .join('\u0000');
-    const canAddMachine = paths.length > 0;
+    const canAddMachine = useMachineAddPaths().length > 0;
+    const pool = useMachinePoolAddOption(groups, existingProjections);
     const presetServerIdsKey = groups.filter(group => group.status !== 'signedOut').map(group => group.serverId).join('\u0000');
 
     return React.useMemo(() => {
@@ -59,20 +53,34 @@ export function useMachineAddOptions(
             subtitle: t('addFlows.addPresetMenuSubtitle'), icon: 'stack',
             href: presetServerIds.length === 1 ? `/settings/machines/presets/new?serverId=${encodeURIComponent(presetServerIds[0]!)}`
                 : '/settings/machines/presets/new', inCollection: true });
-        const serverIds = poolServerIdsKey ? poolServerIdsKey.split('\u0000') : [];
-        if (serverIds.length > 0) {
-            options.push({
-                id: 'pool',
-                title: t('machinePools.add'),
-                subtitle: t('addFlows.addPoolMenuSubtitle'),
-                icon: 'stack',
-                // With one Home the pool is created there; otherwise the editor asks which Home.
-                href: serverIds.length === 1
-                    ? `/settings/machines/pools/new?serverId=${encodeURIComponent(serverIds[0]!)}`
-                    : '/settings/machines/pools/new',
-                inCollection: true,
-            });
-        }
+        if (pool) options.push(pool);
         return options;
-    }, [canAddMachine, poolServerIdsKey, presetServerIdsKey]);
+    }, [canAddMachine, pool, presetServerIdsKey]);
+}
+
+export function useMachinePoolAddOption(
+    groups: readonly ActiveSelectionMachineGroup[],
+    existingProjections?: ReturnType<typeof useMachinePoolProjections>,
+): MachineAddOption | null {
+    const ownProjections = useMachinePoolProjections(existingProjections ? EMPTY_GROUPS : groups);
+    const projections = existingProjections ?? ownProjections;
+    const poolServerIdsKey = projections
+        .filter((projection) => projection?.featureStatus === 'enabled')
+        .map((projection) => projection!.serverId)
+        .join('\u0000');
+    return React.useMemo(() => {
+        if (!poolServerIdsKey) return null;
+        const serverIds = poolServerIdsKey.split('\u0000');
+        return {
+            id: 'pool',
+            title: t('machinePools.add'),
+            subtitle: t('addFlows.addPoolMenuSubtitle'),
+            icon: 'stack',
+            // With one Home the pool is created there; otherwise the editor asks which Home.
+            href: serverIds.length === 1
+                ? `/settings/machines/pools/new?serverId=${encodeURIComponent(serverIds[0]!)}`
+                : '/settings/machines/pools/new',
+            inCollection: true,
+        };
+    }, [poolServerIdsKey]);
 }

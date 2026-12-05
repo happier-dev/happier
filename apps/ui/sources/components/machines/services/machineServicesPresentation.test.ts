@@ -4,7 +4,7 @@ import {
   compareMachineServices,
   machineServiceControls,
   machineServiceDisplayName,
-  machineServiceGroupKeys,
+  orderMachineServiceGroupKeys,
   machineServiceGroupOf,
   machineServiceHealthQualifier,
   machineServiceCanShowHealthWarning,
@@ -83,7 +83,7 @@ describe('Machine services presentation', () => {
     expect(machineServiceGroupOf(adopted)).toBe('watched');
     expect(machineServiceGroupOf(sandbox)).toBe('plugin');
     // Environments lead in a stable order that never moves when their names arrive; empty groups are not drawn.
-    expect(machineServiceGroupKeys([caddy, staging, devServer, web, adopted])).toEqual([
+    expect(orderMachineServiceGroupKeys(new Set([caddy, staging, devServer, web, adopted].map(machineServiceGroupOf)))).toEqual([
       'environment:env-prod', 'environment:env-staging', 'infrastructure', 'watched', 'development',
     ]);
   });

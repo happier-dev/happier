@@ -30,6 +30,7 @@ import { ListPresentationProvider } from '@/components/ui/lists/listPresentation
 import { t } from '@/text';
 import { AccountNoticeInvestigationBoundary } from '@/hooks/inbox/AccountNoticeInvestigationProvider';
 import { AgentActionButton } from '@happier-dev/plugin-ui/components';
+import * as servicesPresentation from './machineServicesPresentation';
 
 // The log viewport's recycler depends on native layout; render its rows deterministically at that boundary.
 vi.mock('@legendapp/list/react-native', async () =>
@@ -437,6 +438,42 @@ it('opens a scheduled Environment service job through the subject starter', () =
 }));
 
 describe('MachineServicesTab rendered production wiring', () => {
+    it('classifies a changed Services result once and reuses its order when toggling disclosure', async () => {
+        const environmentId = 'performance-environment';
+        const rows = Array.from({ length: 100 }, (_, index) => service(`Worker ${String(99 - index).padStart(2, '0')}`, {
+            serviceId: `worker-${99 - index}`, authority: 'project', lifecyclePurpose: 'deployment', environmentId,
+        }));
+        const snapshot = MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: rows });
+        const resource = answerResource(snapshot);
+        const classify = vi.spyOn(servicesPresentation, 'machineServiceGroupOf');
+        const compare = vi.spyOn(servicesPresentation, 'compareMachineServices');
+        try {
+            const { screen } = await mount();
+            const environmentTestId = `machine-services-environment-${environmentId}`;
+            await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-worker-0')).not.toBeNull());
+            const reads = resource.reads;
+            classify.mockClear();
+            compare.mockClear();
+            await screen.pressByTestIdAsync(environmentTestId);
+            await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-worker-0')).toBeNull());
+            await screen.pressByTestIdAsync(environmentTestId);
+            await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-worker-0')).not.toBeNull());
+            expect({ classifications: classify.mock.calls.length, comparisons: compare.mock.calls.length, reads: resource.reads - reads })
+                .toEqual({ classifications: 0, comparisons: 0, reads: 0 });
+
+            const moved = { ...rows[99]!, environmentId: 'other-performance-environment' };
+            const changed = MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [...rows.slice(0, -1), moved] });
+            await resource.publish(changed);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineServices.environmentRow.services', { count: 99 })));
+            expect(classify).toHaveBeenCalledTimes(100);
+            expect(screen.getTextContent()).toContain(t('machineServices.environmentRow.services', { count: 1 }));
+            expect(screen.getTextContent().indexOf('Worker 01')).toBeLessThan(screen.getTextContent().indexOf('Worker 02'));
+        } finally {
+            classify.mockRestore();
+            compare.mockRestore();
+        }
+    });
+
     it.each(['deployment', 'adopted'] as const)('investigates an unhealthy %s service using its admitted identity through Triage', async kind => {
         const identity = kind === 'deployment'
             ? { kind, machineId, environmentId: 'production', environmentInstanceId: 'instance-a', composeService: 'api', serviceId: 'instance-a/api' }
@@ -634,6 +671,7 @@ describe('MachineServicesTab rendered production wiring', () => {
             expect(screen.findHostByTestId('machine-service-more')).toBeNull();
             return;
         }
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-more')).not.toBeNull());
         await screen.pressByTestIdAsync('machine-service-more');
         await vi.waitFor(() => {
             const exec = condition === 'not-watched' || condition === 'watched';

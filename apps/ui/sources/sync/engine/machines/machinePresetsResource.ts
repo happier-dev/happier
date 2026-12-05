@@ -24,6 +24,7 @@ type Entry = {
     lifetime: ServerAccountScopeLifetime;
     homeId: string;
     sharedWithTeamId?: string;
+    presetIds?: readonly string[];
     snapshot: Snapshot;
     revisions: RevisionSnapshot;
     count: CountSnapshot;
@@ -33,6 +34,7 @@ type Entry = {
     read: PendingRead | null;
     stale: boolean;
 };
+export type MachinePresetResourceFilter = MachinePresetCollectionFilter & Readonly<{ presetIds?: readonly string[] }>;
 
 const empty: Snapshot = { value: null, loading: true, error: null };
 const emptyRevisions: RevisionSnapshot = { value: null, loading: true, error: null };
@@ -40,7 +42,7 @@ const emptyCount: CountSnapshot = { value: null, loading: true, error: null };
 const entries = new Map<string, Entry>();
 const listeners = new Map<string, Set<() => void>>();
 const scopeId = (serverId: string) => resolveServerProfileScopeIdForIdentifier(serverId) || serverId;
-const queryKey = (serverId: string, filter?: MachinePresetCollectionFilter) => JSON.stringify([scopeId(serverId), filter?.sharedWithTeamId ?? null]);
+const queryKey = (serverId: string, filter?: MachinePresetResourceFilter) => JSON.stringify([scopeId(serverId), filter?.sharedWithTeamId ?? null, filter?.presetIds ?? null]);
 const homeEntries = (serverId: string) => [...entries.values()].filter(entry => scopeId(entry.lifetime.scope.serverId) === scopeId(serverId));
 let stopObserving: (() => void) | undefined;
 let stopDemanding: (() => void) | undefined;
@@ -75,6 +77,24 @@ function publish(serverId: string, entry: Entry, countNext: CountSnapshot, conte
     notify(serverId);
 }
 
+const contentIndexes = new WeakMap<readonly ManagedMachinePresetListEntryV1[], ReadonlyMap<string, ManagedMachinePresetListEntryV1>>();
+function selectCurrentContent(serverId: string, entry: Entry): readonly ManagedMachinePresetListEntryV1[] | null {
+    if (!entry.presetIds) return null;
+    const full = entries.get(queryKey(serverId));
+    const content = full?.snapshot.value;
+    if (!full || !content || full.lifetime !== entry.lifetime || full.homeId !== entry.homeId
+        || full.settledProjection !== 'content' || full.stale || full.snapshot.error) return null;
+    let index = contentIndexes.get(content);
+    if (!index) {
+        index = new Map(content.map(preset => [preset.id, preset]));
+        contentIndexes.set(content, index);
+    }
+    return entry.presetIds.flatMap(id => {
+        const preset = index.get(id);
+        return preset ? [preset] : [];
+    });
+}
+
 function load(serverId: string, entry: Entry) {
     if (entry.read || !entry.stale || !entry.lifetime.isCurrent() || entry.consumers.size === 0) return;
     let projection: Projection = 'count';
@@ -106,6 +126,10 @@ function load(serverId: string, entry: Entry) {
         onApprovalSettled: () => { read.awaitingApproval = false; },
     };
     const request = async () => {
+        if (entry.presetIds) {
+            const existing = selectCurrentContent(serverId, entry);
+            return existing ? { kind: 'succeeded' as const, value: existing } : client.listConfigured(entry.presetIds, options);
+        }
         if (projection === 'content') return client.list(options);
         if (projection === 'count') {
             const result = await client.listPage({ ...options, projection });
@@ -162,15 +186,15 @@ function load(serverId: string, entry: Entry) {
 
 export function invalidateMachinePresets(serverId: string): void {
     const id = scopeId(serverId);
-    for (const entry of homeEntries(id)) {
+    const invalidated = homeEntries(id).filter(entry => !entry.read?.awaitingApproval);
+    for (const entry of invalidated) {
         // An approved read has not executed yet; its eventual answer covers this change.
-        if (entry.read?.awaitingApproval) continue;
         entry.stale = true;
         entry.settledProjection = null;
         entry.read?.controller.abort();
         entry.read = null;
-        load(id, entry);
     }
+    for (const entry of invalidated) load(id, entry);
 }
 
 function reconcileObservation() {
@@ -211,7 +235,7 @@ function retire(key: string, entry: Entry) {
 /** Account-owned settled content survives page bindings; credential retirement withdraws it synchronously. */
 export function retainMachinePresets(lifetime: ServerAccountScopeLifetime, homeId: string,
     onApprovalPending?: (approval: ActionApprovalRegistration) => void,
-    options?: MachinePresetCollectionFilter & Readonly<{ projection?: Projection }>): () => void {
+    options?: MachinePresetResourceFilter & Readonly<{ projection?: Projection }>): () => void {
     const projection = options?.projection ?? 'content';
     const owner = readServerAccountScopeOwnerLifetime(lifetime);
     if (!owner.isCurrent()) return () => {};
@@ -223,7 +247,7 @@ export function retainMachinePresets(lifetime: ServerAccountScopeLifetime, homeI
         entry = undefined;
     }
     if (!entry) {
-        const created: Entry = { lifetime: owner, homeId, sharedWithTeamId: options?.sharedWithTeamId,
+        const created: Entry = { lifetime: owner, homeId, sharedWithTeamId: options?.sharedWithTeamId, presetIds: options?.presetIds,
             snapshot: empty, revisions: emptyRevisions, count: emptyCount, settledProjection: null, consumers: new Set(),
             retirement: { dispose() {} }, read: null, stale: true };
         entries.set(key, created);
@@ -256,14 +280,14 @@ export function retainMachinePresets(lifetime: ServerAccountScopeLifetime, homeI
     };
 }
 
-function readCurrentEntry(serverId: string, homeId: string, accountId?: string, filter?: MachinePresetCollectionFilter): Entry | undefined {
+function readCurrentEntry(serverId: string, homeId: string, accountId?: string, filter?: MachinePresetResourceFilter): Entry | undefined {
     const entry = entries.get(queryKey(serverId, filter));
     return entry?.lifetime.isCurrent() && entry.homeId === homeId
         && getServerProfileById(serverId)?.serverIdentityId === homeId
         && (accountId === undefined || entry.lifetime.scope.accountId === accountId) ? entry : undefined;
 }
 
-export function readMachinePresetsSnapshot(serverId: string, homeId: string, accountId?: string, filter?: MachinePresetCollectionFilter): Snapshot {
+export function readMachinePresetsSnapshot(serverId: string, homeId: string, accountId?: string, filter?: MachinePresetResourceFilter): Snapshot {
     return readCurrentEntry(serverId, homeId, accountId, filter)?.snapshot ?? empty;
 }
 

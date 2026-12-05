@@ -10,6 +10,8 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
 const { ModalProvider } = await import('@/modal');
 const { MachinePageHeader } = await import('./MachinePageHeader');
+const { MachinePagePresenceProvider } = await import('./machinePagePresence');
+const { MachineWorkingCountsProvider } = await import('@/components/machines/work/machineWorkingCounts');
 
 afterEach(() => standardCleanup());
 
@@ -27,7 +29,11 @@ it.each([
     const target = { machineId: machine.id, requestedServerId: serverId, serverId, activeServerId: serverId, machine,
         machineName: 'Parked', machineSentenceName: 'Parked', isServerSwitching: false, isHydratingMachine: false, switchReady: true };
     const screen = await renderScreen(<ModalProvider>
-        <MachinePageHeader target={target} managedIdentity={null} renaming={false} onRename={() => {}} />
+        <MachineWorkingCountsProvider>
+            <MachinePagePresenceProvider serverId={serverId} machineId={machine.id}>
+                <MachinePageHeader target={target} managedIdentity={null} renaming={false} onRename={() => {}} />
+            </MachinePagePresenceProvider>
+        </MachineWorkingCountsProvider>
     </ModalProvider>);
     try {
         const buttons = screen.findAllByType(RoundButton);
@@ -60,7 +66,11 @@ it('orders the Machine header as controls, primary, then "⋯", and keeps the pr
     const target = { machineId: machine.id, requestedServerId: serverId, serverId, activeServerId: serverId, machine, online: true,
         machineName: 'Ordered', machineSentenceName: 'Ordered', isServerSwitching: false, isHydratingMachine: false, switchReady: true };
     const screen = await renderScreen(<ModalProvider>
-        <MachinePageHeader target={target} managedIdentity={null} renaming={false} onRename={() => {}} />
+        <MachineWorkingCountsProvider>
+            <MachinePagePresenceProvider serverId={serverId} machineId={machine.id}>
+                <MachinePageHeader target={target} managedIdentity={null} renaming={false} onRename={() => {}} />
+            </MachinePagePresenceProvider>
+        </MachineWorkingCountsProvider>
     </ModalProvider>);
     try {
         const drawn = JSON.stringify(screen.tree.toJSON());

@@ -54,8 +54,8 @@ export function MachineOverview(props: MachinePageTabBodyProps) {
     const { binding } = useServerCredentialAccountScopeBinding(target.serverId);
     const machineAccountScope = binding?.isCurrent() ? binding.scope : null;
     const canSpawn = React.useMemo(
-        () => target.online && canAttemptMachineSpawn({ machine: machine ?? undefined, selectedMachineId: props.machineId, scope: machineAccountScope }),
-        [machine, props.machineId, machineAccountScope, target.online],
+        () => props.online && canAttemptMachineSpawn({ machine: machine ?? undefined, selectedMachineId: props.machineId, scope: machineAccountScope }),
+        [machine, props.machineId, machineAccountScope, props.online],
     );
     // The unavailable banner's Retry: the page's reload, with its own progress on the button. It is
     // not a pull-to-refresh, so it neither records one nor spins the list's refresh control.

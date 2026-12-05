@@ -8,7 +8,7 @@ import { useMachineCliUpdateFacts } from '@/sync/domains/machines/reachability/u
 import { buildUpdatesSummary, isSameUpdatesSummary, type UpdatesSummary } from './items/buildUpdatesSummary';
 import { useMachinesCapabilitySnapshots } from './machineCapabilitySnapshots';
 import { useMachineUpdateRuns, useUnseenUpdateCompletions } from './machineUpdateRuns';
-import { buildMachineUpdateGroups, readUpdatableInstallables } from './buildMachineUpdateGroups';
+import { buildMachineUpdateSummaryFacts, readUpdatableInstallables } from './buildMachineUpdateGroups';
 import { useAppUpdateStatus } from './useAppUpdateStatus';
 import { useThisComputerCliUpdate } from './useThisComputerCliUpdate';
 
@@ -39,8 +39,8 @@ export function useUpdatesSummary(): UpdatesSummary {
     const snapshots = useMachinesCapabilitySnapshots(serverId, machineIds, updateScope?.accountId, SUMMARY_SNAPSHOT_READING);
     const installables = React.useMemo(readUpdatableInstallables, []);
     const summary = React.useMemo(() => {
-        const { groups, uncheckedMachineCount } = buildMachineUpdateGroups({
-            accountScope: updateScope,
+        const { items, uncheckedMachineCount } = buildMachineUpdateSummaryFacts({
+            appItem: app.model.item,
             machineFacts,
             thisMachineId: thisComputer.machineId,
             thisComputerItem: thisComputer.item,
@@ -49,8 +49,8 @@ export function useUpdatesSummary(): UpdatesSummary {
             snapshots,
             installables,
         });
-        return buildUpdatesSummary([app.model.item, ...groups.flatMap((group) => group.items)], completions, { uncheckedMachineCount });
-    }, [app.model.item, completions, installables, machineAgents, machineFacts, runs, snapshots, thisComputer.item, thisComputer.machineId, updateScope]);
+        return buildUpdatesSummary(items, completions, { uncheckedMachineCount });
+    }, [app.model.item, completions, installables, machineAgents, machineFacts, runs, snapshots, thisComputer.item, thisComputer.machineId]);
     // Rows change far more often than what the entries show (a newer release of a tool that is
     // already behind, a re-detect with a new check time): same values → same object, for every
     // field, so the always-mounted entries re-render only when something they show changed.

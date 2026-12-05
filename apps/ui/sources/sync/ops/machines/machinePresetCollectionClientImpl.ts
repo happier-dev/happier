@@ -733,6 +733,14 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         }, size, signal);
     }
 
+    async function openCollectionPreset(raw: ManagedMachinePresetV1,
+        reader: () => Promise<ManagedMachinePresetReadCustodyV1 | null>): Promise<ManagedMachinePresetListEntryV1> {
+        const preset = await openStoredMachinePresetAtCustody(raw, reader);
+        if (preset && preset !== MACHINE_PRESET_TEAM_KEY_PENDING) return preset;
+        const { content: _content, recipients: _recipients, ...structural } = raw;
+        return { ...structural, kind: 'private_content_unavailable', ...(preset ? { reason: preset } : {}) };
+    }
+
     async function openActionOutput<T extends MachinePresetHttpActionIdV1>(actionId: T, value: MachinePresetActionOutputV1<T>,
         signal?: AbortSignal): Promise<OpenedPresetActionOutput<T> | typeof MACHINE_PRESET_TEAM_KEY_PENDING | null> {
         const readerState: { key: Promise<ManagedMachinePresetReadCustodyV1 | null> | null } = { key: null };
@@ -743,12 +751,7 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
                 return !preset || preset === MACHINE_PRESET_TEAM_KEY_PENDING ? preset : { ...value, preset } as OpenedPresetActionOutput<T>;
             }
             if (actionId === 'machines.presets.list' && value.kind === 'listed') {
-                const presets = await Promise.all(value.presets.map(async raw => {
-                    const preset = await openStoredMachinePresetAtCustody(raw, reader);
-                    if (preset && preset !== MACHINE_PRESET_TEAM_KEY_PENDING) return preset;
-                    const { content: _content, recipients: _recipients, ...structural } = raw;
-                    return { ...structural, kind: 'private_content_unavailable' as const, ...(preset ? { reason: preset } : {}) };
-                }));
+                const presets = await Promise.all(value.presets.map(raw => openCollectionPreset(raw, reader)));
                 return { ...value, presets } as OpenedPresetActionOutput<T>;
             }
             if ((actionId === 'machines.presets.create' || actionId === 'machines.presets.update'
@@ -764,7 +767,7 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
     }
 
     async function normalizedInput<T extends MachinePresetHttpActionIdV1>(actionId: T, input: MachinePresetClientInput<T>,
-        options?: MachinePresetCollectionOptions<OpenedPresetActionOutput<T>>): Promise<MachinePresetActionInputV1<T> | SealResult> {
+        options?: Pick<MachinePresetCollectionOptions<never>, 'preset' | 'signal'>): Promise<MachinePresetActionInputV1<T> | SealResult> {
         if (actionId === 'machines.presets.create') {
             const draft = input as MachinePresetCreateDraftInput;
             const writerMode = await resolveWriterMode(scope, options?.signal);
@@ -816,16 +819,18 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         return input as MachinePresetActionInputV1<T>;
     }
 
-    async function execute<T extends MachinePresetHttpActionIdV1>(actionId: T, input: MachinePresetClientInput<T>,
-        options?: MachinePresetCollectionOptions<OpenedPresetActionOutput<T>>): Promise<MachinePresetCollectionResult<OpenedPresetActionOutput<T>>> {
+    async function executeMapped<T extends MachinePresetHttpActionIdV1, Value>(actionId: T, input: MachinePresetClientInput<T>,
+        options: MachinePresetCollectionOptions<Value> | undefined,
+        open: (value: MachinePresetActionOutputV1<T>) => Promise<Value | typeof MACHINE_PRESET_TEAM_KEY_PENDING | null>,
+    ): Promise<MachinePresetCollectionResult<Value>> {
         const normalized = await normalizedInput(actionId, input, options);
         if ('kind' in normalized && normalized.kind === 'failed') return normalized;
         const parsed = MachinePresetActionInputSchemasV1[actionId].safeParse(normalized);
         if (!parsed.success) return { kind: 'failed', code: 'invalid_parameters',
             diagnosticDetail: JSON.stringify(actionInputValidationFailure(parsed.error), null, 2) };
         if (parsed.data.homeId !== homeId) return { kind: 'failed', code: 'invalid_parameters' };
-        const complete = async (value: MachinePresetActionOutputV1<T>): Promise<MachinePresetCollectionSettledResult<OpenedPresetActionOutput<T>>> => {
-            const opened = await openActionOutput(actionId, value, options?.signal);
+        const complete = async (value: MachinePresetActionOutputV1<T>): Promise<MachinePresetCollectionSettledResult<Value>> => {
+            const opened = await open(value);
             if (opened === null || opened === MACHINE_PRESET_TEAM_KEY_PENDING) {
                 return { kind: 'failed', code: opened ?? 'content_unavailable' };
             }
@@ -861,15 +866,21 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
         return await complete(output.data as MachinePresetActionOutputV1<T>);
     }
 
-    function read<T extends 'machines.presets.get' | 'machines.presets.list'>(actionId: T, input: MachinePresetClientInput<T>,
+    function execute<T extends MachinePresetHttpActionIdV1>(actionId: T, input: MachinePresetClientInput<T>,
         options?: MachinePresetCollectionOptions<OpenedPresetActionOutput<T>>) {
+        return executeMapped(actionId, input, options, value => openActionOutput(actionId, value, options?.signal));
+    }
+
+    function readMapped<T extends 'machines.presets.get' | 'machines.presets.list', Value>(actionId: T, input: MachinePresetClientInput<T>,
+        options: MachinePresetCollectionOptions<Value> | undefined,
+        open: (value: MachinePresetActionOutputV1<T>) => Promise<Value | typeof MACHINE_PRESET_TEAM_KEY_PENDING | null>) {
         let awaitingApproval = false;
-        return awaitActionApprovalResult<OpenedPresetActionOutput<T>, MachinePresetCollectionSettledResult<OpenedPresetActionOutput<T>>>({
+        return awaitActionApprovalResult<Value, MachinePresetCollectionSettledResult<Value>>({
             execute: async callbacks => {
-                const result = await execute(actionId, input, { ...options, ...callbacks, onApprovalPending: approval => {
+                const result = await executeMapped(actionId, input, { ...options, ...callbacks, onApprovalPending: approval => {
                     awaitingApproval = true;
                     options?.onApprovalPending?.(approval);
-                } });
+                } }, open);
                 return result.kind === 'approval_pending' ? { approvalPending: true } : result;
             },
             succeeded: value => ({ kind: 'succeeded', value }),
@@ -878,6 +889,39 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
             }),
             aborted: () => ({ kind: 'failed', code: 'aborted' }), ...(options?.signal ? { signal: options.signal } : {}),
         }).finally(() => { if (awaitingApproval) options?.onApprovalSettled?.(); });
+    }
+
+    function read<T extends 'machines.presets.get' | 'machines.presets.list'>(actionId: T, input: MachinePresetClientInput<T>,
+        options?: MachinePresetCollectionOptions<OpenedPresetActionOutput<T>>) {
+        return readMapped(actionId, input, options, value => openActionOutput(actionId, value, options?.signal));
+    }
+
+    async function listConfigured(ids: readonly string[], options?: Pick<MachinePresetCollectionOptions<never>, 'signal' | 'onApprovalPending' | 'onApprovalSettled'>)
+        : Promise<MachinePresetCollectionSettledResult<readonly ManagedMachinePresetListEntryV1[]>> {
+        let custody: Promise<ManagedMachinePresetReadCustodyV1 | null> | undefined;
+        const reader = () => custody ??= captureManagedMachinePresetReadCustodyV1(scope, options?.signal);
+        let pendingApprovals = 0;
+        const rows = await Promise.all(ids.map(id => readMapped('machines.presets.get', { homeId, id }, {
+            signal: options?.signal,
+            onApprovalPending: approval => { pendingApprovals++; options?.onApprovalPending?.(approval); },
+            onApprovalSettled: () => { if (--pendingApprovals === 0) options?.onApprovalSettled?.(); },
+        }, async value => {
+            if (value.kind === 'refused') return value;
+            if (value.preset.homeId !== homeId || value.preset.id !== id) return null;
+            return { kind: 'found' as const, preset: await openCollectionPreset(value.preset, reader) };
+        }).catch(() => ({ kind: 'failed' as const, code: 'request_failed' }))));
+        await (await custody)?.dispose();
+        const found: ManagedMachinePresetListEntryV1[] = [];
+        for (const row of rows) {
+            if (row.kind === 'failed') {
+                if (row.code !== 'preset_not_found') return row;
+            } else if (row.value.kind === 'found') {
+                found.push(row.value.preset);
+            } else if (row.value.code !== 'preset_not_found') {
+                return { kind: 'failed', code: row.value.code };
+            }
+        }
+        return { kind: 'succeeded', value: found };
     }
 
     async function listPage(options?: MachinePresetListPageOptions) {
@@ -977,6 +1021,6 @@ export function createMachinePresetCollectionClient(scope: ServerAccountScope, h
             { kind: 'failed', code: merged.errorCode });
     }
 
-    return Object.freeze({ execute, read, listPage, list, detail, capture, saveDraft,
+    return Object.freeze({ execute, read, listPage, list, listConfigured, detail, capture, saveDraft,
         prepareLaunchNameOverride, prepareAcquireOverride, prepareSetupOverride, prepareResizeOverride });
 }

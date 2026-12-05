@@ -57,6 +57,82 @@ const resource = ManagedMachinePublicFullV1Schema.parse({ id: 'resource', homeId
     retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false, archivedAt: 0 });
 
 describe('preset collection and history through Actions', () => {
+    it('opens only the configured Isolation preset and still browses the complete library on demand', async () => {
+        const serverId = await addPresetHome({ name: 'History', serverUrl: 'https://history.example',
+            serverIdentityId: 'srv_history', accountId: 'owner', currentAccount: true });
+        const rows = Array.from({ length: 100 }, (_, index) => createPlainManagedMachinePresetFixture({ ...preset, id: `preset-${index}` }));
+        const selected = rows[47]!;
+        let current: typeof selected | null = selected;
+        harness.answer(serverId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: rows } });
+        harness.answer(serverId, '/v1/machines/presets/get', { select: input => ({ body: current && (input as { id: string }).id === selected.id
+            ? { kind: 'found', preset: current } : { kind: 'refused', code: 'preset_not_found' } }) });
+        const { useMachineIsolationPresets } = await import('@/components/machines/security/isolation/useMachineIsolationSummary');
+        const directly = { kind: 'directly' } as const;
+        const policy = { configuredSandboxes: { sandbox: { presetId: selected.id, provisioner: preset.launch.provider } },
+            workKinds: { sessions: directly, botsChannels: directly, automationsWorkflows: directly } };
+        const isolation = await renderHook(() => useMachineIsolationPresets(serverId, policy));
+        await waitForHomeGovernance(() => expect(isolation.getCurrent().byEntry.get('sandbox')?.name).toBe(preset.name));
+        expect(isolation.getCurrent().byEntry.get('sandbox')?.archivedAt).toBe(0);
+        expect(harness.requestsFor('/v1/machines/presets/get').map(request => request.input)).toEqual([
+            { homeId: preset.homeId, id: selected.id },
+        ]);
+        expect(harness.requestsFor('/v1/machines/presets/list')).toHaveLength(0);
+        expect(harness.requestsFor('/v1/machines/presets/recipient-census')).toHaveLength(0);
+
+        current = createPlainManagedMachinePresetFixture({ ...preset, id: selected.id, revision: 4, name: 'Renamed sandbox' });
+        await act(async () => isolation.getCurrent().refresh());
+        await waitForHomeGovernance(() => expect(isolation.getCurrent().byEntry.get('sandbox')?.name).toBe('Renamed sandbox'));
+        current = null;
+        await act(async () => publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1],
+            { feedPageConsumed: true, changeKinds: ['account'] }));
+        await waitForHomeGovernance(() => expect(isolation.getCurrent().byEntry.has('sandbox')).toBe(false));
+        expect(isolation.getCurrent().settled).toBe(true);
+
+        const browse = await renderHook(() => useMachinePresets([serverId]));
+        await waitForHomeGovernance(() => expect(browse.getCurrent().presetsByServerId[serverId]).toHaveLength(100));
+        const getCount = harness.requestsFor('/v1/machines/presets/get').length;
+        const fromBrowse = await renderHook(() => useMachineIsolationPresets(serverId, {
+            ...policy, configuredSandboxes: { sandbox: { ...policy.configuredSandboxes.sandbox, presetId: rows[81]!.id } },
+        }));
+        await waitForHomeGovernance(() => expect(fromBrowse.getCurrent().byEntry.get('sandbox')?.id).toBe(rows[81]!.id));
+        expect(harness.requestsFor('/v1/machines/presets/get')).toHaveLength(getCount);
+        expect(harness.requestsFor('/v1/machines/presets/list')).toHaveLength(1);
+    });
+
+    it('keeps locked structure and never repairs recipient envelopes for configured content', async () => {
+        const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
+        const { sealManagedMachinePresetContentV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+        const { computeContentPublicKeyFingerprint } = await import('@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint');
+        const credentials = (accountId: string, seed: number) => ({ token: createAccountTokenForTests(accountId, { currentAccount: true }),
+            secret: encodeBase64(new Uint8Array(32).fill(seed), 'base64url') });
+        const ownerCredentials = credentials('owner', 24);
+        const serverId = await addPresetHome({ name: 'History', serverUrl: 'https://history.example', serverIdentityId: preset.homeId,
+            accountId: 'owner', currentAccount: true, accountEncryptionMode: 'e2ee', credentials: ownerCredentials });
+        const make = async (id: string, recipientId: string, recipientCredentials: ReturnType<typeof credentials>) => {
+            const { contentDataKey } = await createEncryptionFromAuthCredentials(recipientCredentials);
+            const sealed = sealManagedMachinePresetContentV1({ presetId: id, mode: 'e2ee',
+                content: { v: 1, name: preset.name, launch: preset.launch }, recipientCensus: [{
+                    account: { kind: 'account', accountId: recipientId, name: null, firstName: null, lastName: null, username: null, avatarUrl: null },
+                    readiness: { status: 'available', contentPublicKey: encodeBase64(contentDataKey, 'base64'),
+                        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentDataKey) }, envelopeStatus: 'missing',
+                }], randomBytes: length => new Uint8Array(length).fill(23) });
+            return { id, homeId: preset.homeId, revision: preset.revision, owner: { kind: 'team', teamId: 'team' },
+                contentEncryptionMode: 'e2ee', controller: preset.controller, ...sealed };
+        };
+        const [opened, locked] = await Promise.all([
+            make('opened', 'owner', ownerCredentials), make('locked', 'teammate', credentials('teammate', 37)),
+        ]);
+        harness.answer(serverId, '/v1/machines/presets/get', { select: input => ({ body: { kind: 'found',
+            preset: (input as { id: string }).id === opened.id ? opened : locked } }) });
+        const configured = await renderHook(() => useMachinePresets([serverId], undefined, { presetIds: [opened.id, locked.id] }));
+        await waitForHomeGovernance(() => expect(configured.getCurrent().presetsByServerId[serverId]).toEqual([
+            expect.objectContaining({ id: opened.id, name: preset.name }),
+            expect.objectContaining({ id: locked.id, kind: 'private_content_unavailable' }),
+        ]));
+        expect(configured.getCurrent().presetsByServerId[serverId]?.[1]).not.toHaveProperty('content');
+        expect(harness.requestsFor('/v1/machines/presets/recipient-census')).toHaveLength(0);
+    });
+
     it('keeps selected-Team preset lists separate from the Account collection through every page', async () => {
         const serverId = await addPresetHome({ name: 'History', serverUrl: 'https://history.example',
             serverIdentityId: 'srv_history', accountId: 'owner', currentAccount: true });
@@ -362,9 +438,12 @@ describe('preset collection and history through Actions', () => {
         const { useMachinesSettingsViewModel } = await import('../machinesSettingsViewModel');
         const { recordMachineRequestSucceeded, recordMachineRequestFailed, readMachineRequestReachabilityRevision } =
             await import('@/sync/domains/machines/reachability/machineReachability');
+        const names = vi.spyOn(await import('@/utils/sessions/machineDisplayNames'), 'getMachineDisplayName');
         let machine = createMachineFixture({ id: 'controller', activeAt: Date.now() });
-        storage.setState({ profileScope: { serverId: 'srv_history', accountId: 'owner' }, machines: { [machine.id]: machine },
-            machineListByServerId: { srv_history: [machine] }, machineListStatusByServerId: { srv_history: 'idle' } });
+        const machines = [machine, ...Array.from({ length: 99 }, (_, index) => createMachineFixture({ id: `fleet-${index}` }))];
+        storage.setState({ profileScope: { serverId: 'srv_history', accountId: 'owner' },
+            machines: Object.fromEntries(machines.map(row => [row.id, row])),
+            machineListByServerId: { srv_history: machines }, machineListStatusByServerId: { srv_history: 'idle' } });
         let presented = true;
         let renders = 0;
         const wrapper = ({ children }: React.PropsWithChildren) => React.createElement(
@@ -372,7 +451,8 @@ describe('preset collection and history through Actions', () => {
         const hook = await renderHook(() => { renders += 1; return useMachinesSettingsViewModel(); }, { wrapper });
         try {
             await waitForHomeGovernance(() => expect(hook.getCurrent().managedInventory.loading).toBe(false));
-            expect(hook.getCurrent().machineRows).toHaveLength(1);
+            expect(hook.getCurrent().visibleMachineGroups[0]?.machines).toHaveLength(100);
+            expect.soft(names).toHaveBeenCalledTimes(0);
             presented = false;
             await hook.rerender();
             const hidden = hook.getCurrent();
@@ -395,7 +475,9 @@ describe('preset collection and history through Actions', () => {
             expect(readMachineRequestReachabilityRevision()).toBeGreaterThan(beforeReachability);
             presented = true;
             await hook.rerender();
-            expect(hook.getCurrent().machineRows[0]?.title).toBe('Current machine 5');
+            expect(hook.getCurrent().visibleMachineGroups[0]?.machines.find(row => row.id === machine.id)?.metadata?.displayName)
+                .toBe('Current machine 5');
+            expect.soft(names).toHaveBeenCalledTimes(0);
             const afterRestore = renders;
             const restoredReachability = readMachineRequestReachabilityRevision();
             await act(async () => {
@@ -408,8 +490,8 @@ describe('preset collection and history through Actions', () => {
             await hook.rerender();
             await act(async () => storage.setState({ profileScope: null, machines: {}, machineListByServerId: {} }));
             expect(hook.getCurrent().allMachines).toEqual([]);
-            expect(hook.getCurrent().machineRows).toEqual([]);
-        } finally { await hook.unmount(); }
+            expect(hook.getCurrent().visibleMachineGroups.every(group => group.machines.length === 0)).toBe(true);
+        } finally { await hook.unmount(); names.mockRestore(); }
     });
 
     it('parks retained Machine settings inventory reads and refreshes current resources on presentation', async () => {

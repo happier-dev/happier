@@ -5,7 +5,7 @@ import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurfac
 import type { MachinePageTabEntry } from './machinePageTabs';
 import { machinePageTabEntryKey } from './machinePageTabQuery';
 import type { MachinePageTabBodyProps, MachinePageTabParams } from './machinePageTabQuery';
-import { useMachinePageOnline } from './useMachinePageTarget';
+import { useMachinePageOnline } from './machinePagePresence';
 
 type TabBodyBase = Omit<MachinePageTabBodyProps, 'params' | 'barAccessoryShown' | 'online'>;
 
@@ -32,7 +32,7 @@ export function MachinePageTabBodies(props: Readonly<{
     scrollOwned?: boolean;
 }>) {
     const { entry: activeEntry, params: activeParams } = props.active;
-    const online = useMachinePageOnline(props.body.serverId, props.body.machineId);
+    const online = useMachinePageOnline();
     // The params each opened tab was last shown with, for this machine only.
     const scope = `${props.body.serverId}\u0000${props.body.machineId}`;
     const retained = React.useRef<{ scope: string; params: Map<string, MachinePageTabParams> }>({ scope, params: new Map() });

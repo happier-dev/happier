@@ -12,6 +12,7 @@ import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creat
 
 import { AgentInputSelectionListPopover } from '@/components/sessions/agentInput/components/AgentInputSelectionListPopover';
 import { SessionPlacementChips, useSessionPlacementPopovers, type SessionPlacementChipsHandle, type SessionPlacementChipTrigger, type SessionPlacementChoiceProps } from '@/components/sessions/new/placement/SessionPlacementChips';
+import type { ConfiguredSandboxSelection } from '@/components/sessions/new/placement/configuredSandboxMachineChoices';
 import type { AgentInputContentPopoverRenderArgs } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
 import { useCheckoutSelectionPicker } from '@/components/sessions/new/hooks/screenModel/useCheckoutSelectionPicker';
@@ -410,6 +411,8 @@ type WorkflowWhereInput = Readonly<{
     onChange?: (target: WorkflowAuthoringTarget) => void;
 }>;
 
+const WORKFLOW_ISOLATION_WORK_KIND = 'automationsWorkflows';
+
 /**
  * The workflow rules New Session's Machine and folder pickers don't have: a Machine's starting folder
  * from the shared default-directory policy (a shared Machine's requester folder included), the Account's
@@ -457,8 +460,18 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
             workspaceRefs,
         }));
     }, [canChooseMachine, machines, onChange, readOwnStatus, resolveRecentPathsForMachine, serverId, target, workspaceRefs]);
-    const presetPlacement = target !== null && isWorkflowProjectTarget(target) && target.sessionPlacement?.kind === 'preset'
-        ? target.sessionPlacement : null;
+    const placement = target !== null && isWorkflowProjectTarget(target) ? target.sessionPlacement : undefined;
+    const presetPlacement = placement?.kind === 'preset' ? placement : null;
+    const sandboxPlacement = placement?.kind === 'machine' && placement.configuredSandbox ? placement : undefined;
+    const selectConfiguredSandbox = React.useCallback((configuredSandbox: ConfiguredSandboxSelection | undefined) => {
+        if (!onChange || !target || !serverId) return;
+        onChange(setWorkflowProjectSessionPlacement(target, configuredSandbox ? {
+            ...sandboxPlacement,
+            kind: 'machine',
+            target: { machineId: target.machineId, serverId },
+            configuredSandbox,
+        } : undefined, serverId));
+    }, [onChange, sandboxPlacement, serverId, target]);
     const selectManagedMachine = React.useCallback((draft: ManagedMachineSelectionDraft) => {
         // Only a saved preset is a placement a workflow can keep; a one-off machine belongs to one Session.
         if (!onChange || target === null || draft.selection.kind !== 'preset') return;
@@ -484,13 +497,16 @@ function useWorkflowWhereChoices(props: WorkflowWhereInput) {
         path: target !== null && isWorkflowProjectTarget(target) ? target.directory : '',
         ...(canChooseMachine ? { ...(machines ? { machines } : {}), onSelectMachine: (selected: Machine) => { void selectMachine(selected); },
             // New Session's preset offers and use callback (J6): a workflow saves the chosen preset as its placement.
-            managedPlacementPreset: presetPlacement, onSelectManagedMachine: selectManagedMachine } : {}),
+            managedPlacementPreset: presetPlacement, onSelectManagedMachine: selectManagedMachine,
+            ...(serverId && target && isWorkflowProjectTarget(target) ? { configuredSandboxChoice: {
+                workKind: WORKFLOW_ISOLATION_WORK_KIND, selected: sandboxPlacement?.configuredSandbox, onSelect: selectConfiguredSandbox,
+            } } : {}) } : {}),
         onSelectPath: selectPath,
     };
-    // A saved cloud preset carries this workflow's Project files choice with it (P2 07), as New Session's line edits it.
-    const projectFiles = presetPlacement && onChange ? {
-        source: presetPlacement.projectFilesSource,
-        override: presetPlacement.projectFiles,
+    const filesPlacement = presetPlacement ?? sandboxPlacement;
+    const projectFiles = filesPlacement && onChange ? {
+        source: filesPlacement.projectFilesSource,
+        override: filesPlacement.projectFiles,
         onChange: (value: SessionProjectFilesV1 | undefined) => {
             const current = latest.current.target;
             if (current !== null) latest.current.onChange?.(setWorkflowProjectFiles(current, value));
@@ -550,8 +566,7 @@ function WorkflowWhereChips(props: WorkflowWhereInput & Readonly<{
             {...(props.title === undefined ? {} : { title: props.title })}
             {...(props.subtitle === undefined ? {} : { subtitle: props.subtitle })}
             {...(props.rowTestID === undefined ? {} : { rowTestID: props.rowTestID })}
-            // A workflow's Sessions follow the Machine's row for workflows and automations (J6); no one-time override.
-            isolationWorkKind="automationsWorkflows"
+            isolationWorkKind={WORKFLOW_ISOLATION_WORK_KIND}
             {...(projectFiles ? { projectFiles } : {})}
             {...(props.renderRow === undefined ? {} : { renderFieldRow: props.renderRow })}
             {...(props.renderChip === undefined ? {} : { renderChip: props.renderChip })}

@@ -16,12 +16,16 @@ export type MachineIsolationEntryPresentation = Readonly<{
     supportsAgentNativeSandbox: boolean | null;
 }>;
 
+/** A new Sandbox choice keeps this kind of work's lifecycle, or starts fresh when it ran directly. */
+export function resolveMachineIsolationSandboxLifecycle(choice: MachineIsolationWorkChoiceV1): MachineIsolationLifecycle {
+    return choice.kind === 'sandbox' ? choice.lifecycle : 'fresh';
+}
+
 /** Where one kind of work runs: Directly (`null`) or a configured sandbox, keeping that kind's lifecycle when it had one. */
 export function withMachineIsolationWorkTarget(policy: MachineIsolationPolicyV1, kind: MachineIsolationWorkKind,
     configuredSandboxId: string | null): MachineIsolationPolicyV1 {
-    const current = policy.workKinds[kind];
     const choice: MachineIsolationWorkChoiceV1 = configuredSandboxId === null ? { kind: 'directly' }
-        : { kind: 'sandbox', configuredSandboxId, lifecycle: current.kind === 'sandbox' ? current.lifecycle : 'fresh' };
+        : { kind: 'sandbox', configuredSandboxId, lifecycle: resolveMachineIsolationSandboxLifecycle(policy.workKinds[kind]) };
     return { ...policy, workKinds: { ...policy.workKinds, [kind]: choice } };
 }
 

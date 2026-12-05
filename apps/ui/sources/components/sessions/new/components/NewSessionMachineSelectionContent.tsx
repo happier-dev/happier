@@ -103,8 +103,8 @@ export type NewSessionMachineSelectionContentProps<TMachine extends MachineDispl
      */
     defaultOption?: MachineSelectionDefaultOption;
     leadingOptions?: Readonly<{
-        options: readonly Readonly<{ id: string; label: string; testID: string; onSelect: () => void }>[];
-        selectedId: string;
+        options: readonly Readonly<{ id: string; label: string; subtitle?: string; testID: string; onSelect: () => void }>[];
+        selectedId: string | undefined;
     }>;
     /** The work a Session started from this list is; each reachable row then says what it does there (lab scene 2). */
     isolationWorkKind?: MachineIsolationWorkKind;

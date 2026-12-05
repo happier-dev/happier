@@ -17,10 +17,15 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).creat
 const { ModalProvider } = await import('@/modal');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { MachinePageHeader } = await import('./MachinePageHeader');
+const { MachinePagePresenceProvider } = await import('./machinePagePresence');
 const { MachineWorkingCountsProvider } = await import('../work/machineWorkingCounts');
 
 function HeaderWithWorkingCounts(props: React.ComponentProps<typeof MachinePageHeader>) {
-    return <MachineWorkingCountsProvider><MachinePageHeader {...props} /></MachineWorkingCountsProvider>;
+    return <MachineWorkingCountsProvider>
+        <MachinePagePresenceProvider serverId={props.target.serverId} machineId={props.target.machineId}>
+            <MachinePageHeader {...props} />
+        </MachinePagePresenceProvider>
+    </MachineWorkingCountsProvider>;
 }
 const { MachineDetailsSection } = await import('../details/MachineDetailsSection');
 const { MachineWindowsLaunchSection } = await import('../windows/MachineWindowsLaunchSection');

@@ -10,7 +10,6 @@ import {
     useMachineListStatusByServerId,
 } from '@/sync/domains/state/storage';
 import { useHomeViewSelectionSettings } from '@/hooks/server/useHomeViewSelectionSettings';
-import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useManagedMachineInventory } from './managed/useManagedMachineInventory';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
@@ -20,7 +19,6 @@ export type MachinesSettingsViewModel = {
     hasMachines: boolean;
     isLoadingMachines: boolean;
     managedFirstAnswerPending: boolean;
-    machineRows: { id: string; title: string; subtitle: string | undefined; serverId: string }[];
     showMachinesGroupedByServer: boolean;
     visibleMachineGroups: ReturnType<typeof useActiveSelectionMachineGroups>['visibleMachineGroups'];
     managedByServerId: ReturnType<typeof useManagedMachineInventory>['machinesByServerId'];
@@ -89,24 +87,12 @@ export function useMachinesSettingsViewModel(): MachinesSettingsViewModel {
 
     const managedFirstAnswerPending = managedInventory.firstAnswerPending;
 
-    const machineRows = React.useMemo(() => {
-        return visibleMachineGroups.flatMap((group) =>
-            group.machines.map((machine) => ({
-                id: machine.id,
-                title: getMachineDisplayName(machine) ?? machine.id,
-                subtitle: machine.metadata?.host,
-                serverId: group.serverId,
-            })),
-        );
-    }, [visibleMachineGroups]);
-
     return {
         activeServerId,
         allMachines,
         hasMachines: inventory.hasAnyVisibleMachines || Object.values(managedByServerId).some(rows => rows.length > 0),
         isLoadingMachines,
         managedFirstAnswerPending,
-        machineRows,
         showMachinesGroupedByServer,
         visibleMachineGroups,
         managedByServerId,

@@ -18,9 +18,9 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
-import { invalidateMachinePresets, isMachinePresetAccessLost, readMachinePresetCountSnapshot, readMachinePresetsSnapshot, retainMachinePresets, subscribeMachinePresets, type MachinePresetQueryState } from '@/sync/engine/machines/machinePresetsResource';
+import { invalidateMachinePresets, isMachinePresetAccessLost, readMachinePresetCountSnapshot, readMachinePresetsSnapshot, retainMachinePresets, subscribeMachinePresets, type MachinePresetQueryState, type MachinePresetResourceFilter } from '@/sync/engine/machines/machinePresetsResource';
 export { isMachinePresetAccessLost, type MachinePresetQueryState } from '@/sync/engine/machines/machinePresetsResource';
-import { createMachinePresetCollectionClient, type MachinePresetHistoryData, type MachinePresetCollectionResult, type MachinePresetCollectionSettledResult, type MachinePresetCollectionOptions, type MachinePresetCollectionFilter } from './machinePresetCollectionClient';
+import { createMachinePresetCollectionClient, type MachinePresetHistoryData, type MachinePresetCollectionResult, type MachinePresetCollectionSettledResult, type MachinePresetCollectionOptions } from './machinePresetCollectionClient';
 import { buildManagedPresetHistory } from './managedPresetHistory';
 import type { createManagedProvisionerClient } from './managedProvisionerClient';
 import { createManagedConfiguratorDraft, refreshManagedConfiguratorProvisioner, beginManagedConfiguratorRead, settleManagedConfiguratorRead, managedConfiguratorFacts, managedConfiguratorOptionsSelectors, type ManagedConfiguratorDraft } from './managedConfiguratorModel';
@@ -379,8 +379,10 @@ export function useMachinePresetConfiguration(input: Readonly<{
 
 /** Every collection surface projects the one Account-owned machines-sync resource. */
 export function useMachinePresets(serverIds: readonly string[], onApprovalPending?: (approval: ActionApprovalRegistration, serverId: string) => void,
-    filter?: MachinePresetCollectionFilter & Readonly<{ demandContent?: boolean }>) {
+    filter?: MachinePresetResourceFilter & Readonly<{ demandContent?: boolean }>) {
     const sharedWithTeamId = filter?.sharedWithTeamId;
+    const presetIdsKey = filter?.presetIds === undefined ? undefined : JSON.stringify(filter.presetIds);
+    const presetIds = React.useMemo(() => presetIdsKey === undefined ? undefined : JSON.parse(presetIdsKey) as string[], [presetIdsKey]);
     const demandContent = filter?.demandContent !== false;
     const presented = useLayoutPresentationActive();
     const accountScopes = useServerCredentialAccountScopeStates(serverIds);
@@ -400,12 +402,12 @@ export function useMachinePresets(serverIds: readonly string[], onApprovalPendin
             else if (resolution && resolution.kind !== 'bound' && resolution.kind !== 'resolving') {
                 entry = { value: null, loading: false, error: resolution.kind };
             } else entry = readMachinePresetsSnapshot(serverId, homeId,
-                resolution?.kind === 'bound' ? resolution.scope.accountId : undefined, { sharedWithTeamId });
+                resolution?.kind === 'bound' ? resolution.scope.accountId : undefined, { sharedWithTeamId, presetIds });
             next[serverId] = retainShallow(snapshots.current[serverId], entry);
         }
         snapshots.current = retainShallow(snapshots.current, next);
         return snapshots.current;
-    }, [requestedIds, accountScopes, sharedWithTeamId]);
+    }, [requestedIds, accountScopes, sharedWithTeamId, presetIds]);
     const subscribe = React.useCallback((notify: () => void) => presented
         ? subscribeMachinePresets(requestedIds, notify) : () => {}, [presented, requestedIds]);
     const statesByServerId = React.useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
@@ -415,11 +417,11 @@ export function useMachinePresets(serverIds: readonly string[], onApprovalPendin
         for (const [serverId, scope] of accountScopes) {
             const homeId = getServerProfileById(serverId)?.serverIdentityId;
             if (scope.binding?.isCurrent() && homeId) {
-                releases.push(retainMachinePresets(scope.binding, homeId, approval => approvalRef.current?.(approval, serverId), { sharedWithTeamId }));
+                releases.push(retainMachinePresets(scope.binding, homeId, approval => approvalRef.current?.(approval, serverId), { sharedWithTeamId, presetIds }));
             }
         }
         return () => { for (const release of releases) release(); };
-    }, [presented, demandContent, accountScopes, sharedWithTeamId]);
+    }, [presented, demandContent, accountScopes, sharedWithTeamId, presetIds]);
     const refresh = React.useCallback(() => {
         for (const serverId of requestedIds) invalidateMachinePresets(serverId);
     }, [requestedIds]);

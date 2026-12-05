@@ -6,7 +6,7 @@ import { installApprovalCommonModuleMocks } from '@/components/approvals/approva
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createManagedControllerMachineFixture as createControllerMachineFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import { clearPluginAccountAvailabilityProjection, replacePluginAccountAvailabilityProjection } from '@/sync/domains/plugins/availability/projection';
@@ -28,6 +28,43 @@ afterEach(async () => {
 });
 
 describe('Managed controller scope', () => {
+  it('does not rescan 100 controller candidates on an unrelated rename and retains selectable alternatives', async () => {
+    const accountId = 'owner';
+    const serverId = await harness.addHome({ name: 'Build', serverUrl: 'https://candidate-census.example',
+      serverIdentityId: 'srv_candidate_census', accountId, currentAccount: true });
+    const { storage } = await import('@/sync/domains/state/storage');
+    const machines = Array.from({ length: 100 }, (_, index) => createControllerMachineFixture({
+      id: `census-${index}`, installationId: `installed-${index}`, activeAt: Date.now(),
+    }));
+    await publishMachineInventoryForTest({ serverId, accountId }, machines);
+    const preferred = { machineId: machines[0]!.id, installationId: machines[0]!.installationId! };
+    const hook = await renderHook(() => useManagedControllerScope({ serverId, preferred, observeThisComputer: false, testIDPrefix: 'census' }));
+    try {
+      await waitForHomeGovernance(() => expect(hook.getCurrent().selection?.pickerRows).toHaveLength(100));
+      const baselineRows = hook.getCurrent().selection!.pickerRows;
+      const filter = Array.prototype.filter;
+      let candidateVisits = 0;
+      const observe = vi.spyOn(Array.prototype, 'filter').mockImplementation(function (this: unknown[], predicate, thisArg) {
+        if (this.length > 1 && (predicate.name === 'isManagedControllerCandidate' || predicate.name === 'isMachineVisibleForSelection')
+          && (this[0] as { id?: string } | undefined)?.id?.startsWith('census-')) candidateVisits += this.length;
+        return filter.call(this, predicate, thisArg);
+      });
+      try {
+        await act(async () => storage.getState().applyMachines([{ ...machines[1]!,
+          metadata: createMachineMetadataFixture({ host: 'Renamed alternative' }) }], false, { sourceServerId: serverId, sourceAccountId: accountId }));
+        expect(candidateVisits).toBe(0);
+        expect(hook.getCurrent().selection?.pickerRows).toBe(baselineRows);
+      } finally { observe.mockRestore(); }
+      const alternative = hook.getCurrent().selection?.pickerRows.find(row => row.candidate.target.machineId === 'census-1')?.candidate.target;
+      expect(alternative).toBeDefined();
+      await act(async () => hook.getCurrent().selection?.selectTarget(alternative!));
+      expect(hook.getCurrent().controller?.machineId).toBe('census-1');
+      await act(async () => storage.getState().applyMachines([{ ...machines[2]!, revokedAt: Date.now() }], false,
+        { sourceServerId: serverId, sourceAccountId: accountId }));
+      await waitForHomeGovernance(() => expect(hook.getCurrent().selection?.pickerRows).toHaveLength(99));
+    } finally { await hook.unmount(); }
+  });
+
   it('keeps an online controller eligible when a package publishes only its presentation manifest', async () => {
     const serverIdentityId = 'srv_build';
     const accountId = 'owner';

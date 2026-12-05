@@ -19,6 +19,9 @@ import { refreshMachineUpdateFacts } from './machineUpdateRuns';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { prefetchMachineCapabilities } from '@/hooks/server/useMachineCapabilitiesCache';
+import * as fleet from '@/sync/domains/machines/administration/fleetUnion';
+import * as activity from '@/sync/domains/machines/machineActivity';
+import { readMachineOnlineGraceMsFromEnv } from '@/utils/sessions/machineUtils';
 
 afterEach(() => boundary.rpc.mockReset());
 
@@ -32,8 +35,8 @@ describe('Updates cold fleet capability demand', () => {
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         let machine = createMachineFixture({ id: 'capversion-global', active: true, activeAt: Date.now(),
             metadata: { ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: ['codex'] } } });
-        storage.setState({ profileScope: { serverId, accountId }, machines: { [machine.id]: machine },
-            machineListByServerId: { [serverId]: [machine] } });
+        storage.setState({ profileScope: { serverId, accountId } });
+        storage.getState().applyMachines([machine], true, { sourceServerId: serverId, sourceAccountId: accountId });
         let installedVersion = '1.0.0';
         boundary.rpc.mockImplementation(async ({ payload }: { payload: CapabilitiesDetectRequest }): Promise<CapabilitiesDetectResponse> => ({
             protocolVersion: 1,
@@ -104,16 +107,22 @@ describe('Updates cold fleet capability demand', () => {
 
     it('does not commit the mounted background runtime for unrelated Machine details', async () => {
         const previous = storage.getState();
+        const previousApplied = getAppliedActiveServerSnapshot();
+        const previousAvailability = isAppliedActiveServerRuntimeAvailable();
         const serverId = getActiveServerSnapshot().serverId;
+        const accountId = 'updates-membership';
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         let machine = createMachineFixture({ id: 'updates-membership', activeAt: Date.now() });
-        const publish = () => storage.setState({ profileScope: null,
-            machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
+        storage.setState({ profileScope: { serverId, accountId } });
+        const publish = () => storage.getState().applyMachines([machine], true, { sourceServerId: serverId, sourceAccountId: accountId });
+        boundary.rpc.mockResolvedValue({ protocolVersion: 1, results: {} });
         let commits = 0;
         publish();
         const screen = await renderScreen(<React.Profiler id="update-facts" onRender={() => { commits++; }}>
             <UpdateFactsBackgroundRuntime enabled />
         </React.Profiler>);
         try {
+            expect(boundary.rpc).toHaveBeenCalledTimes(1);
             const before = commits;
             for (let tick = 1; tick <= 5; tick++) {
                 machine = { ...machine, daemonStateVersion: tick, updatedAt: machine.updatedAt + 1 };
@@ -123,12 +132,16 @@ describe('Updates cold fleet capability demand', () => {
         } finally {
             await screen.unmount();
             storage.setState(previous, true);
+            publishAppliedActiveServerSnapshot(previousApplied, previousAvailability);
         }
     });
 
     it('preserves each pending machine probe while other machines arrive or leave', async () => {
         const previous = storage.getState();
+        const previousApplied = getAppliedActiveServerSnapshot();
+        const previousAvailability = isAppliedActiveServerRuntimeAvailable();
         const serverId = getActiveServerSnapshot().serverId;
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
         const reply = createDeferred<unknown>();
         const signals: AbortSignal[] = [];
         boundary.rpc.mockImplementation(({ signal }: { signal: AbortSignal }) => {
@@ -138,11 +151,9 @@ describe('Updates cold fleet capability demand', () => {
         const machines = ['perf8-first', 'perf8-second', 'perf8-third'].map(id => createMachineFixture({
             id, active: true, activeAt: Date.now(),
         }));
-        const publish = (rows: typeof machines) => storage.setState({
-            profileScope: { serverId, accountId: 'perf8' },
-            machines: Object.fromEntries(rows.map(machine => [machine.id, machine])),
-            machineListByServerId: { [serverId]: rows },
-        });
+        const accountId = 'perf8';
+        storage.setState({ profileScope: { serverId, accountId } });
+        const publish = (rows: typeof machines) => storage.getState().applyMachines(rows, true, { sourceServerId: serverId, sourceAccountId: accountId });
         let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
         try {
             publish(machines.slice(0, 1));
@@ -167,6 +178,73 @@ describe('Updates cold fleet capability demand', () => {
             reply.resolve({ protocolVersion: 1, results: {} });
             await screen?.unmount();
             storage.setState(previous);
+            publishAppliedActiveServerSnapshot(previousApplied, previousAvailability);
+        }
+    });
+
+    it('only starts a probe for an eligible arrival, and releases it on expiry, in a steady 100-Machine Home', async () => {
+        const previous = storage.getState();
+        const previousApplied = getAppliedActiveServerSnapshot();
+        const previousAvailability = isAppliedActiveServerRuntimeAvailable();
+        const serverId = getActiveServerSnapshot().serverId;
+        const accountId = 'presence-background';
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        const base = Date.now();
+        const machines = Array.from({ length: 100 }, (_, index) => createMachineFixture({
+            id: `presence-background-${index}`, active: true, activeAt: base, presenceProtocolVersion: 1,
+        }));
+        const arrival = createMachineFixture({ id: 'presence-background-arrival', active: true, activeAt: base });
+        const reply = createDeferred<unknown>();
+        const pending = new Map<string, AbortSignal>();
+        boundary.rpc.mockImplementation(({ machineId, signal }: { machineId: string; signal: AbortSignal }) => {
+            pending.set(machineId, signal);
+            return reply.promise;
+        });
+        storage.setState({ profileScope: { serverId, accountId } });
+        const source = { sourceServerId: serverId, sourceAccountId: accountId };
+        storage.getState().applyMachines(machines, true, source);
+        const subscribe = vi.spyOn(activity, 'subscribeMachineActivity');
+        const screen = await renderScreen(<UpdateFactsBackgroundRuntime enabled={false} />);
+        const classify = vi.spyOn(fleet, 'isMachineSelectableForFleet');
+        try {
+            expect(subscribe).not.toHaveBeenCalled();
+            expect(boundary.rpc).not.toHaveBeenCalled();
+            await screen.update(<UpdateFactsBackgroundRuntime enabled />);
+            classify.mockClear();
+            expect(pending.size).toBe(100);
+            const sort = vi.spyOn(Array.prototype, 'sort');
+            let fleetSorts: number;
+            try {
+                await act(async () => {
+                    vi.advanceTimersByTime(1);
+                    storage.getState().applyMachineActivityUpdates([{ id: machines[0]!.id, active: true, activeAt: Date.now() }], source);
+                });
+                fleetSorts = sort.mock.instances.filter(value => Array.isArray(value) && value.length === 100
+                    && typeof value[0] === 'string' && value[0].startsWith('presence-background-')).length;
+            } finally { sort.mockRestore(); }
+            console.info('MACH_22_EQUAL_HEARTBEAT', { fleet: machines.length, classifications: classify.mock.calls.length, fleetSorts });
+            expect(fleetSorts).toBe(0);
+            expect(classify.mock.calls.map(([, machine]) => machine.id)).toEqual([machines[0]!.id]);
+            expect(boundary.rpc).toHaveBeenCalledTimes(100);
+
+            await act(async () => storage.getState().applyMachines([arrival], false, source));
+            expect(boundary.rpc).toHaveBeenCalledTimes(101);
+            expect(pending.get(arrival.id)?.aborted).toBe(false);
+            await act(async () => vi.advanceTimersByTime(readMachineOnlineGraceMsFromEnv() - 1));
+            expect(pending.get(arrival.id)?.aborted).toBe(false);
+            await act(async () => vi.advanceTimersByTime(1));
+            expect(pending.get(arrival.id)?.aborted).toBe(true);
+            expect(machines.every(machine => pending.get(machine.id)?.aborted === false)).toBe(true);
+            expect(boundary.rpc).toHaveBeenCalledTimes(101);
+        } finally {
+            classify.mockRestore();
+            subscribe.mockRestore();
+            reply.resolve({ protocolVersion: 1, results: {} });
+            await screen.unmount();
+            vi.useRealTimers();
+            storage.setState(previous, true);
+            publishAppliedActiveServerSnapshot(previousApplied, previousAvailability);
         }
     });
 });

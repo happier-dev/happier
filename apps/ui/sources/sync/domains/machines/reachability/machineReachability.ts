@@ -212,6 +212,36 @@ export function resolveMachineFleetPresence(
         online: reachability === 'unknown' ? null : reachability === 'reachable' };
 }
 
+function fleetPresenceBucket(presence: Pick<MachineFleetPresence, 'member' | 'online'> | null | undefined): keyof MachinePresenceCounts | 'other' {
+    if (!presence?.member) return 'other';
+    if (presence.online === null) return 'unknown';
+    return presence.online ? 'online' : 'offline';
+}
+
+/** Count semantic changes to mounted fleet rows without repartitioning unchanged rows. */
+export function createMachineFleetPresenceCounts<Row>() {
+    const buckets = new Map<Row, keyof MachinePresenceCounts>();
+    const counts = { online: 0, offline: 0, unknown: 0 };
+    return {
+        reset() {
+            buckets.clear();
+            counts.online = counts.offline = counts.unknown = 0;
+        },
+        update(row: Row, presence: MachineFleetPresence) {
+            const previous = buckets.get(row);
+            const bucket = fleetPresenceBucket(presence);
+            if (previous === bucket) return;
+            if (previous !== undefined) counts[previous]--;
+            if (bucket === 'other') buckets.delete(row);
+            else {
+                buckets.set(row, bucket);
+                counts[bucket]++;
+            }
+        },
+        read(): MachinePresenceCounts { return { ...counts }; },
+    };
+}
+
 /** All fleet counts and offline folds consume the same membership and connection projection. */
 export function partitionMachineFleetPresence<Row>(rows: readonly Row[], readPresence: (row: Row) => Pick<MachineFleetPresence, 'member' | 'online'> | null | undefined): Readonly<{
     online: readonly Row[];
@@ -220,17 +250,9 @@ export function partitionMachineFleetPresence<Row>(rows: readonly Row[], readPre
     other: readonly Row[];
     counts: MachinePresenceCounts;
 }> {
-    const online: Row[] = [];
-    const offline: Row[] = [];
-    const unknown: Row[] = [];
-    const other: Row[] = [];
-    for (const row of rows) {
-        const presence = readPresence(row);
-        if (!presence?.member) other.push(row);
-        else if (presence.online === null) unknown.push(row);
-        else (presence.online ? online : offline).push(row);
-    }
-    return { online, offline, unknown, other, counts: { online: online.length, offline: offline.length, unknown: unknown.length } };
+    const groups = { online: [] as Row[], offline: [] as Row[], unknown: [] as Row[], other: [] as Row[] };
+    for (const row of rows) groups[fleetPresenceBucket(readPresence(row))].push(row);
+    return { ...groups, counts: { online: groups.online.length, offline: groups.offline.length, unknown: groups.unknown.length } };
 }
 
 /** The protocol-owned verdict; a failed request overrides pushed presence until a later reply or reconnect. */

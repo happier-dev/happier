@@ -77,7 +77,8 @@ import { deploymentEnvironmentRoute } from '@/components/projects/deployments/de
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
-import { useMachinePagePresenceTarget, type MachinePageTarget } from './useMachinePageTarget';
+import type { MachinePageTarget } from './useMachinePageTarget';
+import { useMachinePageOnline, useMachinePageStatus } from './machinePagePresence';
 import { hasCurrentMachineContent } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 
@@ -246,7 +247,9 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     const language = usePreferredLanguage();
     const { theme } = useUnistyles();
     const router = useRouter();
-    const target = useMachinePagePresenceTarget(props.target);
+    const { target } = props;
+    const online = useMachinePageOnline();
+    const { reachability } = useMachinePageStatus();
     const machine = target.machine;
     // Until the page has the name it will keep, the header holds its identity's places (the name's line, the facts'
     // line) and draws no actions: they land with the name, together with the page's body, so nothing moves on arrival.
@@ -258,7 +261,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     const machineAccountScope = binding?.isCurrent() ? binding.scope : null;
     // The composer's own decider (an asleep created Machine that wakes on send can start one), re-read on presence changes.
     const sessionStart = React.useMemo(() => machine ? resolveMachineSessionStart({ machine, selectedMachineId: target.machineId ?? null,
-        scope: machineAccountScope }) : null, [machine, target.machineId, target.online, machineAccountScope]);
+        scope: machineAccountScope }) : null, [machine, target.machineId, online, machineAccountScope]);
     const machineCanSpawn = sessionStart?.canStart === true;
     // Why Start session is disabled, said at the button (MR6), from the same owners that disabled it: the wake cause, else readiness.
     const wakeRefusal = machine && sessionStart && !sessionStart.eligibility.eligible
@@ -280,7 +283,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     // What the machine publishes (plan 20): its sentence under the name and, when it needs you, its one action.
     const published = useMachineHeadlineResources(target.serverId, machine);
     const attachedPresets = machine?.daemonState?.setup?.attachedPresets;
-    const headline = published && target.online && published.attention.level !== 'calm' ? selectHeadlineReason(published.attention) : null;
+    const headline = published && online && published.attention.level !== 'calm' ? selectHeadlineReason(published.attention) : null;
     const needsYouAction = headline ? resolveMachineReasonAction(headline) : null;
     // A row opened from the rail popover hands its mark + name rectangle over once (MPG-32): the header's mark and
     // name travel from it as one piece, and the sentence, facts and actions fade in over the travel's last part.
@@ -296,13 +299,13 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     const machineId = machine?.id;
     const presented = useLayoutPresentationActive();
     const machineShell = useMachineShellAvailability({ serverId: target.serverId, machineId,
-        enabled: presented && target.online === true });
+        enabled: presented && online === true });
     const machineName = props.managedIdentity && machine
         ? getMachineDisplayName({ ...machine, managedName: props.managedIdentity.name }) : target.machineName;
     const handleOpenTerminal = React.useCallback(() => {
         if (machineId && machineShell.availability?.ok) showMachineTerminalSheet({ serverId: target.serverId, machineId, machineName, machineShell: machineShell.availability });
     }, [machineId, machineName, machineShell, target.serverId]);
-    const canOpenTerminal = target.online && machineShell.state.kind === 'available';
+    const canOpenTerminal = online && machineShell.state.kind === 'available';
     const shellFailure = machineShell.state.kind === 'unavailable' ? machineShell.failure : null;
     const shellUnavailableReason = shellFailure ? resolveTerminalFailureMessage(shellFailure) : null;
 
@@ -314,23 +317,28 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
         router.push(deploymentEnvironmentRoute({ serverId: target.serverId, projectSourceId: environment.projectSourceId,
             environmentId: environment.environmentId }));
     }, [router, target.serverId]);
-    const runtimePresence = machine ? describeMachineRuntimePresence(machine, undefined, props.managedIdentity?.presence, machineAccountScope) : null;
+    const runtimePresence = machine ? describeMachineRuntimePresence(machine, undefined, props.managedIdentity?.presence, machineAccountScope, reachability) : null;
     // A created machine says its power word once, first in its facts (lab m-detail "Asleep · disk kept"), not as a
     // sentence under its name.
     const managedPowerWord = props.managedIdentity?.presence && runtimePresence?.showStatus ? runtimePresence.label || null : null;
-    // The sentence leaf updates the displayed last-seen age without rendering the header.
-    const managedPresence = props.managedIdentity?.presence;
-    const readOfflineLine = React.useCallback((nowMs: number) => machine
-        ? describeMachineRuntimePresence(machine, nowMs, managedPresence, machineAccountScope).label : '', [machine, managedPresence, machineAccountScope]);
+    // The relative last-seen label lives in the header facts.
+    const lastSeenAt = runtimePresence?.lastSeenAt ?? null;
+    const hostViewed = useHostActivelyViewed();
+    const readLastSeenDeadline = React.useCallback((nowMs: number) => (
+        lastSeenAt === null ? null : readLastSeenRefreshAtMs(lastSeenAt, nowMs)
+    ), [lastSeenAt]);
+    const lastSeenNowMs = useSessionListRuntimeDeadlineNowMs(readLastSeenDeadline, presented && hostViewed && lastSeenAt !== null);
+    const offlineNowMs = lastSeenAt === null ? undefined : lastSeenNowMs;
     // While the name is opening the facts' line holds its place from the first frame: one pending fact, its bar as wide
     // as the presence word the line most often starts with, in the real meta text's own line box.
     const meta = React.useMemo((): PageHeaderMetaFact[] => namePending
         ? [{ key: 'presence', text: t('machineDetailPage.online'), pending: true }] : machine ? composeMachinePageHeaderFacts({
         machine,
-        presenceMark: <StatusDot color={target.online && !runtimePresence?.showStatus
+        presenceMark: <StatusDot color={online && !runtimePresence?.showStatus
             ? theme.colors.state.success.foreground : theme.colors.text.tertiary} />,
-        online: target.online && !runtimePresence?.showStatus,
-        offlineLastSeenAt: runtimePresence?.lastSeenAt ?? null,
+        online: online && !runtimePresence?.showStatus,
+        offlineLastSeenAt: lastSeenAt,
+        nowMs: offlineNowMs,
         managedPowerWord,
         managedMeta: props.managedIdentity?.meta,
         replacedByMachineLabel: replacement.replacedByMachineLabel,
@@ -338,12 +346,12 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
         daemonStateOpening: machine.metadata !== null && !hasCurrentMachineContent(machine),
         roleEnvironments,
         onOpenEnvironment: openRoleEnvironment,
-    }) : [], [language, machine, namePending, theme.colors.state.success.foreground, theme.colors.text.tertiary, runtimePresence?.lastSeenAt, managedPowerWord, props.managedIdentity?.meta, published?.host, replacement.replacedByMachineLabel, target.online, runtimePresence?.showStatus, roleEnvironments, openRoleEnvironment]);
+    }) : [], [language, machine, namePending, theme.colors.state.success.foreground, theme.colors.text.tertiary, lastSeenAt, offlineNowMs, managedPowerWord, props.managedIdentity?.meta, published?.host, replacement.replacedByMachineLabel, online, runtimePresence?.showStatus, roleEnvironments, openRoleEnvironment]);
 
     // Entity-header anatomy: presence in the meta, every machine action in one `⋯`.
     const { onRename, renaming } = props;
     const terminalInMenu = needsYouAction !== null && canOpenTerminal;
-    const headerPrimary = machineHeaderPrimary({ tab: props.tab ?? 'overview', online: target.online === true, needsYou: needsYouAction !== null });
+    const headerPrimary = machineHeaderPrimary({ tab: props.tab ?? 'overview', online: online === true, needsYou: needsYouAction !== null });
     // The header's own controls, each shown only when it applies. With none of them (an offline machine), "⋯" is all
     // the header keeps, and a phone's navigation bar draws it.
     const showPresetsChip = Boolean(attachedPresets?.length);
@@ -416,8 +424,8 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
             titlePending={namePending}
             description={identified && machine && !managedPowerWord && (published || runtimePresence?.showStatus) ? (
                 <MachineSentence serverId={target.serverId} machineId={machine.id} attention={published?.attention ?? null}
-                    online={target.online && !runtimePresence?.showStatus} readOfflineLine={readOfflineLine}
-                    lastSeenAt={runtimePresence?.lastSeenAt ?? null}
+                    online={online && !runtimePresence?.showStatus} offlineLine={runtimePresence?.label}
+                    lastSeenAt={lastSeenAt} offlineNowMs={offlineNowMs}
                     fallback={fallbackDescription} />
             ) : fallbackDescription}
             leading={(
@@ -525,23 +533,24 @@ const MachineSentence = React.memo(function MachineSentence(props: Readonly<{
     attention: NonNullable<ReturnType<typeof readMachinePublishedResources>>['attention'] | null;
     online: boolean | null;
     lastSeenAt: number | null;
-    readOfflineLine: (nowMs: number) => string;
+    offlineNowMs?: number;
+    offlineLine?: string;
     fallback: string;
 }>) {
     const { theme } = useUnistyles();
     const presented = useLayoutPresentationActive();
     const hostViewed = useHostActivelyViewed();
     const online = props.online === true;
-    const { attention, lastSeenAt, readOfflineLine } = props;
+    const { attention, lastSeenAt, offlineLine } = props;
     const working = useMachineWorkingCount({ serverId: props.serverId, machineId: props.machineId },
         presented && online && attention !== null);
-    const readNextRefreshAtMs = React.useCallback((nowMs: number) => {
-        if (online) return describeMachineSentence({ attention, working: 0, nowMs })?.nextRefreshAtMs ?? null;
-        return lastSeenAt === null ? null : readLastSeenRefreshAtMs(lastSeenAt, nowMs);
-    }, [attention, lastSeenAt, online]);
-    const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefreshAtMs, presented && hostViewed);
+    const readNextRefreshAtMs = React.useCallback((nowMs: number) => (
+        online ? describeMachineSentence({ attention, working: 0, nowMs })?.nextRefreshAtMs ?? null : null
+    ), [attention, online]);
+    const attentionNowMs = useSessionListRuntimeDeadlineNowMs(readNextRefreshAtMs, presented && hostViewed && online);
+    const nowMs = online ? attentionNowMs : props.offlineNowMs ?? attentionNowMs;
     const sentence = describeMachineSentence({ attention, working, nowMs, online,
-        offlineLine: online ? undefined : readOfflineLine(nowMs), offlineSinceAt: online ? null : lastSeenAt });
+        offlineLine, offlineSinceAt: online ? null : lastSeenAt });
     if (!sentence) return <Text style={[styles.sentence, { color: theme.colors.text.secondary }]}>{props.fallback}</Text>;
     const leadColor = sentence.tone === 'calm' ? theme.colors.text.primary
         : resolveMachineAttentionWordColor(theme.colors);

@@ -24,6 +24,7 @@ import { registerStorageStateReader, registerStorageStateSubscribe, registerStor
 import { syncPerformanceTelemetry } from '../../runtime/syncPerformanceTelemetry';
 import { observeStoragePerformance } from '../../store/storagePerformance';
 import { readStorageState, scopeStorageSubscriptions } from './scopedStorage';
+import { reconcileActiveSessionMachines } from '../../store/domains/activeSessionMachines';
 import { publishSessionRelations } from '../../store/domains/sessionRelations';
 import { projectSavedSecretReferenceSettings } from '../../store/domains/settingsSavedSecretReferences';
 import { registerMachineNameInventory } from '@/utils/sessions/machineDisplayNames';
@@ -89,8 +90,11 @@ storage.setState = (partial: StorageState | Partial<StorageState> | ((state: Sto
             : { ...incomingSnapshot, savedSecretReferenceSettings };
         // Full snapshot writers do not carry reducer deltas; replacing their transcript map is the natural invalidation.
         const sessionMessageToolVersion = state.sessionMessageToolVersion + (snapshot.sessionMessages !== state.sessionMessages ? 1 : 0);
-        const next = snapshot.sessionMessageToolVersion === sessionMessageToolVersion ? snapshot
-            : { ...snapshot, sessionMessageToolVersion };
+        const placement = reconcileActiveSessionMachines(state, snapshot.sessions);
+        const next = snapshot.sessionMessageToolVersion === sessionMessageToolVersion
+            && snapshot.activeSessionMachinesById === placement.activeSessionMachinesById
+            && snapshot.activeSessionCountsByMachineId === placement.activeSessionCountsByMachineId
+            ? snapshot : { ...snapshot, ...placement, sessionMessageToolVersion };
         const sessionRelationsByServerId = publishSessionRelations(state, next);
         return sessionRelationsByServerId === next.sessionRelationsByServerId ? next : { ...next, sessionRelationsByServerId };
     }, true);

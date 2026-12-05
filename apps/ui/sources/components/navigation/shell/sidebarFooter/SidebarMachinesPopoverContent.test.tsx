@@ -38,6 +38,7 @@ const HOME = 'srv_popover_demand';
 // The signed-in Account the Home's machines are reached through: reachability is unknown without it.
 const SCOPE = { serverId: HOME, accountId: 'account-a' };
 const routerPush = vi.hoisted(() => vi.fn());
+const addPathDemand = vi.hoisted(() => vi.fn(() => [{ id: 'thisComputer', runs: 'task' }, { id: 'anotherComputer', runs: 'command' }]));
 const state = vi.hoisted(() => ({
     groups: [] as ActiveSelectionMachineGroup[],
     managed: {} as Record<string, readonly ManagedMachineV1[]>,
@@ -75,7 +76,7 @@ vi.mock('@/sync/engine/machines/useMachinePoolProjections', () => ({
     })),
 }));
 vi.mock('@/components/machines/add/useMachineAddPaths', () => ({
-    useMachineAddPaths: () => [{ id: 'thisComputer', runs: 'task' }, { id: 'anotherComputer', runs: 'command' }],
+    useMachineAddPaths: addPathDemand,
     useThisComputerMachineId: () => 'mine',
 }));
 vi.mock('@/activity/source/useActivityAttentionSource', () => ({
@@ -722,6 +723,22 @@ describe('SidebarMachinesPopoverContent', () => {
         const screen = await renderPopover();
         expect(screen.findByTestId(`sidebar-machines-row.${HOME}.mine`)).toBeTruthy();
         expect(screen.findByTestId('sidebar-machines-all')).toBeNull();
+    });
+
+    it('does not request Add paths for a populated popover or for a later inventory change', async () => {
+        const machines = Array.from({ length: 100 }, (_, index) => machine(`fleet-${index}`));
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines }];
+        state.managed = {};
+        addPathDemand.mockClear();
+        const screen = await renderPopover();
+        expect(screen.findByTestId('sidebar-machines-add-machine')).not.toBeNull();
+        expect(screen.findByTestId('sidebar-machines-add-pool')).not.toBeNull();
+        const renamed = { ...machines[0]!, metadata: { ...machines[0]!.metadata!, displayName: 'Renamed' } };
+        state.groups = [{ ...state.groups[0]!, machines: [renamed, ...machines.slice(1)] }];
+        await publishMachineInventoryForTest(SCOPE, state.groups[0]!.machines);
+        const { SidebarMachinesPopoverContent } = await import('./SidebarMachinesPopoverContent');
+        await screen.update(<SidebarMachinesPopoverContent close={() => {}} maxHeight={520} />);
+        expect(addPathDemand).toHaveBeenCalledTimes(0);
     });
 
     it('invites adding this computer when there is no machine', async () => {

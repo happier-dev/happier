@@ -21,6 +21,11 @@ export function isMachineVisibleForLaunchSelection(machine: MachineSelectionVisi
     return isMachineVisibleForSelection(machine) && !isMachineReplaced(machine);
 }
 
+/** An installed controller can be named while asleep, but never after retirement. */
+export function isManagedControllerCandidate(machine: MachineSelectionVisibilityFacts & Pick<Machine, 'installationId'>): boolean {
+    return !!machine.installationId && !machine.revokedAt && !isMachineReplaced(machine);
+}
+
 type InventorySelection = Readonly<{
     visible: readonly MachineSelectionVisibilityFacts[];
     fleet: readonly MachineSelectionVisibilityFacts[];

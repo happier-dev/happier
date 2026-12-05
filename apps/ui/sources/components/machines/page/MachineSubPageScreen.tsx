@@ -33,7 +33,8 @@ import { MachineTabSubHead } from './MachineTabSubHead';
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
 import { useMachinesDoor } from './machinesDoor';
 import { isMachineSubPageId, MACHINE_SUB_PAGE_TITLE_KEYS, machineSubPageMovedToTab, type MachineSubPageId } from './machineSubPages';
-import { useMachinePageTarget, useMachinePagePresenceTarget, type MachinePageTarget } from './useMachinePageTarget';
+import { useMachinePageTarget, type MachinePageTarget } from './useMachinePageTarget';
+import { useMachinePagePresenceTarget } from './machinePagePresence';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 
 /**

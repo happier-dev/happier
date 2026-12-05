@@ -30,6 +30,7 @@ const { useUpdatesContentModel } = await import('./useUpdatesContentModel');
 const { useUpdatesSummary } = await import('./useUpdatesSummary');
 const groupBuilders = await import('./buildMachineUpdateGroups');
 const machineNames = await import('@/utils/sessions/machineDisplayNames');
+const summaryBuilder = await import('./items/buildUpdatesSummary');
 const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
 const before = storage.getState();
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
@@ -193,6 +194,7 @@ it('selects only update facts for 137 Machines across heartbeat, display and pre
     } satisfies MachineAgentInventoryItem;
     machineAgentInventoryStore.publish(agentKey, { status: 'ready', lastCheckedAt: Date.now(), items: [agentItem] });
     const groups = vi.spyOn(groupBuilders, 'buildMachineUpdateGroups');
+    const rank = vi.spyOn(summaryBuilder, 'buildUpdatesSummary');
     const names = vi.spyOn(machineNames, 'resolveMachineDisplayNames');
     const hook = await renderHook(() => useUpdatesSummary());
     await flushHookEffects();
@@ -200,12 +202,29 @@ it('selects only update facts for 137 Machines across heartbeat, display and pre
     expect(machineAgentInventoryStore.read(agentKey).agents[0]).toMatchObject({ installed: true, stale: false });
     // Positive controls: the real shared item policy ran, and the always-mounted
     // summary has current admitted Machines rather than an empty mock store.
-    expect(groups.mock.calls.length).toBeGreaterThan(0);
+    expect(rank.mock.calls.length).toBeGreaterThan(0);
+    expect.soft(groups.mock.results.flatMap(result => result.value?.groups ?? [])).toHaveLength(0);
     names.mockClear();
     const { buildRemoteMachineUpdateFacts } = await import('./remoteCliUpdateItems');
     expect(buildRemoteMachineUpdateFacts(machines, null, new Map(), new Map(), scope)).toHaveLength(137);
     expect(names).toHaveBeenCalledTimes(1);
-    groups.mockClear(); names.mockClear();
+    rank.mockClear(); names.mockClear();
+    const snapshotCache = await import('@/hooks/server/useMachineCapabilitiesCache');
+    const getSnapshot = snapshotCache.getMachineCapabilitiesSnapshot;
+    const timestampRead = vi.fn();
+    const observed = new WeakMap<NonNullable<ReturnType<typeof getSnapshot>>, NonNullable<ReturnType<typeof getSnapshot>>>();
+    const snapshots = vi.spyOn(snapshotCache, 'getMachineCapabilitiesSnapshot').mockImplementation((...args) => {
+        const snapshot = getSnapshot(...args);
+        const probe = snapshot?.response.results['tool.systemTasks'];
+        if (args[0] !== machines[1]!.id || !snapshot || !probe) return snapshot;
+        const previous = observed.get(snapshot);
+        if (previous) return previous;
+        const instrumented = { ...snapshot, response: { ...snapshot.response, results: { ...snapshot.response.results,
+            'tool.systemTasks': { ...probe, get checkedAt() { timestampRead(); return probe.checkedAt; } },
+        } } };
+        observed.set(snapshot, instrumented);
+        return instrumented;
+    });
     const rowReadsBeforeArrivals = machineRowReads;
     let rootPublications = 0;
     const stop = storage.subscribe(() => { rootPublications += 1; });
@@ -230,10 +249,10 @@ it('selects only update facts for 137 Machines across heartbeat, display and pre
         }
         expect(rootPublications).toBeGreaterThanOrEqual(20);
         console.info('PERF_UPDATES_SUMMARY_COUNTS', JSON.stringify({ machines: 137, arrivals: 20,
-            rootPublications, groupRebuilds: groups.mock.calls.length, nameComputations: names.mock.calls.length,
+            rootPublications, summaryRebuilds: rank.mock.calls.length, nameComputations: names.mock.calls.length,
             machineRowReads: machineRowReads - rowReadsBeforeArrivals }));
         expect(machineRowReads).toBe(rowReadsBeforeArrivals);
-        expect(groups).toHaveBeenCalledTimes(0);
+        expect(rank).toHaveBeenCalledTimes(0);
         expect(names).toHaveBeenCalledTimes(0);
         expect(hook.getCurrent().actionableCount).toBe(138);
 
@@ -243,12 +262,13 @@ it('selects only update facts for 137 Machines across heartbeat, display and pre
                 metadata: { ...machine.metadata!, cliUpdate: { ...cliUpdate, currentVersion: cliUpdate.latestVersion } },
             }], false, { sourceServerId: scope.serverId });
         });
-        expect(groups).toHaveBeenCalledTimes(1);
+        expect(rank).toHaveBeenCalledTimes(1);
         expect(hook.getCurrent().actionableCount).toBe(137);
-        groups.mockClear();
+        rank.mockClear();
 
+        const checkedAt = Date.now();
         network.respond(RPC_METHODS.CAPABILITIES_DETECT, { protocolVersion: 1, results: {
-            'tool.systemTasks': { ok: true, checkedAt: Date.now(), data: { kinds: [] } },
+            'tool.systemTasks': { ok: true, checkedAt, data: { kinds: [] } },
         } });
         const { refreshMachineUpdateFacts } = await import('./machineUpdateRuns');
         await act(async () => {
@@ -256,32 +276,43 @@ it('selects only update facts for 137 Machines across heartbeat, display and pre
         });
         await vi.waitFor(() => expect(hook.getCurrent().actionableCount).toBe(136));
         await flushHookEffects();
-        expect(groups).toHaveBeenCalledTimes(1);
-        groups.mockClear();
+        expect(rank).toHaveBeenCalledTimes(1);
+        rank.mockClear();
 
         await act(async () => recordMachineRequestFailed({ ...scope, machineId: machines[2]!.id }));
         await flushHookEffects();
         expect(machineAgentInventoryStore.read(agentKey).agents[0]).toMatchObject({ installed: true, version: '1.0.0', stale: true });
-        expect(groups).toHaveBeenCalledTimes(1);
+        expect(rank).toHaveBeenCalledTimes(1);
         expect(hook.getCurrent().actionableCount).toBe(134);
-        groups.mockClear();
+        rank.mockClear();
 
         await act(async () => recordMachineRequestSucceeded({ ...scope, machineId: machines[2]!.id }));
         await flushHookEffects();
-        expect(groups).toHaveBeenCalledTimes(1);
+        expect(rank).toHaveBeenCalledTimes(1);
         // Reachability recovery restores the Machine CLI, not stale Agent update
         // authority. Only a real inventory answer may restore that second action.
         expect(machineAgentInventoryStore.read(agentKey).agents[0]).toMatchObject({ stale: true });
         expect(hook.getCurrent().actionableCount).toBe(135);
-        groups.mockClear();
+        rank.mockClear();
         await act(async () => machineAgentInventoryStore.publish(agentKey, {
             status: 'ready', lastCheckedAt: Date.now(), items: [agentItem],
         }));
-        expect(groups).toHaveBeenCalledTimes(1);
+        expect(rank).toHaveBeenCalledTimes(1);
         expect(hook.getCurrent().actionableCount).toBe(136);
         // Names belong to the open detail surface, not the closed pill's counts.
         expect(names).toHaveBeenCalledTimes(0);
-    } finally { stop(); await hook.unmount(); groups.mockRestore(); names.mockRestore(); }
+        expect.soft(groups.mock.results.flatMap(result => result.value?.groups ?? [])).toHaveLength(0);
+        expect.soft(timestampRead).toHaveBeenCalledTimes(0);
+
+        const detail = await renderHook(() => useUpdatesContentModel({ machineId: machines[1]!.id }));
+        try {
+            expect(detail.getCurrent().groups.map(group => group.machineId)).toEqual([machines[1]!.id]);
+            expect(detail.getCurrent().checkedAt).toBe(checkedAt);
+            expect(timestampRead).toHaveBeenCalled();
+        } finally { await detail.unmount(); }
+    } finally {
+        stop(); await hook.unmount(); groups.mockRestore(); rank.mockRestore(); names.mockRestore(); snapshots.mockRestore();
+    }
 });
 
 it('keeps the published Updates summary when arrivals change rows but no summary fact', async () => {

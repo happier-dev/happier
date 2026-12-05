@@ -3,7 +3,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { Item, type ItemProps } from '@/components/ui/lists/Item';
 
-import { useFleetUpdates } from './useFleetUpdates';
+import { useFleetUpdateAvailabilityCount } from './useFleetUpdates';
 
 /**
  * The Machines column's Updates entry (pfc-redesign mIdx/fUpd): how many Machines have system updates waiting, in
@@ -17,7 +17,7 @@ export const MachineFleetUpdatesEntry = React.memo(
     }>,
   ) {
     const { theme } = useUnistyles();
-    const waiting = useFleetUpdates(props.serverId).summary.withUpdates;
+    const waiting = useFleetUpdateAvailabilityCount(props.serverId);
     return (
       <Item
         {...props.item}

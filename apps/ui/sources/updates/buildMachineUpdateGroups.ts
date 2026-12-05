@@ -13,7 +13,7 @@ import { buildAgentCliUpdateItem, buildInstallableUpdateItem, buildProbeFailedIt
 import type { UpdateItem } from './items/updateItem';
 import { readCapabilityResultData } from './machineCapabilitySnapshots';
 import { observeMachineUpdateRun, type useMachineUpdateRuns } from './machineUpdateRuns';
-import { buildRemoteMachineUpdateFacts, buildRemoteMachineUpdateItem, type RemoteMachineUpdateFacts } from './remoteCliUpdateItems';
+import { buildRemoteMachineUpdateFacts, buildRemoteMachineUpdateItem, hasRemoteMachineUpdateItems, type RemoteMachineUpdateFacts } from './remoteCliUpdateItems';
 import { readDisplayedMachineName } from '@/utils/sessions/machineDisplayNames';
 
 export type UpdatesGroup = Readonly<{
@@ -40,74 +40,99 @@ export function readUpdatableInstallables(): readonly InstallableEntry[] {
     return getInstallablesRegistryEntries().filter((entry) => entry.shouldPrefetchLatestVersion({}));
 }
 
-function buildMachineRows(params: Readonly<{
-    machineId: string;
-    online: boolean | null;
-    agents: readonly MachineAgentUpdateFact[];
-    snapshot: MachineCapabilitiesSnapshot | null;
-    runs: ReturnType<typeof useMachineUpdateRuns>;
-    installables: readonly InstallableEntry[];
-}>): UpdateItem[] {
-    const rows: UpdateItem[] = [];
-    for (const agent of params.agents) {
-        if (agent.state === 'unknown') {
-            // The inventory has no known facts for this agent: "Couldn't check", never "up to date".
-            rows.push(buildProbeFailedItem({
-                machineId: params.machineId,
-                subject: { kind: 'agent-cli', agentId: agent.agentId },
-                title: agent.title,
-                online: params.online,
-            }));
-            continue;
-        }
-        const row = buildAgentCliUpdateItem({
-            machineId: params.machineId,
-            agent,
-            online: params.online,
-            task: observeMachineUpdateRun(params.runs, `${params.machineId}:agent:${agent.agentId}`),
-        });
-        if (row) rows.push(row);
-    }
-    for (const entry of params.installables) {
-        if (isProbeFailed(params.snapshot, entry.capabilityId)) {
-            // Same for a helper: a failed check is listed as "Couldn't check", it never vanishes.
-            rows.push(buildProbeFailedItem({
-                machineId: params.machineId,
-                subject: { kind: 'installable', key: entry.key },
-                title: entry.title,
-                online: params.online,
-            }));
-            continue;
-        }
-        const row = buildInstallableUpdateItem({
-            machineId: params.machineId,
-            installableKey: entry.key,
-            title: entry.title,
-            online: params.online,
-            data: readCapabilityResultData(params.snapshot, entry.capabilityId) as InstallableDepDataLike | null,
-            task: observeMachineUpdateRun(params.runs, `${params.machineId}:installable:${entry.key}`),
-        });
-        if (row) rows.push(row);
-    }
-    return rows;
-}
-
-type MachineUpdateGroupInputs = Readonly<{
-    storeUpdates?: StoreUpdatesView;
-    accountScope: ServerAccountScope | null;
+type MachineUpdateItemInputs = Readonly<{
     thisMachineId: string | null;
     thisComputerItem: UpdateItem | null;
     runs: ReturnType<typeof useMachineUpdateRuns>;
     machineAgents: ReadonlyMap<string, readonly MachineAgentUpdateFact[]>;
     snapshots: ReadonlyMap<string, MachineCapabilitiesSnapshot | null>;
     installables?: readonly InstallableEntry[];
-}> & (Readonly<{ machines: readonly Machine[]; machineFacts?: never }>
-    | Readonly<{ machineFacts: readonly MachineCliUpdateFact[]; machines?: never }>);
+}>;
 
-/**
- * Both Updates readers use the same item policy and already-observed facts. Only
- * the open surface requests display names, sorting and last-seen presentation.
- */
+type MachineTools = Pick<MachineUpdateItemInputs, 'runs' | 'machineAgents'> & Readonly<{
+    installables: readonly InstallableEntry[];
+}>;
+
+function appendMachineTools(
+    rows: UpdateItem[], machineId: string, online: boolean | null, snapshot: MachineCapabilitiesSnapshot | null, tools: MachineTools,
+): void {
+    for (const agent of tools.machineAgents.get(machineId) ?? []) {
+        if (agent.state === 'unknown') {
+            // The inventory has no known facts for this agent: "Couldn't check", never "up to date".
+            rows.push(buildProbeFailedItem({
+                machineId,
+                subject: { kind: 'agent-cli', agentId: agent.agentId },
+                title: agent.title,
+                online,
+            }));
+            continue;
+        }
+        const row = buildAgentCliUpdateItem({
+            machineId,
+            agent,
+            online,
+            task: observeMachineUpdateRun(tools.runs, `${machineId}:agent:${agent.agentId}`),
+        });
+        if (row) rows.push(row);
+    }
+    for (const entry of tools.installables) {
+        if (isProbeFailed(snapshot, entry.capabilityId)) {
+            // Same for a helper: a failed check is listed as "Couldn't check", it never vanishes.
+            rows.push(buildProbeFailedItem({
+                machineId,
+                subject: { kind: 'installable', key: entry.key },
+                title: entry.title,
+                online,
+            }));
+            continue;
+        }
+        const row = buildInstallableUpdateItem({
+            machineId,
+            installableKey: entry.key,
+            title: entry.title,
+            online,
+            data: readCapabilityResultData(snapshot, entry.capabilityId) as InstallableDepDataLike | null,
+            task: observeMachineUpdateRun(tools.runs, `${machineId}:installable:${entry.key}`),
+        });
+        if (row) rows.push(row);
+    }
+}
+
+type MachineUpdateGroupInputs = MachineUpdateItemInputs & Readonly<{
+    storeUpdates?: StoreUpdatesView;
+    accountScope: ServerAccountScope | null;
+    machines: readonly Machine[];
+}>;
+
+/** The closed Updates chrome consumes item and coverage facts without presentation groups. */
+export function buildMachineUpdateSummaryFacts(params: MachineUpdateItemInputs & Readonly<{
+    appItem: UpdateItem;
+    machineFacts: readonly MachineCliUpdateFact[];
+}>): Readonly<{ items: readonly UpdateItem[]; uncheckedMachineCount: number }> {
+    const tools = { runs: params.runs, machineAgents: params.machineAgents,
+        installables: params.installables ?? readUpdatableInstallables() };
+    const requestedIds = readRequestedProbeIds();
+    const { thisMachineId, thisComputerItem, snapshots } = params;
+    const items = [params.appItem];
+    let uncheckedMachineCount = 0;
+    if (thisComputerItem) items.push(thisComputerItem);
+    if (thisMachineId) {
+        const snapshot = snapshots.get(thisMachineId) ?? null;
+        appendMachineTools(items, thisMachineId, true, snapshot, tools);
+        if (isUncheckedMachine(true, snapshot, requestedIds)) uncheckedMachineCount += 1;
+    }
+    for (const machine of params.machineFacts) {
+        if (machine.id === thisMachineId || !hasRemoteMachineUpdateItems(machine.metadataPresent, machine.fleetPresence)) continue;
+        const snapshot = snapshots.get(machine.id) ?? null;
+        const { cliItem, executionOnline } = buildRemoteMachineUpdateItem(machine, params.runs, snapshot);
+        items.push(cliItem);
+        appendMachineTools(items, machine.id, executionOnline, snapshot, tools);
+        if (isUncheckedMachine(executionOnline, snapshot, requestedIds)) uncheckedMachineCount += 1;
+    }
+    return { items, uncheckedMachineCount };
+}
+
+/** Names, group order, Store placement and check times belong to open Updates detail. */
 export function buildMachineUpdateGroups(params: MachineUpdateGroupInputs): Readonly<{
     groups: UpdatesGroup[];
     remotes: RemoteMachineUpdateFacts[];
@@ -115,79 +140,54 @@ export function buildMachineUpdateGroups(params: MachineUpdateGroupInputs): Read
     /** The newest answer to the update-facts request on any machine; `null` when none is cached. */
     checkedAt: number | null;
 }> {
-    const installables = params.installables ?? readUpdatableInstallables();
-    const groups: UpdatesGroup[] = [];
-    const machineId = params.thisMachineId;
-    if (machineId || params.thisComputerItem) {
-        const own = params.machines?.find((machine) => machine.id === machineId);
-        groups.push({
-            id: 'thisComputer',
-            kind: 'thisComputer',
-            // Without a name this group is titled "This computer", so absence stays absent.
-            machineName: params.machines ? readDisplayedMachineName(own) : null,
-            machineId,
-            online: true,
-            lastSeenAt: null,
-            items: [
-                ...(params.thisComputerItem ? [params.thisComputerItem] : []),
-                ...(machineId
-                    ? buildMachineRows({ machineId, online: true, agents: params.machineAgents.get(machineId) ?? [], snapshot: params.snapshots.get(machineId) ?? null, runs: params.runs, installables })
-                    : []),
-            ],
-        });
-    }
-    // The closed summary has no name, sorting or last-seen demand. It consumes
-    // only the Machine owner's selected update facts through the same item policy.
-    const remotes = params.machines
-        ? buildRemoteMachineUpdateFacts(params.machines, machineId, params.runs, params.snapshots, params.accountScope) : [];
-    const remoteRows = params.machineFacts
-        ? params.machineFacts.filter(machine => machine.id !== machineId && (machine.metadataPresent || machine.fleetPresence.member)).map(machine => ({
-            id: machine.id, name: null, online: machine.online, fleetPresence: machine.fleetPresence,
-            lastSeenAt: null,
-            ...buildRemoteMachineUpdateItem(machine, params.runs, params.snapshots.get(machine.id) ?? null),
-        }))
-        : remotes.map(remote => {
-            const activeAt = readMachineActivity(remote.machine).activeAt;
-            return { id: remote.machine.id, name: remote.name, online: remote.online, fleetPresence: remote.fleetPresence,
-                executionOnline: remote.executionOnline,
-                lastSeenAt: typeof activeAt === 'number' && activeAt > 0 ? activeAt : null, cliItem: remote.cliItem };
-        });
-    for (const remote of remoteRows) {
-        groups.push({
-            id: `machine:${remote.id}`,
-            kind: 'machine',
-            machineName: remote.name,
-            machineId: remote.id,
-            online: remote.online,
-            fleetPresence: remote.fleetPresence,
-            executionEligible: remote.executionOnline === true,
-            lastSeenAt: remote.lastSeenAt,
-            items: [
-                remote.cliItem,
-                ...buildMachineRows({
-                    machineId: remote.id,
-                    online: remote.executionOnline,
-                    agents: params.machineAgents.get(remote.id) ?? [],
-                    snapshot: params.snapshots.get(remote.id) ?? null,
-                    runs: params.runs,
-                    installables,
-                }),
-            ],
-        });
-    }
-    // Coverage: an online machine is checked only once it answered every capability the update-facts
-    // request asks (a missing answer is "not checked"; a failed one is its own "Couldn't check" row).
-    const requestedIds = [...new Set((buildMachineUpdateFactsRequest().requests ?? []).map((request) => request.id))];
-    const uncheckedMachineCount = groups.filter((group) => (
-        group.machineId != null && group.online && group.executionEligible !== false && !hasAnswered(params.snapshots.get(group.machineId) ?? null, requestedIds)
-    )).length;
+    const tools = { runs: params.runs, machineAgents: params.machineAgents,
+        installables: params.installables ?? readUpdatableInstallables() };
+    const requestedIds = readRequestedProbeIds();
+    let uncheckedMachineCount = 0;
     let checkedAt: number | null = null;
-    for (const group of groups) {
-        const snapshot = group.machineId != null ? params.snapshots.get(group.machineId) ?? null : null;
+    const appendToolsAndCheckTimes = (items: UpdateItem[], machineId: string, executionOnline: boolean | null) => {
+        const snapshot = params.snapshots.get(machineId) ?? null;
+        appendMachineTools(items, machineId, executionOnline, snapshot, tools);
+        if (isUncheckedMachine(executionOnline, snapshot, requestedIds)) uncheckedMachineCount += 1;
         for (const id of requestedIds) {
             const answeredAt = readProbe(snapshot, id)?.checkedAt;
             if (typeof answeredAt === 'number' && answeredAt > (checkedAt ?? 0)) checkedAt = answeredAt;
         }
+    };
+    const groups: UpdatesGroup[] = [];
+    const machineId = params.thisMachineId;
+    if (machineId || params.thisComputerItem) {
+        const own = params.machines.find((machine) => machine.id === machineId);
+        const items = params.thisComputerItem ? [params.thisComputerItem] : [];
+        if (machineId) appendToolsAndCheckTimes(items, machineId, true);
+        groups.push({
+            id: 'thisComputer',
+            kind: 'thisComputer',
+            // Without a name this group is titled "This computer", so absence stays absent.
+            machineName: readDisplayedMachineName(own),
+            machineId,
+            online: true,
+            lastSeenAt: null,
+            items,
+        });
+    }
+    const remotes = buildRemoteMachineUpdateFacts(params.machines, machineId, params.runs, params.snapshots, params.accountScope);
+    for (const remote of remotes) {
+        const id = remote.machine.id;
+        const activeAt = readMachineActivity(remote.machine).activeAt;
+        const items = [remote.cliItem];
+        appendToolsAndCheckTimes(items, id, remote.executionOnline);
+        groups.push({
+            id: `machine:${id}`,
+            kind: 'machine',
+            machineName: remote.name,
+            machineId: id,
+            online: remote.online,
+            fleetPresence: remote.fleetPresence,
+            executionEligible: remote.executionOnline === true,
+            lastSeenAt: typeof activeAt === 'number' && activeAt > 0 ? activeAt : null,
+            items,
+        });
     }
     if (params.storeUpdates) {
         const byMachine = new Map<string, StoreUpdateEntry[]>();
@@ -218,6 +218,13 @@ function isProbeFailed(snapshot: MachineCapabilitiesSnapshot | null, capabilityI
     return probe != null && !probe.ok;
 }
 
-function hasAnswered(snapshot: MachineCapabilitiesSnapshot | null, capabilityIds: readonly string[]): boolean {
-    return capabilityIds.every((id) => readProbe(snapshot, id) != null);
+function readRequestedProbeIds(): readonly string[] {
+    return [...new Set((buildMachineUpdateFactsRequest().requests ?? []).map(request => request.id))];
+}
+
+/** A missing answer is unchecked. An answered failure is classified by the item owner. */
+function isUncheckedMachine(
+    executionOnline: boolean | null, snapshot: MachineCapabilitiesSnapshot | null, capabilityIds: readonly string[],
+): boolean {
+    return executionOnline === true && !capabilityIds.every(id => readProbe(snapshot, id) != null);
 }

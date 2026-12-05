@@ -8,6 +8,7 @@ import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/worksp
 import { areServerProfileIdentifiersEquivalent } from '../server/serverProfiles';
 
 import { isActionOperationReviewHeld, isActionOperationTerminal, resolveActionOperationObservation, type ActionOperationObservation, type ActionOperationStoreSnapshot } from './actionOperationStore';
+import { managedMachineReceiptKeys } from './managedMachineReceipts';
 import { isManagedMachineBootstrapIncomplete, isManagedMachineRetentionWaitOperation, managedMachineOperationMatchesResource } from './managedMachineOperation';
 import {
     actionOperationAddressKey,
@@ -548,34 +549,29 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
     };
 
     const selectForManagedMachine = (state: ActionOperationStoreSnapshot, query: ActionOperationManagedMachineQuery) => {
-        const serverId = normalizeActionOperationServerId(query.serverId);
-        if (!serverId || !query.accountId || !query.machineId || !query.managedId) return null;
-        let selected: ActionOperationProjection | null = null;
-        for (const [key, operation] of state.operationsByKey) {
-            const snapshot = operation.snapshot;
-            if (operation.serverId !== serverId || snapshot.scope.accountId !== query.accountId) continue;
-            const attachment = snapshot.domainRef;
-            const isCreation = snapshot.actionId === 'machines.managed.acquire' || snapshot.actionId === 'machines.managed.bootstrap.retry';
-            const managed = snapshot.scope.machineId === query.machineId && attachment?.kind === 'managedMachine'
-                && attachment.id === query.managedId;
-            const setupScope = snapshot.actionId === 'machines.setup.apply' && snapshot.scope.machineId === query.enrolledMachineId
-                || isCreation && snapshot.scope.machineId === query.machineId;
-            const setup = Boolean(query.homeId && query.enrolledMachineId) && setupScope && attachment?.kind === 'machineSetup'
-                && attachment.serverId === query.homeId && attachment.machineId === query.enrolledMachineId && attachment.managedId === query.managedId;
-            if (!managed && !setup) continue;
-            if (query.managedMachine && isManagedMachineBootstrapIncomplete(query.managedMachine)) {
-                if (managed && !managedMachineOperationMatchesResource(query.managedMachine, snapshot)) continue;
-                // Retention waiting for idle has not completed this installation. Its receipt stays in Activity,
-                // while the creation receipt retains the failed installer and same-resource recovery.
-                if (snapshot.state === 'running' && isManagedMachineRetentionWaitOperation(snapshot)) continue;
-            }
-            // An explicit resource detail retains its observed operation after Activity dismissal.
-            if (!selected || snapshot.createdAt > selected.snapshot.createdAt
-                || snapshot.createdAt === selected.snapshot.createdAt && snapshot.operationId < selected.snapshot.operationId) {
-                selected = readProjection(state, key, operation);
+        let winner: QualifiedActionOperation | undefined;
+        let winnerKey = '';
+        const machine = query.managedMachine;
+        const incompleteMachine = machine && isManagedMachineBootstrapIncomplete(machine) ? machine : null;
+        for (const receiptKey of managedMachineReceiptKeys(query)) {
+            for (const key of state.managedMachineReceiptIndex.get(receiptKey) ?? []) {
+                const operation = state.operationsByKey.get(key);
+                if (!operation) continue;
+                const { snapshot } = operation;
+                if (incompleteMachine) {
+                    if (snapshot.domainRef?.kind === 'managedMachine' && !managedMachineOperationMatchesResource(incompleteMachine, snapshot)) continue;
+                    // Retention waiting for idle stays in Activity while the creation receipt owns bootstrap recovery.
+                    if (snapshot.state === 'running' && isManagedMachineRetentionWaitOperation(snapshot)) continue;
+                }
+                if (!winner || snapshot.createdAt > winner.snapshot.createdAt
+                    || snapshot.createdAt === winner.snapshot.createdAt && snapshot.operationId < winner.snapshot.operationId) {
+                    winner = operation;
+                    winnerKey = key;
+                }
             }
         }
-        return selected;
+        // Explicit resource detail retains its observed operation after Activity dismissal.
+        return winner ? readProjection(state, winnerKey, winner) : null;
     };
 
     const selectSnapshotByRequestId = (

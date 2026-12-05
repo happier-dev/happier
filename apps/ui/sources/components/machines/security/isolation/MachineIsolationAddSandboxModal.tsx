@@ -74,6 +74,7 @@ export function MachineIsolationAddSandboxModal(
 ) {
   const [step, setStep] = React.useState<Step>('kind');
   const [pickedId, setPickedId] = React.useState<string | null>(null);
+  const [pickedTitle, setPickedTitle] = React.useState('');
   const [selection, setSelection] = React.useState<ManagedProvisionerSelection | null>(null);
   const [presetId, setPresetId] = React.useState<string | null>(null);
   const onSelectProvisioner = React.useCallback((next: ManagedProvisionerSelection) => {
@@ -86,13 +87,13 @@ export function MachineIsolationAddSandboxModal(
     controller: props.controller,
     sessionPlacement: 'controller-local',
     onSelectProvisioner,
-  });
+  }, step === 'kind' ? 'all' : step === 'setup' && pickedId !== null ? { id: pickedId, title: pickedTitle } : null);
   // A kind this Machine can't run, or that nothing here can set up (no install or sign-in step), is shown apart.
   const runsHere = (card: ManagedProvisionerCard) => card.canSetUpHere;
   const here = catalog.cards.filter(runsHere);
   const elsewhere = catalog.cards.filter((card) => !runsHere(card));
   // The first kind that can be chosen now is picked to start with, as the lab's sheet opens.
-  const picked =
+  const picked = step === 'setup' ? catalog.cards[0] ?? null :
     catalog.cards.find((card) => card.id === pickedId) ??
     here.find((card) => card.action.kind === 'choose' && !card.action.disabled) ??
     // None ready yet: the first that sets up here, so Continue always leads somewhere (its Set up step).
@@ -123,6 +124,8 @@ export function MachineIsolationAddSandboxModal(
   }, []);
   const proceed = React.useCallback(() => {
     if (!picked) return;
+    setPickedId(picked.id);
+    setPickedTitle(picked.title);
     if (pickedReady) { picked.action.onPress(); return; }
     setStep('setup');
     kindSetup.review();
@@ -305,7 +308,7 @@ export function MachineIsolationAddSandboxModal(
               controller={props.controller}
               provisioner={selection.provisioner}
               accountScope={catalog.catalog.binding?.scope ?? null}
-              providerTitle={picked?.title ?? ''}
+              providerTitle={pickedTitle}
               chosenId={presetId}
               onChoose={setPresetId}
               onNewPreset={() => setStep('author')}

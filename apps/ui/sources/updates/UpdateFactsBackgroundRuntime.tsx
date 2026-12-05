@@ -1,15 +1,7 @@
-import * as React from 'react';
-
 import { useMachineUpdateFactsBackground } from './useMachineUpdateFactsBackground';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { storage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
-import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import { resolveVisibleMachinesForActiveServerFromState } from '@/sync/store/domains/machines/resolveMachinesForActiveServerFromState';
-import { isMachineSelectableForFleet } from '@/sync/domains/machines/administration/fleetUnion';
-
-function sameMachineIds(previous: readonly string[], next: readonly string[]): boolean {
-    return previous.length === next.length && previous.every((id, index) => id === next[index]);
-}
+import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+import { useSelectableMachineIds } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 
 /**
  * Keeps the Updates summary's coverage: asks each online machine for its tools' update facts
@@ -20,15 +12,8 @@ function sameMachineIds(previous: readonly string[], next: readonly string[]): b
 export function UpdateFactsBackgroundRuntime(props: Readonly<{ enabled: boolean }>): null {
     // These machines' server: the facts land in that server's cache entries, the ones the summary reads.
     const serverId = useActiveServerSnapshot().serverId;
-    const activeScope = useActiveServerAccountScope();
-    const accountScope = activeScope?.serverId === serverId ? activeScope : null;
-    const readMachines = React.useCallback(() => resolveVisibleMachinesForActiveServerFromState(storage.getState(), { serverId }), [serverId]);
-    const readSelectableIds = React.useCallback((nowMs: number) => readMachines()
-        .filter(machine => isMachineSelectableForFleet(accountScope, machine, nowMs))
-        .map(machine => machine.id).sort(), [accountScope, readMachines]);
-    const targets = React.useMemo(() => [{ serverId }], [serverId]);
-    const machineIds = useMachinePresenceSnapshot(readMachines, readSelectableIds, targets, sameMachineIds);
-    useMachineUpdateFactsBackground({ serverId, accountId: accountScope?.accountId,
-        machineIds, enabled: props.enabled });
+    const accountLifetime = useActiveServerAccountScopeLifetime(props.enabled);
+    const machineIds = useSelectableMachineIds(serverId, accountLifetime);
+    useMachineUpdateFactsBackground({ serverId, accountLifetime, machineIds });
     return null;
 }

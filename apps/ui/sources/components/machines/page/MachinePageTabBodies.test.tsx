@@ -10,6 +10,7 @@ import { useLayoutPresentationActive } from '@/components/ui/presentation/Plugin
 import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
 
 import { MachinePageTabBodies } from './MachinePageTabBodies';
+import { MachinePagePresenceProvider } from './machinePagePresence';
 import type { MachinePageTabEntry } from './machinePageTabs';
 import type { MachinePageTabBodyProps, MachinePageTabId, MachinePageTabParams } from './machinePageTabQuery';
 
@@ -54,14 +55,16 @@ function page(params: MachinePageTabParams, tabEntries = tabs) {
     const entry = tabEntries.find(tab => tab.id === params.id)!;
     const root = !('page' in params) || !params.page;
     return (
-        <MachinePageTabBodies
-            tabs={tabEntries}
-            active={{ entry, params }}
-            body={{ serverId: 'home-a', machineId: 'm1', machineName: 'Studio', setParams: () => {} }}
-            barAccessoriesInBar={false}
-            footer={<TrackedAsk name="page-ask" />}
-            footerShown={params.id !== 'overview' && root}
-        />
+        <MachinePagePresenceProvider serverId="home-a" machineId="m1">
+            <MachinePageTabBodies
+                tabs={tabEntries}
+                active={{ entry, params }}
+                body={{ serverId: 'home-a', machineId: 'm1', machineName: 'Studio', setParams: () => {} }}
+                barAccessoriesInBar={false}
+                footer={<TrackedAsk name="page-ask" />}
+                footerShown={params.id !== 'overview' && root}
+            />
+        </MachinePagePresenceProvider>
     );
 }
 

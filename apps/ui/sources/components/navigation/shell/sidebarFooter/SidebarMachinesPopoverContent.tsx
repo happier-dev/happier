@@ -23,7 +23,7 @@ import {
     type MachineCollectionRow,
     type MachineCollectionSection,
 } from '@/components/settings/machines/collection/machineCollectionModel';
-import { useMachineAddOptions } from '@/components/settings/machines/collection/useMachineAddOptions';
+import { useMachinePoolAddOption } from '@/components/settings/machines/collection/useMachineAddOptions';
 import { useMachinesSettingsViewModel } from '@/components/settings/machines/machinesSettingsViewModel';
 import { MachinePoolsSection } from '@/components/settings/machines/sections/MachinePoolsSection';
 import { MachineSummaryCustomizePanel } from '@/components/machines/summary/MachineSummaryCustomizePanel';
@@ -106,8 +106,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     const openSection = useOpenAppSection();
     const auth = useAuth();
     const model = useMachinesSettingsViewModel();
-    const addOptions = useMachineAddOptions(model.visibleMachineGroups);
-    const addPaths = useMachineAddPaths();
+    const addPool = useMachinePoolAddOption(model.visibleMachineGroups);
     const thisComputerMachineId = useThisComputerMachineId();
     const nowMs = Date.now();
     const collection = useMachineCollection({
@@ -130,7 +129,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     const presenceRows = React.useMemo(() => collection.sections.filter(section => !section.archived).flatMap(section => section.rows), [collection.sections]);
     // Where each machine stands now: online ones list in their groups, offline ones fold into one pinned row. A
     // created machine keeps its own row (creating, asleep, its recovery), and an unknown presence is not "offline".
-    const livePresenceRows = useMachineCollectionPresenceRows(presenceRows);
+    const livePresenceRows = useMachineCollectionPresenceRows(presenceRows, true);
     const offlineRows = React.useMemo(() => livePresenceRows
         .filter(row => row.kind === 'machine' && !row.online && row.status === 'offline')
         .sort((left, right) => (lastSeenAt(right) ?? 0) - (lastSeenAt(left) ?? 0)), [livePresenceRows]);
@@ -218,17 +217,14 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     const signedOutGroups = model.visibleMachineGroups.filter(group => group.status === 'signedOut');
     const loading = (model.isLoadingMachines && collection.count === 0) || collection.firstAnswerPending;
     const empty = !loading && collection.count === 0 && signedOutGroups.length === 0;
-    const addPool = addOptions.find(option => option.id === 'pool') ?? null;
     const iconColor = theme.colors.text.secondary;
 
     if (empty) {
-        const thisComputer = addPaths.find(path => path.id === 'thisComputer' && !path.connectedMachineId) ?? null;
         return (
             <View testID="sidebar-machines-popover-content" style={styles.invitation}>
                 {/* The popover shrink-wraps the state: no pane lift below it. */}
                 <HappierSurfaceStateFit.Provider value="content">
                 <MachinesPopoverEmpty
-                    hasThisComputer={thisComputer !== null}
                     addThisComputer={() => open(buildMachineAddHref({ path: 'thisComputer' }), 'SidebarMachines.addThisComputer')}
                     addMachine={() => open(MACHINES_ADD_ROUTE, 'SidebarMachines.addMachine')}
                 />
@@ -382,8 +378,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
 
 /** When a machine was last seen, from the presence owner's source; `null` when it never reported. */
 function lastSeenAt(row: MachineCollectionRow): number | null {
-    const at = row.presenceSource?.machine.activeAt;
-    return typeof at === 'number' && at > 0 ? at : null;
+    return row.lastSeenAt ?? null;
 }
 
 /** "20 working": every machine's working sessions, read in its own leaf so the list does not re-render. */
@@ -689,7 +684,8 @@ function SignedOutHomeLine(props: Readonly<{ serverId: string; home: string; onS
  * No machine yet: the shared centred empty state with the Machines scene. "This machine" is named by the one service
  * summary owner, as the Machines list says it: set it up while its service needs you, otherwise add it.
  */
-function MachinesPopoverEmpty(props: Readonly<{ hasThisComputer: boolean; addThisComputer: () => void; addMachine: () => void }>) {
+function MachinesPopoverEmpty(props: Readonly<{ addThisComputer: () => void; addMachine: () => void }>) {
+    const hasThisComputer = useMachineAddPaths().some(path => path.id === 'thisComputer' && !path.connectedMachineId);
     const summary = useThisComputerServiceSummary();
     const thisComputerLabel = summary?.needsYou ? t('addFlows.setUpThisComputer') : t('sidebarFooter.machinesAddThisComputer');
     return (
@@ -700,10 +696,10 @@ function MachinesPopoverEmpty(props: Readonly<{ hasThisComputer: boolean; addThi
             scene="noMachines"
             title={t('sidebarFooter.machinesEmptyTitle')}
             reason={t('sidebarFooter.machinesEmptyBody')}
-            action={props.hasThisComputer
+            action={hasThisComputer
                 ? { testID: 'sidebar-machines-add-this-computer', label: thisComputerLabel, onPress: props.addThisComputer }
                 : { testID: 'sidebar-machines-add-machine', label: t('settings.addMachine'), onPress: props.addMachine }}
-            secondaryAction={props.hasThisComputer
+            secondaryAction={hasThisComputer
                 ? { testID: 'sidebar-machines-add-another', label: t('sidebarFooter.machinesAddAnotherMachine'), onPress: props.addMachine }
                 : undefined}
         />

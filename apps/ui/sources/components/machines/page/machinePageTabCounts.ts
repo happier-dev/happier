@@ -5,7 +5,7 @@ import { readMachineUpdateFacts } from '@/components/machines/updates/machineFle
 import type { MachineUpdatesPageEntry } from '@/components/machines/security/useMachineUpdatesPage';
 import { useMachineField } from '@/sync/store/hooks';
 
-import { useMachinePageOnline } from './useMachinePageTarget';
+import { useMachinePageOnline } from './machinePagePresence';
 
 export type MachinePageTabCount = Readonly<{
   count: string;
@@ -56,7 +56,7 @@ export function useMachinePageTabCounts(
   machineId: string,
   inventoryAttentionCount: number | null = null,
 ): ReadonlyMap<string, MachinePageTabCount> {
-  const online = useMachinePageOnline(serverId, machineId);
+  const online = useMachinePageOnline();
   const enabled = online === true && machineId.length > 0;
   const managedServices = useMachineField(
     machineId,

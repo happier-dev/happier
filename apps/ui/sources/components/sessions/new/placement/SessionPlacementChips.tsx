@@ -98,6 +98,7 @@ export type SessionPlacementChoiceProps = Readonly<{
      */
     managedPlacementPreset?: SessionMachineChoiceParams['managedPlacementPreset'];
     onSelectManagedMachine?: SessionMachineChoiceParams['onSelectManagedMachine'];
+    configuredSandboxChoice?: SessionMachineChoiceParams['configuredSandboxChoice'];
 }>;
 
 /**
@@ -166,6 +167,7 @@ export function useSessionPlacementPopovers(props: SessionPlacementChoiceProps):
     useMachinePickerSearch: true,
     ...(props.onSelectManagedMachine ? { onSelectManagedMachine: props.onSelectManagedMachine,
       managedPlacementPreset: props.managedPlacementPreset ?? null } : {}),
+    configuredSandboxChoice: props.configuredSandboxChoice,
     ...(props.testIDPrefix === undefined ? {} : { testIdPrefix: `${props.testIDPrefix}-machine` }),
     ...(props.currentUiContextCommandScope === undefined ? {} : { currentUiContextCommandScope: `${props.currentUiContextCommandScope}.machine` }),
   });
@@ -240,7 +242,7 @@ export function SessionPlacementChips(
     <SessionIsolationOutcomeLine serverId={props.serverId || null}
       outcome={describeSessionIsolationOutcome({ machineName: props.machine ? getMachineDisplayName(props.machine) : null,
         snapshot: isolationSnapshot, outcome: isolationOutcome, offline: presence.reachability === 'unreachable',
-        managedPresence, placementPreset })}
+        managedPresence, placementPreset, configuredSandbox: props.configuredSandboxChoice?.selected })}
       {...(props.projectFiles ? { projectFiles: props.projectFiles } : {})}
       testID="session-placement-isolation-outcome" />
   ) : null;

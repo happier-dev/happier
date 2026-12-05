@@ -2167,6 +2167,48 @@ describe('provisioner picker demand', () => {
     expect(beta()?.status.label).toBe(online);
     await screen.unmount();
   });
+  it('shares one running controller catalog with a second surface and both see its refreshed declarations', async () => {
+    const declared = Array.from({ length: 100 }, (_, index) => [`perf-${index}`, `Kind ${index}`, 'VM'] as const);
+    const { serverId, reads, provisioners } = await arrangeCatalog({ declared });
+    const { useManagedProvisioners } = await import('./useManagedProvisioners');
+    const controller = { machineId: 'controller', installationId: 'controller-installation' };
+    const parent = await renderHook(() => useManagedProvisioners(serverId, undefined, controller));
+    await waitForHomeGovernance(() => expect(parent.getCurrent().current).toBe(true));
+    const dialog = await renderHook(() => useManagedProvisioners(serverId, undefined, controller));
+    await waitForHomeGovernance(() => expect(dialog.getCurrent().current).toBe(true));
+    expect(reads.list).toBe(1);
+    expect(dialog.getCurrent().provisioners).toEqual(parent.getCurrent().provisioners);
+    const includes = Array.prototype.includes;
+    const has = Set.prototype.has;
+    let arrayComparisons = 0;
+    let indexedReads = 0;
+    const observeArray = vi.spyOn(Array.prototype, 'includes').mockImplementation(function (this: unknown[], key, fromIndex) {
+      if (typeof key === 'string' && key.startsWith('custom.compute/perf-') && this.length === 100) {
+        const index = this.indexOf(key);
+        arrayComparisons += index < 0 ? this.length : index + 1;
+      }
+      return includes.call(this, key, fromIndex);
+    });
+    const observeSet = vi.spyOn(Set.prototype, 'has').mockImplementation(function (this: Set<unknown>, key) {
+      if (typeof key === 'string' && key.startsWith('custom.compute/perf-') && this.size === 100) indexedReads++;
+      return has.call(this, key);
+    });
+    try {
+      const current = dialog.getCurrent();
+      const ready = current.provisioners.map(entry => current.isCurrentFor(buildQualifiedPluginContributionKey(entry.contribution)));
+      expect(ready.every(Boolean)).toBe(true);
+      expect(arrayComparisons).toBe(0);
+      expect(indexedReads).toBe(100);
+    } finally { observeArray.mockRestore(); observeSet.mockRestore(); }
+    provisioners[0] = { ...provisioners[0]!, descriptor: { ...provisioners[0]!.descriptor, title: 'Updated compute' } };
+    await act(async () => dialog.getCurrent().refresh());
+    await waitForHomeGovernance(() => expect(parent.getCurrent().provisioners[0]?.descriptor.title).toBe('Updated compute'));
+    expect(dialog.getCurrent().provisioners).toEqual(parent.getCurrent().provisioners);
+    expect(reads.list).toBe(2);
+    await dialog.unmount();
+    await parent.unmount();
+  });
+
   it('publishes no loading or replacement cards for an equal catalog refresh, and publishes changed cards once', async () => {
     const { serverId, reads, provisioners } = await arrangeCatalog({});
     const { useManagedProvisioners } = await import('./useManagedProvisioners');

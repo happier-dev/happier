@@ -16,8 +16,7 @@ import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/iden
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import { storage } from '@/sync/domains/state/storageStore';
-import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
+import { useActiveSessionMachineIds } from '@/sync/store/sessionActiveMachineHooks';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { registerUpdatesActionOwner, type UpdatesActionOwner } from './updatesActionRuntime';
@@ -63,16 +62,6 @@ export type UpdatesContentModel = Readonly<{
     /** What each group's Store item rows (`group.storeItems`) review through: the installed-updates owner's facts. */
     storeRows: StoreUpdateRowFacts;
 }>;
-
-/** The machines with an active session, as one stable key (the canonical session state). */
-function selectSessionsRunningKey(state: ReturnType<typeof storage.getState>): string {
-    const ids = new Set<string>();
-    for (const session of Object.values(state.sessions)) {
-        const machineId = session.active ? resolveSessionMachineId(session.metadata ?? null) : null;
-        if (machineId) ids.add(machineId);
-    }
-    return [...ids].sort().join('\u0000');
-}
 
 /**
  * The Updates surface's detail model, mounted only while the popover or the screen is open
@@ -245,11 +234,7 @@ export function useUpdatesContentModel(options: Readonly<{
     actionOwner.current = { scope: updateScope, groups, check: runCheck, executeItem };
     React.useEffect(() => registerUpdatesActionOwner(() => actionOwner.current), []);
 
-    const sessionsRunningKey = storage(selectSessionsRunningKey);
-    const sessionsRunningOn = React.useMemo(
-        () => new Set(sessionsRunningKey ? sessionsRunningKey.split('\u0000') : []),
-        [sessionsRunningKey],
-    );
+    const sessionsRunningOn = useActiveSessionMachineIds();
     const checkedAt = app.checkedAt == null && factsCheckedAt == null ? null : Math.max(app.checkedAt ?? 0, factsCheckedAt ?? 0);
 
     const { execute: storeExecute, getSignal: storeGetSignal, ready: storeReady } = installed.execution;

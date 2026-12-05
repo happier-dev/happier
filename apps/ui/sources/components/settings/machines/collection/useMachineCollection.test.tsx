@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, createRenderCommitCounter, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -16,10 +16,14 @@ installDisconnectedServerSocketBoundary();
 const { machineCollectionRowKey } = await import('./machineCollectionModel');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+const { actionOperationSelectors } = await import('@/sync/domains/actionOperations/actionOperationSelectors');
 const { useMachineCollection, useMachineCollectionRowPresence, useMachineCollectionPresenceRows, useMachineFleetPresence } = await import('./useMachineCollection');
 const { useMachineListByServerId } = await import('@/sync/domains/state/storage');
 const { useMachinePresenceSummary } = await import('@/sync/domains/machines/reachability/useMachinePresenceSummary');
 const { flushMachineActivityUpdates } = await import('@/sync/engine/socket/socket');
+const reachability = await import('@/sync/domains/machines/reachability/machineReachability');
+const { readMachineOnlineGraceMsFromEnv } = await import('@/utils/sessions/machineUtils');
+const { sessionListRuntimeClock } = await import('@/hooks/session/sessionListRuntimeClock');
 
 it('renews retained native presence words when the ready locale changes with the same inventory', async () => {
     const previousLanguage = getPreferredLanguage();
@@ -89,18 +93,51 @@ function managedOperationCollection(allocation: 'bound' | 'may-exist') {
 
 it('gives rail and index collection consumers the same qualified acquire without waking for unrelated operations', async () => {
     const { input, snapshot } = managedOperationCollection('may-exist');
+    const managedFleet = Array.from({ length: 100 }, (_, index) => ({
+        ...input.managedByServerId[HOME]![0]!, id: index === 0 ? 'operation-machine' : `machine-${index}`,
+    }));
+    const fleetInput = { ...input, managedByServerId: { [HOME]: managedFleet } };
+    const retainedHistory = Array.from({ length: 100 }, (_, index): ActionOperationSnapshotV1 => ({
+        ...snapshot, operationId: `retained-${index}`, domainRef: undefined,
+    }));
+    actionOperationStore.mergeSnapshots({ serverId: HOME, snapshots: retainedHistory });
     let renders = 0;
     const hook = await renderHook(() => {
         renders++;
-        return { rail: useMachineCollection(input), index: useMachineCollection(input) };
+        return { rail: useMachineCollection(fleetInput), index: useMachineCollection(fleetInput) };
     });
-    const rows = () => [hook.getCurrent().rail, hook.getCurrent().index].map(value => value.sections.flatMap(section => section.rows)[0]!);
+    const railRows = () => hook.getCurrent().rail.sections.flatMap(section => section.rows);
+    const target = (value: MachineCollection) => value.sections.flatMap(section => section.rows)
+        .find(row => machineCollectionRowKey(row).includes('operation-machine'))!;
+    const rows = () => [target(hook.getCurrent().rail), target(hook.getCurrent().index)];
+    let historyVisits = 0;
+    const receiptReads = vi.spyOn(actionOperationSelectors, 'selectForManagedMachine');
+    const getSnapshot = actionOperationStore.getSnapshot;
+    const capture = vi.spyOn(actionOperationStore, 'getSnapshot').mockImplementation(() => {
+        const state = getSnapshot();
+        const operationsByKey = new Proxy(state.operationsByKey, {
+            get(target, key) {
+                if (key === Symbol.iterator) return function* () {
+                    for (const entry of target) {
+                        historyVisits++;
+                        yield entry;
+                    }
+                };
+                const value: unknown = Reflect.get(target, key, target);
+                return typeof value === 'function' ? value.bind(target) : value;
+            },
+        });
+        return { ...state, operationsByKey };
+    });
     try {
         expect(rows().map(row => row.presenceWord)).toEqual(Array(2).fill(t('managedMachines.creation.mayExistShort')));
         await act(async () => actionOperationStore.mergeSnapshots({ serverId: HOME, snapshots: [snapshot] }));
         expect(rows().map(row => row.presenceWord)).toEqual(Array(2).fill(t('managedMachines.creation.creatingShort')));
         const before = renders;
         const retained = hook.getCurrent();
+        const previousRows = railRows();
+        historyVisits = 0;
+        receiptReads.mockClear();
         await act(async () => {
             actionOperationStore.mergeSnapshots({ serverId: 'other-home', snapshots: [{ ...snapshot, operationId: 'wrong-home', createdAt: 20 }] });
             actionOperationStore.mergeSnapshots({ serverId: HOME, snapshots: [
@@ -111,10 +148,18 @@ it('gives rail and index collection consumers the same qualified acquire without
         });
         expect(renders - before).toBe(0);
         expect(hook.getCurrent()).toBe(retained);
+        expect(historyVisits).toBe(0);
+        expect(receiptReads).toHaveBeenCalledTimes(0);
         await act(async () => actionOperationStore.mergeSnapshots({ serverId: HOME, snapshots: [{ ...snapshot, revision: 2,
             state: 'failed', settledAt: 3, error: { error: 'Purchase failed', errorCode: 'provider_unavailable' } }] }));
         expect(rows().map(row => row.presenceWord)).toEqual(Array(2).fill(t('managedMachines.creation.mayExistShort')));
-    } finally { await hook.unmount(); }
+        const afterRows = railRows();
+        expect(afterRows).toHaveLength(100);
+        const previousByKey = new Map(previousRows.map(row => [machineCollectionRowKey(row), row]));
+        expect(afterRows.filter(row => row !== previousByKey.get(machineCollectionRowKey(row)))).toEqual([rows()[0]]);
+        expect(historyVisits).toBe(0);
+        expect(receiptReads).toHaveBeenCalledTimes(2);
+    } finally { capture.mockRestore(); receiptReads.mockRestore(); await hook.unmount(); }
 });
 
 it('updates collection status for phase-only changes and retains terminal setup diagnostics on the enrolled target', async () => {
@@ -132,11 +177,18 @@ it('updates collection status for phase-only changes and retains terminal setup 
         const setup: ActionOperationSnapshotV1 = { ...snapshot, operationId: 'setup', actionId: 'machines.setup.apply', createdAt: 10,
             scope: { accountId: SCOPE.accountId, machineId: managed.enrolledMachineId! },
             domainRef: { kind: 'machineSetup', serverId: managed.homeId, machineId: managed.enrolledMachineId!, managedId: managed.id } };
-        await act(async () => actionOperationStore.mergeSnapshots({ serverId: HOME, snapshots: [setup] }));
+        await act(async () => actionOperationStore.mergeSnapshots({ serverId: HOME, snapshots: [
+            { ...setup, operationId: 'setup-tie-loser' }, setup,
+        ] }));
         expect(row().presence).toBe(initialPresence);
         await act(async () => actionOperationStore.mergeSnapshots({ serverId: HOME, snapshots: [{ ...setup, revision: 2,
             state: 'failed', settledAt: 11, error: { error: 'Credential unavailable', errorCode: 'credential_unavailable' } }] }));
         expect(row().presence).toBe(t('managedMachines.credential.refused'));
+        const diagnosed = row();
+        await act(async () => {
+            expect(actionOperationStore.dismissOperation({ serverId: HOME, operationId: setup.operationId })).toBe(true);
+        });
+        expect(row()).toBe(diagnosed);
     } finally { await hook.unmount(); }
 });
 
@@ -191,6 +243,70 @@ it('keeps the sidebar and header on one presence fact after Create and a facts-e
         expect(read.getCurrent().rows.find(row => row.machineId === created.id)?.online).toBe(false);
         expect(read.getCurrent().rows.find(row => row.machineId === controller.id)?.online).toBe(true);
     } finally { await read.unmount(); await connection.dispose(); }
+});
+
+it('projects only changed roster keys and counts on Machine activity and expiry', async () => {
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://collection-identity.test', serverIdentityId: HOME });
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const base = Date.now();
+    const machines = Array.from({ length: 100 }, (_, index) => createMachineFixture({
+        id: `presence-cost-${index}`, active: index < 70, activeAt: base,
+        ...(index === 0 ? {} : { presenceProtocolVersion: 1 }),
+    }));
+    storage.getState().applyMachines(machines, true, { sourceServerId: HOME });
+    const groups: readonly ActiveSelectionMachineGroup[] = [{ serverId: HOME, serverName: 'Home', accountScope: SCOPE,
+        status: 'idle', machines: storage.getState().machineListByServerId[HOME]! }];
+    const hook = await renderHook(() => {
+        const inventory = useMachineCollection({ groups, groupedByHome: false });
+        const rows = React.useMemo(() => inventory.sections.flatMap(section => section.rows), [inventory]);
+        return { rows: useMachineCollectionPresenceRows(rows, true), counts: useMachineFleetPresence(groups) };
+    });
+    const classify = vi.spyOn(reachability, 'resolveMachineFleetPresence');
+    const requestWake = vi.spyOn(sessionListRuntimeClock, 'requestWake');
+    const classifiedKeys = () => classify.mock.calls.map(([, machine]) => machine.id);
+    const pulse = (machine: (typeof machines)[number], active: boolean) => storage.getState().applyMachineActivityUpdates([
+        { id: machine.id, active, activeAt: Date.now() },
+    ], { sourceServerId: HOME });
+    try {
+        const before = hook.getCurrent();
+        expect(before.counts).toEqual({ online: 70, offline: 30, unknown: 0 });
+        await act(async () => { vi.advanceTimersByTime(1); pulse(machines[1]!, true); });
+        console.info('MACH_10_EQUAL_HEARTBEAT', { fleet: machines.length, classifications: classify.mock.calls.length });
+        expect(new Set(classifiedKeys())).toEqual(new Set([machines[1]!.id]));
+        expect(classify.mock.calls.length).toBeLessThanOrEqual(2);
+        expect(hook.getCurrent().counts).toBe(before.counts);
+        expect(hook.getCurrent().rows).toBe(before.rows);
+
+        classify.mockClear();
+        await act(async () => pulse(machines[0]!, true));
+        console.info('MACH_10_EQUAL_RENEWAL', { clockWakeRequests: requestWake.mock.calls.length });
+        expect(requestWake).not.toHaveBeenCalled();
+        expect(hook.getCurrent().rows).toBe(before.rows);
+
+        classify.mockClear();
+        await act(async () => pulse(machines[1]!, false));
+        const crossed = hook.getCurrent();
+        expect(new Set(classifiedKeys())).toEqual(new Set([machines[1]!.id]));
+        expect(classify.mock.calls.length).toBeLessThanOrEqual(2);
+        expect(crossed.counts).toEqual({ online: 69, offline: 31, unknown: 0 });
+        expect(crossed.rows.filter((row, index) => row !== before.rows[index]).map(row => row.machineId)).toEqual([machines[1]!.id]);
+
+        await act(async () => { vi.advanceTimersByTime(1); pulse(machines[1]!, false); });
+        const lastSeenChanged = hook.getCurrent();
+        expect(lastSeenChanged.counts).toBe(crossed.counts);
+        expect(lastSeenChanged.rows.filter((row, index) => row !== crossed.rows[index])).toMatchObject([
+            { machineId: machines[1]!.id, lastSeenAt: Date.now() },
+        ]);
+
+        classify.mockClear();
+        await act(async () => vi.advanceTimersByTime(base + readMachineOnlineGraceMsFromEnv() + 1 - Date.now()));
+        expect(classify).not.toHaveBeenCalled();
+        expect(hook.getCurrent().counts).toBe(crossed.counts);
+        await act(async () => vi.advanceTimersByTime(1));
+        expect(new Set(classifiedKeys())).toEqual(new Set([machines[0]!.id]));
+        expect(hook.getCurrent().counts).toEqual({ online: 68, offline: 32, unknown: 0 });
+        expect(hook.getCurrent().rows.filter((row, index) => row !== lastSeenChanged.rows[index]).map(row => row.machineId)).toEqual([machines[0]!.id]);
+    } finally { classify.mockRestore(); requestWake.mockRestore(); await hook.unmount(); vi.useRealTimers(); await connection.dispose(); }
 });
 
 it('keeps the collection parent quiet when one Machine goes offline', async () => {

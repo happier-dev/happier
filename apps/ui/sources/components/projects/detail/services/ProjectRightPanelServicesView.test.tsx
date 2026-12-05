@@ -261,7 +261,7 @@ describe('ProjectRightPanelServicesView', () => {
         const { MachineWorkingCountsProvider } = await import('@/components/machines/work/machineWorkingCounts');
         const { MachineDetailsSection } = await import('@/components/machines/details/MachineDetailsSection');
         const { MachinePageStateContext } = await import('@/components/machines/page/machinePageContext');
-        const { useMachinePagePresenceTarget } = await import('@/components/machines/page/useMachinePageTarget');
+        const { MachinePagePresenceProvider, useMachinePageOnline } = await import('@/components/machines/page/machinePagePresence');
         const { useManagedEnrolledMachine, useManagedMachineHeaderIdentity } = await import('@/components/settings/machines/managed/ManagedMachineSections');
         const { useServerScopedMachine } = await import('@/sync/domains/state/storage');
         const { CheckoutReachabilityLine, CheckoutReachabilityScope } = await import('@/components/workspaces/reachability/checkoutReachability');
@@ -313,19 +313,24 @@ describe('ProjectRightPanelServicesView', () => {
         await publishMachine();
         expect(storage.getState().machines[machine.id], 'real HTTP Sync must hydrate the displayed Machine').toMatchObject({ id: machine.id });
         const reload = async () => {};
+        function Overview() {
+            const online = useMachinePageOnline();
+            return <MachineOverview serverId={serverId} machineId={machine.id} machineName={launch.name}
+                online={online} params={{ id: 'overview' }} setParams={() => {}} />;
+        }
         function Detail() {
             const current = useServerScopedMachine(serverId, machine.id)!;
             const enrolled = useManagedEnrolledMachine({ serverId, enrolledMachineId: machine.id });
             const target = { machineId: current.id, requestedServerId: serverId, serverId, activeServerId: serverId,
                 machine: current, machineName: launch.name, machineSentenceName: launch.name,
                 isServerSwitching: false, isHydratingMachine: false, switchReady: true };
-            const presenceTarget = useMachinePagePresenceTarget(target);
             const identity = useManagedMachineHeaderIdentity(enrolled.machine, serverId);
             return <MachinePageStateContext.Provider value={{ target, managedEnrolled: enrolled, refreshKey: 0, reload }}>
                 <MachineWorkingCountsProvider>
-                    <MachinePageHeader target={target} managedIdentity={identity} renaming={false} onRename={() => {}} />
-                    <MachineOverview serverId={serverId} machineId={machine.id} machineName={launch.name}
-                        online={presenceTarget.online} params={{ id: 'overview' }} setParams={() => {}} />
+                    <MachinePagePresenceProvider serverId={serverId} machineId={machine.id}>
+                        <MachinePageHeader target={target} managedIdentity={identity} renaming={false} onRename={() => {}} />
+                        <Overview />
+                    </MachinePagePresenceProvider>
                 </MachineWorkingCountsProvider>
             </MachinePageStateContext.Provider>;
         }

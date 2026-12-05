@@ -23,6 +23,10 @@ export type RemoteMachineUpdateFacts = Readonly<{
     lastUpdateSignature: string;
 }>;
 
+export function hasRemoteMachineUpdateItems(metadataPresent: boolean, fleetPresence: MachineFleetPresence): boolean {
+    return metadataPresent || fleetPresence.member;
+}
+
 /** Shared CLI classification; names and full Machine rows belong to presented detail only. */
 export function buildRemoteMachineUpdateItem(
     machine: MachineCliUpdateFact,
@@ -65,7 +69,7 @@ export function buildRemoteMachineUpdateFacts(
     for (const machine of machines) {
         if (machine.id === thisMachineId) continue;
         const fleetPresence = resolveMachineFleetPresence(accountScope, machine);
-        if (!machine.metadata && !fleetPresence.member) continue;
+        if (!hasRemoteMachineUpdateItems(Boolean(machine.metadata), fleetPresence)) continue;
         const online = fleetPresence.online;
         const executionEligible = isMachineSelectableForFleet(accountScope, machine);
         const { cliItem, lastUpdateSignature, executionOnline } = buildRemoteMachineUpdateItem({ id: machine.id, online,

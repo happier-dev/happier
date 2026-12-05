@@ -90,7 +90,7 @@ export function selectWorkflowProjectMachine(input: Readonly<{
     /** Where this Machine starts, resolved by the shared default-directory policy. */
     defaultDirectory: string;
 }> & ProjectMutationContext): WorkflowAuthoringTarget {
-    // The same Machine chosen again keeps its folder and goes back to running on it (a preset placement ends).
+    // Choosing the same Machine keeps its folder and returns to its policy.
     if (input.current !== null && input.current.machineId === input.machineId) return setWorkflowProjectSessionPlacement(input.current, undefined);
     if (input.current !== null && !isWorkflowProjectTarget(input.current)) {
         return { machineId: input.machineId, directory: input.current.directory };
@@ -142,8 +142,8 @@ export function setWorkflowProjectDirectory(input: Readonly<{
 }
 
 /**
- * Where a workflow's Sessions run beyond its Machine (J6): a cloud preset chosen in the shared Machine picker, saved
- * with the workflow (`sessionPlacement`), or none (the Machine and its own policy). The folder and checkout stay.
+ * The Workflow's explicit Session placement from the shared Machine picker, saved with the Workflow.
+ * An absent selection follows the Machine's policy. The folder and checkout stay.
  */
 export function setWorkflowProjectSessionPlacement(current: WorkflowAuthoringTarget,
     placement: WorkflowProjectTargetV1['sessionPlacement'], sourceServerId?: string | null): WorkflowAuthoringTarget {

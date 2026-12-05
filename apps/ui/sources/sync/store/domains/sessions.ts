@@ -1,3 +1,4 @@
+import { EMPTY_ACTIVE_SESSION_MACHINES, reconcileActiveSessionMachines, type ActiveSessionMachineState } from './activeSessionMachines';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { normalizeSessionOrderingNumber, reconcileSessionLifecycleProjection } from '../../domains/session/sessionLifecycleProjection';
 import type {
@@ -342,7 +343,7 @@ function didSessionListRowChangeSinceBaseline(
             !== baseline.fullPublicationBaseline[sessionId];
 }
 
-export type SessionsDomain = {
+export type SessionsDomain = ActiveSessionMachineState & {
     /** Client-local archive admission, independent of Home focus and row hydration. */
     sessionArchiveOperations: SessionArchiveOperations;
     beginSessionArchive: (address: SessionAddress) => SessionArchiveOperation | null;
@@ -989,6 +990,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             return { ...state, sessionArchiveOperations: next };
         }),
         sessions: {},
+        ...EMPTY_ACTIVE_SESSION_MACHINES,
         projectAuthoringSessions: EMPTY_PROJECT_AUTHORING_SESSION_INPUTS,
         deletedSessionIds: {},
         sessionListRenderableDelta: {
@@ -1741,6 +1743,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             const nextStateBase = {
                 ...state,
                 sessions: mergedSessions,
+                ...reconcileActiveSessionMachines(state, mergedSessions, hydratedSessionIds),
                 projectAuthoringSessions,
                 sessionListRowsByServerId: mergedRowsByServerId,
                 ordinarySessionListMembershipByServerId: mergedOrdinaryMembershipByServerId,
@@ -3337,6 +3340,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             const nextStateBase = {
                 ...state,
                 sessions: remainingSessions,
+                ...reconcileActiveSessionMachines(state, remainingSessions, [sessionId]),
                 projectAuthoringSessions: retireActiveCarrier
                     ? updateProjectAuthoringSessionInputs(state.projectAuthoringSessions, sessionId, undefined)
                     : state.projectAuthoringSessions,
