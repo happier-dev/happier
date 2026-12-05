@@ -125,14 +125,22 @@ export async function resolveUiAccountActionReceiverMachineId(account: LazyActio
     // activation, operation attempt, polling or fallback execution is added.
     const sections = receiverProjectionSections(relayOptions);
     const reachable = ownMachines(account).filter(machine => isMachineReachable(account, machine));
+    let sawProjectionError = false;
     for (const machine of reachable) {
         const demand = { machineId: machine.id, serverId: account.serverId, accountLifetime: account.accountLifetime,
             sections, reuseFreshReady: true, signal: args.signal ?? args.context.signal };
         if (readObservedDaemonMergedProjectionCacheEntry(demand)?.kind === 'ready') continue;
         const answer = await loadDaemonMergedProjectionCacheEntry(demand);
-        const projection = answer?.kind === 'ready' ? answer.inputs.pluginProjectionV2 : null;
+        if (answer?.kind !== 'ready') {
+            if (answer?.kind === 'error' || answer === null) sawProjectionError = true;
+            continue;
+        }
+        const projection = answer.inputs.pluginProjectionV2;
         if (optionsRequest ? receiverDeclaresOptions(projection, optionsRequest)
             : readReceiverAccountAction(projection, action!)?.available === true) return machine.id;
+    }
+    if (reachable.length > 0 && sawProjectionError) {
+        return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', details: undefined } as const;
     }
     return actionTargetUnavailable(reachable.length === 0 ? 'own_reachable_machine_absent'
         : optionsRequest ? 'plugin_options_declaration_absent' : 'plugin_action_declaration_absent');

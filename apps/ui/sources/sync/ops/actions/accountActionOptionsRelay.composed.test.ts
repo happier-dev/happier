@@ -166,3 +166,35 @@ it('routes the presented Triage Account Action with no extra describe frames', a
         account.dispose(); clearDaemonMergedProjectionCacheForTests(); storage.setState(initial, true);
     }
 });
+
+it('does not misclassify a failed projection read as plugin_options_declaration_absent', async () => {
+    network.resetRequests();
+    const home = await network.addHome('https://projection-error-options.test', 'owner', { serverIdentityId: 'srv_projection_error' });
+    const account = await captureLazyActionAccountContext(home.id);
+    const initial = storage.getState();
+    const machineId = 'machine-timeout';
+    const machine = createMachineFixture({
+        id: machineId,
+        activeAt: Date.now(),
+        access: { custodian: { accountId: account.accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
+    });
+    try {
+        storage.setState({ machines: { [machineId]: machine }, machineListByServerId: { [home.id]: [machine] },
+            machineListStatusByServerId: { [home.id]: 'idle' } });
+        await publishMachineInventoryForTest(account, [machine]);
+        network.setRpcAckResponder(async request => {
+            expect(request.method).toBe(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
+            return { ok: false, error: 'timeout' };
+        });
+        const execute = createUiAccountAction({ account, transport: async () => ({ choices: [] }) });
+        const refused = await execute({
+            actionId: 'action.options.resolve',
+            input: { optionsSourceId: 'plugin-input:happier.deploy.railway/railway-project', actionId: 'happier.deploy.railway/actions/service-create', fieldPath: 'providerAccountId' },
+            context: { serverId: home.id, runtimeAccountId: account.accountId, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
+        });
+        expect(refused).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+        expect((refused as { details?: { diagnostic?: { reason?: string } } }).details?.diagnostic?.reason).not.toBe('plugin_options_declaration_absent');
+    } finally {
+        account.dispose(); clearDaemonMergedProjectionCacheForTests(); storage.setState(initial, true);
+    }
+});

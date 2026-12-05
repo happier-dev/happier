@@ -46,6 +46,7 @@ import {
 import { useRecognizedApplications } from './DeploymentPreparation';
 import { useOwnSourceCheckout } from './DeploymentSourceCheckoutRow';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
+import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
 import { ConnectedAccountPurposeTargetChooser } from '@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
 import { deriveRepositoryName } from '@/components/projects/starters/newAppDraft';
@@ -592,12 +593,16 @@ export function DeploymentPlatformTargetEditor(
     ...(props.environment.id ? { environmentId: props.environment.id } : {}),
     target: { pluginId: target.pluginId, localId: target.targetId }, hostedCredential,
   } : undefined, [hosted, hostedCredential, target, props.environment.projectSourceId, props.environment.id]);
+  const optionsMachineId = !hosted && props.environment.controllerMachineId
+    && !isUiAccountActionForeignMachine(props.lifetime.scope, props.environment.controllerMachineId)
+    ? props.environment.controllerMachineId : undefined;
   const options = useInputFieldOptions({
     requests,
     declaredInputTypes: form?.declaredInputTypes,
     enabled: draft !== null,
     serverId: props.lifetime.scope.serverId,
     accountLifetime: props.lifetime,
+    ...(optionsMachineId ? { machineId: optionsMachineId } : {}),
     ...(hostedDeploymentTarget ? { hostedDeploymentTarget } : {}),
   });
   const fieldCreation = useActionFieldCreation({
