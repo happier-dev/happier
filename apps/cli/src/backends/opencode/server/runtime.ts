@@ -341,6 +341,7 @@ export function createOpenCodeServerRuntime(params: {
   let currentContextModelId: string | null = null;
   const contextWindowTokensByModelId = new Map<string, number>();
   let currentStep: { assistantMessageId: string; model: Record<string, unknown> } | null = null;
+  let pendingStepUsageRecovery: AbortController | null = null;
   const observedCompactionLifecycleIds = new Set<string>();
   let manualCompactionSequence = 0;
   let activeManualCompaction: { lifecycleId: string; terminalObserved: boolean } | null = null;
@@ -3564,11 +3565,13 @@ export function createOpenCodeServerRuntime(params: {
     record: Record<string, unknown>,
     remoteSessionId: string,
     assistantMessageId: string,
-  ): Promise<void> | void => {
+  ): void => {
     const step = currentStep?.assistantMessageId === assistantMessageId ? currentStep : null;
     if (step) currentStep = null;
     if (!assistantMessageId || !asRecord(record.tokens)) return;
 
+    pendingStepUsageRecovery?.abort();
+    pendingStepUsageRecovery = null;
     const publish = (model: unknown): boolean => {
       const info = { ...record, role: 'assistant', model };
       if (!readOpenCodeUsageModelId(info)) return false;
@@ -3577,26 +3580,29 @@ export function createOpenCodeServerRuntime(params: {
     };
     if (step && publish(step.model)) return;
 
-    // The live V2 stream does not replay a missed start. Read only the terminal event's
-    // assistant, retaining the event's per-step usage and avoiding a selected-model guess.
+    // V2 does not replay a missed start. Recover its model without delaying turn events.
     const c = client;
     if (!c) return;
     const generation = readCurrentServerConnectedGenerationKey();
-    const signal = subscriptionAbort?.signal;
-    return c.sessionMessageGet({ sessionId: remoteSessionId, messageId: assistantMessageId, signal }).then((message) => {
-      if (resetInFlight || signal?.aborted || c !== client || remoteSessionId !== sessionId
+    const recovery = new AbortController();
+    pendingStepUsageRecovery = recovery;
+    const signal = subscriptionAbort ? AbortSignal.any([recovery.signal, subscriptionAbort.signal]) : recovery.signal;
+    void c.sessionMessageGet({ sessionId: remoteSessionId, messageId: assistantMessageId, signal }).then((message) => {
+      if (resetInFlight || signal.aborted || c !== client || remoteSessionId !== sessionId
         || generation !== readCurrentServerConnectedGenerationKey()) return;
       const info = asRecord(asRecord(message)?.info);
       if (info?.role === 'assistant' && info.id === assistantMessageId) publish(info.model);
     }).catch((error: unknown) => {
-      if (!signal?.aborted) logger.infoFile('[OpenCodeServer] Could not recover the model for native step usage', error);
+      if (!signal.aborted) logger.infoFile('[OpenCodeServer] Could not recover the model for native step usage', error);
+    }).finally(() => {
+      if (pendingStepUsageRecovery === recovery) pendingStepUsageRecovery = null;
     });
   };
 
   const handleSessionNextGuardEvent = (
     type: string,
     identity: OpenCodeEventIdentity | null,
-  ): boolean | Promise<void> => {
+  ): boolean => {
     if (!type.startsWith('session.next.')) return false;
     if (!identity) return false;
     const rec = identity.record;
@@ -3699,7 +3705,7 @@ export function createOpenCodeServerRuntime(params: {
         currentStep = assistantMessageId && model ? { assistantMessageId, model } : null;
       }
       if (type === 'session.next.step.ended' || type === 'session.next.step.failed') {
-        return publishNativeStepUsage(rec, eventSessionId, assistantMessageId) ?? true;
+        publishNativeStepUsage(rec, eventSessionId, assistantMessageId);
       }
       return true;
     }
@@ -3775,8 +3781,7 @@ export function createOpenCodeServerRuntime(params: {
       }
     }
 
-    const sessionNext = handleSessionNextGuardEvent(type, identity);
-    if (sessionNext) return sessionNext === true ? undefined : sessionNext;
+    if (handleSessionNextGuardEvent(type, identity)) return;
 
     if (type === 'todo.updated') {
       const eventSessionId = identity?.sessionId ?? '';
@@ -4966,6 +4971,8 @@ export function createOpenCodeServerRuntime(params: {
         currentContextModelId = null;
         contextWindowTokensByModelId.clear();
         currentStep = null;
+        pendingStepUsageRecovery?.abort();
+        pendingStepUsageRecovery = null;
         omitCustomMessageIdForResumedSession = false;
         suppressSessionErrorAbortNotificationForSessionId = null;
         for (const key of Object.keys(configOverrides)) delete configOverrides[key];

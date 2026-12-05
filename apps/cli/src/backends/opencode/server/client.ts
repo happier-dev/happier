@@ -131,9 +131,8 @@ async function fetchOpenCodeJson<T>(params: {
     : null;
   timer?.unref?.();
 
-  let response: Response;
   try {
-    response = await fetch(params.url, {
+    const response = await fetch(params.url, {
       method: params.method,
       headers: {
         ...params.headers,
@@ -144,6 +143,16 @@ async function fetchOpenCodeJson<T>(params: {
         ? { signal: ctrl && params.signal ? AbortSignal.any([ctrl.signal, params.signal]) : (ctrl?.signal ?? params.signal) }
         : {}),
     });
+    if (!response.ok) {
+      // Provider error bodies can echo prompt content or credentials. Keep request diagnostics to
+      // method, redacted URL, and HTTP status; do not deserialize or log the response body.
+      void response.body?.cancel().catch(() => {});
+      throw new Error(
+        `OpenCode HTTP ${params.method} ${redactOpenCodeUrlForError(params.url)} failed: ${response.status} ${response.statusText}`
+      );
+    }
+    if (response.status === 204) return undefined as unknown as T;
+    return (await response.json()) as T;
   } catch (error) {
     if (timedOut && timeoutMs) {
       throw new Error(`OpenCode HTTP ${params.method} ${redactOpenCodeUrlForError(params.url)} timed out after ${timeoutMs}ms`);
@@ -152,16 +161,6 @@ async function fetchOpenCodeJson<T>(params: {
   } finally {
     if (timer) clearTimeout(timer);
   }
-  if (!response.ok) {
-    // Provider error bodies can echo prompt content or credentials. Keep request diagnostics to
-    // method, redacted URL, and HTTP status; do not deserialize or log the response body.
-    void response.body?.cancel().catch(() => {});
-    throw new Error(
-      `OpenCode HTTP ${params.method} ${redactOpenCodeUrlForError(params.url)} failed: ${response.status} ${response.statusText}`
-    );
-  }
-  if (response.status === 204) return undefined as unknown as T;
-  return (await response.json()) as T;
 }
 
 type ManagedServerTransportFailureKind =

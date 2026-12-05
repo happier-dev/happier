@@ -510,6 +510,43 @@ describe('OpenCodeServerRuntimeClient released V2 contract', () => {
     }
   });
 
+  it('enforces the control timeout while reading a native message response body', async () => {
+    const observation: { signal: AbortSignal | null } = { signal: null };
+    let cancelResponse: () => void = () => {};
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/api/info') return Response.json({ version: '2.0.15', pid: 1, urls: [], paths: { tmp: '/tmp' } });
+      if (path === '/api/session/ses_1/message/msg_a1') {
+        observation.signal = init?.signal ?? null;
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            cancelResponse = () => controller.error(new DOMException('Request aborted', 'AbortError'));
+            observation.signal?.addEventListener('abort', cancelResponse, { once: true });
+          },
+        });
+        return new Response(body, { headers: { 'content-type': 'application/json' } });
+      }
+      return new Response(null, { status: 404 });
+    }));
+    const client = await makeReleasedV2Client({ HAPPIER_OPENCODE_SERVER_HTTP_TIMEOUT_MS: '1000' });
+    vi.useFakeTimers();
+    const outcome = client.sessionMessageGet({ sessionId: 'ses_1', messageId: 'msg_a1' })
+      .then(() => null, (error: unknown) => error);
+    try {
+      await vi.advanceTimersByTimeAsync(1001);
+      expect(observation.signal?.aborted).toBe(true);
+      expect(await outcome).toMatchObject({ message: expect.stringContaining('timed out after 1000ms') });
+    } finally {
+      if (!observation.signal?.aborted) {
+        observation.signal?.removeEventListener('abort', cancelResponse);
+        cancelResponse();
+      }
+      await outcome;
+      await client.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('answers permissions and forms through the released routes and payloads', async () => {
     const form = {
       id: 'frm_1',

@@ -19,6 +19,7 @@ import {
   resetConnectedServiceRuntimeAuthFailureReportDedupeForTests,
 } from '@/daemon/connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
 import { configuration, reloadConfiguration } from '@/configuration';
+import { createDeferred } from '@/testkit/async/deferred';
 
 import {
   buildOpenCodeRetryStatusError,
@@ -2244,6 +2245,47 @@ describe('createOpenCodeServerRuntime', () => {
       ]);
       expect(session.__getMetadata().sessionModelsV1?.currentModelId).toBe('custom/default-model');
     } finally {
+      await runtime.reset();
+    }
+  });
+
+  it('completes a turn while recovering a missed V2 step and discards superseded usage', async () => {
+    const client = createFakeClient();
+    const recoveredMessage = createDeferred<unknown>();
+    client.sessionMessageGet.mockReturnValueOnce(recoveredMessage.promise);
+    const { session, runtime, promptPromise } = await beginOpenCodePromptForTest({ client });
+    const emitNative = (type: string, data: Record<string, unknown>) => {
+      const event = normalizeOpenCodeV2Event(type, { sessionID: 'ses_1', ...data });
+      return client.__emit({ directory: '/tmp', payload: { type: event.type, properties: event.properties } });
+    };
+    const publishMissedStep = emitNative('session.step.ended', {
+      assistantMessageID: 'missed-start', tokens: { input: 50 },
+    });
+    try {
+      await expect.poll(() => client.sessionMessageGet.mock.calls.length).toBe(1);
+      void emitTerminalAssistantAndIdle(client, { messageId: 'msg_asst_1' });
+      await expect.poll(() => sentAgentMessagesOfType(session, 'task_complete')).toHaveLength(1);
+      await expect(promptPromise).resolves.toBeUndefined();
+
+      await emitNative('session.step.started', {
+        assistantMessageID: 'newer-step', model: { providerID: 'openai', id: 'gpt-5.2' },
+      });
+      await emitNative('session.step.ended', {
+        assistantMessageID: 'newer-step', tokens: { input: 100 },
+      });
+      await expect.poll(() => sentAgentMessagesOfType(session, 'token_count')).toEqual([
+        expect.objectContaining({ model: 'openai/gpt-5.2', used: 100 }),
+      ]);
+      recoveredMessage.resolve({
+        info: { id: 'missed-start', role: 'assistant', model: { providerID: 'openai', modelID: 'gpt-5.2' } },
+      });
+      await publishMissedStep;
+      await flushTranscriptCommitMicrotasks();
+      expect(sentAgentMessagesOfType(session, 'token_count')).toEqual([
+        expect.objectContaining({ model: 'openai/gpt-5.2', used: 100 }),
+      ]);
+    } finally {
+      recoveredMessage.resolve(null);
       await runtime.reset();
     }
   });
