@@ -53,7 +53,7 @@ import {
     rememberOrdinaryNewSessionDraftId,
     useOrdinaryNewSessionDraftId,
 } from '@/sync/domains/state/newSessionTargetUiState';
-import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSetting } from '@/sync/store/hooks';
+import { useAccountInventoryDemand, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSetting } from '@/sync/store/hooks';
 import {
     ServerCredentialAccountScopeBindingProvider,
     useServerCredentialAccountScopeBinding,
@@ -276,6 +276,8 @@ export function NewSessionScreen(props: NewSessionScreenProps) {
         draftServerId?: string;
         draftAccountId?: string;
     }>();
+    // New Session picks a Machine and a Project: a launch to it reads them with it.
+    useAccountInventoryDemand();
     const activeDraftScope = useActiveServerAccountScope();
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const creationProfile = useNewSessionHostCreationProfile();

@@ -4,6 +4,7 @@ import type { StoreApi } from 'zustand/vanilla';
 import { AccountNoticeInvestigationBoundary } from './AccountNoticeInvestigationProvider';
 
 import { useActivityOverviewSummary } from '@/activity/source/useActivityOverview';
+import { useLaunchUsable } from '@/boot/launchCurtain';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useFriendsEnabled } from '@/hooks/server/useFriendsEnabled';
 import { useFriendsIdentityReadiness } from '@/hooks/server/useFriendsIdentityReadiness';
@@ -35,13 +36,18 @@ export type InboxSummary = Readonly<{
 const NO_ROWS: ArrayLike<unknown> = Object.freeze({ length: 0 });
 const UNKNOWN_SUMMARY: InboxSummary = Object.freeze({ count: null, needsYouCount: null, hasContent: null });
 
-export function useInboxSummary(): InboxSummary {
+export function useInboxSummary(demanded = false): InboxSummary {
     const activity = useActivityOverviewSummary();
     const artifactSource = useInboxArtifactSource();
-    const serverId = storage(state => state.profileScope?.serverId ?? null);
+    // The rail badge is waiting for nothing at launch: its own reads start once the destination is usable.
+    // A surface that presents the summary demands it, and an open Inbox reads through its own model.
+    const usable = useLaunchUsable() || demanded;
+    const activeServerId = storage(state => state.profileScope?.serverId ?? null);
+    const serverId = usable ? activeServerId : null;
+    const lifetime = useActiveServerAccountScopeLifetime();
     const machineDeletionEntries = useManagedMachineDeletionAttention(serverId);
     const machineReachabilityEntries = useInboxMachineReachability(captureActiveServerAccountScopeLifetime());
-    const machineSignInItems = useInboxMachineSignInItems(useActiveServerAccountScopeLifetime());
+    const machineSignInItems = useInboxMachineSignInItems(usable ? lifetime : null);
     const openApprovalCount = useInboxArtifactOpenCount();
     const artifactNeedsYouCount = useInboxArtifactNeedsYouCount();
     const friendsEnabled = useFriendsEnabled();
@@ -89,7 +95,11 @@ export function useInboxSummary(): InboxSummary {
         : UNKNOWN_SUMMARY, [count, needsYouCount, artifactSource.phase]);
 }
 
-const InboxSummaryContext = React.createContext<StoreApi<InboxSummary> | null>(null);
+const InboxSummaryContext = React.createContext<Readonly<{
+    store: StoreApi<InboxSummary>;
+    /** Registers one surface that presents the summary (not the rail badge); returns its release. */
+    demand: () => () => void;
+}> | null>(null);
 
 /** Standalone specimens and surfaces use the same summary producer as the app shell. */
 export function InboxSummaryBoundary(props: Readonly<{ children: React.ReactNode }>) {
@@ -127,11 +137,17 @@ export function useInboxSessionNeedsYou(address: SessionAddress | null, presente
 }
 
 function InboxSummaryContextProvider(props: Readonly<{ children: React.ReactNode }>) {
-    const summary = useInboxSummary();
+    const [presenters, setPresenters] = React.useState(0);
+    const demand = React.useCallback(() => {
+        setPresenters(value => value + 1);
+        return () => setPresenters(value => value - 1);
+    }, []);
+    const summary = useInboxSummary(presenters > 0);
     const [store] = React.useState(() => createStore<InboxSummary>(() => summary));
     React.useLayoutEffect(() => { store.setState(summary, true); }, [store, summary]);
+    const shared = React.useMemo(() => ({ store, demand }), [store, demand]);
     return (
-        <InboxSummaryContext.Provider value={store}>
+        <InboxSummaryContext.Provider value={shared}>
             {props.children}
         </InboxSummaryContext.Provider>
     );
@@ -150,9 +166,12 @@ const subscribeNothing = () => () => {};
 
 export function useSharedInboxSummary(presented = true, options?: Readonly<{ exactArtifactCounts: boolean }>): InboxSummary {
     const layoutPresented = useLayoutPresentationActive();
-    useInboxArtifactRowDemand(presented && layoutPresented && options?.exactArtifactCounts === true);
-    const store = React.useContext(InboxSummaryContext);
-    if (!store) throw new Error('useSharedInboxSummary must be rendered under InboxSummaryProvider');
+    const presentsRows = presented && layoutPresented && options?.exactArtifactCounts === true;
+    useInboxArtifactRowDemand(presentsRows);
+    const shared = React.useContext(InboxSummaryContext);
+    if (!shared) throw new Error('useSharedInboxSummary must be rendered under InboxSummaryProvider');
+    const { store, demand } = shared;
+    React.useLayoutEffect(() => presentsRows ? demand() : undefined, [demand, presentsRows]);
     const held = React.useRef(store.getState());
     const read = React.useCallback(() => presented ? store.getState() : held.current, [store, presented]);
     const summary = React.useSyncExternalStore(presented ? store.subscribe : subscribeNothing, read, read);

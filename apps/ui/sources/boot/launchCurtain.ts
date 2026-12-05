@@ -19,12 +19,19 @@ let holds = 0;
 let pendingRelease: number | null = null;
 const listeners = new Set<() => void>();
 
-function current(): LaunchCurtainState {
-  state ??=
-    typeof document !== 'undefined' &&
-    document.documentElement.classList.contains(POSTER_CLASS)
+/** The curtain as the document starts it, without starting it: an observer must not fix the first read. */
+function peek(): LaunchCurtainState {
+  return (
+    state ??
+    (typeof document !== 'undefined' &&
+    document.documentElement?.classList?.contains(POSTER_CLASS)
       ? 'up'
-      : 'gone';
+      : 'gone')
+  );
+}
+
+function current(): LaunchCurtainState {
+  state ??= peek();
   return state;
 }
 
@@ -88,6 +95,32 @@ export function useMarkLaunchDestinationBodyMounted(presented: boolean, pathname
 export function useLaunchDestinationBodyMounted(pathname?: string): boolean {
   const read = () => pathname === undefined ? mountedBodyPathname !== undefined : mountedBodyPathname === pathname;
   return React.useSyncExternalStore(subscribe, read, read);
+}
+
+let launchUsable: Promise<void> | null = null;
+/**
+ * Resolves once the first destination is usable: its curtain has started to leave, or this window never
+ * shows one. Work that no surface on screen is waiting for starts here, after the destination's first
+ * painted frame instead of beside it. A surface that is waiting for such work asks its owner for it and
+ * never waits here, so nothing that holds the curtain depends on this.
+ */
+export function whenLaunchUsable(): Promise<void> {
+  if (peek() !== 'up') return Promise.resolve();
+  launchUsable ??= new Promise<void>((resolve) => {
+    const check = () => {
+      if (peek() === 'up') return;
+      listeners.delete(check);
+      resolve();
+    };
+    listeners.add(check);
+  });
+  return launchUsable;
+}
+
+const readLaunchUsable = () => peek() !== 'up';
+/** Whether the first destination is usable (see `whenLaunchUsable`). */
+export function useLaunchUsable(): boolean {
+  return React.useSyncExternalStore(subscribe, readLaunchUsable, readLaunchUsable);
 }
 
 export function useLaunchCurtainState(): LaunchCurtainState {

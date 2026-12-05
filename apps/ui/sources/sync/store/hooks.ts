@@ -4286,6 +4286,18 @@ export function useRetainArtifactBodies(
   }, [key, serverId, accountId, lifetime]);
 }
 
+/**
+ * A surface that is waiting for the Session list, the Machines roster or the Project rows reads them at
+ * once; a launch otherwise reads them after its destination has painted (`sync.acquireAccountInventories`).
+ */
+export function useAccountInventoryDemand(active = true): void {
+  const lifetime = useActiveServerAccountScopeLifetime(active);
+  React.useEffect(() => {
+    if (!lifetime?.isCurrent()) return;
+    return sync.acquireAccountInventories();
+  }, [lifetime]);
+}
+
 /** Use the existing Account lifetime so mounted readers renew demand after restore or Home switch. */
 export function usePeripheralFeedDemand(feed: PeripheralFeed, enabled = true): void {
   const lifetime = useActiveServerAccountScopeLifetime(enabled);

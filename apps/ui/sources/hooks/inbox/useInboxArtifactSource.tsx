@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useLaunchUsable } from '@/boot/launchCurtain';
 import { useActivityBoundaryRefresh } from '@/activity/source/useActivityBoundaryRefresh';
 
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
@@ -63,8 +64,10 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
         if (outcome === 'success') setSettledWindowScope(scope);
     }, [scope]);
     const windowSatisfied = !rowsWanted && !exhausted && items.count > BADGE_COUNT_MAX;
+    // The count-only badge is waiting for nothing at launch: its window is read once the destination is usable.
+    const usable = useLaunchUsable();
     const inventory = useArtifactInventoryRead(
-        !exhausted && (rowsWanted || !windowSettled && !windowSatisfied),
+        !exhausted && (rowsWanted || usable && !windowSettled && !windowSatisfied),
         'inboxOpen',
         { window: countWindow, onSettled },
     );

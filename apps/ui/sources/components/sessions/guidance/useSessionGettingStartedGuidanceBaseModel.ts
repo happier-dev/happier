@@ -3,7 +3,7 @@ import { useServerCredentialAccountScopeResolutions } from '@/sync/domains/scope
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 
 import { useVisibleSessionListSummaryState } from '@/hooks/session/useVisibleSessionListSummaryState';
-import { useMachineLaunchInventorySelection, type MachineLaunchInventoryInput } from '@/sync/domains/state/storage';
+import { useAccountInventoryDemand, useMachineLaunchInventorySelection, type MachineLaunchInventoryInput } from '@/sync/domains/state/storage';
 import { useHomeViewSelectionSettings } from '@/hooks/server/useHomeViewSelectionSettings';
 
 import type { SessionGettingStartedViewModel } from './gettingStartedModel';
@@ -47,5 +47,8 @@ export function useSessionGettingStartedGuidanceBaseModel(): SessionGettingStart
         scopeResolutions,
         reachabilityRevision,
     ]);
-    return useMachineLaunchInventorySelection(select);
+    const model = useMachineLaunchInventorySelection(select);
+    // Guidance that cannot decide yet is waiting for the Session list or the Machines roster.
+    useAccountInventoryDemand(model.kind === 'loading');
+    return model;
 }

@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { t } from '@/text';
-import { useActiveServerAccountScope, useWorkspaceRefs, usePinnedWorkspaceRefIds, useProjectOrganizations, useProjectAccountRows, useIsDataReady, useActiveMachineFacts, useIsActiveMachineListSettled } from '@/sync/domains/state/storage';
+import { useAccountInventoryDemand, useActiveServerAccountScope, useWorkspaceRefs, usePinnedWorkspaceRefIds, useProjectOrganizations, useProjectAccountRows, useIsDataReady, useActiveMachineFacts, useIsActiveMachineListSettled } from '@/sync/domains/state/storage';
 import { isProjectAccountRowsCensusComplete } from '@/sync/store/domains/projectAccountRows';
 import type { WorkspaceRefUnconfirmed } from './detail/useWorkspaceRefById';
 import { isManagedWorkspaceRefV2, projectWorkspaceRefV1, workspaceAddressFromRefV2, type QualifiedProjectKeyV1, type WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces';
@@ -32,6 +32,7 @@ import { useProjectsSourcesComposition } from './useProjectsSourcesComposition';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 import { buildProjectsTreeHiddenItems, buildProjectsTreeProjects, type ProjectsTreeMachineFacts, type ProjectsTreeProject } from './projectsTreeRows';
 import { useProjectsTreeEnvironments } from './useProjectsTreeEnvironments';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { storage } from '@/sync/domains/state/storage';
 import { listSessionFolders } from '@/utils/sessions/recentPaths';
 import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -73,6 +74,8 @@ export function useProjectsListModel() {
     const openProject = useOpenProject();
     const activeServer = useActiveServerSnapshot();
     const allMachines = useActiveMachineFacts();
+    // A presented Projects list draws the Project rows and the roster: a launch to it reads them with it.
+    useAccountInventoryDemand(useLayoutPresentationActive());
     const activeScope = useActiveServerAccountScope();
     const accountScope = selectActiveServerAccountScopeForServer(activeScope, activeServer.serverId);
     // The Machine inventory has arrived (or the account is synced and genuinely has none).

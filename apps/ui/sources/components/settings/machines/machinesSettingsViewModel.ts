@@ -4,6 +4,7 @@ import { useActiveSelectionMachineGroups } from '@/components/settings/machines/
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { listServerProfiles } from '@/sync/domains/server/serverProfiles';
 import {
+    useAccountInventoryDemand,
     useActiveMachineFacts,
     useMachineListByServerId,
     useMachineListStatusByServerId,
@@ -29,6 +30,8 @@ export type MachinesSettingsViewModel = {
 
 export function useMachinesSettingsGroups() {
     const presented = useLayoutPresentationActive();
+    // A Machines surface draws the roster: a launch to it reads the roster with it.
+    useAccountInventoryDemand(presented);
     // Machine facts only: live resources are read per machine by their own owners (row summaries, attention,
     // the index's host facts), so a resource publication does not rebuild every Machines surface.
     const allMachines = useActiveMachineFacts(true, presented);

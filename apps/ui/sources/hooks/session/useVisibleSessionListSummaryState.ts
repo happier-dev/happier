@@ -6,6 +6,7 @@ import {
     type VisibleSessionListSummary,
 } from '@/sync/domains/session/listing/sessionListIndexPresentation';
 import type { SessionListStorageFilter } from '@/sync/domains/session/sessionStorageKind';
+import { useAccountInventoryDemand } from '@/sync/domains/state/storage';
 
 export type VisibleSessionListSummaryState = Readonly<{
     selection: ReturnType<typeof useVisibleSessionListSourceState>['selection'];
@@ -29,6 +30,9 @@ export function useVisibleSessionListSummaryState(storageFilter: SessionListStor
         selection.enabled,
         storageFilter,
     ]);
+
+    // A list that is still loading is waiting for the Account's Session list.
+    useAccountInventoryDemand(!summary.sessionsReady);
 
     return React.useMemo(() => ({
         selection,

@@ -152,6 +152,7 @@ export function createDemoSyncRuntime(story: DemoStory, sessions: ReturnType<typ
             if (session?.metadata) sessions.updateSession(sessionId, { metadata: project(session.metadata) });
         },
         acquirePeripheralFeed: subscribeStatic,
+        acquireAccountInventories: subscribeStatic,
         acquirePluginAccountAvailability: subscribeStatic,
         ensurePluginAccountAvailability: async () => {},
         onPushPermissionGranted: noop,
