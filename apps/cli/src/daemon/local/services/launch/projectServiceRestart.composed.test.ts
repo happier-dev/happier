@@ -89,7 +89,7 @@ describe('Project Service daemon restart reconciliation', () => {
         }
     });
 
-    it.each(['alive', 'gone'] as const)('reconciles a %s process after daemon pipe loss, preserving Open and idempotent Stop', async condition => {
+    it.each(['alive', 'gone'] as const)('settles Preview Open as the first request after daemon pipe loss when the process is %s', async condition => {
         const directory = await mkdtemp(join(tmpdir(), 'project-service-restart-'));
         const createOwner = () => createManagedServicesOwner({
             projectServiceStateDirectory: directory,
@@ -140,6 +140,18 @@ describe('Project Service daemon restart reconciliation', () => {
             // A real process survives; no ready flag or recovered handle is supplied.
             if (condition === 'gone') await handle.stop();
             after = createOwner();
+            const previews = createLocalServicePreviewRoutes({ machineId: workspace.machineId,
+                accountId: 'account-one', registry: createLocalServicePreviewRegistry(), projectManagedServices: after,
+                server: { token: 'fixture-token', serverBaseUrl: 'https://home.example.test', http: {
+                    async post(_url, body) { return { data: { resource: body, accessUrl: 'https://preview.example.test/', expiresAt: 61_000 } }; },
+                    async delete() { return { data: { ok: true } }; },
+                } },
+            });
+            const openRequest = { machineId: workspace.machineId,
+                serviceTarget: { kind: 'managed_service', machineId: workspace.machineId, managedServiceId: handle.instanceId,
+                    cwd: workspace.rootPath, declaration } } as const;
+            // A launcher read also restores retained services and could hide a broken direct Open.
+            const opened = await previews.openOrCreate(openRequest);
             const settled = LocalServiceLauncherSnapshotV1Schema.parse(await feed(after).getSnapshot(request));
             expect(settled.targets).toEqual([expect.objectContaining({
                 id: handle.serviceId, serviceState: condition === 'alive' ? 'running' : 'stopped',
@@ -149,18 +161,6 @@ describe('Project Service daemon restart reconciliation', () => {
             if (condition === 'alive') {
                 expect(settled.targets[0]!.endpointUrl).toBe(original.endpointUrl);
                 expect(settled.targets[0]!.actions).toEqual(['manage', 'register_preview']);
-                expect(await (await fetch(original.endpointUrl!)).text()).toBe('ready');
-                const previews = createLocalServicePreviewRoutes({ machineId: workspace.machineId,
-                    accountId: 'account-one', registry: createLocalServicePreviewRegistry(), projectManagedServices: after,
-                    server: { token: 'fixture-token', serverBaseUrl: 'https://home.example.test', http: {
-                        async post(_url, body) { return { data: { resource: body, accessUrl: 'https://preview.example.test/', expiresAt: 61_000 } }; },
-                        async delete() { return { data: { ok: true } }; },
-                    } },
-                });
-                const openRequest = { machineId: workspace.machineId,
-                    serviceTarget: { kind: 'managed_service', machineId: workspace.machineId, managedServiceId: handle.instanceId,
-                        cwd: workspace.rootPath, declaration } } as const;
-                const opened = await previews.openOrCreate(openRequest);
                 if (!opened.ok) throw new Error(opened.reasonCode);
                 await previews.resolveApplication(localServicePreviewDirectBindingV1(opened.response.preview.resource));
                 expect(await (await fetch(original.endpointUrl!)).text()).toBe('ready');
@@ -171,6 +171,8 @@ describe('Project Service daemon restart reconciliation', () => {
                 if (!revoked.ok) throw new Error(revoked.reasonCode);
                 expect(await (await fetch(original.endpointUrl!)).text()).toBe('ready');
             } else {
+                expect(opened).toEqual({ ok: false, reasonCode: 'preview_target_unresolved' });
+                expect((await previews.getSnapshot()).previews).toEqual([]);
                 expect(settled.targets[0]).not.toHaveProperty('endpointUrl');
                 expect(settled.targets[0]!.actions).toEqual([]);
             }

@@ -138,6 +138,9 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
                 HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true',
             } });
+        // Server startup initializes the identity advertised by /v1/features.
+        // Saved Secret deletion needs that identity to read the Home's Machine preset census.
+        await getOrCreateServerIdentityId();
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         accountId = account.id;
         token = await auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
@@ -402,6 +405,12 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         expect(created, JSON.stringify({ created, forbiddenResponses })).toMatchObject({ ok: true });
         if (!created.ok) throw new Error('Expected private resource creation');
         const secret = secretOutputs['secrets.create'].parse(created.result);
+        const readUsedBy = async () => {
+            const result = await privateExecutor.execute('secrets.usedBy', { ref: secret.secretRef }, context);
+            if (!result.ok) throw new Error(result.errorCode);
+            expect(JSON.stringify(result.result)).not.toContain(rotatedValue);
+            return secretOutputs['secrets.usedBy'].parse(result.result).references;
+        };
         expect(parseSavedSecretRefV1(secret.secretRef)).toEqual({ kind: 'shared_resource', resourceId: secret.secretId });
         expect(await db.savedSecretResource.findUniqueOrThrow({ where: { id: secret.secretId },
             select: { ownerAccountId: true, encryptionMode: true, revision: true } }))
@@ -419,6 +428,7 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
         expect(rotated, JSON.stringify(rotated)).toMatchObject({ ok: true });
         if (!rotated.ok) throw new Error('Expected private resource rotation');
         expect(secretOutputs['secrets.update'].parse(rotated.result)).toEqual({ secretId: secret.secretId, updatedAt: 2 });
+        expect(await readUsedBy()).toEqual([]);
         const liveFetch = globalThis.fetch;
         const outboundCredentials: (string | null)[] = [];
         // Only GitHub is external. The factory, Action policy, Account routes,
@@ -440,6 +450,8 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             if (!sourceResult.ok) throw new Error('Expected credentialed source creation');
             const source = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.sources.create'].parse(sourceResult.result).source;
             expect(source.token).toEqual({ secretRef: secret.secretRef });
+            const references = [{ owner: 'registrySource', path: 'registrySourcesCatalog.sources[0].token.secretRef' }];
+            expect(await readUsedBy()).toEqual(references);
             const page = await privateExecutor.execute('registries.items.list', { kind: 'skill', sourceIds: [source.id], refresh: true }, context);
             expect(page, JSON.stringify(page)).toMatchObject({ ok: true });
             if (!page.ok) throw new Error('Expected private registry list');
@@ -448,12 +460,11 @@ describe('capability Actions through the production CLI host, HTTP, SQLite and S
             expect(outboundCredentials.every(header => header === `Bearer ${rotatedValue}`)).toBe(true);
             expect(JSON.stringify(page)).not.toContain(rotatedValue);
             const blocked = await privateExecutor.execute('secrets.delete', { secretId: secret.secretId, expectedUpdatedAt: 2 }, context);
-            expect(blocked, JSON.stringify(blocked)).toMatchObject({ ok: false, errorCode: 'in_use', details: {
-                references: [{ owner: 'registrySource', path: 'registrySourcesCatalog.sources[0].token.secretRef' }],
-            } });
+            expect(blocked, JSON.stringify(blocked)).toMatchObject({ ok: false, errorCode: 'in_use', details: { references } });
             expect(await db.savedSecretResource.findUnique({ where: { id: secret.secretId } })).not.toBeNull();
             const cleared = await privateExecutor.execute('registries.sources.token.set', { sourceId: source.id, token: null }, context);
             expect(cleared, JSON.stringify(cleared)).toMatchObject({ ok: true });
+            expect(await readUsedBy()).toEqual([]);
             const deleted = await privateExecutor.execute('secrets.delete', { secretId: secret.secretId, expectedUpdatedAt: 2 }, context);
             expect(deleted, JSON.stringify(deleted)).toMatchObject({ ok: true });
             if (!deleted.ok) throw new Error('Expected unreferenced resource deletion');
