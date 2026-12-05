@@ -2373,19 +2373,24 @@ export function createClaudeUnifiedTerminalTurnOperations(
             return buildPreToolUseAskResponse(reason);
           }
           if (data.hook_event_name !== 'UserPromptSubmit') return await handlePermissionHook(data, options);
+          let turnId = state.activeTurnId;
           try {
             await onSessionHook(readNonEmptyString(data.session_id) ?? '', data);
-            if (!isSidechainSessionHook(data) && state.activeTurnId) {
-              await params.ctx.agentRuntime.awaitTurnPublication?.(state.activeTurnId, options?.signal);
+            turnId = state.activeTurnId;
+            if (!isSidechainSessionHook(data) && turnId) {
+              await params.ctx.agentRuntime.awaitTurnPublication?.(turnId, options?.signal);
             }
             return { continue: true };
           } catch (error) {
-            state.lastTurnFailure = recordClaudeUnifiedTurnFailure({ evidence: error,
-              fallbackMessage: 'Happier could not publish the accepted Turn.', handlers, logger: params.ctx.logger,
-              publishedFailureTurnIds, sessionId: params.happierSessionId, turnId: state.activeTurnId });
-            arbiter.observePendingProviderAcceptanceTerminalFailure();
-            state.turnCompleted = true;
-            settleTurnCompletionWaiters();
+            // A cancelled hook can settle after a new native prompt starts another Turn.
+            if (state.activeTurnId === turnId && !state.turnCompleted) {
+              state.lastTurnFailure = recordClaudeUnifiedTurnFailure({ evidence: error,
+                fallbackMessage: 'Happier could not publish the accepted Turn.', handlers, logger: params.ctx.logger,
+                publishedFailureTurnIds, sessionId: params.happierSessionId, turnId });
+              arbiter.observePendingProviderAcceptanceTerminalFailure();
+              state.turnCompleted = true;
+              settleTurnCompletionWaiters();
+            }
             return { continue: false, stopReason: 'Happier could not publish the accepted Turn.' };
           }
         },

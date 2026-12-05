@@ -7,14 +7,15 @@ import { createEventsFixture, createPluginContextFixture, createTerminalHostFixt
 import { createClaudeNativeSessionRuntimeFromOperations } from '../../nativeRuntime.js';
 import { createClaudeUnifiedTerminalTurnOperations } from './turnOperations.js';
 
-async function createFixture() {
+async function createFixture(awaitTurnPublication?: (turnId: string, signal?: AbortSignal) => Promise<void>) {
   const terminal = createTerminalHostFixture();
   let exit: Parameters<NonNullable<typeof terminal.service.subscribeExit>>[1] | undefined;
   terminal.service.subscribeExit = vi.fn(async (_handle, listener) => {
     exit = listener;
     return { dispose() {} };
   });
-  const ctx = createPluginContextFixture(terminal.service, createEventsFixture().service);
+  const fixture = createPluginContextFixture(terminal.service, createEventsFixture().service);
+  const ctx = { ...fixture, agentRuntime: { ...fixture.agentRuntime, awaitTurnPublication } };
   // Native transcript files and terminal process are the external boundaries.
   vi.mocked(ctx.agentRuntime.transcripts.fileFollow.follow).mockResolvedValue({
     id: 'terminal-settlement-follow', drainNow: async () => {}, close: async () => {},
@@ -31,8 +32,10 @@ async function createFixture() {
   const events: AgentSessionRuntimeEvent[] = [];
   session.watch(event => events.push(event));
   await operations.startProviderSession();
-  const hook = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0].onSessionHook;
-  if (!hook || !session.observeSourceTranscript) throw new Error('Native hooks/transcript were not bound');
+  const hooks = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0];
+  const hook = hooks?.onSessionHook;
+  const submit = hooks?.onPermissionHook;
+  if (!hook || !submit || !session.observeSourceTranscript) throw new Error('Native hooks/transcript were not bound');
   await hook('claude-native', { hook_event_name: 'SessionStart', session_id: 'claude-native',
     transcript_path: '/tmp/claude-native.jsonl', source: 'startup' });
   let sequence = 0;
@@ -48,10 +51,61 @@ async function createFixture() {
     message: { role: 'user', content: 'explain the change' } });
   const send = () => session.send({ inputIds: ['input-1'], input: { text: 'explain the change' },
     delivery: { kind: 'newTurn', turnId: 'host-turn' } });
-  return { terminal, session, operations, events, hook, row, user, send, exit: () => exit };
+  return { terminal, session, operations, events, hook, submit, row, user, send, exit: () => exit };
 }
 
 describe('Claude terminal native settlement', () => {
+  it('keeps an interrupted submit’s late publication abort off the resubmitted Turn', async () => {
+    const interrupted = new AbortController();
+    const oldPublication = Promise.withResolvers<void>();
+    const oldPublicationStarted = Promise.withResolvers<void>();
+    const newPublication = Promise.withResolvers<void>();
+    const newPublicationStarted = Promise.withResolvers<string>();
+    const f = await createFixture(async (turnId, signal) => {
+      if (turnId === 'host-turn') {
+        oldPublicationStarted.resolve();
+        await oldPublication.promise;
+        signal?.throwIfAborted();
+      } else {
+        newPublicationStarted.resolve(turnId);
+        await newPublication.promise;
+      }
+    });
+    const prompt = { hook_event_name: 'UserPromptSubmit', session_id: 'claude-native', prompt: 'explain the change' };
+    try {
+      await f.send();
+      const original = f.submit({ ...prompt, prompt_id: 'original' }, { signal: interrupted.signal });
+      await oldPublicationStarted.promise;
+      await f.row({ type: 'user', uuid: 'interrupted-user',
+        message: { role: 'user', content: '[Request interrupted by user]' } });
+      expect(f.events.filter(event => event.kind === 'turn-cancelled')).toMatchObject([{ turnId: 'host-turn' }]);
+
+      const resubmitted = f.submit({ ...prompt, prompt_id: 'resubmitted' });
+      const turnId = await newPublicationStarted.promise;
+      interrupted.abort();
+      oldPublication.resolve();
+      expect(await original).toMatchObject({ continue: false });
+      newPublication.resolve();
+      expect(await resubmitted).toMatchObject({ continue: true });
+
+      await f.hook('claude-native', { hook_event_name: 'Stop', session_id: 'claude-native', last_assistant_message: 'The answer' });
+      await f.row({ type: 'assistant', uuid: 'recovery-answer', message: { role: 'assistant',
+        content: [{ type: 'text', text: 'The answer' }], stop_reason: 'end_turn' } });
+      expect(f.events.filter(event => event.kind === 'turn-failed')).toEqual([]);
+      expect(f.events.filter(event => event.kind === 'turn-start')).toMatchObject([
+        { turnId: 'host-turn', startedBy: 'host' }, { turnId, startedBy: 'provider' },
+      ]);
+      expect(f.events.find(event => event.kind === 'transcript-message-committed' && event.role === 'assistant'))
+        .toMatchObject({ turnId, text: 'The answer' });
+      expect(f.events.filter(event => event.kind === 'turn-complete')).toMatchObject([{ turnId }]);
+    } finally {
+      interrupted.abort();
+      oldPublication.resolve();
+      newPublication.resolve();
+      await f.session.dispose();
+    }
+  });
+
   it('keeps Stop → SessionEnd → ordered answer completed without inventing a process failure', async () => {
     const f = await createFixture();
     try {
