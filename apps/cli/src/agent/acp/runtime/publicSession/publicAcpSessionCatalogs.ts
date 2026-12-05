@@ -143,8 +143,8 @@ export function createPublicAcpSessionCatalogs(params: Readonly<{
       ready = true;
       if (params.backend.getSessionModelState() && modelObservedAt === 0) modelObservedAt = Date.now();
       if (modelPending || params.backend.getSessionModelState()) publishModels();
-      if (params.backend.getSessionModeState() && modeObservedAt === 0) modeObservedAt = Date.now();
-      if (params.backend.getSessionModeState()) publishModes();
+      if (params.backend.getSessionWorkflowModeState() && modeObservedAt === 0) modeObservedAt = Date.now();
+      if (params.backend.getSessionWorkflowModeState()) publishModes();
       publishConfigOptions();
     },
     async dispose(): Promise<void> {

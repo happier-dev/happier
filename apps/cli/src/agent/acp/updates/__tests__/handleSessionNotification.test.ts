@@ -44,7 +44,7 @@ describe('handleAcpSessionNotification transport hooks', () => {
     const models: AgentSessionModelsSnapshot[] = [];
     const modes: AgentSessionModesSnapshot[] = [];
     const catalogs = createPublicAcpSessionCatalogs({
-      backend: { getSessionModelState: () => model, getSessionModeState: () => mode, getSessionConfigOptionsState: () => null },
+      backend: { getSessionModelState: () => model, getSessionWorkflowModeState: () => mode, getSessionConfigOptionsState: () => null },
       models: { bind: source => source.subscribe(snapshot => models.push(snapshot)) },
       modes: { bind: source => source.subscribe(snapshot => modes.push(snapshot)) }, publish: () => {},
     });
