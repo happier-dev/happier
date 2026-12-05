@@ -1,12 +1,10 @@
 import { existsSync, statSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 export type HerdrCoreEndpointRuntime = Readonly<{
   env: NodeJS.ProcessEnv;
   platform: NodeJS.Platform;
   uid: number | null;
-  homeDir: string;
   /** Base for a relative `HC_SOCKET`, so the recorded endpoint does not depend on a later directory. */
   cwd: string;
   exists: (path: string) => boolean;
@@ -18,7 +16,6 @@ function defaultRuntime(): HerdrCoreEndpointRuntime {
     env: process.env,
     platform: process.platform,
     uid: typeof process.getuid === 'function' ? process.getuid() : null,
-    homeDir: homedir(),
     cwd: process.cwd(),
     exists: existsSync,
     isDirectory(path) {
@@ -41,7 +38,8 @@ function nonEmpty(value: string | undefined): string | null {
  * (herdr-core 0.1.22, `platform/unix.rs::endpoints`). With no explicit socket, select
  * the directory first: `$XDG_RUNTIME_DIR/herdr-core/` when configured, otherwise
  * `/run/user/<uid>/herdr-core/` when the per-user runtime directory exists, otherwise
- * the session's state directory. Look for `<session>.sock` only in that directory.
+ * the session's state directory using its `XDG_STATE_HOME` or `HOME`. Look for
+ * `<session>.sock` only in that directory.
  *
  * Inside an hc terminal `HC_TERMINAL_SOCKET` already names that terminal's own core.
  * A `socket` override in herdr-core's config.toml is not read here: export `HC_SOCKET`
@@ -64,7 +62,7 @@ export function resolveHerdrCoreSocketPath(
   const userRuntimeDir = runtime.uid === null ? null : join('/run/user', String(runtime.uid));
   const runtimeDir = runtime.env.XDG_RUNTIME_DIR
     || (userRuntimeDir && runtime.isDirectory(userRuntimeDir) ? userRuntimeDir : null);
-  const stateHome = runtime.env.XDG_STATE_HOME || join(runtime.homeDir, '.local', 'state');
+  const stateHome = runtime.env.XDG_STATE_HOME || join(runtime.env.HOME ?? '/', '.local', 'state');
   const directory = runtimeDir ? join(runtimeDir, 'herdr-core') : join(stateHome, 'herdr-core', session);
   const socketPath = resolve(runtime.cwd, join(directory, `${session}.sock`));
   return runtime.exists(socketPath) ? socketPath : null;

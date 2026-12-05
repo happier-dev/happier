@@ -8,7 +8,7 @@ function runtime(overrides: Partial<HerdrCoreEndpointRuntime> & {
 }): HerdrCoreEndpointRuntime {
   const { sockets, directories = [], ...rest } = overrides;
   return {
-    env: {}, platform: 'linux', uid: 1000, homeDir: '/home/dev', cwd: '/work',
+    env: { HOME: '/home/dev' }, platform: 'linux', uid: 1000, cwd: '/work',
     exists: (path) => sockets.includes(path),
     isDirectory: (path) => directories.includes(path),
     ...rest,
@@ -32,6 +32,24 @@ describe('herdr-core endpoint resolution', () => {
     expect(resolveHerdrCoreSocketPath(runtime({ directories, sockets: [runUser, state] }))).toBe(runUser);
     expect(resolveHerdrCoreSocketPath(runtime({ directories, sockets: [state] }))).toBeNull();
     expect(resolveHerdrCoreSocketPath(runtime({ sockets: [state] }))).toBe(state);
+  });
+
+  it('uses the effective session HOME when no runtime or state directory is configured', () => {
+    const session = '/home/session/.local/state/herdr-core/default/default.sock';
+    const daemon = '/home/dev/.local/state/herdr-core/default/default.sock';
+    expect(resolveHerdrCoreSocketPath(runtime({
+      env: { HOME: '/home/session' }, sockets: [session, daemon],
+    }))).toBe(session);
+    expect(resolveHerdrCoreSocketPath(runtime({
+      env: { HOME: '/home/session' }, sockets: [daemon],
+    }))).toBeNull();
+  });
+
+  it('matches the core state path when HOME is absent or empty', () => {
+    const state = '/.local/state/herdr-core/default/default.sock';
+    const localState = '/work/.local/state/herdr-core/default/default.sock';
+    expect(resolveHerdrCoreSocketPath(runtime({ env: {}, sockets: [state] }))).toBe(state);
+    expect(resolveHerdrCoreSocketPath(runtime({ env: { HOME: '' }, sockets: [localState] }))).toBe(localState);
   });
 
   it('names the socket and state folder after HC_SESSION', () => {
