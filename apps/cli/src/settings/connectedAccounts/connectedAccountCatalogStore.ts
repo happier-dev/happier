@@ -141,9 +141,10 @@ export function createCliConnectedAccountCatalogStore(input: Readonly<{
     return current.mode === storage.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' as const };
   };
   const readCatalog = async (key: ConnectedAccountCatalogKeyV1,
-    onReadyBeforeCleanup?: (catalog: Extract<ConnectedAccountCatalogSnapshotV1, { status: 'ready' }>) => Promise<void>) => {
+    onReadyBeforeCleanup?: (catalog: Extract<ConnectedAccountCatalogSnapshotV1, { status: 'ready' }>) => Promise<void>,
+    options?: Readonly<{ maintainSource?: false }>) => {
     const storage = await readStorageContext('identity');
-    const catalog = await loadConnectedAccountCatalogV1({ key, ...storage, signal: input.signal, readRow: () => readRow(key),
+    const catalog = await loadConnectedAccountCatalogV1({ key, ...storage, ...options, signal: input.signal, readRow: () => readRow(key),
       onReadyBeforeCleanup: async ready => {
         const admitted = await readStorageContext();
         if (admitted.mode !== storage.mode) throw Object.assign(new Error('Account mode changed'), { code: 'account-mode-mismatch' });

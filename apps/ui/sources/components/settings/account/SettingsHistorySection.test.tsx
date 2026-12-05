@@ -135,9 +135,15 @@ describe('SettingsHistorySection Action composition', () => {
         expect(view.findByTestId('settings-account-history-loading')).toBeNull();
     });
 
-    it('keeps saved versions behind the existing disclosure', async () => {
+    it('requests the history list only when the user opens the disclosure', async () => {
         const view = await open(false);
-        await vi.waitFor(() => expect(view.getTextContent()).toContain('1 snapshot'));
+        const historyReads = () => home.httpRequests.filter(row => row.path.startsWith('/v2/account/settings/history'));
+        expect.soft(historyReads()).toHaveLength(0);
         expect(view.findByTestId('settings-account-history-restore-3')).toBeNull();
+        await act(async () => {
+            view.findByTestId('settings-account-history')!.findByProps({ accessibilityRole: 'button' }).props.onPress();
+        });
+        await vi.waitFor(() => expect(view.findByTestId('settings-account-history-restore-3')).not.toBeNull());
+        expect(historyReads().map(row => row.path)).toEqual(['/v2/account/settings/history']);
     });
 });

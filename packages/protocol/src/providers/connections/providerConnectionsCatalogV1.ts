@@ -263,7 +263,7 @@ async function loadTransferredCatalog(input: LoadInput): Promise<ProviderConnect
     if (removed.status !== 'applied') return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'source-conflict' } };
   }
   if (input.signal?.aborted) return { status: 'unavailable', reason: 'cancelled' };
-  if (source.version === 0 && !hasProviderSourceRoot) return { ...catalog, cleanup: { status: 'complete' } };
+  if (!sourceRemoved && !hasProviderSourceRoot) return { ...catalog, cleanup: { status: 'complete' } };
   if (!transfer.normalizeHistory) return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' } };
   let history: Awaited<ReturnType<NonNullable<ProviderConnectionsSourceTransferV1['normalizeHistory']>>>;
   try { history = await transfer.normalizeHistory({ activeTransferredRoots: PROVIDER_CONNECTIONS_SOURCE_ROOTS_V1 }); }

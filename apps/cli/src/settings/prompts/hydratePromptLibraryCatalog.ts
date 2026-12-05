@@ -62,9 +62,6 @@ async function demandActivePromptLibraryRecord(input: ActivePromptLibraryDemand)
     const reads = operationReads.get(operation) ?? new Map<AbortSignal | undefined, OperationRead>();
     operationReads.set(operation, reads);
     let entry = reads.get(input.signal);
-    // Destination authority is readable before optional source/history cleanup,
-    // just as for the incumbent Account refresh below. The same loader retains
-    // cleanup and its publication fences; it cannot hold admission open.
     // All keys consume one destination inventory in this retained operation.
     // An explicit post-write refresh must issue a new read; older maintenance
     // cannot publish over it. Distinct cancellation custody stays independent.
@@ -83,8 +80,7 @@ async function demandActivePromptLibraryRecord(input: ActivePromptLibraryDemand)
       })();
       owned.completion = (async () => {
         let catalog: PromptLibraryCatalogSnapshotV1;
-        try { catalog = await createCliPromptLibraryStore(input).readPromptLibraryCatalog(publish,
-          input.refresh ? { maintainSource: false } : undefined); }
+        try { catalog = await createCliPromptLibraryStore(input).readPromptLibraryCatalog(publish, { maintainSource: false }); }
         catch (error) {
           input.signal?.throwIfAborted();
           const current = await operation.isCurrent() && operation.readSnapshot()?.scopeKey === input.scopeKey;
@@ -118,9 +114,7 @@ async function demandActivePromptLibraryRecord(input: ActivePromptLibraryDemand)
   const currentRead = current.promptLibraryCatalog ? readPromptLibraryCatalogRecordV1({ catalog: current.promptLibraryCatalog,
     key: input.key, rawSettings: current.source === 'none' ? undefined : current.rawSettings }) : undefined;
   if (input.refresh || currentRead?.status !== 'ready') {
-    // A fresh destination read is a consumption demand. Full hydration retains
-    // source and exact-history maintenance.
-    const completion = refresh({ ...input, ...(input.refresh ? { maintainSource: false } : {}) },
+    const completion = refresh({ ...input, maintainSource: false },
       { scopeKey: input.scopeKey, lifetimeToken: input.lifetimeToken });
     const readers = pending.get(`${input.scopeKey}:${input.lifetimeToken}`)?.readers;
     let resolveReadable!: () => void;

@@ -42,7 +42,7 @@ describe('connected metadata catalog destination authority', () => {
         expect(counts).toMatchObject({ sourceReads: 3, initialized: 1 });
     });
 
-    it('skips normalizeHistory on empty version-0 source initialization and still runs it when settings history can exist', async () => {
+    it('skips history normalization when initialization removes no retained root', async () => {
         const run = async (version: number, raw: Record<string, unknown>) => {
             let historyCalls = 0;
             const result = await loadConnectedMetadataCatalogV1({
@@ -66,7 +66,7 @@ describe('connected metadata catalog destination authority', () => {
         expect(emptyFresh.historyCalls).toBe(0);
         const existingHistory = await run(1, {});
         expect(existingHistory.result.cleanup).toEqual({ status: 'complete' });
-        expect(existingHistory.historyCalls).toBe(1);
+        expect(existingHistory.historyCalls).toBe(0);
     });
     it('does not enumerate transfer inventory when the current Settings source has no connected metadata roots', async () => {
         let inventoryReads = 0;

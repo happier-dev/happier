@@ -2646,6 +2646,11 @@ and version together. Parsed defaults do not recreate absent retained prompt or
 guidance roots, and retained source values are preserved exactly while the
 existing conversion owner reseals the destination catalogs.
 
+Settings history normalization runs after an admitted legacy source cutover or
+during Settings History restore. Catalog reads for Session startup use the
+destination rows and skip source maintenance. Restore still validates historical
+values against current destination authority before it can apply them.
+
 The UI's Profile and prompt catalog readers publish checked destination rows
 before retained Settings/history cleanup settles. The existing scoped snapshot
 loader owns that cleanup under its captured Account lifetime. Wakes still withdraw

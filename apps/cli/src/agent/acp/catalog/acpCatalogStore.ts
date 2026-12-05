@@ -159,7 +159,7 @@ export function createCliAcpCatalogStore(input: Readonly<{
       ...(value.expectedRevision === 'absent' ? { sourceSettingsVersion: value.sourceSettingsVersion, source: value.source } : {}) });
     const result = AcpCatalogRowMutationResponseV1Schema.safeParse(await request(ACP_CATALOG_ROWS_ROUTE_V1, mutation));
     if (!result.success) throw Object.assign(new Error('ACP mutation outcome is unknown'), { code: 'outcome_unknown' });
-    if (result.data.status === 'updated') {
+    if (result.data.status === 'updated' && settingsCleanup) {
       // The central history owner reopens current destination rows before removing
       // retained history. Maintenance cannot undo an acknowledged catalog write.
       let cleanup: AcpCatalogCleanupV1 = { status: 'cleanup-pending', reason: 'history-incomplete' };

@@ -311,12 +311,11 @@ export async function loadMcpServerCatalogV1(input: LoadInput): Promise<McpServe
   const raw = { ...policy.raw };
   delete raw.mcpServersSettingsV1;
   if (input.signal?.aborted) return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'cancelled' } };
-  if (Object.hasOwn(source.raw, 'mcpServersSettingsV1')) {
-    try {
-      const result = await transfer.replaceSource({ raw, expectedVersion: source.version });
-      if (result.status !== 'applied') return { ...catalog, cleanup: { status: 'cleanup-pending', reason: result.status === 'conflict' ? 'source-conflict' : 'source-unavailable' } };
-    } catch { return { ...catalog, cleanup: { status: 'cleanup-pending', reason: input.signal?.aborted ? 'cancelled' : 'source-unavailable' } }; }
-  }
+  if (!Object.hasOwn(source.raw, 'mcpServersSettingsV1')) return { ...catalog, cleanup: { status: 'complete' } };
+  try {
+    const result = await transfer.replaceSource({ raw, expectedVersion: source.version });
+    if (result.status !== 'applied') return { ...catalog, cleanup: { status: 'cleanup-pending', reason: result.status === 'conflict' ? 'source-conflict' : 'source-unavailable' } };
+  } catch { return { ...catalog, cleanup: { status: 'cleanup-pending', reason: input.signal?.aborted ? 'cancelled' : 'source-unavailable' } }; }
   // This runs after source cleanup so its newly-created previous snapshot is
   // sanitized too. The shared history owner rechecks typed destination proof.
   if (!transfer.normalizeHistory) return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'history-incomplete' } };

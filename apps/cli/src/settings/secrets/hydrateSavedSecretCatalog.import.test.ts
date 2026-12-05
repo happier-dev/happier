@@ -358,11 +358,11 @@ describe('SavedSecret material-demand legacy import', () => {
 
   it.each([['plain', 'matching', 'chat'], ['e2ee', 'matching', 'chat'], ['plain', 'different-material', 'chat'], ['e2ee', 'different-material', 'chat'],
     ['plain', 'changed-source', 'chat'], ['e2ee', 'changed-source', 'chat'], ['plain', 'use-disabled', 'chat'],
-    ['plain', 'history-source-drift', 'chat'], ['e2ee', 'history-source-drift', 'chat'],
-    ['plain', 'history-resource-absence', 'chat'], ['e2ee', 'history-resource-absence', 'chat'],
+    ['plain', 'source-changed-during-admission', 'chat'], ['e2ee', 'source-changed-during-admission', 'chat'],
+    ['plain', 'resource-withdrawn-during-admission', 'chat'], ['e2ee', 'resource-withdrawn-during-admission', 'chat'],
     ['plain', 'matching', 'nonchat'], ['e2ee', 'matching', 'nonchat'],
     ['plain', 'different-material', 'nonchat'], ['e2ee', 'different-material', 'nonchat'],
-    ['plain', 'history-resource-absence', 'nonchat'], ['e2ee', 'history-resource-absence', 'nonchat']] as const)(
+    ['plain', 'resource-withdrawn-during-admission', 'nonchat'], ['e2ee', 'resource-withdrawn-during-admission', 'nonchat']] as const)(
     'admits original inline Voice with no raw secrets only against matching owned material and source: %s %s %s', async (mode, variant, origin) => {
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'chat-account' })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(4) } };
@@ -397,11 +397,12 @@ describe('SavedSecret material-demand legacy import', () => {
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json(FeaturesResponseSchema.parse({
       features: { teams: { enabled: true } }, capabilities: {} }))));
     const unexpectedReads: string[] = [];
-    let historySourceDriftObserved = false;
+    let sourceDriftObserved = false;
     // A ready row with use:false is a defensive inconsistent-metadata input,
     // not the actual Home owned-Resource absence response used below.
     let resourceUse = variant !== 'use-disabled';
-    let historyUseWithdrawalObserved = false;
+    let useWithdrawalObserved = false;
+    let materialReads = 0;
     vi.mocked(axios.get).mockImplementation(async url => {
       expect(new URL(String(url)).origin).toBe('https://chat-home.example');
       const path = new URL(String(url)).pathname;
@@ -412,18 +413,6 @@ describe('SavedSecret material-demand legacy import', () => {
         updatedAt: 1, recipientEnvelopeReadiness: mode === 'plain' ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } } };
       if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
       if (path === '/v2/account/settings') return { status: 200, data: { version: currentVersion, content: content() } };
-      if (path === '/v2/account/settings/history') {
-        if (variant === 'history-source-drift') {
-          currentRaw = source('newer-chat-private');
-          currentVersion = 5;
-          historySourceDriftObserved = true;
-        }
-        if (variant === 'history-resource-absence') {
-          resourceUse = false;
-          historyUseWithdrawalObserved = true;
-        }
-        return { status: 200, data: { snapshots: [] } };
-      }
       if (path === PROFILE_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [], nextCursor: null,
         complete: true, diagnostics: [], referenceGuardRevision: 3, transferControl: { status: 'absent' } } };
       if (path === PROFILE_REFERENCE_GUARD_ROUTE_V1) return { status: 200, data: { status: 'ready', revision: 3 } };
@@ -435,21 +424,33 @@ describe('SavedSecret material-demand legacy import', () => {
       if (path === `${PROMPT_LIBRARY_ROWS_ROUTE_V1}/registry-sources`) return { status: 200, data: { status: 'absent' } };
       if (path === PROMPT_LIBRARY_ROWS_ROUTE_V1) return { status: 200, data: { status: 'listed', rows: [] } };
       if (path === '/v1/artifacts') return { status: 200, data: [] };
-      if (path === '/v1/account/saved-secrets/resources/materials') return { status: 200, data: { resources: historyUseWithdrawalObserved ? [] : [{
-        resourceId: 'existing-chat', encryptionMode: 'plain', recipientEnvelope: null,
-        storedContent: { t: 'plain', v: { v: 1, name: 'Voice: openai_compat', kind: 'apiKey',
-          value: variant === 'different-material' ? 'different-resource-private' : 'original-chat-private' } },
-        entry: { ref: resourceRef, source: 'shared_resource', relationship: 'owner', ownerAccountId: 'chat-account',
-          name: 'Voice: openai_compat', kind: 'apiKey', revision: 7, materialStatus: 'ready',
-          capabilities: { use: resourceUse, rename: true, rotate: true, manageAccess: true, delete: true } },
-      }] } };
+      if (path === '/v1/account/saved-secrets/resources/materials') {
+        materialReads += 1;
+        if (materialReads === 2 && variant === 'source-changed-during-admission') {
+          currentRaw = source('newer-chat-private');
+          currentVersion = 5;
+          sourceDriftObserved = true;
+        }
+        if (materialReads === 2 && variant === 'resource-withdrawn-during-admission') {
+          resourceUse = false;
+          useWithdrawalObserved = true;
+        }
+        return { status: 200, data: { resources: useWithdrawalObserved ? [] : [{
+          resourceId: 'existing-chat', encryptionMode: 'plain', recipientEnvelope: null,
+          storedContent: { t: 'plain', v: { v: 1, name: 'Voice: openai_compat', kind: 'apiKey',
+            value: variant === 'different-material' ? 'different-resource-private' : 'original-chat-private' } },
+          entry: { ref: resourceRef, source: 'shared_resource', relationship: 'owner', ownerAccountId: 'chat-account',
+            name: 'Voice: openai_compat', kind: 'apiKey', revision: 7, materialStatus: 'ready',
+            capabilities: { use: resourceUse, rename: true, rotate: true, manageAccess: true, delete: true } },
+        }] } };
+      }
       unexpectedReads.push(path);
       throw new Error(`Unexpected Chat fixture read ${path}`);
     });
     vi.mocked(axios.post).mockImplementation(async url => { throw new Error(`Unexpected Chat fixture write ${new URL(String(url)).pathname}`); });
     const admission = runWithServerHttpBaseUrl('https://unrelated-home.example', () => refreshSavedSecretCatalogForOperation({
       expectedScopeKey: scopeKey, operationContext: context, refreshCatalog: true,
-      ...(variant === 'history-resource-absence' ? {} : { references: [{ ref: resourceRef, revision: 7 }] }) }));
+      ...(variant === 'resource-withdrawn-during-admission' ? {} : { references: [{ ref: resourceRef, revision: 7 }] }) }));
     if (variant === 'use-disabled') {
       await expect(admission).rejects.toMatchObject({ reason: 'reference_forbidden', reference: resourceRef });
       expect(context.readSnapshot()?.savedSecretLegacyImport).toMatchObject({ status: 'pending' });
@@ -460,20 +461,20 @@ describe('SavedSecret material-demand legacy import', () => {
     }
     const snapshot = await admission;
     expect(unexpectedReads).toEqual([]);
-    if (variant === 'history-source-drift') expect(historySourceDriftObserved).toBe(true);
-    if (variant === 'history-resource-absence') expect(historyUseWithdrawalObserved).toBe(true);
+    if (variant === 'source-changed-during-admission') expect(sourceDriftObserved).toBe(true);
+    if (variant === 'resource-withdrawn-during-admission') expect(useWithdrawalObserved).toBe(true);
     if (variant === 'matching') expect(snapshot.savedSecretLegacyImport).toEqual({ status: 'complete' });
     else expect(snapshot.savedSecretLegacyImport).toMatchObject({ status: 'pending' });
-    if (variant !== 'changed-source' && variant !== 'history-source-drift') {
+    if (variant !== 'changed-source' && variant !== 'source-changed-during-admission') {
       expect(snapshot.rawSettings).toEqual(originalRaw);
       expect(snapshot.settingsVersion).toBe(4);
     }
     expect(snapshot.rawSettings).not.toHaveProperty('secrets');
     const resolved = createSavedSecretMaterializerFromSnapshotV1(snapshot, { isCurrent: () => context.readSnapshot() === snapshot }).resolve(resourceRef);
-    expect(resolved).toMatchObject(historyUseWithdrawalObserved ? { status: 'forbidden' }
+    expect(resolved).toMatchObject(useWithdrawalObserved ? { status: 'forbidden' }
       : { status: 'ready', source: 'shared_resource', value: variant === 'different-material'
         ? 'different-resource-private' : 'original-chat-private' });
-    if (historyUseWithdrawalObserved) {
+    if (useWithdrawalObserved) {
       await expect(savedSecretOperations.readSavedSecretCatalogForOperation({ expectedScopeKey: scopeKey,
         operationContext: context, references: [{ ref: resourceRef, revision: 7 }], refreshCatalog: true }))
         .rejects.toMatchObject({ reason: 'reference_forbidden', reference: resourceRef });
@@ -994,7 +995,11 @@ describe('SavedSecret material-demand legacy import', () => {
     await refresh();
     if (publishedAfterCatalog) expect(publishedAfterCatalog()).toBe(true);
     expect(applied).toHaveLength(1);
-    expect(historyMutations).toHaveLength(1);
+    expect(historyMutations).toHaveLength(historyRetry ? 0 : 1);
+    if (historyRetry) {
+      expect(historyAttempts).toBe(1);
+      return;
+    }
     expect(historyMutations[0]?.operation).toMatchObject({ kind: 'normalize', removedRoots: activeConnected
       ? ['connectedAccountServiceConfigurationsV1', 'connectedAccountPurposeBindingsV1']
       : activeReferenceCatalogs || deletedReferenceCatalogs ? ['notificationChannelsV1', 'remoteHostsV1']

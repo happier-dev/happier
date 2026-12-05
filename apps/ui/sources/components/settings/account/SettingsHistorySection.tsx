@@ -58,6 +58,7 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
     const settingsScope = useAccountSettingsScope();
     const action = useMountedActionExecution(settingsScope);
     const mountedRef = React.useRef(true);
+    const listRequest = React.useRef<AbortController | null>(null);
     const credentialsRef = React.useRef(params.credentials);
     credentialsRef.current = params.credentials;
 
@@ -96,17 +97,21 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
     }, []);
 
     React.useEffect(() => {
-        const credentials = params.credentials;
         setRestoringVersion(null);
-        if (!credentials || !settingsScope) {
-            setSnapshots({ owner: null, scope: settingsScope, status: 'loading' });
-            return;
-        }
+    }, [params.credentials, settingsScope]);
+
+    React.useEffect(() => {
+        const credentials = params.credentials;
+        if (!expanded || !credentials || !settingsScope) return;
         const controller = new AbortController();
+        listRequest.current = controller;
         setSnapshots({ owner: credentials, scope: settingsScope, status: 'loading' });
         void refresh(credentials, settingsScope, controller.signal);
-        return () => controller.abort();
-    }, [params.credentials, settingsScope, refresh]);
+        return () => {
+            listRequest.current = null;
+            controller.abort();
+        };
+    }, [expanded, params.credentials, settingsScope, refresh]);
 
     if (!params.credentials) return null;
     const visibleSnapshots = snapshots.owner === params.credentials
@@ -173,7 +178,8 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
             } finally {
                 if (isCurrent(credentials, expectedSettingsScope)) {
                     setRestoringVersion(null);
-                    void refresh(credentials, expectedSettingsScope);
+                    const controller = listRequest.current;
+                    if (controller) void refresh(credentials, expectedSettingsScope, controller.signal);
                 }
             }
         })();
@@ -198,13 +204,16 @@ export const SettingsHistorySection = React.memo(function SettingsHistorySection
         <ExpandableItem
             testID="settings-account-history"
             expanded={expanded}
-            onExpandedChange={setExpanded}
+            onExpandedChange={(open) => {
+                if (!open) listRequest.current?.abort();
+                setExpanded(open);
+            }}
             showDivider={params.showDivider}
             header={({ headerProps }) => (
                 <Item
                     {...headerProps}
                     title={t('settingsAccount.history.title')}
-                    subtitle={summary}
+                    subtitle={expanded ? summary : undefined}
                 />
             )}
         >

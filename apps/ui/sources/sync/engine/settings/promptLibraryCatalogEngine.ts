@@ -13,7 +13,7 @@ import { applyPromptLibraryCatalogSnapshot, beginPromptLibraryCatalogLoad, getPr
     type PromptLibraryCatalogValueSnapshot } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
-type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope; finite?: true; row?: PromptLibraryCatalogKeyV1 }>;
+type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope; row?: PromptLibraryCatalogKeyV1 }>;
 const targetFor = (scope: ServerAccountScope): Target => ({ key: `prompt-library:${serverAccountScopeKeySuffix(scope)}`, serverId: scope.serverId, scope });
 const rowTargetFor = (scope: ServerAccountScope, row: PromptLibraryCatalogKeyV1): Target => {
     const target = targetFor(scope);
@@ -24,11 +24,11 @@ const PROMPT_LIBRARY_LEGACY_SETTINGS_KEYS: readonly string[] = [
 ];
 const publicationGuards = new Map<string, () => void>();
 // Demand pending on the existing single-flight loader, consumed by its next pass.
-// null requires a full activation/maintenance pass; numeric hints permit skipping a received revision.
+// null requires a full catalog read; numeric hints permit skipping a received revision.
 const pendingRows = new Map<string, Map<PromptLibraryCatalogKeyV1, number | undefined> | null>();
 const loader = createScopedSnapshotLoader<Target>({
     subscribeRetainedInvalidation: subscribeAccountCatalogInvalidation,
-    load: async ({ key, scope, finite, row }, context) => {
+    load: async ({ key, scope, row }, context) => {
         const guard = publicationGuards.get(key);
         try { guard?.(); } catch { return; }
         const demand = pendingRows.get(key);
@@ -61,7 +61,6 @@ const loader = createScopedSnapshotLoader<Target>({
                 return;
             }
             const read = await readPromptLibraryCatalogRowsProjection(scope, keys, { signal: context.signal });
-            // Row reads publish directly rather than through readWithMaintenance.
             // A canceled reader's late success or refusal belongs to no consumer.
             if (context.signal.aborted) return;
             try { guard?.(); } catch { return; }
@@ -75,25 +74,16 @@ const loader = createScopedSnapshotLoader<Target>({
         // The wake and credential owners withdraw freshness when authority changes.
         const catalog = getPromptLibraryCatalogSnapshot(scope)?.catalog;
         if (catalog?.status !== 'ready' && catalog?.status !== 'partial') beginPromptLibraryCatalogLoad(scope);
-        if (finite) {
-            // Finite Actions use this same acquisition without the observer's retained-source cleanup.
-            const projection = await readPromptLibraryCatalogProjection(scope, context.signal, guard);
-            if (context.signal.aborted) return;
+        let acquired = false;
+        const projection = await readPromptLibraryCatalogProjection(scope, context.signal, guard, (value, isAccountCurrent) => {
+            acquired = true;
             try { guard?.(); } catch { return; }
-            applyPromptLibraryCatalogSnapshot(scope, projection, context.isCurrent());
-            return;
-        }
-        return context.readWithMaintenance<PromptLibraryCatalogProjection>({
-            read: publication => readPromptLibraryCatalogProjection(scope, undefined, guard, publication),
-            publish: (projection, current, isAccountCurrent) => {
-                try { guard?.(); } catch { return; }
-                // A wake lapses freshness, not the captured Account's right to
-                // retain readable data while the coalesced current read runs.
-                const accountCurrent = isAccountCurrent ? isAccountCurrent() : current;
-                applyPromptLibraryCatalogSnapshot(scope, projection, accountCurrent, undefined, !current);
-            },
-            getPublication: () => getPromptLibraryCatalogSnapshot(scope),
+            // Keep the readable data when a wake supersedes demand within the same Account.
+            applyPromptLibraryCatalogSnapshot(scope, value, isAccountCurrent(), undefined, !context.isCurrent());
         });
+        if (acquired || context.signal.aborted) return;
+        try { guard?.(); } catch { return; }
+        applyPromptLibraryCatalogSnapshot(scope, projection, context.isCurrent());
     },
     shouldLoadOnObserve: ({ scope, row }) => row
         ? !isPromptLibraryCatalogRowHeldCurrent(scope, row)
@@ -182,7 +172,7 @@ export function retainAcknowledgedPromptLibraryCatalog(scope: ServerAccountScope
 export function observePromptLibraryCatalog(scope: ServerAccountScope, row?: PromptLibraryCatalogKeyV1): () => void {
     return loader.observe(row ? rowTargetFor(scope, row) : targetFor(scope));
 }
-/** Finite readers borrow current foreground acquisition without starting its retained-source cleanup. */
+/** Read from the same foreground acquisition as the retained observer. */
 export async function readPromptLibraryCatalogInCapturedAccount(account: PromptLibraryAccountContext,
     signal?: AbortSignal, key: PromptLibraryCatalogKeyV1 = 'folders'): Promise<PromptLibraryCatalogProjection> {
     return withActionAccountRequestSignal(account, signal, async signal => {
@@ -190,7 +180,7 @@ export async function readPromptLibraryCatalogInCapturedAccount(account: PromptL
         account.assertCurrent();
         const scope = { serverId: account.serverId, accountId: account.accountId };
         if (!isPromptLibraryCatalogRowHeldCurrent(scope, key)) {
-            const target = key === 'registry-sources' ? rowTargetFor(scope, key) : { ...targetFor(scope), finite: true } as const;
+            const target = key === 'registry-sources' ? rowTargetFor(scope, key) : targetFor(scope);
             await loader.refresh(target, signal);
         }
         throwIfAborted(signal);

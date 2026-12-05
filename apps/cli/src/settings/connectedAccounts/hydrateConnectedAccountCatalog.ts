@@ -20,10 +20,6 @@ type ConnectedAccountCatalogRefreshInput = Readonly<{
   readMode?: 'admitted';
 }>;
 
-type ConnectedAccountCatalogReadyObserver = (
-  catalog: Extract<ConnectedAccountCatalogSnapshotV1, { status: 'ready' }>,
-) => void;
-
 /** One classification for catalog transport/opening failures, including admission bootstrap. */
 export function readConnectedAccountCatalogUnavailableReason(error: unknown, signal?: AbortSignal): ConnectedAccountCatalogUnavailableReasonV1 {
   const code = error instanceof Error && 'code' in error ? error.code : undefined;
@@ -47,7 +43,6 @@ export function refreshActiveConnectedAccountCatalog(
 function refreshConnectedAccountCatalog(
   input: ConnectedAccountCatalogRefreshInput,
   reobserve: boolean,
-  onReady?: ConnectedAccountCatalogReadyObserver,
 ): Promise<ConnectedAccountCatalogSnapshotV1> {
   const context = input.operationContext;
   const scopeKey = context?.readSnapshot()?.scopeKey ?? resolveAccountSettingsScopeKey(input.credentials);
@@ -78,19 +73,9 @@ function refreshConnectedAccountCatalog(
       if (!context) reloadAfterPending.delete(workKey);
       let catalog: ConnectedAccountCatalogSnapshotV1;
       try {
-        // Read-only Action roots consume admitted rows without source transfer
-        // or history cleanup, retaining this owner's currentness/publication.
-        const readTransferCatalog = () => store.readCatalog(input.key, async ready => {
-          if (context || !reloadAfterPending.has(workKey)) {
-            if (await publish(ready)) onReady?.(ready);
-          }
-        });
-        catalog = input.readMode === 'admitted' ? await store.readAdmittedCatalog(input.key) : await readTransferCatalog();
-        // Only the exact durable destination's absence requires activation.
-        // A transient loading facet from a concurrent read is not that proof.
-        if (input.readMode === 'admitted' && catalog.status === 'unavailable' && catalog.reason === 'authority-not-confirmed') {
-          catalog = await readTransferCatalog();
-        }
+        catalog = await store.readCatalog(input.key, async ready => {
+          if (context || !reloadAfterPending.has(workKey)) await publish(ready);
+        }, input.readMode === 'admitted' ? { maintainSource: false } : undefined);
       } catch (error) {
         catalog = { status: 'unavailable', reason: readConnectedAccountCatalogUnavailableReason(error, input.signal) };
       }
@@ -111,25 +96,11 @@ function refreshConnectedAccountCatalog(
   return work;
 }
 
-/**
- * Session admission needs the freshly reobserved authoritative row, not the
- * row owner's legacy-source/history maintenance. The same catalog load keeps
- * running that cleanup under its captured Account lifetime after publishing
- * the admitted row; no second reader or defaulting decision is introduced.
- */
+/** Session admission activates a missing catalog and leaves source maintenance to the transfer owner. */
 export function refreshConnectedAccountCatalogForAdmission(
   input: ConnectedAccountCatalogRefreshInput & Readonly<{ operationContext: SavedSecretOperationContextV1 }>,
 ): Promise<ConnectedAccountCatalogSnapshotV1> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const settle = (catalog: ConnectedAccountCatalogSnapshotV1) => {
-      if (settled) return;
-      settled = true;
-      resolve(catalog);
-    };
-    const cleanup = refreshConnectedAccountCatalog(input, true, settle);
-    void cleanup.then(settle, () => settle({ status: 'unavailable', reason: 'unreachable' }));
-  });
+  return refreshConnectedAccountCatalog({ ...input, readMode: 'admitted' }, true);
 }
 
 export async function readActiveConnectedAccountCatalog(input: Parameters<typeof refreshActiveConnectedAccountCatalog>[0]) {

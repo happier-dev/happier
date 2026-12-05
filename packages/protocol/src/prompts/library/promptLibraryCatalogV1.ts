@@ -269,23 +269,23 @@ async function cleanupSource(input: PromptLibraryLoadInputV1, catalog: Extract<P
       else raw.promptStacksV1 = next.promptStacksV1;
     }
   } else if (active.has('coding') && active.has('voice')) retiredRoots.push('promptStacksV1');
-  if (transfer.retainLegacyRoleArtifacts) {
+  const hasLegacyGuidance = LEGACY_ROLE_GUIDANCE_SETTINGS_ROOTS_V1.some(root => Object.hasOwn(raw, root));
+  if (hasLegacyGuidance && transfer.retainLegacyRoleArtifacts) {
       try {
         legacyRoleArtifactTransfers = await transfer.retainLegacyRoleArtifacts(source.raw);
         delete raw.executionRunsGuidanceEntries; delete raw.executionRunsGuidanceEnabled;
         retiredRoots.push(...LEGACY_ROLE_GUIDANCE_SETTINGS_ROOTS_V1);
       } catch { pending = { status: 'cleanup-pending', reason: 'artifacts-unavailable' }; }
-  } else if (LEGACY_ROLE_GUIDANCE_SETTINGS_ROOTS_V1.some(root => Object.hasOwn(raw, root))) {
+  } else if (hasLegacyGuidance) {
     pending = { status: 'cleanup-pending', reason: 'artifacts-unavailable' };
   }
   if (input.signal?.aborted) return { status: 'cleanup-pending', reason: 'cancelled' };
-  if (JSON.stringify(raw) !== JSON.stringify(source.raw)) {
-    try {
-      const response = await transfer.replaceSource!({ raw, expectedVersion: source.version });
-      if (response.status !== 'applied') return { status: 'cleanup-pending',
-        reason: response.status === 'conflict' ? 'source-conflict' : 'source-unavailable' };
-    } catch { return { status: 'cleanup-pending', reason: input.signal?.aborted ? 'cancelled' : 'source-unavailable' }; }
-  }
+  if (JSON.stringify(raw) === JSON.stringify(source.raw)) return pending ?? { status: 'complete' };
+  try {
+    const response = await transfer.replaceSource!({ raw, expectedVersion: source.version });
+    if (response.status !== 'applied') return { status: 'cleanup-pending',
+      reason: response.status === 'conflict' ? 'source-conflict' : 'source-unavailable' };
+  } catch { return { status: 'cleanup-pending', reason: input.signal?.aborted ? 'cancelled' : 'source-unavailable' }; }
   if (transfer.normalizeHistory) {
     try {
       const history = await transfer.normalizeHistory({ activeTransferredRoots: retiredRoots,

@@ -383,10 +383,10 @@ describe('Connected Account private catalogs', () => {
     });
     expect(ready).toMatchObject({ status: 'ready', revision: 1 });
     expect(sourceReads).toBe(1);
-    expect(historyPasses).toBe(1);
+    expect(historyPasses).toBe(0);
   });
 
-  it('skips normalizeHistory on empty version-0 source initialization and still runs it when settings history can exist', async () => {
+  it('skips history normalization when initialization removes no retained root', async () => {
     const run = async (version: number, raw: Record<string, unknown>) => {
       let historyCalls = 0;
       const result = await loadConnectedAccountCatalogV1({
@@ -408,6 +408,6 @@ describe('Connected Account private catalogs', () => {
     expect(emptyFresh.historyCalls).toBe(0);
     const existingHistory = await run(1, {});
     expect(existingHistory.result).toMatchObject({ status: 'ready', revision: 1, cleanup: { status: 'complete' } });
-    expect(existingHistory.historyCalls).toBe(1);
+    expect(existingHistory.historyCalls).toBe(0);
   });
 });

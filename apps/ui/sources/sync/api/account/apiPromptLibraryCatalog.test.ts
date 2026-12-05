@@ -234,7 +234,7 @@ describe('Prompt catalog captured Account mutation publication', () => {
       await fixture.dispose();
     }
   });
-  it('keeps finite Action catalog reads out of retained Settings and history maintenance', async () => {
+  it('serves finite and observed Prompt Library reads without loading Settings History', async () => {
     const accountId = 'account-finite-prompt-catalog';
     const sourceReads: string[] = [];
     let measuring = false;
@@ -268,11 +268,12 @@ describe('Prompt catalog captured Account mutation publication', () => {
     ]) });
     await new Promise<void>(resolve => setImmediate(resolve));
     expect(sourceReads).toEqual([]);
-    // The existing observed catalog lifecycle still owns retained-source maintenance.
     const release = observePromptLibraryCatalog(scope);
     try {
       await refreshPromptLibraryCatalog(scope);
-      await vi.waitFor(() => expect(sourceReads).toEqual(['/v2/account/settings/history']));
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(getPromptLibraryCatalogValue(scope, 'folders')).toMatchObject({ status: 'ready', revision: 1, stale: false });
+      expect(sourceReads).toEqual([]);
     } finally { release(); }
   });
   it('migrates Account and Voice skills through captured Home HTTP and strict row CAS without losing custody or user Off', async () => {

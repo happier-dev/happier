@@ -142,6 +142,7 @@ export async function loadNotificationChannelCatalogV1(input: LoadInput): Promis
       await input.onReadyBeforeCleanup?.(catalog);
       if (input.hasPendingCleanup?.()) return catalog;
     }
+    if (!Object.hasOwn(source.raw, 'notificationChannelsV1')) return { ...catalog, cleanup: { status: 'complete' } };
     if (prepared.status !== 'ready' || !isCompleteLegacyNotificationChannelSourceV1(source.raw)
       || !transfer.replaceSource || !transfer.normalizeHistory) {
       return { ...catalog, cleanup: { status: 'cleanup-pending' } };
@@ -151,11 +152,9 @@ export async function loadNotificationChannelCatalogV1(input: LoadInput): Promis
         return { ...catalog, cleanup: { status: 'cleanup-pending' } };
       }
       const raw = { ...source.raw };
-      if (Object.hasOwn(raw, 'notificationChannelsV1')) {
-        delete raw.notificationChannelsV1;
-        const receipt = await transfer.replaceSource({ raw, expectedVersion: source.version });
-        if (receipt.status !== 'applied') return { ...catalog, cleanup: { status: 'cleanup-pending' } };
-      }
+      delete raw.notificationChannelsV1;
+      const receipt = await transfer.replaceSource({ raw, expectedVersion: source.version });
+      if (receipt.status !== 'applied') return { ...catalog, cleanup: { status: 'cleanup-pending' } };
       if (input.signal?.aborted) return { ...catalog, cleanup: { status: 'cleanup-pending' } };
       const history = await transfer.normalizeHistory({ activeTransferredRoots: ['notificationChannelsV1'],
         activePrivateCatalogRevisions: { notificationChannels: catalog.revision } });

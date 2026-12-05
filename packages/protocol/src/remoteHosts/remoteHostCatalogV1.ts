@@ -54,6 +54,7 @@ export const loadRemoteHostCatalogProjectionV1: RemoteHostCatalogProjectionLoade
     try {
       const captured = source ?? await input.readSource();
       assertCurrent();
+      if (!Object.hasOwn(captured.raw, 'remoteHostsV1')) return publish(catalog);
       if (await input.verifySource(captured, catalog.hosts)) {
         assertCurrent();
         cleaned = await input.cleanupSource(captured, catalog.revision);

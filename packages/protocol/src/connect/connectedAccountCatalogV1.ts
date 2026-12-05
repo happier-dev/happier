@@ -41,6 +41,7 @@ export type ConnectedAccountCatalogSourceCutoverV1 = Readonly<{
 type LoadInput = Readonly<{
   key: ConnectedAccountCatalogKeyV1; mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null; signal?: AbortSignal;
   readRow(): Promise<ConnectedAccountCatalogRowReadResponseV1>;
+  maintainSource?: false;
   transfer?: ConnectedAccountCatalogSourceCutoverV1;
   onReadyBeforeCleanup?: (catalog: Extract<ConnectedAccountCatalogSnapshotV1, { status: 'ready' }>) => Promise<void>;
   hasPendingCleanup?: () => boolean;
@@ -96,7 +97,7 @@ async function cleanupSource(input: LoadInput,
     } catch { return { status: 'cleanup-pending', reason: input.signal?.aborted ? 'cancelled' : 'source-unavailable' }; }
   }
   if (input.signal?.aborted) return { status: 'cleanup-pending', reason: 'cancelled' };
-  if (source.version === 0 && !hasTransferredRoots) return { status: 'complete' };
+  if (!hasTransferredRoots) return { status: 'complete' };
   if (!transfer.normalizeHistory) return { status: 'cleanup-pending', reason: 'history-incomplete' };
   try {
     return (await transfer.normalizeHistory({ activeTransferredRoots: transferredRoots })).status === 'complete'
@@ -113,7 +114,7 @@ export async function loadConnectedAccountCatalogV1(input: LoadInput): Promise<C
   if (destination.status === 'ready') {
     if (input.transfer.cleanup === 'after-initialization') return destination;
     await input.onReadyBeforeCleanup?.(destination);
-    if (input.hasPendingCleanup?.() || input.transfer.needsSourceCleanup?.() === false) return destination;
+    if (input.maintainSource === false || input.hasPendingCleanup?.() || input.transfer.needsSourceCleanup?.() === false) return destination;
   }
   let source: Awaited<ReturnType<ConnectedAccountCatalogSourceCutoverV1['readSourceSnapshot']>>;
   try { source = await input.transfer.readSourceSnapshot({ purpose: destination.status === 'absent' ? 'initialization' : 'cleanup' }); }
@@ -154,5 +155,5 @@ export async function loadConnectedAccountCatalogV1(input: LoadInput): Promise<C
       ? 'source-version-conflict' : receipt && receipt.status !== 'updated' && receipt.status !== 'conflict' ? receipt.status : 'authority-not-confirmed' };
     await input.onReadyBeforeCleanup?.(destination);
   }
-  return { ...destination, cleanup: await cleanupSource(input, source) };
+  return input.maintainSource === false ? destination : { ...destination, cleanup: await cleanupSource(input, source) };
 }

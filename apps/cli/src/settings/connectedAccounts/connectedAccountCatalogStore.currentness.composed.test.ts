@@ -201,13 +201,16 @@ it.each([
   } finally { await f.close(); }
 });
 
-it.each(['mode', 'epoch'] as const)('refuses early ready publication after committed %s while the private response is held', async change => {
+it.each([
+  ['mode', undefined], ['epoch', undefined], ['mode', false], ['epoch', false],
+] as const)('refuses early ready publication after committed %s while the private response is held (maintainSource=%s)', async (change, maintainSource) => {
   const f = await catalogAuthorityFixture();
   try {
     await f.warm();
     f.holdRow();
     const published: unknown[] = [];
-    const read = f.store.readCatalog('configurations', async catalog => { published.push(catalog); });
+    const read = f.store.readCatalog('configurations', async catalog => { published.push(catalog); },
+      maintainSource === false ? { maintainSource } : undefined);
     const settled = read.then(value => ({ value }), error => ({ error }));
     await f.rowRequested.promise;
     f.change(change);

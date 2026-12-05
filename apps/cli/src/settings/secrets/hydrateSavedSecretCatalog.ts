@@ -716,8 +716,7 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
   const matchesSourceFrontier = (source: Readonly<{ mode: 'plain' | 'e2ee'; raw: Readonly<Record<string, unknown>>; version: number }>) =>
     !sourceFrontier || source.mode === sourceFrontier.mode && source.version === sourceFrontier.version
       && sameStrictJsonValue(source.raw, sourceFrontier.raw);
-  // A personal-only launch has no Resource demand. Retained-history recovery
-  // belongs to the same explicit material demand that observes its destinations.
+  // A personal-only launch without transfer work has no Resource demand.
   if ((raw.secrets === undefined || Array.isArray(raw.secrets) && raw.secrets.length === 0)
     && input.refreshCatalog !== true
     && !input.sourceExpectation
@@ -964,7 +963,7 @@ async function importLegacySavedSecrets(input: SavedSecretCatalogRefreshInputV1,
       if (inline?.kind !== 'chat') transfers.push(identity.kind === 'personal-saved-secret' ? { savedSecretId: identity.secretId, resourceId, expectedRevision: 1 }
         : { source: identity, resourceId, expectedRevision: 1 });
     }
-    if (await isCurrent()) {
+    if (acknowledgedSource && await isCurrent()) {
       const source = await store.readSourceSnapshot();
       if (!matchesSourceFrontier(source)) return { status: 'pending', reason: 'conflict' };
       const resources = await readCatalog({ expectedScopeKey: input.expectedScopeKey,

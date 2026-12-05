@@ -204,7 +204,7 @@ export async function loadConnectedMetadataCatalogV1(input: ConnectedMetadataLoa
         } catch { return { ...catalog, cleanup: { status: 'cleanup-pending', reason: 'source-unavailable' } }; }
     }
     const hasAnyActiveSourceRoot = activeRoots.some((root) => Object.hasOwn(source.raw, root));
-    if (activeRoots.length && !(source.version === 0 && !hasAnyActiveSourceRoot)) {
+    if (hasAnyActiveSourceRoot) {
         if (!transfer.normalizeHistory) pending = { status: 'cleanup-pending', reason: 'history-incomplete' };
         else try {
             const history = await transfer.normalizeHistory({ activeTransferredRoots: activeRoots });

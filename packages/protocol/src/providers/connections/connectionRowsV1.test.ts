@@ -67,7 +67,7 @@ describe('Provider connection catalog row owner', () => {
     expect(loaded).toMatchObject({ status: 'ready', revision: 3 });
     expect(initialized).toBe(state === 'absent');
     expect(sourceReads).toBe(state === 'absent' ? 1 : 0);
-    expect(historyReads).toBe(state === 'absent' ? 1 : 0);
+    expect(historyReads).toBe(0);
     expect(publications).toBe(1);
   });
 
@@ -234,7 +234,7 @@ describe('Provider connection catalog row owner', () => {
     const loaded = await loadProviderConnectionsCatalogV1({ mode: 'plain', material: null,
       readRow: async () => ({ status: 'present', revision: 3, content: { t: 'plain', v: catalog } }),
       onReadyBeforeCleanup: async () => { published = true; },
-      transfer: { readSourceSnapshot: async () => ({ raw: {}, version: 4 }),
+      transfer: { readSourceSnapshot: async () => ({ raw: { providerSettingsV1: catalog }, version: 4 }),
         initializeCatalog: async () => ({ status: 'updated', revision: 0, cursor: 1 }),
         replaceSource: async () => ({ status: 'applied', settingsVersion: 5 }),
         normalizeHistory: async () => { throw new Error('history transport unavailable'); } } });
@@ -427,7 +427,7 @@ describe('Provider catalog explicit connection import', () => {
     expect(commits).toBe(0);
   });
 
-  it('skips normalizeHistory on empty version-0 source initialization and still runs it when settings history can exist', async () => {
+  it('skips history normalization when initialization removes no retained root', async () => {
     const run = async (version: number, raw: Record<string, unknown>) => {
       let historyCalls = 0;
       const result = await loadProviderConnectionsCatalogV1({
@@ -448,6 +448,6 @@ describe('Provider catalog explicit connection import', () => {
     expect(emptyFresh.historyCalls).toBe(0);
     const existingHistory = await run(1, {});
     expect(existingHistory.result).toMatchObject({ status: 'ready', revision: 1, cleanup: { status: 'complete' } });
-    expect(existingHistory.historyCalls).toBe(1);
+    expect(existingHistory.historyCalls).toBe(0);
   });
 });

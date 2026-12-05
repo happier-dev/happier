@@ -107,7 +107,7 @@ export function createCliPromptsActionDeps(
     const read = async () => {
       const { createCliPromptLibraryStore } = await import("@/settings/prompts/promptLibraryStore");
       const store = createCliPromptLibraryStore({ credentials, signal });
-      const catalog = await store.readPromptLibraryCatalog();
+      const catalog = await store.readPromptLibraryCatalog(undefined, { maintainSource: false });
       const absent = (catalog.status === 'ready' || catalog.status === 'partial')
         && !catalog.rows.some(row => row.record.key === 'invocations')
         && !catalog.tombstones.some(row => row.key === 'invocations')

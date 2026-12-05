@@ -1,6 +1,6 @@
 import { loadPromptLibraryCatalogV1, readPromptLibraryCatalogRecordV1, type PromptLibraryCatalogSnapshotV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { applyRoleOverrideMutationV1, type RoleOverrideMutationV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
-import { createRoleArtifactStoreV1, retainLegacyRoleArtifactsV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import { createRoleArtifactStoreV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema, PromptLibraryRowMutationV1Schema,
     PromptLibraryRowMutationResponseV1Schema, PromptLibraryRowReadResponseV1Schema, sealPromptLibraryContentV1,
     PromptLibraryRowsInitializationV1Schema, PromptLibraryRowsInitializationResponseV1Schema,
@@ -10,8 +10,6 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { classifyAccountStorageReadFailure, resolveAccountStorageContext, resolveAccountStorageContextForDisclosure } from '@/sync/encryption/accountStorageContext';
 import { readAccountSettingsBaseline } from '@/sync/engine/settings/accountSettingsBaseline';
-import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
-import { readCurrentAccountSettingsRawSnapshot } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { applyPromptLibraryCatalogAcknowledgedRecord, type PromptLibraryCatalogProjection } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
@@ -27,9 +25,9 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 export type PromptLibraryAccountContext = Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext').captureLazyActionAccountContext>>;
 export type PromptLibraryRowMutationResponseV1 = ReturnType<typeof PromptLibraryRowMutationResponseV1Schema.parse>;
 const catalogReads = createScopedResolutionSingleFlight<ReturnType<typeof PromptLibraryRowsListResponseV1Schema.parse>>();
-// Coalesce before Account admission can stagger sibling finite reads. Authority
+// Coalesce before Account admission can stagger sibling reads. Authority
 // stays with this exact captured context; neutral wire sharing remains separate.
-const finiteCatalogAcquisitions = createScopedResolutionSingleFlight<PromptLibraryCatalogProjection>();
+const catalogAcquisitions = createScopedResolutionSingleFlight<PromptLibraryCatalogProjection>();
 const rowReads = createScopedResolutionSingleFlight<ReturnType<typeof PromptLibraryRowReadResponseV1Schema.parse>>();
 export class PromptLibraryRowOperationError extends Error {
     constructor(readonly code: string, readonly cause?: unknown) { super(code); this.name = 'PromptLibraryRowOperationError'; }
@@ -81,10 +79,6 @@ function readCatalogResource<T>(context: PromptLibraryAccountContext, path: stri
 function readRows(context: PromptLibraryAccountContext, signal?: AbortSignal) {
     return readCatalogResource(context, PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowsListResponseV1Schema.parse, catalogReads, signal);
 }
-type PromptLibraryReadPublication = Readonly<{
-    onReady?: (projection: PromptLibraryCatalogProjection, isAccountCurrent: () => boolean) => void;
-    hasPendingCleanup?: () => boolean;
-}>;
 async function readPromptLibraryRetainedSource(context: PromptLibraryAccountContext, mode: 'plain' | 'e2ee', signal?: AbortSignal) {
     const { encryption } = await context.resolveAccountEncryption();
     const source = await readAccountSettingsBaseline({ credentials: context.credentials, encryption, accountMode: mode,
@@ -92,23 +86,13 @@ async function readPromptLibraryRetainedSource(context: PromptLibraryAccountCont
     context.assertCurrent();
     return { raw: source.raw ?? {}, version: source.version };
 }
-async function readPromptLibraryCatalogWithMaintenanceInContext(context: PromptLibraryAccountContext, signal?: AbortSignal,
-    publication?: PromptLibraryReadPublication): Promise<PromptLibraryCatalogProjection> {
+async function acquirePromptLibraryCatalog(context: PromptLibraryAccountContext, signal?: AbortSignal): Promise<PromptLibraryCatalogProjection> {
     const artifactStore = createRoleArtifactStoreV1({ ...context.workflowArtifacts, read: context.readArtifactContent });
     try {
         return await admit(context, 'identity', async (mode, material) => {
-            const source: { value: Awaited<ReturnType<typeof readPromptLibraryRetainedSource>> | null } = { value: null };
-            const project = async (catalog: PromptLibraryCatalogSnapshotV1): Promise<PromptLibraryCatalogProjection> => {
-                const { encryption } = await context.resolveAccountEncryption();
-                const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
-                context.assertCurrent();
-                return { catalog: current.mode === mode ? catalog : { status: 'unavailable', reason: 'account-mode-mismatch' },
-                    rawSettings: source.value?.raw ?? {}, sourceSettingsVersion: source.value?.version ?? 0 };
-            };
+            let source: Awaited<ReturnType<typeof readPromptLibraryRetainedSource>> | undefined;
             const catalog = await loadPromptLibraryCatalogV1({ mode, material, signal, readRows: () => readRows(context, signal),
-                // Finite Actions need current destination rows and required migration,
-                // while the observed catalog loader owns retained-source/history cleanup.
-                ...(publication?.onReady ? {} : { maintainSource: false }),
+                maintainSource: false,
                 skillMigration: {
                     writeRecord: input => writePromptLibraryRecordInContext(context, input, signal),
                     readArtifact: async ref => {
@@ -119,53 +103,32 @@ async function readPromptLibraryCatalogWithMaintenanceInContext(context: PromptL
                         return artifact;
                     },
                 },
-                hasPendingCleanup: publication?.hasPendingCleanup,
-                ...(publication?.onReady ? { onReadyBeforeCleanup: async catalog => {
-                    const projection = await project(catalog);
-                    publication.onReady!(projection, context.accountLifetime.isCurrent);
-                } } : {}), transfer: {
-                readSourceSnapshot: async () => {
-                    const readBaseline = () => readPromptLibraryRetainedSource(context, mode, signal);
-                    source.value = publication?.onReady
-                        ? await readCurrentAccountSettingsRawSnapshot({ serverId: context.serverId, accountId: context.accountId }, {
-                            credentials: context.credentials, request: context.request, signal, readBaseline,
-                        })
-                        : await readBaseline();
-                    context.assertCurrent();
-                    return source.value;
+                transfer: {
+                    readSourceSnapshot: async () => {
+                        source = await readPromptLibraryRetainedSource(context, mode, signal);
+                        return source;
+                    },
+                    initializeRecords: input => initializePromptLibraryRecordsInContext(context, input, signal),
                 },
-                initializeRecords: input => initializePromptLibraryRecordsInContext(context, input, signal),
-                replaceSource: async input => {
-                    context.assertCurrent();
-                    const result = await context.mutateRawSettings(() => ({ ...input.raw }), {
-                        expectedSettingsVersion: input.expectedVersion, rebaseOnConflict: false, observeOutcome: true,
-                    });
-                    context.assertCurrent();
-                    return result;
-                },
-                retainLegacyRoleArtifacts: raw => retainLegacyRoleArtifactsV1({ rawSettings: raw, accountId: context.accountId,
-                    artifactStore, signal }),
-                normalizeHistory: async input => normalizeAccountSettingsHistoryAfterTransfer({
-                    credentials: context.credentials, encryption: (await context.resolveAccountEncryption()).encryption,
-                    settingsScope: { serverId: context.serverId, accountId: context.accountId },
-                    destinationAuthority: input,
-                    requestContext: { request: context.request, isCurrent: context.accountLifetime.isCurrent },
-                }),
-            } });
-            return project(catalog);
+            });
+            const { encryption } = await context.resolveAccountEncryption();
+            const current = await resolveAccountStorageContextForDisclosure(context.credentials, { encryption, request: context.request });
+            context.assertCurrent();
+            return {
+                catalog: current.mode === mode ? catalog : { status: 'unavailable', reason: 'account-mode-mismatch' },
+                rawSettings: source?.raw ?? {},
+                sourceSettingsVersion: source?.version ?? 0,
+            };
         });
     } catch (error) { return { catalog: failure(error, signal), rawSettings: {}, sourceSettingsVersion: 0 }; }
 }
-/** Finite Actions borrow admitted rows; the existing Account watch owns the cleanup tail. */
-export function readPromptLibraryCatalogProjectionInContext(context: PromptLibraryAccountContext, signal?: AbortSignal,
-    publication?: PromptLibraryReadPublication): Promise<PromptLibraryCatalogProjection> {
-    if (publication) return readPromptLibraryCatalogWithMaintenanceInContext(context, signal, publication);
+export function readPromptLibraryCatalogProjectionInContext(context: PromptLibraryAccountContext, signal?: AbortSignal): Promise<PromptLibraryCatalogProjection> {
     return withActionAccountRequestSignal(context, signal, async signal => {
         context.assertCurrent();
         throwIfAborted(signal);
         const transport = context.readTransport;
-        const projection = await finiteCatalogAcquisitions.run(PROMPT_LIBRARY_ROWS_ROUTE_V1,
-            sharedSignal => readPromptLibraryCatalogWithMaintenanceInContext(context, sharedSignal), {
+        const projection = await catalogAcquisitions.run(PROMPT_LIBRARY_ROWS_ROUTE_V1,
+            sharedSignal => acquirePromptLibraryCatalog(context, sharedSignal), {
                 scope: transport ? [context, transport.key] : context, signal,
             });
         throwIfAborted(signal);
@@ -174,12 +137,15 @@ export function readPromptLibraryCatalogProjectionInContext(context: PromptLibra
     }).catch((error: unknown) => ({ catalog: failure(error, signal), rawSettings: {}, sourceSettingsVersion: 0 }));
 }
 export async function readPromptLibraryCatalogProjection(scope: ServerAccountScope, signal?: AbortSignal,
-    assertCapturedAccountCurrent?: () => void, publication?: PromptLibraryReadPublication): Promise<PromptLibraryCatalogProjection> {
+    assertCapturedAccountCurrent?: () => void,
+    onRead?: (projection: PromptLibraryCatalogProjection, isAccountCurrent: () => boolean) => void): Promise<PromptLibraryCatalogProjection> {
     try {
         assertCapturedAccountCurrent?.();
-        return await withAccount(scope, signal, context => {
+        return await withAccount(scope, signal, async context => {
             assertCapturedAccountCurrent?.();
-            return readPromptLibraryCatalogProjectionInContext(context, signal, publication);
+            const projection = await readPromptLibraryCatalogProjectionInContext(context, signal);
+            if (!signal?.aborted) onRead?.(projection, context.accountLifetime.isCurrent);
+            return projection;
         });
     }
     catch (error) { return { catalog: failure(error, signal), rawSettings: {}, sourceSettingsVersion: 0 }; }
@@ -254,7 +220,7 @@ export function preparePromptLibraryRecordMutationInContext(context: PromptLibra
 }
 /** A subsequent read must not join a pre-write request, even when the issued mutation's response is lost. */
 function invalidatePromptLibraryReads(context: PromptLibraryAccountContext): void {
-    finiteCatalogAcquisitions.invalidate(context);
+    catalogAcquisitions.invalidate(context);
     const transport = context.readTransport;
     if (transport) {
         const scope = transport.scope ? [transport.scope, transport.key] : transport.key;

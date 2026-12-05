@@ -183,7 +183,9 @@ it.each(['matching', 'rotated', 'unrelated-publication', 'unrelated-reference-pu
     expect(hostWrites[1]).toMatchObject({ expectedRevision: 2, referencedSavedSecretRevisions: [], content: { t: 'plain', v: { v: 1, hosts: [] } } });
     expect(mutations).toEqual([]);
     expect(recorded.t === 'plain' && recorded.v.remoteHostsV1).toBeTruthy();
-    expect(await store.readCatalog()).toMatchObject({ status: 'ready', cleanup: 'pending' });
+    vi.mocked(axios.get).mockClear();
+    expect(await store.readCatalog()).toMatchObject({ status: 'ready' });
+    expect(vi.mocked(axios.get).mock.calls.some(([url]) => new URL(String(url)).pathname.startsWith('/v2/account/settings/history'))).toBe(false);
   }
 });
 

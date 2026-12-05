@@ -46,6 +46,21 @@ describe('Prompt library destination authority', () => {
     });
     expect(sourceReads).toBe(1);
   });
+  it('does not open settings history after reading an already-clean source', async () => {
+    let historyReads = 0;
+    const catalog = await loadPromptLibraryCatalogV1({ mode: 'plain', material: null,
+      readRows: async () => ({ status: 'listed', rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: null })) }),
+      transfer: {
+        readSourceSnapshot: async () => ({ raw: {}, version: 7 }),
+        initializeRecords: async () => { throw new Error('Already activated'); },
+        replaceSource: async () => { throw new Error('Source is clean'); },
+        normalizeHistory: async () => { historyReads++; return { status: 'complete' }; },
+      },
+    });
+    expect(catalog).toMatchObject({ status: 'ready', cleanup: { status: 'complete' } });
+    expect(historyReads).toBe(0);
+  });
+
   it('transfers only the demanded registry row from Settings and never reseeds its deletion', async () => {
     const rows: Extract<ReturnType<typeof PromptLibraryRowsListResponseV1Schema.parse>, { status: 'listed' }>['rows'] = [];
     const readRows = vi.fn(async () => ({ status: 'listed' as const, rows }));
@@ -179,7 +194,7 @@ describe('Prompt library destination authority', () => {
     expect(readPromptLibraryCatalogRecordV1({ catalog, key: 'folders' })).toMatchObject({ status: 'ready',
       authority: 'active', revision: 1, record: { key: 'folders', value: retained } });
   });
-  it('retries guidance history sanitation from the cleaned current source without recreating a user-deleted Role', async () => {
+  it('sanitizes history during the guidance cutover and never sweeps on reads after the source is removed', async () => {
     let raw: Readonly<Record<string, unknown>> = { executionRunsGuidanceEnabled: true,
       executionRunsGuidanceEntries: [{ id: 'legacy', description: 'Retained guidance' }] };
     let sourceVersion = 7;
@@ -219,6 +234,7 @@ describe('Prompt library destination authority', () => {
     expect(creations).toBe(1);
     artifacts.clear(); // The user deletes the retained Role after the source CAS succeeded.
     expect(await load()).toMatchObject({ status: 'ready', cleanup: { status: 'complete' } });
+    expect(historyAttempts).toBe(1);
     expect(artifacts.size).toBe(0);
     expect(creations).toBe(1);
   });

@@ -543,24 +543,22 @@ describe('CLI MCP catalog Account publication', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
-  it('starts a fresh row read after the write boundary while previous history maintenance remains pending', async () => {
+  it('reobserves the MCP row after a write without sweeping clean Settings history', async () => {
     const credentials = seedAccount();
-    const history = createDeferred<{ snapshots: [] }>();
-    const historyIssued = createDeferred<void>();
     let revision = 1;
-    mockAccountReads(async () => present(revision), async () => { historyIssued.resolve(); return history.promise; });
-    try {
-      await refreshActiveMcpServerCatalog({ credentials });
-      await historyIssued.promise;
-      revision = 2;
-      expect(await prepareActiveMcpServerCatalog({ credentials, scopeKey: resolveAccountSettingsScopeKey(credentials),
-        lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), refresh: true })).toMatchObject({ status: 'ready', revision: 2 });
-      expect(getActiveAccountSettingsSnapshot()?.mcpServerCatalog).toMatchObject({ status: 'ready', revision: 2 });
-    } finally { history.resolve({ snapshots: [] }); }
+    let historyReads = 0;
+    mockAccountReads(async () => present(revision), async () => { historyReads += 1; return { snapshots: [] }; });
+    await refreshActiveMcpServerCatalog({ credentials });
+    revision = 2;
+    expect(await prepareActiveMcpServerCatalog({ credentials, scopeKey: resolveAccountSettingsScopeKey(credentials),
+      lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(), refresh: true })).toMatchObject({ status: 'ready', revision: 2 });
+    expect(getActiveAccountSettingsSnapshot()?.mcpServerCatalog).toMatchObject({ status: 'ready', revision: 2 });
+    expect(historyReads).toBe(0);
   });
 
   it('issues a nonvisual row mutation from its admitted snapshot without joining optional history maintenance', async () => {
-    const credentials = seedAccount();
+    const raw = { mcpServersStrictMode: true, mcpServersSettingsV1: { v: 1, servers: [], bindings: [], strictMode: true } };
+    const credentials = seedAccount(raw);
     const history = createDeferred<{ snapshots: [] }>();
     const firstHistory = createDeferred<void>();
     const repeatedHistory = createDeferred<void>();
@@ -573,7 +571,12 @@ describe('CLI MCP catalog Account publication', () => {
       else repeatedHistory.resolve();
       return history.promise;
     });
+    const existingGet = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (input, config) =>
+      new URL(String(input)).pathname === '/v2/account/settings'
+        ? { status: 200, data: { content: { t: 'plain', v: raw }, version: 7 } } : existingGet(input, config));
     vi.spyOn(axios, 'post').mockImplementation(async input => {
+      if (new URL(String(input)).pathname === '/v2/account/settings') return { status: 200, data: { success: true, version: 8 } };
       if (new URL(String(input)).pathname !== '/v1/account/entity-rows/mcp') throw new Error('Unexpected mutation');
       revision = 2;
       rowMutationIssued.resolve();

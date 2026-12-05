@@ -23,11 +23,10 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 
 export type AcpCatalogAccountContext = Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext').captureLazyActionAccountContext>>;
-export type AcpCatalogProjection = Readonly<{ catalog: AcpCatalogSnapshotV1; cleanup?: AcpCatalogCleanupV1;
+export type AcpCatalogProjection = Readonly<{ catalog: AcpCatalogSnapshotV1;
     source?: Readonly<{ raw: Readonly<Record<string, unknown>>; version: number; mode: 'plain' | 'e2ee' }> }>;
 type AcpCatalogReadPublication = Readonly<{
     onReady: (projection: AcpCatalogProjection, isAccountCurrent: () => boolean) => void;
-    hasPendingCleanup: () => boolean;
 }>;
 type AcpCatalogWireMutationResponseV1 = ReturnType<typeof AcpCatalogRowMutationResponseV1Schema.parse>;
 export type AcpCatalogRowMutationResponseV1 = Exclude<AcpCatalogWireMutationResponseV1, { status: 'updated' }>
@@ -114,8 +113,6 @@ export async function readAcpCatalogInContext(context: AcpCatalogAccountContext,
             const projection = { catalog, ...(capturedSource ? { source: capturedSource } : {}) };
             if (publication && catalog.status === 'ready' && typeof catalog.revision === 'number') {
                 publication.onReady(projection, context.accountLifetime.isCurrent);
-                if (!publication.hasPendingCleanup()) return { ...projection,
-                    cleanup: await normalizeAcpCatalogHistoryInContext(context, catalog.revision) };
             }
             return projection;
         });
@@ -225,9 +222,7 @@ async function postAcpCatalogMutationInContext(context: AcpCatalogAccountContext
             if (opened.status === 'opened') applyAcknowledgedAcpCatalog(context.accountLifetime.scope, opened.record,
                 parsed.data.revision, context.accountLifetime.isCurrent());
         } catch { /* Display publication cannot retract the durable row receipt. */ }
-        // Only source activation creates the historical cleanup obligation. An
-        // ordinary destination edit cannot be held by unrelated retained history.
-        if (mutation.expectedRevision !== 'absent') return parsed.data;
+        if (!mutation.settingsCleanup) return parsed.data;
         const cleanup = await normalizeAcpCatalogHistoryInContext(context, parsed.data.revision);
         return { ...parsed.data, cleanup };
     }
