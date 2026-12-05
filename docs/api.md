@@ -3747,6 +3747,9 @@ outward fetching; bundled prices are used while the cached catalog is retained
 for re-enable. Queries use the
 current catalog without fetching. Account settings overrides are applied only
 by the authorized client/CLI composition, not opened by an E2EE server.
+Writes to `usage.modelPrices` reject mapping cycles, including cycles through
+aliases for the same model. Stored overrides remain readable so users can clear
+an older invalid mapping and keep their other rates.
 
 The supported 0.2 reader direction retains `/v1/usage/query`'s seconds-based
 hour/day transport and `/v2/usage-reports`'s cumulative report transport. These
