@@ -344,9 +344,11 @@ function EvidenceBar(props: Readonly<{ rows: readonly Row[] }>) {
               : row.state === 'pass'
                 ? { backgroundColor: theme.colors.border.default }
                 : {
+                    // Not read: an outline in quiet ink, readable on both themes beside the filled segments (lab
+                    // Q10 hatched unread); the hairline token all but vanished on dark.
                     borderWidth: 1,
                     borderStyle: 'dashed',
-                    borderColor: theme.colors.border.default,
+                    borderColor: theme.colors.text.tertiary,
                   },
           ]}
         />
