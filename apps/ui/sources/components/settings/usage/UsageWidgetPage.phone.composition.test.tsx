@@ -620,11 +620,12 @@ it('shows offline Work in the Usage header without Retry', async () => {
     expect(phone.findByTestId(outcomes)).toBeNull();
   });
   const dependency = t('usage.board.page.workAppearsWhenOnline');
-  expect(header()?.props.reason).not.toContain(dependency);
+  expect(phone.getTextContent()).not.toContain(dependency);
   const details = header()?.props.actions?.find((action: { label: string }) => action.label === t('common.details'));
   expect(details).toBeDefined();
   await act(async () => { details.onPress(); });
   expect(header()?.props.reason.split(dependency)).toHaveLength(2);
+  expect(phone.getTextContent().split(dependency)).toHaveLength(2);
 });
 
 it('dates the header by the read and shows the older source date in Details', async () => {
