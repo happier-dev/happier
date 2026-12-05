@@ -146,6 +146,18 @@ it('wakes on committed Home-owned Run admission and binds one fresh sandbox', as
                 include: { assignments: true } })).assignments).toHaveLength(0);
             expect(requests).toHaveLength(2);
         } finally { await unavailableWorker.stop(); }
+        const cleanup = vi.fn(async () => {});
+        const bindFailureWorker = startHostedPresetWorker({ redisEnabled: false, onError,
+            provisionSandbox: async ({ job }) => {
+                await db.automationRun.update({ where: { id: job.requestId }, data: { state: 'cancelled' } });
+                return { nativeResource: { vmId: 'orphaned-sandbox' },
+                    installationPublicKey: sandboxKeys.publicKey, cleanup };
+            } });
+        try {
+            await bindFailureWorker.settled();
+            expect(cleanup).toHaveBeenCalledOnce();
+            expect(await db.machine.count()).toBe(2);
+        } finally { await bindFailureWorker.stop(); }
     } finally {
         await worker.stop();
         await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

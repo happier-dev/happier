@@ -41,7 +41,7 @@ describe('managed provider effect host', () => {
         const result = await runManagedMachineProviderSandboxProvision({ ...policy,
             plugin: plugin as Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'],
             fetch: vi.fn(async () => new Response('ok')), choices: {}, managedId: 'managed-1' });
-        expect(result).toEqual({ nativeResource: { sandboxId: 'sandbox-1' }, installationPublicKey: key });
+        expect(result).toMatchObject({ nativeResource: { sandboxId: 'sandbox-1' }, installationPublicKey: key });
         expect(policy.materialize).toHaveBeenCalledOnce();
     });
 
@@ -62,16 +62,21 @@ describe('managed provider effect host', () => {
     });
 
     it('fails closed on a rejected acquisition or malformed public key', async () => {
+        const destroy = vi.fn(async () => ({ kind: 'confirmed' }));
         const run = async (result: unknown) => runManagedMachineProviderSandboxProvision({ ...policy,
             plugin: { manifest: { id: policy.pluginId, contributes: { machineProvisioners: [
-                { id: policy.localId, bootstrapTransport: { kind: 'native', exec: 'exec' } },
+                { id: policy.localId, actions: { acquire: 'acquire', destroy: 'destroy' },
+                    bootstrapTransport: { kind: 'native', exec: 'exec' } },
             ] } }, activateAccount(api) {
                 api.actions.register('acquire', async () => result as never);
                 api.actions.register('exec', async () => ({ stdoutBase64: encodeBase64(new TextEncoder().encode('bad'), 'base64'),
                     termination: { observed: { exitCode: 0 } } }));
+                api.actions.register('destroy', destroy);
             } } as Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'],
             fetch: vi.fn(async () => new Response('ok')), choices: {}, managedId: 'managed-1' });
         await expect(run({ kind: 'rejected', code: 'credential_unavailable' })).rejects.toMatchObject({ code: 'provider_unavailable' });
+        expect(destroy).not.toHaveBeenCalled();
         await expect(run({ kind: 'bound', resource: { value: { sandboxId: 'one' } } })).rejects.toMatchObject({ code: 'provider_unavailable' });
+        expect(destroy).toHaveBeenCalledWith({ resource: { sandboxId: 'one' } }, expect.anything());
     });
 });
