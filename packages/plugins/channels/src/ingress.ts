@@ -3953,6 +3953,7 @@ async function prepareImmediateSessionCapture(input: Readonly<{
   const { context, obligation, capture: { connection, binding, ingress } } = input;
   const target = obligation.payload.target;
   if (target?.kind !== 'session') return undefined;
+  if (!matchesConversationBindingEndpoint(binding.value.payload.endpoint, ingress.observation.endpoint)) return undefined;
   const parentBindings = await readThreadParentAuthority({ context, binding: binding.value });
   if (parentBindings === undefined) return undefined;
   const authority = { connection, bindings: [binding], parentBindings };

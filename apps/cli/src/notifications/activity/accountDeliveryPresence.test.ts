@@ -4,6 +4,7 @@ import { expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { NotificationChannelRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
+import { GetOtherAccountFollowResponseV1Schema } from '@happier-dev/protocol/sessions/follow/api';
 import { PushNotificationClient } from '@/api/pushNotifications';
 import { createAccountRunFollowRoutes } from '@/agent/runtime/session/follow/accountRunFollowRoutes';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -26,8 +27,15 @@ it('removes empty Workflow routing, push-registration and Account mute reads unt
   const receipts = vi.spyOn(Expo.prototype, 'getPushNotificationReceiptsAsync').mockResolvedValue({});
   const source = { kind: 'workflow_run' as const, runId: 'workflow-run' };
   const followPath = resolveSessionFollowActionRequest('follow.get', { receiver: { kind: 'account' }, source }).path;
+  const unfollowedSource = { ...source, runId: 'unfollowed-workflow-run' };
+  const unfollowedPath = resolveSessionFollowActionRequest('follow.get', { receiver: { kind: 'account' }, source: unfollowedSource }).path;
+  const committedUnfollow = GetOtherAccountFollowResponseV1Schema.parse({
+    follow: { source: unfollowedSource, following: false, persistent: true, policy: { preset: 'quiet' } },
+  });
+  let unfollowCommitted = false;
   const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
-    const path = new URL(String(url)).pathname;
+    const request = new URL(String(url));
+    const path = request.pathname + request.search;
     requests.push(path);
     if (path === '/v2/account/activity-delivery-presence') return { status: 200, data: {
       workflowReceivers: follower, personalSources: false, pushTokens: tokenRegistered, muteScopes: [],
@@ -35,7 +43,8 @@ it('removes empty Workflow routing, push-registration and Account mute reads unt
     } };
     if (path === '/v1/push-tokens') return { status: 200, data: { tokens: tokenRegistered ? [registration] : [] } };
     if (path === '/v2/account/session-delivery-mutes') return { status: 200, data: { scopes: [] } };
-    if (path === new URL(followPath, home).pathname) return { status: 200, data: { follow: null } };
+    if (path === followPath) return { status: 200, data: { follow: null } };
+    if (path === unfollowedPath) return { status: 200, data: unfollowCommitted ? committedUnfollow : { follow: null } };
     throw new Error(`Unexpected GET ${path}`);
   });
   const post = vi.spyOn(axios, 'post').mockImplementation(async url => {
@@ -85,8 +94,18 @@ it('removes empty Workflow routing, push-registration and Account mute reads unt
     channels = [pushChannel];
     requests.length = 0;
     await notify(transition);
-    expect(requests).toEqual(['/v1/push-tokens']);
     expect(expo).toHaveBeenCalledWith([expect.objectContaining({ to: registration.token })]);
+    const deliveryRequests = [...requests];
+
+    // Home commits the explicit Unfollow before the daemon processes its Account wake.
+    unfollowCommitted = true;
+    expect(readAccountDeliveryPresence({ token, serverHttpBaseUrl: home })).toMatchObject({ personalSources: false, pushTokens: true });
+    requests.length = 0;
+    expo.mockClear();
+    await notify({ ...transition, run: { id: unfollowedSource.runId } });
+    expect(expo).not.toHaveBeenCalled();
+    expect(requests).toEqual([unfollowedPath]);
+    expect(deliveryRequests).toEqual([followPath, '/v1/push-tokens']);
 
     follower = false;
     tokenRegistered = false;
@@ -96,7 +115,7 @@ it('removes empty Workflow routing, push-registration and Account mute reads unt
     requests.length = 0;
     await observe();
     expect(requests).toEqual(['/v2/follows/sources/run-occurrence-routes', '/v1/push-tokens',
-      '/v2/account/session-delivery-mutes', new URL(followPath, home).pathname]);
+      '/v2/account/session-delivery-mutes']);
   } finally {
     presence.dispose();
     routes.dispose();

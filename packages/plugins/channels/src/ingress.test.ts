@@ -2411,6 +2411,39 @@ describe('Conversation provider observation ingress', () => {
     expect({ gets: gets.length, batches }).toEqual({ gets: 2, batches: [['attempting'], ['terminal']] });
   });
 
+  it('refuses immediate Session input from the old endpoint when a thread child moves after rejoin', async () => {
+    let movedChildId: string | undefined;
+    const harness = createIngressHarness({
+      connection: socketChannelConnection(),
+      availableSessionIds: ['session-2'],
+      execute: (actionId, input) => {
+        const result = threadSpawnWithBirthBoundary(actionId, input);
+        if (actionId !== 'session.spawn_new') return result;
+        if (result === null || typeof result !== 'object' || Array.isArray(result)) throw new Error('Expected Session rejoin result');
+        return { ...result, disposition: 'rejoined' };
+      },
+      beforeCollectionGet: ({ rowId }) => {
+        const row = harness.rows.get(rowId);
+        if (!row || movedChildId !== undefined) return;
+        const payload = record(row.value.payload);
+        if (payload.parentBindingId !== 'binding-1') return;
+        movedChildId = rowId;
+        harness.rows.set(rowId, stateRow({ ...row.value, payload: { ...payload,
+          endpoint: { ...record(payload.endpoint), id: 'telegram:topic:8' },
+        } }, row.revision + 1));
+      },
+    });
+    routerFixture(harness.rows);
+
+    await ingestConversationProviderObservationForInvocation(topicObservation('moved-before-claim'), harness.context);
+
+    expect(movedChildId).toBeDefined();
+    expect(harness.send).not.toHaveBeenCalled();
+    expect(retainedIngressObligation(harness.rows).value.payload).toMatchObject({
+      disposition: 'rejected', nonAdmission: { reason: 'targetUnavailable', senderFeedbackEligible: false },
+    });
+  });
+
   it('holds a Bot paused after routing before it claims immediate Session input', async () => {
     const pausedAt = Date.now();
     let botPausedAt: number | null = null;

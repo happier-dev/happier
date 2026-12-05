@@ -360,8 +360,8 @@ async function dispatchActivityNotification(params: Readonly<{
   isCurrent?: (signal?: AbortSignal) => boolean | Promise<boolean>;
   settingsSecretsReadKeys?: ReadonlyArray<Uint8Array | null | undefined>;
   event: ActivityNotificationEvent;
-  /** Derive admitted notification content without changing event identity or policy. */
-  prepareEventContent?: () => Promise<ActivityNotificationEvent>;
+  /** Prepare channel content once it is eligible, or return null to suppress channel delivery. */
+  prepareEventContent?: () => Promise<ActivityNotificationEvent | null>;
   /** Current local-controller native delivery only; external destinations need source opt-in. */
   serviceHealthCommit?: Readonly<{
     receipt: AccountNoticeWriteReceipt; machineId: string; controllerMachineId: string | null | undefined;
@@ -476,8 +476,13 @@ async function dispatchActivityNotification(params: Readonly<{
   const pluginNotifications = serviceHealth && params.serviceHealthCommit?.alerts === undefined ? null : params.pluginNotifications === undefined
     ? createHostPluginNotificationChannels()
     : params.pluginNotifications;
-  let preparedEventContent: ActivityNotificationEvent | undefined;
-  const readEventContent = async () => preparedEventContent ??= await params.prepareEventContent?.() ?? params.event;
+  let preparedEventContent: ActivityNotificationEvent | null | undefined;
+  const readEventContent = async () => {
+    if (preparedEventContent === undefined) {
+      preparedEventContent = params.prepareEventContent ? await params.prepareEventContent() : params.event;
+    }
+    return preparedEventContent;
+  };
 
   // Admit the entire selected signing set before any outward delivery. A
   // missing credential must not produce a partially delivered occurrence.
@@ -544,9 +549,10 @@ async function dispatchActivityNotification(params: Readonly<{
       params.onChannelSuppressed?.(channel.id, expoDecision.reason);
       continue;
     }
-    outcome.attemptedChannels += 1;
     if (params.expoPushSender) {
       const event = await readEventContent();
+      if (event === null) return { attemptedChannels: outcome.attemptedChannels, deliveredChannels: outcome.deliveredChannels };
+      outcome.attemptedChannels += 1;
       try { await assertCurrent(); } catch (error) {
         recordChannel(channel.id, 'expo_push', notificationFailureCause(error));
         throw error;
@@ -573,6 +579,7 @@ async function dispatchActivityNotification(params: Readonly<{
         logger.debug('[activityNotifications] Failed to dispatch outbound notification', serializeAxiosErrorForLog(error));
       }
     } else {
+      outcome.attemptedChannels += 1;
       recordChannel(channel.id, 'expo_push', { errorCode: 'sender_unavailable', retryable: false });
     }
   }
@@ -616,6 +623,7 @@ async function dispatchActivityNotification(params: Readonly<{
       continue;
     }
     const event = await readEventContent();
+    if (event === null) return { attemptedChannels: outcome.attemptedChannels, deliveredChannels: outcome.deliveredChannels };
     // Prepared content keeps the occurrence's topic; plugin-native events never reach webhooks.
     if (event.topic === 'plugin_notification') continue;
     await assertCurrent();
@@ -655,6 +663,7 @@ async function dispatchActivityNotification(params: Readonly<{
         const eligibleDestinations = channel.destinationSetup ? destinations.filter(destination => destination != null) : destinations;
         if (eligibleDestinations.length === 0) continue;
         const event = await readEventContent();
+        if (event === null) return { attemptedChannels: outcome.attemptedChannels, deliveredChannels: outcome.deliveredChannels };
         for (const destination of eligibleDestinations) {
           outcome.attemptedChannels += 1;
           preparationSignal = undefined;

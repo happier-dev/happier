@@ -1,4 +1,3 @@
-import { readAccountDeliveryPresence } from './accountDeliveryPresence';
 import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
 import type { AccountSettings, WorkflowRunUpdateKindV1 } from '@happier-dev/protocol';
 import axios from '@/api/client/credentialAxios';
@@ -60,26 +59,27 @@ export function createWorkflowRunCommittedNotificationHandler(params: Readonly<{
 }> = {}): (transition: CommittedWorkflowTransition) => Promise<void> {
   const getSettingsSnapshot: () => SettingsSnapshot | null = params.getSettingsSnapshot ?? getActiveAccountSettingsSnapshot;
   const dispatch = params.dispatch ?? dispatchActivityNotificationAsync;
+  const followSource = params.followSource;
   return async ({ run, result, reviewEntry }) => {
     const updateKind = reviewEntry === true ? 'review_required' : updateKindForResult(result);
     if (!updateKind) return;
-    try {
-      if (params.followSource && readAccountDeliveryPresence(params.followSource)?.personalSources !== false
-        && (result.state === 'succeeded' || result.state === 'failed' || result.state === 'interrupted')) {
+    const event = { topic: 'workflow_run_update', runId: run.id, updateKind } as const;
+    const prepareEventContent = followSource
+      && (result.state === 'succeeded' || result.state === 'failed' || result.state === 'interrupted')
+      ? async () => {
         const route = resolveSessionFollowActionRequest('follow.get', { receiver: { kind: 'account' },
           source: { kind: 'workflow_run', runId: run.id } });
-        const response = await axios.get(`${params.followSource.serverHttpBaseUrl}${route.path}`, {
-          headers: { Authorization: `Bearer ${params.followSource.token}` }, validateStatus: () => true,
+        const response = await axios.get(`${followSource.serverHttpBaseUrl}${route.path}`, {
+          headers: { Authorization: `Bearer ${followSource.token}` }, validateStatus: () => true,
         });
         const follow = response.status === 200 ? GetOtherAccountFollowResponseV1Schema.safeParse(response.data) : null;
         const failure = SessionFollowErrorResponseSchema.safeParse(response.data);
         const featureUnavailable = response.status === 404 && failure.success && failure.data.error === 'feature_unavailable';
-        // Unavailable configuration is pending; it cannot revive the implicit
-        // report path over a person's explicit policy or Unfollow.
-        // A definitively disabled Follow feature leaves the incumbent
-        // Workflow report available. Unknown/denied source reads stay closed.
-        if (!featureUnavailable && (!follow?.success || follow.data.follow !== null)) return;
+        // A disabled Follow feature or an absent explicit policy permits the default report.
+        return featureUnavailable || (follow?.success && follow.data.follow === null) ? event : null;
       }
+      : undefined;
+    try {
       const snapshot = getSettingsSnapshot();
       const active = getActiveAccountSettingsSnapshot();
       const incumbent = snapshot === active && active?.scopeKey
@@ -95,11 +95,8 @@ export function createWorkflowRunCommittedNotificationHandler(params: Readonly<{
           ? { settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys }
           : {}),
         ...(params.expoPushSender ? { expoPushSender: params.expoPushSender } : {}),
-        event: {
-          topic: 'workflow_run_update',
-          runId: run.id,
-          updateKind,
-        },
+        event,
+        prepareEventContent,
       });
     } catch (error) {
       logger.debug(
