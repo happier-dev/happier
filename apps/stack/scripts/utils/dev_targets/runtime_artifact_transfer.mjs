@@ -10,7 +10,7 @@ import { readRuntimeManifest, validateRuntimeManifest, validateRuntimeTarget, wr
 import { pathExists } from '../fs/fs.mjs';
 import { inspectActiveRuntimeSnapshot } from '../../runtime/launch/inspectActiveRuntimeSnapshot.mjs';
 import { buildIntoTempThenReplace } from '../fs/atomic_dir_swap.mjs';
-import { spawnProc } from '../proc/proc.mjs';
+import { appendBoundedTail, redactFailureDiagnostic, spawnProc } from '../proc/proc.mjs';
 
 // Runtime build and controlled placement share this closure transfer owner.
 // SSH provides byte transport; the existing manifest/payload owner admits it.
@@ -32,15 +32,17 @@ export async function reuseSourceWebPublicationFromTarget({ sourceTarget, destin
   const execute = runCommand ?? (async (target, operation, input) => {
     const { runDevTargetCommand } = await import('./executor.mjs');
     let out = '';
+    let err = '';
     const result = await runDevTargetCommand({ target, stackBaseDir: producerStackBaseDir, sourceDir: repoDir,
       commandArgs: ['node', '--conditions=happier-source', '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
         './apps/stack/scripts/build/source_web_transfer.mjs', operation, JSON.stringify(input)],
       dependencyAdmission: 'skip', workspacePreparation: 'skip', provenance: 'skip',
       env, signal, silent: true, onLine: ({ stream, line }) => {
+        if (stream === 'stderr') err = appendBoundedTail(err, `${line}\n`);
         if (stream === 'stdout' && line.startsWith('HSTACK_SOURCE_WEB_TRANSFER ')) out = line;
         if (stream === 'stderr' && line.startsWith('[source-ui] transferred publication verification failed')) logger.error(line);
       } });
-    return { ...result, out };
+    return { ...result, out, err: err || result.err };
   });
   const paths = target => resolveRemoteStackStatePaths(target, { stackName: producerStackName, runtimeMode: 'source-snapshot' });
   const succeeded = result => result.code === 0 && String(result.stdout ?? result.out ?? '')
@@ -60,6 +62,7 @@ export async function reuseSourceWebPublicationFromTarget({ sourceTarget, destin
   await mkdir(producerStackBaseDir, { recursive: true });
   const temporary = await mkdtemp(join(producerStackBaseDir, '.web-transfer-'));
   let destinationArchive;
+  let step = 'pack';
   try {
     const pack = () => execute(sourceTarget, 'pack', { repoDir: sourceTarget.repoDir,
       stackBaseDir: source.stackBaseDir, revision, archivePath: remoteArchive });
@@ -78,18 +81,28 @@ export async function reuseSourceWebPublicationFromTarget({ sourceTarget, destin
         logger.error(`[source-ui] nl3 has no verified publication for ${revision.revision}; using local export`);
         return false;
       }
-      throw new Error(`publisher lookup failed (exit=${packed.code})`);
+      throw Object.assign(new Error(`publisher lookup failed (exit=${packed.code})`), {
+        exitCode: packed.code, stderrTail: packed.err ?? packed.stderr,
+      });
     }
     const localPath = join(temporary, 'web.tar');
+    step = 'download';
     await transferFile({ target: sourceTarget, direction: 'download', localPath, remotePath: remoteArchive, signal });
     let imported;
     if (destinationTarget) {
       const destination = paths(destinationTarget);
       destinationArchive = `${destinationTarget.cliHomeDir}/source-web-transfer-${randomUUID()}.tar`;
+      step = 'upload';
       await transferFile({ target: destinationTarget, direction: 'upload', localPath, remotePath: destinationArchive, signal });
-      imported = succeeded(await execute(destinationTarget, 'import', { repoDir: destinationTarget.repoDir,
-        stackBaseDir: destination.stackBaseDir, revision, archivePath: destinationArchive }));
+      step = 'import';
+      const result = await execute(destinationTarget, 'import', { repoDir: destinationTarget.repoDir,
+        stackBaseDir: destination.stackBaseDir, revision, archivePath: destinationArchive });
+      if (!succeeded(result)) throw Object.assign(new Error('transferred publication rejected'), {
+        exitCode: result.code, stderrTail: result.err ?? result.stderr,
+      });
+      imported = true;
     } else {
+      step = 'import';
       const { importSourceWebPublication } = await import('../../build/source_web_transfer.mjs');
       imported = await importSourceWebPublication({ repoDir, stackBaseDir: producerStackBaseDir, revision, archivePath: localPath, env, signal });
     }
@@ -99,18 +112,23 @@ export async function reuseSourceWebPublicationFromTarget({ sourceTarget, destin
   } catch (error) {
     if (signal?.aborted) throw error;
     if (error?.sourceStack || error?.producerFailed) throw error;
-    throw Object.assign(new Error(`[source-ui] nl3 export lookup or transfer failed for ${revision.revision}; retry the transfer`, { cause: error }), {
+    const exitCode = error?.exitCode ?? error?.status ?? (typeof error?.code === 'number' ? error.code : null);
+    const stderrTail = redactFailureDiagnostic(appendBoundedTail('', error?.stderrTail ?? error?.stderr ?? error?.err ?? error?.message ?? String(error)), env);
+    const failure = Object.assign(new Error(`[source-ui] source_web_transfer_failed step=${step} exit=${exitCode ?? 'unavailable'} cause=${error?.code ?? error?.name ?? 'Error'} rev=${revision.revision}: ${stderrTail}`, { cause: error }), {
       code: 'source_web_transfer_failed', component: 'ui', reason: 'publication_lookup_or_transfer_failed',
-      nextAction: 'Retry the cut export transfer; do not rebuild on another host.',
+      step, exitCode, stderrTail, causeCode: error?.code ?? null,
+      nextAction: `Resolve the reported ${step} failure and retry the cut export transfer; do not rebuild on another host.`,
     });
+    logger.error(failure.message);
+    throw failure;
   } finally {
     for (const [target, archive] of [[sourceTarget, remoteArchive], [destinationTarget, destinationArchive]]) {
       if (!archive) continue;
       try {
         const cleanup = await execute(target, 'remove', { archivePath: archive });
-        if (cleanup.code !== 0) logger.error(`[source-ui] transfer archive cleanup failed (exit=${cleanup.code})`);
+        if (cleanup.code !== 0) logger.error(`[source-ui] transfer archive cleanup failed (exit=${cleanup.code}): ${redactFailureDiagnostic(appendBoundedTail('', cleanup.err ?? cleanup.stderr ?? ''), env)}`);
       }
-      catch (error) { logger.error(`[source-ui] transfer archive cleanup failed (${error.code ?? error.name})`); }
+      catch (error) { logger.error(`[source-ui] transfer archive cleanup failed (${error.code ?? error.name}): ${redactFailureDiagnostic(error.message, env)}`); }
     }
     try { await rm(temporary, { recursive: true, force: true }); }
     catch (error) { logger.error(`[source-ui] local transfer cleanup failed (${error.code ?? error.name})`); }
