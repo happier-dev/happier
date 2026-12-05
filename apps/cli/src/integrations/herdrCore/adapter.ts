@@ -24,6 +24,7 @@ import {
   resolveTerminalHostLaunchFailure,
 } from '@/integrations/terminalHost/errors';
 import { createTerminalHostLaunchSpec } from '@/integrations/terminalHost/launchSpec';
+import { isTerminalLaunchSpecRunnerArgv } from '@/terminal/runtime/terminalLaunchSpec';
 import { logger } from '@/ui/logger';
 
 import { createHerdrCoreClient, HerdrCoreApiError, type HerdrCoreClient, type HerdrCoreTerminal } from './client';
@@ -85,17 +86,18 @@ export function resolveHerdrSpaceForDirectory(
   return best?.space ?? null;
 }
 
-/**
- * Whether the terminal still runs this session's program. A program that exits leaves a
- * `finished` record (observed on 0.1.22, also for terminals the app keeps). An address is stable
- * only for the life of one core, so a recorded address must also carry the session's own label.
- */
-export function runsSession(terminal: HerdrCoreTerminal | null, sessionName: string): terminal is HerdrCoreTerminal {
-  return terminal?.state === 'live' && terminal.labels[HAPPIER_SESSION_LABEL] === sessionName;
+/** Core can retain the address and labels after losing the runner, then start a shell there. */
+function ownsSessionTerminal(terminal: HerdrCoreTerminal | null, sessionName: string): terminal is HerdrCoreTerminal {
+  return terminal !== null
+    && terminal.labels[HAPPIER_SESSION_LABEL] === sessionName
+    && isTerminalLaunchSpecRunnerArgv(terminal.argv);
 }
 
-function hostsSession(terminal: HerdrCoreTerminal, handle: TerminalHostHandle): boolean {
-  return runsSession(terminal, handle.sessionName);
+export function runsSession(
+  terminal: HerdrCoreTerminal | null,
+  sessionName: string,
+): terminal is HerdrCoreTerminal & { state: 'live'; pid: number } {
+  return ownsSessionTerminal(terminal, sessionName) && terminal.state === 'live' && terminal.pid !== null;
 }
 
 function terminalGone(error: unknown): boolean {
@@ -170,17 +172,20 @@ export function createHerdrCoreTerminalHostAdapter(params: Readonly<{
     const address = handle.terminalId?.trim();
     if (!address) return null;
     const terminal = await clientFor(handle).get(address);
-    return terminal && hostsSession(terminal, handle) ? terminal : null;
+    return runsSession(terminal, handle.sessionName) ? terminal : null;
   }
 
-  /** End and remove the handle's terminal when it still carries this session's label. */
+  /** Remove a finished runner record or stop the managed runner if it is still running. */
   async function closeOwnTerminal(handle: TerminalHostHandle, options: Readonly<{ onlyFinished: boolean }>): Promise<void> {
     const address = handle.terminalId?.trim();
     if (!address) return;
-    const terminal = await clientFor(handle).get(address);
-    if (terminal?.labels[HAPPIER_SESSION_LABEL] !== handle.sessionName) return;
-    if (options.onlyFinished && terminal.state !== 'finished') return;
-    await clientFor(handle).close(terminal.address);
+    const client = clientFor(handle);
+    const terminal = await client.get(address);
+    if (ownsSessionTerminal(terminal, handle.sessionName) && terminal.state === 'finished') {
+      await client.remove(address);
+    } else if (!options.onlyFinished && runsSession(terminal, handle.sessionName)) {
+      await client.close(address);
+    }
   }
 
   async function captureInputState(handle: TerminalHostHandle): Promise<TerminalInputState> {
@@ -276,9 +281,10 @@ export function createHerdrCoreTerminalHostAdapter(params: Readonly<{
           },
         });
       } catch (error) {
-        // A core-side refusal names its reason and starts nothing. A lost reply proves neither.
+        // Core can return unavailable after spawning and spawn_failed after handing off to its holder.
+        // Only request rejections prove that the private handoff can be discarded.
         const refused = error instanceof HerdrCoreApiError
-          && !['timeout', 'unreachable', 'connection_closed', 'invalid_response'].includes(error.kind);
+          && ['invalid_params', 'method_not_found'].includes(error.kind);
         let cleanupIncomplete = false;
         const errors: unknown[] = [error];
         if (refused) {
@@ -323,7 +329,7 @@ export function createHerdrCoreTerminalHostAdapter(params: Readonly<{
       if (!address) return { paneAlive: false, paneDead: true, observedAt };
       try {
         const terminal = await clientFor(handle).get(address);
-        if (!terminal || !hostsSession(terminal, handle)) {
+        if (!runsSession(terminal, handle.sessionName)) {
           return {
             paneAlive: false, paneDead: true, observedAt,
             ...(terminal && terminal.exitCode !== null ? { paneExitStatus: terminal.exitCode } : {}),

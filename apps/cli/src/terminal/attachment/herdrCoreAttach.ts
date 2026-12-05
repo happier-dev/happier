@@ -30,6 +30,13 @@ export async function runHerdrCoreAttach(params: Readonly<{
 }>): Promise<number> {
   const plan = createTerminalAttachPlan({ terminal: params.terminal, insideTmux: false });
   if (plan.type !== 'herdr_core') throw new Error('Session does not have a herdr-core terminal attachment');
+  // The recorded address can name a different program after a Core restart or holder loss.
+  const client = createHerdrCoreClient({
+    socketPath: plan.socketPath, actionTimeoutMs: configuration.claudeUnifiedTerminalHostActionTimeoutMs,
+  });
+  if (!runsSession(await client.get(plan.terminalId), plan.sessionName)) {
+    throw new Error(`herdr-core terminal ${plan.terminalId} no longer runs this session`);
+  }
   const env = params.env ?? process.env;
   // Inside a terminal of the same core, `hc attach` would show the session a second time in this
   // tab (and in Herdr). Its own terminal is one switch away, so name it instead of nesting.
@@ -37,13 +44,6 @@ export async function runHerdrCoreAttach(params: Readonly<{
     if (env.HC_TERMINAL_ID?.trim() === plan.terminalId) throw new Error('This terminal already is the session terminal');
     throw new Error(`This session runs in herdr-core terminal ${plan.terminalId}. You are already inside herdr-core: `
       + 'switch to that terminal in Herdr, or run `happier attach` from a shell outside herdr-core.');
-  }
-  // An address is stable only for the life of one core: after a restart it can name another program.
-  const client = createHerdrCoreClient({
-    socketPath: plan.socketPath, actionTimeoutMs: configuration.claudeUnifiedTerminalHostActionTimeoutMs,
-  });
-  if (!runsSession(await client.get(plan.terminalId), plan.sessionName)) {
-    throw new Error(`herdr-core terminal ${plan.terminalId} no longer runs this session`);
   }
   return await (params.runForeground ?? runHcForeground)({
     args: ['attach', plan.terminalId],

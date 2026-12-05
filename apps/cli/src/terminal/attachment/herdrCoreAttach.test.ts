@@ -2,7 +2,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { withHerdrCoreApi, type HerdrCoreApi } from '@/integrations/herdrCore/herdrCoreApi.testkit';
+import { managedHerdrCoreTerminal, withHerdrCoreApi, type HerdrCoreApi } from '@/integrations/herdrCore/herdrCoreApi.testkit';
 
 import { runHerdrCoreAttach, type HerdrCoreAttachForeground } from './herdrCoreAttach';
 
@@ -12,7 +12,7 @@ const terminalOn = (socketPath: string) => ({
   herdrCore: { sessionName: SESSION, socketPath, terminalId: 't7' },
 });
 const withSessionTerminal = (run: (core: HerdrCoreApi) => Promise<void>) => withHerdrCoreApi(async (core) => {
-  core.addTerminal({ address: 't7', labels: { 'happier.session': SESSION } });
+  core.addTerminal({ address: 't7', ...managedHerdrCoreTerminal(SESSION) });
   await run(core);
 });
 
@@ -36,7 +36,7 @@ describe.skipIf(process.platform === 'win32')('herdr-core attach', () => {
       const runForeground: HerdrCoreAttachForeground = async (call) => { calls.push(call); return 0; };
       const attach = () => runHerdrCoreAttach({ terminal: terminalOn(core.socketPath), env: {}, runForeground });
       // Addresses are reused after a core restart: another program's terminal is not the session's.
-      core.addTerminal({ address: 't7', labels: { 'happier.session': 'happier-claude-other' } });
+      core.addTerminal({ address: 't7', ...managedHerdrCoreTerminal('happier-claude-other') });
       await expect(attach()).rejects.toThrow(/no longer runs this session/);
       core.terminals.get('t7')!.labels = { 'happier.session': SESSION };
       core.terminals.get('t7')!.state = 'finished';
@@ -62,6 +62,16 @@ describe.skipIf(process.platform === 'win32')('herdr-core attach', () => {
         env: { HC_TERMINAL_ID: 't3', HC_TERMINAL_SOCKET: join(core.socketPath, '..', 'other.sock') },
       });
       expect(calls).toHaveLength(1);
+    });
+  });
+
+  it('refuses to point a user inside the core at a replacement shell', async () => {
+    await withHerdrCoreApi(async (core) => {
+      core.addTerminal({ address: 't7', labels: { 'happier.session': SESSION }, argv: ['/bin/bash'] });
+      await expect(runHerdrCoreAttach({
+        terminal: terminalOn(core.socketPath),
+        env: { HC_TERMINAL_ID: 't3', HC_TERMINAL_SOCKET: core.socketPath },
+      })).rejects.toThrow(/no longer runs this session/);
     });
   });
 

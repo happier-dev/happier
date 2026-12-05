@@ -19,6 +19,7 @@ export type HerdrCoreTerminal = Readonly<{
   state: 'live' | 'finished';
   cwd: string;
   pid: number | null;
+  argv: readonly string[];
   labels: Readonly<Record<string, string>>;
   foreground: Readonly<{ pid: number; argv: readonly string[] }> | null;
   exitCode: number | null;
@@ -58,22 +59,26 @@ function stringRecord(value: unknown): Record<string, string> {
     .filter((entry): entry is [string, string] => typeof entry[1] === 'string'));
 }
 
+function stringArray(value: unknown): string[] | null {
+  return Array.isArray(value) && value.every((element) => typeof element === 'string') ? value : null;
+}
+
 function terminalFrom(value: unknown): HerdrCoreTerminal {
   const terminal = record(value);
   const address = string(terminal?.address);
   const state = terminal?.state;
   if (!address || (state !== 'live' && state !== 'finished')) throw new HerdrCoreApiError('invalid_response');
   const foreground = record(terminal?.foreground);
-  const foregroundArgv = foreground?.argv;
+  const foregroundArgv = stringArray(foreground?.argv);
   return {
     address,
     state,
     cwd: string(terminal?.cwd) ?? '',
     pid: typeof terminal?.pid === 'number' ? terminal.pid : null,
+    argv: stringArray(terminal?.argv) ?? [],
     labels: stringRecord(terminal?.labels),
-    foreground: foreground && typeof foreground.pid === 'number'
-      && Array.isArray(foregroundArgv) && foregroundArgv.every((arg) => typeof arg === 'string')
-      ? { pid: foreground.pid, argv: foregroundArgv as string[] }
+    foreground: foreground && typeof foreground.pid === 'number' && foregroundArgv
+      ? { pid: foreground.pid, argv: foregroundArgv }
       : null,
     exitCode: typeof terminal?.exit_code === 'number' ? terminal.exit_code : null,
     status: string(record(terminal?.status)?.state),
@@ -168,9 +173,7 @@ function request(
  */
 function writeFramedInput(params: Readonly<{
   socketPath: string;
-  terminal: string;
-  cols: number;
-  rows: number;
+  terminal: HerdrCoreTerminal;
   input: string;
   timeoutMs: number;
 }>): Promise<void> {
@@ -193,6 +196,9 @@ function writeFramedInput(params: Readonly<{
         if (frameChannel !== 0 || kind !== FRAME_DATA) return;
         const attached = parseResponse(payload.toString('utf8'));
         if (typeof attached.channel !== 'number') throw new HerdrCoreApiError('invalid_response');
+        if (!sameRunningProgram(params.terminal, terminalFrom(attached.terminal))) {
+          throw new HerdrCoreApiError('finished');
+        }
         channel = attached.channel;
         const inputKind = automaticInput && attached.automatic_input === true ? FRAME_AUTOMATIC_INPUT : FRAME_DATA;
         socket.write(encodeFrame(channel, inputKind, Buffer.from(params.input, 'utf8')));
@@ -200,8 +206,7 @@ function writeFramedInput(params: Readonly<{
         return;
       }
       if (frameChannel !== channel || kind !== FRAME_CLOSE) return;
-      // An empty CLOSE answers the viewer's own once the input is consumed. A CLOSE carrying a
-      // JSON reason means the program ended first, so the input was not delivered.
+      // An empty CLOSE acknowledges detach. A CLOSE carrying a JSON reason records a terminal exit.
       if (payload.length === 0) finish(null);
       else finish(new HerdrCoreApiError('finished', `herdr-core terminal ended: ${payload.toString('utf8')}`));
     };
@@ -214,7 +219,7 @@ function writeFramedInput(params: Readonly<{
         buffer = buffer.subarray(newline + 1);
         framed = true;
         socket.write(encodeFrame(0, FRAME_DATA, Buffer.from(encodeRequest(2, 'terminal.attach', {
-          terminal: params.terminal, cols: params.cols, rows: params.rows,
+          terminal: params.terminal.address, cols: params.terminal.cols, rows: params.terminal.rows,
         }), 'utf8')));
       }
       while (buffer.length >= FRAME_HEADER_BYTES) {
@@ -240,6 +245,12 @@ function writeFramedInput(params: Readonly<{
     });
     socket.on('end', () => finish(new HerdrCoreApiError('connection_closed')));
   });
+}
+
+function sameRunningProgram(expected: HerdrCoreTerminal, current: HerdrCoreTerminal | null): boolean {
+  return current?.state === 'live' && current.address === expected.address && current.pid !== null
+    && current.pid === expected.pid && current.argv.length === expected.argv.length
+    && current.argv.every((arg, index) => arg === expected.argv[index]);
 }
 
 export function createHerdrCoreClient(params: Readonly<{
@@ -310,24 +321,34 @@ export function createHerdrCoreClient(params: Readonly<{
 
   async function writeInput(terminal: HerdrCoreTerminal, input: string): Promise<void> {
     await writeFramedInput({
-      socketPath: params.socketPath, terminal: terminal.address, cols: terminal.cols, rows: terminal.rows,
-      input, timeoutMs: params.actionTimeoutMs,
+      socketPath: params.socketPath, terminal, input, timeoutMs: params.actionTimeoutMs,
     });
+    // Detach can discard a queued exit reason. If the program changed, delivery cannot be confirmed.
+    if (!sameRunningProgram(terminal, await get(terminal.address))) {
+      throw new HerdrCoreApiError('input_unconfirmed', 'The terminal program changed before delivery could be confirmed');
+    }
+  }
+
+  async function remove(terminal: string): Promise<void> {
+    try {
+      await api('terminal.rm', { terminal });
+    } catch (error) {
+      if (!(error instanceof HerdrCoreApiError && error.kind === 'not_found')) throw error;
+    }
   }
 
   /** End the program and drop its record; an already-removed terminal is success. */
   async function close(terminal: string): Promise<void> {
-    for (const method of ['terminal.kill', 'terminal.rm'] as const) {
-      try {
-        await api(method, { terminal });
-      } catch (error) {
-        if (error instanceof HerdrCoreApiError && error.kind === 'not_found') return;
-        throw error;
-      }
+    try {
+      await api('terminal.kill', { terminal });
+    } catch (error) {
+      if (!(error instanceof HerdrCoreApiError && error.kind === 'not_found')) throw error;
+      return;
     }
+    await remove(terminal);
   }
 
-  return { assertSupportedCore, run, list, get, read, send, keys, writeInput, close, socketPath: params.socketPath };
+  return { assertSupportedCore, run, list, get, read, send, keys, writeInput, close, remove, socketPath: params.socketPath };
 }
 
 export type HerdrCoreClient = ReturnType<typeof createHerdrCoreClient>;

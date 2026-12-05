@@ -13,6 +13,11 @@ import { delay, delayUnrefAbortable } from '@/utils/time';
 import { stripNestedSessionDetectionEnv } from '@/utils/processEnv/stripNestedSessionDetectionEnv';
 
 export const TERMINAL_ENV_PASSTHROUGH_KEYS = ['TERM', 'COLORTERM', 'TERM_PROGRAM', 'TERM_PROGRAM_VERSION'] as const;
+export const TERMINAL_LAUNCH_SPEC_RUNNER = 'terminal_launch_spec_runner.cjs';
+
+export function isTerminalLaunchSpecRunnerArgv(argv: readonly string[]): boolean {
+  return argv[1] !== undefined && basename(argv[1]) === TERMINAL_LAUNCH_SPEC_RUNNER;
+}
 
 export type TerminalSpawn = Readonly<{
   spawnArgv: readonly string[];
@@ -136,7 +141,7 @@ export async function prepareOwnedTerminalSpawn(params: Readonly<{
     ...(params.diagnostics ? { diagnostics: params.diagnostics } : {}),
   }, params.reportNativeSpawn ? { reportNativeSpawn: true } : undefined);
   return {
-    spawnArgv: [runtime, resolveCliRuntimeAssetPath('scripts', 'terminal_launch_spec_runner.cjs'), launchSpecPath],
+    spawnArgv: [runtime, resolveCliRuntimeAssetPath('scripts', TERMINAL_LAUNCH_SPEC_RUNNER), launchSpecPath],
     spawnEnv: env,
     launchSpecPath,
     cleanupUnreadArtifacts: createUnreadTerminalArtifactsCleanup({ launchSpecPath,

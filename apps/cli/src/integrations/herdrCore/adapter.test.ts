@@ -8,7 +8,7 @@ import type { TerminalPromptInput } from '@/integrations/terminalHost/_types';
 import { isTerminalHostStartupError, resolveTerminalHostLaunchFailure } from '@/integrations/terminalHost/errors';
 
 import { admitHerdrCore, createHerdrCoreTerminalHostAdapter, resolveHerdrSpaceForDirectory } from './adapter';
-import { withHerdrCoreApi, type HerdrCoreApi } from './herdrCoreApi.testkit';
+import { managedHerdrCoreTerminal, withHerdrCoreApi, type HerdrCoreApi } from './herdrCoreApi.testkit';
 
 const launch = {
   sessionName: 'happier-claude-unified-1', workingDirectory: '/repo/app',
@@ -146,7 +146,7 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
 
   it('discards the handoff when the core refuses the terminal and keeps it when the reply is lost', async () => {
     await withHerdrCoreApi(async (api) => {
-      api.faults.set('terminal.run', { kind: 'spawn_failed' });
+      api.faults.set('terminal.run', { kind: 'invalid_params' });
       const refused = await adapterFor(api.socketPath).createOrAttachHost(launch).catch((error: unknown) => error);
       expect(resolveTerminalHostLaunchFailure(refused)).toMatchObject({ launchDisposition: 'not_started', cleanupIncomplete: false });
       await expect(readFile(submittedSpecPath(api), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
@@ -164,10 +164,63 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
     });
   });
 
+  it('keeps the handoff if the core reports unavailable after starting the command', async () => {
+    await withHerdrCoreApi(async (api) => {
+      api.faults.set('terminal.run', 'launch_then_unavailable');
+      const failed = await adapterFor(api.socketPath).createOrAttachHost(launch).catch((error: unknown) => error);
+      const specPath = submittedSpecPath(api);
+      try {
+        expect(api.terminals.get('t1')?.state).toBe('live');
+        expect(resolveTerminalHostLaunchFailure(failed)).toMatchObject({ launchDisposition: 'unconfirmed' });
+        await expect(readFile(specPath, 'utf8')).resolves.toContain('/managed/claude');
+      } finally {
+        await discardSpec(specPath);
+      }
+    });
+  });
+
+  it('retires a lost managed program while leaving the shell Core keeps in its place', async () => {
+    await withHerdrCoreApi(async (api) => {
+      const adapter = adapterFor(api.socketPath);
+      const handle = await adapter.createOrAttachHost(launch);
+      const terminal = api.terminals.get(handle.terminalId!)!;
+      try {
+        expect(await adapter.evaluateLiveness(handle)).toMatchObject({ paneAlive: true });
+        terminal.pid = null;
+        terminal.foreground = null;
+        expect(await adapter.evaluateLiveness(handle)).toMatchObject({ paneAlive: false, paneDead: true });
+        Object.assign(terminal, { pid: 4321, argv: ['/bin/bash'] });
+        expect(await adapter.injectUserPrompt(handle, prompt('hi'))).toMatchObject({ status: 'failed', reason: 'pane_dead' });
+        await expect(adapter.adoptExistingHost!(handle)).rejects.toMatchObject({ kind: 'not_found' });
+        await adapter.dispose(handle);
+        expect(api.terminals.get(terminal.address)).toBe(terminal);
+        expect(terminal.state).toBe('live');
+      } finally {
+        await discardSpec(submittedSpecPath(api));
+      }
+    });
+  });
+
+  it('does not report a control sent if Core lost the holder and only acknowledged detach', async () => {
+    await withHerdrCoreApi(async (api) => {
+      const adapter = adapterFor(api.socketPath);
+      const handle = await adapter.createOrAttachHost(launch);
+      const address = handle.terminalId!;
+      try {
+        api.loseHolderOnInput.add(address);
+        const port = adapter.createControlPort!(handle)!;
+        expect(await port.sendLiteralText('permission response')).toMatchObject({ status: 'failed' });
+        expect(api.typed.get(address)).toBeUndefined();
+      } finally {
+        await discardSpec(submittedSpecPath(api));
+      }
+    });
+  });
+
   it('reports liveness from the terminal record, treating a finished, removed or reassigned terminal as dead', async () => {
     await withHerdrCoreApi(async (api) => {
       const adapter = adapterFor(api.socketPath);
-      const terminal = api.addTerminal({ address: 't1', labels: { 'happier.session': 's' } });
+      const terminal = api.addTerminal({ address: 't1', ...managedHerdrCoreTerminal('s') });
       const handle = await adapter.adoptExistingHost!({
         kind: 'herdr_core', sessionName: 's', terminalId: 't1', socketPath: api.socketPath,
         attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', maxClients: null, requiresLocalAttachmentInfo: true, liveProbe: 'required' },
@@ -181,7 +234,7 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
       api.terminals.delete('t1');
       expect(await adapter.evaluateLiveness(handle)).toMatchObject({ paneAlive: false, paneDead: true });
       // A restarted core can hand the same address to an unrelated terminal.
-      api.addTerminal({ address: 't1', labels: { 'happier.session': 'another-session' } });
+      api.addTerminal({ address: 't1', ...managedHerdrCoreTerminal('another-session') });
       expect(await adapter.evaluateLiveness(handle)).toMatchObject({ paneAlive: false, paneDead: true });
       await expect(adapter.adoptExistingHost!(handle)).rejects.toMatchObject({ kind: 'not_found' });
       await api.stop();
@@ -192,7 +245,7 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
   it('submits a prompt with one paste-and-submit request and maps core refusals', async () => {
     await withHerdrCoreApi(async (api) => {
       const adapter = adapterFor(api.socketPath);
-      const terminal = api.addTerminal({ address: 't1', labels: { 'happier.session': 's' } });
+      const terminal = api.addTerminal({ address: 't1', ...managedHerdrCoreTerminal('s') });
       const handle = await adapter.adoptExistingHost!({
         kind: 'herdr_core', sessionName: 's', terminalId: 't1', socketPath: api.socketPath,
         attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', maxClients: null, requiresLocalAttachmentInfo: true, liveProbe: 'required' },
@@ -230,7 +283,7 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
   it('cancels a send the core is still holding when the session ends, reporting delivery as unknown', async () => {
     await withHerdrCoreApi(async (api) => {
       const adapter = adapterFor(api.socketPath);
-      api.addTerminal({ address: 't1', labels: { 'happier.session': 's' } });
+      api.addTerminal({ address: 't1', ...managedHerdrCoreTerminal('s') });
       const handle = { kind: 'herdr_core' as const, sessionName: 's', terminalId: 't1', socketPath: api.socketPath,
         attachMetadata: { attachStrategy: 'terminal_host' as const, topology: 'shared' as const, locality: 'same_machine' as const, maxClients: null, requiresLocalAttachmentInfo: true, liveProbe: 'required' as const } };
       // The core holds `terminal.send` behind a person's unsent draft and does not reply.
@@ -250,7 +303,7 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
 
   it('keeps reporting a prompt the composer still shows as unverified', async () => {
     await withHerdrCoreApi(async (api) => {
-      api.addTerminal({ address: 't1', labels: { 'happier.session': 's' } });
+      api.addTerminal({ address: 't1', ...managedHerdrCoreTerminal('s') });
       api.screen.text = '> stuck prompt';
       const adapter = createHerdrCoreTerminalHostAdapter({
         socketPath: api.socketPath, actionTimeoutMs: 200,
@@ -272,7 +325,7 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
   it('drives runtime controls through named keys, literal input and screen reads', async () => {
     await withHerdrCoreApi(async (api) => {
       const adapter = adapterFor(api.socketPath);
-      const terminal = api.addTerminal({ address: 't1', labels: { 'happier.session': 's' } });
+      const terminal = api.addTerminal({ address: 't1', ...managedHerdrCoreTerminal('s') });
       api.screen.text = 'ready\n';
       const port = adapter.createControlPort!({ kind: 'herdr_core', sessionName: 's', terminalId: 't1', socketPath: api.socketPath,
         attachMetadata: { attachStrategy: 'terminal_host', topology: 'shared', locality: 'same_machine', maxClients: null, requiresLocalAttachmentInfo: true, liveProbe: 'required' } })!;
@@ -289,7 +342,7 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
   it('interrupts with the stop key and disposes by ending and removing its terminal', async () => {
     await withHerdrCoreApi(async (api) => {
       const adapter = adapterFor(api.socketPath);
-      api.addTerminal({ address: 't1', labels: { 'happier.session': 's' } });
+      api.addTerminal({ address: 't1', ...managedHerdrCoreTerminal('s') });
       const handle = { kind: 'herdr_core' as const, sessionName: 's', terminalId: 't1', socketPath: api.socketPath,
         attachMetadata: { attachStrategy: 'terminal_host' as const, topology: 'shared' as const, locality: 'same_machine' as const, maxClients: null, requiresLocalAttachmentInfo: true, liveProbe: 'required' as const } };
       await adapter.interruptTurn(handle);
@@ -298,11 +351,11 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
       expect(api.terminals.has('t1')).toBe(false);
       await expect(adapter.dispose(handle)).resolves.toBeUndefined();
       // After a core restart the recorded address can name a terminal this session never owned.
-      api.addTerminal({ address: 't1', labels: { 'happier.session': 'another-session' } });
+      api.addTerminal({ address: 't1', ...managedHerdrCoreTerminal('another-session') });
       await adapter.dispose(handle);
       expect(api.terminals.get('t1')).toMatchObject({ state: 'live' });
       // The session's own finished record is still removed.
-      api.addTerminal({ address: 't1', state: 'finished', labels: { 'happier.session': 's' } });
+      api.addTerminal({ address: 't1', state: 'finished', ...managedHerdrCoreTerminal('s') });
       await adapter.dispose(handle);
       expect(api.terminals.has('t1')).toBe(false);
     });
@@ -314,15 +367,15 @@ describe.skipIf(process.platform === 'win32')('herdr-core terminal host', () => 
       const handle = { kind: 'herdr_core' as const, sessionName: 's', terminalId: 't1', socketPath: api.socketPath,
         attachMetadata: { attachStrategy: 'terminal_host' as const, topology: 'shared' as const, locality: 'same_machine' as const, maxClients: null, requiresLocalAttachmentInfo: true, liveProbe: 'required' as const } };
       // A live terminal is never ended here, even its own.
-      api.addTerminal({ address: 't1', labels: { 'happier.session': 's' } });
+      api.addTerminal({ address: 't1', ...managedHerdrCoreTerminal('s') });
       await adapter.releaseEndedHost?.(handle);
       expect(api.terminals.get('t1')).toMatchObject({ state: 'live' });
       api.terminals.delete('t1');
-      api.addTerminal({ address: 't1', state: 'finished', labels: { 'happier.session': 'another-session' } });
+      api.addTerminal({ address: 't1', state: 'finished', ...managedHerdrCoreTerminal('another-session') });
       await adapter.releaseEndedHost?.(handle);
       expect(api.terminals.has('t1')).toBe(true);
       api.terminals.delete('t1');
-      api.addTerminal({ address: 't1', state: 'finished', labels: { 'happier.session': 's' } });
+      api.addTerminal({ address: 't1', state: 'finished', ...managedHerdrCoreTerminal('s') });
       await adapter.releaseEndedHost?.(handle);
       expect(api.terminals.has('t1')).toBe(false);
       await expect(adapter.releaseEndedHost?.(handle)).resolves.toBeUndefined();

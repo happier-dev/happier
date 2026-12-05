@@ -4,6 +4,7 @@ import { isBun } from '@/utils/runtime';
 import {
   createUnreadTerminalArtifactsCleanup,
   TERMINAL_ENV_PASSTHROUGH_KEYS,
+  TERMINAL_LAUNCH_SPEC_RUNNER,
   writeTerminalLaunchSpec,
 } from '@/terminal/runtime/terminalLaunchSpec';
 import { TerminalHostCreationError } from './errors';
@@ -51,7 +52,7 @@ export async function createTerminalHostLaunchSpec(input: Readonly<{
     }, `${input.hostLabel} launch handoff creation and cleanup failed`);
   }
   return {
-    argv: [runtimeExecutable, resolveCliRuntimeAssetPath('scripts', 'terminal_launch_spec_runner.cjs'), specPath],
+    argv: [runtimeExecutable, resolveCliRuntimeAssetPath('scripts', TERMINAL_LAUNCH_SPEC_RUNNER), specPath],
     specPath,
     discard: createUnreadTerminalArtifactsCleanup({ launchSpecPath: specPath }),
   };
