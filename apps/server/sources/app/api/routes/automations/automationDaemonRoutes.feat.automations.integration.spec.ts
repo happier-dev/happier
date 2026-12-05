@@ -99,47 +99,6 @@ function buildStrictV3RunRecipe(templateVersion: number, machineId: string): str
     return recipe.serialized;
 }
 
-function strictV3ExecutionRunRecipeShape(templateVersion: number) {
-    return {
-        v: 1,
-        templateVersion,
-        template: { t: "plain", v: { v: 1, prompt: "strict V3 detached execution" } },
-        triggerEvidence: null,
-        target: {
-            kind: "executionRun" as const,
-            request: {
-                intent: "task" as const,
-                backendTarget: { kind: "builtInAgent" as const, agentId: "codex" },
-                permissionMode: "read_only" as const,
-                retentionPolicy: "ephemeral" as const,
-                runClass: "bounded" as const,
-                ioMode: "request_response" as const,
-            },
-        },
-    };
-}
-
-function buildStrictV3ExecutionRunDefinition(templateVersion: number): string {
-    const recipe = serializeAutomationStoredDefinitionExecutionRecipeV1(
-        strictV3ExecutionRunRecipeShape(templateVersion),
-    );
-    if (recipe.kind !== "available") {
-        throw new Error("Expected strict V3 detached definition to serialize");
-    }
-    return recipe.serialized;
-}
-
-function buildStrictV3ExecutionRunRecipe(templateVersion: number, machineId: string): string {
-    const recipe = serializeAutomationRunExecutionRecipeV1({
-        ...strictV3ExecutionRunRecipeShape(templateVersion),
-        assignmentMachineIds: [machineId],
-    });
-    if (recipe.kind !== "available") {
-        throw new Error("Expected strict V3 detached Run recipe to serialize");
-    }
-    return recipe.serialized;
-}
-
 type UnsupportedV2RunCauseKind = "pluginEvent" | "conversation";
 
 const UNSUPPORTED_V2_SOURCE_SELECTOR_ID = AutomationSourceSelectorIdV1Schema.parse(

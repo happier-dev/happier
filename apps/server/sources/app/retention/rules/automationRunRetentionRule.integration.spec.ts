@@ -81,15 +81,8 @@ const RETENTION_FROZEN_EXECUTION_INPUT = (() => {
         template: { t: "plain", v: { v: 1, prompt: "Retained work" } },
         triggerEvidence: null,
         target: {
-            kind: "executionRun",
-            request: {
-                intent: "task",
-                backendTarget: { kind: "builtInAgent", agentId: "codex" },
-                permissionMode: "read_only",
-                retentionPolicy: "ephemeral",
-                runClass: "bounded",
-                ioMode: "request_response",
-            },
+            kind: "existingSession",
+            sessionId: "session-retention",
         },
     });
     if (serialized.kind !== "available") throw new Error("invalid retention Run fixture");
