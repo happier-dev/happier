@@ -4344,7 +4344,8 @@ function deferActionPort<T>(create: () => T): () => T {
         const input = ManagedMachineActionInputSchemasV1[args.actionId].parse(args.input);
         if (!input.controller) {
           if (input.homeId !== accountContext.serverIdentityId) return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
-          return await executeUiManagedProvisionerList(accountContext, input, args.signal);
+          const { surface, authority, actionCaller } = args.context;
+          return await executeUiManagedProvisionerList(accountContext, input, args.signal, { surface, authority, actionCaller });
         }
       }
       if (args.actionId !== 'machines.managed.list' && args.actionId !== 'machines.managed.get'

@@ -1,9 +1,15 @@
-import { TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import { evaluateServerFeatureDecisions } from '@happier-dev/protocol/features/featureDecisionEngine';
+import { TEAM_CREDENTIAL_USAGE_QUERY_ACTION_ID_V1, TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import {
     TeamCredentialResourceActivityPageV1Schema,
     TeamCredentialResourceEntitledPageV1Schema,
     TeamCredentialResourceDiscoveryPageV1Schema,
     type TeamCredentialResourceDiscoveryPageV1,
+    type TeamCredentialResourceCatalogEntryV1,
+    TeamsPageV1Schema,
+    type TeamsPageV1,
     TeamCredentialResourceMutationResultV1Schema,
     TeamCredentialResourcePageV1Schema,
     TeamCredentialResourceSummaryV1Schema,
@@ -58,6 +64,8 @@ import type { ProviderBrokerApplicationBindingV1 } from '@happier-dev/protocol/p
 import type { PrivateLabelStoredV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { invalidateTeamCredentialResources } from '@/sync/store/teams/teamsSnapshots';
+import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
+import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 
 import { runTeamAction, type HomeDomainFailure } from './teamActionClient';
 
@@ -200,6 +208,7 @@ export function discoverEntitledTeamCredentialResources(params: Readonly<{
     executionMachineId?: string;
     cursor?: string;
     shouldContinue: () => boolean;
+    actionContext?: Pick<ActionExecutorContext, 'surface' | 'authority' | 'actionCaller'>;
     signal?: AbortSignal;
 }>): Promise<TeamCredentialOutcome<TeamCredentialResourceDiscoveryPageV1>> {
     return runTeamAction({
@@ -212,8 +221,66 @@ export function discoverEntitledTeamCredentialResources(params: Readonly<{
             ...(params.cursor ? { cursor: params.cursor } : {}) },
         parse: value => TeamCredentialResourceDiscoveryPageV1Schema.parse(value),
         executorOptions: { homeDomainReadCurrentness: params.shouldContinue },
+        actionContext: params.actionContext,
         signal: params.signal,
     });
+}
+
+function readOptionalCredentialCatalogPage<T>(actionId: string, outcome: TeamCredentialOutcome<T>): T | null {
+    if (outcome.kind === 'succeeded') return outcome.value;
+    const failure = homeDomainActionFailureFromDomainFailure(actionId, outcome.failure);
+    if (failure.errorCode === 'teams_unavailable' || failure.errorCode === 'feature_disabled'
+        || failure.errorCode === 'unsupported_action') return null;
+    throw createActionExecuteFailureError(failure);
+}
+
+/** Finite, Account-scoped credential discovery uses the same recipient catalog as other Team reads. */
+export async function readEntitledTeamCredentialCatalog(params: Readonly<{
+    scope: ServerAccountScope;
+    actionContext?: Pick<ActionExecutorContext, 'surface' | 'authority' | 'actionCaller'>;
+    signal: AbortSignal;
+    shouldContinue: () => boolean;
+    assertCurrent: () => void;
+}>): Promise<readonly TeamCredentialResourceCatalogEntryV1[]> {
+    const { scope, actionContext, signal, assertCurrent } = params;
+    signal.throwIfAborted();
+    assertCurrent();
+    const snapshot = await getServerFeaturesSnapshot({ serverId: scope.serverId, signal });
+    signal.throwIfAborted();
+    assertCurrent();
+    const featureId = 'teams.credentialResources';
+    if (snapshot.status !== 'ready' || evaluateServerFeatureDecisions({
+        serverPayload: snapshot.features,
+        featureIds: [featureId],
+    }).get(featureId)?.state !== 'enabled') return [];
+    const teamIds: string[] = [];
+    let cursor: string | null = null;
+    do {
+        const outcome: TeamCredentialOutcome<TeamsPageV1> = await runTeamAction({
+            scope, actionContext, signal, actionId: TEAM_LIST_ACTION_ID_V1,
+            input: { v: 1, scope: 'member', archived: 'active', cursor },
+            outputSchema: TeamsPageV1Schema,
+            executorOptions: { homeDomainReadCurrentness: params.shouldContinue },
+        });
+        signal.throwIfAborted();
+        assertCurrent();
+        const page = readOptionalCredentialCatalogPage(TEAM_LIST_ACTION_ID_V1, outcome);
+        if (!page) return [];
+        for (const team of page.items) teamIds.push(team.id);
+        cursor = page.nextCursor;
+    } while (cursor);
+    if (!teamIds.length) return [];
+    const resources: TeamCredentialResourceCatalogEntryV1[] = [];
+    do {
+        const outcome = await discoverEntitledTeamCredentialResources({ ...params, teamIds, cursor: cursor ?? undefined });
+        signal.throwIfAborted();
+        assertCurrent();
+        const page = readOptionalCredentialCatalogPage('teams.credentials.entitled.list', outcome);
+        if (!page) return [];
+        for (const resource of page.resources) resources.push(resource);
+        cursor = page.nextCursor;
+    } while (cursor);
+    return resources;
 }
 
 export async function listTeamCredentialActivity(params: Readonly<{

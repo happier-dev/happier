@@ -2,7 +2,7 @@ import { MANAGED_RESIZE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/mana
 import { prepareManagedAcquireProvisionerAdmissionV1, prepareManagedPowerProvisionerAdmissionV1, executeManagedProvisionerDiscovery, projectAccountManagedProvisioners,
     type ManagedProvisionerDiscoveryEntry } from '@happier-dev/cli-common/machines/managed/provisioners';
 import { unwrapManagedMachineReadV1, ManagedMachineActionInputSchemasV1, type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import type { ActionExecutorDeps, ActionExecuteFailure, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
+import type { ActionExecutorDeps, ActionExecutorContext, ActionExecuteFailure, HostReviewedChildrenPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import type { LazyActionAccountContext } from './actionAccountContext';
 import { createManagedMachineActionClient, ManagedMachineActionError } from '@/sync/api/machines/managedMachineActions';
@@ -36,7 +36,8 @@ export async function readUiManagedProvisioners(account: LazyActionAccountContex
 }
 
 export async function executeUiManagedProvisionerList(account: LazyActionAccountContext,
-    input: ManagedMachineActionInputV1<'machines.provisioners.list'>, signal: AbortSignal = new AbortController().signal) {
+    input: ManagedMachineActionInputV1<'machines.provisioners.list'>, signal: AbortSignal = new AbortController().signal,
+    context?: Pick<ActionExecutorContext, 'surface' | 'authority' | 'actionCaller'>) {
     const entries = await readUiManagedProvisioners(account, input.contribution?.pluginId);
     return 'ok' in entries ? entries : executeManagedProvisionerDiscovery({
         actionId: 'machines.provisioners.list', value: input, entries,
@@ -51,7 +52,7 @@ export async function executeUiManagedProvisionerList(account: LazyActionAccount
             const scopes = projectConnectedAccountHostAccessScopes(entry.contribution.pluginId, requests);
             return await Promise.all(scopes.map(async scope => ({
                 purpose: { consumer: entry.contribution, purpose: scope.purpose },
-                options: [...await readUiConnectedAccountActionFormOptions(account, scope.serviceRefs, signal)],
+                options: [...await readUiConnectedAccountActionFormOptions(account, scope.serviceRefs, signal, context)],
             })));
         } } : {}),
     });
