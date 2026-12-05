@@ -10,10 +10,21 @@ import type { AgentExecutionRunConversationEventV1 } from '@happier-dev/plugin-s
 import { createCodexNativeAppServerClient } from './client.js';
 import { createCodexAppServerRuntime, startCodexAppServerRuntime, waitForCodexAppServerRuntimeTurnCompletion } from './runtime.js';
 import { createCodexNativeAppServerExecutionRunConversationRuntime } from './native.js';
+import { connectManagedJsonRpcTestClient } from '../../../../../../../apps/cli/src/testkit/process/managedJsonRpc';
 
 // Opt-in real-provider boundary: no Account credentials or external model calls.
 // Use the exact supported binary via HAPPIER_CODEX_NATIVE_TEST_BIN.
 const nativeBinary = process.env.HAPPIER_CODEX_NATIVE_TEST_BIN;
+
+function nativeSocketExec(cwd: string): ExecService {
+  const connectJsonRpc: ExecService['clients']['connectJsonRpc'] = (spec, options) => connectManagedJsonRpcTestClient({
+    cwd, socketPath: spec.endpoint.socketPath, maxFrameBytes: spec.maxFrameBytes,
+    requestTimeoutMs: spec.requestTimeoutMs, signal: options?.signal,
+  });
+  // The externally started test process exercises only the SDK socket connection.
+  return { clients: { connectJsonRpc } } as ExecService;
+}
+
 describe.skipIf(!nativeBinary || process.platform === 'win32')('native Codex rollout persistence', () => {
   it('settles fresh and resumed Runs against a closed custom Provider through native terminal evidence', async () => {
     const root = await mkdtemp('/tmp/cr-');
@@ -29,9 +40,7 @@ describe.skipIf(!nativeBinary || process.platform === 'win32')('native Codex rol
     const child = spawn(nativeBinary!, ['-c', 'features.unbounded_connection_retries=true',
       'app-server', '--listen', `unix://${socketPath}`], { cwd: root, env, stdio: ['ignore', 'ignore', 'ignore'] });
     const exited = once(child, 'exit');
-    const exec = { systemTools: { resolve: async () => ({
-      executable: { kind: 'systemTool', id: 'codex-cli' }, executablePath: nativeBinary,
-    }) } } as unknown as ExecService;
+    const exec = nativeSocketExec(root);
     const modelProvider = 'happier_0123456789abcdef0123456789abcdef';
     const providerInfo = { name: 'Happier provider' as const, base_url: `http://127.0.0.1:${address.port}/v1`,
       wire_api: 'responses' as const, requires_openai_auth: false as const, supports_websockets: false as const };
@@ -121,11 +130,7 @@ describe.skipIf(!nativeBinary || process.platform === 'win32')('native Codex rol
       `base_url = "http://127.0.0.1:${address.port}"`,
       'wire_api = "responses"', 'requires_openai_auth = false',
     ].join('\n'));
-    // Tool resolution is the SDK/OS boundary; runtime, IPC, native history and
-    // recovery are real. No internal lifecycle or persistence helper is mocked.
-    const exec = { systemTools: { resolve: async () => ({
-      executable: { kind: 'systemTool', id: 'codex-cli' }, executablePath: nativeBinary,
-    }) } } as unknown as ExecService;
+    const exec = nativeSocketExec(root);
     const opened: Array<() => Promise<void>> = [];
     const launch = async (generation: number) => {
       const sqliteHome = join(root, `sqlite-${generation}`);
