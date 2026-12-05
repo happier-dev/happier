@@ -4,7 +4,7 @@ import type { AgentAcpRuntimeOptions, AgentRuntimeContext, AgentRuntimeFactory, 
 import { QWEN_ACP_RUNTIME_DEFINITION } from './acp/definition.js';
 import { QWEN_ACP_COMMAND } from './acp/preflight.js';
 import { prepareQwenConnectedAccount } from './connectedAccount.js';
-import { QWEN_PROVIDER_SETTINGS_ENV_KEY, QWEN_PROVIDER_SETTINGS_PATH, projectQwenProviderAuthRefusal, qwenProviderLaunchArgs, qwenProviderModelControls } from './providerBinding.js';
+import { QWEN_PROVIDER_SETTINGS_ENV_KEY, QWEN_PROVIDER_SETTINGS_PATH, projectQwenProviderRefusal, qwenProviderLaunchArgs, qwenProviderModelControls } from './providerBinding.js';
 export { qwenExternalSessionsContribution } from './externalSessions/contribution.js';
 
 function withDispose<T extends object>(runtime: T, dispose: unknown): T {
@@ -40,7 +40,7 @@ async function prepare<Request extends Pick<AgentSessionOpenRequest, 'configurat
   definition: { ...definition, ...(account?.models ? { models: account.models } : {}), ...(providerBinding ? {
     models: qwenProviderModelControls(providerBinding),
     sessionUpdates: { ...definition.sessionUpdates, project: definition.sessionUpdates?.project ?? (() => null),
-      projectTerminalEvidence: evidence => projectQwenProviderAuthRefusal(evidence) ?? definition.sessionUpdates?.projectTerminalEvidence?.(evidence) ?? null },
+      projectTerminalEvidence: evidence => projectQwenProviderRefusal(evidence) ?? definition.sessionUpdates?.projectTerminalEvidence?.(evidence) ?? null },
   } : {}) } };
   return { launchRequest, options, dispose: () => account?.dispose() };
 }

@@ -61,11 +61,23 @@ export const QWEN_PROVIDER_BINDING_ADAPTER = {
   },
 } satisfies AgentProviderBindingAdapter;
 
-function nativeModelId(modelId: string): string { return `${modelId}(openai)`; }
-
-export function projectQwenProviderAuthRefusal(evidence: AgentAcpTerminalEvidence): PluginDiagnosticData | null {
+export function projectQwenProviderRefusal(evidence: AgentAcpTerminalEvidence): PluginDiagnosticData | null {
+  if (evidence.kind !== 'request_error') return null;
+  // Qwen Code 0.29.4 reports an unknown native model as invalid params.
+  if (evidence.code === -32602
+    && /^Invalid params: Model '.*' not found for authType 'openai(?:-responses)?'$/u.test(evidence.message)) {
+    return {
+      code: 'acp_configuration_update_failed',
+      severity: 'error',
+      message: 'Qwen Code could not select the model for the bound Provider.',
+      details: { v: 1, source: 'agent_session_error', failureCause: {
+        code: 'native_model_not_selectable', phase: 'turn_start',
+        failureReason: 'model_selection_required', providerErrorCode: evidence.code,
+      } },
+    };
+  }
   // Qwen Code 0.29.4 reports missing OpenAI launch credentials via ACP authRequired.
-  if (evidence.kind !== 'request_error' || evidence.code !== -32000 || !isRecord(evidence.data)
+  if (evidence.code !== -32000 || !isRecord(evidence.data)
     || !Array.isArray(evidence.data.authMethods)
     || !evidence.data.authMethods.some(method => isRecord(method) && method.id === 'openai')) return null;
   const code = 'provider_endpoint_auth_required';
@@ -90,7 +102,10 @@ export function qwenProviderLaunchArgs(binding: AgentSessionProviderBinding): re
 
 export function qwenProviderModelControls(binding: AgentSessionProviderBinding): AgentAcpModelControls {
   const canonical = binding.model.id;
-  const qualified = nativeModelId(canonical);
+  // Qwen launches both wire APIs with --auth-type openai. ACP model controls
+  // qualify Responses entries by their wire API.
+  const nativeAuthType = binding.upstream.protocol === 'openai-responses' ? 'openai-responses' : 'openai';
+  const qualified = `${canonical}(${nativeAuthType})`;
   const decode = (id: string) => id === qualified ? canonical : id;
   return {
     catalogConfidence: 'account_unverified',

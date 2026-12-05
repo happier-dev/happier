@@ -39,9 +39,9 @@ describe('registered Qwen Provider settings', () => {
       cleanup = composed.cleanup;
       if (composed.launchMaterialization.kind !== 'configFile') throw new Error('Expected Qwen settings file');
       fixture = createAcpMcpPolicyFixture({ agent: declaration, pluginId: PLUGIN_MANIFEST.id,
-        // Qwen 0.25.3 ACP qualifies its native model IDs with the auth type.
+        // Qwen Code 0.29.4 advertises the Responses-specific ACP model selector.
         models: { currentModelId: 'native-default', availableModels: [
-          { modelId: 'selected-model(openai)', name: 'Native selected', description: 'Selected native model' },
+          { modelId: 'selected-model(openai-responses)', name: 'Native selected', description: 'Selected native model' },
           { modelId: 'native-default', name: 'Native default' },
         ] },
         async factory(context) {
@@ -66,7 +66,7 @@ describe('registered Qwen Provider settings', () => {
       try {
         const requests = (await readFile(join(base, 'capture.json.acp.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
         expect(requests).toContainEqual(expect.objectContaining({ direction: 'in', value: expect.objectContaining({
-          method: 'session/set_config_option', params: expect.objectContaining({ configId: 'model', value: 'selected-model(openai)' }),
+          method: 'session/set_config_option', params: expect.objectContaining({ configId: 'model', value: 'selected-model(openai-responses)' }),
         }) }));
         const launch = fixture.observeLaunch();
         expect(launch.env.QWEN_HOME).toBe(native);

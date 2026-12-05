@@ -1495,8 +1495,10 @@ Copilot CLI accepts Chat Completions and Anthropic, and Pi and Oh My Pi accept
 credentialed OpenAI Responses. Droid's native custom-model settings configure
 inference after Factory authentication. Standalone Provider connections are
 unavailable for Droid.
-Qwen Code binds a credentialed OpenAI Chat endpoint through a private
-`QWEN_CODE_SYSTEM_SETTINGS_PATH` file and selects the model at ACP launch.
+Qwen Code binds credentialed OpenAI Chat and OpenAI Responses endpoints through a
+private `QWEN_CODE_SYSTEM_SETTINGS_PATH` file and selects the model at ACP launch.
+The admitted wire protocol determines the native ACP model selector. Qwen Code
+uses the `openai-responses` suffix for Responses, including brokered Team sources.
 The Qwen launcher replaces the binding's ambient settings-path unset with
 the private path, which the host carries into the selected native process.
 The credential stays in the child environment. The ACP OpenAI auth-required
