@@ -1,3 +1,4 @@
+import type { SessionLaunchActivity } from '../spawn/spawnRequestCoalescer';
 import type { ApiClient } from '@/api/api';
 import { randomUUID } from 'node:crypto';
 import type { DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
@@ -228,6 +229,7 @@ export function createDaemonMachineBootstrapRuntime(
     resolveLocalServicePreviewApplication?: BootstrapRuntime['resolveLocalServicePreviewApplication'];
     directTransferRegistryHost: BootstrapRuntime['directTransferRegistryHost'];
     daemonServerWorkScheduler: BootstrapRuntime['daemonServerWorkScheduler'];
+    sessionLaunchActivity?: SessionLaunchActivity;
     publicProfileRefreshHandle?: BootstrapRuntime['publicProfileRefreshHandle'];
     cancelConnectedServiceRuntimeAuthRecovery?: BootstrapRuntime['cancelConnectedServiceRuntimeAuthRecovery'];
     checkRuntimeAuthUsageLimitRecovery?: BootstrapRuntime['checkRuntimeAuthUsageLimitRecovery'];
@@ -805,6 +807,7 @@ export function createDaemonMachineBootstrapRuntime(
         return await prepareMemoryWorker({
           credentials: params.credentials,
           machineId: runtimeMachineId,
+          sessionLaunchActivity: params.sessionLaunchActivity,
         });
       } catch (error) {
         if (error instanceof MemorySettingsSecretsUnavailableError) {

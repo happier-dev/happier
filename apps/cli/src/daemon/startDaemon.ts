@@ -2720,6 +2720,7 @@ export async function startDaemon(
       executeGuardLeftBehindAction,
       ownerRemainder,
       sessionLiveWorkProducer,
+      sessionLaunchActivity,
       dispatchSessionFollowOccurrence,
       spawnSession,
       spawnSessionForInternalResume,
@@ -4022,6 +4023,7 @@ export async function startDaemon(
       isShuttingDown: admissionDrain.isFinalShutdown,
       isQuiescing: admissionDrain.isPublicationQuiescing,
       bootstrapRuntime: machineBootstrapRuntime = createDaemonMachineBootstrapRuntime({
+        sessionLaunchActivity,
         organizationPolicySummaryV1: metadataForRegistration.organizationPolicySummaryV1,
         ...(machineRoles ? { machineRoles } : {}),
         readMachineSecurityAgentUse: () => trackedSessionsByKey.size > 0,

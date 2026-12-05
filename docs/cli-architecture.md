@@ -735,6 +735,16 @@ duplicate Session detail read. When inputs are missing or cannot be opened,
 the existing indexer read path resolves current material. V1 metadata tuple
 commits also publish a Memory locality proof when the owner envelope is
 unchanged, allowing the existing cursor consumer to reuse its prior admission.
+The daemon requests unresolved eligibility in batches from the Account change
+page. It uses the runtime snapshot projection for the Session inputs the
+Memory worker consumes. The worker's existing idle scheduler runs these
+observations when the daemon has no admitted launch in flight. A launch cancels
+an active eligibility read and its settlement wakes the scheduler. A deferral
+that lasts a full Session birth Action budget logs a warning once. Memory records
+the affected Session IDs in its existing durable unapplied record before
+acknowledging the page. The shared Account cursor can advance while Memory
+waits. Later deletion and revocation pages continue to purge retained rows, and
+an interrupted Memory observation resumes by rechecking exact Session authority.
 
 In 0.3 development, `persistence.ts` also owns device-local Home usage in
 `server-profile-observations.json` beneath the CLI home, keyed by profile id.

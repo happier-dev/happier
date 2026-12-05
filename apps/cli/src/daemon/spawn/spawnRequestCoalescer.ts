@@ -236,6 +236,9 @@ function createFreshSpawnCallerDemand(firstSignal?: AbortSignal) {
   };
 }
 
+export type SessionLaunchActivity = Pick<ReturnType<typeof createSpawnRequestCoalescer>,
+  'hasInFlightRequests' | 'subscribeChanges'>;
+
 export function createSpawnRequestCoalescer() {
   const inFlightByKey = new Map<string, {
     promise: Promise<SpawnSessionResult>;
@@ -248,6 +251,7 @@ export function createSpawnRequestCoalescer() {
   const serializationTailByKey = new Map<string, Promise<SpawnSessionResult>>();
 
   return {
+    hasInFlightRequests: () => inFlightByKey.size > 0,
     readInFlightRequests: () => [...inFlightByKey.values()].map(request => request.promise),
     subscribeChanges(listener: () => void) {
       changeListeners.add(listener);

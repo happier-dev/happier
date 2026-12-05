@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AxiosAdapter, AxiosRequestConfig } from 'axios';
-import { mkdir, rmdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rmdir, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
@@ -668,10 +668,24 @@ describe('Memory process placement composition', () => {
   });
 
   it.each([
-    ['deletion', false, true], ['deletion', true, true], ['revocation', false, true],
-    ['revocation', true, true], ['revocation', true, false],
+    ['deletion', false, true, false], ['deletion', true, true, false], ['revocation', false, true, false],
+    ['revocation', true, true, false], ['revocation', true, false, false], ['revocation', true, true, true],
   ] as const)(
-    'exits after a retained Session purge and skips a repeated removal (%s, enabled=%s, batch=%s)', async (kind, enabled, supportsBatch) => {
+    'exits after a retained Session purge and skips a repeated removal (%s, enabled=%s, batch=%s, preempt=%s)', async (kind, enabled, supportsBatch, preempt) => {
+    const { configuration } = await import('@/configuration');
+    const { createSpawnRequestCoalescer } = await import('@/daemon/spawn/spawnRequestCoalescer');
+    const sessionLaunchActivity = preempt ? createSpawnRequestCoalescer() : undefined;
+    const priorDaemon = configuration.isDaemonProcess;
+    const heldBatch = deferred();
+    const heldRetry = deferred();
+    const launch = deferred();
+    const followingLaunch = deferred();
+    const { DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS } = await import('@happier-dev/protocol/sessions/creation/sessionSpawnBudget');
+    const { logger } = await import('@/ui/logger');
+    const warning = vi.spyOn(logger, 'warn');
+    const launchDeferralWarnings = () => warning.mock.calls.filter(([message]) =>
+      message === '[memoryWorker] Session eligibility is waiting for launch settlement');
+    let abortedEligibilityReads = 0;
     const { ApiMachineClient } = await import('@/api/apiMachine');
     const { startMemoryWorker } = await import('./memoryWorker');
     const { subscribeMemorySessionRemoval } = await import('./subscribeMemorySessionRemoval');
@@ -707,6 +721,14 @@ describe('Memory process placement composition', () => {
         const request = typeof options?.data === 'string' ? JSON.parse(options.data) : options?.data;
         const { sessionIds } = SessionReadBatchRequestV1Schema.parse(request);
         batchedIds.push(sessionIds);
+        if (preempt && batchedIds.length <= 2) {
+          const hold = batchedIds.length === 1 ? heldBatch : heldRetry;
+          options?.signal?.addEventListener?.('abort', () => {
+            abortedEligibilityReads++;
+            hold.resolve();
+          }, { once: true });
+          await hold.promise;
+        }
         if (!supportsBatch) return { status: 404, data: {} };
         return { status: 200, data: { results: sessionIds.map(sessionId => ({
           sessionId, detail: { status: 404, body: { error: 'Session not found' } },
@@ -727,9 +749,14 @@ describe('Memory process placement composition', () => {
         changesReads++;
         const after = Number(searchParams.get('after') ?? 0);
         const changed = cursor > after;
+        if (preempt && cursor === 11) return { status: 200, data: {
+          changes: changed ? [...missedIds, 'removed'].map((entityId, index) =>
+            ({ cursor: index + 1, kind: 'session', entityId, changedAt: index + 1 })) : [],
+          nextCursor: cursor,
+        } };
         return { status: 200, data: {
           changes: changed ? [
-            ...(after === 0 ? missedIds.map((entityId, index) => ({ cursor: index + 1, kind: 'session', entityId, changedAt: index + 1 })) : []),
+            ...(!preempt && after === 0 ? missedIds.map((entityId, index) => ({ cursor: index + 1, kind: 'session', entityId, changedAt: index + 1 })) : []),
             { cursor, kind: 'session', entityId: 'removed', changedAt: cursor,
               hint: kind === 'deletion' ? { v: 1, lifecycle: 'deleted' } : null },
           ] : [],
@@ -743,7 +770,9 @@ describe('Memory process placement composition', () => {
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(token) });
     await writeMemorySettingsToDisk({ ...DEFAULT_MEMORY_SETTINGS, enabled, deleteOnDisable: false });
-    const worker = await startMemoryWorker({ credentials: { token, encryption: null }, machineId: 'machine-removal' });
+    if (preempt) Object.assign(configuration, { isDaemonProcess: true });
+    const workerParams = { credentials: { token, encryption: null }, machineId: 'machine-removal', sessionLaunchActivity };
+    const worker = await startMemoryWorker(workerParams);
     const purges = vi.spyOn(worker, 'removeSessions');
     const client = new ApiMachineClient(token, { id: 'machine-removal', encryptionMode: 'plain', metadata: null,
       metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
@@ -762,11 +791,12 @@ describe('Memory process placement composition', () => {
     const retryOwner = (client as unknown as {
       connectedServicesProjectionRetry: { waitForIdle(): Promise<void> };
     }).connectedServicesProjectionRetry;
-    const { tier1DbPath } = resolveMemoryIndexPaths();
+    const { memoryDir, tier1DbPath } = resolveMemoryIndexPaths();
     try {
-      const initialBirths = boundary.children.length;
+      if (preempt) await vi.waitFor(() => expect(worker.getWorkerStatus().currentPhase).toBe('idle_grace'));
       await expireChildGrace();
       await vi.waitFor(() => expect(boundary.children.every(child => child.closed)).toBe(true));
+      const initialBirths = boundary.children.length;
       await mkdir(dirname(tier1DbPath), { recursive: true });
       const seed = openSummaryShardIndexDb({ dbPath: tier1DbPath });
       try {
@@ -777,8 +807,51 @@ describe('Memory process placement composition', () => {
       await vi.waitFor(() => expect(changesReads).toBe(1));
       await retryOwner.waitForIdle();
       expect(purges).not.toHaveBeenCalled();
+      if (sessionLaunchActivity) {
+        cursor = 11;
+        socket.trigger('update', { id: 'memory-page', seq: cursor, createdAt: cursor, body: { t: 'account-change' } });
+        await vi.waitFor(() => expect(batchedIds).toEqual([[...missedIds, 'removed']]));
+        const inFlight = sessionLaunchActivity.run({ kind: 'new', key: 'fresh-birth' }, async () => {
+          await launch.promise;
+          return { type: 'success', sessionId: 'fresh-birth' };
+        });
+        await vi.waitFor(() => expect(abortedEligibilityReads).toBe(1));
+        cursor = 12;
+        socket.trigger('update', { id: 'later-page-revocation', seq: cursor, createdAt: cursor, body: { t: 'account-change' } });
+        await vi.waitFor(async () => expect(await readAccountChangesCursor('memory-removal-account')).toBe(12));
+        const retainedDuringLaunch = openSummaryShardIndexDb({ dbPath: tier1DbPath });
+        try { expect(retainedDuringLaunch.listIndexedSessionIds()).toEqual(['kept']); }
+        finally { retainedDuringLaunch.close(); }
+        expect(batchedIds).toEqual([[...missedIds, 'removed']]);
+        const marker = await readFile(join(memoryDir, 'unapplied-revisions.json'), 'utf8');
+        expect(JSON.parse(marker)).toEqual({ v: 1, sessionIds: missedIds });
+        await vi.advanceTimersByTimeAsync(DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS - 20_000);
+        expect(launchDeferralWarnings()).toHaveLength(0);
+        launch.resolve();
+        await expect(inFlight).resolves.toMatchObject({ type: 'success', sessionId: 'fresh-birth' });
+        await vi.waitFor(() => expect(batchedIds).toEqual([[...missedIds, 'removed'], missedIds]));
+        const followUp = sessionLaunchActivity.run({ kind: 'new', key: 'following-birth' }, async () => {
+          await followingLaunch.promise;
+          return { type: 'success', sessionId: 'following-birth' };
+        });
+        await vi.waitFor(() => expect(abortedEligibilityReads).toBe(2));
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(launchDeferralWarnings()).toEqual([[
+          '[memoryWorker] Session eligibility is waiting for launch settlement',
+          { waitedMs: expect.any(Number), pendingSessions: missedIds.length },
+        ]]);
+        const diagnostic = launchDeferralWarnings()[0]?.[1] as { waitedMs: number };
+        expect(diagnostic.waitedMs).toBeGreaterThanOrEqual(DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS);
+        await vi.advanceTimersByTimeAsync(DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS);
+        expect(launchDeferralWarnings()).toHaveLength(1);
+        expect(batchedIds).toEqual([[...missedIds, 'removed'], missedIds]);
+        followingLaunch.resolve();
+        await expect(followUp).resolves.toMatchObject({ type: 'success', sessionId: 'following-birth' });
+        await vi.waitFor(() => expect(batchedIds).toEqual([[...missedIds, 'removed'], missedIds, missedIds]));
+        await expireChildGrace();
+      }
       let firstPurgeRuns: number | undefined;
-      for (cursor = 12; cursor <= 13; cursor++) {
+      for (cursor = preempt ? 13 : 12; cursor <= 13; cursor++) {
         const previousReads = changesReads;
         socket.trigger('update', { id: `removal-${cursor}`, seq: cursor, createdAt: cursor, body: { t: 'account-change' } });
         await vi.waitFor(() => expect(changesReads).toBeGreaterThan(previousReads));
@@ -787,19 +860,24 @@ describe('Memory process placement composition', () => {
         expect(await readAccountChangesCursor('memory-removal-account')).toBe(cursor);
         expect(purges.mock.calls).toEqual(Array.from({ length: cursor - 11 }, () => [['removed']]));
         expect(eligibilityReads).toBe(supportsBatch ? 0 : missedIds.length);
-        expect(batchedIds).toEqual(enabled ? [missedIds] : []);
+        expect(batchedIds).toEqual(preempt ? [[...missedIds, 'removed'], missedIds, missedIds] : enabled ? [missedIds] : []);
         expect(boundary.children).toHaveLength(initialBirths + 1);
         expect(boundary.children.every(child => child.closed)).toBe(true);
         if (cursor === 12) firstPurgeRuns = boundary.runs;
-        else expect(boundary.runs).toBe(firstPurgeRuns);
+        else if (!preempt) expect(boundary.runs).toBe(firstPurgeRuns);
       }
       const retained = openSummaryShardIndexDb({ dbPath: tier1DbPath });
       try { expect(retained.listIndexedSessionIds()).toEqual(['kept']); }
       finally { retained.close(); }
     } finally {
+      heldBatch.resolve();
+      heldRetry.resolve();
+      launch.resolve();
+      followingLaunch.resolve();
       dispose();
       await client.shutdown();
       await worker.stop();
+      Object.assign(configuration, { isDaemonProcess: priorDaemon });
       httpFixture.handlers.delete(`Bearer ${token}`);
       clearActiveAccountSettingsSnapshot();
     }

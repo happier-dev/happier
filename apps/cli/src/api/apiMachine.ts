@@ -7937,16 +7937,6 @@ export class ApiMachineClient {
                                 }) });
                     }
                 }
-                if (this.sessionChangePageListeners.size && sessionChanges.size) {
-                    const page = [...sessionChanges.values()];
-                    // Page consumers finish before revisions, removals and checkpointing.
-                    // Failure leaves the existing Account cursor eligible for replay.
-                    for (const listener of this.sessionChangePageListeners) {
-                        signal.throwIfAborted();
-                        await listener(page, signal);
-                        signal.throwIfAborted();
-                    }
-                }
                 for (const change of changes) {
                     const sessionId = change.entityId.trim();
                     const sessionChange = sessionChanges.get(change);
@@ -8061,6 +8051,17 @@ export class ApiMachineClient {
                 }
                 signal.throwIfAborted();
                 if (this.projectionSchedulingClosed || !this.isActiveTransportGeneration(transportGeneration)) return;
+                if (this.sessionChangePageListeners.size && sessionChanges.size) {
+                    const page = [...sessionChanges.values()];
+                    // Explicit withdrawals and the other page consumers run first.
+                    // Memory acknowledges the durable receipt of deferred work here.
+                    // It need not finish background eligibility before the next page.
+                    for (const listener of this.sessionChangePageListeners) {
+                        signal.throwIfAborted();
+                        await listener(page, signal);
+                        signal.throwIfAborted();
+                    }
+                }
                 const entities = projectAccountEntitiesInvalidationForHost({ t: 'account-change',
                     entityIds: [...new Set(changes.map(change => change.entityId))],
                     rows: { v: 1, after, page: result.response } });

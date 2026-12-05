@@ -92,6 +92,7 @@ import { createDaemonRunnerPluginMcp } from '../agentRuntime/runnerPluginMcp';
 import { createGuardLeftBehindActionExecutor } from '../guard/actions';
 import { waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { createSessionLiveWorkProducer } from '../lifecycle/sessionLiveWorkProducer';
+import type { SessionLaunchActivity } from '../spawn/spawnRequestCoalescer';
 import { createRequesterSessionAccessLossEnd } from '../sessions/requesterSessionAccessLossEnd';
 import { createSessionFollowOccurrenceDispatcher } from '@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher';
 import { createObservedAccountRunFollowRoutes } from '@/agent/runtime/session/follow/accountRunFollowRoutes';
@@ -1500,6 +1501,7 @@ export async function startDaemonSessionControlRuntime(
     guardSources: Required<Pick<import('../guard/readGuardFacts').ReadGuardFactsDependencies, 'readBrowsers' | 'readServices' | 'readServiceTargets'>>
       & Required<Pick<import('../guard/createDaemonGuard').DaemonGuardInput, 'readIdleSessionHost'>>;
     sessionLiveWorkProducer: ReturnType<typeof createSessionLiveWorkProducer>;
+    sessionLaunchActivity: SessionLaunchActivity;
     dispatchSessionFollowOccurrence: (request: import('@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher').SessionFollowOccurrenceDispatch) => Promise<import('@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher').SessionFollowReceiverRangeResult | SessionActivityChangedResult | void>;
     processOwnershipRuntime: ReturnType<typeof createProcessOwnershipRuntime>;
     processLeftBehindPass: ReturnType<typeof createLeftBehindPass>;
@@ -16431,6 +16433,7 @@ export async function startDaemonSessionControlRuntime(
     },
     resolveExecutionRunLiveBrokerAuthority,
     sessionLiveWorkProducer,
+    sessionLaunchActivity: spawnRequestCoalescer,
     dispatchSessionFollowOccurrence,
     processActionOwnerAdapters,
     readManagedServiceCurrentLogPaths: () => managedServiceDurabilityOwner!.getCurrentLogPaths(),

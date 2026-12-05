@@ -5,6 +5,8 @@ import type { AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sd
 import type { MemoryExternalTranscriptSourceV1, MemorySearchQueryV1 } from '@happier-dev/protocol/memory/memorySearch';
 import type { MemoryIndexSourceStatusV1, MemoryWorkerStatusV1 } from '@happier-dev/protocol/memory/memoryStatus';
 import { INSTALLABLE_KEYS } from '@happier-dev/protocol/installables/keys';
+import { ACCOUNT_CHANGES_PAGE_LIMIT_V1 } from '@happier-dev/protocol/changes';
+import { DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS } from '@happier-dev/protocol/sessions/creation/sessionSpawnBudget';
 
 import type { SessionChangeNotification } from '@/api/apiMachine';
 import { configuration } from '@/configuration';
@@ -13,6 +15,7 @@ import type { DecryptedTranscriptRow } from '@/session/replay/decryptTranscriptR
 import { DEFAULT_MEMORY_SETTINGS, readMemorySettingsFromDisk, type MemorySettingsV1 } from '@/settings/memorySettings';
 import { subscribeOptionalRuntimeInstallSuccess } from '@/packagedRuntime/installables/optionalRuntimes';
 import { startSingleFlightIntervalLoop, type SingleFlightIntervalLoopHandle } from '@/daemon/lifecycle/singleFlightIntervalLoop';
+import type { SessionLaunchActivity } from '@/daemon/spawn/spawnRequestCoalescer';
 import { resolveSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchSessionById, fetchSessionRecordsBatch, isSessionReadBatchUnsupported, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
@@ -97,6 +100,7 @@ export type MemoryWorkerHandle = Readonly<{
 export async function prepareMemoryWorker(params: Readonly<{
   credentials: StoredCredentials;
   machineId: string;
+  sessionLaunchActivity?: SessionLaunchActivity;
   env?: NodeJS.ProcessEnv;
   deps?: Readonly<{
     fetchDecryptedTranscriptPageAfterSeq?: (args: Readonly<{ sessionId: string; afterSeq: number; limit: number; signal?: AbortSignal }>) => Promise<DecryptedTranscriptRow[]>;
@@ -119,6 +123,18 @@ export async function prepareMemoryWorker(params: Readonly<{
   let searchSummaryReader: SummaryShardIndexReader | null = null;
   let searchDeepReader: DeepIndexReader | null = null;
   let workLoop: SingleFlightIntervalLoopHandle | null = null;
+  const pendingSessionChanges = new Map<string, MemorySessionChange>();
+  const launchActivity = params.sessionLaunchActivity;
+  let activeChangeRead: AbortController | null = null;
+  let launchDeferral: { startedAtMs: number; reported: boolean } | null = null;
+  const unsubscribeLaunchActivity = launchActivity?.subscribeChanges(() => {
+    if (launchActivity.hasInFlightRequests()) {
+      if (!pendingSessionChanges.size) return;
+      launchDeferral ??= { startedAtMs: Date.now(), reported: false };
+      activeChangeRead?.abort();
+    }
+    workLoop?.trigger();
+  });
   let loopPolicy: string | null = null;
   let policyWorkRequested = false;
   let settingsApplied = false;
@@ -137,16 +153,14 @@ export async function prepareMemoryWorker(params: Readonly<{
   // Retained rows predate this worker's volatile admissions. Read their identities
   // once at startup; subsequent writers are represented by the indexer projection.
   const startupRetainedSessionIds = new Set<string>();
-  // Retained Sessions whose transcript revision may not have reached the index. The Account
-  // cursor advances once a revision is received, so a revision still unapplied at a stop survives
-  // only here. On first sight only these Sessions revalidate; the others are current up to the
-  // cursor, and later revisions arrive through the feed. Without this record (first start of a
-  // retained index) every retained Session is in it.
+  // The existing v1 dirty-Session record carries deferred exact eligibility and unapplied index
+  // changes across restart. The Account feed can continue after the IDs are handed off durably.
+  // On first use without the record, retained rows still revalidate their transcript revisions.
   const unappliedRevisionsPath = join(paths.memoryDir, 'unapplied-revisions.json');
   const unappliedRevisionSessionIds = new Set<string>();
   let unappliedRevisionsWrite: Promise<void> = Promise.resolve();
   const persistUnappliedRevisions = () => {
-    const sessionIds = [...unappliedRevisionSessionIds].sort();
+    const sessionIds = [...new Set([...unappliedRevisionSessionIds, ...pendingSessionChanges.keys()])].sort();
     const write = unappliedRevisionsWrite.catch(() => {}).then(() => writeJsonAtomic(unappliedRevisionsPath, { v: 1, sessionIds }));
     unappliedRevisionsWrite = write;
     return write;
@@ -357,6 +371,33 @@ export async function prepareMemoryWorker(params: Readonly<{
     workLoop = startSingleFlightIntervalLoop({
       intervalMs: desired.worker.tickIntervalMs,
       task: async signal => {
+        if (launchActivity?.hasInFlightRequests()) {
+          if (!pendingSessionChanges.size || launchDeferral?.reported) return { nextAutomaticRunAfterMs: null };
+          const now = Date.now();
+          launchDeferral ??= { startedAtMs: now, reported: false };
+          const waitedMs = now - launchDeferral.startedAtMs;
+          const untilDiagnosticMs = DEFAULT_SESSION_SPAWN_OPERATION_TIMEOUT_MS - waitedMs;
+          if (untilDiagnosticMs > 0) return { nextAutomaticRunAfterMs: untilDiagnosticMs };
+          launchDeferral.reported = true;
+          logger.warn('[memoryWorker] Session eligibility is waiting for launch settlement', {
+            waitedMs, pendingSessions: pendingSessionChanges.size,
+          });
+          return { nextAutomaticRunAfterMs: null };
+        }
+        if (pendingSessionChanges.size > 0) {
+          const attempt = new AbortController();
+          activeChangeRead = attempt;
+          const lifetime = AbortSignal.any([signal, connectionLifetime.signal]);
+          const readSignal = AbortSignal.any([lifetime, attempt.signal]);
+          try {
+            await runPendingSessionChanges(lifetime, readSignal);
+          } catch (error) {
+            if (!readSignal.aborted) throw error;
+          } finally {
+            activeChangeRead = null;
+          }
+          if (readSignal.aborted) return { nextAutomaticRunAfterMs: null };
+        }
         const deadlineDue = snapshot.nextWorkAtMs != null && snapshot.nextWorkAtMs <= Date.now();
         const needsTick = policyWorkRequested || externalNeedsRefresh || observation.hasPendingChanges() || deadlineDue
           || [...pendingRevisions.values()].some(change => change.revised && change.eligibility === undefined);
@@ -374,7 +415,10 @@ export async function prepareMemoryWorker(params: Readonly<{
         }
         return { nextAutomaticRunAfterMs: snapshot.nextWorkAtMs == null ? null : snapshot.nextWorkAtMs - Date.now() };
       },
-      onError: error => { markFailure(error); logger.debug('[memoryWorker] Tick failed', { message: error instanceof Error ? error.message : String(error) }); },
+      onError: error => {
+        markFailure(error);
+        logger.warn('[memoryWorker] Scheduled Session observation failed', { message: error instanceof Error ? error.message : String(error) });
+      },
     });
     // Policy admission already inventories in its first child tick. Starting
     // a concurrent observation here would re-admit that same initial frontier.
@@ -446,8 +490,11 @@ export async function prepareMemoryWorker(params: Readonly<{
       await retireIndexer();
       await observation.refresh(next, signal ?? new AbortController().signal);
       if (next.deleteOnDisable) {
+        await Promise.allSettled([unappliedRevisionsWrite]);
         await rm(paths.memoryDir, { recursive: true, force: true });
         startupRetainedSessionIds.clear();
+        pendingSessionChanges.clear();
+        launchDeferral = null;
       }
       snapshot = { ...snapshot, settings: next, indexesQualified: false,
         embeddings: buildUnavailableMemoryEmbeddingsDiagnostics(next.embeddings),
@@ -536,7 +583,10 @@ export async function prepareMemoryWorker(params: Readonly<{
     const record = await readFile(unappliedRevisionsPath, 'utf8').then(text => JSON.parse(text) as unknown, () => null);
     const recorded = record && typeof record === 'object' && 'v' in record && record.v === 1 && 'sessionIds' in record
       && Array.isArray(record.sessionIds) && record.sessionIds.every(id => typeof id === 'string') ? record.sessionIds as string[] : null;
-    for (const id of recorded ?? startupRetainedSessionIds) unappliedRevisionSessionIds.add(id);
+    for (const id of recorded ?? startupRetainedSessionIds) {
+      if (startupRetainedSessionIds.has(id) || !launchActivity) unappliedRevisionSessionIds.add(id);
+      if (launchActivity && recorded) pendingSessionChanges.set(id, { sessionId: id });
+    }
     snapshot = { ...snapshot, settings: initialSettings,
       embeddings: buildUnavailableMemoryEmbeddingsDiagnostics(initialSettings.embeddings),
       worker: { ...snapshot.worker, state: initialSettings.enabled ? 'indexing' : 'disabled' } };
@@ -566,14 +616,12 @@ export async function prepareMemoryWorker(params: Readonly<{
     return sessions;
   };
 
-  const noteSessionChanges = async (changes: readonly MemorySessionChange[], pageSignal?: AbortSignal) => {
-    // Activity and presence writes leave Memory eligibility and observedSeq unchanged.
-    const relevant = changes.filter(change => change.memoryInputsChanged !== false);
-    if (!relevant.length) return;
-    await waitForReady(pageSignal);
-    if (stopped || !desired.enabled) return;
+  const reconcileSessionChanges = async (
+    relevant: readonly MemorySessionChange[],
+    lifetime: AbortSignal,
+    signal: AbortSignal,
+  ) => {
     const basis = desired;
-    const signal = pageSignal ? AbortSignal.any([connectionLifetime.signal, pageSignal]) : connectionLifetime.signal;
     signal.throwIfAborted();
     const requests = [];
     for (const change of relevant) {
@@ -622,9 +670,9 @@ export async function prepareMemoryWorker(params: Readonly<{
           if (!hasSessionWork(change.sessionId)) continue;
           forgetPendingSessionObservations([change.sessionId]);
           const loop = workLoop; loop?.pause();
-          // Removal stays in the Account cursor's custody window.
+          // Finish a withdrawal once discovered, even if a launch pauses later eligibility work.
           try {
-            await call((indexer, signal) => indexer.inventory(signal, [{ sessionId: change.sessionId, eligibility: null }]), signal);
+            await call((indexer, signal) => indexer.inventory(signal, [{ sessionId: change.sessionId, eligibility: null }]), lifetime);
             startupRetainedSessionIds.delete(change.sessionId);
           }
           finally { if (!stopped && desired.enabled && workLoop === loop) loop?.resume(); }
@@ -665,6 +713,49 @@ export async function prepareMemoryWorker(params: Readonly<{
     }
   };
 
+  async function runPendingSessionChanges(lifetime: AbortSignal, signal: AbortSignal): Promise<void> {
+    const changes: MemorySessionChange[] = [];
+    for (const change of pendingSessionChanges.values()) {
+      changes.push(change);
+      if (changes.length === ACCOUNT_CHANGES_PAGE_LIMIT_V1) break;
+    }
+    await reconcileSessionChanges(changes, lifetime, signal);
+    signal.throwIfAborted();
+    for (const change of changes) {
+      const { sessionId } = change;
+      if (pendingSessionChanges.get(sessionId) !== change) continue;
+      pendingSessionChanges.delete(sessionId);
+      // The eligibility read can admit an index update that survives only as a dirty ID.
+      if (pendingRevisions.has(sessionId)) unappliedRevisionSessionIds.add(sessionId);
+    }
+    await persistUnappliedRevisions().catch(error => {
+      // The earlier durable receipt remains conservative and may replay exact observations.
+      logger.warn('[memoryWorker] Applied Session eligibility could not be recorded', error);
+    });
+    if (pendingSessionChanges.size) workLoop?.trigger();
+    else launchDeferral = null;
+  }
+
+  const noteSessionChanges = async (changes: readonly MemorySessionChange[], pageSignal?: AbortSignal) => {
+    // Activity and presence writes leave Memory eligibility and observedSeq unchanged.
+    const relevant = changes.filter(change => change.memoryInputsChanged !== false);
+    if (relevant.length === 0) return;
+    await waitForReady(pageSignal);
+    if (stopped || !desired.enabled) return;
+    const lifetime = pageSignal ? AbortSignal.any([connectionLifetime.signal, pageSignal]) : connectionLifetime.signal;
+    lifetime.throwIfAborted();
+    if (!launchActivity || !workLoop) return await reconcileSessionChanges(relevant, lifetime, lifetime);
+
+    for (const change of relevant) {
+      const { sessionId } = change;
+      // A newer change's locality proof alone cannot cover an earlier queued change.
+      pendingSessionChanges.set(sessionId, pendingSessionChanges.has(sessionId) ? { sessionId } : change);
+    }
+    await persistUnappliedRevisions();
+    lifetime.throwIfAborted();
+    workLoop?.trigger();
+  };
+
   return {
     waitForReady,
     reloadSettings,
@@ -673,6 +764,7 @@ export async function prepareMemoryWorker(params: Readonly<{
       stopped = true;
       connectionLifetime.abort();
       unsubscribeInstall();
+      unsubscribeLaunchActivity?.();
       stopPromise = (async () => {
         // Join failed/cancelled admission too; it must not skip physical cleanup.
         await Promise.allSettled([settingsOperation]);
@@ -771,11 +863,20 @@ export async function prepareMemoryWorker(params: Readonly<{
         // Keep the selection made before withdrawing pending observations,
         // and include any writer facts published while initial admission ran.
         const selected = requested.filter(id => admitted.has(id) || hasSessionWork(id));
-        if (!selected.length) return;
-        withdrawal.sessionIds = selected;
-        forgetPendingSessionObservations(selected);
-        await call((indexer, signal) => indexer.removeSessions(selected, signal));
-        for (const id of selected) startupRetainedSessionIds.delete(id);
+        if (selected.length) {
+          withdrawal.sessionIds = selected;
+          forgetPendingSessionObservations(selected);
+          await call((indexer, signal) => indexer.removeSessions(selected, signal));
+          for (const id of selected) startupRetainedSessionIds.delete(id);
+        }
+        let removedDeferredChange = false;
+        for (const id of requested) {
+          removedDeferredChange = pendingSessionChanges.delete(id) || removedDeferredChange;
+        }
+        if (removedDeferredChange) {
+          if (!pendingSessionChanges.size) launchDeferral = null;
+          await persistUnappliedRevisions();
+        }
       }, withdrawal).finally(() => { if (!stopped && desired.enabled && workLoop === loop) loop?.resume(); });
     },
     reconcileRetainedSessionAccess: () => serializeSettings(async () => {
