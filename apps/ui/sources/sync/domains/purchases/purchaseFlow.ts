@@ -137,16 +137,27 @@ async function openCheckout(params: Readonly<{
     }
 }
 
+/**
+ * Whether this app may sell this plan price here: a hosted checkout on web and desktop, the store on the phone apps
+ * when the Home lists a store product for it (App Store 3.1.1(a)). A priced press is shown only where this holds.
+ */
+export function canPurchasePlanHere(plan: PlanDefinitionV1, interval: PlanPriceV1['interval']): boolean {
+    if (supportsHostedCheckout()) return true;
+    const price = plan.prices.find((candidate) => candidate.interval === interval);
+    return supportsStoreCheckout() && Boolean(price && (price.storeProductId || price.storeOfferingId));
+}
+
 export async function openPlanCheckout(params: Readonly<{
     plan: PlanDefinitionV1;
     interval: PlanPriceV1['interval'];
     accountId: string;
 }>): Promise<CheckoutOpenResult> {
     const price = params.plan.prices.find((candidate) => candidate.interval === params.interval);
+    if (!canPurchasePlanHere(params.plan, params.interval)) return 'unavailable';
     if (supportsHostedCheckout()) {
         return openCheckout({ checkoutUrl: price?.checkoutUrl, accountId: params.accountId, product: `plan:${params.plan.id}:${params.interval}` });
     }
-    if (!supportsStoreCheckout() || !price || !(price.storeProductId || price.storeOfferingId)) return 'unavailable';
+    if (!price) return 'unavailable';
     const scope = storeScope(params.accountId);
     if (!scope) return 'unavailable';
     return openStoreCheckout({ ...scope, productId: price.storeProductId, offeringId: price.storeOfferingId });

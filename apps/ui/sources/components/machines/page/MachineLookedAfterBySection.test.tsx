@@ -88,7 +88,7 @@ afterEach(() => {
 });
 
 let mounts = 0;
-async function mount(state: HomeState) {
+async function mount(state: HomeState, provider: Readonly<{ name: string; canControlPower: boolean }> | null = null) {
   // One Home per mount: the request log spans the file, so each test reads only its own Home's requests.
   const serverUrl = `https://always-on-${state.toLowerCase()}-${++mounts}.example`;
   const serverId = await homes.addHome({
@@ -102,18 +102,24 @@ async function mount(state: HomeState) {
     createMachineFixture({ id: 'vps', installationId: 'vps-installation', activeAt: Date.now() }),
   ]);
   const screen = await renderScreen(
-    <MachineLookedAfterBySection serverId={serverId} machineId="vps" machineName="hetzner-vps" online
+    <MachineLookedAfterBySection serverId={serverId} machineId="vps" machineName="hetzner-vps" online provider={provider}
       accountScope={account.accountLifetime.scope} />,
   );
   const settle = <T,>(check: () => T) => waitForHomeGovernance(async () => { await act(async () => {}); return check(); });
+  // "Who looks after it" (lab f-f5): the caretakers as choice rows, each saying what it does.
   const field = () => {
-    const node = screen.root.findAll(candidate => candidate.props.testID === 'machine-detail.alwaysOn.lookedAfterBy'
-      && typeof candidate.props.onSelect === 'function')[0];
-    if (!node) throw new Error('missing Looked after by field');
+    const node = screen.root.findAll(candidate => candidate.props.testIDPrefix === 'machine-detail.alwaysOn.lookedAfterBy'
+      && typeof candidate.props.onChange === 'function')[0];
+    if (!node) throw new Error('missing Who looks after it choice');
     return node;
   };
-  const choose = async (choice: LookedAfterByChoice) => { await act(async () => field().props.onSelect(lookedAfterByChoiceId(choice))); };
+  const row = (choice: LookedAfterByChoice) => (field().props.options as ReadonlyArray<{ id: string; description?: string; trailing?: string }>)
+    .find(option => option.id === lookedAfterByChoiceId(choice));
+  const choose = async (choice: LookedAfterByChoice) => { await act(async () => field().props.onChange(lookedAfterByChoiceId(choice))); };
   const has = (testID: string) => screen.root.findAll(candidate => candidate.props.testID === testID).length > 0;
+  const text = (testID: string) => screen.root.findAll(candidate => candidate.props.testID === testID)
+    .flatMap(node => node.findAll(child => typeof child.children?.[0] === 'string').map(child => String(child.children[0])))
+    .join(' ');
   const apply = () => {
     const node = screen.root.findAll(candidate => candidate.props.testID === 'machine-detail.alwaysOn.apply'
       && typeof candidate.props.onPress === 'function')[0];
@@ -126,7 +132,7 @@ async function mount(state: HomeState) {
   const notice = () => screen.root.findAll(candidate => candidate.props.testID === 'machine-detail.alwaysOn.lookedAfterBy.notice'
     && typeof candidate.props.title === 'string')[0]?.props.title as string | undefined;
   await settle(() => field());
-  return { serverId, serverUrl, screen, settle, field, choose, has, apply, actionRequests, notice };
+  return { serverId, serverUrl, screen, settle, field, row, choose, has, text, apply, actionRequests, notice };
 }
 
 describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
@@ -152,7 +158,7 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     const view = await mount('proWithRoom');
     homes.answer(view.serverId, ENROLLMENT_PATH, { body: { ok: true, machineId: 'vps', enabled: true, canControlPower: false } });
     await view.choose({ kind: 'home' });
-    expect(view.field().props.triggerAccessibilityLabel).toContain('Uses 2 of 3');
+    expect(view.row({ kind: 'home' })?.trailing).toBe('Uses 2 of 3');
     expect(view.has('machine-detail.alwaysOn.billing')).toBe(false);
     expect(view.apply().props.title).toBe(t('common.save'));
 
@@ -177,16 +183,57 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
     ]));
   });
 
-  it.each(['ios', 'android'] as const)('Pro at its limit on %s: an add-on checkout never opens outside the app and nothing is enrolled', async (os) => {
+  it.each(['ios', 'android'] as const)('Pro at its limit on %s: no priced press, a plain line instead, and nothing is bought (App Store 3.1.1(a))', async (os) => {
     Platform.OS = os;
     const openURL = vi.spyOn(Linking, 'openURL').mockResolvedValue(true);
     const view = await mount('proAtLimit');
-    homes.answer(view.serverId, ADD_ON_PATH, { body: { ok: true, kind: 'checkout', url: CHECKOUT_URL } });
     await view.choose({ kind: 'home' });
-    await act(async () => view.apply().props.onPress());
-    await view.settle(() => expect(view.notice()).toBe(t('planSurface.checkoutUnavailable')));
+    expect(view.has('machine-detail.alwaysOn.apply')).toBe(false);
+    expect(view.notice()).toBe(t('alwaysOnLookAfter.needsServerRoom', { home: 'Fathom Cloud' }));
+    expect(view.text('machine-detail.alwaysOn')).not.toContain('$4');
     expect(openURL).not.toHaveBeenCalled();
-    expect(view.actionRequests()).toEqual([{ path: ADD_ON_PATH, input: { addOn: 'managedServers', units: 1 } }]);
+    expect(view.actionRequests()).toEqual([]);
+  });
+
+  it.each(['ios', 'android'] as const)('Free on %s: choosing the Home shows no "Start Always-On ($19/mo)" press and opens no checkout', async (os) => {
+    Platform.OS = os;
+    const view = await mount('free');
+    await view.choose({ kind: 'home' });
+    expect(view.has('machine-detail.alwaysOn.apply')).toBe(false);
+    expect(view.notice()).toBe(t('alwaysOnLookAfter.needsAlwaysOn', { home: 'Fathom Cloud' }));
+    expect(homes.requests.some(request => request.serverUrl === view.serverUrl && request.path === '/v1/billing/checkout')).toBe(false);
+  });
+
+  it('opens on the current caretaker, under "Who looks after it", with no "Always-On" section (lab f-f1/f-f5)', async () => {
+    Platform.OS = 'web';
+    const view = await mount('free');
+    const titles = view.screen.root.findAll(node => typeof node.props.title === 'string' && node.props.testID?.startsWith?.('machine-detail.alwaysOn'))
+      .map(node => node.props.title as string);
+    expect(titles).toContain(t('alwaysOnLookAfter.lookedAfterBy', { who: 'hetzner-vps' }));
+    expect(titles).toContain(t('alwaysOnLookAfter.whoLooksAfterIt'));
+    expect(titles).not.toContain('Always-On');
+    await view.choose({ kind: 'home' });
+    // The purchase closes with its quiet billing note beside the press that names the charge.
+    expect(view.text('machine-detail.alwaysOn.footer')).toContain(t('planSurface.billedMonthlyCancel'));
+    expect(view.apply().props.title).toBe(t('alwaysOnLookAfter.start', { price: '$19' }));
+  });
+
+  it('a Machine its provider can power, not yet enrolled: the Home promises start and reboot and says how it keeps the token', async () => {
+    const view = await mount('proWithRoom', { name: 'Hetzner', canControlPower: true });
+    expect(view.row({ kind: 'home' })?.description).toBe('Starts, reboots and watches it around the clock, even when your devices are off');
+    expect(view.has('machine-detail.alwaysOn.token')).toBe(false);
+    await view.choose({ kind: 'home' });
+    const token = view.text('machine-detail.alwaysOn.token');
+    expect(token).toContain('How Fathom Cloud protects this Hetzner token');
+    expect(token).toContain('start, reboot and checks for hetzner-vps');
+    expect(token).toContain('Fathom Cloud can read it to act for you; it is not end-to-end encrypted');
+  });
+
+  it('a Machine with no provider stays watch-only and keeps no token', async () => {
+    const view = await mount('proWithRoom');
+    expect(view.row({ kind: 'home' })?.description).toBe('Watches it around the clock and alerts you');
+    await view.choose({ kind: 'home' });
+    expect(view.has('machine-detail.alwaysOn.token')).toBe(false);
   });
 
   it('Pro at its limit on web and desktop: an add-on checkout opens its page and asks for a second press', async () => {
@@ -219,7 +266,7 @@ describe('Machine page Always-On ("Looked after by", lab f-f1)', () => {
   it('a Machine the Home already looks after opens on the Home, is not counted twice, and can go back to itself', async () => {
     const view = await mount('proEnrolled');
     homes.answer(view.serverId, ENROLLMENT_PATH, { body: { ok: true, machineId: 'vps', enabled: false, canControlPower: false } });
-    expect(view.field().props.triggerAccessibilityLabel).toContain('Uses 3 of 3');
+    expect(view.row({ kind: 'home' })?.trailing).toBe('Uses 3 of 3');
     expect(view.has('machine-detail.alwaysOn.billing')).toBe(false);
     expect(view.has('machine-detail.alwaysOn.apply')).toBe(false);
 

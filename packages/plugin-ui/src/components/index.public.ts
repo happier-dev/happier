@@ -1917,33 +1917,38 @@ export {
   ALWAYS_ON_OFFER_UNAVAILABLE,
   formatMinorAmount,
   resolveAlwaysOnOffer,
+  resolveCloudCheckUsage,
   resolveManagedServerBilling,
   type AlwaysOnOffer,
   type AlwaysOnPrice,
+  type CloudCheckUsage,
   type ManagedServerBillingState,
 } from './alwaysOn/alwaysOnOffer.js';
 export {
   AlwaysOnPlacementChoice,
-  alwaysOnPerkEntries,
   useAlwaysOnPriceUnit,
-  type AlwaysOnFocus,
   type AlwaysOnPlacement,
   type AlwaysOnPlacementChoiceProps,
 } from './alwaysOn/AlwaysOnPlacementChoice.js';
 export {
+  alwaysOnPlanAdvantages,
+  type AlwaysOnFocus,
+} from './alwaysOn/alwaysOnPlanAdvantages.js';
+export {
   CloudCheckPackDetail,
   ManagedServerBillingBlock,
-  alwaysOnPlanAdvantages,
   type CloudCheckPackDetailProps,
   type ManagedServerBillingBlockProps,
 } from './alwaysOn/ManagedServerBillingBlock.js';
 export {
   HomeTokenInformation,
+  LookedAfterByChoiceRows,
   LookedAfterByField,
   lookedAfterByChoiceId,
   resolveLookedAfterByOptions,
   type HomeTokenInformationProps,
   type LookedAfterByChoice,
+  type LookedAfterByChoiceRowsProps,
   type LookedAfterByFieldProps,
   type LookedAfterByMachine,
   type LookedAfterByOption,

@@ -84,6 +84,7 @@ import { useMachineListForServer } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useActiveHomeAlwaysOnOffer, useAlwaysOnLookAfter } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
+import { useMachinePowerProvider } from '@/components/settings/machines/managed/machinePowerProvider';
 import { LookedAfterByField } from '@happier-dev/plugin-ui/components';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
@@ -647,9 +648,13 @@ export const DeploymentEnvironmentDraft = React.memo(
     const lookedAfterMachineId = !onPlatform && chosen ? chosen.id : null;
     const lookedAfterMachineName = lookedAfterMachineId !== null && chosen ? getMachineDisplayName(chosen, allMachines ?? []) : null;
     const lookedAfterMachineOnline = chosenPresence === 'online';
+    // The chosen Machine's provider (its managed record), read only while this Home offers Always-On.
+    const lookedAfterOffered = homeOffer.kind !== 'unavailable';
+    const lookedAfterProvider = useMachinePowerProvider(props.lifetime?.scope.serverId ?? null,
+      lookedAfterOffered ? lookedAfterMachineId : null);
     const lookedAfterMachine = React.useMemo(() => lookedAfterMachineId !== null && lookedAfterMachineName !== null
-      ? { id: lookedAfterMachineId, name: lookedAfterMachineName, online: lookedAfterMachineOnline } : null,
-    [lookedAfterMachineId, lookedAfterMachineName, lookedAfterMachineOnline]);
+      ? { id: lookedAfterMachineId, name: lookedAfterMachineName, online: lookedAfterMachineOnline, provider: lookedAfterProvider } : null,
+    [lookedAfterMachineId, lookedAfterMachineName, lookedAfterMachineOnline, lookedAfterProvider]);
     const alwaysOn = useAlwaysOnLookAfter({ serverId: props.lifetime?.scope.serverId ?? null, machine: lookedAfterMachine,
       testID: 'project-deployments.draft' });
     const setupProviderNotice = onPlatform && platformTarget ? platformProvider?.reviewNotice : null;
@@ -1240,7 +1245,9 @@ export const DeploymentEnvironmentDraft = React.memo(
           disabled: checkoutLocation.request ? !checkoutLocation.input
             // The same place and name already hold an Environment: pressing again only finds it again (R6 D10).
             : saveAction.disabled || (stepped && conflictingEnvironment !== null)
-              || ((setupWaitsForMachine || hostWaitsForSetup) && !partialEnvironment && !createOutcomeUnknown && !stepReview),
+              || ((setupWaitsForMachine || hostWaitsForSetup) && !partialEnvironment && !createOutcomeUnknown && !stepReview)
+              // The Home needs a purchase this app cannot make here: Deploy waits rather than fail on press.
+              || (alwaysOn.waitsForPurchase && !partialEnvironment && !createOutcomeUnknown),
           loading: !checkoutLocation.request && saveAction.loading, testID: 'project-deployments.draft.deploy' }
         : draftStep === 'deploying' ? deployFailed ? { title: t('projects.deployments.openEnvironment'), disabled: false, loading: false,
           testID: 'project-deployments.draft.openEnvironment' }
@@ -2202,6 +2209,7 @@ export const DeploymentEnvironmentDraft = React.memo(
               }
               return <>{targetControl}{alwaysOnSlot}</>;
             })()}
+            {alwaysOn.token}
             {alwaysOn.notice}
             {/* Setup names a platform's Machine only when it waits for one; the Home's offer is the place's choice. */}
             {onPlatform && !placeMachine ? deployFromField : null}

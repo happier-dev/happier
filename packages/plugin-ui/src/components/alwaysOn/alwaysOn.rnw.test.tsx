@@ -6,9 +6,11 @@ import {
   AlwaysOnWakeView,
   CloudCheckPackDetail,
   HomeTokenInformation,
+  LookedAfterByChoiceRows,
   LookedAfterByField,
   ManagedServerBillingBlock,
   resolveAlwaysOnOffer,
+  resolveCloudCheckUsage,
   resolveLookedAfterByOptions,
   resolveManagedServerBilling,
   type AlwaysOnOffer,
@@ -128,6 +130,21 @@ it('uses purchased capacity before asking for another monthly add-on', () => {
   });
   expect(resolveManagedServerBilling({ offer, activeManagedServers: 3 })).toEqual({ kind: 'none' });
   expect(resolveManagedServerBilling({ offer, activeManagedServers: 4 })).toMatchObject({ kind: 'extraServer', included: 3 });
+  // Cloud checks count against the plan's checks plus every pack bought: 25 of 50, room left.
+  expect(offer).toMatchObject({ activeServerMonitors: 25, serverMonitorCapacity: 50, serverMonitorAddOnUnits: 1 });
+  expect(resolveCloudCheckUsage(offer)).toEqual({ used: 25, capacity: 50, full: false });
+});
+
+it('cloud check usage: full at capacity, unknown off an active hosted Home', () => {
+  const plan = planResponse({ plans: [PLAN_DEFINITION], active: true });
+  const offer = resolveAlwaysOnOffer({ plan: { ...plan, limits: { ...plan.limits, serverMonitors: 25 }, offers: { ...plan.offers!, alwaysOn: {
+    homeKind: 'cloud', homeName: 'Fathom Cloud', alwaysOn: { status: 'active', monthlyPriceCents: 1900, currency: 'USD' },
+    managedServers: { active: 0, included: 3, addOnUnits: 0, unitPriceCents: 400 },
+    serverMonitors: { active: 25, included: 25, addOnPackSize: 25, addOnUnits: 0, packPriceCents: 500 } } } },
+  homeName: 'x', locale: 'en-US' });
+  expect(resolveCloudCheckUsage(offer)).toEqual({ used: 25, capacity: 25, full: true });
+  expect(resolveCloudCheckUsage(FREE)).toBeNull();
+  expect(resolveCloudCheckUsage(SELF_HOSTED)).toBeNull();
 });
 
 function mount(children: React.ReactNode) {
@@ -207,6 +224,23 @@ describe('Always-On placement choice', () => {
     ).toContain('3 included');
     expect(view.container.textContent).not.toContain('Happier Cloud');
     view.unmount();
+  });
+
+  it('Free: the chosen row lists the one plan-advantage list, led by the surface’s focus, never “Free · Unlimited”', () => {
+    const { view } = placement(FREE);
+    const perks = view.container.querySelector('[data-testid="listen-perks"]')!;
+    expect(perks.textContent).not.toContain('Unlimited');
+    expect(perks.textContent).toContain('25, around the clock');
+    expect(perks.textContent?.indexOf('channels & triggers')).toBeLessThan(perks.textContent!.indexOf('servers looked after'));
+    view.unmount();
+    const phone = mount(
+      <AlwaysOnPlacementChoice offer={FREE} value="alwaysOn" onChange={() => {}} focus="monitoring" compact
+        machineDescription="m" alwaysOnDescription="a" accessibilityLabel="Where it runs" testIDPrefix="check" />,
+    );
+    const short = phone.container.querySelector('[data-testid="check-perks"]')!.textContent!;
+    expect(short.startsWith('cloud checks')).toBe(true);
+    expect(short).not.toContain('even when your devices are off');
+    phone.unmount();
   });
 
   it('Active: an Active tag, no price and no sales pitch', () => {
@@ -385,6 +419,29 @@ describe('Looked after by', () => {
     view.unmount();
   });
 
+  it('choice rows (lab f-f5): each caretaker with what it does, the Home’s allowance fact, and its follow-up in place', () => {
+    const onChange = vi.fn();
+    const draw = (value: { kind: 'home' } | { kind: 'machine'; machineId: string }) => mount(
+      <LookedAfterByChoiceRows offer={PRO_TWO_USED} machines={machines.slice(0, 1)} canControlPower value={value}
+        onChange={onChange} homeDetail={<span data-testid="home-follow-up">token</span>}
+        accessibilityLabel="Who looks after it" testID="who" />,
+    );
+    const view = draw({ kind: 'machine', machineId: 'm1' });
+    const row = (id: string) => view.container.querySelector<HTMLElement>(`[data-testid="who:${id}"]`)!;
+    expect(row('machine:m1').textContent).toContain('Starts, stops and checks it while it is online');
+    expect(row('home').textContent).toContain('Starts, reboots and watches it around the clock');
+    expect(row('home').textContent).toContain('Uses 2 of 3');
+    // A machine costs nothing extra and no price shows on any row: the billing block below names it once.
+    expect(view.container.textContent).not.toMatch(/\$|Free/);
+    expect(view.container.querySelector('[data-testid="home-follow-up"]')).toBeNull();
+    act(() => { row('home').click(); });
+    expect(onChange).toHaveBeenCalledWith({ kind: 'home' });
+    view.unmount();
+    const chosen = draw({ kind: 'home' });
+    expect(chosen.container.querySelector('[data-testid="home-follow-up"]')).not.toBeNull();
+    chosen.unmount();
+  });
+
   it('a one-off machine takes no managed-server slot: the Home shows no count and no add-on, only a missing plan', () => {
     const oneOff = (offer: AlwaysOnOffer) => resolveLookedAfterByOptions({ offer, machines, canControlPower: true, unit: '/mo', t, purpose: 'oneOffMachine' })[2];
     expect(oneOff(PRO_TWO_USED)).toMatchObject({ price: null, fieldFact: null });
@@ -443,6 +500,7 @@ describe('Looked after by', () => {
     const view = mount(<HomeTokenInformation offer={SELF_HOSTED} providerName="Vercel" purpose="oneOffMachine" machineName="docs-preview-box" />);
     const block = view.container.querySelector('[data-testid="home-token-information"]')!;
     expect(block.textContent).toContain('create, wake and stop docs-preview-box');
+    expect(block.textContent).toContain('it is not end-to-end encrypted');
     expect(block.textContent).not.toContain('reboot');
     view.unmount();
   });
@@ -452,6 +510,8 @@ describe('Looked after by', () => {
     const block = view.container.querySelector('[data-testid="home-token-information"]')!;
     expect(block.textContent).toContain('How Fathom Cloud protects this Hetzner token');
     expect(block.textContent).toContain('start, reboot and checks for vps-1');
+    // The Home reads every token it keeps: the one end-to-end exception is said for a server token too.
+    expect(block.textContent).toContain('Fathom Cloud can read it to act for you; it is not end-to-end encrypted');
     expect(block.textContent).toContain('Settings → Secrets');
     expect(view.container.querySelector('[role="switch"], input[type="checkbox"]')).toBeNull();
     view.unmount();

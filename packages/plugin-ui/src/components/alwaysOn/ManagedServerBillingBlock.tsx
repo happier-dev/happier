@@ -1,8 +1,8 @@
 import type { ReactElement } from 'react';
 
-import { HappierMetadata, type HappierMetadataEntry } from '../../presentation/content/Foundation.js';
+import { HappierMetadata } from '../../presentation/content/Foundation.js';
 import { HappierDecisionBlock } from '../../presentation/form/DecisionBlock.js';
-import { LeaderGlyph } from './LeaderGlyph.js';
+import { alwaysOnPlanAdvantages } from './alwaysOnPlanAdvantages.js';
 import { usePluginTheme, usePluginTranslation, type PluginTranslate } from '../PluginUiProvider.js';
 import { useAlwaysOnPriceUnit } from './AlwaysOnPlacementChoice.js';
 import {
@@ -33,44 +33,6 @@ function lapseLine(offer: HostedOffer, t: PluginTranslate): string {
       plan: offer.planName, home: offer.homeName })
     : t(`${K}.lapse.unnamed`, 'If Always-On ends, {home} stops looking after it. Your servers keep running.', {
       home: offer.homeName });
-}
-
-/**
- * What the plan carrying Always-On includes, as plan facts. Every number comes from the Home's plan config; a fact the
- * plan does not set is left out rather than invented, and nothing on a hosted Home reads "unlimited".
- */
-export function alwaysOnPlanAdvantages(offer: HostedOffer, t: PluginTranslate): HappierMetadataEntry[] {
-  const glyph = (name: Parameters<typeof LeaderGlyph>[0]['name']) => <LeaderGlyph name={name} />;
-  const entries: HappierMetadataEntry[] = [];
-  if (offer.includedManagedServers > 0) {
-    entries.push({ label: t(`${K}.advantage.servers`, 'servers looked after'), glyph: glyph('database'),
-      value: offer.extraServerPrice
-        ? t(`${K}.advantage.servers.withExtra`, '{count} included, +{price} each extra', {
-          count: offer.includedManagedServers, price: offer.extraServerPrice.amount })
-        : t(`${K}.advantage.servers.value`, '{count} included', { count: offer.includedManagedServers }) });
-  }
-  if (offer.includedServerMonitors > 0) {
-    entries.push({ label: t(`${K}.advantage.checks`, 'cloud checks'), glyph: glyph('pulse'),
-      value: t(`${K}.advantage.checks.value`, '{count}, around the clock', { count: offer.includedServerMonitors }) });
-  }
-  entries.push(
-    { label: t(`${K}.advantage.channels`, 'channels & triggers'), glyph: glyph('conversations'),
-      value: t(`${K}.advantage.channels.value`, '24/7, even when your devices are off') },
-    { label: t(`${K}.advantage.deploys`, 'deploys with no machine online'), glyph: glyph('globe'),
-      value: t(`${K}.advantage.deploys.value`, 'Vercel, Railway, Cloudflare') },
-  );
-  if (offer.voiceMinutesPerMonth !== null) {
-    entries.push({ label: t(`${K}.advantage.voice`, 'voice'), glyph: glyph('waveform'),
-      value: t(`${K}.advantage.voice.value`, '{count} min a month', { count: offer.voiceMinutesPerMonth }) });
-  }
-  const capacity = [
-    offer.machines === null ? null : t(`${K}.advantage.capacity.machines`, '{count} machines', { count: offer.machines }),
-    offer.agentsAtOnce === null ? null : t(`${K}.advantage.capacity.agents`, '{count} agents at once', { count: offer.agentsAtOnce }),
-  ].filter((part): part is string => part !== null);
-  if (capacity.length > 0) {
-    entries.push({ label: t(`${K}.advantage.capacity`, 'capacity'), glyph: glyph('board'), value: capacity.join(' · ') });
-  }
-  return entries;
 }
 
 export type ManagedServerBillingBlockProps = Readonly<{

@@ -61,6 +61,7 @@ afterEach(async () => {
 
 const NOW = Date.UTC(2026, 11, 4, 10, 0, 0);
 const PLACEMENT_PATH = '/v1/automations/home-monitor/placement';
+const ADD_ON_PATH = '/v1/billing/always-on/add-ons/set';
 const CHECKOUT_URL = 'https://checkout.example/always-on';
 const ENDPOINT = 'https://storefront.example/health';
 const HOME = 'Fathom Cloud';
@@ -75,14 +76,15 @@ const PRO = {
   prices: [{ interval: 'month' as const, amountMinor: 1900, currency: 'USD', checkoutUrl: CHECKOUT_URL }],
 };
 
-type HomeState = 'free' | 'pro' | 'selfHosted';
+type HomeState = 'free' | 'pro' | 'proChecksFull' | 'selfHosted';
 
 function plan(state: HomeState): AccountPlanResponseV1 {
-  const active = state === 'pro';
+  const active = state === 'pro' || state === 'proChecksFull';
+  const checksUsed = state === 'proChecksFull' ? 25 : 8;
   return {
     plan: active ? { id: 'always-on', name: 'Pro', via: 'account', source: 'polar', endsAt: null, renews: true,
       graceEndsAt: null, overdue: false } : null,
-    limits: active ? { ...ALWAYS_ON_LIMITS, managedServers: 3 } : BASE_LIMITS,
+    limits: active ? { ...ALWAYS_ON_LIMITS, managedServers: 3, serverMonitors: 25 } : BASE_LIMITS,
     usage: { pinnedSessions: 0, artifactStorageBytes: null },
     supporter: { active: false, since: null, number: null, recurringSince: null },
     supporterRing: false,
@@ -93,7 +95,7 @@ function plan(state: HomeState): AccountPlanResponseV1 {
         homeKind: 'cloud' as const, homeName: HOME,
         alwaysOn: { status: active ? 'active' as const : 'available' as const, monthlyPriceCents: 1900, currency: 'USD', planId: PRO.id },
         managedServers: { active: 0, included: 3, addOnUnits: 0, unitPriceCents: 400, enrolledMachines: [] },
-        serverMonitors: { active: 0, included: 25, addOnPackSize: 25 as const, addOnUnits: 0, packPriceCents: 500 },
+        serverMonitors: { active: checksUsed, included: 25, addOnPackSize: 25 as const, addOnUnits: 0, packPriceCents: 500 },
       } }),
     },
   };
@@ -161,7 +163,12 @@ async function mount(state: HomeState, placement: 'machine' | 'home', placementA
   Readonly<{ status?: number; body: unknown }>) {
   let current = detail(placement, 1);
   const placements: HomeMonitorPlacementSetInputV1[] = [];
+  const events: string[] = [];
   const scope = await account.restore({ machines: [observer], httpAnswers: {
+    [`POST ${ADD_ON_PATH}`]: { select: (input: unknown) => {
+      events.push(`addOn:${JSON.stringify(input)}`);
+      return { body: { ok: true, kind: 'updated', units: 1 } };
+    } },
     ['GET /v3/automations/' + id]: { select: () => ({ body: current.detail }) },
     '/v1/account/plan': { body: plan(state) },
     'GET /v3/automations': { select: () => ({ body: { automations: [current.summary], nextCursor: null } }) },
@@ -172,6 +179,7 @@ async function mount(state: HomeState, placement: 'machine' | 'home', placementA
     [`POST ${PLACEMENT_PATH}`]: { select: (input: unknown) => {
       const request = input as HomeMonitorPlacementSetInputV1;
       placements.push(request);
+      events.push(`placement:${request.placement}`);
       const answer = placementAnswer?.(request);
       if (answer) return answer;
       const next = request.placement === 'server' ? 'home' : 'machine';
@@ -199,8 +207,13 @@ async function mount(state: HomeState, placement: 'machine' | 'home', placementA
     && typeof node.props.onPress === 'function')[0];
   const notice = () => screen.root.findAll(node => node.props.testID === 'services.check.settings.placement.notice'
     && typeof node.props.title === 'string')[0]?.props.title as string | undefined;
+  const has = (testID: string) => screen.root.findAll(node => node.props.testID === testID).length > 0;
+  // The outermost node with that testID (a component and the host it renders both carry it).
+  const text = (testID: string) => (screen.root.findAll(node => node.props.testID === testID)[0]
+    ?.findAll(child => typeof child.children?.[0] === 'string').map(child => String(child.children[0])) ?? [])
+    .join(' ');
   await vi.waitFor(() => expect(choice()).toBeDefined());
-  return { screen, rerender, choice, choose, apply, notice, placements, scope };
+  return { screen, rerender, choice, choose, apply, notice, placements, events, has, text, scope };
 }
 
 describe('Check from: where a saved check runs (Always-On monitor placement)', () => {
@@ -335,6 +348,60 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       expect(view.apply()?.props.title).toBe(t('common.save'));
       await act(async () => view.apply()!.props.onPress());
       await vi.waitFor(() => expect(view.placements.map(request => request.placement)).toEqual(['server']));
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('Pro: says how many cloud checks are in use beside the Home', async () => {
+    const view = await mount('pro', 'machine');
+    try {
+      await view.choose('alwaysOn');
+      expect(view.text('services.check.settings.placement.usage')).toBe(t('alwaysOnLookAfter.cloudChecksUsed', { count: 8, capacity: 25 }));
+      expect(view.has('cloud-check-pack')).toBe(false);
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('Pro with every cloud check in use (web/desktop): the pack opens in the Home row and its press buys it, then places the check', async () => {
+    Platform.OS = 'web';
+    const view = await mount('proChecksFull', 'machine');
+    try {
+      await view.choose('alwaysOn');
+      expect(view.text('services.check.settings.placement.usage')).toBe(t('alwaysOnLookAfter.cloudChecksUsed', { count: 25, capacity: 25 }));
+      expect(view.text('cloud-check-pack')).toContain('+$5');
+      expect(view.apply()?.props.title).toBe(t('alwaysOnLookAfter.addChecks', { count: 25, price: '$5' }));
+      await act(async () => view.apply()!.props.onPress());
+      await vi.waitFor(() => expect(view.events).toEqual([
+        `addOn:${JSON.stringify({ addOn: 'serverMonitors', units: 1 })}`, 'placement:server']));
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it.each(['ios', 'android'] as const)('every cloud check in use on %s: the limit without a price and no press (App Store 3.1.1(a))', async (os) => {
+    Platform.OS = os;
+    const view = await mount('proChecksFull', 'machine');
+    try {
+      await view.choose('alwaysOn');
+      const pack = view.text('cloud-check-pack');
+      expect(pack).toContain('All 25 included checks are in use');
+      expect(pack).not.toContain('$');
+      expect(view.apply()).toBeUndefined();
+      expect(view.events).toEqual([]);
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it.each(['ios', 'android'] as const)('Free on %s: no "Start Always-On ($19/mo)" press, a plain line instead', async (os) => {
+    Platform.OS = os;
+    const view = await mount('free', 'machine');
+    try {
+      await view.choose('alwaysOn');
+      expect(view.apply()).toBeUndefined();
+      expect(view.notice()).toBe(t('alwaysOnLookAfter.needsAlwaysOn', { home: HOME }));
     } finally {
       await view.screen.unmount();
     }

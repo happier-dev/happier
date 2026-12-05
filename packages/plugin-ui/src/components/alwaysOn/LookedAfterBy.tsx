@@ -1,7 +1,8 @@
-import { useState, type ReactElement } from 'react';
+import { useState, type ReactElement, type ReactNode } from 'react';
 
 import { HappierMetadata } from '../../presentation/content/Foundation.js';
 import { HappierDecisionBlock } from '../../presentation/form/DecisionBlock.js';
+import { HappierRadioChoiceList, type HappierRadioChoiceOption } from '../../presentation/form/RadioChoiceList.js';
 import { Field } from '../Form.js';
 import { PluginUiIconGlyph, type IconName } from '../Icon.js';
 import { HAPPIER_FIELD_BOX_GEOMETRY } from '../../presentation/form/fieldBoxMetrics.js';
@@ -277,6 +278,69 @@ export function LookedAfterByField(
   );
 }
 
+export type LookedAfterByChoiceRowsProps = Readonly<{
+  offer: AlwaysOnOffer;
+  machines: readonly LookedAfterByMachine[];
+  canControlPower: boolean;
+  value: LookedAfterByChoice;
+  onChange: (choice: LookedAfterByChoice) => void;
+  alreadyLookedAfterByHome?: boolean;
+  /** What the Home's row opens in place once chosen: the token it keeps, what it costs. */
+  homeDetail?: ReactNode;
+  accessibilityLabel: string;
+  disabled?: boolean;
+  testID?: string;
+}>;
+
+/**
+ * "Who looks after it" on a page about the server (lab f-f5): the same caretakers and words as the field, as choice rows
+ * that stay visible. A row keeps only its quiet fact ("Uses 2 of 3"); what choosing the Home costs is said once, in the
+ * follow-up the chosen row opens, never as a price on the row.
+ */
+export function LookedAfterByChoiceRows(
+  props: LookedAfterByChoiceRowsProps,
+): ReactElement | null {
+  const theme = usePluginTheme();
+  const t = usePluginTranslation();
+  const unit = useAlwaysOnPriceUnit();
+  const options = resolveLookedAfterByOptions({
+    offer: props.offer,
+    machines: props.machines,
+    canControlPower: props.canControlPower,
+    unit,
+    t,
+    ...(props.alreadyLookedAfterByHome === undefined
+      ? {}
+      : { alreadyLookedAfterByHome: props.alreadyLookedAfterByHome }),
+  });
+  if (props.offer.kind === 'unavailable') return null;
+  const selectedId = lookedAfterByChoiceId(props.value);
+  const rows: HappierRadioChoiceOption<string>[] = options.map((option) => ({
+    id: option.id,
+    title: option.label,
+    description: option.description,
+    ...(option.fieldFact ? { trailing: option.fieldFact } : {}),
+    ...(option.choice.kind === 'home' && selectedId === option.id && props.homeDetail
+      ? { detail: props.homeDetail }
+      : {}),
+  }));
+  return (
+    <HappierRadioChoiceList
+      presentation="rows"
+      theme={theme}
+      options={rows}
+      value={selectedId}
+      onChange={(id) => {
+        const option = options.find((candidate) => candidate.id === id);
+        if (option) props.onChange(option.choice);
+      }}
+      accessibilityLabel={props.accessibilityLabel}
+      testIDPrefix={props.testID ?? 'looked-after-by'}
+      {...(props.disabled ? { disabled: true } : {})}
+    />
+  );
+}
+
 export type HomeTokenInformationProps = Readonly<{
   offer: AlwaysOnOffer;
   /** The provider whose token the Home keeps ("Hetzner"). */
@@ -334,12 +398,14 @@ export function HomeTokenInformation(
             glyph: glyph('run'),
             value: usedFor,
           },
-          // Deploying needs the Home to read the token, so it is honest that this one secret is the exception.
-          ...(props.purpose === 'deploy' ? [{
+          // The Home reads every token it keeps to act with it, so each one says it is the end-to-end exception.
+          {
             label: t(`${T}.readable`, 'this token'),
             glyph: glyph('locked'),
-            value: t(`${T}.readable.value`, '{home} can read it to deploy; it is not end-to-end encrypted', { home }),
-          }] : []),
+            value: props.purpose === 'deploy'
+              ? t(`${T}.readable.value`, '{home} can read it to deploy; it is not end-to-end encrypted', { home })
+              : t(`${T}.readable.act`, '{home} can read it to act for you; it is not end-to-end encrypted', { home }),
+          },
           {
             label: t(`${T}.sessions`, 'your sessions'),
             glyph: glyph('conversations'),

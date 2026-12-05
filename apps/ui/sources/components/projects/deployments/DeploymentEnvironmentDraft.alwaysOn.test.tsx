@@ -190,6 +190,25 @@ describe('Deploy Setup "Looked after by" (lab f-d3/f-d5)', () => {
     }
   });
 
+  it.each(['ios', 'android'] as const)('Free on %s: the primary never names a price, waits, and the Home row says what it needs (App Store 3.1.1(a))', async (os) => {
+    const previous = storage.getState();
+    const events: string[] = [];
+    const view = await openSetup('free', events);
+    Platform.OS = os;
+    try {
+      await act(async () => view.field()!.props.onSelect(lookedAfterByChoiceId({ kind: 'home' })));
+      await view.settle(() => expect(view.frame().primary.title).toBe(t('newApp.deploy.deploy')));
+      expect(view.frame().primary.disabled).toBe(true);
+      const notice = view.screen.root.findAll(node => node.props.testID === 'project-deployments.draft.lookedAfterBy.notice'
+        && typeof node.props.title === 'string')[0];
+      expect(notice?.props.title).toBe(t('alwaysOnLookAfter.needsAlwaysOn', { home: 'Fathom Cloud' }));
+      expect(events).toEqual([]);
+    } finally {
+      await view.unmount();
+      storage.setState(previous);
+    }
+  });
+
   it('Free: prices Pro, opens its checkout from the press and creates nothing until the plan is bought', async () => {
     const previous = storage.getState();
     Platform.OS = 'web';

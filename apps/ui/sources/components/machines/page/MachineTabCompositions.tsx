@@ -5,7 +5,10 @@ import { MachineServicesTab } from '@/components/machines/services/MachineServic
 import { SubjectTriggersSection } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 
+import { useMachinePowerProvider } from '@/components/settings/machines/managed/machinePowerProvider';
+
 import { MachineLookedAfterBySection } from './MachineLookedAfterBySection';
+import { MachinePageStateContext } from './machinePageContext';
 
 import {
   isMachinePageTabRoot,
@@ -34,13 +37,16 @@ export function MachineServicesHubTab(props: MachinePageTabBodyProps) {
     [props.machineId],
   );
   const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
+  // The page already reads this Machine's managed record: its provider says whether the Home can power it.
+  const managed = React.useContext(MachinePageStateContext)?.managedEnrolled ?? null;
+  const provider = useMachinePowerProvider(props.serverId, props.machineId, managed);
   return (
     <>
       <MachineServicesTab {...props} />
       {isMachinePageTabRoot(props.params) ? (
         <>
           <MachineLookedAfterBySection serverId={props.serverId} machineId={props.machineId} machineName={props.machineName}
-            online={props.online === true} accountScope={binding?.isCurrent() ? binding.scope : null} />
+            online={props.online === true} provider={provider} accountScope={binding?.isCurrent() ? binding.scope : null} />
           <MachineScheduledTab {...foldedBody(props, SCHEDULED_ROOT)} />
           <SubjectTriggersSection
             subject={triggerSubject}

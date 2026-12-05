@@ -1,6 +1,8 @@
 import * as React from 'react';
 import {
     ALWAYS_ON_OFFER_UNAVAILABLE,
+    HomeTokenInformation,
+    LookedAfterByChoiceRows,
     LookedAfterByField,
     ManagedServerBillingBlock,
     resolveAlwaysOnOffer,
@@ -16,7 +18,9 @@ import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/acco
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import type { MachinePowerProvider } from '@/components/settings/machines/managed/machinePowerProvider';
 import {
+    canBuyAlwaysOnHere,
     isMachineLookedAfterByHome,
     setMachineLookedAfterByHome,
     type AlwaysOnLookAfterOutcome,
@@ -43,21 +47,35 @@ export function useActiveHomeAlwaysOnOffer(serverId: string | null): AlwaysOnOff
         ? activeOffer : ALWAYS_ON_OFFER_UNAVAILABLE;
 }
 
-export type AlwaysOnLookAfterMachine = Readonly<{ id: string; name: string; online: boolean }>;
+export type AlwaysOnLookAfterMachine = Readonly<{
+    id: string;
+    name: string;
+    online: boolean;
+    /** The provider its managed record names; null for a Machine Happier did not create (watch-only). */
+    provider?: MachinePowerProvider | null;
+}>;
 
 export type AlwaysOnLookAfter = Readonly<{
-    /** The "Looked after by" field; null when this Home offers no Always-On. */
+    /** The caretaker choice (a field in a flow, choice rows on the Machine page); null when this Home offers no Always-On. */
     field: React.ReactElement | null;
+    /** Who looks after the Machine now (before any change); null when this Home offers no Always-On. */
+    current: Readonly<{ kind: 'home' | 'machine'; name: string }> | null;
+    /** How the Home keeps the provider's token, while the Home is the chosen caretaker of a provider's Machine. */
+    token: React.ReactElement | null;
     /** What choosing the Home costs (plan or one more server), below the field; null when it costs nothing. */
     billing: React.ReactElement | null;
-    /** The last press's typed outcome, said in place; null when there is nothing to say. */
+    /** The last press's typed outcome, or what a purchase this app cannot make needs; null when there is nothing to say. */
     notice: React.ReactElement | null;
     /** The choice differs from what the Home does now, so a press would change it. */
     changed: boolean;
+    /** The change needs a purchase this app cannot make here (App Store 3.1.1(a)): no press applies it. */
+    waitsForPurchase: boolean;
     /** The press names the charge it makes ("Add server (+$4/mo)"); null when it charges nothing. */
     chargeTitle: (withDeploy: boolean) => string | null;
     /** Applies the choice: true when it holds (or nothing needed doing), false when the press stopped. */
     apply: (scope: ServerAccountScope) => Promise<boolean>;
+    /** Back to what the Home does now. */
+    reset: () => void;
 }>;
 
 /** The Home's own refusals for a check it cannot run (as opposed to no room or no plan). */
@@ -97,6 +115,8 @@ export function useAlwaysOnLookAfter(params: Readonly<{
     machine: AlwaysOnLookAfterMachine | null;
     disabled?: boolean;
     testID: string;
+    /** `rows` on a page about the Machine (lab f-f5); a field in a flow (Deploy's Setup, f-d1). */
+    presentation?: 'field' | 'rows';
 }>): AlwaysOnLookAfter {
     const { testID } = params;
     // The plan read is the active Home's; another Home's Machine has no offer here rather than this Home's.
@@ -112,8 +132,14 @@ export function useAlwaysOnLookAfter(params: Readonly<{
         ? resolveManagedServerBilling({ offer, activeManagedServers: offer.kind === 'hosted' ? offer.activeManagedServers ?? 0 : 0 })
         : null;
     const home = offer.kind === 'unavailable' ? '' : offer.homeName;
-    const canControlPower = offer.kind === 'unavailable' ? false
-        : (offer.enrolledMachines ?? []).find(entry => entry.machineId === machineId)?.canControlPower ?? false;
+    // Once enrolled, the Home's own answer; before that, what the Machine's provider record allows.
+    const provider = machine?.provider ?? null;
+    const enrollment = offer.kind === 'unavailable' ? undefined
+        : (offer.enrolledMachines ?? []).find(entry => entry.machineId === machineId);
+    const canControlPower = offer.kind !== 'unavailable'
+        && (enrollment ? enrollment.canControlPower : provider?.canControlPower === true);
+    const purchase = billing?.kind === 'requiresAlwaysOn' ? 'plan' : billing?.kind === 'extraServer' ? 'addOn' : null;
+    const waitsForPurchase = purchase !== null && !canBuyAlwaysOnHere(offer, purchase);
 
     const onChange = React.useCallback((next: LookedAfterByChoice) => {
         if (machineId === null) return;
@@ -121,17 +147,23 @@ export function useAlwaysOnLookAfter(params: Readonly<{
         setChoice({ machineId, home: next.kind === 'home' });
     }, [machineId]);
 
+    const reset = React.useCallback(() => {
+        setOutcome(null);
+        setChoice(null);
+    }, []);
+
     const apply = React.useCallback(async (scope: ServerAccountScope) => {
         if (machineId === null || !changed) return true;
+        if (waitsForPurchase) return false;
         const result: AlwaysOnLookAfterOutcome = await setMachineLookedAfterByHome({ scope, offer, machineId, enabled: byHome })
             .catch(() => ({ kind: 'refused', code: null }));
         const line = alwaysOnOutcomeLine(result, home);
         setOutcome(line ? { machineId, line } : null);
         return result.kind === 'done';
-    }, [machineId, changed, offer, byHome, home]);
+    }, [machineId, changed, waitsForPurchase, offer, byHome, home]);
 
     const chargeTitle = React.useCallback((withDeploy: boolean) => {
-        if (!billing || billing.kind === 'none') return null;
+        if (!billing || billing.kind === 'none' || waitsForPurchase) return null;
         if (billing.kind === 'requiresAlwaysOn') {
             const price = billing.price?.amount;
             if (withDeploy) return price ? t('alwaysOnLookAfter.startAndDeploy', { price }) : t('alwaysOnLookAfter.startAndDeployNoPrice');
@@ -140,23 +172,44 @@ export function useAlwaysOnLookAfter(params: Readonly<{
         const price = billing.addOnPrice?.amount;
         if (withDeploy) return price ? t('alwaysOnLookAfter.addServerAndDeploy', { price }) : t('alwaysOnLookAfter.addServerAndDeployNoPrice');
         return price ? t('alwaysOnLookAfter.addServer', { price }) : t('alwaysOnLookAfter.addServerNoPrice');
-    }, [billing]);
+    }, [billing, waitsForPurchase]);
 
     const value: LookedAfterByChoice = byHome || machineId === null ? { kind: 'home' } : { kind: 'machine', machineId };
-    const machines = React.useMemo(() => machine ? [machine] : [], [machine]);
-    const field = offer.kind === 'unavailable' || machine === null ? null : (
+    const machines = React.useMemo(() => machine ? [{ id: machine.id, name: machine.name, online: machine.online }] : [], [machine]);
+    const token = offer.kind === 'unavailable' || machine === null || !byHome || !provider ? null : (
+        <CorePluginUiPresentationScope>
+            <HomeTokenInformation testID={`${testID}.token`} offer={offer} providerName={provider.name} purpose="server"
+                machineName={machine.name} canControlPower={canControlPower} />
+        </CorePluginUiPresentationScope>
+    );
+    // A purchase this app cannot make shows no price: the notice says what the Home needs instead.
+    const billingBlock = billing && billing.kind !== 'none' && offer.kind === 'hosted' && !waitsForPurchase ? (
+        <CorePluginUiPresentationScope>
+            <ManagedServerBillingBlock offer={offer} locale={getPreferredLanguage()} testID={`${testID}.billing`} />
+        </CorePluginUiPresentationScope>
+    ) : null;
+    const field = offer.kind === 'unavailable' || machine === null ? null : params.presentation === 'rows' ? (
+        <CorePluginUiPresentationScope>
+            <LookedAfterByChoiceRows testID={`${testID}.lookedAfterBy`} offer={offer} machines={machines} canControlPower={canControlPower}
+                alreadyLookedAfterByHome={enrolled} value={value} onChange={onChange} disabled={params.disabled === true}
+                accessibilityLabel={t('alwaysOnLookAfter.whoLooksAfterIt')}
+                homeDetail={token || billingBlock ? <>{token}{billingBlock}</> : null} />
+        </CorePluginUiPresentationScope>
+    ) : (
         <CorePluginUiPresentationScope>
             <LookedAfterByField testID={`${testID}.lookedAfterBy`} offer={offer} machines={machines} canControlPower={canControlPower}
                 alreadyLookedAfterByHome={enrolled} value={value} onChange={onChange} disabled={params.disabled === true} />
         </CorePluginUiPresentationScope>
     );
-    const billingBlock = billing && billing.kind !== 'none' && offer.kind === 'hosted' ? (
-        <CorePluginUiPresentationScope>
-            <ManagedServerBillingBlock offer={offer} locale={getPreferredLanguage()} testID={`${testID}.billing`} />
-        </CorePluginUiPresentationScope>
-    ) : null;
-    const notice = outcome && outcome.machineId === machineId
-        ? <SurfaceStateCard testID={`${testID}.lookedAfterBy.notice`} kind="unavailable" size="line" title={outcome.line} />
+    // What a purchase this app cannot make needs, said plainly in place of a press (App Store 3.1.1(a)).
+    const line = outcome && outcome.machineId === machineId ? outcome.line
+        : waitsForPurchase ? t(purchase === 'plan' ? 'alwaysOnLookAfter.needsAlwaysOn' : 'alwaysOnLookAfter.needsServerRoom', { home })
+            : null;
+    const notice = line
+        ? <SurfaceStateCard testID={`${testID}.lookedAfterBy.notice`} kind="unavailable" size="line" title={line} />
         : null;
-    return { field, billing: billingBlock, notice, changed, chargeTitle, apply };
+    const current = offer.kind === 'unavailable' || machine === null ? null
+        : enrolled ? { kind: 'home' as const, name: home } : { kind: 'machine' as const, name: machine.name };
+    return { field, current, token: params.presentation === 'rows' ? null : token,
+        billing: params.presentation === 'rows' ? null : billingBlock, notice, changed, waitsForPurchase, chargeTitle, apply, reset };
 }

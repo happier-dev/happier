@@ -46,12 +46,14 @@ export type AlwaysOnOffer =
       extraServerPrice: AlwaysOnPrice | null;
       /** Managed servers bought on top of the plan's included ones; an add-on change sets this total. */
       managedServerAddOnUnits: number;
-      /** Standalone Home checks in use, or null when the Home does not report it. */
-      activeServerMonitors: number | null;
-      /** Purchased packs on top of the included checks. An add-on change sets this total. */
-      serverMonitorAddOnUnits: number;
       /** One pack of cloud checks per month, from the Home's add-on config; null when not sold. */
       checkPack: Readonly<{ checks: number; price: AlwaysOnPrice }> | null;
+      /** Cloud checks the Home runs for this Account now; null when the Home does not report it. */
+      activeServerMonitors: number | null;
+      /** Cloud checks this Account may run: the plan's plus every pack bought; 0 while Always-On is for sale. */
+      serverMonitorCapacity: number;
+      /** Packs of cloud checks bought on top of the plan; an add-on change sets this total. */
+      serverMonitorAddOnUnits: number;
       /** The plan's other advantages, from its limits; a fact the plan does not set is left out. */
       voiceMinutesPerMonth: number | null;
       machines: number | null;
@@ -174,6 +176,10 @@ export function resolveAlwaysOnOffer(
     extraServerPrice: minorPrice(homeOffer?.managedServers.unitPriceCents, currency, input.locale),
     managedServerAddOnUnits: homeOffer?.managedServers.addOnUnits ?? 0,
     activeServerMonitors: homeOffer?.serverMonitors.active ?? null,
+    serverMonitorCapacity: active
+      ? plan.limits.serverMonitors ?? includedServerMonitors
+        + (homeOffer?.serverMonitors.addOnUnits ?? 0) * (homeOffer?.serverMonitors.addOnPackSize ?? 0)
+      : 0,
     serverMonitorAddOnUnits: homeOffer?.serverMonitors.addOnUnits ?? 0,
     checkPack: (() => {
       const packPrice = minorPrice(homeOffer?.serverMonitors.packPriceCents, currency, input.locale);
@@ -230,4 +236,14 @@ export function resolveManagedServerBilling(
     nextOrdinal: input.activeManagedServers + 1,
     addOnPrice: input.extraServerPrice === undefined ? offer.extraServerPrice : input.extraServerPrice,
   };
+}
+
+/** How many cloud checks an Account with Always-On runs, out of how many, and whether one more needs a pack. */
+export type CloudCheckUsage = Readonly<{ used: number; capacity: number; full: boolean }>;
+
+/** Null unless Always-On is active on a hosted Home that reports its count (nothing is counted while it is for sale). */
+export function resolveCloudCheckUsage(offer: AlwaysOnOffer): CloudCheckUsage | null {
+  if (offer.kind !== 'hosted' || offer.status !== 'active' || offer.activeServerMonitors === null) return null;
+  const used = offer.activeServerMonitors;
+  return { used, capacity: offer.serverMonitorCapacity, full: used >= offer.serverMonitorCapacity };
 }

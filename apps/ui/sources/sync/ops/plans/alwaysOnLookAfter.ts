@@ -8,12 +8,12 @@ import {
     HomeMonitorPlacementSetResultV1Schema,
 } from '@happier-dev/protocol/automations/automationApiV3';
 import { AlwaysOnAddOnSetResultV1Schema, AlwaysOnServerEnrollmentSetResultV1Schema, type AlwaysOnAddOnV1 } from '@happier-dev/protocol/plans/accountPlanV1';
-import { resolveManagedServerBilling, type AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
+import { resolveCloudCheckUsage, resolveManagedServerBilling, type AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { HealthCheckMonitorPlacementEditSeed } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
 import { getAccountPlanEntry, refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
-import { openPlanCheckout, supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
+import { canPurchasePlanHere, openPlanCheckout, supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { isTeamActionApprovalPendingError, runTeamAction, type HomeDomainFailure } from '@/sync/ops/teams/teamActionClient';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 
@@ -52,10 +52,25 @@ export function isMachineLookedAfterByHome(offer: AlwaysOnOffer, machineId: stri
     return offer.kind !== 'unavailable' && (offer.enrolledMachines ?? []).some(entry => entry.machineId === machineId);
 }
 
+function alwaysOnPlanDefinition(offer: AlwaysOnOffer) {
+    return offer.kind === 'hosted' && offer.planId !== null
+        ? getAccountPlanEntry().data?.offers?.plans.find(entry => entry.id === offer.planId) : undefined;
+}
+
+/**
+ * Whether the purchase an Always-On change needs can be made in this app, by the purchase owner's rule: the plan where
+ * its checkout opens (the store on a phone when the Home lists one), an add-on only where a hosted checkout opens. The
+ * surfaces show a priced press only where this holds (App Store 3.1.1(a)).
+ */
+export function canBuyAlwaysOnHere(offer: AlwaysOnOffer, purchase: 'plan' | 'addOn'): boolean {
+    if (purchase === 'addOn') return supportsHostedCheckout();
+    const definition = alwaysOnPlanDefinition(offer);
+    return definition !== undefined && canPurchasePlanHere(definition, 'month');
+}
+
 /** The plan's own checkout, through the purchase owner Plans & Supporter uses. */
 async function openAlwaysOnPlanCheckout(scope: ServerAccountScope, offer: AlwaysOnOffer): Promise<AlwaysOnLookAfterOutcome> {
-    const definition = offer.kind === 'hosted' && offer.planId !== null
-        ? getAccountPlanEntry().data?.offers?.plans.find(entry => entry.id === offer.planId) : undefined;
+    const definition = alwaysOnPlanDefinition(offer);
     if (!definition) return refused(null);
     const opened = await openPlanCheckout({ plan: definition, interval: 'month', accountId: scope.accountId });
     return opened === 'opened' ? CHECKOUT : opened === 'unavailable' ? CHECKOUT_UNAVAILABLE : refused(null);
@@ -153,6 +168,11 @@ export async function setHealthCheckMonitorPlacement(params: Readonly<{
         if (!input) return refused(null);
     }
     try {
+        // Every cloud check in use: one more pack first, as the press named it.
+        if (input.placement === 'server' && resolveCloudCheckUsage(offer)?.full) {
+            const added = await buyServerMonitorPack({ scope, offer });
+            if (added.kind !== 'done') return added;
+        }
         const placed = await runTeamAction({ scope, actionId: HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, approval: 'surface_confirmed',
             input, outputSchema: HomeMonitorPlacementSetResultV1Schema });
         return placed.kind === 'succeeded' ? DONE : refused(placed.failure);

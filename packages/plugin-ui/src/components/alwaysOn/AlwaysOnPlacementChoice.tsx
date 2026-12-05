@@ -1,89 +1,26 @@
 import type { ReactElement, ReactNode } from 'react';
 
-import {
-  HappierMetadata,
-  type HappierMetadataEntry,
-} from '../../presentation/content/Foundation.js';
+import { HappierMetadata } from '../../presentation/content/Foundation.js';
 import {
   HappierRadioChoiceList,
   type HappierRadioChoiceOption,
 } from '../../presentation/form/RadioChoiceList.js';
 import { Icon } from '../Icon.js';
-import { LeaderGlyph } from './LeaderGlyph.js';
 import {
   usePluginTheme,
   usePluginTranslation,
-  type PluginTranslate,
 } from '../PluginUiProvider.js';
 import type { AlwaysOnOffer } from './alwaysOnOffer.js';
+import { alwaysOnPlanAdvantages, type AlwaysOnFocus } from './alwaysOnPlanAdvantages.js';
 
 /** Where something that must stay online runs: one of the person's machines, or Always-On on their Home. */
 export type AlwaysOnPlacement = 'machine' | 'alwaysOn';
-
-/** Which perk leads the Always-On list: the one the surface is about. */
-export type AlwaysOnFocus = 'channels' | 'monitoring' | 'deployments';
 
 const K = 'happier.plugin-ui.alwaysOn';
 
 /** The quiet unit after every Always-On price. Monthly only (plan r3). */
 export function useAlwaysOnPriceUnit(): string {
   return usePluginTranslation()(`${K}.perMonth`, '/mo');
-}
-
-/**
- * What Always-On includes, as plan facts (dotted leaders). The price is never repeated here: it shows once, on the
- * choice row or the block's title line.
- */
-export function alwaysOnPerkEntries(
-  offer: Extract<AlwaysOnOffer, { kind: 'hosted' }>,
-  t: PluginTranslate,
-  options: Readonly<{ focus?: AlwaysOnFocus; compact?: boolean }> = {},
-): HappierMetadataEntry[] {
-  const entries: HappierMetadataEntry[] = [
-    {
-      label: t(`${K}.perk.channels`, 'channels'),
-      value: options.compact
-        ? t(`${K}.perk.channels.valueShort`, 'always listening')
-        : t(`${K}.perk.channels.value`, 'listen around the clock'),
-      glyph: <LeaderGlyph name="conversations" />,
-      ...(options.focus === 'channels' ? { tone: 'neutral' as const } : {}),
-    },
-  ];
-  if (offer.includedServerMonitors > 0) {
-    entries.push({
-      label: t(`${K}.perk.checks`, 'cloud checks'),
-      value: t(`${K}.perk.included`, '{count} included', {
-        count: offer.includedServerMonitors,
-      }),
-      glyph: <LeaderGlyph name="pulse" />,
-    });
-  }
-  if (offer.includedManagedServers > 0) {
-    entries.push({
-      label: t(`${K}.perk.servers`, 'managed servers'),
-      value: t(`${K}.perk.included`, '{count} included', {
-        count: offer.includedManagedServers,
-      }),
-      glyph: <LeaderGlyph name="database" />,
-    });
-  }
-  entries.push(
-    {
-      label: t(`${K}.perk.deploys`, 'platform deploys'),
-      value: options.compact
-        ? t(`${K}.perk.deploys.valueShort`, 'no machine')
-        : t(`${K}.perk.deploys.value`, 'no machine needed'),
-      glyph: <LeaderGlyph name="rocket" />,
-    },
-    {
-      label: options.compact
-        ? t(`${K}.perk.machines.short`, 'machines')
-        : t(`${K}.perk.machines`, 'machines & sandboxes'),
-      value: t(`${K}.perk.machines.value`, 'Free · Unlimited'),
-      glyph: <LeaderGlyph name="desktop" />,
-    },
-  );
-  return entries;
 }
 
 export type AlwaysOnPlacementChoiceProps = Readonly<{
@@ -129,7 +66,7 @@ export function AlwaysOnPlacementChoice(
       <HappierMetadata
         presentation="leaders"
         theme={theme}
-        entries={alwaysOnPerkEntries(hosted, t, {
+        entries={alwaysOnPlanAdvantages(hosted, t, {
           focus: props.focus,
           ...(props.compact ? { compact: true } : {}),
         })}
