@@ -19,9 +19,10 @@ import { deploymentStepWorkStatus } from './deploymentPresentation';
  */
 const CONTENT_TRACK_MIN_WIDTH_PX = 112;
 
-/** Every step time, live or settled, in one tabular m:ss ("0:04", "0:41", "1:02"), so a strip never mixes "6s" with "0:11". */
+/** Every step time uses seconds below a minute, then m:ss (UI SYSTEM ORCH, 2026-12-05). */
 export function formatActiveStepElapsed(ms: number): string {
   const totalSeconds = Math.floor(Math.max(0, ms) / 1000);
+  if (totalSeconds < 60) return `${totalSeconds}s`;
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   return `${minutes}:${String(seconds).padStart(2, '0')}`;

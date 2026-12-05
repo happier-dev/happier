@@ -76,21 +76,23 @@ describe('DeploymentStepStrip on a phone (R8 D3)', () => {
       const syncTexts = screen.findByTestId('strip.sync')!
         .findAll((node) => typeof node.props?.children === 'string')
         .map((node) => node.props.children as string);
-      expect(syncTexts).toContain('0:04');
-      // Active running step renders m:ss ("0:52") under its label (Fix 4).
+      expect(syncTexts).toContain('4s');
+      // Running and settled steps share the same duration format.
       const buildTexts = screen.findByTestId('strip.build')!
         .findAll((node) => typeof node.props?.children === 'string')
         .map((node) => node.props.children as string);
-      expect(buildTexts).toContain('0:52');
+      expect(buildTexts).toContain('52s');
     } finally {
       await screen.unmount();
     }
   });
 
-  it('says every step time in one tabular m:ss format, so a strip never mixes "6s" with "0:11" (UI SYSTEM ORCH F7)', async () => {
-    expect(formatActiveStepElapsed(4_000)).toBe('0:04');
-    expect(formatActiveStepElapsed(41_000)).toBe('0:41');
-    expect(formatActiveStepElapsed(62_000)).toBe('1:02');
+  it('uses seconds below a minute and m:ss from one minute (UI SYSTEM ORCH 2026-12-05)', async () => {
+    expect(formatActiveStepElapsed(4_000)).toBe('4s');
+    expect(formatActiveStepElapsed(41_000)).toBe('41s');
+    expect(formatActiveStepElapsed(59_999)).toBe('59s');
+    expect(formatActiveStepElapsed(60_000)).toBe('1:00');
+    expect(formatActiveStepElapsed(65_000)).toBe('1:05');
     const steps: readonly DeploymentStepV1[] = [
       { id: 'sync', label: 'Sync', state: 'succeeded', durationMs: 4_000 },
       { id: 'build', label: 'Build', state: 'failed', durationMs: 45_000 },
@@ -101,10 +103,10 @@ describe('DeploymentStepStrip on a phone (R8 D3)', () => {
       <DeploymentStepStrip variant="full" steps={steps} testID="strip" />,
     );
     try {
-      expect(screen.findByTestId('strip.sync.duration')?.props.children).toBe('0:04');
-      expect(screen.findByTestId('strip.build.duration')?.props.children).toBe('0:45');
-      expect(screen.findByTestId('strip.cancel.duration')?.props.children).toBe('0:58');
-      expect(screen.findByTestId('strip.run.duration')?.props.children).toBe('0:41');
+      expect(screen.findByTestId('strip.sync.duration')?.props.children).toBe('4s');
+      expect(screen.findByTestId('strip.build.duration')?.props.children).toBe('45s');
+      expect(screen.findByTestId('strip.cancel.duration')?.props.children).toBe('58s');
+      expect(screen.findByTestId('strip.run.duration')?.props.children).toBe('41s');
       // Cancelled step label has no line-through decoration (Fix 7).
       const cancelLabel = screen.findByTestId('strip.cancel')!
         .findAll((node) => node.props?.children === 'Cancel')[0];
@@ -146,7 +148,7 @@ describe('DeploymentStepStrip dots (a run surface on a phone, machine-pick-1204 
     try {
       for (const step of steps) expect(screen.findByTestId(`strip.${step.id}.dot`)).not.toBeNull();
       const caption = texts(screen.findByTestId('strip.caption')!).join('');
-      expect(caption).toBe('Install Happier · 0:09');
+      expect(caption).toBe('Install Happier · 9s');
       // The other steps are dots only: no other name is drawn.
       expect(texts(screen.findByTestId('strip')!).filter((text) => steps.some((step) => step.label === text))).toEqual([]);
     } finally {
@@ -161,7 +163,7 @@ describe('DeploymentStepStrip dots (a run surface on a phone, machine-pick-1204 
     ];
     const screen = await renderScreen(<DeploymentStepStrip variant="dots" steps={steps} testID="strip" />);
     try {
-      expect(texts(screen.findByTestId('strip.caption')!).join('')).toBe('Create machine · 0:04');
+      expect(texts(screen.findByTestId('strip.caption')!).join('')).toBe('Create machine · 4s');
       expect(screen.findByTestId('strip.create.dot')?.props.accessibilityLabel).toContain('Create machine');
     } finally {
       await screen.unmount();
