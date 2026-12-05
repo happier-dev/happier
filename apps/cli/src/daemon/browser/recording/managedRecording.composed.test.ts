@@ -25,19 +25,11 @@ import { createBrowserRecordingDaemonRuntime } from './runtime';
 import { resolveBrowserRecordingStartContext } from './startContext';
 import { resolveFfmpegStaticBinaryPath } from '../../runtime/ffmpegStatic';
 
-const capabilityProbe = vi.hoisted(() => ({ binary: '' }));
-// Only the executable capability process is replaced for the named fixture binary.
+import { mp4HeaderFixture, writeH264EncoderProbeFixture } from '@/daemon/recording/h264Encoder.testkit';
+
 vi.mock('node:child_process', async importOriginal => {
-    const actual = await importOriginal<typeof import('node:child_process')>();
-    return { ...actual, execFile: ((...args: unknown[]) => {
-        if (args[0] === capabilityProbe.binary) {
-            const callback = args.at(-1);
-            if (typeof callback !== 'function') throw new Error('Expected encoder capability callback');
-            callback(null, ' V..... libx264 H.264 encoder\n', '');
-            return new actual.ChildProcess();
-        }
-        return Reflect.apply(actual.execFile, undefined, args);
-    }) as typeof actual.execFile };
+  const { stubH264EncoderProbe } = await import('@/daemon/recording/h264Encoder.testkit');
+  return stubH264EncoderProbe(await importOriginal<typeof import('node:child_process')>());
 });
 
 const runFfmpeg = promisify(execFile);
@@ -50,7 +42,7 @@ const { parseSessionMediaMessageMeta } = await import(new URL(
     '../../../../../ui/sources/sync/domains/session/media/sessionMediaMessageMeta.ts', import.meta.url,
 ).href);
 
-afterEach(() => { capabilityProbe.binary = ''; vi.restoreAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); });
 
 // Only process creation and the CDP/network transports are replaced. The real Writable
 // applies backpressure; the real recording owners persist and read the resulting file.
@@ -58,6 +50,8 @@ async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean
     encoderAvailable?: () => Promise<boolean>; realEncoder?: boolean; capableEncoder?: string; encodedBytes?: number;
     nativeViewCapture?: boolean; beforeCaptureStop?: () => Promise<void>; beforeCommitAttachment?: () => Promise<void> } = {}) {
     const directory = await mkdtemp(join(tmpdir(), 'happier-managed-recording-'));
+    const binary = options.realEncoder || options.missingEncoder ? null
+        : options.capableEncoder ?? await writeH264EncoderProbeFixture(directory);
     const attachments: Record<string, unknown>[] = [];
     let now = 1_000;
     const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
@@ -99,7 +93,7 @@ async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean
         } } : {}),
         streamFrameEncoderFactory: createFfmpegBrowserRecordingStreamFrameEncoderFactory({ workingDirectory: directory,
             ...(options.realEncoder ? {} : {
-            resolveFfmpegBinaryPath: async () => options.missingEncoder ? null : options.capableEncoder ?? '/fixture/ffmpeg',
+            resolveFfmpegBinaryPath: async () => binary,
             spawnFfmpeg: (_binary: string, args: readonly string[]) => {
                 const child = new EventEmitter();
                 const chunks: Buffer[] = [];
@@ -109,8 +103,8 @@ async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean
                     write: (chunk, _encoding, callback) => { chunks.push(Buffer.from(chunk.subarray(0, 4))); setImmediate(callback); },
                     final: callback => { void (async () => {
                         const bytes = options.encodedBytes === undefined
-                            ? Buffer.concat([options.capableEncoder ? Buffer.from('000000186674797069736f6d0000020069736f6d6d703432', 'hex') : Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), ...chunks])
-                            : Buffer.concat([Buffer.from([0x1a, 0x45, 0xdf, 0xa3]), Buffer.alloc(options.encodedBytes - 4, 1)]);
+                            ? Buffer.concat([mp4HeaderFixture, ...chunks])
+                            : Buffer.concat([mp4HeaderFixture, Buffer.alloc(options.encodedBytes - mp4HeaderFixture.length, 1)]);
                         encoded.push(bytes);
                         await writeFile(args.at(-1)!, bytes);
                         callback();
@@ -125,7 +119,7 @@ async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean
         resolveStartContext: async input => {
             const context = resolveBrowserRecordingStartContext({ hasLiveStreamCaptureRegistry: false,
                 hasNativeViewCapture: options.nativeViewCapture === true, hasCdpScreencast: true,
-                frameMimeType: options.capableEncoder ? (await resolveRecordingOutputFormat(options.capableEncoder)).mimeType : undefined,
+                frameMimeType: 'video/mp4',
                 hasFrameEncoder: await (options.encoderAvailable?.() ?? Promise.resolve(true)) })(input);
             return context;
         },
@@ -164,7 +158,7 @@ async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean
 
 const start = { browserSessionId: 'session', viewId: 'view', profileId: 'profile', targetKind: 'externalUrl',
     adapterKind: 'chromiumSidecar', renderEngineKind: 'streamedSurface', captureKind: 'cdpScreencast', fidelity: 'cdp',
-    navigationGeneration: 0, mimeType: 'video/webm', retentionClass: 'preSend', recordingId: 'browser_recording_view_0_1000',
+    navigationGeneration: 0, mimeType: 'video/mp4', retentionClass: 'preSend', recordingId: 'browser_recording_view_0_1000',
     mediaTarget: { sessionId: 'session', messageLocalId: 'recording' } } as const;
 
 async function startRecording(runtime: Awaited<ReturnType<typeof setup>>) {
@@ -177,9 +171,7 @@ async function startRecording(runtime: Awaited<ReturnType<typeof setup>>) {
 describe('managed recording Action → private daemon IPC → capture → Session media', () => {
     it.each([false, true])('carries MP4 through Agent Start and settles abrupt=%s before Session-media success', async encoderAbrupt => {
         const binaryDirectory = await mkdtemp(join(tmpdir(), 'happier-h264-capability-'));
-        const binary = join(binaryDirectory, 'managed-encoder');
-        await writeFile(binary, 'encoder identity');
-        capabilityProbe.binary = binary;
+        const binary = await writeH264EncoderProbeFixture(binaryDirectory);
         const format = await resolveRecordingOutputFormat(binary);
         expect(resolveBrowserRecordingStartContext({ hasLiveStreamCaptureRegistry: false, hasNativeViewCapture: false,
             hasCdpScreencast: true, hasFrameEncoder: true, frameMimeType: format.mimeType })(start).recordingCapabilities.supportedMimeTypes)
@@ -281,7 +273,7 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
                 expect.objectContaining({ browserRecording: { outcomeReason } }),
             ]);
             const stored = recordingResult(stopped);
-            expect(runtime.encoded[0]?.subarray(4)).toEqual(Buffer.alloc(48, 1));
+            expect(runtime.encoded[0]?.subarray(mp4HeaderFixture.length)).toEqual(Buffer.alloc(48, 1));
             expect(await runtime.readAttachedMedia(stored.mediaRef.mediaId)).toEqual(runtime.encoded[0]);
             expect(await runtime.execute('browser.recording.start', { ...start, recordingId: 'held_recording' }))
                 .toMatchObject({ ok: true, result: { status: 'unavailable', reason: { code: 'browser_recording_policy_denied' } } });
@@ -308,7 +300,7 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
             expect(parseSessionMediaMessageMeta(runtime.attachments[0]?.happier)?.inlineMedia).toEqual([
                 expect.objectContaining({ browserRecording: { outcomeReason: 'policy_revoked' } }),
             ]);
-            expect(runtime.encoded[0]?.subarray(4)).toEqual(Buffer.alloc(48, 1));
+            expect(runtime.encoded[0]?.subarray(mp4HeaderFixture.length)).toEqual(Buffer.alloc(48, 1));
             expect(await runtime.readAttachedMedia(stored.mediaRef.mediaId)).toEqual(runtime.encoded[0]);
             expect(await runtime.execute('browser.recording.status', { recordingId })).toMatchObject({ ok: true,
                 result: { status: 'finalized', outcomeReason: 'policy_revoked', mediaRef: stored.mediaRef } });
@@ -354,7 +346,7 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
         } finally { await runtime.dispose(); }
     });
 
-    it.each(['faster', 'sparser'] as const)('stores a real WebM on the capture clock when frames arrive %s than declared FPS', async cadence => {
+    it.each(['faster', 'sparser'] as const)('stores a real H.264 MP4 on the capture clock when frames arrive %s than declared FPS', async cadence => {
         const binary = await resolveFfmpegStaticBinaryPath();
         if (!binary) throw new Error('A usable packaged ffmpeg is required for the container timing contract.');
         const { stdout: jpeg } = await runFfmpeg(binary, ['-hide_banner', '-loglevel', 'error',
@@ -370,11 +362,12 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
             }
             runtime.setNow(3_057);
             const stopped = recordingResult(await runtime.execute('browser.recording.stop', { recordingId, navigationGenerationEnd: 0 }));
-            const path = join(runtime.directory, '.happier', 'uploads', 'artifacts', 'session', 'recording',
-                `${stopped.mediaRef.mediaId.slice(0, 12)}-browser-recording-${recordingId}.webm`);
+            const path = join(runtime.directory, 'attached-recording.mp4');
+            await writeFile(path, await runtime.readAttachedMedia(stopped.mediaRef.mediaId));
             const { stderr } = await runFfmpeg(binary, ['-hide_banner', '-i', path, '-f', 'null', '-']);
+            expect(stderr).toMatch(/Video: h264\b/u);
             const duration = /Duration: (\d+):(\d+):([\d.]+)/u.exec(stderr);
-            if (!duration) throw new Error('Stored WebM did not expose a container duration.');
+            if (!duration) throw new Error('Stored MP4 did not expose a container duration.');
             const containerMs = (Number(duration[1]) * 3_600 + Number(duration[2]) * 60 + Number(duration[3])) * 1_000;
             expect(stopped.durationMs).toBe(2_057);
             expect(Math.abs(containerMs - stopped.durationMs)).toBeLessThanOrEqual(1_000 / 12);
@@ -419,7 +412,7 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
                 frameCount: 2, mediaRef: { refKind: 'sessionMedia', mediaKind: 'video' },
             } } });
             const stored = recordingResult(stopped);
-            expect(runtime.encoded[0]?.subarray(4)).toEqual(Buffer.concat([Buffer.alloc(24, 1), Buffer.alloc(24, 2)]));
+            expect(runtime.encoded[0]?.subarray(mp4HeaderFixture.length)).toEqual(Buffer.concat([Buffer.alloc(24, 1), Buffer.alloc(24, 2)]));
             expect(await runtime.readAttachedMedia(stored.mediaRef.mediaId)).toEqual(runtime.encoded[0]);
             expect(await runtime.execute('browser.recording.status', { recordingId })).toMatchObject({ ok: true, result: stored });
             expect(await runtime.execute('browser.recording.listForView', { browserSessionId: 'session', viewId: 'view' })).toMatchObject({ ok: true, result: [stored] });

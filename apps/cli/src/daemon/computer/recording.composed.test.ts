@@ -14,27 +14,18 @@ import { createDaemonRuntimeActionExecutor } from '../runtimeActionExecutor';
 import { createFfmpegBrowserRecordingStreamFrameEncoderFactory } from '../recording/ffmpegStreamEncoder';
 import { combineRecordingStorageOwners } from '../recording/service';
 
-const capabilityProbe = vi.hoisted(() => ({ binary: '' }));
-// Only the executable capability process is replaced for the named fixture binary.
+import { mp4HeaderFixture, writeH264EncoderProbeFixture } from '@/daemon/recording/h264Encoder.testkit';
+
 vi.mock('node:child_process', async importOriginal => {
-    const actual = await importOriginal<typeof import('node:child_process')>();
-    return { ...actual, execFile: ((...args: unknown[]) => {
-        if (args[0] === capabilityProbe.binary) {
-            const callback = args.at(-1);
-            if (typeof callback !== 'function') throw new Error('Expected encoder capability callback');
-            callback(null, ' V..... libx264 H.264 encoder\n', '');
-            return new actual.ChildProcess();
-        }
-        return Reflect.apply(actual.execFile, undefined, args);
-    }) as typeof actual.execFile };
+  const { stubH264EncoderProbe } = await import('@/daemon/recording/h264Encoder.testkit');
+  return stubH264EncoderProbe(await importOriginal<typeof import('node:child_process')>());
 });
 
-afterEach(() => { capabilityProbe.binary = ''; vi.restoreAllMocks(); });
+afterEach(() => { vi.restoreAllMocks(); });
 
-async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'h264' | 'stop-failed' = 'available') {
+async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'stop-failed' = 'available') {
   const directory = await mkdtemp(join(tmpdir(), 'happier-computer-recording-'));
-  const binary = join(directory, 'managed-encoder');
-  if (encoder === 'h264') { await writeFile(binary, 'identity'); capabilityProbe.binary = binary; }
+  const binary = encoder === 'unavailable' ? null : await writeH264EncoderProbeFixture(directory);
   const registry = createMachineLiveStreamCaptureRegistry();
   const source = createComputerCaptureSource({ sessionId: 'session', target, executablePath: '/managed/cua-driver' });
   registry.register({ sourceId: source.sourceId, streamFamily: 'screen', computer: source, adapter: source.adapter,
@@ -47,12 +38,12 @@ async function setup(encoder: 'available' | 'unavailable' | 'failed' | 'h264' | 
   let encodedFrames = 0;
   // Only the encoder process is replaced; real stream capture, lifecycle, file persistence and Action dispatch run.
   const encoderFactory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({ workingDirectory: directory,
-    resolveFfmpegBinaryPath: async () => encoder === 'unavailable' ? null : encoder === 'h264' ? binary : '/fixture/ffmpeg',
+    resolveFfmpegBinaryPath: async () => binary,
     spawnFfmpeg: (_binary, args) => {
       expect(args).toContain('image2pipe');
       const child = new EventEmitter();
       const stdin = new Writable({ write(_chunk, _encoding, callback) { encodedFrames++; callback(); },
-        final(callback) { void writeFile(args.at(-1)!, encoder === 'h264' ? Buffer.from('000000186674797069736f6d0000020069736f6d6d703432', 'hex') : Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1]))
+        final(callback) { void writeFile(args.at(-1)!, mp4HeaderFixture)
           .then(() => { callback(); child.emit('close', encoder === 'stop-failed' ? 1 : 0, null); }, callback); } });
       queueMicrotask(() => {
         if (encoder === 'failed') { child.emit('error', new Error('synthetic launch failure')); child.emit('close', -2, null); }
@@ -89,7 +80,7 @@ describe('Computer recording through the real Action entry', () => {
   });
 
   it('reports MP4 on Agent Start and persists the produced MP4 type on Stop', async () => {
-    const fixture = await setup('h264');
+    const fixture = await setup();
     try {
       const started = await fixture.invoke('computer.recording.start', {
         mediaTarget: { sessionId: 'session', messageLocalId: 'h264' },
@@ -128,7 +119,7 @@ describe('Computer recording through the real Action entry', () => {
           sourceIdentity: fixture.source.sourceIdentity, target: fixture.source.target,
           mediaTarget: { sessionId: 'session', messageLocalId: `storage-${index}` },
           captureKind: 'streamFrameCapture', captureSource: { kind: 'machineLiveStream', streamFamily: 'screen', sourceId: fixture.source.sourceId },
-          recordingCapabilities: { maxFps: 12 }, mimeType: 'video/webm', retentionClass: 'preSend' });
+          recordingCapabilities: { maxFps: 12 }, mimeType: 'video/mp4', retentionClass: 'preSend' });
         expect(started).toMatchObject({ status: 'started', recording: { recordingId } });
         if (index === 0 && firstStorage === 'missing') {
           expect(await owner.service.cancelRecording({ recordingId, reason: 'user_canceled' })).toMatchObject({ status: 'canceled' });
@@ -240,7 +231,7 @@ describe('Computer recording through the real Action entry', () => {
       expect(await fixture.invoke('computer.recording.attachToComposer', { recordingId, sessionId: 'session' })).toMatchObject({ ok: true, result: { ok: true, attachmentId: expect.any(String) } });
       expect(fixture.commits).toHaveLength(1);
       const files = await import('node:fs/promises').then(fs => fs.readdir(fixture.directory, { recursive: true }));
-      expect(files.some(file => String(file).endsWith('.webm'))).toBe(true);
+      expect(files.some(file => String(file).endsWith('.mp4'))).toBe(true);
     } finally { await fixture.close(); }
   });
 

@@ -24,8 +24,8 @@ only for an `UNSURFACE` cell that makes no product promise.
 
 | Capture kind          | Disposition | Daemon producer | Engine surface | Notes |
 |-----------------------|-------------|-----------------|----------------|-------|
-| `streamFrameCapture`  | BUILD-NOW   | PMS live-stream capture registry → `createBrowserRecordingStreamFrameCaptureAdapter` → ffmpeg | streamed browser surface / simulator preview | `video/mp4` (H.264) when the managed encoder reports support, otherwise `video/webm`. Requires a `liveStreamCaptureRegistry` + a `machineLiveStream` capture source. Simulator preview targets must carry or derive the producer `sourceId` from `resource.capture.sourceId`; that same id is the stream family registered by the simulator capture reconciler. Local-service preview iframes do not own a live-stream producer, so they stay unavailable instead of borrowing simulator/browser stream evidence. |
-| `cdpScreencast`       | BUILD-NOW   | Managed-Chromium sidecar `Page.startScreencast({jpeg})` → `createBrowserRecordingCdpScreencastCaptureAdapter` → ffmpeg | streamed surface (chromium sidecar) | `video/mp4` (H.264) when supported by the managed encoder, otherwise `video/webm`. The shared capture profile accepts the daemon's `chromiumSidecar` adapter and the UI's `streamedBrowserSurface` adapter; both record the same managed view through CDP. JPEG frames kept addressable for per-frame multimodal evidence. Bound via the `cdpScreencast.transport` seam. |
+| `streamFrameCapture`  | BUILD-NOW   | PMS live-stream capture registry → `createBrowserRecordingStreamFrameCaptureAdapter` → ffmpeg | streamed browser surface / simulator preview | `video/mp4` (H.264) with a usable managed encoder. Requires a `liveStreamCaptureRegistry` + a `machineLiveStream` capture source. Simulator preview targets must carry or derive the producer `sourceId` from `resource.capture.sourceId`; that same id is the stream family registered by the simulator capture reconciler. Local-service preview iframes do not own a live-stream producer, so they stay unavailable instead of borrowing simulator/browser stream evidence. |
+| `cdpScreencast`       | BUILD-NOW   | Managed-Chromium sidecar `Page.startScreencast({jpeg})` → `createBrowserRecordingCdpScreencastCaptureAdapter` → ffmpeg | streamed surface (chromium sidecar) | `video/mp4` (H.264) with a usable managed encoder. The shared capture profile accepts the daemon's `chromiumSidecar` adapter and the UI's `streamedBrowserSurface` adapter; both record the same managed view through CDP. JPEG frames kept addressable for per-frame multimodal evidence. Bound via the `cdpScreencast.transport` seam. |
 | `nativeViewCapture`   | BUILD-NOW   | Desktop Wry `desktop_browser_capture_recording_frame` Tauri command → `createBrowserRecordingNativeViewCaptureCommand` → `createBrowserRecordingNativeViewCaptureAdapter` | desktop WebView (external URL) | `image/png`, single still frame, **reference-only** (PNG written to disk, never inline bytes). Bound via the `nativeViewCapture` seam; advertised only where the platform reports `capture:true`. |
 | `webContentsCapture`  | UNSURFACE   | — | Electron `webContentsView` | No Electron `webContents` host in the Tauri/Wry desktop → structurally unsupported. Makes no product promise. |
 | `mediaRecorder`       | UNSURFACE (daemon) | — | client-rendered surfaces | A client-side (in-page) capture path; the daemon surfaces no producer for it. |
@@ -35,10 +35,8 @@ In 0.3 development, the shared ffmpeg encoder pads odd frame widths and heights
 to the next even dimension for yuv420p, preserving captured pixels. Browser and
 Computer recordings use this same filter; the H.264 capability probe exercises
 odd-sized RGB input through it before selecting MP4.
-The WebM fallback also requires a successful VP8 encode through the same output
-arguments as recording. If no listed encoder works, recording is unavailable
-before capture starts. Stopping without captured frames retains the typed
-`no_frames_captured` encoder cause.
+Capture returns `encoder_unavailable` when the shared encoder cannot produce H.264 MP4.
+Stopping without captured frames retains the typed `no_frames_captured` encoder cause.
 
 ## Reference-only invariant (BRW-15)
 
@@ -125,7 +123,7 @@ A capture that stopped cleanly but could not be saved ends `failed` with
 
 The shared SessionMedia format list, Composer staging and transcript readers accept
 file-backed MP4 (`video/mp4`) alongside WebM (`video/webm`) in 0.3 development source.
-The browser recording producers in this matrix continue to emit WebM.
+New stream and CDP recordings use H.264 MP4.
 
 ## Native screen recording (unreleased 0.3)
 
@@ -353,9 +351,8 @@ recordings. It queries the existing managed executable, preferring software H.26
 (`libx264`, then `libopenh264`) over listed hardware encoders. Every H.264 candidate
 must successfully encode one generated frame through the fragmented MP4 muxer;
 a compiled-in encoder without its runtime library, device or driver does not
-establish support. With no usable H.264 candidate,
-the existing libvpx/WebM arguments remain unchanged. No encoder or system-tool
-dependency is added. The result is shared per executable filesystem identity
+establish support. A missing executable or lack of a usable H.264 candidate yields
+`encoder_unavailable`. The result is shared per executable filesystem identity
 (path, device, inode, size, modification and change timestamps); replacement
 invalidates it without a timer or polling.
 

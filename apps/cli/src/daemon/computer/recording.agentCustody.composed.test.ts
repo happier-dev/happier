@@ -21,7 +21,13 @@ import {
 } from './driver/nativeComputerBoundary.testkit';
 import { createMachineLiveStreamCaptureRegistry } from '../peer/mediation/stream/captureRegistry';
 import { createFfmpegBrowserRecordingStreamFrameEncoderFactory } from '../recording/ffmpegStreamEncoder';
+import { mp4HeaderFixture, writeH264EncoderProbeFixture } from '@/daemon/recording/h264Encoder.testkit';
 import { createRecordingSessionMediaHost } from '../recording/sessionMediaHost';
+
+vi.mock('node:child_process', async importOriginal => {
+  const { stubH264EncoderProbe } = await import('@/daemon/recording/h264Encoder.testkit');
+  return stubH264EncoderProbe(await importOriginal<typeof import('node:child_process')>());
+});
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -146,9 +152,10 @@ async function recordAsAgent(
   });
   let encodedFrames = 0;
   // The ffmpeg process is the replaced boundary; capture, lifecycle and persistence stay real.
+  const binary = await writeH264EncoderProbeFixture(root);
   const encoderFactory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
     workingDirectory: root,
-    resolveFfmpegBinaryPath: async () => '/fixture/ffmpeg',
+    resolveFfmpegBinaryPath: async () => binary,
     spawnFfmpeg: (_binary, args) => {
       const child = new EventEmitter();
       const stdin = new Writable({
@@ -159,7 +166,7 @@ async function recordAsAgent(
         final(callback) {
           void writeFile(
             args.at(-1)!,
-            Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1]),
+            mp4HeaderFixture,
           ).then(() => {
             callback();
             child.emit('close', 0, null);
@@ -298,7 +305,7 @@ it.each(['owner', 'guest'] as const)(
       },
     });
     expect(result.frames).toBeGreaterThan(0);
-    expect(result.files.some((file) => file.endsWith('.webm'))).toBe(true);
+    expect(result.files.some((file) => file.endsWith('.mp4'))).toBe(true);
     expect(result.messages).toHaveLength(1);
     expect(result.messages[0]?.body.localId).toBe('agent-recording');
     // Every Home read and the transcript write used the requester's custody, never the daemon Account.

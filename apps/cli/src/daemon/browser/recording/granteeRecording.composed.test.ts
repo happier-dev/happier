@@ -23,12 +23,18 @@ import type { BrowserSidecarCdpEventSubscriber } from '../sidecar/controlAdapter
 import type { BrowserDaemonControlRoutes } from '../control/routes';
 import type { BrowserRecordingDaemonRuntime } from './runtime';
 import { createFfmpegBrowserRecordingStreamFrameEncoderFactory } from '../../recording/ffmpegStreamEncoder';
+import { mp4HeaderFixture, writeH264EncoderProbeFixture } from '@/daemon/recording/h264Encoder.testkit';
 import { createRequesterSessionAccountContextCustody } from '@/daemon/sessionEncryption/requesterSessionAccountContextCustody';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { TrackedSession } from '@/daemon/types';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { registerDaemonBrowserRecordingHandlers } from '@/rpc/handlers/daemonBrowserRecording';
+
+vi.mock('node:child_process', async importOriginal => {
+  const { stubH264EncoderProbe } = await import('@/daemon/recording/h264Encoder.testkit');
+  return stubH264EncoderProbe(await importOriginal<typeof import('node:child_process')>());
+});
 
 const environment = vi.hoisted(() => ({ home: '' }));
 vi.mock('@/configuration', async importOriginal => {
@@ -116,11 +122,12 @@ it.each([
             } }),
         }),
     });
+    const binary = await writeH264EncoderProbeFixture(root);
     const encoder = createFfmpegBrowserRecordingStreamFrameEncoderFactory({ workingDirectory: root,
-        resolveFfmpegBinaryPath: async () => '/fixture/ffmpeg', spawnFfmpeg: (_binary, args) => {
+        resolveFfmpegBinaryPath: async () => binary, spawnFfmpeg: (_binary, args) => {
             const child = new EventEmitter();
             const stdin = new Writable({ write(_bytes, _encoding, done) { frameCount++; done(); },
-                final(done) { void writeFile(args.at(-1)!, Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1]))
+                final(done) { void writeFile(args.at(-1)!, mp4HeaderFixture)
                     .then(() => { done(); child.emit('close', 0, null); }, done); } });
             queueMicrotask(() => child.emit('spawn'));
             return Object.assign(child, { stdin, kill: () => { child.emit('close', null, 'SIGKILL'); return true; } });
@@ -201,7 +208,7 @@ it.each([
         if (!profileId) throw new Error('Browser open did not publish its profile');
         const startRequest = { browserSessionId: sessionId, viewId: 'view',
             profileId, targetKind: 'externalUrl', adapterKind: 'chromiumSidecar', renderEngineKind: 'streamedSurface',
-            captureKind: 'cdpScreencast', fidelity: 'cdp', navigationGeneration: 0, mimeType: 'video/webm', retentionClass: 'preSend',
+            captureKind: 'cdpScreencast', fidelity: 'cdp', navigationGeneration: 0, mimeType: 'video/mp4', retentionClass: 'preSend',
             recordingId: 'recording', ...(explicitTarget ? { mediaTarget: { sessionId, messageLocalId: 'recording-message' } } : {}) };
         const started = await startRecording(startRequest);
         expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { status: 'started' } });
@@ -213,12 +220,12 @@ it.each([
             : await invoke('browser.recording.stop', { recordingId: 'recording', navigationGenerationEnd: 0 });
         expect(stopped.ok, stopped.ok ? undefined : stopped.errorCode).toBe(true);
         expect(stopped).toMatchObject({ ok: true, result: { status: 'finalized', recording: {
-            frameCount: expect.any(Number), byteSize: 5, mediaRef: { mediaKind: 'video' } } } });
+            frameCount: expect.any(Number), byteSize: mp4HeaderFixture.length, mediaRef: { mediaKind: 'video' } } } });
         expect(reads.every(value => value === `Bearer ${token}`)).toBe(true);
         expect(messages).toHaveLength(1); expect(messages[0]?.token).toBe(`Bearer ${token}`);
         expect(messages[0]?.body.localId).toBe(explicitTarget ? 'recording-message' : 'recording');
         expect(messages[0]?.body.content).toMatchObject({ t: 'plain', v: { meta: {
-            happier: { payload: { media: [{ mediaKind: 'video', sizeBytes: 5 }] } },
+            happier: { payload: { media: [{ mediaKind: 'video', sizeBytes: mp4HeaderFixture.length }] } },
         } } });
         if (account === 'grantee' && ingress === 'action') {
             expect(retainedWhileRecording).toBe(1);
@@ -235,9 +242,9 @@ it.each([
             expect(retainedSessionCustody).toBe(0);
         }
         const files = await import('node:fs/promises').then(fs => fs.readdir(root, { recursive: true }));
-        const video = files.find(file => String(file).endsWith('.webm'));
+        const video = files.find(file => String(file).endsWith('.mp4'));
         expect(video).toBeDefined();
-        expect((await readFile(resolve(root, String(video)))).length).toBe(5);
+        expect(await readFile(resolve(root, String(video)))).toEqual(mp4HeaderFixture);
         if (account === 'grantee' && ingress === 'action') {
             expect(await invoke('browser.recording.start', { ...startRequest, recordingId: 'retired' }))
                 .toMatchObject({ ok: true, result: { status: 'started' } });

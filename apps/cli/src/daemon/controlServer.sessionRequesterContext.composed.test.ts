@@ -34,6 +34,12 @@ import type { BrowserSidecarCdpEventSubscriber } from './browser/sidecar/control
 import type { BrowserDaemonControlRoutes } from './browser/control/routes';
 import type { BrowserRecordingDaemonRuntime } from './browser/recording/runtime';
 import { createFfmpegBrowserRecordingStreamFrameEncoderFactory } from './recording/ffmpegStreamEncoder';
+import { mp4HeaderFixture, writeH264EncoderProbeFixture } from '@/daemon/recording/h264Encoder.testkit';
+
+vi.mock('node:child_process', async importOriginal => {
+  const { stubH264EncoderProbe } = await import('@/daemon/recording/h264Encoder.testkit');
+  return stubH264EncoderProbe(await importOriginal<typeof import('node:child_process')>());
+});
 
 const environment = vi.hoisted(() => ({ home: '' }));
 vi.mock('@/configuration', async (importOriginal) => {
@@ -297,9 +303,10 @@ async function createFixture(guest: 'withdrawn' | 'has_access') {
         }),
       }),
   });
+  const binary = await writeH264EncoderProbeFixture(root);
   const encoder = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
     workingDirectory: root,
-    resolveFfmpegBinaryPath: async () => '/fixture/ffmpeg',
+    resolveFfmpegBinaryPath: async () => binary,
     spawnFfmpeg: (_binary, args) => {
       const child = new EventEmitter();
       const stdin = new Writable({
@@ -309,7 +316,7 @@ async function createFixture(guest: 'withdrawn' | 'has_access') {
         final(done) {
           void writeFile(
             args.at(-1)!,
-            Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 1]),
+            mp4HeaderFixture,
           ).then(() => {
             done();
             child.emit('close', 0, null);
@@ -445,7 +452,7 @@ async function createFixture(guest: 'withdrawn' | 'has_access') {
       captureKind: 'cdpScreencast',
       fidelity: 'cdp',
       navigationGeneration: 0,
-      mimeType: 'video/webm',
+      mimeType: 'video/mp4',
       retentionClass: 'preSend',
       recordingId,
       mediaTarget: { sessionId: mediaSessionId, messageLocalId: recordingId },

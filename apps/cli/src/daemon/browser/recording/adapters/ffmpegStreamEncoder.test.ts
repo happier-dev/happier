@@ -12,26 +12,12 @@ import type {
 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
-// The fake binary identity only stands in for child-process feature probing.
-// Real playback cases below still launch and decode with the managed FFmpeg.
-vi.mock('node:child_process', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:child_process')>();
-  const { basename } = await import('node:path');
-  const { promisify } = await import('node:util');
-  return { ...actual, execFile: Object.assign((...args: Parameters<typeof actual.execFile>) => {
-    if (basename(args[0]) === 'fixture-ffmpeg') {
-      args[3]?.(null, ' V..... libx264 H.264 encoder\n', '');
-      return undefined;
-    }
-    return actual.execFile(...args);
-  }, { [promisify.custom]: promisify(actual.execFile) }) };
-});
+import { writeH264EncoderProbeFixture } from '@/daemon/recording/h264Encoder.testkit';
 
-async function createProbeFixture(directory: string): Promise<string> {
-  const binary = join(directory, 'fixture-ffmpeg');
-  await writeFile(binary, 'executable identity');
-  return binary;
-}
+vi.mock('node:child_process', async importOriginal => {
+  const { stubH264EncoderProbe } = await import('@/daemon/recording/h264Encoder.testkit');
+  return stubH264EncoderProbe(await importOriginal<typeof import('node:child_process')>());
+});
 
 import type { MachineLiveStreamRegisteredCaptureSource } from '../../../peer/mediation/stream/captureRegistry';
 
@@ -183,7 +169,7 @@ describe('browser recording ffmpeg stream encoder', () => {
     try {
       const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
         workingDirectory,
-        resolveFfmpegBinaryPath: async () => createProbeFixture(workingDirectory),
+        resolveFfmpegBinaryPath: async () => writeH264EncoderProbeFixture(workingDirectory),
         spawnFfmpeg,
         randomId: () => 'uuid_1',
       });
@@ -271,7 +257,7 @@ describe('browser recording ffmpeg stream encoder', () => {
     const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-browser-ffmpeg-spawn-fail-'));
     try {
       const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({ workingDirectory,
-        resolveFfmpegBinaryPath: async () => createProbeFixture(workingDirectory),
+        resolveFfmpegBinaryPath: async () => writeH264EncoderProbeFixture(workingDirectory),
         spawnFfmpeg: () => {
           const child = new EventEmitter();
           queueMicrotask(() => {
@@ -294,7 +280,7 @@ describe('browser recording ffmpeg stream encoder', () => {
     try {
       const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
         workingDirectory,
-        resolveFfmpegBinaryPath: async () => createProbeFixture(workingDirectory),
+        resolveFfmpegBinaryPath: async () => writeH264EncoderProbeFixture(workingDirectory),
         spawnFfmpeg,
         randomId: () => 'uuid_2',
       });
@@ -337,7 +323,7 @@ describe('browser recording ffmpeg stream encoder', () => {
     try {
       const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
         workingDirectory,
-        resolveFfmpegBinaryPath: async () => createProbeFixture(workingDirectory),
+        resolveFfmpegBinaryPath: async () => writeH264EncoderProbeFixture(workingDirectory),
         spawnFfmpeg,
       });
       const encoder = await factory({
