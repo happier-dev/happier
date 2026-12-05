@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -30,8 +30,9 @@ export async function createOwnServerDockerBoundary(directory: string, options?:
     const invocationsPath = join(directory, 'docker-invocations.jsonl');
     const executablePath = join(directory, 'docker');
     const writeState = async (value: unknown) => {
-        await writeFile(`${statePath}.next`, JSON.stringify(value));
-        await rename(`${statePath}.next`, statePath);
+        const nextPath = `${statePath}.${randomUUID()}.next`;
+        await writeFile(nextPath, JSON.stringify(value));
+        await rename(nextPath, statePath);
     };
     await writeFile(statePath, JSON.stringify({ images: {}, tags: {}, containers: [], networks: [], volumes: [], health: {}, imageHealth: {},
         engineId: options?.engineId ?? 's0-docker-engine', operatingSystem: options?.operatingSystem ?? 'Ubuntu 24.04.3 LTS',
@@ -104,7 +105,12 @@ if (args[0] === 'context' && args[1] === 'inspect') {
 }
 const writeOperation = value => state.operationStdoutBase64 === undefined ? write(value)
     : process.stdout.write(Buffer.from(state.operationStdoutBase64, 'base64'));
-const save = () => { fs.writeFileSync(statePath+'.next', JSON.stringify(state)); fs.renameSync(statePath+'.next', statePath); };
+const save = (value = state) => {
+    // Independent Docker commands can publish at the same time.
+    const nextPath = statePath + '.' + process.pid + '.next';
+    fs.writeFileSync(nextPath, JSON.stringify(value));
+    fs.renameSync(nextPath, statePath);
+};
 const imageFor = reference => {
     // Docker resolves a tagged digest reference by digest, independently of its tag.
     const digestReference = reference.replace(/:[^/:@]+(?=@)/, '');
@@ -706,7 +712,7 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
         if (!current.containers.some(value => value.Id === id)) current.containers.push(row);
         current.operationOutputs = { ...current.operationOutputs, [id]: output };
         if (args[0] === 'run') current.containers = current.containers.filter(value => value.Id !== id);
-        fs.writeFileSync(statePath + '.next', JSON.stringify(current)); fs.renameSync(statePath + '.next', statePath);
+        save(current);
         if (args[0] === 'create') write(id + '\n'); else writeOperation(output);
     };
     if (state.holdOperationConstruction) {
@@ -769,7 +775,7 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
         const current = JSON.parse(fs.readFileSync(statePath, 'utf8'));
         const command = current.commands.at(-1);
         if (command) { command.running = false; command.completed = true; command.exitCode = outcome.exitCode || 0; }
-        fs.writeFileSync(statePath + '.next', JSON.stringify(current)); fs.renameSync(statePath + '.next', statePath);
+        save(current);
     }
     if (outcome.environmentKey) {
         const project = args[args.indexOf('--project-name') + 1];
