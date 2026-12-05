@@ -61,7 +61,7 @@ type Principal = {
 };
 
 export type QualifiedExternalSessionHookRuntimeLease = Readonly<{
-    hooks: AgentExternalSessionHooksContribution;
+    hooks: Pick<AgentExternalSessionHooksContribution, 'installationVariants' | 'mapHookEvent'>;
     externalSessions: BoundedAgentExternalSessionsContribution;
     occurrenceId: string;
     retirementSignal: AbortSignal;
