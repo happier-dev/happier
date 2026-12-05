@@ -8152,7 +8152,7 @@ describe('usage query captured Resource adapter', () => {
   });
 
   it.each([
-    ['year', 'ready'], ['all', 'ready'], ['year', 'exact failure'], ['year', 'shared failure'], ['year', 'current-only sibling'],
+    ['year', 'ready'], ['all', 'ready'], ['all', 'pending removed on refresh'], ['year', 'exact failure'], ['year', 'shared failure'], ['year', 'current-only sibling'],
     ['year', 'unobserved sibling on exact upgrade'], ['all', 'unobserved sibling on exact upgrade'],
   ] as const)(
     'keeps %s daily quota demand independent of a shorter exact-curve query (%s)', async (relative, scenario) => {
@@ -8190,6 +8190,8 @@ describe('usage query captured Resource adapter', () => {
     const exactRanges: typeof historyRanges = [];
     let exactProjectionResponse: Promise<Response> | undefined;
     let pendingWitnessResponse: Promise<Response> | undefined;
+    let pendingAtHome = scenario === 'pending removed on refresh';
+    let pendingReads = 0;
     let witnessRequested = false;
     const captured = await context(request => {
       if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: {
@@ -8230,10 +8232,13 @@ describe('usage query captured Resource adapter', () => {
         const page = { entries: entries.filter(entry => entry.observedAtMs >= query.history.range.startAtMs && entry.observedAtMs < query.history.range.endAtMs), nextCursor: null };
         return new Response(JSON.stringify(page) + '\n', { headers: { 'Content-Type': 'application/x-ndjson' } });
       }
-      if (request.path === '/v2/pending/reset-starts/read') return Response.json({ entries: pendingWitnessResponse ? [{
-        sessionId: 'queued-session', localId: 'queued-reset', authorityCurrent: true,
-        reset: { source, recordId: current.recordId, meterId: 'daily', witness: { id: entries[0]!.id, observedAtMs: entries[0]!.observedAtMs } },
-      }] : [] });
+      if (request.path === '/v2/pending/reset-starts/read') {
+        pendingReads++;
+        return Response.json({ entries: pendingWitnessResponse || pendingAtHome ? [{
+          sessionId: 'queued-session', localId: 'queued-reset', authorityCurrent: !pendingAtHome,
+          reset: { source, recordId: current.recordId, meterId: 'daily', witness: { id: entries[0]!.id, observedAtMs: entries[0]!.observedAtMs } },
+        }] : [] });
+      }
       return undefined;
     }, { connectedAccountsV4: (scenario === 'unobserved sibling on exact upgrade' ? [ref, unreadRef] : [ref]).map(ref =>
       ({ ref, status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
@@ -8245,6 +8250,25 @@ describe('usage query captured Resource adapter', () => {
     type Batch = Awaited<ReturnType<typeof readUiUsageQueryBatch>>;
     const sliceFor = (batch: Batch | undefined, query: typeof daily) => batch?.results.find(slice => slice.key === getUsageQueryKey(query));
     const quotaFor = (batch: Batch | undefined, query: typeof daily) => sliceFor(batch, query)?.quota?.[0];
+
+    if (scenario === 'pending removed on refresh') {
+      await getServerFeaturesSnapshot({ serverId: captured.accountLifetime.scope.serverId, force: true });
+      const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+        input: projectNativeJsonValueForTransport({ queries: [daily, { ...exact, includeQuotaPendingWork: false }] }) });
+      const stop = entry.subscribe(() => {}, true);
+      const waiting = () => {
+        const value = entry.getSnapshot().value;
+        return quotaFor(value ? decodeUsageQueryResource(value) : undefined, daily)?.waitingWork;
+      };
+      try {
+        await expect.poll(() => pendingReads).toBeGreaterThan(0);
+        await expect.poll(waiting).toMatchObject({ status: 'available', entries: [{ localId: 'queued-reset' }] });
+        pendingAtHome = false;
+        await entry.refresh();
+        await expect.poll(waiting).toMatchObject({ status: 'available', entries: [] });
+      } finally { stop(); }
+      return;
+    }
 
     if (scenario === 'unobserved sibling on exact upgrade') {
       const exactResponse = createDeferred<Response>();

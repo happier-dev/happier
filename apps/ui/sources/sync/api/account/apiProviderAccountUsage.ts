@@ -143,6 +143,7 @@ export type ProviderAccountUsageQuotaReadOptions = Readonly<{
     material?: AccountScopedCryptoMaterial; signal?: AbortSignal; nowMs?: number;
     expectedActiveServer?: ExpectedActiveServerFetchBasis; targets?: UsagePacingTargetsV1;
     includePendingWork?: boolean;
+    refreshPendingWork?: boolean;
     readResetStarts?: typeof readProviderAccountPendingResetStarts;
     readCoverageBatch?: ReturnType<typeof createProviderAccountDaySummaryBatch>;
     readBatchProjection?: CoverageBatchRead['projection'];
@@ -166,7 +167,7 @@ export type ProviderAccountUsageQuotaReadOptions = Readonly<{
 }>;
 
 export type ProviderAccountUsageQuotaActionOptions = Pick<ProviderAccountUsageQuotaReadOptions,
-    'readAllHistory' | 'projectionDocuments' | 'includePendingWork' | 'readResetStarts' | 'readCoverageBatch' |
+    'readAllHistory' | 'projectionDocuments' | 'includePendingWork' | 'refreshPendingWork' | 'readResetStarts' | 'readCoverageBatch' |
     'historyView' | 'exactHistoryRange' | 'dayChange' | 'changesCursor' | 'addressedReads'>;
 
 function subtractHistoryRange(range: HistoryRange, removed: HistoryRange): HistoryRange[] {
@@ -894,7 +895,9 @@ async function readProviderAccountUsageWaitingWork(credentials: AuthCredentials,
     const readWitness = (entry: PendingResetStartsReadResultV1['entries'][number]) => entry.authorityCurrent
         ? getProviderAccountUsageHistoryWitness(credentials, { recordId: entry.reset.recordId, witness: entry.reset.witness }, options)
         : null;
-    if (projection && held && held.throughCursor === throughCursor && hasUsageProjectionCustody(held, options, credentialScope, materialBytes)) {
+    // Pending writes can finish before their Account changes reach this reader.
+    if (!options.refreshPendingWork && projection && held && held.throughCursor === throughCursor
+        && hasUsageProjectionCustody(held, options, credentialScope, materialBytes)) {
         const coverage = held.entries.some(({ entry }) => entry.authorityCurrent) ? await projection.readCoverage() : undefined;
         const entries = await Promise.all(held.entries.map(async item => {
             if (!item.entry.authorityCurrent) return item;
@@ -927,13 +930,13 @@ type PendingResetStartsObservation = Readonly<{ status: 'available'; value: Pend
     | Extract<ProviderAccountUsageWaitingWorkV1, { status: 'unavailable' }>;
 
 async function requestPendingResetStarts(credentials: AuthCredentials, path: string, body: unknown,
-    options: UsageReadTransportOptions): Promise<PendingResetStartsObservation> {
+    options: PendingResetStartsReadOptions): Promise<PendingResetStartsObservation> {
     let response: UsageHttpObservation;
     try {
         response = await acquireProviderUsageHttp(credentials, path, {
             method: 'POST', signal: options.signal, headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
-        }, options);
+        }, options, options.refreshPendingWork);
     } catch (error) {
         if (options.signal?.aborted) throw error;
         options.assertCurrent?.();
@@ -948,7 +951,7 @@ async function requestPendingResetStarts(credentials: AuthCredentials, path: str
 }
 
 function readProviderAccountPendingResetStarts(credentials: AuthCredentials, source: ConnectedServiceQuotaGetInputV1['source'],
-    options: UsageReadTransportOptions): Promise<PendingResetStartsObservation> {
+    options: PendingResetStartsReadOptions): Promise<PendingResetStartsObservation> {
     return requestPendingResetStarts(credentials, '/v2/pending/reset-starts/read', PendingResetStartsReadInputV1Schema.parse({ source }), options);
 }
 
@@ -979,6 +982,7 @@ export function createProviderAccountPendingResetStartsBatch(sources: readonly C
 
 type UsageReadTransportOptions = Pick<ProviderAccountUsageQuotaReadOptions,
     'request' | 'readTransport' | 'assertCurrent' | 'signal' | 'expectedActiveServer'>;
+type PendingResetStartsReadOptions = UsageReadTransportOptions & Pick<ProviderAccountUsageQuotaReadOptions, 'refreshPendingWork'>;
 
 async function observeProviderUsageHttp(response: Response): Promise<UsageHttpObservation> {
     let json: unknown = null;

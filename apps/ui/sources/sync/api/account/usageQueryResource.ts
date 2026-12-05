@@ -549,7 +549,7 @@ async function readOpenedQuotaHistory(context: UsageQueryAccountContext,
     demands: readonly Readonly<{ query: UsageQuery; period: NonNullable<UsageAccountingSourceSnapshot['period']> }>[], nowMs: number, signal?: AbortSignal,
     onProgress?: (quota: OpenedQuotaRead) => void, previous?: UsageQueryBatchResult,
     opened: OpenedQuotaRead = readOpenedQuota(context, demands.map(({ query }) => query), previous), targets?: UsageAllowanceReadTargets, dayChange?: ProviderAccountUsageDayChangeV1,
-    recoverySources?: ReadonlySet<string>): Promise<OpenedQuotaRead> {
+    recoverySources?: ReadonlySet<string>, refreshPendingWork?: boolean): Promise<OpenedQuotaRead> {
     const scope = readOpenedQuotaHistoryScope(context);
     if (!scope) return opened;
     // Start at the existing transport batch size; the admitted B reader grows
@@ -686,7 +686,7 @@ async function readOpenedQuotaHistory(context: UsageQueryAccountContext,
                 await read({ source, ...(range ? { projection: { range, resolution: 'accepted_observations' as const } } : {}) });
                 publishProgress(index, undefined, true);
             } catch (error) { failSource(index, error); }
-        })), { includePendingWork, readResetStarts, readCoverageBatch,
+        })), { includePendingWork, refreshPendingWork, readResetStarts, readCoverageBatch,
             changesCursor, dayChange, addressedReads, ...(daily ? { historyView: 'daily', exactHistoryRange } : {}), readAllHistory: {
             views,
             onProgress: (value, projectedViews) => publishProgress(indexForSource(value.source), projectedViews),
@@ -1701,6 +1701,7 @@ export async function readUiUsageQueryBatch(
         retryAccountingFailuresOnly?: boolean;
         /** Quota recovery consumes only the failures of a current admission. */
         retryQuotaFailuresOnly?: boolean;
+        refreshPendingWork?: boolean;
         /** A wake of another Usage input does not demand replacement allowance acquisition. */
         retainAllowance?: boolean;
         /** Undefined retains full acquisition for legacy and recovery demand. */
@@ -1750,7 +1751,7 @@ export async function readUiUsageQueryBatch(
             quota = await readOpenedQuotaHistory(context, quotaDemands, accountingNowMs, signal, value => {
                     quota = value;
                     progress = readOptions.onProgress?.(reproject);
-                }, previous, quota, readOptions.allowanceTargets, readOptions.allowanceDayChange);
+                }, previous, quota, readOptions.allowanceTargets, readOptions.allowanceDayChange, undefined, readOptions.refreshPendingWork);
             readOptions.onAllowanceSettled?.();
             await progress;
             return reproject(signal);
@@ -2194,7 +2195,8 @@ export async function readUiUsageQueryBatch(
             // its retained observation is complete, stale, unavailable or failed.
             if (quotaQueries.length && !readOptions?.retainAllowance) {
                 const settled = await readOpenedQuotaHistory(context, quotaDemands, accountingNowMs, signal,
-                    value => { quota = value; publish(); }, previous, quota, readOptions?.allowanceTargets, readOptions?.allowanceDayChange, recoveryQuotaSources);
+                    value => { quota = value; publish(); }, previous, quota, readOptions?.allowanceTargets, readOptions?.allowanceDayChange,
+                    recoveryQuotaSources, readOptions?.refreshPendingWork);
                 if (settled !== quota) { quota = settled; publish(); }
             }
         })(),
@@ -3626,6 +3628,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                             retainedProjection,
                             retryAccountingFailuresOnly: retryRequested && admission !== undefined,
                             retryQuotaFailuresOnly: retryCurrentFailuresOnly,
+                            refreshPendingWork: caller?.kind === 'refresh',
                             retainAllowance: readDemand.length > 0 && readDemand.every(demand => demand.allowance === false),
                             allowanceTargets: allowanceDemands.map(demand => demand.allowanceTargets)
                                 .reduce(joinAllowanceReadTargets, allowanceDemands[0]?.allowanceTargets),
