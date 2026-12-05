@@ -25,7 +25,10 @@ import { resolveLinkedExternalSessionQualifiedIdentity } from '@/api/session/ext
 import { createConfiguredPluginExternalSessionsAdapter } from '@/session/external/configuredSourceMaterializer';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
-import type { LoadedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
+import { loadLinkedExternalSession, type LoadedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
+import { readProcessRunState } from '@/daemon/processRunState';
+import type { DaemonSessionMarker } from '@/daemon/sessionRegistry';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import {
   resolveExternalTakeoverSpawnOptionsFromRuntimeRegistry,
   spawnResolvedExternalTakeoverSession,
@@ -74,7 +77,7 @@ const getOrCreateSessionByTagMock = vi.fn();
 const readCredentialsMock = vi.fn();
 const fetchAccountProfileMock = vi.fn();
 const fetchAccountEncryptionCurrentnessMock = vi.fn();
-const listSessionMarkersMock = vi.fn(async () => []);
+const listSessionMarkersMock = vi.fn<() => Promise<DaemonSessionMarker[]>>(async () => []);
 
 vi.mock('@/persistence', async importOriginal => ({
   ...await importOriginal<typeof import('@/persistence')>(),
@@ -106,6 +109,8 @@ vi.mock('@/daemon/sessionRegistry', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/daemon/sessionRegistry')>(),
   listSessionMarkers: () => listSessionMarkersMock(),
 }));
+
+vi.mock('@/daemon/processRunState', () => ({ readProcessRunState: vi.fn() }));
 
 const PLUGIN_ID = 'acme.external-sessions-product-route';
 const REPLACEMENT_PLUGIN_ID = 'acme.external-sessions-product-route-replacement';
@@ -948,6 +953,41 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
       expect(listSessionMarkersMock).toHaveBeenCalled();
       listSessionMarkersMock.mockClear();
 
+      const boundedSource = await loadLinkedExternalSession({
+        credentials: admittedCredentials,
+        sessionId: persistedRecord.request.sessionId,
+        machineId: persistedRecord.request.source.machineId,
+      });
+      if (!boundedSource.ok) throw new Error('Expected the direct linked source admitted for Resume');
+      const stoppedPid = 4242;
+      const stoppedGeneration = 1717171717000;
+      listSessionMarkersMock.mockResolvedValueOnce([{
+        trackingKey: legacyPidSessionTrackingKey(stoppedPid),
+        pid: stoppedPid,
+        happySessionId: persistedRecord.request.sessionId,
+        happyHomeDir,
+        processStartTimeMs: stoppedGeneration,
+        createdAt: 1,
+        updatedAt: 2,
+        metadata: {
+          runtimeDescriptorV1: { v: 1, agentId: AGENT_ID, agent: {} },
+          nativeResumeIdentityV1: { v: 1, vendorResumeId: persistedRecord.request.source.remoteSessionId },
+        },
+      }]);
+      vi.mocked(readProcessRunState).mockResolvedValueOnce('dead');
+      await expect(loadCurrentExternalSessionPersistedTakeoverSource(
+        persistedRecord,
+        'allow_advanced_for_catch_up',
+        { credentials: admittedCredentials, linked: boundedSource.session },
+      )).resolves.toMatchObject({
+        quiescence: {
+          status: 'verified_stopped',
+          sourceIdentity: { sourceKey: sourceKeyOwner.sourceKey },
+          processIdentity: { pid: stoppedPid, startedAtMs: stoppedGeneration },
+        },
+      });
+      listSessionMarkersMock.mockClear();
+
       await expect(loadCurrentExternalSessionPersistedTakeoverTarget(
         persistedRecord,
       )).resolves.toMatchObject({
@@ -968,7 +1008,7 @@ describe('non-bundled auxiliary-only Agent ordinary External Sessions routes', (
         loadCurrentExternalSessionExternalLinkedTakeoverSource(
           staleGenerationRecord,
         ),
-      ).rejects.toMatchObject({ actionCode: 'source_unavailable' });
+      ).rejects.toMatchObject({ actionCode: 'source_changed' });
       expect(listSessionMarkersMock).not.toHaveBeenCalled();
 
       currentRawSession = {

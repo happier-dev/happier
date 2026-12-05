@@ -1394,8 +1394,12 @@ export async function loadCurrentExternalSessionPersistedTakeoverSource(
   context?: PersistedTakeoverAdmissionContext,
 ): Promise<PreparedExternalSessionPersistedTakeoverSource> {
   const request = record.request;
-  const linked = context?.linked
-    ?? await loadCurrentExternalSessionTakeoverTarget(record, context?.credentials);
+  let linked = context?.linked;
+  if (!linked) {
+    linked = await loadCurrentExternalSessionTakeoverTarget(record, context?.credentials);
+  } else if (linked.canonicalResolvedSourceKey === undefined) {
+    linked = await attachCurrentExternalSessionSourceKey(linked);
+  }
   const resolved = await resolveOccurrenceBoundExternalSessionFollowSurface(
     linked.agentId,
     request.source.linkGeneration,
