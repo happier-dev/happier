@@ -69,6 +69,7 @@ const { storage } = await import('@/sync/domains/state/storage');
 const { saveSessionListWarmCacheEntries } = await import('@/sync/domains/state/warmCachePersistence');
 const { profileDefaults } = await import('@/sync/domains/profiles/profile');
 const { sync } = await import('@/sync/sync');
+const { publishAppliedActiveServerRuntimeAvailability } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 afterAll(() => vi.unstubAllGlobals());
 
 it('keeps the 390 px launch planet through the lazy gap at /home until Home is presented', async () => {

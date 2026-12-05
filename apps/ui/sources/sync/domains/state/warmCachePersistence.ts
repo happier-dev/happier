@@ -38,7 +38,7 @@ import { AccountStatusV1Schema, HomeCapabilitiesV1Schema, HomeGovernanceSetupSta
 
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 import { prepareWarmCacheEncryptionKey, readResolvedWarmCacheEncryptionKey } from './warmCacheEncryptionKey';
-import { deleteBrowserRecordsByPrefix, listBrowserRecords, updateBrowserRecords } from './browserRecordStorage';
+import { deleteBrowserRecord, deleteBrowserRecordsByPrefix, listBrowserRecords, readBrowserRecord, updateBrowserRecords } from './browserRecordStorage';
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
 import { SESSION_CONTENT_AVAILABILITIES } from '@/sync/domains/session/encryptedContentAvailability';
