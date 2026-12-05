@@ -344,7 +344,7 @@ describe("automationRunService (integration)", () => {
         if (definition.kind !== 'available') throw new Error('Lifecycle review definition unavailable');
         await db.automation.update({ where: { id: seeded.automationId }, data: { templateCiphertext: definition.serialized } });
         const trigger = await db.automationTrigger.create({ data: {
-            automationId: seeded.automationId, kind: 'sessionLifecycle', revision: 1,
+            automationId: seeded.automationId, kind: 'sessionLifecycle',
             ...await createAutomationSessionLifecycleFixtureFields({ automationId: seeded.automationId,
                 kind: 'sessionLifecycle', sourceSessionId: source.id, events: ['parentTurnCompleted'],
                 policy: { kind: 'currentTurn', sourceTurnId },
@@ -371,7 +371,7 @@ describe("automationRunService (integration)", () => {
         await db.sessionTurn.create({ data: { sessionId: unrelated.id, turnId: sourceTurnId,
             initiator: 'user', workDepth: 0, status: 'completed', startedAt: 1n, updatedAt: 2n } });
         await db.automationTrigger.create({ data: {
-            automationId: seeded.automationId, kind: 'sessionLifecycle', revision: 1,
+            automationId: seeded.automationId, kind: 'sessionLifecycle',
             ...await createAutomationSessionLifecycleFixtureFields({ automationId: seeded.automationId,
                 kind: 'sessionLifecycle', sourceSessionId: unrelated.id, events: ['parentTurnCompleted'],
                 policy: { kind: 'currentTurn', sourceTurnId },
