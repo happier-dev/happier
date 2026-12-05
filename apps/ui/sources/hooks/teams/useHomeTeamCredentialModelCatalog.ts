@@ -190,23 +190,33 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
 
     const needsMachineProjection = Boolean(input.agentTargetKey && catalogMachineId
         && discovered.resources.some(resource => resource.providerModels.length > 0));
+    const projectionTarget = React.useMemo(() => ({ scope, catalogMachineId, agentTargetKey: input.agentTargetKey }),
+        [scope, catalogMachineId, input.agentTargetKey]);
+    const [modelReload, setModelReload] = React.useState<{ target: typeof projectionTarget; pending: boolean } | null>(null);
+    const currentModelReload = modelReload?.target === projectionTarget ? modelReload : null;
     const modelProjection = useProviderModelProjection({
         enabled: enabled && needsMachineProjection,
-        active: discovered.current,
+        active: discovered.current && currentModelReload?.pending !== true,
+        readOnOpenKey: currentModelReload ?? undefined,
         serverId: serverId || null,
         machineId: catalogMachineId ?? null,
         agentTargetKey: input.agentTargetKey ?? null,
         teamCredentialResources: discovered.resources,
         teamCredentialCatalogSources: catalogSources,
     });
-    const refreshModels = modelProjection.refreshWithResult;
     const reload = React.useCallback(async () => {
         if (loadDeclarations && input.loadMachineDeclarations !== false && declarationState.phase === 'error') {
             setDeclarationRefreshKey(key => key + 1);
         }
-        await reloadHomeCatalog();
-        if (needsMachineProjection) await refreshModels(false);
-    }, [declarationState.phase, input.loadMachineDeclarations, loadDeclarations, needsMachineProjection, refreshModels, reloadHomeCatalog]);
+        const pending = needsMachineProjection ? { target: projectionTarget, pending: true } : null;
+        if (pending) setModelReload(pending);
+        try {
+            await reloadHomeCatalog();
+        } finally {
+            // A fast Home read can settle within one render. Hand its explicit demand to the Machine read either way.
+            if (pending) setModelReload(current => current === pending ? { target: projectionTarget, pending: false } : current);
+        }
+    }, [declarationState.phase, input.loadMachineDeclarations, loadDeclarations, needsMachineProjection, projectionTarget, reloadHomeCatalog]);
 
     const catalog = React.useMemo(() => {
         if (!needsMachineProjection) {

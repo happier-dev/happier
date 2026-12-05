@@ -3,23 +3,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoverInputV1Schema,
+    TeamCredentialResourceDiscoveryPageV1Schema, type TeamCredentialResourceDiscoveryPageV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { projectAgentProviderBrokerApplications } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
 import { parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { teamCredentialDisplayNameFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 
 import { createProviderModelProjectionFixture, createProviderModelProjectionGroupFixture, createProviderSettingsAccountHarness,
     createProviderSettingsHarness, installProviderSettingsRpcBoundary, installBundledProviderDeclarationsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpc/errors';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { decideApprovalAsInbox, installOwnMachineApprovalReplayBoundary } from '@/dev/testkit/harness/approvalInbox';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+
+// Settle both simple confirmations and carried Action reviews at the native modal boundary.
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 const { describeProviderModels, projectionRequests } = vi.hoisted(() => ({
     describeProviderModels: vi.fn(),
@@ -36,6 +41,16 @@ function projection(connectionIds: readonly string[] = []) {
         agentTargetKey: 'agent:happier.agent.codex/codex',
         groups: connectionIds.map((connectionId) => createProviderModelProjectionGroupFixture({ connectionId })),
     });
+}
+
+function answerDiscovery(resources: TeamCredentialResourceDiscoveryPageV1['resources'], failures: TeamCredentialResourceDiscoveryPageV1['failures'] = []) {
+    account.home.answer(serverId, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, { select: input => {
+        const { applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(input);
+        const page = { resources, nextCursor: null };
+        return { body: TeamCredentialResourceDiscoveryPageV1Schema.parse({ ...page, failures,
+            ...(applications ? { applicationPages: applications.map(() => page) } : {}),
+        }) };
+    } });
 }
 
 const { useProviderModelProjection } = await import('./useProviderModelProjection');
@@ -83,7 +98,7 @@ describe('useProviderModelProjection', () => {
         const selection = { kind: 'team_credential_provider_model' as const, teamId: 'team-1', resourceId: 'muse-share',
             expectedResourceRevision: 1, deliveryMode: 'brokered' as const, agentTargetKey, modelId: 'muse-spark-1.3-contributor' };
         const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: selection.resourceId, teamId: selection.teamId,
-            displayName: { content: { t: 'plain', v: 'Muse Contributor' }, recipientEnvelope: null },
+            displayName: teamCredentialDisplayNameFixture('Muse Contributor'),
             resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null,
             mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
             connectedServiceSelections: [], sourcePresentation: { kind: 'connected_service',
@@ -92,16 +107,7 @@ describe('useProviderModelProjection', () => {
                 sourceRevision: 'source-1', availability: 'available' }],
         });
         account.home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture()], nextCursor: null } });
-        account.home.answer(serverId, '/v1/teams/credential-resources/entitled/discover', {
-            select: input => {
-                const applications = typeof input === 'object' && input !== null && 'applications' in input
-                    && Array.isArray(input.applications) ? input.applications : [];
-                const page = { resources: [resource], nextCursor: null };
-                return { body: { ...page, failures: [],
-                    ...(applications.length ? { applicationPages: applications.map(() => page) } : {}),
-                } };
-            },
-        });
+        answerDiscovery([resource]);
         describeProviderModels.mockResolvedValue({ ...projection(), teamCredentialResources: [resource] });
         const hook = await renderHook(({ machineId }: { machineId: string | null }) => {
             const catalog = useHomeTeamCredentialModelCatalog({ serverId, enabled: true, agentTargetKey, machineId,
@@ -131,16 +137,7 @@ describe('useProviderModelProjection', () => {
                 ...resource, readiness: { kind: 'broker_unavailable' }, recoveryAction: 'retry',
                 providerModels: resource.providerModels.map(row => ({ ...row, availability: 'source_owner_required' })),
             });
-            account.home.answer(serverId, '/v1/teams/credential-resources/entitled/discover', {
-                select: input => {
-                    const applications = typeof input === 'object' && input !== null && 'applications' in input
-                        && Array.isArray(input.applications) ? input.applications : [];
-                    const page = { resources: [unavailableResource], nextCursor: null };
-                    return { body: { ...page, failures: [],
-                        ...(applications.length ? { applicationPages: applications.map(() => page) } : {}),
-                    } };
-                },
-            });
+            answerDiscovery([unavailableResource]);
             await act(async () => { await hook.getCurrent().catalog.reload(); });
             await waitForHomeGovernance(() => expect(hook.getCurrent().catalog.current).toBe(true));
             await waitForHomeGovernance(() => expect(hook.getCurrent().admission).toMatchObject({ canCreate: false, disabledReason: expect.any(String) }));
@@ -284,7 +281,7 @@ describe('useProviderModelProjection', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('renders the existing delivery owner batch from Home discovery and never falls back when an older Machine omits it', async () => {
+    it('refreshes unchanged Home choices on the execution Machine and retains the last valid result on failure', async () => {
         await account.reset();
         serverId = (await account.restore({ features: createRootLayoutFeaturesResponse({ features: {
             providers: { enabled: true }, teams: { enabled: true, credentialResources: { enabled: true, externalApi: { enabled: false } } },
@@ -319,7 +316,8 @@ describe('useProviderModelProjection', () => {
                 provenance: declaration.provenance, sourceKind: 'path', definition: declaration.definition,
             } } } },
         });
-        const rawBasis = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'shared', teamId: 'team-1', displayName: 'Gateway', resourceRevision: 1,
+        const rawBasis = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'shared', teamId: 'team-1',
+            displayName: teamCredentialDisplayNameFixture('Gateway'), resourceRevision: 1,
             deliveryPolicy: { preferredAllowedModes: ['vendor-native', 'brokered'] }, allowedRoutes: ['vendor-native', 'brokered'],
             readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
             directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', connectedServiceSelections: [],
@@ -339,7 +337,7 @@ describe('useProviderModelProjection', () => {
                 nativeSource: { providerTicket: 't'.repeat(43) } })),
         });
         account.home.answer(serverId, '/v1/teams/list', { body: { items: [teamSummaryFixture()], nextCursor: null } });
-        account.home.answer(serverId, '/v1/teams/credential-resources/entitled/discover', { body: { resources: [raw], nextCursor: null, failures: [] } });
+        answerDiscovery([raw]);
         describeProviderModels.mockResolvedValue({ ...projection(), teamCredentialResources: [resolved] });
         const { useHomeTeamCredentialModelCatalog } = await import('@/hooks/teams/useHomeTeamCredentialModelCatalog');
         const hook = await renderHook(() => useHomeTeamCredentialModelCatalog({ serverId, enabled: true, machineId: 'machine-a',
@@ -348,39 +346,41 @@ describe('useProviderModelProjection', () => {
         expect(hook.getCurrent().resources[0]?.providerModels.map(row => row.selection.deliveryMode)).toEqual(['vendor-native']);
         expect(projectionRequests).toHaveLength(1);
         expect.soft(projectionRequests[0]?.payload).toMatchObject({ teamCredentialResources: [raw] });
-        expect(account.home.requestsFor('/v1/teams/credential-resources/entitled/discover').every(request =>
+        expect(account.home.requestsFor(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1).every(request =>
             typeof request.input === 'object' && request.input !== null && 'executionMachineId' in request.input && request.input.executionMachineId === 'machine-a')).toBe(true);
         let finishProjection!: (value: unknown) => void;
         describeProviderModels.mockImplementationOnce(() => new Promise(resolve => { finishProjection = resolve; }));
         let refreshing!: Promise<void>;
         await act(async () => { refreshing = hook.getCurrent().reload(); });
         await waitForHomeGovernance(() => expect(projectionRequests).toHaveLength(2));
+        expect(projectionRequests[1]?.payload).toMatchObject({ teamCredentialResources: [raw] });
         await waitForHomeGovernance(() => expect(hook.getCurrent().current).toBe(false));
         expect(hook.getCurrent().resources).toEqual([resolved]);
         expect.soft(hook.getCurrent().resourceStatusByKey?.get('team-1:shared')).toEqual({ kind: 'pending' });
         await act(async () => { finishProjection({ ...projection(), teamCredentialResources: [resolved] }); await refreshing; });
         await waitForHomeGovernance(() => expect(hook.getCurrent().current).toBe(true));
+        expect(projectionRequests).toHaveLength(2);
         describeProviderModels.mockResolvedValue(projection());
         await act(async () => { await hook.getCurrent().reload(); });
-        await waitForHomeGovernance(() => expect(hook.getCurrent().current).toBe(false));
-        expect(hook.getCurrent().resources).toEqual([resolved]);
-        expect(hook.getCurrent().resourceStatusByKey?.get('team-1:shared')).toMatchObject({
+        await waitForHomeGovernance(() => expect(projectionRequests).toHaveLength(3));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().resourceStatusByKey?.get('team-1:shared')).toMatchObject({
             kind: 'failed', code: 'provider_rpc_response_invalid',
-        });
+        }));
+        expect(hook.getCurrent().current).toBe(false);
+        expect(hook.getCurrent().resources).toEqual([resolved]);
         describeProviderModels.mockResolvedValue({ ...projection(), teamCredentialResources: [resolved] });
-        account.home.answer(serverId, '/v1/teams/credential-resources/entitled/discover', {
-            body: { resources: [], nextCursor: null, failures: [{ teamId: 'team-1', error: 'team_authentication_policy_unavailable' }] },
-        });
+        account.home.answer(serverId, TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, { dispatchThenFail: true });
+        await act(async () => { await hook.getCurrent().reload(); });
+        expect(hook.getCurrent().resourceStatusByKey?.get('team-1:shared')).toEqual({ kind: 'homeUnreachable' });
+        // A retryable Home failure cannot make a selection current again after Home reachability was lost.
+        answerDiscovery([], [{ teamId: 'team-1', error: 'team_authentication_policy_unavailable' }]);
         await act(async () => { await hook.getCurrent().reload(); });
         expect(hook.getCurrent().resourceStatusByKey?.get('team-1:shared')).toMatchObject({
             kind: 'failed', code: 'team_authentication_policy_unavailable',
         });
-        account.home.answer(serverId, '/v1/teams/credential-resources/entitled/discover', { dispatchThenFail: true });
-        await act(async () => { await hook.getCurrent().reload(); });
-        expect(hook.getCurrent().resourceStatusByKey?.get('team-1:shared')).toEqual({ kind: 'homeUnreachable' });
-        account.home.answer(serverId, '/v1/teams/credential-resources/entitled/discover', {
-            body: { resources: [], nextCursor: null, failures: [] },
-        });
+        expect(hook.getCurrent().resources).toEqual([resolved]);
+        expect(projectionRequests).toHaveLength(3);
+        answerDiscovery([]);
         await act(async () => { await hook.getCurrent().reload(); });
         await waitForHomeGovernance(() => expect(hook.getCurrent().current).toBe(true));
         expect(hook.getCurrent().resources).toEqual([]);
@@ -391,9 +391,7 @@ describe('useProviderModelProjection', () => {
                 selection: { ...row.selection, expectedResourceRevision: 3 },
             })),
         });
-        account.home.answer(serverId, '/v1/teams/credential-resources/entitled/discover', {
-            body: { resources: [restored], nextCursor: null, failures: [] },
-        });
+        answerDiscovery([restored]);
         describeProviderModels.mockResolvedValue({ ...projection(), teamCredentialResources: [restored] });
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
@@ -402,6 +400,8 @@ describe('useProviderModelProjection', () => {
             expect(hook.getCurrent().current).toBe(true);
             expect(hook.getCurrent().resources[0]?.resourceRevision).toBe(3);
         });
+        expect(projectionRequests).toHaveLength(4);
+        expect(projectionRequests[3]?.payload).toMatchObject({ teamCredentialResources: [restored] });
         const { buildTeamCredentialModelPickerSections } = await import('@/components/sessions/modelPicker/buildTeamCredentialModelPickerSections');
         const sections = buildTeamCredentialModelPickerSections({
             declarationContext: { kind: 'machine', projection: declarationProjection },
@@ -414,7 +414,8 @@ describe('useProviderModelProjection', () => {
     });
 
     it('projects a gathered Team catalog once on the exact execution Machine and withdraws it on target change', async () => {
-        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'resource-1', teamId: 'team-1', displayName: 'Shared', resourceRevision: 1,
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({ id: 'resource-1', teamId: 'team-1',
+            displayName: teamCredentialDisplayNameFixture('Shared'), resourceRevision: 1,
             readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
             directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
             providerModels: [], connectedServiceSelections: [],
@@ -538,49 +539,43 @@ describe('useProviderModelProjection', () => {
         expect(reopened.getCurrent().data?.groups[0]?.connectionId).toBe('pc_revalidated');
     });
 
-    describe('a refresh held for approval', () => {
-        const input = () => ({ enabled: true, machineId: 'machine-a', serverId,
-            agentTargetKey: 'agent:happier.agent.codex/codex' });
-        async function holdRefresh() {
+    describe('a refresh held for the person’s confirmation', () => {
+        it.each([
+            { accepted: true, expectedConnectionId: 'pc_after_confirmation', expectedRefreshes: 1 },
+            { accepted: false, expectedConnectionId: 'pc_before_confirmation', expectedRefreshes: 0 },
+        ])('settles the saved UI Ask once (accepted: $accepted)', async ({ accepted, expectedConnectionId, expectedRefreshes }) => {
             await account.reset();
-            serverId = (await account.restore({ serverIdentityId: 'srv_a', currentAccount: true })).serverId;
-            await installOwnMachineApprovalReplayBoundary({ harness: account.home, serverId, accountId: 'account-a', machineId: 'machine-a' });
+            serverId = (await account.restore()).serverId;
             await account.home.requireUiApproval(serverId, 'providers.models.refresh');
-            describeProviderModels.mockResolvedValue(projection([]));
-            const hook = await renderHook(() => useProviderModelProjection(input()));
-            await flushHookEffects();
-            describeProviderModels.mockResolvedValue(projection(['pc_after_approval']));
-            let settled = false;
-            await act(async () => { void hook.getCurrent().refresh().then(() => { settled = true; }); });
-            await waitForHomeGovernance(() => expect(account.home.artifacts(serverId).list()).toHaveLength(1));
-            const artifactId = account.home.artifacts(serverId).list()[0]!.id;
-            return { hook, artifactId, settled: () => settled };
-        }
+            const decision = createDeferred<boolean>();
+            const { Modal } = await import('@/modal');
+            const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false).mockReturnValueOnce(decision.promise);
+            describeProviderModels.mockResolvedValue(projection(['pc_before_confirmation']));
+            const hook = await renderHook(() => useProviderModelProjection({ enabled: true, machineId: 'machine-a', serverId,
+                agentTargetKey: 'agent:happier.agent.codex/codex' }));
+            const refreshes = () => projectionRequests.filter(request => (request.payload as { forceRefresh?: boolean }).forceRefresh);
+            try {
+                await waitForHomeGovernance(() => expect(hook.getCurrent().data?.groups[0]?.connectionId).toBe('pc_before_confirmation'));
+                expect(confirm).not.toHaveBeenCalled();
+                describeProviderModels.mockResolvedValue(projection(['pc_after_confirmation']));
+                let refresh!: Promise<void>;
+                await act(async () => { refresh = hook.getCurrent().refresh(); });
+                await waitForHomeGovernance(() => expect({ confirmations: confirm.mock.calls.length, error: hook.getCurrent().error?.code,
+                    dispatches: refreshes().length, loading: hook.getCurrent().loading }).toEqual({ confirmations: 1, error: undefined,
+                    dispatches: 0, loading: true }));
+                expect(hook.getCurrent().data?.groups[0]?.connectionId).toBe('pc_before_confirmation');
 
-        it('exposes the approval while pending, then shows the approved rows without a second refresh', async () => {
-            const { hook, artifactId } = await holdRefresh();
-            await waitForHomeGovernance(() => expect(hook.getCurrent().pendingApproval?.artifactId).toBe(artifactId));
-            expect(hook.getCurrent().pendingApproval).toEqual({ artifactId,
-                href: `/inbox/approvals/${artifactId}?serverId=${encodeURIComponent(serverId)}` });
-            expect(hook.getCurrent().loading).toBe(true);
-            expect(hook.getCurrent().data?.groups ?? []).toEqual([]);
-            const before = projectionRequests.filter(request => (request.payload as { forceRefresh?: boolean }).forceRefresh).length;
-            await expect(decideApprovalAsInbox('srv_a', artifactId, 'approve')).resolves.toMatchObject({ ok: true });
-            await waitForHomeGovernance(() => expect(hook.getCurrent().data?.groups[0]?.connectionId).toBe('pc_after_approval'));
-            expect(hook.getCurrent().pendingApproval).toBeNull();
-            expect(hook.getCurrent().loading).toBe(false);
-            expect(projectionRequests.filter(request => (request.payload as { forceRefresh?: boolean }).forceRefresh))
-                .toHaveLength(before + 1);
-        });
-
-        it('settles a rejection as the person\'s own decision, with no rows and no failure', async () => {
-            const { hook, artifactId } = await holdRefresh();
-            await expect(decideApprovalAsInbox('srv_a', artifactId, 'reject')).resolves.toMatchObject({ ok: true });
-            await waitForHomeGovernance(() => expect(hook.getCurrent().pendingApproval).toBeNull());
-            // A declined approval is neither a Provider failure nor an empty verdict: nothing ran, nothing failed.
-            expect(hook.getCurrent().loading).toBe(false);
-            expect(hook.getCurrent().error).toBeNull();
-            expect(hook.getCurrent().data?.groups ?? []).toEqual([]);
+                await act(async () => { decision.resolve(accepted); await refresh; });
+                expect(confirm).toHaveBeenCalledOnce();
+                expect(account.home.artifacts(serverId).list()).toEqual([]);
+                expect(hook.getCurrent()).toMatchObject({ loading: false, error: null, pendingApproval: null });
+                expect(hook.getCurrent().data?.groups[0]?.connectionId).toBe(expectedConnectionId);
+                expect(refreshes()).toHaveLength(expectedRefreshes);
+            } finally {
+                decision.resolve(false);
+                confirm.mockRestore();
+                await hook.unmount();
+            }
         });
     });
 

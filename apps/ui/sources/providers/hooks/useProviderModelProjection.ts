@@ -55,6 +55,8 @@ export function useProviderModelProjection(input: Readonly<{
     active?: boolean;
     /** When a retained panel closes, its next logical open reads again. */
     open?: boolean;
+    /** A completed upstream revalidation supplies new read demand for the same query. */
+    readOnOpenKey?: object;
     machineId: string | null;
     serverId: string | null;
     agentTargetKey: string | null;
@@ -253,7 +255,7 @@ export function useProviderModelProjection(input: Readonly<{
         pendingRead.current = null;
         return interrupted;
     }, []);
-    useProviderReadOnOpen(scopeEnabled && input.open !== false, active, readOnOpen, cancelRead);
+    useProviderReadOnOpen(scopeEnabled && input.open !== false, active, readOnOpen, cancelRead, input.readOnOpenKey);
 
     // Cold reads can reach a Home before its Machine transport reconnects.
     // Retry the same scoped read when that transport reports recovery.
