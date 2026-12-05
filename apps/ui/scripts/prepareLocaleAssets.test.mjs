@@ -119,6 +119,47 @@ const localeFixture = async (t, prefix) => {
     return { fixture, uiPackageDir, put, publish, bundles };
 };
 
+test('concurrent source preparations retain staged locale maps across another publisher and delayed admission', async t => {
+    const { fixture, uiPackageDir, publish } = await localeFixture(t, 'happier-locale-source-race-');
+    await symlink(fileURLToPath(new URL('../../../node_modules', import.meta.url)), fixture.path('node_modules'), 'junction');
+    const initial = await publish('avant');
+    const owner = new URL('./prepareSourceUiAssets.mjs', import.meta.url).href;
+    const prepare = async name => {
+        const recordPath = join(uiPackageDir, `.expo/hstack/${name}/source-assets.json`);
+        const options = { uiPackageDir, recordPath, outputDir: fixture.path(name), deferPublication: true };
+        // Separate processes exercise the real compiler, record registration and
+        // store lock. Neither child keeps a preparation marker after exiting.
+        await promisify(execFile)(process.execPath, ['--input-type=module', '-e',
+            `import { prepareSourceUiAssets } from ${JSON.stringify(owner)}; await prepareSourceUiAssets(${JSON.stringify(options)});`],
+            { env: { ...process.env, HAPPIER_UI_POSTINSTALL_TASKS: '[]' } });
+        return recordPath;
+    };
+    const records = await Promise.all([prepare('consumer-a'), prepare('consumer-b')]);
+    const assertPublished = async expected => {
+        const map = await readFile(initial.outputPath, 'utf8');
+        const paths = [...map.matchAll(/require\(("(?:[^"\\]|\\.)*\.locale\.bundle")\)/gu)]
+            .map(match => join(dirname(initial.outputPath), JSON.parse(match[1])));
+        assert.ok(paths.length > 0);
+        for (const path of paths) {
+            const module = { exports: {} };
+            runInNewContext(await readFile(path, 'utf8'), { module, exports: module.exports });
+            assert.equal(module.exports.bundle.host.greeting, expected);
+        }
+    };
+    await assertPublished('avant');
+    // Both preparers have exited; only their actual source records retain the
+    // staged generation while a third preparation publishes different bytes.
+    await publish('après');
+    await assertPublished('après');
+    await Promise.all(records.map(recordPath => publishSourceUiAssets({ recordPath })));
+    await assertPublished('avant');
+    for (const recordPath of records) await rm(recordPath);
+    await publish('fin');
+    await assertPublished('fin');
+    await assert.rejects(readFile(initial.assetPaths[0]), { code: 'ENOENT' },
+        'finished consumers release their old generation rather than retaining every bundle');
+});
+
 test('locale publication keeps only bundles a published map or source asset record names', async t => {
     const { uiPackageDir, put, publish, bundles } = await localeFixture(t, 'happier-locale-retention-');
     const first = await publish('un');
