@@ -46,10 +46,20 @@ describe('useSessionTerminalAvailability', () => {
         const reportedPayload = serverEnabled === null
             ? { ...payload, features: { ...payload.features, terminal: undefined } }
             : payload;
-        vi.stubGlobal('fetch', vi.fn(async () => serverEnabled === 'unsupported'
-            ? new Response(null, { status: 404 })
-            : Response.json(reportedPayload)));
-        await getServerFeaturesSnapshot({ serverId: server.id, force: true });
+        vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+            const url = new URL(input instanceof Request ? input.url : input);
+            if (url.pathname === '/health') return new Response(null, { status: 200 });
+            if (url.pathname !== '/v1/features') throw new Error(`Unexpected fixture request to ${url.pathname}`);
+            return serverEnabled === 'unsupported'
+                ? new Response(null, { status: 404 })
+                : Response.json(reportedPayload);
+        }));
+        const snapshot = await getServerFeaturesSnapshot({ serverId: server.id, force: true });
+        if (serverEnabled === 'unsupported') {
+            expect(snapshot).toEqual({ status: 'unsupported', reason: 'endpoint_missing' });
+        } else {
+            expect(snapshot.status).toBe('ready');
+        }
 
         const hook = await renderHook(() => useSessionTerminalAvailability({ sessionId: 'session-1' }));
 
