@@ -164,6 +164,15 @@ export function DeploymentComparePlansLine(props: Readonly<{ places: readonly Co
   );
 }
 
+/** Where's shared footer: comparison and catalog navigation wrap together within the flow's width. */
+export function DeploymentWhereFooter(props: Readonly<{ places: readonly ComparedPlace[]; testID: string; onMorePlatforms: () => void }>) {
+  return <View style={styles.whereFooter}>
+    <DeploymentComparePlansLine places={props.places} testID={`${props.testID}.comparePlans`} />
+    <TextLinkButton size="meta" label={t('newApp.deploy.morePlatforms')}
+      testID={`${props.testID}.morePlatforms`} onPress={props.onMorePlatforms} />
+  </View>;
+}
+
 /** Compare plans, side by side: one sheet for Where's line and Setup's place menu. */
 export function showDeploymentComparePlans(places: readonly ComparedPlace[], testID: string): void {
   const compared = places.filter((place) => place.plans.length > 0);
@@ -339,6 +348,7 @@ const styles = StyleSheet.create((theme) => ({
   framedSource: { paddingHorizontal: resolveItemGroupContentHorizontalInsetPx() + PAGE_LIST_METRICS.rowPaddingHorizontalPx },
   compareHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minWidth: 0 },
   compareHeadTitle: { flexShrink: 1, minWidth: 0 },
+  whereFooter: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s16, marginTop: theme.space.s8 },
   compareLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: theme.space.s8, paddingTop: theme.space.s8 },
   compareSheet: { gap: theme.space.s20 },
 }));

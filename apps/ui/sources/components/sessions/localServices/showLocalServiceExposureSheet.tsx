@@ -24,6 +24,9 @@ import {
     temporaryAddressUnavailableSubtitle,
 } from '@/sync/domains/local/services/publicPreview/presentation';
 
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
+import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
+
 import { LocalServicePreviewAudienceEditor } from './LocalServicePreviewAudienceEditor';
 
 export type LocalServiceExposureDecision = Readonly<Pick<DaemonLocalServicePublicPreviewCreateRequestV1,
@@ -94,10 +97,6 @@ const stylesheet = StyleSheet.create((theme) => ({
         fontSize: 13,
         color: theme.colors.text.secondary,
     },
-    commit: {
-        gap: theme.space.s8,
-        paddingTop: theme.space.s2,
-    },
 }));
 
 function Consequence(props: Readonly<{
@@ -161,6 +160,7 @@ type ExposureRouteChoice = 'home' | LocalServiceTemporaryAddressOffer['provider'
 
 const LocalServiceExposureSheet: React.FC<ExposureSheetProps> = (props) => {
     const styles = stylesheet;
+    const { onResolve, onClose } = props;
     const modeChoices = React.useMemo(() => [...props.modeChoices]
         .sort((a, b) => LINK_TYPE_ORDER.indexOf(a.mode) - LINK_TYPE_ORDER.indexOf(b.mode)), [props.modeChoices]);
     const [mode, setMode] = React.useState<LocalServicePublicExposureModeV1>(
@@ -202,17 +202,26 @@ const LocalServiceExposureSheet: React.FC<ExposureSheetProps> = (props) => {
     const commit = React.useCallback(() => {
         if (!canCommit) return;
         if (temporaryRoute) {
-            props.onResolve({ mode: 'public', ttlMs, temporaryProvider: temporaryRoute.provider });
+            onResolve({ mode: 'public', ttlMs, temporaryProvider: temporaryRoute.provider });
         } else {
-            props.onResolve(mode === 'people' ? { mode, ttlMs, audience } : { mode, ttlMs });
+            onResolve(mode === 'people' ? { mode, ttlMs, audience } : { mode, ttlMs });
         }
-        props.onClose();
-    }, [audience, canCommit, mode, props, temporaryRoute, ttlMs]);
+        onClose();
+    }, [audience, canCommit, mode, onClose, onResolve, temporaryRoute, ttlMs]);
 
     const cancel = React.useCallback(() => {
-        props.onResolve(null);
-        props.onClose();
-    }, [props]);
+        onResolve(null);
+        onClose();
+    }, [onClose, onResolve]);
+
+    const footer = React.useMemo(() => <ModalCardFooterActions cancel={{ onPress: cancel, testID: `${props.testIDPrefix}-cancel` }}>
+        <RoundButton testID={`${props.testIDPrefix}-commit`} title={t('localServices.publicPreview.confirmCta')}
+            disabled={!canCommit} onPress={commit} />
+    </ModalCardFooterActions>, [cancel, canCommit, commit, props.testIDPrefix]);
+    useModalCardChrome(props.setChrome, {
+        kind: 'card', title: t('localServices.publicPreview.confirmTitle'),
+        phonePresentation: 'sheet', bodyScroll: 'auto', footer,
+    });
 
     return (
         <View style={styles.body}>
@@ -288,23 +297,7 @@ const LocalServiceExposureSheet: React.FC<ExposureSheetProps> = (props) => {
                 </View>
             ) : null}
 
-            <View style={styles.commit}>
-                <RoundButton
-                    testID={`${props.testIDPrefix}-commit`}
-                    title={t('localServices.publicPreview.confirmCta')}
-                    size="normal"
-                    disabled={!canCommit}
-                    onPress={commit}
-                />
-                <RoundButton
-                    testID={`${props.testIDPrefix}-cancel`}
-                    title={t('common.cancel')}
-                    size="normal"
-                    // Backing out is the quiet way, under the one filled commit (lab K).
-                    display="inverted"
-                    onPress={cancel}
-                />
-            </View>
+            {props.setChrome ? null : footer}
         </View>
     );
 };
@@ -339,6 +332,7 @@ export async function showLocalServiceExposureSheet(params: Readonly<{
         onRequestClose: () => deferred.resolve(null),
         chrome: {
             kind: 'card',
+            phonePresentation: 'sheet',
             title: t('localServices.publicPreview.confirmTitle'),
             subtitle: t('localServices.publicPreview.confirmMessage', { service: params.serviceTitle }),
             testID: `${testIDPrefix}-modal`,

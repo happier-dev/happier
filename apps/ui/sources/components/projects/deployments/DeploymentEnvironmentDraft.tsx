@@ -121,7 +121,7 @@ import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import { DeploymentPlatformTargetEditor, showDeploymentPlatformTargetSheet, useDeploymentPlatformTargets } from './DeploymentPlatformTargetSheet';
-import { DeploymentAccountPlanCost, DeploymentComparePlansLine, DeploymentOwnMachineCost, DeploymentTargetPlans, DeploymentTargetPlansForAccount } from './DeploymentTargetPlans';
+import { DeploymentWhereFooter, DeploymentAccountPlanCost, DeploymentOwnMachineCost, DeploymentTargetPlans, DeploymentTargetPlansForAccount } from './DeploymentTargetPlans';
 import { FieldCardRowsContext } from '@/components/ui/lists/listPresentation';
 import { ITEM_GROUP_HEADER_NO_TITLE_PADDING_TOP_PX } from '@/components/ui/lists/itemGroupSpacing';
 import { describeDeploymentPlatformRefusal } from './deploymentPlatformRefusal';
@@ -1623,14 +1623,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           ) : null}
           <ItemGroup surface="none" header="none">
             <BareSectionContent>
-              <View style={styles.compareLine}>
-                <DeploymentComparePlansLine testID="project-deployments.draft.comparePlans"
-                  places={offeredPlatformTargets.map(target => ({ key: target.key, title: target.title, pluginId: target.pluginId,
-                    plans: target.plans ?? [] }))} />
-                <HappierPressable testID="project-deployments.draft.morePlatforms" accessibilityRole="button" onPress={openPlugins}>
-                  <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{t('newApp.deploy.morePlatforms')}</Text>
-                </HappierPressable>
-              </View>
+              <DeploymentWhereFooter testID="project-deployments.draft" places={offeredPlatformTargets.map(target => ({ key: target.key, title: target.title, pluginId: target.pluginId, plans: target.plans ?? [] }))} onMorePlatforms={openPlugins} />
             </BareSectionContent>
           </ItemGroup>
     </> : null;
@@ -2533,7 +2526,6 @@ const styles = StyleSheet.create((theme) => ({
   resultBlock: { marginTop: theme.space.s20 },
   // Compare plans is a line of its own under Where's tiles, not their caption (lab dt12 where).
   setupSection: { gap: theme.space.s8 },
-  compareLine: { marginTop: theme.space.s12, flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s16 },
   resultFacts: { gap: theme.space.s6, marginTop: theme.space.s12 },
   detailsToggle: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
   moreBuildSettingsToggle: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: theme.space.s6, paddingVertical: theme.space.s4 },

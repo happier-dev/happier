@@ -20,6 +20,7 @@ import { showLocalServiceExposureSheet } from './showLocalServiceExposureSheet';
 type ShownSheet = Readonly<{
     component: React.ComponentType<Record<string, unknown>>;
     props: Record<string, unknown>;
+    chrome?: { phonePresentation?: string };
 }>;
 
 /** Open the sheet the way the Services row does and hand back what `Modal.show` was asked to draw. */
@@ -42,15 +43,25 @@ function openSheet(input: Readonly<{
 }
 
 async function renderSheet(sheet: ShownSheet) {
-    return await renderScreen(React.createElement(sheet.component, {
-        ...sheet.props,
-        onClose: () => {},
-    }));
+    const onClose = () => {};
+    function SheetWithChrome() {
+        const [chrome, setChrome] = React.useState<import('@/modal/types').CustomModalChromeConfig | null>(null);
+        return <>{React.createElement(sheet.component, { ...sheet.props, onClose, setChrome })}
+            {chrome?.kind === 'card' ? chrome.footer : null}</>;
+    }
+    return await renderScreen(<SheetWithChrome />);
 }
 
 describe('showLocalServiceExposureSheet', () => {
     beforeEach(() => {
         modalSpies.show.mockClear();
+    });
+
+    it('opens as the shared phone sheet with a footer primary that tracks the selected audience', async () => {
+        const sheet = openSheet({ modes: ['secret_link'], ttls: [600_000] });
+        expect(sheet.chrome?.phonePresentation).toBe('sheet');
+        const screen = await renderSheet(sheet);
+        expect(screen.findByTestId('sheet-commit')).not.toBeNull();
     });
 
     it('says who can open the link for the link type the person has chosen', async () => {

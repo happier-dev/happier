@@ -46,19 +46,43 @@ it('keeps a short choice title on one line beside a long trailing state on a pho
   const root = createRoot(host);
   const render = (width: number) => <View style={{ width }}><HappierSelectionTiles
       density="compact" footerPlacement="trailing" selectionMark="outline" maximumColumns={1}
-      value="eleven" onChange={() => {}} options={[{ id: 'eleven', title: 'ElevenLabs' }]}
+      value="eleven" onChange={() => {}} testIdPrefix="service" options={[{ id: 'eleven', title: 'ElevenLabs' }, { id: 'local', title: 'Local' }]}
       colors={{tileBackground:'white',tileBorder:'gray',selection:'black',glyph:'black',ring:'black',previewBackground:'white',actionBackground:'white',actionBorderHovered:'black'}}
       renderGlyph={() => null}
-      renderText={({text}) => <Text testID="service-title" style={{fontSize:14,lineHeight:20}}>{text}</Text>}
-      renderOptionFooter={() => <Text testID="service-state" style={{fontSize:12,lineHeight:18}}>Connect an account</Text>}
+      renderText={({text}) => <Text testID={`title-${text}`} style={{fontSize:14,lineHeight:20}}>{text}</Text>}
+      renderOptionFooter={({option}) => <Text testID={`state-${option.id}`} style={{fontSize:12,lineHeight:18}}>{option.id === 'eleven' ? 'Connect an account' : 'Ready'}</Text>}
     /></View>;
   try {
     await act(async () => root.render(render(180)));
+    for (const id of ['eleven', 'local']) host.querySelector<HTMLElement>(`[data-testid="service:${id}"]`)!.parentElement!.dataset.testid = `frame-${id}`;
     const layout = await measureWebLayout(host, {viewport:{width:390,height:900},settle:replay=>act(replay)});
-    expect(layout.rect('service-title').height).toBe(20);
-    expect(layout.rect('service-state').right).toBeLessThanOrEqual(180);
+    expect(layout.rect('title-ElevenLabs').height).toBe(20);
+    expect(layout.rect('state-eleven').right).toBeLessThanOrEqual(180);
+    for (const [id, title] of [['eleven', 'ElevenLabs'], ['local', 'Local']]) {
+      expect(layout.rect(`state-${id}`).left).toBe(layout.rect(`title-${title}`).left);
+      expect(layout.rect(`state-${id}`).top).toBeGreaterThanOrEqual(layout.rect(`title-${title}`).bottom);
+      expect(layout.rect(`state-${id}`).bottom).toBeLessThan(layout.rect(`frame-${id}`).bottom);
+    }
     await act(async () => root.render(render(600)));
     const wide = await measureWebLayout(host, {viewport:{width:1440,height:900},settle:replay=>act(replay)});
-    expect(wide.rect('service-state').top).toBeLessThan(wide.rect('service-title').bottom);
+    expect(wide.rect('state-eleven').top).toBeLessThan(wide.rect('title-ElevenLabs').bottom);
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
+// A linked readiness footer and a plain readiness status share the same bottom inset.
+it('aligns a compact bottom-pinned inline-link state with its neighbouring plain state', async () => {
+  const host = document.createElement('div'); document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<View style={{width:512}}><HappierSelectionTiles
+      density="compact" descriptionPlacement="below" minimumColumns={2} maximumColumns={2}
+      selectionMark="outline" value="ready" onChange={() => {}}
+      options={[{id:'ready', title:'Docker', subtitle:'A container', status:'Ready'}, {id:'install', title:'Lima VM', subtitle:'A Linux machine'}]}
+      colors={{tileBackground:'white',tileBorder:'gray',selection:'black',glyph:'black',ring:'black',previewBackground:'white',actionBackground:'white',actionBorderHovered:'black'}}
+      renderGlyph={() => null} renderText={({text,role}) => <Text testID={text === 'Ready' ? 'plain-state' : undefined} style={{fontSize:12,lineHeight:18}}>{text}</Text>}
+      renderOptionFooter={({option}) => option.id === 'install' ? <Text testID="linked-state" style={{fontSize:12,lineHeight:18}}>Not installed · <Text>Guide</Text></Text> : null}
+    /></View>));
+    const layout = await measureWebLayout(host, {viewport:{width:1440,height:900},settle:replay=>act(replay)});
+    expect(layout.rect('linked-state').bottom).toBe(layout.rect('plain-state').bottom);
   } finally { await act(async () => root.unmount()); host.remove(); }
 });

@@ -1124,6 +1124,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
   const dividerColor = props.colors.divider ?? props.colors.tileBorder;
   // When some tiles describe themselves, a tile without a description keeps that line empty, so every tile reads
   // the same shape and choosing one never changes the group's layout.
+  const trailingBelow = isHappierPageRowNarrow(width || fallbackViewportWidth);
   const anySubtitle = props.options.some((option) => typeof option.subtitle === 'string' && option.subtitle.trim().length > 0);
 
   const renderTile = (option: HappierSelectionTileOption<T, I>, index: number, onHeight?: (key: string, height: number) => void): ReactElement => {
@@ -1150,7 +1151,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
         const ownWidthStyle = fillsRow ? FILL_TILE_FRAME : tileWidth ? { width: tileWidth } : fallbackTileWidthStyle;
         const tileTestID = option.testID ?? (props.testIdPrefix ? `${props.testIdPrefix}:${option.id}` : undefined);
         // A trailing footer shares the tile's line with the choice, which takes the room the footer leaves.
-        const trailing = props.footerPlacement === 'trailing' && !sheet && footer != null && footer !== false;
+        const trailing = props.footerPlacement === 'trailing' && !trailingBelow && !sheet && footer != null && footer !== false;
         // A choice's mark keeps the tile's top end beside a trailing footer (option F): the footer stands under it, so
         // an operation ("…") never pushes the check off the corner.
         const markBeside = trailing && props.selectionMark !== 'outline';
@@ -1324,7 +1325,8 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
               <View style={trailing ? [styles.footerTrailing, compact ? styles.footerTrailingCompact : null] : [styles.footer, compact ? styles.footerCompact : null, compact && subtitleLine ? styles.footerCompactDescribed : null,
                 below ? (compact ? (subtitleLine ? { paddingLeft: CARD_COMPACT_DESCRIBED_PADDING_PX } : styles.footerBelowCompact) : styles.footerBelow) : null,
                 // Beside a preview the text column starts after it: the footer action takes the name's edge.
-                !below && hasPreview ? styles.footerBesidePreview : null]}>
+                !below && hasPreview ? { paddingLeft: 10 + (props.previewWidth ?? VISUAL_TILE_WIDTH_PX) + 12 } : null,
+                !below && !hasPreview && !option.mark && !glyph ? { paddingLeft: compact ? (subtitleLine ? CARD_COMPACT_DESCRIBED_PADDING_PX : 10) : 12 } : null]}>
                 {footer}
               </View>
             ) : null}
@@ -1685,14 +1687,12 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       flexGrow: 1,
     },
     footerCompactDescribed: {
+      paddingBottom: CARD_COMPACT_DESCRIBED_PADDING_PX,
       paddingLeft: CARD_COMPACT_DESCRIBED_PADDING_PX + CARD_ICON_BOX_PX.compact + HAPPIER_SPACE_STEPS.s8,
       paddingRight: CARD_COMPACT_DESCRIBED_PADDING_PX,
     },
     footerBelow: {
       paddingLeft: 12,
-    },
-    footerBesidePreview: {
-      paddingLeft: 10 + VISUAL_TILE_WIDTH_PX + 12,
     },
     footerBelowCompact: {
       paddingLeft: 10,

@@ -24,6 +24,13 @@ const buttonModule = await import('./RoundButton');
 const { RoundButton, RoundButtonSizeScope } = buttonModule;
 
 describe('RoundButton', () => {
+    it('keeps phone footer actions at sheet height through a nested normal scope and explicit normal size', async () => {
+        const screen = await renderScreen(<RoundButtonSizeScope size="sheet"><RoundButtonSizeScope size="normal">
+            <RoundButton title="Save" size="normal" testID="nested-sheet-action" />
+        </RoundButtonSizeScope></RoundButtonSizeScope>);
+        expect(flattenTestStyle(screen.findByTestId('nested-sheet-action')!.findAll(node => String(node.type) === 'Animated.View')[0]!.props.style).minHeight).toBe(44);
+    });
+
     it('reports the inputs actually blended into a disabled primary', () => {
         const paint = buttonModule.resolveRoundButtonPaint(lightTheme, {
             display: 'default', disabled: true,

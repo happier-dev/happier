@@ -58,7 +58,9 @@ export function RoundButtonSizeScope(props: Readonly<{
 }>) {
     const enclosing = React.useContext(RoundButtonDefaultSizeContext);
     const hitReach = props.hitReach ?? enclosing.hitReach;
-    const value = React.useMemo(() => ({ size: props.size, presentation: props.presentation ?? 'contextual', hitReach }), [props.size, props.presentation, hitReach]);
+    // A phone footer owns its drawn touch height, including inside a consumer's nested default scope.
+    const size = enclosing.size === 'sheet' ? enclosing.size : props.size;
+    const value = React.useMemo(() => ({ size, presentation: props.presentation ?? 'contextual', hitReach }), [size, props.presentation, hitReach]);
     return <RoundButtonDefaultSizeContext.Provider value={value}>{props.children}</RoundButtonDefaultSizeContext.Provider>;
 }
 /**

@@ -20,6 +20,19 @@ afterEach(() => {
 });
 
 describe('CodeReferencesPanel', () => {
+  it('keeps call-target paths in the code face on one middle-truncated line', async () => {
+    const { SelectionTileConsumersSpecimen } = await import('@/components/dev/SelectionTileConsumersSpecimen');
+    const { MiddleEllipsisText } = await import('@/components/ui/text/MiddleEllipsisText');
+    const { Typography } = await import('@/constants/Typography');
+    const { flattenTestStyle } = await import('@/dev/testkit');
+    const screen = await renderScreen(<SelectionTileConsumersSpecimen consumer="calls" />);
+    await screen.pressByTestIdAsync('code-navigation-tab:calls');
+    await vi.waitFor(() => expect(screen.tree.root.findAllByType(MiddleEllipsisText)).toHaveLength(2));
+    const paths = screen.tree.root.findAllByType(MiddleEllipsisText);
+    expect(paths[0]!.props.value).toBe('src/router.ts:1');
+    expect(flattenTestStyle(paths[0]!.props.style).fontFamily).toBe(Typography.mono().fontFamily);
+  });
+
   it('says a failed call lookup in the shared inline notice and looks again from its Retry', async () => {
     // No language server answers for this file: the real controller reports the lookup unavailable.
     const controller = createCodeIntelligenceController({

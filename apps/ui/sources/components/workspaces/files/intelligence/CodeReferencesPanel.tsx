@@ -9,6 +9,8 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { CodeIntelligenceController } from '@/sync/domains/workspaces/languageIntelligence/createCodeIntelligenceController';
 import type { CodeIntelligencePosition } from '@/sync/domains/workspaces/languageIntelligence/codeIdentifiers';
 import { t } from '@/text';
+import { Typography } from '@/constants/Typography';
+import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 
 import { CodeReferencesList, type CodeReferencesListProps } from './CodeReferencesList';
 
@@ -115,7 +117,8 @@ function CodeCallsList(props: Readonly<{
             density="compact"
             accessibilityLabel={t('files.pane.intelligence.chooseCallTarget')}
             options={items.map(candidate => ({ id: JSON.stringify([candidate.serverId, candidate.itemId]),
-              title: candidate.name, subtitle: `${candidate.path}:${candidate.selectionRange.start.line + 1}` }))}
+              title: candidate.name, footerLabel: `${candidate.path}:${candidate.selectionRange.start.line + 1}` }))}
+            renderOptionFooter={({ option }) => <MiddleEllipsisText value={option.footerLabel!} style={styles.path} />}
             value={item ? JSON.stringify([item.serverId, item.itemId]) : null}
             onChange={id => setItem(items.find(candidate => JSON.stringify([candidate.serverId, candidate.itemId]) === id) ?? null)}
           />
@@ -150,5 +153,6 @@ function CodeCallsList(props: Readonly<{
 }
 
 const styles = StyleSheet.create(theme => ({
+  path: { ...Typography.variant('meta'), ...Typography.mono(), color: theme.colors.text.secondary, minWidth: 0 },
   controls: { paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8, gap: theme.space.s8 },
 }));

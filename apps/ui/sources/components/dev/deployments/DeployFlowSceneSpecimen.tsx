@@ -43,7 +43,7 @@ import {
 } from '@/components/projects/deployments/DeploymentFirstDeployCard';
 import { DeploymentPartialProgress } from '@/components/projects/deployments/DeploymentPartialProgress';
 import type { DeploymentCardRun } from '@/components/projects/deployments/DeploymentServingReceipt';
-import { DeploymentComparePlansLine } from '@/components/projects/deployments/DeploymentTargetPlans';
+import { DeploymentWhereFooter } from '@/components/projects/deployments/DeploymentTargetPlans';
 import type { DeploymentReadLogs } from '@/components/projects/deployments/useDeploymentStepLog';
 import type { DeploymentRailpackPreparation } from '@/components/projects/deployments/DeploymentRailpackFields';
 import { DEPLOYMENT_TARGET_PLAN_FIXTURES } from '@/dev/testkit/fixtures/deploymentTargetPlanFixtures';
@@ -1179,21 +1179,7 @@ function WhereSceneModal(props: CustomModalInjectedProps) {
       </ItemGroup>
       <ItemGroup surface="none" header="none">
         <BareSectionContent>
-          <View style={styles.whereCompareLine}>
-            <DeploymentComparePlansLine
-              testID="deploy-scene.where.comparePlans"
-              places={DEPLOYMENT_TARGET_PLAN_FIXTURES}
-            />
-            <HappierPressable
-              testID="deploy-scene.where.morePlatforms"
-              accessibilityRole="button"
-              onPress={NOOP}
-            >
-              <Text variant="meta" style={styles.morePlatformsText}>
-                More platforms
-              </Text>
-            </HappierPressable>
-          </View>
+          <DeploymentWhereFooter testID="deploy-scene.where" places={DEPLOYMENT_TARGET_PLAN_FIXTURES} onMorePlatforms={NOOP} />
         </BareSectionContent>
       </ItemGroup>
     </CorePluginUiPresentationScope>
@@ -1228,13 +1214,6 @@ const styles = StyleSheet.create((theme) => ({
   machineSelectName: { color: theme.colors.text.primary },
   machineSelectRight: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, flexShrink: 0 },
   machineSelectStatus: { color: theme.colors.text.secondary },
-  whereCompareLine: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: theme.space.s16,
-    marginTop: theme.space.s8,
-  },
-  morePlatformsText: { color: theme.colors.text.secondary },
   deployLogLink: {
     ...Typography.default('regular'),
     color: theme.colors.text.secondary,
