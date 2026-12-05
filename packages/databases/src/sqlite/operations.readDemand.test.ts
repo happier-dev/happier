@@ -2,7 +2,7 @@ import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import { expect, it } from 'vitest';
 
-import { executeSqliteOperation, registerSqliteCatalogueFunctions, type SqliteNativeValue, type SqliteQuery } from './operations.js';
+import { executeSqliteOperation, registerSqliteOperationFunctions, type SqliteNativeValue, type SqliteQuery } from './operations.js';
 
 it('keeps page and cell statement counts independent of SQLite secondary indexes', () => {
     const db = openSqliteDatabaseSync(':memory:');
@@ -60,7 +60,7 @@ it('keeps page and cell statement counts independent of SQLite secondary indexes
 it('pages a Unicode case-insensitive cross-schema catalog with one native statement per page, including duplicate names', () => {
     const db = openSqliteDatabaseSync(':memory:');
     try {
-        registerSqliteCatalogueFunctions(db);
+        registerSqliteOperationFunctions(db, false);
         db.exec(`ATTACH DATABASE ':memory:' AS archive;
             CREATE TABLE main.Équipe (id INTEGER);
             CREATE VIEW archive.Équipe AS SELECT 1 AS id;

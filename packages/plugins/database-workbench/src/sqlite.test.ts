@@ -23,9 +23,10 @@ afterAll(() => {
         operations: operations.map(operation => { const values = measurements.filter(item => item.operation === operation).map(item => item.elapsedMs); return { operation, samples: values.length, maxMs: Math.max(...values) }; }) });
 });
 afterEach(async () => { await Promise.all(connections.splice(0).map(connection => connection.close())); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
-async function fixture(readOnly = false) {
+async function fixture(readOnly = false, encoding?: 'UTF-16le' | 'UTF-16be') {
     const dir = mkdtempSync(join(tmpdir(), 'happier-workbench-sqlite-')); dirs.push(dir);
     const path = join(dir, 'fixture.sqlite'); const db = openSqliteDatabaseSync(path);
+    if (encoding) db.exec(`PRAGMA encoding='${encoding}'`);
     db.exec(`CREATE TABLE parent (id INTEGER PRIMARY KEY);
         CREATE TABLE records (id INTEGER PRIMARY KEY, label TEXT DEFAULT 'default', bucket TEXT, amount INTEGER, payload JSON, bytes BLOB, derived TEXT GENERATED ALWAYS AS (upper(label)) VIRTUAL, parent_id INTEGER REFERENCES parent(id));
         CREATE INDEX records_label ON records(label DESC) WHERE label IS NOT NULL;
@@ -37,6 +38,31 @@ async function fixture(readOnly = false) {
     return { connection, execute, path, dir };
 }
 describe('SQLite selected-file operations', () => {
+    it.each(['UTF-16le', 'UTF-16be'] as const)('reads chained UTF-8 ranges from a %s database', async encoding => {
+        const { execute, path } = await fixture(true, encoding);
+        const db = openSqliteDatabaseSync(path);
+        try { db.exec('UPDATE records SET label=char(233,128512,0,65279,90) WHERE id=1'); }
+        finally { db.close(); }
+        const input = { operation: 'cell.read', target, relation, column: 'label',
+            key: [{ column: 'id', value: { type: 'integer', value: '1' } }] } as const;
+        let range = { unit: 'utf8_bytes' as const, offset: 0, length: 4 };
+        for (const [segment, nextOffset] of [['é', 2], ['😀', 6], ['\0\uFEFF', 10]] as const) {
+            const result = await execute({ ...input, range });
+            expect(result).toMatchObject({ ok: true, operation: 'cell.read',
+                value: { type: 'partial', valueType: 'text', value: segment, range: { offset: range.offset, total: 11 } },
+                completeness: { complete: false, continuation: { kind: 'cell', range: { offset: nextOffset } } } });
+            if (!result.ok || result.operation !== 'cell.read' || result.completeness.complete
+                || result.completeness.continuation?.kind !== 'cell') throw new Error('Expected a cell continuation');
+            range = { unit: 'utf8_bytes', offset: result.completeness.continuation.range.offset, length: result.completeness.continuation.range.length };
+        }
+        expect(await execute({ ...input, range })).toMatchObject({ ok: true,
+            value: { type: 'partial', value: 'Z', range: { offset: 10, length: 1, total: 11 } },
+            completeness: { complete: false, reason: 'page' } });
+        expect(await execute({ ...input, range: { offset: 0, length: 11, unit: 'utf8_bytes' } })).toMatchObject({
+            ok: true, value: { type: 'text', value: 'é😀\0\uFEFFZ' }, completeness: { complete: true } });
+        expect(await execute({ ...input, column: 'bytes', range: { offset: 1, length: 1, unit: 'bytes' } })).toMatchObject({
+            ok: true, value: { type: 'partial', valueType: 'binary', value: '/w==', range: { offset: 1, length: 1, total: 2 } } });
+    });
     it('uses one native worker for all operations on a held connection and exits on close', async () => {
         let spawns = 0;
         const hook = createHook({ init(_id, type) { if (type === 'WORKER') spawns++; } }).enable();

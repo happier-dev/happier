@@ -8,7 +8,7 @@ import type {
     DatabaseOperationInputV1,
     DatabaseOperationResultV1,
 } from '@happier-dev/plugin-sdk/database';
-import { executeSqliteOperation, normalizeSqliteStatement, registerSqliteCatalogueFunctions, SqliteOperationError, type SqliteExecutionOptions, type SqliteNativeValue, type SqliteQuery } from '@happier-dev/databases/sqlite';
+import { executeSqliteOperation, normalizeSqliteStatement, registerSqliteOperationFunctions, SqliteOperationError, type SqliteExecutionOptions, type SqliteNativeValue, type SqliteQuery } from '@happier-dev/databases/sqlite';
 import { DatabaseStatementError } from '@happier-dev/databases';
 import { fitDatabaseOperationResult } from '@happier-dev/databases';
 
@@ -96,14 +96,14 @@ function openNativeSqliteConnection(filePath: string, options: { readOnly: boole
     const db = openSqliteDatabaseSync(filePath, { readOnly: options.readOnly });
     // Bun follows SQLite's disabled-by-default FK setting; Node enables it.
     // Workbench mutations honor the same declared constraints on both providers.
-    let setup: { database: string; dbstat: boolean };
+    let setup: { database: string; dbstat: boolean; transcodeCellText: boolean };
     try {
         db.exec('PRAGMA foreign_keys=ON');
-        registerSqliteCatalogueFunctions(db);
-        const facts = db.prepare("SELECT file,EXISTS(SELECT 1 FROM pragma_module_list WHERE name='dbstat') FROM pragma_database_list WHERE name='main'").values()[0];
+        const facts = db.prepare("SELECT file,EXISTS(SELECT 1 FROM pragma_module_list WHERE name='dbstat'),(SELECT encoding FROM pragma_encoding) FROM pragma_database_list WHERE name='main'").values()[0];
         const filename = facts?.[0];
         if (typeof filename !== 'string' || !filename) throw new Error('SQLite did not report the selected database filename');
-        setup = { database: filename, dbstat: facts?.[1] === 1n };
+        setup = { database: filename, dbstat: facts[1] === 1n, transcodeCellText: facts[2] !== 'UTF-8' };
+        registerSqliteOperationFunctions(db, setup.transcodeCellText);
     }
     catch (error) { db.close(); throw error; }
     const databaseIdentity = JSON.stringify({ filePath: setup.database });
@@ -137,12 +137,15 @@ function openNativeSqliteConnection(filePath: string, options: { readOnly: boole
             try {
                 if (!options.readOnly) db.exec(`PRAGMA query_only=${write ? 'OFF' : 'ON'}`);
                 db.exec(write ? 'BEGIN IMMEDIATE' : 'BEGIN'); transaction = true;
-                const executionOptions: SqliteExecutionOptions = input.operation === 'stats.read' ? { stats: {
-                    database: setup.database, dbstat: setup.dbstat,
-                    intervalBasis: { databaseIdentity,
-                        bindingKey: JSON.stringify({ target: input.target, databaseIdentity }),
-                        selectionKey: JSON.stringify(input.request) },
-                } } : {};
+                const executionOptions: SqliteExecutionOptions = {
+                    transcodeCellText: setup.transcodeCellText,
+                    ...(input.operation === 'stats.read' ? { stats: {
+                        database: setup.database, dbstat: setup.dbstat,
+                        intervalBasis: { databaseIdentity,
+                            bindingKey: JSON.stringify({ target: input.target, databaseIdentity }),
+                            selectionKey: JSON.stringify(input.request) },
+                    } } : {}),
+                };
                 const raw = executeSqliteOperation(input, query, executionOptions);
                 const result = input.operation === 'rows.read' ? raw : fitDatabaseOperationResult(input, raw);
                 checkCancellation();

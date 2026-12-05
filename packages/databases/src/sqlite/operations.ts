@@ -35,6 +35,7 @@ export interface SqliteNativeResult {
 export interface SqliteCompiledStatement { text: string; values: SqliteNativeValue[]; namedParameters?: ReadonlyMap<number, string> }
 export type SqliteQuery = (statement: SqliteCompiledStatement) => SqliteNativeResult;
 export type SqliteExecutionOptions = Readonly<{
+    transcodeCellText?: boolean;
     stats?: DatabaseStatsExecutionContextV1 & SqliteStatsCompilationV1;
 }>;
 
@@ -305,16 +306,22 @@ function compileEdit(relation: DatabaseRelationV1, change: DatabaseEditV1, metad
     }
     return statement;
 }
-function readCell(query: SqliteQuery, input: DatabaseCellReadInputV1): DatabaseOperationResultV1 {
+function readCell(query: SqliteQuery, input: DatabaseCellReadInputV1, transcodeCellText: boolean): DatabaseOperationResultV1 {
     const metadata = readRelationMetadata(query, input.relation, true);
     if (!metadata.primaryKey.length || input.key.length !== metadata.primaryKey.length || metadata.primaryKey.some(column => !input.key.some(item => item.column === column))) invalid('primary_key_required');
     const definition = metadata.columns.find(column => column.name === input.column); if (!definition) invalid('unknown_column');
     const statement: SqliteCompiledStatement = { text: '', values: [] };
     const key = input.key.map(item => `${quoteSqliteIdentifier(item.column)} IS ${bind(statement, item.value)}`);
     const column = quoteSqliteIdentifier(input.column);
+    const storage = `typeof(${column})`;
+    const nativeBytes = `CAST(${column} AS BLOB)`;
+    // CAST to BLOB uses the database encoding. Text ranges always address UTF-8 bytes.
+    const rangeBytes = transcodeCellText
+        ? `CASE WHEN ${storage}='blob' THEN ${nativeBytes} ELSE happier_utf8_blob(CAST(${column} AS TEXT)) END`
+        : nativeBytes;
     statement.values.push(input.range.offset + 1, input.range.length);
     statement.text = `WITH cell(bytes, storage) AS MATERIALIZED (
-        SELECT CAST(${column} AS BLOB),typeof(${column}) FROM ${qualified(input.relation)} WHERE ${key.join(' AND ')}
+        SELECT ${rangeBytes},${storage} FROM ${qualified(input.relation)} WHERE ${key.join(' AND ')}
     ) SELECT substr(bytes,?${statement.values.length - 1},?${statement.values.length}),length(bytes),storage FROM cell`;
     const row = query(statement).rows[0]; if (!row) unavailable('row_missing');
     if (row[0] === null) return { ok: true, operation: input.operation, value: { type: 'null' }, completeness: { complete: true } };
@@ -326,12 +333,13 @@ function readCell(query: SqliteQuery, input: DatabaseCellReadInputV1): DatabaseO
         binary ? 'binary' : definition.semanticType === 'json' ? 'json' : 'text', invalid);
 }
 
-/** Pure dialect semantics; the transport owns the containing atomic transaction. */
-/** Match catalog names with the same Unicode casing used for the search term. */
-export function registerSqliteCatalogueFunctions(database: Pick<SqliteDatabaseSync, 'registerTextFunction'>) {
+export function registerSqliteOperationFunctions(database: Pick<SqliteDatabaseSync, 'registerTextFunction'>, transcodeCellText: boolean) {
+    // Match catalog names with the same Unicode casing used for the search term.
     database.registerTextFunction('happier_catalog_lower', name => name.toLowerCase());
+    if (transcodeCellText) database.registerTextFunction('happier_utf8_blob', value => Buffer.from(value, 'utf8'));
 }
 
+/** Pure dialect semantics; the transport owns the containing atomic transaction. */
 export function executeSqliteOperation(input: DatabaseOperationInputV1, query: SqliteQuery, options: SqliteExecutionOptions = {}): DatabaseOperationResultV1 {
     switch (input.operation) {
         case 'describe': return unavailable('Target descriptions belong to the selected-target resolver');
@@ -357,7 +365,7 @@ export function executeSqliteOperation(input: DatabaseOperationInputV1, query: S
         }
         case 'relation.structure': return { ok: true, operation: input.operation, structure: structure(query, input.relation, true) };
         case 'rows.read': return readRows(query, input);
-        case 'cell.read': return readCell(query, input);
+        case 'cell.read': return readCell(query, input, options.transcodeCellText === true);
         case 'statement.run': {
             const statements = input.mode === 'read' ? [input.statement] : input.statements;
             const results: DatabaseStatementResultV1[] = [];
