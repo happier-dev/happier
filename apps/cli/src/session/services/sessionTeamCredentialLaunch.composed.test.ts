@@ -377,6 +377,29 @@ describe('Session Team launch composition', () => {
     },
   );
 
+  it('preserves withdrawal of an exact Team selection as a typed spawn refusal', async () => {
+    const refused = await normalizeSessionTeamCredentialLaunch({
+      options: { ...options, connectedServices: undefined, teamCredentialBindings: [{
+        v: 1, slot: { kind: 'provider_model' }, teamId: resource.teamId, resourceId: resource.id,
+        expectedResourceRevision: resource.resourceRevision, deliveryMode: 'brokered',
+      }] },
+      agentId: 'codex', agentTargetKey: target, contributions: readCurrentContributionRegistry(), applications,
+      readCatalog: scope => readSessionTeamCredentialResourceCatalog({ ...scope, homeDomainAction: async request => {
+        expect(TeamCredentialResourceReadInputV1Schema.parse(request.input)).toMatchObject({
+          teamId: resource.teamId, resourceId: resource.id,
+        });
+        return { ok: false, errorCode: 'not_found_or_not_visible', error: 'not_found_or_not_visible',
+          details: { error: 'not_found_or_not_visible' } };
+      } }),
+    }).catch((error: unknown) => error);
+    const { readSessionCreationTerminalSpawnErrorDetail } = await import('@/api/session/sessionCreationTerminalSpawnErrorDetail');
+    const result = projectSessionSpawnFailure({ errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      errorMessage: 'The selected Team credential is unavailable', errorDetail: readSessionCreationTerminalSpawnErrorDetail(refused) });
+    expect(SessionSpawnNewResultV1Schema.parse(result)).toMatchObject({
+      type: 'error', code: 'session_team_credential_binding_rejected', reason: 'access_removed',
+    });
+  });
+
   it('distinguishes an invalid catalog page from a resource revision changing between applications', async () => {
     await expect(readSessionTeamCredentialResourceCatalog({ applications, teamIds: [resource.teamId],
       homeDomainAction: async () => ({ resources: 'invalid' }),

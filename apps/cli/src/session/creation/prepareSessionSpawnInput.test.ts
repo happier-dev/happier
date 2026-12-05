@@ -20,6 +20,8 @@ import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@hap
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
+import { readExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
+import { resolveSessionSpawnMultiProviderPool } from './resolveSessionSpawnMultiProviderPool';
 
 // HTTP is the boundary. Preparation, context loading, custody and precedence stay real.
 afterEach(() => vi.restoreAllMocks());
@@ -112,6 +114,54 @@ it('admits ordinary Session creation at both wire boundaries without sending the
   expect(invocation?.sessionCreationDefaults).toMatchObject({ multiProviderPool: null });
   expect(readSessionCreationAccountSettingsContext(invocation?.sessionCreationDefaults)).toBeUndefined();
   expect(JSON.stringify({ input: prepared.input, defaults: prepared.defaults })).not.toContain('987654321');
+});
+
+it('preserves the CLI requester’s pool when the receiving Machine has no local copy', async () => {
+  const credentials = { token: 'requester-token', encryption: null, credentialProvenance: 'stored_session' as const };
+  const home = { serverId: 'home', serverHttpBaseUrl: 'https://home.test' };
+  const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+  const groupIds = ['first', 'second', 'third'];
+  const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home.serverHttpBaseUrl,
+    isCurrent: async () => true, snapshot: { settings: accountSettingsParse({ multiProviderPoolsV1: [{ id: 'my-pool', label: 'My pool',
+      legs: groupIds.map(groupId => ({ group: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, groupId },
+        fallback: { agentTarget, modelId: 'test-model' } })), models: [],
+    }] }), settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
+      scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) } });
+  const readDefaults = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: null } });
+  const inventory = { spawnConnectedServicesList: async () => { throw new Error('Pool admission uses its pinned groups'); } };
+  const context = { surface: 'cli' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+  const origin = createPrepareSessionSpawnInput({ credentials, token: credentials.token, mode: 'plain', ctx: null,
+    ...home, sessionId: 'parent-session', savedSecretOperationContext: operation }, home, inventory);
+  const input = { multiProviderPoolId: 'my-pool', executionTarget: { serverId: 'home', machineId: 'machine' },
+    agentTarget, directory: { kind: 'path', path: '/repo' } };
+  const prepared = await origin(input, context);
+  const { sessionCreationDefaults } = ExternalActionRequesterInvocationV1Schema.parse(
+    readExternalActionRequesterInvocation({ ...context, sessionCreationDefaults: prepared.defaults }),
+  );
+  if (!sessionCreationDefaults) throw new Error('Expected the protected origin pool');
+  readDefaults.mockClear().mockRejectedValue(new Error('Receiver must use the protected defaults'));
+  const receiver = createPrepareSessionSpawnInput({ credentials: { ...credentials, token: 'custodian-token' },
+    token: 'custodian-token', mode: 'plain', ctx: null, ...home, sessionId: '' }, home, inventory);
+  const received = await receiver(prepared.input, { ...context, sessionCreationDefaults });
+  const pool = resolveSessionSpawnMultiProviderPool({ settings: accountSettingsParse({}),
+    poolId: input.multiProviderPoolId, poolSnapshot: received.defaults.multiProviderPool, authoredProviderBinding: false });
+  expect(pool.kind === 'pool' ? Array.from(pool.routes, route => route.groupId) : pool).toEqual(groupIds);
+  expect(readDefaults).not.toHaveBeenCalled();
+
+  const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'root-proof', binding: {
+    accountId: 'requester', custodianAccountId: 'custodian', accountEncryptionMode: 'plain',
+    authentication: { kind: 'account', tokenEpoch: 0 }, serverIdentityId: 'home',
+    machineId: 'machine', installationId: 'installed', actionId: 'session.spawn_new', requestId: 'spawn',
+    target: { kind: 'machine', machineId: 'machine' }, requestEnvelopeDigest: 'a'.repeat(43),
+  } });
+  await expect(receiver(prepared.input, {
+    surface: 'rpc', authority: 'account_automation', externalActionExecutionAuthorization: authorization,
+    externalActionTarget: authorization.binding.target,
+  })).rejects.toMatchObject({
+    message: 'target_unavailable',
+    details: { reason: 'multi_provider_pool_unavailable' },
+  });
+  expect(readDefaults).not.toHaveBeenCalled();
 });
 
 it('preserves the auth authoring refusal for a native Codex target with a Muse shorthand and flat model', async () => {
