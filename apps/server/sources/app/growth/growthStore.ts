@@ -27,10 +27,11 @@ const snapshotRefSchema = z.object({
 const crawlValueSchema = z.object({
     header: z.json(), summary: z.json(), snapshot: snapshotRefSchema.optional(),
 });
-const rowSchema = z.discriminatedUnion('kind', [
+export const growthRowSchema = z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('crawl'), id: z.string().min(1), value: crawlValueSchema }),
     z.object({ kind: z.enum(['site', 'finding', 'diff', 'cruxWeek', 'gscDay', 'gscDimension']), id: z.string().min(1), value: z.json() }),
 ]);
+const rowSchema = growthRowSchema;
 const storedRowSchema = z.object({ v: z.literal(1), row: rowSchema });
 const placementRevisionSchema = z.number().int().positive();
 const placementRefusalSchema = z.object({
@@ -82,6 +83,8 @@ export interface GrowthStore {
     finishMove(siteId: string, revision: number): Promise<PlacementResult>;
     moveSitePlacement(input: MoveSitePlacementInput): Promise<PlacementResult>;
     writeSiteRows(siteId: string, revision: number, rows: readonly GrowthRow[]): Promise<WriteResult>;
+    readSiteRow(siteId: string, kind: GrowthRow['kind'], id: string): Promise<GrowthRow | null>;
+    writeGscSnapshot(siteId: string, revision: number, property: string, rows: readonly GrowthRow[]): Promise<WriteResult>;
     listSiteRows(siteId: string, kind: GrowthRow['kind'], page: Page): Promise<GrowthRow[]>;
 }
 
@@ -250,6 +253,33 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
                     where: { accountId_key: { accountId, key: data.key } },
                     create: data, update: { value: data.value, version: { increment: 1 } }, select: { id: true },
                 });
+            }
+            return { ok: true };
+        }),
+        readSiteRow: (siteId, kind, id) => inReadSnapshot(async tx => {
+            const key = `${historyPrefix(siteId)}${kind}/${encodeId(id)}`;
+            const record = await tx.userKVStore.findUnique({
+                where: { accountId_key: { accountId, key } }, select: { value: true },
+            });
+            return record?.value
+                ? storedRowSchema.parse(JSON.parse(decryptString(keyPath(accountId, key), new Uint8Array(record.value)))).row
+                : null;
+        }),
+        writeGscSnapshot: (siteId, revision, property, rows) => inTx(async tx => {
+            const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
+            if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;
+            const encoded = rows.map(row => encodeRow(siteId, row));
+            const propertyPrefix = JSON.stringify([property]).slice(0, -1) + ',';
+            await tx.userKVStore.deleteMany({ where: { accountId,
+                key: { startsWith: `${historyPrefix(siteId)}gscDimension/${encodeId(propertyPrefix)}` } } });
+            for (const data of encoded.filter((_, index) => rows[index]?.kind !== 'gscDimension')) {
+                await tx.userKVStore.upsert({ where: { accountId_key: { accountId, key: data.key } },
+                    create: data, update: { value: data.value, version: { increment: 1 } }, select: { id: true } });
+            }
+            const dimensions = encoded.filter((_, index) => rows[index]?.kind === 'gscDimension');
+            // Four columns per row; 100 rows stay below SQLite's 999-parameter floor.
+            for (let offset = 0; offset < dimensions.length; offset += 100) {
+                await tx.userKVStore.createMany({ data: dimensions.slice(offset, offset + 100) });
             }
             return { ok: true };
         }),

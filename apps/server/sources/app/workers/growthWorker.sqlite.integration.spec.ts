@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
+import { isVerifiedCloudGrowthJobKind, selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
 
 import * as execution from './growthWorker';
 
@@ -71,6 +71,8 @@ describe('Growth worker SQLite execution', () => {
     afterAll(async () => { await harness?.close(); });
 
     it('accepts only the deployed crawl kind and rejects caller-supplied entry points', () => {
+        expect(isVerifiedCloudGrowthJobKind('gsc_sync')).toBe(false);
+        expect(selectVerifiedCloudGrowthJob('gsc_sync')).not.toBeNull();
         expect(selectVerifiedCloudGrowthJob('account.entry')).toBeNull();
         expect(selectVerifiedCloudGrowthJob('__proto__')).toBeNull();
         const crawl = selectVerifiedCloudGrowthJob('seo_crawl');

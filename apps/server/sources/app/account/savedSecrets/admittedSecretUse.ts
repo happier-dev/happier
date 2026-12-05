@@ -11,7 +11,10 @@ const ADMITTED_SECRET_USE_BRAND = Symbol('happier.savedSecrets.admittedSecretUse
 export type AdmittedSecretDomainOwner =
     | 'plugin_webhook_endpoint'
     | 'managed_machine'
-    | 'deployment_environment';
+    | 'deployment_environment'
+    | 'growth_worker';
+
+export type GrowthWorkerSecretPurpose = Extract<HostedWorkerSecretPurposeV1, `growth_${string}`>;
 
 /**
  * Unforgeable, domain-owner-minted capability authorizing one hosted worker read of a single
@@ -281,5 +284,38 @@ export async function mintManagedMachineSecretUseInTx(
         workerIdentity: input.workerIdentity,
         expiresAt: input.expiresAt,
         now,
+    });
+}
+
+/**
+ * Pin the requester's Saved Secret for an already admitted Growth job. The
+ * canonical worker reader opens the exact revision and checks persisted consent.
+ */
+export async function mintGrowthWorkerSecretUseInTx<P extends GrowthWorkerSecretPurpose>(
+    tx: Tx,
+    input: Readonly<{
+        requesterAccountId: string;
+        resourceId: string;
+        expectedRevision: number;
+        purpose: P;
+        jobId: string;
+        expiresAt: Date;
+        now?: Date;
+    }>,
+): Promise<AdmittedSecretUseMintResult<'always_on', P>> {
+    const resource = await tx.savedSecretResource.findUnique({
+        // The reader qualifies the requester against the resource's current
+        // grants; a Team recipient may differ from its Account owner.
+        where: { id: input.resourceId },
+        select: { id: true },
+    });
+    if (!resource) return { ok: false, error: 'binding_not_found' };
+    return createAdmittedSecretUse({
+        ...input,
+        domainOwner: 'growth_worker',
+        service: 'always_on',
+        bindingId: resource.id,
+        workerIdentity: 'growth-worker',
+        now: input.now ?? new Date(),
     });
 }

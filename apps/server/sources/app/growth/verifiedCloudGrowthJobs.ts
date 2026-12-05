@@ -7,6 +7,11 @@ const seoCrawlInput = z.strictObject({
     baseUrl: z.url({ protocol: /^https?$/ }),
     maxPages: z.number().int().min(1).max(MAX_HOSTED_USAGE_BUCKET_UNITS),
 });
+const gscSyncInput = z.strictObject({
+    kind: z.literal('gsc_sync'),
+    gscProperty: z.string().min(1),
+    secret: z.strictObject({ resourceId: z.string().min(1), revision: z.number().int().positive() }),
+});
 
 // Only Home's deployed imports can enter this registry. Cloud scheduling of
 // the credentialed jobs requires their occurrence-bound custody producers.
@@ -19,9 +24,33 @@ const verifiedCloud = {
             return crawlSite({ ...job, signal, onPage });
         },
     },
+    gsc_sync: {
+        input: gscSyncInput,
+        metric: 'growth_gsc_syncs',
+        admission: 'direct',
+        async execute(job: z.infer<typeof gscSyncInput>, accessToken: string, signal: AbortSignal, latestFinalDate?: string) {
+            const { fetchHostedGscSync } = await import('@happier-dev/plugins-seo/hosted');
+            const { createFetchPluginHttpRuntime } = await import('@happier-dev/cli-common/plugins/http');
+            return fetchHostedGscSync({ gscProperty: job.gscProperty, latestFinalDate, accessToken,
+                http: createFetchPluginHttpRuntime(globalThis.fetch), signal });
+        },
+    },
 } as const;
 
+function isKnownCloudGrowthJobKind(kind: unknown): kind is keyof typeof verifiedCloud {
+    return typeof kind === 'string' && Object.hasOwn(verifiedCloud, kind);
+}
+
+export const verifiedCloudGrowthJobKinds = Object.keys(verifiedCloud).filter(isVerifiedCloudGrowthJobKind);
+
+export function isVerifiedCloudGrowthJobKind(kind: unknown): kind is keyof typeof verifiedCloud {
+    if (!isKnownCloudGrowthJobKind(kind)) return false;
+    const entry = verifiedCloud[kind];
+    return !('admission' in entry && entry.admission === 'direct');
+}
+
+export function selectVerifiedCloudGrowthJob<K extends keyof typeof verifiedCloud>(kind: K): (typeof verifiedCloud)[K];
+export function selectVerifiedCloudGrowthJob(kind: unknown): (typeof verifiedCloud)[keyof typeof verifiedCloud] | null;
 export function selectVerifiedCloudGrowthJob(kind: unknown) {
-    if (kind === 'seo_crawl') return verifiedCloud[kind];
-    return null;
+    return isKnownCloudGrowthJobKind(kind) ? verifiedCloud[kind] : null;
 }

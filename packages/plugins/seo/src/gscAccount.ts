@@ -1,5 +1,5 @@
 import { createPrivateKey, sign } from 'node:crypto';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
@@ -28,6 +28,51 @@ function readKey(value: string) {
     } catch { return null; }
 }
 
+/** Use the same service-account exchange for daemon and consented hosted execution. */
+export async function exchangeGscServiceAccountToken(input: {
+    clientEmail: string; privateKey: string;
+    http: Pick<PluginInvocationContext['services']['http'], 'request'>;
+    signal: AbortSignal;
+}) {
+    const key = readKey(input.privateKey);
+    if (!input.clientEmail.trim() || !key) throw new PluginError(invalidCredentials);
+    const now = Math.floor(Date.now() / 1000);
+    const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const claims = encode({ alg: 'RS256', typ: 'JWT' }) + '.' + encode({
+        iss: input.clientEmail, scope: 'https://www.googleapis.com/auth/webmasters.readonly', aud: TOKEN_URL,
+        iat: now, exp: now + 3600,
+    });
+    const assertion = claims + '.' + sign('RSA-SHA256', Buffer.from(claims), key).toString('base64url');
+    const response = await input.http.request({
+        url: TOKEN_URL, method: 'POST', redirect: 'error',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new TextEncoder().encode(new URLSearchParams({
+            grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion,
+        }).toString()),
+    }, { signal: input.signal });
+    if (response.status === 400 || response.status === 401 || response.status === 403) throw new PluginError(invalidCredentials);
+    if (response.status !== 200) throw new PluginError({ code: 'gsc_unavailable' });
+    let parsed: unknown;
+    try { parsed = JSON.parse(new TextDecoder().decode(response.body)); }
+    catch { throw new PluginError({ code: 'gsc_invalid_response' }); }
+    if (!parsed || typeof parsed !== 'object' || !('access_token' in parsed)
+        || typeof parsed.access_token !== 'string' || !parsed.access_token) {
+        throw new PluginError({ code: 'gsc_invalid_response' });
+    }
+    return parsed.access_token;
+}
+
+export function parseHostedGscServiceAccount(value: string) {
+    let parsed: unknown;
+    try { parsed = JSON.parse(value); }
+    catch { throw new PluginError(invalidCredentials); }
+    if (!parsed || typeof parsed !== 'object' || !('client_email' in parsed) || !('private_key' in parsed)
+        || typeof parsed.client_email !== 'string' || typeof parsed.private_key !== 'string') {
+        throw new PluginError(invalidCredentials);
+    }
+    return { clientEmail: parsed.client_email, privateKey: parsed.private_key };
+}
+
 const runtime: ConnectedAccountRuntime = {
     authentication: { modes: { [mode]: { kind: 'manual', async complete(input, context, options) {
         const email = input.fields[emailField]?.trim();
@@ -50,34 +95,11 @@ const runtime: ConnectedAccountRuntime = {
         }
         const email = await context.credentials.get(emailField, options);
         const pem = await context.credentials.get(keyField, options);
-        const key = pem && readKey(pem);
-        if (!email || !key) throw new PluginError(invalidCredentials);
-        const now = Math.floor(Date.now() / 1000);
-        const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
-        const claims = encode({ alg: 'RS256', typ: 'JWT' }) + '.' + encode({
-            iss: email, scope: 'https://www.googleapis.com/auth/webmasters.readonly', aud: TOKEN_URL,
-            iat: now, exp: now + 3600,
+        if (!email || !pem) throw new PluginError(invalidCredentials);
+        const accessToken = await exchangeGscServiceAccountToken({
+            clientEmail: email, privateKey: pem, http: context.services.http, signal: options?.signal ?? context.signal,
         });
-        const assertion = claims + '.' + sign('RSA-SHA256', Buffer.from(claims), key).toString('base64url');
-        const response = await context.services.http.request({
-            url: TOKEN_URL, method: 'POST', redirect: 'error',
-            headers: { 'content-type': 'application/x-www-form-urlencoded' },
-            body: new TextEncoder().encode(new URLSearchParams({
-                grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion,
-            }).toString()),
-        }, options);
-        if (response.status === 400 || response.status === 401 || response.status === 403) throw new PluginError(invalidCredentials);
-        if (response.status !== 200) throw new PluginError({ code: 'gsc_unavailable' });
-        let parsed: unknown;
-        try {
-            parsed = JSON.parse(new TextDecoder().decode(response.body));
-        } catch {
-            throw new PluginError({ code: 'gsc_invalid_response' });
-        }
-        if (!parsed || typeof parsed !== 'object' || !('access_token' in parsed) || typeof parsed.access_token !== 'string' || !parsed.access_token) {
-            throw new PluginError({ code: 'gsc_invalid_response' });
-        }
-        return { kind: 'httpHeaders', headers: { authorization: 'Bearer ' + parsed.access_token } };
+        return { kind: 'httpHeaders', headers: { authorization: 'Bearer ' + accessToken } };
     },
 };
 export const gscAccount = {

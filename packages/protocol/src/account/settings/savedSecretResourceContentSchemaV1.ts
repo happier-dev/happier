@@ -93,6 +93,7 @@ export const HostedWorkerSecretPurposeV1Schema = z.enum([
   'cloud_machine_wake',
   'api_deploy',
   'hosted_home_provision',
+  'growth_gsc_sync',
 ]);
 export type HostedWorkerSecretPurposeV1 = z.infer<typeof HostedWorkerSecretPurposeV1Schema>;
 

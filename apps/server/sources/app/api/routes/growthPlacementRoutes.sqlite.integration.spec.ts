@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import fastifyRateLimit from '@fastify/rate-limit';
 import fastify from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -17,6 +17,8 @@ import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { registerAuthEmailApplicationLinkTarget } from '@/app/auth/email/resolveAuthEmailDelivery';
 import { GROWTH_MEDIA_DELIVERY_PATH, type GrowthMediaBinding } from '@/app/growth/growthMediaDelivery';
 import { createHostedGrowthStore } from '@/app/growth/growthStore';
+import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
+import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
 import { runHostedGrowthJob, startGrowthWorker } from '@/app/workers/growthWorker';
 import { db } from '@/storage/db';
@@ -48,6 +50,99 @@ afterAll(async () => {
     await app.close();
     registerAuthEmailApplicationLinkTarget(null);
     await harness?.close();
+});
+
+it('syncs Cloud Search Console through the admitted worker, reads stored rows, and refuses quota and Machine placement', async () => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
+    const stranger = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain', plan: 'pro' } });
+    const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+    const strangerToken = await createAccountTokenForTests(stranger.id, { kind: 'account', authority: 'present_user' });
+    const store = createHostedGrowthStore(owner.id);
+    const siteId = randomUUID();
+    await store.createPlacement(siteId, { kind: 'cloud' });
+    const resourceId = randomUUID();
+    const privateKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    await db.savedSecretResource.create({ data: {
+        id: resourceId, ownerAccountId: owner.id, displayName: 'GSC', kind: 'token', revision: 1,
+        encryptionMode: 'plain', storedContent: encodeSensitiveContentForAtRestStorage({
+            contentMode: 'plain', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+            content: { t: 'plain', v: { v: 1, name: 'GSC', kind: 'token',
+                value: JSON.stringify({ client_email: 'search@example.com', private_key: privateKey }),
+                hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_gsc_sync' }],
+            } }, contentSchema: SavedSecretResourceStoredContentV1Schema,
+        }),
+    } });
+    const today = new Date().toISOString().slice(0, 10);
+    let tokenExchanges = 0;
+    const provider = vi.fn<typeof fetch>(async (url, init) => {
+        if (String(url) === 'https://oauth2.googleapis.com/token') {
+            tokenExchanges += 1;
+            return Response.json({ access_token: 'test-gsc-token' });
+        }
+        expect(String(url)).toContain('/searchAnalytics/query');
+        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer test-gsc-token');
+        const { dimensions } = JSON.parse(new TextDecoder().decode(init?.body as Uint8Array));
+        if (tokenExchanges !== 1 && tokenExchanges !== 3 && dimensions[0] === 'date') {
+            throw new Error('A repeated property sync must resume after the final day');
+        }
+        return Response.json({ rows: dimensions[0] === 'date'
+            ? [{ keys: [today], clicks: 4, impressions: 10, ctr: 0.4, position: 2 }]
+            : [{ keys: [dimensions[0] === 'query' ? `happier-${tokenExchanges}` : `https://example.com/${tokenExchanges}`], clicks: 4,
+                impressions: 10, ctr: 0.4, position: 2 }] });
+    });
+    vi.stubGlobal('fetch', provider);
+    const worker = startGrowthWorker({ env: { HAPPIER_PLANS__CONFIG: JSON.stringify({ v: 1, graceDays: 30,
+        supporter: null, plans: [{ id: 'pro', name: 'Pro', limits: {
+            sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
+            pinnedSessions: null, artifactStorageBytes: null, growthGscSyncsPerMonth: 31,
+        }, prices: [{ interval: 'month', amountMinor: 1900, currency: 'usd' }] }],
+        teams: { freeSeats: 0, limitsFromPlanId: 'pro', seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }] },
+    }) } });
+    const body = { gscProperty: 'sc-domain:example.com', secret: { resourceId, revision: 1 } };
+    const sync = (target: string, bearer: string, payload = body) => app.inject({ method: 'POST', url: `/v1/growth/sites/${target}/gsc-sync`,
+        headers: { authorization: `Bearer ${bearer}` }, payload });
+    const read = (bearer: string) => app.inject({ method: 'GET', url: `/v1/growth/sites/${siteId}/gsc-rows?kind=gscDay&take=10`,
+        headers: { authorization: `Bearer ${bearer}` } });
+    try {
+        expect((await sync(siteId, strangerToken)).statusCode).toBe(409);
+        const synced = await sync(siteId, token);
+        expect(synced.statusCode, synced.body).toBe(200);
+        expect((await read(token)).json()).toMatchObject({ rows: [{ kind: 'gscDay', value: { clicks: 4 } }] });
+        const dimensions = () => app.inject({ method: 'GET',
+            url: `/v1/growth/sites/${siteId}/gsc-rows?kind=gscDimension&take=10`,
+            headers: { authorization: `Bearer ${token}` } });
+        expect((await dimensions()).json().rows).toHaveLength(2);
+        expect((await sync(siteId, token)).statusCode).toBe(200);
+        const refreshed = (await dimensions()).json().rows;
+        expect(refreshed).toHaveLength(2);
+        expect(refreshed).toEqual(expect.arrayContaining([
+            expect.objectContaining({ value: expect.objectContaining({ key: 'happier-2' }) }),
+        ]));
+        expect((await sync(siteId, token, { ...body, gscProperty: 'sc-domain:other.example' })).statusCode).toBe(200);
+        expect((await dimensions()).json().rows).toHaveLength(4);
+        expect((await sync(siteId, token)).statusCode).toBe(200);
+        expect((await dimensions()).json().rows).toHaveLength(4);
+        expect((await read(strangerToken)).statusCode).toBe(409);
+        const strangerSite = randomUUID();
+        await createHostedGrowthStore(stranger.id).createPlacement(strangerSite, { kind: 'cloud' });
+        const foreignCredential = await sync(strangerSite, strangerToken);
+        expect(foreignCredential.statusCode).toBe(403);
+        expect(foreignCredential.json()).toEqual({ ok: false, error: 'binding_not_found' });
+        const bucket = await db.hostedUsageBucket.findFirstOrThrow({ where: { ownerId: owner.id, metric: 'growth_gsc_syncs' } });
+        expect(bucket).toMatchObject({ reserved: 0, settled: 4 });
+        await db.hostedUsageBucket.update({ where: { ownerKind_ownerId_period_metric: {
+            ownerKind: bucket.ownerKind, ownerId: bucket.ownerId, period: bucket.period, metric: bucket.metric,
+        } }, data: { settled: 31 } });
+        const callsBeforeExhaustion = provider.mock.calls.length;
+        expect((await sync(siteId, token)).statusCode).toBe(429);
+        expect(provider).toHaveBeenCalledTimes(callsBeforeExhaustion);
+        const machineId = randomUUID();
+        await store.createPlacement(machineId, { kind: 'machine', machineId: 'machine-1' });
+        expect((await sync(machineId, token)).statusCode).toBe(409);
+    } finally {
+        await worker.stop();
+        vi.unstubAllGlobals();
+    }
 });
 
 it('authenticates and completes revision-bound moves in both directions for the site owner', async () => {
