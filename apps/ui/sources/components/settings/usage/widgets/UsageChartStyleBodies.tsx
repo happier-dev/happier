@@ -128,8 +128,8 @@ export function UsageSkyStyleBody(props: UsageChartStyleBodyProps) {
   const readsCostLeaders = metric === 'cost' && colourBy === 'leadingAgent';
   const pageCost = useUsageAnalyticsView(props.slice, props.query, readsCostLeaders)?.pageCost;
   const model = React.useMemo(() => calendar ? projectUsageSkyModel(calendar, metric, colourBy, Date.now(), period,
-    readsCostLeaders ? { timeline: pageCost?.accounting.engineTimeline, selection: pageCost?.selection ?? null } : undefined) : null,
-    [calendar, metric, colourBy, period, pageCost, readsCostLeaders]);
+    readsCostLeaders ? { timeline: pageCost?.accounting.engineTimeline, selection: pageCost?.selection ?? null } : undefined, props.slice.accounting) : null,
+    [calendar, metric, colourBy, period, pageCost, readsCostLeaders, props.slice.accounting]);
   const agents = React.useMemo(() => {
     const ids = new Set<string>();
     for (const day of model?.days ?? []) {
@@ -140,7 +140,7 @@ export function UsageSkyStyleBody(props: UsageChartStyleBodyProps) {
   }, [model, host.agent]);
   const metricName = usageChartMetricName(metric);
   const ghost = useChartGhost(props.serverId);
-  // The caption names the measure as the days the sky counts active ("Days with busy time"): its streaks count those (W2).
+  // The caption names the plotted measure (W2). The streak describes recorded usage.
   useRhythmStyleName(t(USAGE_RHYTHM_CHART_STYLE_NAME.sky), usageActiveDayBasis(metric));
   if (!model) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   if (calendar && (isMeasureUnrecorded(calendar.coverage, metric) || !model.days.some((day) => day.state !== 'unknown')))
@@ -149,7 +149,7 @@ export function UsageSkyStyleBody(props: UsageChartStyleBodyProps) {
   return <View style={{ gap: 12 }} testID={`${props.testID}.sky`}>
     <UsageSkyOfDays theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.skyChart`}
       label={t('usage.board.charts.skyA11y', { metric: metricName, count: model.days.length })}
-      labels={usageSkyLabels({ query: props.query, metricName, streakMeasure: metricName, streakLowerBound: model.streakLowerBound, formatValue: (value) => formatUsageChartMetric(metric, value), colourBy: model.colourBy })} />
+      labels={usageSkyLabels({ query: props.query, metricName, streakLowerBound: model.streakLowerBound, formatValue: (value) => formatUsageChartMetric(metric, value), colourBy: model.colourBy })} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }

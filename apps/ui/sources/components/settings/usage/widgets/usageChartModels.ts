@@ -121,6 +121,7 @@ export function projectUsageSkyModel(
   referenceMs: number,
   period: UsageQuery['period'],
   costTimeline?: Readonly<{ timeline: UsageAnalyticsQueryResponse['engineTimeline']; selection: UsagePageCostSelection | null }>,
+  accounting?: UsageQueryResultSlice['accounting'],
 ): UsageSkyModel & Readonly<{ streakLowerBound?: true }> {
   const byDate = new Map(calendar.days.map((bucket) => [bucket.date, bucket]));
   const dates = periodDates(calendar);
@@ -148,30 +149,20 @@ export function projectUsageSkyModel(
           : leader.status === 'tied' && leader.agentIds.length >= 2 ? { kind: 'tie', agentIds: [leader.agentIds[0]!, leader.agentIds[1]!, ...leader.agentIds.slice(2)] }
           : leader.status === 'unattributed' || (leader.status === 'tied' && leader.agentIds.length < 2) ? { kind: 'unknown' } : null };
   });
-  // Streak lengths come from the shared day-streak owner; their positions are the matching runs of active days. Both
-  // read the days as drawn, so a bracket never spans a day the sky draws as not recorded (USAGE-DESIGN-PASS-57 #15).
-  const streaks = resolveUsageDayStreaks({ referenceMs, timeZoneOffsetMinutes: calendar.timeZoneOffsetMinutes,
-    range: calendar.period, coverage: readUsageCalendarMetricCoverage(calendar.coverage, metric) === 'complete_for_supplied_facts'
-      ? 'complete' : 'partial', days: days.map(({ date, state }) => ({
-      date, eventCount: state === 'active' ? 1 : state === 'inactive' ? 0 : null,
-    })) });
-  const runs: { startDate: string; endDate: string; days: number }[] = [];
-  let start: number | null = null;
-  days.forEach((day, index) => {
-    const active = day.state === 'active';
-    if (active && start === null) start = index;
-    if ((!active || index === days.length - 1) && start !== null) {
-      const end = active ? index : index - 1;
-      runs.push({ startDate: days[start]!.date, endDate: days[end]!.date, days: end - start + 1 });
-      start = null;
+  const streaks = readCalendarUsageDayStreaks(calendar, referenceMs, accounting);
+  const asRun = (count: number | null, range?: NonNullable<typeof streaks.longestRange>): UsageSkyModel['best'] => {
+    if (!count) return null;
+    // Keep the usage streak in words when the selected measure cannot draw all its days.
+    if (!range || days.filter(day => day.state === 'active' && day.date >= range.startDate && day.date <= range.endDate).length !== count) {
+      return { days: count };
     }
-  });
-  const best = streaks.longestStreakDays ? [...runs].reverse().find((run) => run.days === streaks.longestStreakDays) ?? null : null;
-  const last = runs[runs.length - 1];
-  const current = streaks.currentStreakDays && last && last.days === streaks.currentStreakDays ? last : null;
+    return { days: count, startDate: range.startDate, endDate: range.endDate };
+  };
+  const best = asRun(streaks.longestStreakDays, streaks.longestRange);
+  const current = streaks.longestRange?.ongoing && best ? best : asRun(streaks.currentStreakDays);
   // Asked for leaders but none is known: the sky draws intensity, so the model says so for its caption (USAGE-ACCEPT 1118 #19).
   const drawnColourBy = colourBy === 'leadingAgent' && days.some((day) => day.leader != null) ? 'leadingAgent' : 'intensity';
-  const streak = readUsageStreak(streaks.longestStreakDays, streaks.coverage);
+  const streak = readUsageStreak(streaks.longestStreakDays, accounting?.coverage ?? streaks.coverage);
   return { encoding: 'amount', days, colourBy: drawnColourBy, best, current,
     ...(streak?.bound === 'at_least' ? { streakLowerBound: true } : {}) };
 }

@@ -74,11 +74,12 @@ it('names no basis in the Period summary frame when it shows Agent time instead 
   await screen.unmount();
 });
 
-it('names the measure beside Sky streak counts', async () => {
+it('shows the recorded usage streak on Sky when the busy-time plot only witnesses one of its days', async () => {
   const screen = await renderScreen(<Card body={<UsageRhythmWidget {...props} query={{ ...query, metric: 'busy' }} presentation={{ style: 'sky' }} />} />);
-  const { labels } = screen.findByType(UsageSkyOfDays).props;
-  expect(labels.streakBest(13)).toContain(t('usage.board.charts.metric_busy'));
-  expect(labels.streakShort(13, true)).toContain(t('usage.board.charts.metric_busy'));
+  const { model, labels } = screen.findByType(UsageSkyOfDays).props;
+  expect(model.days.find((day: { date: string }) => day.date === '2026-11-03')?.state).not.toBe('active');
+  expect(model.best).toEqual({ days: 2 });
+  expect(labels.streakBest(2)).not.toContain(t('usage.board.charts.metric_busy'));
   await screen.unmount();
 });
 

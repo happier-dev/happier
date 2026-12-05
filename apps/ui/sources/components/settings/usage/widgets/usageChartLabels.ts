@@ -53,14 +53,12 @@ export function usagePublicOriginalLabels(query: Pick<UsageQuery, 'timeZoneOffse
 export function usageSkyLabels(input: Readonly<{
   query: Pick<UsageQuery, 'timeZoneOffsetMinutes'>; metricName: string; formatValue: (value: number) => string;
   colourBy: 'intensity' | 'leadingAgent';
-  streakMeasure?: string;
   streakLowerBound?: boolean;
 }>): UsageSkyLabels {
   const dates = usageChartDateLabels(input.query);
-  const nameStreakMeasure = (label: string) => input.streakMeasure ? `${label} · ${input.streakMeasure}` : label;
-  const streakLabel = (days: number, best: boolean, exactLabel: () => string) => nameStreakMeasure(input.streakLowerBound
+  const streakLabel = (days: number, best: boolean, exactLabel: () => string) => input.streakLowerBound
     ? `${t(best ? 'usage.board.charts.recordStreak' : 'usage.summary.currentStreak')} · ${t('usage.board.page.atLeast')} ${t('usage.board.charts.daysCount', { count: days })}`
-    : exactLabel());
+    : exactLabel();
   return {
     formatValue: input.formatValue, month: dates.month, day: dates.day,
     incomplete: t('usage.board.charts.coveragePartialShort'),
