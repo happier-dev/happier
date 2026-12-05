@@ -63,7 +63,7 @@ function frozen(repo, rev) {
   }
 }
 
-export function changesCommitDependencyInputs({ repo, base, tree }) {
+function changesCommitDependencyInputs({ repo, base, tree }) {
   return execFileSync('git', ['diff', '--no-renames', '--name-only', '-z', base, tree],
     { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 28 }).split('\0').some(path => DEPENDENCY_INPUT.test(path));
 }

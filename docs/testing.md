@@ -795,27 +795,24 @@ The shared runtime producer (`source-bundle` running
 are served before ordinary waiters. The rolling HEAD typecheck
 (`scripts/workspaces/commitPackageTypecheck.mjs`) shares the focused-test rank, so
 focused runs are served in arrival order and later focused runs cannot starve it
-(P03 ORCH, 2026-11-17). At its turn the oldest writer composes clean queued
-patches for the same ref in arrival order. The gate checks each packet's syntax,
-changed local imports and exports, eager import cycles, and lockfile sanity
-from Git objects. A packet that fails one of these checks is excluded before
-composing its successor. For a group with affected runtime entries, one
-`gate-entry-loads` admission covers the combined tree. The grant ends with
-the check. An affected CLI or daemon entry must load even if the parent has
-the same failure. A combined-tree entry refusal splits the group in halves.
-Each packet retains its own commit and post-commit report. The gate publishes
-the passing commit chain with one ref update. It verifies the expected parent
-and order under the lock. New younger arrivals wait for the next group.
-An unavailable check or failed compare-and-swap leaves the proposed chain unpublished.
+(P03 ORCH, 2026-11-17). Each commit packet reserves broker capacity using the
+existing `gate-entry-loads` resource class. It composes and judges its frozen
+patch on the current Git parent under that grant. Git syntax, affected generated
+outputs, local imports and exports, eager import cycles, and lockfile sanity
+are checked per packet. The grant ends before waiting for the publication lock.
+A prepared packet may publish as soon as its expected parent matches the ref
+under the lock. A moved HEAD releases the lock and sends the packet back through
+admission to judge the new exact tree. Each publishing writer advances the ref
+with one compare-and-swap. A refused or unavailable check leaves its packet
+unpublished. Runtime entry loads continue in the post-commit report.
 
-Admitted writers take turns in packet arrival order. A commit message with a
-`Restores-HEAD: <breaking-commit>` trailer takes the next turn when the gate
-verifies that the named ancestor introduced a missing local import that
-still breaks HEAD. The packet must close the outstanding imports using only
-their missing producers or edits to the affected import declarations. A packet
-also takes the next turn when its exact replay clears working dependency-input
-drift that blocks fleet reload preflight. The gate verifies that agreement again
-at publication. An expired repair uses ordinary arrival order.
+A commit message with a `Restores-HEAD: <breaking-commit>` trailer gets priority
+when the gate verifies that the named ancestor introduced a missing local import
+that still breaks HEAD. The packet must close the outstanding imports using only
+their missing producers or edits to the affected import declarations. An exact
+replay that clears working dependency-input drift blocking fleet reload preflight
+also gets priority. The gate verifies that agreement at publication. Expired
+repairs use ordinary publication.
 
 The synchronous local import check reads changed source files and their relative
 and `@/` producers from the replayed Git tree. It reports missing modules and
@@ -823,9 +820,8 @@ statically known missing exports, and catches an unbound call to an export of a
 changed module the file already imports. It reuses the producer closure resolver
 without scanning untouched importers or consulting checkout files.
 
-A dependency-changing packet takes its own turn in the commit queue. The
-frozen pnpm check reads the packet's exact rebased Git tree. Source-only
-packets bypass pnpm and can still be published as a group in arrival order.
+The frozen pnpm check reads the packet's exact rebased Git tree. Source-only
+packets bypass pnpm, including when a dependency packet is preparing on the same ref.
 
 When a packet touches bundled plugin source or its committed manifest asset,
 the structural gate runs the manifest publisher's scoped check against the

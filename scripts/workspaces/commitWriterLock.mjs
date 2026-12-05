@@ -44,7 +44,7 @@ export async function withCommitLock(options, run) {
     if (updatesCheckout) published = { commit, base: head };
   };
   try {
-    return await withOrderedCommitLock({ ...options, ref, git, scopeRef, moveRef }, run);
+    return await withPreparedCommitLock({ ...options, ref, git, scopeRef, moveRef }, run);
   } finally {
     if (published) {
       try {
@@ -57,10 +57,10 @@ export async function withCommitLock(options, run) {
   }
 }
 
-async function withOrderedCommitLock({ repo, ref, git, scopeRef, moveRef, label = 'commit-gate', arrival, packet, plan,
+async function withPreparedCommitLock({ repo, ref, git, scopeRef, moveRef, label = 'commit-gate', arrival, plan,
   onPublishedHold, restoresHead }, run) {
   const currentHead = () => git(['rev-parse', '--verify', ref]).trim();
-  const withoutLock = async () => await run(moveRef, plan && await plan(currentHead()));
+  const withoutLock = async () => await run(moveRef, plan && await plan());
   if (process.platform === 'win32') return await withoutLock();
 
   const path = commitGateLockPath(repo);
@@ -85,81 +85,46 @@ async function withOrderedCommitLock({ repo, ref, git, scopeRef, moveRef, label 
       process.stderr.write('commit gate: no flock on this host; plain compare-and-swap\n');
       return await withoutLock();
     }
-    writeFileSync(ticket, JSON.stringify({ repo, ref: scopeRef, packet, restoresHead }));
+    writeFileSync(ticket, JSON.stringify({ repo, ref: scopeRef, restoresHead }));
     renameSync(draft, join(queue, name));
     dir = join(queue, name);
 
-    const ordered = () => readdirSync(queue).filter(entry => /^\d{16}-[\w]+$/u.test(entry)).sort();
-    const grouped = () => readRecord(join(dir, 'landing'));
-    const olderTickets = () => ordered().filter(entry => entry < name);
-    const waitForTicket = async entry => {
+    const tickets = () => readdirSync(queue).filter(entry => /^\d{16}-\w+$/u.test(entry));
+    const pendingRepair = () => tickets().sort().find(entry => {
+      if (!entry.startsWith('0000000000000000-') || entry >= name) return false;
+      const record = readRecord(join(queue, entry, 'writer'));
+      return record?.repo === repo && record.ref === scopeRef && record.restoresHead;
+    });
+    const pruneTicket = async (entry, wait) => {
       const waiting = join(queue, entry);
       const fd = openTicket(waiting);
       if (fd === undefined) return;
       try {
-        await flock(repo, fd, ['-s']);
-        rmSync(waiting, { recursive: true, force: true });
+        if (await flock(repo, fd, wait ? ['-s'] : ['-x', '-n'])) rmSync(waiting, { recursive: true, force: true });
       } finally { closeSync(fd); }
     };
-    const queued = async function* () {
-      for (const entry of ordered()) {
-        if (olderTickets().length) return;
-        if (entry <= name) continue;
-        const waiting = join(queue, entry);
-        const fd = openTicket(waiting);
-        if (fd === undefined) continue;
-        try {
-          if (await flock(repo, fd, ['-x', '-n'])) {
-            rmSync(waiting, { recursive: true, force: true });
-            continue;
-          }
-          const record = readRecord(join(waiting, 'writer'));
-          if (!record || record.repo !== repo || record.ref !== scopeRef) return;
-          yield { id: entry, packet: record.packet, restoresHead: record.restoresHead, saveLanding: result => {
-            const pending = join(waiting, 'landing.tmp');
-            try {
-              writeFileSync(pending, JSON.stringify(result), { mode: 0o600 });
-              renameSync(pending, join(waiting, 'landing'));
-            } catch (error) {
-              // The frozen packet was already submitted. A retired waiter has
-              // no result mailbox and cannot invalidate the judged tree.
-              if (error.code !== 'ENOENT') throw error;
-            }
-          } };
-        } finally { closeSync(fd); }
-      }
-    };
-    let planned;
-    let preparedHead;
-    let reprepared = false;
+
+    // Dead ordinary writers never delay a live writer. Reap their records outside the ref lock.
+    for (const entry of tickets()) {
+      if (entry < name && !entry.startsWith('0000000000000000-')) await pruneTicket(entry, false);
+    }
+    let prepared;
     for (;;) {
-      const landed = grouped();
-      if (landed && isLanded(git, landed.commit, ref)) return landed;
-      const older = olderTickets().at(-1);
-      if (older) {
-        await waitForTicket(older);
+      if (plan && (!prepared || prepared.head !== currentHead())) {
+        if (prepared) console.error('commit gate: prepared ref moved; rechecking before publication');
+        prepared = await plan();
+      }
+      const repair = pendingRepair();
+      if (repair) {
+        await pruneTicket(repair, true);
         continue;
       }
-      if (plan) {
-        const head = currentHead();
-        if (head !== preparedHead) {
-          if (reprepared) throw new Error('commit gate: ref moved again after one recheck');
-          if (preparedHead) {
-            reprepared = true;
-            console.error('commit gate: prepared ref moved; rechecking once before publication');
-          }
-          planned = await plan(head, queued);
-          preparedHead = head;
-        }
-      }
-      // A restoration may have been admitted or completed during preparation.
-      if (olderTickets().length) continue;
+
       lock = openSync(path, 'a');
       const waitingAt = performance.now();
       await flock(repo, lock, ['-x']);
       lockedAt = performance.now();
-      // A writer with an earlier arrival can finish admission while we wait.
-      if (!olderTickets().length && (!plan || preparedHead === currentHead())) {
+      if (!pendingRepair() && (!plan || prepared.head === currentHead())) {
         if (plan) console.error(`commit gate: ref lock acquisition ${Math.round(lockedAt - waitingAt)} ms`);
         break;
       }
@@ -167,11 +132,9 @@ async function withOrderedCommitLock({ repo, ref, git, scopeRef, moveRef, label 
       lock = undefined;
       lockedAt = undefined;
     }
-    const landed = grouped();
-    if (landed && isLanded(git, landed.commit, ref)) return landed;
     mark = `${path}.holder`;
     writeFileSync(mark, `pid=${process.pid} since=${new Date().toISOString().slice(11, 19)}Z msg=${label}\n`);
-    return await run(moveRef, planned);
+    return await run(moveRef, prepared);
   } finally {
     try { if (mark) rmSync(mark, { force: true }); }
     finally {
@@ -182,9 +145,4 @@ async function withOrderedCommitLock({ repo, ref, git, scopeRef, moveRef, label 
       if (holdMs !== undefined && mark) onPublishedHold?.(holdMs);
     }
   }
-}
-
-function isLanded(git, commit, ref) {
-  try { git(['merge-base', '--is-ancestor', commit, ref]); return true; }
-  catch (error) { if (error.status !== 1) throw error; return false; }
 }

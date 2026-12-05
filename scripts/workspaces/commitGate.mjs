@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { clearsWorkingDependencyInputDrift, RELOAD_DEPENDENCY_INPUTS } from '../../apps/stack/scripts/runtime/launch/reloadDependencyInputs.mjs';
 import { commitSourceSyntax } from './commitSourceSyntax.mjs';
 import { commitPluginManifests } from './commitPluginManifests.mjs';
-import { changesCommitDependencyInputs, commitLockfile } from './commitLockfile.mjs';
+import { commitLockfile } from './commitLockfile.mjs';
 import { commitChangedPaths, commitLocalImportClosure, commitProducerClosure, createRevisionViewReader, gitIn, restoresHeadImports as verifyHeadImportRepair } from './commitProducerClosure.mjs';
 import { commitPrismaRuntimeImports } from './commitPrismaRuntimeImports.mjs';
 import { commitExtensionBoundaries } from './commitExtensionBoundaries.mjs';
@@ -14,6 +14,7 @@ import { commitImportCycles } from './commitImportCycles.mjs';
 import { checkCommitBundledPluginManifestFreshness, checkCommitGeneratedOutputFreshness, defaultCommitTreeLedger } from './commitTreeEntryLoads.mjs';
 import { withCommitLock } from './commitWriterLock.mjs';
 import { COMMIT_GATE_EXIT } from './commitGateStatus.mjs';
+import { getForegroundCommandResult, spawnForegroundCommand } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { allocateRegisteredScratch } from '../../apps/stack/scripts/utils/dev_targets/registered_scratch.mjs';
 import { removeHappierTempDirAsync } from '../../packages/cli-common/tempDirOwnership.mjs';
 import { assertCommitGateDisk, commitGateScratchRoot } from './commitGateScratch.mjs';
@@ -221,20 +222,6 @@ function frozenCandidate(git, candidate) {
   return { base, tree };
 }
 
-function createGroupedCommit(git, candidate, exact, packet, message) {
-  if (exact.base === packet.base && exact.tree === packet.tree) return candidate;
-  const contents = git(['cat-file', 'commit', candidate]);
-  const headers = contents.slice(0, contents.indexOf('\n\n'));
-  // A signed commit must be recreated by its original writer when the parent changes.
-  if (/^gpgsig(?:-sha256)? /mu.test(headers)) return;
-  const identities = git(['show', '-s', '--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI', candidate]).trimEnd().split('\0');
-  const [author, email, date, committer, committerEmail, committerDate] = identities;
-  return git(['commit-tree', exact.tree, '-p', exact.base, '-F', '-'], {
-    input: message, env: { ...process.env, GIT_AUTHOR_NAME: author, GIT_AUTHOR_EMAIL: email, GIT_AUTHOR_DATE: date,
-      GIT_COMMITTER_NAME: committer, GIT_COMMITTER_EMAIL: committerEmail, GIT_COMMITTER_DATE: committerDate },
-  }).trim();
-}
-
 function isHeadRestoration(repo, breaking, head, tree) {
   try { gitIn(repo)(['merge-base', '--is-ancestor', breaking, head]); }
   catch (error) { if (error.status === 1) return false; throw error; }
@@ -254,7 +241,7 @@ async function identifyHeadRestoration({ repo, git, ref, packet, message, replay
         return { dependencyInputs: true };
       }
     } catch (error) {
-      console.error(`commit gate: fleet preflight repair uses ordinary arrival order (${error.message})`);
+      console.error(`commit gate: fleet preflight repair uses ordinary publication (${error.message})`);
     }
   }
   if (!claimsImportRepair) return;
@@ -268,49 +255,66 @@ async function identifyHeadRestoration({ repo, git, ref, packet, message, replay
     if (isHeadRestoration(repo, breaking, head, exact.tree)) return { breaking, head };
     console.error('commit gate: Restores-HEAD claim did not match the current missing imports');
   } catch (error) {
-    console.error(`commit gate: Restores-HEAD claim uses ordinary arrival order (${error.message})`);
+    console.error(`commit gate: Restores-HEAD claim uses ordinary publication (${error.message})`);
   }
 }
 
-async function composeGroup({ repo, git, head, writers, priority, replayScratchRoot, timing }) {
-  const accepted = [];
-  const refused = [];
-  for (const writer of writers) {
-    const started = performance.now();
-    let exact;
-    let commit;
+const PREPARED_PACKET = 'HAPPIER_COMMIT_GATE_PREPARED ';
+
+async function preparePacket({ repo, ref, packet, message, priority, replayScratchRoot, submitted }) {
+  const started = Date.now();
+  const git = gitIn(repo);
+  const head = git(['rev-parse', '--verify', ref]).trim();
+  const timing = { admissionWaitMs: Math.max(0, started - submitted), applyMs: 0, recheckMs: 0 };
+  try {
+    assertCommitGateDisk(process.env, repo, replayScratchRoot, process.env.P03_GATE_CACHE);
+    const applyAt = performance.now();
+    const exact = await composePacketAgainstHead({ git, head, packet, replayScratchRoot });
+    timing.applyMs = performance.now() - applyAt;
+    const checkAt = performance.now();
     try {
-      exact = await composePacketAgainstHead({ git, head, packet: writer.packet, replayScratchRoot });
-      commit = writer.createCommit(exact);
-      if (!commit) {
-        console.error(`commit gate: writer ${writer.id} resumes individually (signed packet needs its original writer)`);
-        continue;
-      }
-    } catch (error) {
-      if (!writer.id || !(error instanceof CommitGateUnavailable) || !error.check.startsWith('frozen packet')) throw error;
-      console.error(`commit gate: writer ${writer.id} resumes individually (${error.message})`);
-      continue;
-    } finally {
-      timing.applyMs += performance.now() - started;
-    }
-    const recheckAt = performance.now();
-    const result = await checkPreparedPacket({ repo, git, head, packet: writer.packet, exact, message: writer.message, priority });
-    timing.recheckMs += performance.now() - recheckAt;
-    if (result.priorityExpired) return result;
-    if (result.gate) {
-      console.error(`commit gate: excluding writer ${writer.id ?? 'at the head'} after its ${result.gate.check} refused`);
-      refused.push({ writer, gate: result.gate });
-      continue;
-    }
-    accepted.push({ writer, commit, head, tree: exact.tree });
-    head = commit;
+      const result = await checkPreparedPacket({ repo, git, head, packet, exact, message, priority });
+      return { head, tree: exact.tree, timing, ...result };
+    } finally { timing.recheckMs = performance.now() - checkAt; }
+  } catch (error) {
+    return { head, timing, unavailable: error.message };
   }
-  return { accepted, refused, tip: head };
 }
 
-function reportHold(repo, { refUpdateMs, ...preparation }, holdMs, grouped, published) {
+async function prepareAdmittedPacket(request) {
+  const { repo } = request;
+  const launcher = join(repo, 'apps/stack/bin/hstack-exec');
+  if (process.platform === 'win32' || !existsSync(launcher)) return await preparePacket(request);
+  return await new Promise((resolve, reject) => {
+    const child = spawnForegroundCommand(launcher, [
+      '--heavyweight-admission', '--class=gate-entry-loads',
+      `--machine=${process.env.HAPPIER_DEV_TARGET_EXECUTION === '1' ? 'worker' : 'local'}`,
+      '--identity-arg=node', '--identity-arg=scripts/workspaces/commitGate.mjs', '--exec-admitted',
+      '--', process.execPath, fileURLToPath(import.meta.url), '--prepare-packet',
+    ], { cwd: repo, stdio: ['pipe', 'pipe', 'inherit'], ownedProcessGroup: true });
+    let stdout = '';
+    let failure;
+    child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+    child.on('error', error => { failure = error; });
+    child.stdin.on('error', error => { failure ??= error; });
+    child.on('close', (nativeCode, nativeSignal) => {
+      const { status, signal } = getForegroundCommandResult(child, nativeCode, nativeSignal);
+      try {
+        if (status !== 0 || failure) throw failure ?? new Error(`admitted process exited (${signal ?? status})`);
+        const result = stdout.split('\n').find(line => line.startsWith(PREPARED_PACKET));
+        if (!result) throw new Error('admitted process returned no exact-tree result');
+        resolve(JSON.parse(result.slice(PREPARED_PACKET.length)));
+      } catch (error) {
+        reject(new CommitGateUnavailable('preparation admission', error));
+      }
+    });
+    child.stdin.end(JSON.stringify(request));
+  });
+}
+
+function reportHold(repo, { refUpdateMs, ...preparation }, holdMs, published) {
   const rounded = Object.fromEntries(Object.entries(preparation).map(([key, value]) => [key, Math.round(value)]));
-  const record = { timestamp: new Date().toISOString(), pid: process.pid, grouped, published, preparation: rounded,
+  const record = { timestamp: new Date().toISOString(), pid: process.pid, grouped: 0, published, preparation: rounded,
     hold: { elapsedMs: Math.round(holdMs), applyMs: 0, recheckMs: 0, regenerationMs: 0, refUpdateMs: Math.round(refUpdateMs) } };
   console.error(`commit gate: lock held ${record.hold.elapsedMs} ms ${JSON.stringify(record)}`);
   try {
@@ -322,81 +326,55 @@ function reportHold(repo, { refUpdateMs, ...preparation }, holdMs, grouped, publ
   }
 }
 
-/** Judge a snapshot of clean queued packets, then publish their commit chain with one CAS. */
+/** Admit and judge each frozen packet independently. The lock protects only publication. */
 export async function finalizeGatedCommit({ repo, ref = 'HEAD', label, packet, createCommit, replayScratchRoot, message,
   candidate, dry = false }) {
   const git = gitIn(repo);
-  const arrival = process.env.HAPPIER_COMMIT_GATE_ARRIVED_AT || Date.now();
-  const waiting = candidate && !dry ? { candidate, label, message } : undefined;
-  const queuedAt = performance.now();
+  const arrival = Number(process.env.HAPPIER_COMMIT_GATE_ARRIVED_AT) || Date.now();
   assertCommitGateDisk(process.env, repo, replayScratchRoot, process.env.P03_GATE_CACHE);
-  const priority = waiting && await identifyHeadRestoration({ repo, git, ref, packet, message, replayScratchRoot });
+  const priority = candidate && !dry && await identifyHeadRestoration({ repo, git, ref, packet, message, replayScratchRoot });
   const land = async priority => {
-    const timing = { applyMs: 0, recheckMs: 0, refUpdateMs: 0 };
-    const landed = [];
+    const timing = { admissionWaitMs: 0, applyMs: 0, recheckMs: 0, refUpdateMs: 0, attempts: 0 };
     let published = 0;
-    const self = { packet, message, createCommit };
-    const plan = async (head, queued) => {
-      assertCommitGateDisk(process.env, repo, replayScratchRoot, process.env.P03_GATE_CACHE);
-      const writers = [self];
-      // pnpm can be unavailable for an otherwise valid dependency packet. Keep its verdict out of source writers' cohorts.
-      if (queued && !priority && !dry && !changesCommitDependencyInputs({ repo, ...packet })) {
-        for await (const { id, packet: waiting, restoresHead, saveLanding } of queued()) {
-          if (restoresHead) break;
-          if (!waiting) continue;
-          const packet = frozenCandidate(git, waiting.candidate);
-          if (changesCommitDependencyInputs({ repo, ...packet })) break;
-          writers.push({ id, packet, message: waiting.message, saveLanding,
-            createCommit: exact => createGroupedCommit(git, waiting.candidate, exact, packet, waiting.message) });
-        }
+    const plan = async () => {
+      const prepared = await prepareAdmittedPacket({
+        repo, ref, packet, message, priority, replayScratchRoot, submitted: Date.now(),
+      });
+      timing.attempts++;
+      for (const [phase, elapsed] of Object.entries(prepared.timing)) timing[phase] += elapsed;
+      if (!prepared.unavailable && !prepared.gate && !prepared.priorityExpired) {
+        prepared.commit = createCommit({ base: prepared.head, tree: prepared.tree });
       }
-      try {
-        const prepared = await composeGroup({ repo, git, head, writers, priority, replayScratchRoot, timing });
-        if (prepared.priorityExpired) return prepared;
-        return { ...prepared, head };
-      } catch (error) {
-        return { error };
-      }
+      return prepared;
     };
     const publish = async (moveRef, prepared) => {
-      console.error(`commit gate: queue and preparation ${Math.round(performance.now() - queuedAt)} ms`);
-      if (prepared.error) throw prepared.error;
-      if (prepared.priorityExpired) return prepared;
-      const { accepted, refused, head, tip } = prepared;
-      const own = accepted.find(({ writer }) => writer === self);
-      const failed = refused.find(({ writer }) => writer === self);
+      if (prepared.unavailable) {
+        throw Object.assign(new Error(prepared.unavailable), { unavailable: true, exitCode: COMMIT_GATE_EXIT.unavailable });
+      }
+      if (prepared.priorityExpired || prepared.gate) return prepared;
+      const { head, tree, commit } = prepared;
       if (!dry) {
-        if (priority?.dependencyInputs && own &&
-          !await clearsWorkingDependencyInputDrift({ repoDir: repo, head, tree: own.tree })) {
+        if (priority?.dependencyInputs && !await clearsWorkingDependencyInputDrift({ repoDir: repo, head, tree })) {
           return { priorityExpired: true };
         }
-        if (refused.length) {
-          for (const { writer, gate } of refused) writer.saveLanding?.({ commit: tip, gate });
-        }
-        for (const { writer, commit, head, tree } of accepted) writer.saveLanding?.({ commit, head, tree });
-        if (tip !== head) {
-          const started = performance.now();
-          try { moveRef({ commit: tip, head, reason: `${label}: pid ${process.pid} (${accepted.length} packet(s))` }); }
-          catch (error) { throw new CommitGateUnavailable('ref update', error); }
-          finally { timing.refUpdateMs += performance.now() - started; }
-          published = accepted.length;
-          landed.push(...accepted.filter(({ writer }) => writer !== self));
-        }
+        const started = performance.now();
+        try { moveRef({ commit, head, reason: `${label}: pid ${process.pid} (1 packet)` }); }
+        catch (error) { throw new CommitGateUnavailable('ref update', error); }
+        finally { timing.refUpdateMs += performance.now() - started; }
+        published = 1;
       }
-      if (failed) return { gate: failed.gate };
-      return { commit: own.commit, head: own.head, tree: own.tree };
+      return { commit, head, tree };
     };
-    try {
-      return await withCommitLock({ repo, ref, label, arrival, packet: waiting, plan,
-        restoresHead: priority?.breaking ?? priority?.dependencyInputs,
-        onPublishedHold: elapsed => reportHold(repo, timing, elapsed, landed.length, published) }, publish);
-    } finally {
-      for (const { commit, head } of landed) console.error(`commit gate: grouped ${commit} after ${head}`);
-    }
+    return await withCommitLock({ repo, ref, label, arrival, plan,
+      restoresHead: priority?.breaking ?? priority?.dependencyInputs,
+      onPublishedHold: elapsed => {
+        timing.ticketElapsedMs = Date.now() - arrival;
+        reportHold(repo, timing, elapsed, published);
+      } }, publish);
   };
   const result = await land(priority);
   if (!result.priorityExpired) return result;
-  console.error('commit gate: HEAD repair priority expired; resuming in ordinary arrival order');
+  console.error('commit gate: HEAD repair priority expired; resuming ordinary publication');
   return await land();
 }
 
@@ -427,7 +405,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   };
   try {
     const repo = gitIn(process.cwd())(['rev-parse', '--show-toplevel']).trim();
-    if (option('candidate')) {
+    if (args.includes('--prepare-packet')) {
+      const request = JSON.parse(readFileSync(0, 'utf8'));
+      const prepared = await preparePacket({ ...request, repo });
+      console.log(PREPARED_PACKET + JSON.stringify(prepared));
+    } else if (option('candidate')) {
       const patch = option('packet');
       const message = option('message');
       const ref = option('ref');

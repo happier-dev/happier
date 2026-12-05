@@ -9,7 +9,6 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { commitFromPrivateIndex } from './commitFromPrivateIndex.mjs';
 import { runCommitGate } from '../workspaces/commitGate.mjs';
-import { publishDependencyRefreshMarker } from '../../apps/stack/scripts/utils/proc/dependency_refresh.mjs';
 
 
 // The commit lock is flock(1); hosts without it (native Windows, stock macOS) run no commit wrapper and take a plain CAS.
@@ -720,14 +719,15 @@ while [ "$1" != -- ]; do
   shift
 done
 shift
-if [ -n "\${TEST_IDLE_GRANT:-}" ]; then
-  touch "$TEST_IDLE_GRANT"
-  trap 'rm -f -- "$TEST_IDLE_GRANT"' EXIT
-  export TEST_ENTRY_ADMITTED=1
-  "$@"
-  exit "$?"
+if [ "$3" = --prepare-packet ]; then
+  if [ -n "\${TEST_PREPARATION_FINISHED:-}" ]; then
+    trap 'touch "$TEST_PREPARATION_FINISHED"' EXIT
+    "$@"
+    exit "$?"
+  fi
+  exec "$@"
 fi
-if [ "$TEST_GROUP_QUEUE" != 1 ] && ! "$TEST_FLOCK" -n "$TEST_LOCK" true; then
+if ! "$TEST_FLOCK" -n "$TEST_LOCK" true; then
   printf 'Entry load requested admission while the commit lock was held\n' >&2
   exit 92
 fi
@@ -782,86 +782,18 @@ export async function loadEntryGraph(graph) {
   return { f, base, winner, packet };
 }
 
-test('three idle ordered writers hold zero entry-load cores', { skip: !hasFlock }, async t => {
-  const { f, base } = treeGraphReplayFixture(t);
-  const lock = path.join(f.cwd, '.git', 'p03-commit-partial.lock');
-  const bin = path.join(f.cwd, 'bin');
-  const flock = execFileSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).trim();
-  fs.mkdirSync(bin);
-  fs.writeFileSync(path.join(bin, 'flock'), `#!/bin/sh
-if [ "$1" = -s ]; then : > "$TEST_QUEUE_WAIT"; fi
-exec "$TEST_FLOCK" "$@"
-`, { mode: 0o755 });
-  fs.mkdirSync(path.join(f.cwd, 'node_modules'));
-  await publishDependencyRefreshMarker({ installDir: f.cwd, identity: 'fixture-install' });
-
-  const blocker = spawn(flock, ['-x', lock, 'sh', '-c', 'printf "ready\\n"; cat >/dev/null'],
-    { stdio: ['pipe', 'pipe', 'inherit'] });
-  const blockerDone = once(blocker, 'close');
-  t.after(() => blocker.stdin.end());
-  await once(blocker.stdout, 'data');
-
-  const startWriter = (lane, file) => {
-    const messageFile = path.join(f.cwd, `msg-${lane}`);
-    const wait = path.join(f.cwd, `waiting-${lane}`);
-    const grant = path.join(f.cwd, `grant-${lane}`);
-    f.write(`msg-${lane}`, `test: writer ${lane}\n`);
-    f.write(file, 'export const changed = true;\n');
-    const child = spawn(process.execPath, [
-      fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)), '--message-file', messageFile, '--', file,
-    ], { cwd: f.cwd, stdio: ['ignore', 'ignore', 'pipe'], env: {
-      ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-      HAPPIER_COMMIT_GATE_ARRIVED_AT: String(lane + 1), HAPPIER_COMMIT_TYPECHECK_GATE: 'report',
-      HAPPIER_COMMIT_TYPECHECK_DIR: path.join(f.cwd, '.git', 'typecheck-state'),
-      TEST_FLOCK: flock, TEST_LOCK: lock, TEST_QUEUE_WAIT: wait, TEST_IDLE_GRANT: grant,
-      TEST_TREE_GATE_LOCKS: path.join(f.cwd, `graphs-${lane}`),
-    } });
-    t.after(() => { if (child.exitCode === null) child.kill(); });
-    let stderr = '';
-    child.stderr.on('data', chunk => { stderr += chunk; });
-    return { wait, grant, closed: once(child, 'close'), stderr: () => stderr };
-  };
-
-  const writers = [startWriter(0, 'changed')];
-  const until = async (predicate, writer) => {
-    const deadline = performance.now() + 15000;
-    while (!predicate()) {
-      assert.ok(performance.now() < deadline, writer.stderr());
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-  };
-  try {
-    await until(() => fs.existsSync(lock + '.writers')
-      && fs.readdirSync(lock + '.writers').some(name => /^\d/u.test(name)), writers[0]);
-    for (const lane of [1, 2, 3]) {
-      const writer = startWriter(lane, `apps/cli/src/queued-${lane}.mjs`);
-      writers.push(writer);
-      await until(() => fs.existsSync(writer.wait), writer);
-    }
-    const idle = writers.slice(1);
-    assert.equal(idle.filter(writer => fs.existsSync(writer.grant)).length * 2, 0,
-      'three blocked graph-bearing writers booked cores while waiting');
-    assert.equal(f.git('rev-parse', 'HEAD').trim(), base);
-  } finally {
-    blocker.stdin.end();
-    await blockerDone;
-    await Promise.all(writers.map(writer => writer.closed));
-  }
-  for (const writer of writers) assert.equal((await writer.closed)[0], 0, writer.stderr());
-  assert.equal(f.git('rev-parse', 'HEAD~4').trim(), base);
-  for (const writer of writers) assert.ok(!fs.existsSync(writer.grant));
-});
-
-test('only a packet that clears a fleet preflight input drift runs ahead of waiting writers', { skip: !hasFlock }, async t => {
+test('only a packet that clears a fleet preflight input drift takes repair priority', { skip: !hasFlock }, async t => {
   const f = fixture(t);
   f.write('pnpm-lock.yaml', "lockfileVersion: '9.0'\n");
   f.git('add', '--', 'pnpm-lock.yaml');
   f.git('commit', '-qm', 'test: lockfile basis');
   const base = f.git('rev-parse', 'HEAD').trim();
   const queue = path.join(f.cwd, '.git', 'p03-commit-partial.lock.writers');
-  const predecessor = path.join(queue, '0000000000000001-oldest');
+  const predecessor = path.join(queue, '0000000000000000-0000000000009999repair');
   fs.mkdirSync(predecessor, { recursive: true });
-  fs.writeFileSync(path.join(predecessor, 'writer'), '{}');
+  fs.writeFileSync(path.join(predecessor, 'writer'), JSON.stringify({
+    repo: f.cwd, ref: f.git('symbolic-ref', 'HEAD').trim(), restoresHead: true,
+  }));
   const blocker = spawn('flock', ['-x', path.join(predecessor, 'writer'), 'sh', '-c', 'printf "ready\n"; cat >/dev/null'],
     { stdio: ['pipe', 'pipe', 'inherit'] });
   const blockerDone = once(blocker, 'close');
@@ -874,10 +806,11 @@ test('only a packet that clears a fleet preflight input drift runs ahead of wait
     const candidate = f.git('commit-tree', f.git('write-tree').trim(), '-p', base, '-m', name).trim();
     f.git('read-tree', base);
     f.write('pnpm-lock.yaml', "lockfileVersion: '9.0'\n# current\n");
-    f.write('message', name + '\n');
+    const messageFile = path.join(f.cwd, `message-${arrival}`);
+    f.write(`message-${arrival}`, name + '\n');
     const child = spawn(process.execPath, [
       fileURLToPath(new URL('../workspaces/commitGate.mjs', import.meta.url)),
-      '--candidate=' + candidate, '--ref=HEAD', '--packet=' + path.join(f.cwd, 'packet'), '--message=' + f.messageFile,
+      '--candidate=' + candidate, '--ref=HEAD', '--packet=' + path.join(f.cwd, 'packet'), '--message=' + messageFile,
     ], { cwd: f.cwd, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(arrival) } });
     t.after(() => { if (child.exitCode === null) child.kill(); });
     let stderr = '';
@@ -909,58 +842,55 @@ test('only a packet that clears a fleet preflight input drift runs ahead of wait
 });
 
 for (const scenario of ['all valid', 'missing producer']) {
-  test(`lands queued CLI packets with one ref move (${scenario})`, { skip: !hasFlock }, async t => {
-    const badImport = scenario === 'missing producer';
-    const { f } = treeGraphReplayFixture(t);
-    const head = f.git('rev-parse', 'HEAD').trim();
-    const tickets = path.join(f.cwd, '.git', 'p03-commit-partial.lock.writers');
-    const predecessor = path.join(tickets, '0000000000000000-blocker');
-    fs.mkdirSync(predecessor, { recursive: true });
-    fs.writeFileSync(path.join(predecessor, 'writer'), JSON.stringify({ repo: f.cwd, ref: 'refs/heads/main' }));
-    const flock = execFileSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).trim();
-    const blocker = spawn(flock, ['-x', path.join(predecessor, 'writer'), 'sh', '-c', 'printf "ready\n"; cat >/dev/null'],
+  test(`prepares CLI packets concurrently and publishes each passing packet (${scenario})`, { skip: !hasFlock }, async t => {
+    const { f, base } = treeGraphReplayFixture(t);
+    const lock = path.join(f.cwd, '.git', 'p03-commit-partial.lock');
+    const blocker = spawn('flock', ['-x', lock, 'sh', '-c', 'printf "ready\n"; cat >/dev/null'],
       { stdio: ['pipe', 'pipe', 'inherit'] });
     const blockerDone = once(blocker, 'close');
     t.after(() => blocker.stdin.end());
     await once(blocker.stdout, 'data');
 
-    const writers = [];
-    const startWriter = async id => {
-      const file = `apps/cli/src/group-${id}.mjs`;
-      let source = 'export const value = 1;\n';
-      if (id === 2 && badImport) source = 'import "./missing-group-producer.mjs";\n';
-      f.write(file, source);
-      const message = `group-message-${id}`;
-      f.write(message, `test: group packet ${id}\n`);
+    const badImport = scenario === 'missing producer';
+    const writers = [1, 2, 3, 4].map(id => {
+      const file = `apps/cli/src/packet-${id}.mjs`;
+      f.write(file, id === 2 && badImport
+        ? 'import "./missing-packet-producer.mjs";\n'
+        : 'export const value = 1;\n');
+      const message = `packet-message-${id}`;
+      f.write(message, `test: parallel packet ${id}\n`);
+      const prepared = path.join(f.cwd, `packet-prepared-${id}`);
       const child = spawn(process.execPath, [
         fileURLToPath(new URL('./commitFromPrivateIndex.mjs', import.meta.url)), '--message-file', path.join(f.cwd, message), '--', file,
       ], { cwd: f.cwd, stdio: ['ignore', 'ignore', 'pipe'], env: {
-        ...process.env, HAPPIER_COMMIT_GATE_ARRIVED_AT: String(id),
-        HAPPIER_COMMIT_TYPECHECK_GATE: 'report', HAPPIER_COMMIT_TYPECHECK_DIR: path.join(f.cwd, '.git', 'typecheck-state'),
-
+        ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: path.join(f.cwd, '.git', 'typecheck-state'),
+        TEST_PREPARATION_FINISHED: prepared,
       } });
       t.after(() => { if (child.exitCode === null) child.kill(); });
       let stderr = '';
       child.stderr.on('data', chunk => { stderr += chunk; });
-      writers.push({ child, closed: once(child, 'close'), stderr: () => stderr });
+      return { prepared, closed: once(child, 'close'), stderr: () => stderr };
+    });
+    try {
       const deadline = performance.now() + 15000;
-      const prefix = String(id).padStart(16, '0') + '-';
-      while (!fs.readdirSync(tickets).some(name => name.startsWith(prefix))) {
-        assert.ok(performance.now() < deadline, stderr);
+      while (!writers.every(writer => fs.existsSync(writer.prepared))) {
+        assert.ok(performance.now() < deadline, writers.map(writer => writer.stderr()).join('\n'));
         await new Promise(resolve => setTimeout(resolve, 20));
       }
-    };
-    for (const id of [1, 2, 3, 4]) await startWriter(id);
-    blocker.stdin.end();
-    await blockerDone;
-    const expectedStatuses = badImport ? [0, 1, 0, 0] : [0, 0, 0, 0];
-    for (const [i, writer] of writers.entries()) {
-      const [code] = await writer.closed;
-      assert.equal(code, expectedStatuses[i], writer.stderr());
+      assert.equal(f.git('rev-parse', 'HEAD').trim(), base);
+    } finally {
+      blocker.stdin.end();
+      await blockerDone;
+      await Promise.all(writers.map(writer => writer.closed));
     }
-    assert.equal(Number(f.git('rev-list', '--count', `${head}..HEAD`)), badImport ? 3 : 4);
-    assert.equal(f.git('reflog', '-2', '--format=%H', 'HEAD').split('\n')[1], head);
-    if (badImport) assert.match(writers[1].stderr(), /missing-group-producer/u);
+    const statuses = badImport ? [0, 1, 0, 0] : [0, 0, 0, 0];
+    for (const [i, writer] of writers.entries()) assert.equal((await writer.closed)[0], statuses[i], writer.stderr());
+    const landed = badImport ? 3 : 4;
+    assert.equal(Number(f.git('rev-list', '--count', `${base}..HEAD`)), landed);
+    const refs = f.git('reflog', '-n', String(landed + 1), '--format=%H', 'HEAD').trim().split('\n');
+    assert.equal(refs.at(-1), base);
+    assert.deepEqual(refs.slice(0, -1), f.git('rev-list', `${base}..HEAD`).trim().split('\n'));
+    if (badImport) assert.match(writers[1].stderr(), /missing-packet-producer/u);
   });
 }
 
