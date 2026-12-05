@@ -1022,7 +1022,7 @@ async function requestProviderAccountUsageSource(credentials: AuthCredentials, s
     const query = encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedServiceUsageSourceResolveV4Schema, source);
     const read = await requestProviderAccountUsageRead(credentials,
         `/v4/connect/qualified/provider-account-usage/sources/resolve?${new URLSearchParams({ source: query })}`, options);
-    return read && QualifiedConnectedServiceUsageSourceResolutionV4Schema.parse(read.json);
+    return read?.json == null ? null : QualifiedConnectedServiceUsageSourceResolutionV4Schema.parse(read.json);
 }
 
 function admitProviderAccountUsageRead(response: UsageHttpObservation): Readonly<{ json: unknown; etag: string | null }> | null {

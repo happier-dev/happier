@@ -7908,13 +7908,16 @@ describe('usage query captured Resource adapter', () => {
       includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false });
     const settledSources = new Set<string>();
     const reading = readUiUsageQueryBatch(captured, { queries: [query] }, undefined, undefined, { onProgress: (project) => {
-      for (const source of project().results[0]?.sources ?? []) {
-        if (source.source.startsWith('quota:') && source.status === 'available') settledSources.add(source.source);
+      for (const read of project().results[0]?.quota ?? []) {
+        if (read.pageFacts) settledSources.add(read.source.ref.accountId);
       }
     } });
     try {
-      if (slowRecordId) await expect.poll(() => settledSources.size).toBe(count - 1);
-    } finally { slowSummary.resolve(); }
+      if (slowRecordId) await expect.poll(() => [...settledSources].sort()).toEqual(refs.slice(0, -1).map(ref => ref.accountId).sort());
+    } finally {
+      slowSummary.resolve();
+      await reading;
+    }
     const batch = await reading;
     const quota = batch.results[0]?.quota ?? [];
     expect(quota).toHaveLength(count);

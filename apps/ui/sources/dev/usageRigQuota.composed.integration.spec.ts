@@ -9,10 +9,11 @@ import { CHANGES_AFTER_CURSOR_HTTP_HEADER, ChangesResponseSchema, CurrentCursorR
 import { readProviderAccountUsageChangedRecordIdsV1 } from '@happier-dev/protocol/changes/providerAccountUsage';
 import { CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1, CONNECTED_PRESENTATION_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
-import { openProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_MS, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING, ProviderAccountUsageDaySummaryResponseV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { openProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_MS, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING, ProviderAccountUsageDaySummaryBatchReadV1Schema, ProviderAccountUsageDaySummaryResponseV1Schema, type ProviderAccountUsageDaySummaryBatchFrameV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { resolveProviderAccountUsageRecentHistoryRangesV1 } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import type { QualifiedProviderAccountUsageHistoryResponseV4Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistorySchemasV1';
-import { QualifiedConnectedServiceUsageSourceResolutionV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, QualifiedConnectedServiceUsageSourceResolutionV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { PENDING_RESET_STARTS_READ_BATCH_PATH } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { getUsageQueryKey } from '@happier-dev/protocol/inputs/usageQuery';
 import { UsageEventIngestRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent } from '@happier-dev/protocol';
@@ -78,6 +79,13 @@ type SummaryResponse = ReturnType<typeof ProviderAccountUsageDaySummaryResponseV
 type HistoryResponse = ReturnType<typeof QualifiedProviderAccountUsageHistoryResponseV4Schema.parse>;
 type HistoryTransmission = { observations: number; outsideRange: number; terminalFrames: number };
 const RESET_START_READ_PATH = '/v2/pending/reset-starts/read';
+const isResetStartRead = (path: string) => path === RESET_START_READ_PATH || path === PENDING_RESET_STARTS_READ_BATCH_PATH;
+type SummaryTransmission = Readonly<{
+    recordId?: string;
+    bytes: number;
+    days?: readonly { dayStartAtMs: number; packed: boolean; windows: number }[];
+    missingDays?: SummaryResponse['missingDays'];
+}>;
 type Traffic = Readonly<{
     method: string; path: string; recordId?: string; range?: { startAtMs: number; endAtMs: number };
     afterAtMs?: number; purpose?: string;
@@ -86,6 +94,7 @@ type Traffic = Readonly<{
     days?: readonly { dayStartAtMs: number; packed: boolean; windows: number }[];
     missingDays?: SummaryResponse['missingDays'];
     history?: HistoryTransmission;
+    coverageBatch?: { resolutions: string[]; summaries: SummaryTransmission[] };
 }>;
 
 function makeSource(provider: Provider) {
@@ -128,9 +137,10 @@ function summarizeTraffic(traffic: readonly Traffic[]) {
             bytes: matching.reduce((total, row) => total + row.bytes, 0) };
     };
     const byKind = (kind: Traffic['kind']) => summarize(reads.filter(row => row.kind === kind));
-    return { httpReads: reads.length, summary: byKind('summary'), projection: byKind('projection'),
+    return { httpReads: reads.length + traffic.filter(row => row.coverageBatch || isResetStartRead(row.path)).length,
+        summary: byKind('summary'), coverageBatch: summarize(traffic.filter(row => row.coverageBatch)), projection: byKind('projection'),
         exact: { ...byKind('exact'), observations: reads.reduce((total, row) => total + (row.history?.observations ?? 0), 0) },
-        resetStarts: traffic.filter(row => row.method === 'POST' && row.path === RESET_START_READ_PATH).length,
+        resetStarts: traffic.filter(row => row.method === 'POST' && isResetStartRead(row.path)).length,
         sourceResolution: summarize(reads.filter(row => row.path.endsWith('/sources/resolve'))),
         currentRecords: summarize(reads.filter(row => row.path.endsWith('/record'))),
         other: byKind('other') };
@@ -139,7 +149,7 @@ function summarizeTraffic(traffic: readonly Traffic[]) {
 function countSettledQuotaReads(traffic: readonly Traffic[]) {
     return {
         history: traffic.filter(row => row.method === 'GET' && row.path.endsWith('/provider-account-usage/history')).length,
-        resetStarts: traffic.filter(row => row.method === 'POST' && row.path === RESET_START_READ_PATH).length,
+        resetStarts: traffic.filter(row => row.method === 'POST' && isResetStartRead(row.path)).length,
     };
 }
 
@@ -147,11 +157,14 @@ function assertQuotaViewAcquisition(plans: ReturnType<typeof projectUsagePlans>,
     const reads = traffic.filter(row => row.method === 'GET');
     const current = plans.accounts.flatMap(account => account.read?.current ? [account.read] : []);
     const expectedRecordIds = current.map(read => read.current!.recordId).sort();
-    const acquired = (rows: readonly Traffic[]) => rows.map(row => row.recordId).sort();
-    expect(acquired(reads.filter(row => row.path.endsWith('/sources/resolve')))).toEqual(expectedRecordIds);
+    const acquired = (rows: readonly Pick<Traffic, 'recordId'>[]) => rows.map(row => row.recordId).sort();
+    const batches = traffic.flatMap(row => row.coverageBatch ? [row.coverageBatch] : []);
+    const resolved = [...acquired(reads.filter(row => row.path.endsWith('/sources/resolve'))), ...batches.flatMap(batch => batch.resolutions)].sort();
+    expect(resolved).toEqual(expectedRecordIds);
     expect(acquired(reads.filter(row => row.path.endsWith('/record')))).toEqual(expectedRecordIds);
     expect(reads.filter(row => row.kind === 'projection')).toEqual([]);
-    const summaries = reads.filter(row => row.kind === 'summary');
+    expect(batches).toHaveLength(history ? 1 : 0);
+    const summaries = [...reads.filter(row => row.kind === 'summary'), ...batches.flatMap(batch => batch.summaries)];
     const recent = reads.filter(row => row.kind === 'exact');
     expect(acquired(summaries)).toEqual(history ? expectedRecordIds : []);
     const series = history ? projectUsageDailyQuotaHistory(plans.accounts) : [];
@@ -264,7 +277,7 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
                     count: page.changes.length, full: page.full, recordIds: readProviderAccountUsageChangedRecordIdsV1(page.changes) });
             }
             if (url.pathname.startsWith('/v4/connect/qualified/provider-account-usage') || url.pathname.startsWith('/v2/usage/')
-                || url.pathname === RESET_START_READ_PATH) {
+                || isResetStartRead(url.pathname)) {
                 const raw = url.searchParams.get('query');
                 const query = raw ? JSON.parse(raw) : null;
                 const kind = url.pathname.endsWith('/day-summaries') ? 'summary'
@@ -276,11 +289,14 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
                 const history: HistoryTransmission | undefined = kind === 'exact' && reply.statusCode === 200
                     && request.headers['x-happier-request-purpose'] !== 'connected-accounts:usage-persistence'
                     ? { observations: 0, outsideRange: 0, terminalFrames: 0 } : undefined;
+                const batchQueries = url.pathname === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH && reply.statusCode === 200
+                    ? ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(request.body).queries : undefined;
+                const coverageBatch = batchQueries ? { resolutions: [] as string[], summaries: [] as SummaryTransmission[] } : undefined;
                 const row = { method: request.method, path: url.pathname, recordId: sourceRecordId ?? query?.recordId ?? url.searchParams.get('recordId') ?? undefined,
                     range: query?.history?.range ?? query?.projection?.range ?? query?.range, status: reply.statusCode,
                     afterAtMs: query?.history?.cursor?.observedAtMs, purpose: request.headers['x-happier-request-purpose']?.toString(),
                     bytes: typeof payload === 'string' ? Buffer.byteLength(payload) : Buffer.isBuffer(payload) ? payload.length : 0,
-                    elapsedMs: performance.now() - (began.get(request) ?? performance.now()), kind, history,
+                    elapsedMs: performance.now() - (began.get(request) ?? performance.now()), kind, history, coverageBatch,
                     ...(body ? { days: body.summaries.map(({ dayStartAtMs, payload }) => ({ dayStartAtMs,
                         packed: payload.encoding === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING,
                         windows: payload.content.t === 'plain' ? payload.content.v.windows.length : 0 })),
@@ -289,22 +305,39 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
                     ...(reply.statusCode >= 400 && typeof payload === 'string' ? { error: payload.slice(0, 160) } : {}) } satisfies Traffic;
                 traffic.push(row);
                 if (payload instanceof Readable) {
-                    const decoder = history && new StringDecoder('utf8');
+                    const decoder = (history || coverageBatch) && new StringDecoder('utf8');
+                    const batchRecordIds = batchQueries?.map(query => 'recordId' in query ? query.recordId : undefined);
+                    const measure = (line: string) => {
+                        if (history) measureHistoryFrame(line, row.range, history);
+                        if (!coverageBatch || !batchRecordIds) return;
+                        const frame: ProviderAccountUsageDaySummaryBatchFrameV1 = JSON.parse(line);
+                        if (frame.kind === 'source' && frame.value && 'recordId' in frame.value) {
+                            coverageBatch.resolutions.push(frame.value.recordId);
+                            batchRecordIds[frame.index] = frame.value.recordId;
+                        }
+                        if (frame.kind === 'summary' && frame.value.status === 'resolved') {
+                            coverageBatch.summaries.push({ recordId: batchRecordIds[frame.index], bytes: Buffer.byteLength(line) + 1,
+                                days: frame.value.summaries.map(({ dayStartAtMs, content }) => ({ dayStartAtMs,
+                                    packed: content.t === 'plain' && 'encoding' in content.v,
+                                    windows: content.t === 'plain' ? content.v.windows.length : 0 })),
+                                missingDays: frame.value.missingDays });
+                        }
+                    };
                     let partial = '';
                     const measured = new Transform({
                         transform(chunk, _encoding, callback) {
                             row.bytes += Buffer.byteLength(chunk);
-                            if (decoder && history) {
+                            if (decoder) {
                                 const lines = (partial + decoder.write(chunk)).split('\n');
                                 partial = lines.pop()!;
-                                for (const line of lines) if (line) measureHistoryFrame(line, row.range, history);
+                                for (const line of lines) if (line) measure(line);
                             }
                             callback(null, chunk);
                         },
                         flush(callback) {
-                            if (decoder && history) {
+                            if (decoder) {
                                 const tail = partial + decoder.end();
-                                if (tail) measureHistoryFrame(tail, row.range, history);
+                                if (tail) measure(tail);
                             }
                             callback();
                         },
@@ -510,7 +543,8 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
                 const claudeSeries = series.find(row => row.account === claude)!;
                 const renderedWindows = claudeSeries.days.reduce((count, day) => count + day.windows.length, 0);
                 expect(renderedWindows).toBe(8_538);
-                const claudeBodies = reads.filter(row => row.kind === 'summary' && row.method === 'GET' && row.recordId === claude.read?.current?.recordId);
+                const claudeBodies = reads.flatMap(row => row.coverageBatch?.summaries ?? [])
+                    .filter(row => row.recordId === claude.read?.current?.recordId);
                 const transferredDays = claudeBodies.flatMap(row => row.days ?? []);
                 expect(transferredDays.every(day => day.packed), 'Claude retained days use the compact transport').toBe(true);
                 expect(transferredDays.reduce((count, day) => count + day.windows, 0)).toBe(renderedWindows);
