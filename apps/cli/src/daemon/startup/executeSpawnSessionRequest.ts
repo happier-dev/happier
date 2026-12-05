@@ -155,6 +155,7 @@ import { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import { AcpCatalogUnavailableError } from '@/agent/acp/catalog/configured/resolveBackend';
 import { ConnectedServicesDefaultUnavailableError } from '@/session/services/spawnConnectedServicesDefaults';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import type { AccountChangesCheckpoint } from '@/api/client/accountChangesCheckpoint';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountScopedProviderModelProjectionReader } from '@/providers/modelManagement/remoteProjection';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -209,6 +210,7 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
     readMachineResourcesPolicy?: import('@/processes/toolIdleTimeouts').MachineResourcesPolicyReader;
     /** Present when multi-Session hosting is enabled: headless Sessions join this session host. */
     sessionHost?: import('../sessionHost/daemonSessionHost').DaemonSessionHost;
+    readAccountChangesCheckpoint?: () => AccountChangesCheckpoint | undefined;
     freshCallerDemand?: AbortSignal;
     /** This daemon's Machine id: carried in the session host's launch record. */
     machineId?: string;
@@ -1108,6 +1110,7 @@ export async function executeSpawnSessionRequest(
             let launchSessionAttachPayload = sessionAttachPayload;
             let launchOptions: SpawnSessionOptions = optionsWithProviderIsolation;
             let committedLaunchSession: CommittedDaemonLaunchSession | null = null;
+            let birthAccountCheckpoint: AccountChangesCheckpoint | undefined;
             if (
                 !normalizedExistingSessionId
                 && daemonLaunchRequiresCommittedSession(optionsWithProviderIsolation, {
@@ -1141,6 +1144,8 @@ export async function executeSpawnSessionRequest(
                         errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
                         errorMessage: executable.errorMessage, agentId: catalogAgentId });
                 }
+                // Events after the durable birth still belong to the unborn host's recovery.
+                birthAccountCheckpoint = params.sessionHost ? params.readAccountChangesCheckpoint?.() : undefined;
                 const committed = await commitDaemonLaunchSession({
                     onCommitted: async birth => {
                         // The durable birth now owns any live hold through host admission.
@@ -1951,6 +1956,9 @@ export async function executeSpawnSessionRequest(
                 } : undefined;
             let spawnResult = await routeSpawnModeAndWaitForWebhook({
                 ...(sessionHostProtectedCurrentness ? { sessionHostProtectedCurrentness } : {}),
+                ...(birthAccountCheckpoint && committedLaunchSession?.created ? {
+                    sessionHostAccountChangesCheckpoint: { ...birthAccountCheckpoint, sessionId: committedLaunchSession.sessionId },
+                } : {}),
                 ...(params.sessionHost ? { sessionHost: params.sessionHost, releaseHostHold } : {}),
                 ...(sessionHostLaunchIdentity && params.machineId
                     ? { sessionHostLaunchAccount: { ...sessionHostLaunchIdentity, machineId: params.machineId,

@@ -4610,6 +4610,7 @@ export async function startDaemonSessionControlRuntime(
             async () =>
               await (await import('./executeSpawnSessionRequest')).executeSpawnSessionRequest({
                 sessionHost: sessionHostPlacement.place(),
+                readAccountChangesCheckpoint: () => spawnParams.getApiMachineForSessions()?.readAccountChangesCheckpoint(),
                 machineId: spawnParams.machineId,
                 freshCallerDemand,
                 prepareAgentIsolationMember: prepareSessionAgentIsolationMember(requesterRuntime,

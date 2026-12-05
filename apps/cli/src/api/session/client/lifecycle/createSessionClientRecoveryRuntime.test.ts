@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { HttpStatusError } from '@/api/client/httpStatusError';
 import type { Update } from '@/api/types';
-import { runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { runAddedHostedSession, runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createSessionClientRecoveryRuntime } from './createSessionClientRecoveryRuntime';
 
 const axiosGetMock = vi.hoisted(() => vi.fn());
@@ -86,6 +86,56 @@ describe('createSessionClientRecoveryRuntime startup catch-up ownership', () => 
     await runtime.syncChangesOnConnect({ reason: 'connect' });
     await expect(runtime.getAccountId()).resolves.toBe('account-1');
     expect(routes).toEqual(['/v2/changes']);
+  });
+
+  it('continues a newborn Session from the daemon checkpoint only for its admitted Home and Account', async () => {
+    vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', '1');
+    const origin = 'http://home.example.test';
+    const after: Array<string | null> = [];
+    axiosGetMock.mockImplementation(async (url: string) => {
+      after.push(new URL(url).searchParams.get('after'));
+      return { status: 200, data: { changes: [], nextCursor: 350 } };
+    });
+    const checkpoint = { accountId: 'account-1', sessionId: 's1', serverHttpBaseUrl: origin, after: 349 };
+    for (const [serverHttpBaseUrl, accountId, sessionId] of [
+      [origin, 'account-1', 's1'],
+      ['http://other-home.example.test', 'account-1', 's1'],
+      [origin, 'account-2', 's1'],
+      [origin, 'account-1', 'other-session'],
+    ] as const) {
+      await runAddedHostedSession({ environment: { HAPPY_ENABLE_V2_CHANGES: '1' }, workingDirectory: '/workspace', end: () => {},
+        accountChangesCheckpoint: checkpoint }, () => createSessionClientRecoveryRuntime({
+        mode: 'plain', ctx: null, token: 'token', sessionId, serverUrl: serverHttpBaseUrl,
+        authenticatedAccountId: accountId, getClosed: () => false, getSessionConnectionSupervisor: () => null,
+        getLastObservedMessageSeq: () => 0, handleUpdate: () => {}, syncSessionSnapshotFromServer: async () => true,
+        applyPendingQueueState: () => {},
+      }).syncChangesOnConnect({ reason: 'connect' }));
+    }
+    expect(after).toEqual(['349', '0', '0', '0']);
+  });
+
+  it('uses the reset cursor after Home refuses a pre-birth checkpoint from an older feed', async () => {
+    const origin = 'http://home.example.test';
+    const after: Array<string | null> = [];
+    axiosGetMock.mockImplementation(async (url: string) => {
+      after.push(new URL(url).searchParams.get('after'));
+      return after.length === 1
+        ? { status: 410, data: { error: 'cursor-gone', currentCursor: 5 } }
+        : { status: 200, data: { changes: [], nextCursor: 6 } };
+    });
+    await runAddedHostedSession({ environment: { HAPPY_ENABLE_V2_CHANGES: '1' }, workingDirectory: '/workspace', end: () => {},
+      accountChangesCheckpoint: { accountId: 'account-1', sessionId: 's1', serverHttpBaseUrl: origin, after: 349 },
+    }, async () => {
+      const runtime = createSessionClientRecoveryRuntime({
+        mode: 'plain', ctx: null, token: 'token', sessionId: 's1', serverUrl: origin,
+        authenticatedAccountId: 'account-1', getClosed: () => false, getSessionConnectionSupervisor: () => null,
+        getLastObservedMessageSeq: () => 0, handleUpdate: () => {}, syncSessionSnapshotFromServer: async () => true,
+        applyPendingQueueState: () => {},
+      });
+      await runtime.syncChangesOnConnect({ reason: 'connect' });
+      await runtime.syncChangesOnConnect({ reason: 'live' });
+    });
+    expect(after).toEqual(['349', '5']);
   });
 
   it('propagates terminal authentication failure without scheduling a startup retry', async () => {

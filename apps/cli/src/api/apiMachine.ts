@@ -1,4 +1,5 @@
 import { readAccountCatalogChangePlan } from './client/accountCatalogChangePlan';
+import type { AccountChangesCheckpoint } from './client/accountChangesCheckpoint';
 import { cliRequestOrigin } from '@/api/client/requestOrigin';
 import { publishDaemonHostEvent } from '@/daemon/events/publishDaemonHostEvent';
 import { registerManagedRepositoryHookFromHome } from './machine/writeManagedRepositoryHookFromHome';
@@ -762,6 +763,7 @@ export class ApiMachineClient {
     private pendingChangesSyncDemand: AccountChangesSyncDemand | null = null;
     private projectionSchedulingClosed = false;
     private accountChangesObserverTransportGeneration: number | null = null;
+    private accountChangesCheckpoint: AccountChangesCheckpoint | undefined;
     private updateListeners = new Set<(update: Update, managedWakeId?: string) => boolean | void>();
     private accountSettingsVersionHintListeners = new Set<(hint: AccountSettingsVersionHintNotification) => void | Promise<void>>();
     private readonly sessionFollowRulesChangedListeners = new Set<(change?: SessionFollowSourceInvalidation) => void | Promise<void>>();
@@ -4363,6 +4365,12 @@ export class ApiMachineClient {
         return !this.projectionSchedulingClosed
             && this.socket?.connected === true
             && this.accountChangesObserverTransportGeneration === this.activeTransportGeneration;
+    }
+
+    /** Borrow the materialized feed position only while its connection still owns that prefix. */
+    readAccountChangesCheckpoint(): AccountChangesCheckpoint | undefined {
+        return configuration.activeServerId === this.machineRuntimeServerId && this.hasCurrentAccountChangesFeed()
+            ? this.accountChangesCheckpoint : undefined;
     }
 
     hasCurrentAccountChangesObserver(): boolean {
@@ -8165,6 +8173,7 @@ export class ApiMachineClient {
             if (after !== persistedCursor) await writeAccountChangesCursor(accountId, after);
             signal.throwIfAborted();
             if (consumedPage && this.isActiveTransportGeneration(transportGeneration)) {
+                this.accountChangesCheckpoint = { accountId, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl, after };
                 this.accountChangesObserverTransportGeneration = transportGeneration;
             }
         }

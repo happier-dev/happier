@@ -230,7 +230,7 @@ export async function runSessionChangesSyncOnConnect(params: {
     lastObservedMessageSeq: number;
     getAccountId: () => Promise<string | null>;
     readChangesCursor: (accountId: string) => Promise<number>;
-    writeChangesCursor: (accountId: string, cursor: number) => Promise<void>;
+    writeChangesCursor: (accountId: string, cursor: number, mode?: 'reset') => Promise<void>;
     catchUpSessionMessages: (request: SessionCatchUpRequest) => Promise<void>;
     syncSessionSnapshotFromServer: (opts: { reason: SessionSnapshotRefreshReason }) => Promise<boolean>;
     applyPendingQueueState?: ((state: KnownPendingQueueState) => void) | null;
@@ -292,7 +292,7 @@ export async function runSessionChangesSyncOnConnect(params: {
         publishPluginAccountSettingsWatchInvalidation({ kind: 'full' });
         const snapshotSucceeded = await params.syncSessionSnapshotFromServer({ reason: snapshotReasonForChangesFallback(params.reason) });
         if (catalogsSucceeded && transcriptCatchUpSucceeded && snapshotSucceeded) {
-            await params.writeChangesCursor(accountId, result.currentCursor);
+            await params.writeChangesCursor(accountId, result.currentCursor, 'reset');
         }
         return;
     }

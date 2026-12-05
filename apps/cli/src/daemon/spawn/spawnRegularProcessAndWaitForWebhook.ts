@@ -18,6 +18,7 @@ import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionR
 import { buildSpawnChildProcessEnv } from './buildSpawnChildProcessEnv';
 import { launchDetachedHappierProcess } from './launchDetachedHappierProcess';
 import type { SessionHostAccountCurrentnessSource, DaemonSessionHost, HostedSessionHandle } from '../sessionHost/daemonSessionHost';
+import type { SessionAccountChangesCheckpoint } from '@/api/client/accountChangesCheckpoint';
 import type { SessionHostLaunchRecordV1 } from '@/session/transport/rpc/localSessionRpcChannel';
 import { readSessionRunnerStartingModeFromProcessCommand } from '../sessionRunnerRuntime/readSessionRunnerStartingMode';
 import type { SpawnLifecycleCallbacks } from './createSpawnLifecycleCallbacks';
@@ -99,6 +100,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
   /** The Machine Account this launch was admitted under (session host launch record). */
   sessionHostLaunchAccount?: SessionHostLaunchRecordV1['account'];
   sessionHostProtectedCurrentness?: SessionHostAccountCurrentnessSource;
+  sessionHostAccountChangesCheckpoint?: SessionAccountChangesCheckpoint;
 }>): Promise<SpawnSessionResult> {
   const sanitizeDiagnosticText = params.sanitizeDiagnosticText ?? ((value: string) => value);
   const trackingKey = mintSessionTrackingKey();
@@ -123,6 +125,7 @@ export async function spawnRegularProcessAndWaitForWebhook(params: Readonly<{
       argv: params.args,
       env: Object.fromEntries(Object.entries(sessionEnvironment).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
       cwd: params.directory,
+      ...(params.sessionHostAccountChangesCheckpoint ? { accountChangesCheckpoint: params.sessionHostAccountChangesCheckpoint } : {}),
       // What this admission already decided, so the host re-derives none of it (no credential).
       launch: {
         ...(params.sessionHostLaunchAccount ? { account: params.sessionHostLaunchAccount } : {}),

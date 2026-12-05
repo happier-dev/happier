@@ -26,7 +26,7 @@ import { reportSessionRunnerFailure } from '@/cli/resolveSessionRunnerFailureExi
 import { logger } from '@/ui/logger';
 import { endSessionCommand } from './runnerTerminationHandlers';
 
-import { onHostedSessionHandover } from './hostedSessionScope';
+import { onHostedSessionHandover, readHostedSessionScope } from './hostedSessionScope';
 import { bindHostedSessionStop, registerRunnerTerminationHandlers } from './runnerTerminationHandlers';
 import { startSessionHost, type SessionHost } from './sessionHost';
 import { createSessionHostAccountCurrentness } from './sessionHostAccountCurrentness';
@@ -512,6 +512,24 @@ describe('session host', () => {
       stopped.resolve(); sibling.resolve();
       await Promise.all([ended, siblingEnded]);
     }
+  });
+
+  it('passes a pre-birth Account checkpoint only into the admitted local Session scope', async () => {
+    const received = new Map<string, unknown>();
+    await startHost(async argv => {
+      received.set(argv[0], readHostedSessionScope()?.accountChangesCheckpoint);
+    });
+    const checkpoint = { accountId: 'account-a', sessionId: 'newborn', serverHttpBaseUrl: 'http://home.example.test', after: 349 };
+    await Promise.all(['newborn', 'unrelated'].map(async trackingKey => {
+      const handle = addLocalSessionHostSession({ hostPid: process.pid, request: {
+        trackingKey, argv: [trackingKey], env: {}, cwd: testHome,
+        ...(trackingKey === 'newborn' ? { accountChangesCheckpoint: checkpoint } : {}),
+      } });
+      await expect(handle.admitted).resolves.toBe(true);
+      await expect(handle.ended).resolves.toMatchObject({ exitCode: 0 });
+    }));
+    expect(received.get('newborn')).toEqual(checkpoint);
+    expect(received.get('unrelated')).toBeUndefined();
   });
 
   it('runs an added Session from its daemon-admitted launch record: 0 bootstrap-file reads, the admitted Account handed to its command', async () => {

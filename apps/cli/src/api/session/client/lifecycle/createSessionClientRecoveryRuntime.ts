@@ -1,5 +1,5 @@
 import { ACCOUNT_CATALOGS, type AccountCatalog } from '../../../client/accountCatalogChangePlan';
-import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { runSupervisedRequest } from '@/api/connection/requestSupervision/runSupervisedRequest';
 import { logger } from '@/ui/logger';
 import type { ManagedConnectionSupervisor } from '@happier-dev/connection-supervisor';
@@ -13,7 +13,7 @@ import {
 } from '../../sessionChangesSyncOnConnect';
 import { fetchChangesAccountId } from '../../../changes';
 import { readAccountChangesCursor } from '@/persistence';
-import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { KnownPendingQueueState } from '../../pendingQueueState';
 import type { SessionSnapshotRefreshReason } from '../../sessionSnapshotRefreshReason';
 import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
@@ -47,6 +47,7 @@ export function createSessionClientRecoveryRuntime(
 ): SessionClientRecoveryRuntime {
     const env = params.env ?? sessionProcessEnvironment();
     const serverUrl = params.serverUrl ?? resolveServerHttpBaseUrl();
+    const birthCheckpoint = readHostedSessionScope()?.accountChangesCheckpoint;
     let accountIdPromise: Promise<string> | null = null;
     let changesSyncInFlight: Promise<void> | null = null;
     let liveChangesPending = false;
@@ -124,6 +125,11 @@ export function createSessionClientRecoveryRuntime(
             return existing;
         }
 
+        if (birthCheckpoint && birthCheckpoint.accountId === accountId && birthCheckpoint.sessionId === params.sessionId
+            && normalizeServerHttpBaseUrl(birthCheckpoint.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(serverUrl)) {
+            sessionChangesCursorByAccountId.set(accountId, birthCheckpoint.after);
+            return birthCheckpoint.after;
+        }
         let initialCursor = 0;
         try {
             initialCursor = await readAccountChangesCursor(accountId);
@@ -135,10 +141,10 @@ export function createSessionClientRecoveryRuntime(
         return normalized;
     };
 
-    const writeSessionChangesCursor = async (accountId: string, cursor: number): Promise<void> => {
+    const writeSessionChangesCursor = async (accountId: string, cursor: number, mode?: 'reset'): Promise<void> => {
         const normalized = Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : 0;
         const existing = sessionChangesCursorByAccountId.get(accountId) ?? 0;
-        if (normalized > existing) {
+        if (mode === 'reset' || normalized > existing) {
             sessionChangesCursorByAccountId.set(accountId, normalized);
         }
     };

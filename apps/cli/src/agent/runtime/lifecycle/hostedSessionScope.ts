@@ -1,3 +1,4 @@
+import type { SessionAccountChangesCheckpoint } from '@/api/client/accountChangesCheckpoint';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { WorkspaceSource } from '@/workspaces/source/workspaceSource';
@@ -49,6 +50,7 @@ export type HostedSessionScope = {
    */
   readonly end?: (exitCode: number) => void;
   readonly httpTransport?: HostedSessionHttpTransport;
+  readonly accountChangesCheckpoint?: SessionAccountChangesCheckpoint;
   /** Work a planned host hand-over saves before it releases this Session's held Agents. */
   handoverSaves?: Set<() => Promise<void>>;
   /** This Session's current live work: the same non-content facts its runner pushes to the daemon. */
@@ -83,7 +85,8 @@ export function runInHostedSessionScope<T>(
  */
 export function runAddedHostedSession<T>(
   input: Readonly<{ environment: NodeJS.ProcessEnv; workingDirectory: string; end: (exitCode: number) => void;
-    httpTransport?: HostedSessionHttpTransport; runnerBootstrap?: HostedSessionScope['runnerBootstrap'] }>,
+    httpTransport?: HostedSessionHttpTransport; runnerBootstrap?: HostedSessionScope['runnerBootstrap'];
+    accountChangesCheckpoint?: SessionAccountChangesCheckpoint }>,
   run: () => T,
 ): T {
   return hostedSessionScope.run({ ...input, runtimeConfiguration: new SessionRuntimeConfiguration(input.environment), termination: null }, run);

@@ -11,6 +11,7 @@ import { createServer as createNetServer, type Server as NetServer, type Socket 
 import { dirname, join } from 'node:path';
 import { AccountEncryptionCurrentnessResponseSchema, type AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import { z } from 'zod/mini';
+import { SessionAccountChangesCheckpointSchema, type SessionAccountChangesCheckpoint } from '@/api/client/accountChangesCheckpoint';
 import { readAuthTokenProvenance, type AuthTokenKind } from '@happier-dev/protocol/auth/authToken';
 import { resolveSocketRpcCallerAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { EXTERNAL_ACTION_SOCKET_MIN_BUFFER_BYTES_V2 } from '@happier-dev/protocol/actions/externalActionLimits';
@@ -726,6 +727,7 @@ export type SessionHostAddRequest = Readonly<{
   cwd: string;
   /** The daemon's admitted launch facts for this Session (non-secret; no credential crosses here). */
   launch?: SessionHostLaunchRecordV1;
+  accountChangesCheckpoint?: SessionAccountChangesCheckpoint;
 }>;
 
 /**
@@ -834,15 +836,17 @@ export async function listLocalSessionHostPids(): Promise<number[]> {
 
 async function parseSessionHostAddRequest(body: unknown): Promise<SessionHostAddRequest | null> {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
-  const { trackingKey, argv, env, cwd, launch } = body as Record<string, unknown>;
+  const { trackingKey, argv, env, cwd, launch, accountChangesCheckpoint } = body as Record<string, unknown>;
   if (typeof trackingKey !== 'string' || !trackingKey || typeof cwd !== 'string' || !cwd) return null;
   if (!Array.isArray(argv) || argv.length === 0 || argv.some(arg => typeof arg !== 'string')) return null;
   if (!env || typeof env !== 'object' || Array.isArray(env)
     || Object.values(env).some(value => typeof value !== 'string')) return null;
   const parsedLaunch = await parseSessionHostLaunchRecord(launch);
   if (!parsedLaunch) return null;
+  const checkpoint = SessionAccountChangesCheckpointSchema.safeParse(accountChangesCheckpoint);
   return { trackingKey, argv: argv as string[], env: env as Record<string, string>, cwd,
-    ...(launch === undefined ? {} : { launch: parsedLaunch }) };
+    ...(launch === undefined ? {} : { launch: parsedLaunch }),
+    ...(checkpoint.success ? { accountChangesCheckpoint: checkpoint.data } : {}) };
 }
 
 async function receiveSessionHostObservation(host: LocalSessionHostAdmission, request: IncomingMessage, response: ServerResponse,

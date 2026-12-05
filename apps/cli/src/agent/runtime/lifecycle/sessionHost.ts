@@ -146,7 +146,8 @@ export async function startSessionHost(params: Readonly<{
     // Admission can throw while parsing policy, before the async command starts.
     void (async () => {
       await runAddedHostedSession({ environment: { ...request.env }, workingDirectory: request.cwd, end, httpTransport,
-        ...(launch.runnerBootstrap ? { runnerBootstrap: launch.runnerBootstrap } : {}) }, async () => {
+        ...(launch.runnerBootstrap ? { runnerBootstrap: launch.runnerBootstrap } : {}),
+        ...(request.accountChangesCheckpoint ? { accountChangesCheckpoint: request.accountChangesCheckpoint } : {}) }, async () => {
         session.scope = readHostedSessionScope() ?? null;
         await params.runSessionCommand(request.argv, launch);
       });
