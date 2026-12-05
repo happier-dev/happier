@@ -69,6 +69,7 @@ export type WorkspaceSyncTargetBootstrapInput = Readonly<{
   materializationDirectory: string;
   rootOwnershipManager: WorkspaceRootOwnershipManager;
   createIfMissing?: boolean;
+  signal?: AbortSignal;
   /** Explicit user intent for this target; never inferred from target contents. */
   targetBootstrap: 'use_existing' | 'materialize_from_source_workspace';
   /** Predecessor relationship being replaced on the same physical target directory. */
@@ -159,6 +160,7 @@ export async function removeWorkspaceSyncCommittedCopy(input: WorkspaceSyncCommi
 }>): Promise<void> {
   const ownership = input.retainedOwnership ?? await input.rootOwnershipManager.tryAcquire({
     ownerId: input.relationshipId, canonicalRoot: input.rootPath, operation: 'bootstrap',
+    ...(input.signal ? { signal: input.signal } : {}),
   });
   if ('kind' in ownership) throw bootstrapError('workspace_root_in_use', 'Workspace copy root overlaps active work');
   try {
@@ -557,6 +559,7 @@ export async function workspaceSyncTargetBootstrap(
     canonicalRoot,
     operation: 'bootstrap',
     deferRootIdentityBinding: true,
+    ...(input.signal ? { signal: input.signal } : {}),
   });
   if ('kind' in ownership) throw bootstrapError('workspace_root_in_use', 'workspace sync target root overlaps an active operation');
   let materializationCustody: WorkspaceExportMaterializationCustody | undefined;

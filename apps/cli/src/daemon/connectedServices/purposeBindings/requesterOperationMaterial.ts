@@ -12,6 +12,13 @@ import { projectConnectedAccountPurposeBindingOwner } from '@/plugins/runtime/co
 import type { ConnectedAccountPurposeBindingOwner } from './ConnectedAccountPurposeBindingOwner';
 import { logger } from '@/ui/logger';
 
+export function reportRequesterMaterialCleanupFailure(requestId?: string): void {
+  try { logger.warnLocalFile('Requester material cleanup failed', {
+    code: 'requester_material_cleanup_failed', phase: 'requester_material_cleanup',
+    ...(requestId ? { requestId } : {}),
+  }); } catch { /* Private diagnostics never replace the primary typed failure. */ }
+}
+
 /** The parent admits private requester Account custody once before this owner.
  * Subsequent checks inspect only that retained local lease and cancellation.
  * Encryption mode is refreshed only at a new credential-material boundary.
@@ -56,13 +63,8 @@ export async function prepareRequesterOperationMaterial(input: Readonly<{
   const dispose = () => disposal ??= (async () => {
     disposed = true;
     lifetime.abort();
-    try { await release(); } catch { reportCleanupFailure(); throw cleanupFailure(); }
+    try { await release(); } catch { reportRequesterMaterialCleanupFailure(); throw cleanupFailure(); }
   })();
-  const reportCleanupFailure = () => {
-    try { logger.warnLocalFile('Requester material cleanup failed', {
-      code: 'requester_material_cleanup_failed', phase: 'requester_material_cleanup',
-    }); } catch { /* Private diagnostics never replace the primary typed failure. */ }
-  };
   const operationSignal = (signal?: AbortSignal) => AbortSignal.any([
     lifetime.signal, ...(input.signal ? [input.signal] : []), ...(signal ? [signal] : []),
   ]);

@@ -12,6 +12,27 @@ import type {
 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
+// The fake binary identity only stands in for child-process feature probing.
+// Real playback cases below still launch and decode with the managed FFmpeg.
+vi.mock('node:child_process', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:child_process')>();
+  const { basename } = await import('node:path');
+  const { promisify } = await import('node:util');
+  return { ...actual, execFile: Object.assign((...args: Parameters<typeof actual.execFile>) => {
+    if (basename(args[0]) === 'fixture-ffmpeg') {
+      args[3]?.(null, ' V..... libx264 H.264 encoder\n', '');
+      return undefined;
+    }
+    return actual.execFile(...args);
+  }, { [promisify.custom]: promisify(actual.execFile) }) };
+});
+
+async function createProbeFixture(directory: string): Promise<string> {
+  const binary = join(directory, 'fixture-ffmpeg');
+  await writeFile(binary, 'executable identity');
+  return binary;
+}
+
 import type { MachineLiveStreamRegisteredCaptureSource } from '../../../peer/mediation/stream/captureRegistry';
 
 function createRecording(): BrowserRecordingSessionV1 {
@@ -129,6 +150,10 @@ describe('browser recording ffmpeg stream encoder', () => {
       const output = await encoder.finish({ recording: createRecording(), frameCount: 2, durationMs: 1_000 });
       try {
         if (output.source.kind !== 'local-file') throw new Error('expected recorded video file');
+        expect(output.source.mimeType).toBe('video/mp4');
+        const inspection = await run(binary, ['-hide_banner', '-i', output.source.path, '-map', '0:v:0', '-c', 'copy', '-f', 'null', '-']);
+        expect(inspection.stderr).toMatch(/Input #0, mov,mp4,/u);
+        expect(inspection.stderr).toMatch(/Video: h264\b/u);
         const picture = (await run(binary, ['-hide_banner', '-loglevel', 'error', '-i', output.source.path, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'ppm', 'pipe:1'],
           { encoding: 'buffer', maxBuffer: (width + 1) * (height + 1) * 3 + 1024 })).stdout;
         expect(picture.subarray(0, 40).toString('ascii').split('\n').slice(0, 3)).toEqual([
@@ -145,7 +170,7 @@ describe('browser recording ffmpeg stream encoder', () => {
     } finally { await rm(workingDirectory, { recursive: true, force: true }); }
   });
 
-  it('writes machine-live-stream MJPEG frames to a local video/webm artifact through bundled ffmpeg', async () => {
+  it('writes machine-live-stream MJPEG frames to a local H.264 MP4 artifact through bundled ffmpeg', async () => {
     const { createFfmpegBrowserRecordingStreamFrameEncoderFactory } = await import('../../../recording/ffmpegStreamEncoder');
     const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-browser-ffmpeg-encoder-'));
     const spawned: FakeFfmpegProcess[] = [];
@@ -158,7 +183,7 @@ describe('browser recording ffmpeg stream encoder', () => {
     try {
       const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
         workingDirectory,
-        resolveFfmpegBinaryPath: async () => '/bundled/ffmpeg',
+        resolveFfmpegBinaryPath: async () => createProbeFixture(workingDirectory),
         spawnFfmpeg,
         randomId: () => 'uuid_1',
       });
@@ -189,8 +214,8 @@ describe('browser recording ffmpeg stream encoder', () => {
       });
 
       expect(spawnFfmpeg).toHaveBeenCalledWith(
-        '/bundled/ffmpeg',
-        expect.arrayContaining(['-f', 'mjpeg', '-i', 'pipe:0', '-f', 'webm']),
+        join(workingDirectory, 'fixture-ffmpeg'),
+        expect.arrayContaining(['-f', 'mjpeg', '-i', 'pipe:0', 'libx264', 'mp4']),
         expect.objectContaining({ stdio: ['pipe', 'ignore', 'pipe'] }),
       );
       const expectedFrames = Buffer.concat([
@@ -201,8 +226,8 @@ describe('browser recording ffmpeg stream encoder', () => {
         byteSize: expectedFrames.length,
         source: {
           kind: 'local-file',
-          mimeType: 'video/webm',
-          fileNameHint: expect.stringMatching(/\.webm$/),
+          mimeType: 'video/mp4',
+          fileNameHint: expect.stringMatching(/\.mp4$/),
         },
       });
       expect(output.source.kind).toBe('local-file');
@@ -246,7 +271,7 @@ describe('browser recording ffmpeg stream encoder', () => {
     const workingDirectory = await mkdtemp(join(tmpdir(), 'happier-browser-ffmpeg-spawn-fail-'));
     try {
       const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({ workingDirectory,
-        resolveFfmpegBinaryPath: async () => '/bundled/ffmpeg',
+        resolveFfmpegBinaryPath: async () => createProbeFixture(workingDirectory),
         spawnFfmpeg: () => {
           const child = new EventEmitter();
           queueMicrotask(() => {
@@ -269,7 +294,7 @@ describe('browser recording ffmpeg stream encoder', () => {
     try {
       const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
         workingDirectory,
-        resolveFfmpegBinaryPath: async () => '/private/path/to/ffmpeg',
+        resolveFfmpegBinaryPath: async () => createProbeFixture(workingDirectory),
         spawnFfmpeg,
         randomId: () => 'uuid_2',
       });
@@ -312,7 +337,7 @@ describe('browser recording ffmpeg stream encoder', () => {
     try {
       const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
         workingDirectory,
-        resolveFfmpegBinaryPath: async () => '/bundled/ffmpeg',
+        resolveFfmpegBinaryPath: async () => createProbeFixture(workingDirectory),
         spawnFfmpeg,
       });
       const encoder = await factory({

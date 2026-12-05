@@ -234,10 +234,12 @@ function readErrorCode(error: unknown): string | undefined {
     : undefined);
 }
 
-function reportRefusedRootCleanup(error: unknown): void {
-  logger.warnLocalFile('[Workspace Sync] Refused root custody cleanup failed', {
-    failureCause: projectActionFailureCauseV1(error),
-  });
+function reportRootCleanup(error: unknown, operationId: string): void {
+  try {
+    logger.warnLocalFile('[Workspace Sync] Root custody cleanup failed', {
+      operationId, failureCause: projectActionFailureCauseV1(error),
+    });
+  } catch { /* Diagnostics cannot replace the settled outcome. */ }
 }
 
 function isRecoveryHoldCode(code: string | undefined): code is string {
@@ -741,6 +743,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     carriedHandles: readonly WorkspaceRootOwnershipHandle[] = [],
     roles: readonly ('alpha' | 'beta')[] = ['alpha', 'beta'],
     copyOperationId?: string,
+    signal?: AbortSignal,
   ): Promise<WorkspaceRootOwnershipHandle[]> {
     const candidates: { role: 'alpha' | 'beta'; canonicalRoot: string }[] = [];
     for (const role of roles) {
@@ -769,13 +772,14 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           // sessions. A staged target may not exist until the owning transaction
           // bootstraps it; this reservation neither opens it nor admits I/O.
           ...(!definition.enabled ? { deferRootIdentityBinding: true as const } : {}),
+          ...(signal ? { signal } : {}),
         });
         if ('kind' in result) throw Object.assign(new Error('Workspace root is already in use'), { code: 'workspace_root_in_use', existing: result.existing, role });
         handles.push(result);
       }
       return handles;
     } catch (error) {
-      await this.releaseRootHandles(handles);
+      await this.releaseRootHandles(handles).catch(cleanup => reportRootCleanup(cleanup, definition.relationshipId));
       throw error;
     }
   }
@@ -785,7 +789,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
    * The handle is carried into the remaining acquisition instead of being taken
    * twice, because the root owner rejects an exact re-acquisition.
    */
-  private async acquireSourceRoots(definition: WorkspaceSyncRelationshipV1): Promise<WorkspaceRootOwnershipHandle[]> {
+  private async acquireSourceRoots(definition: WorkspaceSyncRelationshipV1, signal?: AbortSignal): Promise<WorkspaceRootOwnershipHandle[]> {
     const [alpha, beta] = await Promise.all([
       this.resolveWorkspaceRef(definition.alphaWorkspaceRefId, definition.relationshipId),
       this.resolveWorkspaceRef(definition.betaWorkspaceRefId, definition.relationshipId),
@@ -817,6 +821,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         ownerId: hubWorkspaceRefId,
         canonicalRoot,
         operation: 'sync',
+        ...(signal ? { signal } : {}),
       }).then((result) => {
         if ('kind' in result) {
           throw Object.assign(new Error('Workspace root is already in use'), {
@@ -852,11 +857,8 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       return [handle];
     } catch (error) {
       if (acquired) {
-        try {
-          await this.releaseSharedHubParticipation(definition.relationshipId);
-        } catch (cleanupError) {
-          throw new AggregateError([error, cleanupError], 'Workspace sync hub admission and custody cleanup failed');
-        }
+        await this.releaseSharedHubParticipation(definition.relationshipId)
+          .catch(cleanup => reportRootCleanup(cleanup, definition.relationshipId));
       } else {
         participation.members.delete(definition.relationshipId);
         participantKeys.delete(key);
@@ -1196,14 +1198,14 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     let sourceHandles: WorkspaceRootOwnershipHandle[] = [];
     try {
       if (needsOwnership) {
-        sourceHandles = await this.acquireSourceRoots(valid);
+        sourceHandles = await this.acquireSourceRoots(valid, signal);
       }
       const targetPreparation = await this.withSourceSeedAuthorization(valid, sourceHandles, async () => (
         await this.prepareTarget(valid, signal, preparation, this.queues.get(valid.relationshipId)?.transfer.preparation)
       ));
       const carriedHandles = [...sourceHandles, ...(targetPreparation?.ownershipHandles ?? [])];
       if (needsOwnership) {
-        acquiredHandles = await this.acquireRoots(valid, carriedHandles);
+        acquiredHandles = await this.acquireRoots(valid, carriedHandles, undefined, undefined, signal);
         this.fences.set(valid.relationshipId, {
           handles: [...carriedHandles, ...acquiredHandles],
           ownedHandles: [...acquiredHandles],
@@ -1252,8 +1254,8 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         else this.definitions.delete(valid.relationshipId);
         if (!previous) this.transientDefinitions.delete(valid.relationshipId);
         if (!previous) this.preparedEndpoints.delete(valid.relationshipId);
-        await this.releaseRootHandles(acquiredHandles ?? []).catch(reportRefusedRootCleanup);
-        await this.releaseSharedHubParticipation(valid.relationshipId).catch(reportRefusedRootCleanup);
+        await this.releaseRootHandles(acquiredHandles ?? []).catch(cleanup => reportRootCleanup(cleanup, valid.relationshipId));
+        await this.releaseSharedHubParticipation(valid.relationshipId).catch(cleanup => reportRootCleanup(cleanup, valid.relationshipId));
         this.fences.delete(valid.relationshipId);
       }
       throw error;
@@ -1432,16 +1434,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
             v: 1, relationshipId: valid.operationId, controllerMachineId: valid.controllerMachineId,
             alphaWorkspaceRefId: valid.alphaWorkspaceRefId, betaWorkspaceRefId: valid.betaWorkspaceRefId,
             mode: 'keep_synced', contentPolicy: valid.contentPolicy, enabled: true, createdAtMs: 0, updatedAtMs: 0,
-          }, carriedOwnershipHandles, ['alpha', 'beta'], valid.operationId);
+          }, carriedOwnershipHandles, ['alpha', 'beta'], valid.operationId, signal);
       } catch (error) {
-        try {
-          if (sourceLoan) {
-            await sourceLoan.release();
-            this.copySourceReleases.delete(valid.operationId);
-          }
-        } catch (cleanupError) {
-          throw new AggregateError([error, cleanupError], 'Workspace copy admission and hub custody cleanup failed');
-        }
+        await this.releaseCopyOperation(valid.operationId).catch(cleanup => reportRootCleanup(cleanup, valid.operationId));
         throw error;
       }
       const handles = retained
@@ -1467,17 +1462,17 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
               });
             }
           }
-          await this.releaseCopyOperation(valid.operationId);
           throw Object.assign(new Error('Workspace root ownership was lost'), { code: 'workspace_root_ownership_lost' });
         }
         const result = assertWorkspaceSyncStatusClean(this.publish(await this.adapter.copyOnce(valid, signal)));
-        await this.releaseCopyOperation(valid.operationId);
+        this.copyOperations.delete(valid.operationId);
+        await this.releaseCopyOperation(valid.operationId).catch(cleanup => reportRootCleanup(cleanup, valid.operationId));
         return result;
       } catch (error) {
         if (!isIndeterminate(error)) {
           // A settled refusal cannot become copy work again during reconciliation.
           this.copyOperations.delete(valid.operationId);
-          await this.releaseCopyOperation(valid.operationId).catch(reportRefusedRootCleanup);
+          await this.releaseCopyOperation(valid.operationId).catch(cleanup => reportRootCleanup(cleanup, valid.operationId));
         }
         throw error;
       }
@@ -2705,17 +2700,17 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       const failedHandles = await releaseTrackedHandles(handles);
       if (failedHandles.length === 0) {
         this.copyOwnedFences.delete(id);
-        const releaseSource = this.copySourceReleases.get(id);
-        if (releaseSource) {
-          try {
-            await releaseSource();
-            this.copySourceReleases.delete(id);
-          } catch (error) {
-            cleanupFailures.push(error);
-          }
-        }
       } else {
         this.copyOwnedFences.set(id, failedHandles);
+      }
+    }
+    for (const [id, release] of this.copySourceReleases) {
+      if (failedIngressIds.has(id) || this.copyOwnedFences.has(id)) continue;
+      try {
+        await release();
+        this.copySourceReleases.delete(id);
+      } catch (error) {
+        cleanupFailures.push(error);
       }
     }
     for (const id of [...this.participantHubKeys.keys()]) {

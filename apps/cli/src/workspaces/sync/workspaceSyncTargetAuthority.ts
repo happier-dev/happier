@@ -2098,6 +2098,7 @@ export function createWorkspaceSyncTargetAuthority(
           ownerId: `workspace-sync-recovery:${relationship.relationshipId}:${workspace.id}`,
           canonicalRoot,
           operation: 'sync',
+          ...(signal ? { signal } : {}),
         });
         if ('kind' in acquired) throw authorityError('workspace_root_in_use', 'Workspace conflict recovery root overlaps an active operation');
         access = {
@@ -3168,6 +3169,7 @@ export function createWorkspaceSyncTargetAuthority(
         canonicalRoot,
         operation: 'handoff',
         deferRootIdentityBinding: true,
+        ...(signal ? { signal } : {}),
       });
       if ('kind' in ownership) throw authorityError('workspace_root_in_use', 'Handoff target root overlaps an active operation');
       try {
@@ -3896,6 +3898,7 @@ export function createWorkspaceSyncTargetAuthority(
             : bootstrap.prepareGitTarget ? { prepareGitTarget: bootstrap.prepareGitTarget } : {}),
           ...(seedMaterializer ? { materializeSeed: seedMaterializer } : {}),
           createIfMissing: request.createIfMissing,
+          signal,
           targetBootstrap: request.targetBootstrap!,
         }, {
           ...(bootstrap.writeReadyFact ? { writeReadyFact: bootstrap.writeReadyFact } : {}),

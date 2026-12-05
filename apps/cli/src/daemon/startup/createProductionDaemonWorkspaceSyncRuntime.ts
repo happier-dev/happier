@@ -2644,7 +2644,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
                 prepareSourceSeed: async () => { throw compositionError('target_bootstrap_offline', 'A finite copy source cannot receive a seed'); },
               } });
             const ownership = await native.acquireLocalRoot({ ownerId: bootstrapInput.operationId,
-              canonicalRoot: sourceRef.rootPath, operation: 'handoff' });
+              canonicalRoot: sourceRef.rootPath, operation: 'handoff', signal });
             if ('kind' in ownership) throw compositionError('workspace_root_in_use', 'Workspace sync source root overlaps an active operation');
             const reader = native;
             managedSeedReader = reader;
@@ -2673,7 +2673,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
             const acquired = await rootOwnershipManager.tryAcquire({
               ownerId: bootstrapInput.operationId,
               canonicalRoot: sourceRef.rootPath,
-              operation: 'handoff',
+              operation: 'handoff', signal: bootstrapInput.signal,
             });
             if ('kind' in acquired) {
               throw compositionError('workspace_root_in_use', 'Workspace sync source root overlaps an active operation');

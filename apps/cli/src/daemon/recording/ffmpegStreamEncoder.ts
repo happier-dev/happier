@@ -55,15 +55,14 @@ function defaultSpawnFfmpeg(
 }
 
 export type RecordingOutputFormat = Readonly<{
-  encoder: string;
-  mimeType: 'video/mp4' | 'video/webm';
-  container: 'mp4' | 'webm';
+  encoder: (typeof H264_ENCODERS)[number];
+  mimeType: 'video/mp4';
+  container: 'mp4';
 }>;
 
 // yuv420p needs even dimensions. Pad rather than crop or rescale captured pixels.
 const RECORDING_FRAME_FILTER = 'pad=ceil(iw/2)*2:ceil(ih/2)*2';
 
-const WEBM_FORMAT: RecordingOutputFormat = { encoder: 'libvpx', mimeType: 'video/webm', container: 'webm' };
 // These encoders accept software yuv420p frames without a separate device/filter graph.
 // Hardware availability is established by the executable, never by the host OS name.
 const H264_ENCODERS = ['libx264', 'libopenh264', 'h264_videotoolbox', 'h264_mf', 'h264_nvenc', 'h264_amf'] as const;
@@ -76,9 +75,7 @@ export async function resolveRecordingOutputFormat(binaryPath: string): Promise<
     const info = await stat(binaryPath, { bigint: true });
     identity = [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':');
   } catch {
-    // The real managed resolver rejects a missing executable. This also preserves
-    // WebM for external process adapters that do not expose a filesystem binary.
-    return WEBM_FORMAT;
+    throw new RecordingEncoderUnavailableError();
   }
   const cached = formatsByExecutable.get(binaryPath);
   if (cached?.identity === identity) return cached.format;
@@ -87,13 +84,12 @@ export async function resolveRecordingOutputFormat(binaryPath: string): Promise<
       execFile(binaryPath, ['-hide_banner', '-encoders'], { windowsHide: true }, (error, stdout) => resolve(error ? '' : stdout));
     });
     const encoders = new Set([...listing.matchAll(/^\s*V[.A-Z]{5}\s+(\S+)\s/gmu)].map(match => match[1]));
-    for (const encoder of [...H264_ENCODERS, WEBM_FORMAT.encoder]) {
+    for (const encoder of H264_ENCODERS) {
       if (!encoders.has(encoder)) continue;
-      const candidate: RecordingOutputFormat = encoder === WEBM_FORMAT.encoder
-        ? WEBM_FORMAT : { encoder, mimeType: 'video/mp4', container: 'mp4' };
+      const candidate: RecordingOutputFormat = { encoder, mimeType: 'video/mp4', container: 'mp4' };
       // Listing proves compilation, not runtime usability (including software
       // libraries). Exercise odd-sized RGB frames through the same padding filter
-      // and actual muxer once per identity, including the WebM fallback.
+      // and actual muxer once per identity.
       const usable = await new Promise<boolean>(resolve => {
         execFile(binaryPath, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=s=1281x721,format=rgb24',
           '-frames:v', '1', ...buildFfmpegOutputArgs(candidate), 'pipe:1'],
@@ -116,11 +112,9 @@ function buildFfmpegOutputArgs(format: RecordingOutputFormat): readonly string[]
     format.encoder,
     '-pix_fmt',
     'yuv420p',
-    ...(format.container === 'mp4'
-      // Fragmented MP4 writes initialization metadata before media, rather than
-      // depending on a final moov. Nonzero/signaled exits still fail and unlink.
-      ? ['-movflags', 'frag_keyframe+empty_moov+default_base_moof']
-      : ['-deadline', 'realtime', '-cpu-used', '8']),
+    // Fragmented MP4 writes initialization metadata before media, rather than
+    // depending on a final moov. Nonzero/signaled exits still fail and unlink.
+    '-movflags', 'frag_keyframe+empty_moov+default_base_moof',
     '-f',
     format.container,
   ];

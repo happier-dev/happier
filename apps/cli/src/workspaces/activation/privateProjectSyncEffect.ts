@@ -371,7 +371,8 @@ export async function executePrivateProjectSyncEffect(effect: WorkspaceNativeSyn
     }),
     acquireLocalRoot: request => call(async () => {
       assertLocalRoot(request.canonicalRoot); context.onEffectsIssued();
-      const result = await rootOwnershipManager.tryAcquire(request);
+      const signal = request.signal ? AbortSignal.any([request.signal, context.signal]) : context.signal;
+      const result = await rootOwnershipManager.tryAcquire({ ...request, signal });
       if ('kind' in result) return result;
       for (const entry of localRoots.values()) {
         if (entry.rootPath === request.canonicalRoot) entry.ownership = result;

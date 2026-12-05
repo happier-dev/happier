@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { logger } from '@/ui/logger';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpc/errors';
 import { isMachineRequestReachabilityFailureV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 
@@ -115,8 +117,10 @@ export class WorkspaceSyncPreparationRefusal extends Error {
     super(cause instanceof Error ? cause.message : code, { cause });
     this.name = 'WorkspaceSyncPreparationRefusal';
     this.code = code;
-    if (cause && typeof cause === 'object' && 'failureCause' in cause) {
-      Object.assign(this, { failureCause: cause.failureCause });
+    if (cause && typeof cause === 'object') {
+      if ('failureCause' in cause) Object.assign(this, { failureCause: cause.failureCause });
+      if ('effectAttempted' in cause) Object.assign(this, { effectAttempted: cause.effectAttempted });
+      if ('requestId' in cause) Object.assign(this, { requestId: cause.requestId });
     }
   }
 }
@@ -136,8 +140,17 @@ function readFailureCode(error: unknown): string | undefined {
     ? error.code : undefined);
 }
 
-function withCleanupErrors(primary: unknown, cleanupErrors: readonly unknown[]): unknown {
+function withCleanupErrors(primary: unknown, cleanupErrors: readonly unknown[], settledRefusal = false): unknown {
   if (!cleanupErrors.length) return primary;
+  if (settledRefusal) {
+    try {
+      logger.warnLocalFile('[Workspace Sync] Relationship preparation cleanup failed', {
+        failureCauses: cleanupErrors.map(error => projectActionFailureCauseV1(error)),
+        ...(primary && typeof primary === 'object' && 'requestId' in primary ? { requestId: primary.requestId } : {}),
+      });
+    } catch { /* Diagnostics cannot replace the settled refusal. */ }
+    return primary;
+  }
   const failure = new AggregateError([primary, ...cleanupErrors], primary instanceof Error ? primary.message
     : 'Workspace Sync preparation failed', { cause: primary });
   const code = readRpcErrorCode(primary) ?? (primary && typeof primary === 'object' && 'code' in primary
@@ -742,7 +755,7 @@ export function createWorkspaceSyncRelationshipOwner(
         if (runtimeOwnedByTransaction && !isIndeterminate(error)) {
           const cleanupErrors = await cleanupFailedCreation(relationship, ensureRefusedBeforeEffect);
           if (cleanupErrors.length) {
-            throw withCleanupErrors(error, cleanupErrors);
+            throw withCleanupErrors(error, cleanupErrors, ensureRefusedBeforeEffect);
           }
           throw preparationRefusal(error, input.signal);
         }

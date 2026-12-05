@@ -139,6 +139,7 @@ import { runWithScmComparisonOperations } from '@/scm/comparisons/comparisonOper
 import { createMemberScmComparisonOperations } from '@/scm/rpc/memberScmComparison';
 import { readScmRequesterCredentials, runWithScmAccountScope, runWithScmRequesterCredentials, selectScmRequesterCustody, type ScmRequesterCredentialMaterial } from '@/scm/accountScope';
 import { readRequesterAccountActionContext, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { reportRequesterMaterialCleanupFailure } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 export function registerScmHandlers(
@@ -254,7 +255,11 @@ export function registerScmHandlers(
                 ...(removeMemberWorktree ? { removeWorktree: removeMemberWorktree } : {}) });
         } catch (error) {
             return refuseRequesterPlacement(method, 'scm.requester.execute', error);
-        } finally { await native.dispose(); }
+        } finally {
+            try { await native.dispose(); }
+            catch { reportRequesterMaterialCleanupFailure(context.transportRequestId ?? context.localActionContext?.actionRequestId
+                ?? context.callerInputAuthorization?.binding.requestId); }
+        }
     };
     const readRequestCwd = (input: unknown, projectRoot: string | undefined): string => {
         // A clone names its folder as the destination parent.
@@ -322,7 +327,11 @@ export function registerScmHandlers(
                 if (owner && isSameRequester(owner, identity)) return await run();
             }
             return await executeAsMember(identity);
-        } finally { await requester?.dispose(); }
+        } finally {
+            try { await requester?.dispose(); }
+            catch { reportRequesterMaterialCleanupFailure(context.transportRequestId ?? context.localActionContext?.actionRequestId
+                ?? context.callerInputAuthorization?.binding.requestId); }
+        }
     };
     const selectSource = async (request: unknown, context: RpcHandlerContext | undefined): Promise<WorkspaceSource> => {
         const targeted = request && typeof request === 'object' && 'kind' in request && request.kind === 'targeted_action_rpc'

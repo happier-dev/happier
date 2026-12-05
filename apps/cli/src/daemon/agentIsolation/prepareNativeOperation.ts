@@ -177,9 +177,12 @@ export async function prepareRequesterNativeOperation(input: PrepareRequesterNat
                 agentGid: memberIdentity.agentGid, home: memberIdentity.home } } : {}),
             }) });
         } catch (cause) {
+          // The material owner reports a second cleanup failure separately.
+          await material?.dispose().catch(() => undefined);
           throw new PluginError({ code: 'requester_material_cleanup_failed', message: 'Requester material cleanup failed',
             retryable: false, details: { phase: 'requester_material_cleanup' } }, { cause });
-        } finally { await material?.dispose(); }
+        }
+        await material?.dispose();
       } };
   } catch (error) {
     try { await material?.dispose(); }

@@ -1627,6 +1627,45 @@ describe('WorkspaceSyncController', () => {
     }
   });
 
+  it.each(['completed', 'refused'] as const)('preserves a %s copy when source custody release fails', async outcome => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-copy-cleanup-'));
+    const source = join(fixture, 'source');
+    const target = join(fixture, 'target');
+    await Promise.all([mkdir(source), mkdir(target)]);
+    const roots = createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'locks') });
+    const retained = await roots.tryAcquire({ ownerId: 'linked-source', canonicalRoot: source, operation: 'bootstrap' });
+    if ('kind' in retained) throw new Error('Expected source custody');
+    const release = vi.fn(async () => {}).mockRejectedValueOnce(new Error('source custody release failed'));
+    const refusal = Object.assign(new Error('target admission refused'), { code: 'workspace_root_in_use',
+      requestId: 'copy-admission-request', effectAttempted: false,
+      failureCause: { phase: 'workspace_sync.target.admission', errorClass: 'Error', errorCode: 'workspace_root_in_use' } });
+    const operationId = 'copy-cleanup';
+    const completed = { ...status, relationshipId: operationId, mode: 'copy_once' as const };
+    const controller = new WorkspaceSyncController({
+      adapter: completeAdapter({ copyOnce: async () => completed }),
+      lifecycle: lifecycle(), localMachineId: 'm1',
+      rootOwnershipManager: { tryAcquire: async input => {
+        if (outcome === 'refused' && input.canonicalRoot === target) throw refusal;
+        return await roots.tryAcquire(input);
+      } },
+      resolveWorkspaceRef: id => ({ machineId: 'm1', rootPath: id === 'a' ? source : target }),
+      borrowLinkedSourceRoot: async () => ({ handle: retained, release }),
+    });
+    try {
+      const copying = controller.copyOnce({ v: 1, operationId, controllerMachineId: 'm1',
+        alphaWorkspaceRefId: 'a', betaWorkspaceRefId: 'b', contentPolicy: definition.contentPolicy });
+      if (outcome === 'completed') await expect(copying).resolves.toMatchObject(completed);
+      else await expect(copying).rejects.toBe(refusal);
+      expect(release).toHaveBeenCalledOnce();
+      await controller.shutdown();
+      expect(release).toHaveBeenCalledTimes(2);
+    } finally {
+      await controller.shutdown().catch(() => undefined);
+      await retained.release();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
   it('borrows a retained spoke as a copy source without releasing its relationship fence', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-controller-spoke-copy-'));
     const root = join(fixture, 'spoke');

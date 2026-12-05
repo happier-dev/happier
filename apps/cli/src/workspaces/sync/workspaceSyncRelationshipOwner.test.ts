@@ -857,8 +857,8 @@ describe('WorkspaceSyncRelationshipOwner', () => {
   // L12 READY218 (op 646eedbb): Home refused the target bootstrap before it ran, then refused its release
   // the same way. Both carry Home's own effectAttempted:false; the creation settles as that typed refusal.
   it('settles a target refused before its first effect as a typed refusal, but keeps a later refusal pending', async () => {
-    const homeRefusal = () => createRpcCallError({ error: 'Forbidden', errorCode: 'RPC_FORBIDDEN', effectAttempted: false,
-      failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'custodian_only', httpStatus: 403 } });
+    const homeRefusal = () => Object.assign(createRpcCallError({ error: 'Forbidden', errorCode: 'RPC_FORBIDDEN', effectAttempted: false,
+      failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'custodian_only', httpStatus: 403 } }), { requestId: 'target-admission' });
     const refused = createHarness();
     refused.ensureRelationship.mockRejectedValueOnce(homeRefusal());
     refused.terminateRelationshipRuntime.mockRejectedValueOnce(homeRefusal());
@@ -879,7 +879,10 @@ describe('WorkspaceSyncRelationshipOwner', () => {
     const released = createHarness();
     released.ensureRelationship.mockRejectedValueOnce(homeRefusal());
     released.terminateRelationshipRuntime.mockRejectedValueOnce(new Error('release lost'));
-    expect(await released.owner.prepareCreate(createInput).catch((error: unknown) => error)).toBeInstanceOf(AggregateError);
+    await expect(released.owner.prepareCreate(createInput)).rejects.toMatchObject({
+      rpcErrorCode: 'RPC_FORBIDDEN', effectAttempted: false, requestId: 'target-admission',
+      failureCause: { phase: 'rpc.admission.machine', errorCode: 'custodian_only' },
+    });
   });
 
   // Design A: one admitted requester TARGET path per creation, held in its transaction and passed

@@ -9,7 +9,7 @@ import { constants as fsConstants, existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { PassThrough, type Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -78,6 +78,7 @@ import { createActionExecuteFailureError, projectActionFailureForAgentV1 } from 
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createBackgroundServiceProcessFrameDecoder, encodeBackgroundServiceProcessFrame, parseBackgroundServiceProcessMessage } from '@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessProtocol';
 import { createBackgroundServiceProcessServiceClient, type BackgroundServiceProcessBridgeValue } from '@/plugins/runtime/lifecycle/contributions/backgroundServiceProcessBridge';
+import { logger } from '@/ui/logger';
 import type { WorkspaceEffectServices } from '@/workspaces/activation/workspaceEffectWorker';
 
 const os = vi.hoisted(() => ({
@@ -93,6 +94,8 @@ const os = vi.hoisted(() => ({
   subprocessWorker: false,
   terminalLaunch: false,
   workerFailure: undefined as Error | undefined,
+  failedRetirements: 0,
+  failNativeRetirement: false,
 }));
 os.identity = new AsyncLocalStorage<'member'>();
 
@@ -141,6 +144,14 @@ vi.mock('node:fs', async importOriginal => {
 vi.mock('@happier-dev/cli-common/process', async importOriginal => {
   const actual = await importOriginal<typeof import('@happier-dev/cli-common/process')>();
   return { ...actual, execFileWithDeadline: async (...request: Parameters<typeof actual.execFileWithDeadline>) => {
+    if (os.failNativeRetirement && request[1].at(-1) === 'agent-launch' && request[2]?.inputBytes) {
+      const frame = await readAgentLaunchFrame(Readable.from([request[2].inputBytes], { objectMode: false }), undefined, true);
+      if ('action' in frame && frame.action === 'retire_operation') {
+        expect(frame.nativeIdentity?.agentUid).toBe(2401);
+        os.failedRetirements++;
+        throw Object.assign(new Error('Native operation retirement failed'), { code: 'EACCES' });
+      }
+    }
     const nativeHome = os.memberHomes.get(request[1][2]);
     return await runAgentIsolationMemberReadinessBoundary({ request, nativeHome }) ?? actual.execFileWithDeadline(...request);
   } };
@@ -216,7 +227,7 @@ vi.mock('node:child_process', async original => {
 });
 afterEach(() => { os.repository = ''; os.privateRepository = ''; os.secret = ''; os.daemonTouches.length = 0; os.memberReads.length = 0;
   os.direct.length = 0; os.runAs.length = 0; os.memberHomes.clear(); os.terminalLaunch = false; os.subprocessWorker = false;
-  os.workerFailure = undefined; vi.restoreAllMocks(); });
+  os.workerFailure = undefined; os.failNativeRetirement = false; os.failedRetirements = 0; vi.restoreAllMocks(); });
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=Owner test', '-c', 'user.email=owner@example.invalid', ...args],
   { cwd, encoding: 'utf8' });
@@ -234,6 +245,8 @@ async function fixture(options: Readonly<{ projectCleanupUnavailable?: boolean;
   memberIdentityUnavailable?: true;
   /** The native member binding store rejects with its existing typed failure. */
   memberReadFailure?: Error;
+  realNativeCustody?: true;
+  releaseRequesterCustody?: () => Promise<void>;
   /** Home's answer for this person's Machine grant (false: withdrawn). */
   admissionCurrent?: boolean | ((accountId: string) => boolean);
   privateHomeRepository?: true;
@@ -292,10 +305,20 @@ async function fixture(options: Readonly<{ projectCleanupUnavailable?: boolean;
     const snapshot = { ...daemonIsolation, workspaceRoots: [workspaceRoot], memberIdentity, localTransport: { agentUid, agentGid: agentUid },
       launch: { managedHappierBinaryPath: '/opt/happier/cli/current/happier', runtimeHome: join(nativeHome, 'runtime'),
         environment: {}, selectedEnvironmentKeys: [], selectedMaterials: [] } };
+    const nativeCustody = options.realNativeCustody ? await prepareRequesterNativeOperation({
+      ...request, preparedIdentity: {
+        kind: 'member', requesterIdentity: { ...request.requesterIdentity, homeServerIdentityId: home },
+        identity: { ...deriveAgentIsolationMemberIdentity({ ...request.requesterIdentity, homeServerIdentityId: home }), agentUid, agentGid: agentUid }, snapshot,
+      },
+    }, { homeServerIdentityId: home, machineId, installationId,
+      machine: { managedHappierBinaryPath: snapshot.launch.managedHappierBinaryPath, read: () => snapshot } }) : undefined;
+    // RunAs maps the member's checkout to a real temp Git repo. Retirement
+    // consumes the same member's canonical native binding through its owner.
     return { requesterIdentity: request.requesterIdentity, memberIdentity, workingDirectory: workspaceRoot,
       ...(requesterAccounts ? { connectedAccounts: requesterAccounts } : {}),
       agentIsolation: { requesterIdentity: request.requesterIdentity, read: () => snapshot },
-      materialTarget: { runtimeHome: snapshot.launch.runtimeHome, memberIdentity }, dispose: async () => {} };
+      materialTarget: { runtimeHome: snapshot.launch.runtimeHome, memberIdentity },
+      dispose: nativeCustody?.dispose ?? (async () => {}) };
   }) as unknown as ApiMachineClient['prepareNativeOperation'];
   const registration = createGitScmBackendRuntimeRegistration();
   const backend = createRegisteredScmBackendAdapter({
@@ -332,7 +355,11 @@ async function fixture(options: Readonly<{ projectCleanupUnavailable?: boolean;
     machineId,
     registry: createScmBackendRegistry([backend]),
     accessPolicy: { kind: 'osUser' },
-    resolveRequester: effectAdmission.resolveRpcRequester,
+    resolveRequester: async context => {
+      const requester = await effectAdmission.resolveRpcRequester!(context);
+      if (!options.releaseRequesterCustody) return requester;
+      return { ...requester, async dispose() { await requester.dispose(); await options.releaseRequesterCustody!(); } };
+    },
     ...(options.projectCleanupUnavailable ? { resolveProjectRuntime: async () => null } : {}),
     ...(options.resolveProjectRuntime ? { resolveProjectRuntime: options.resolveProjectRuntime } : {}),
     // The member binding store (native OS state) names the member who owns a member folder.
@@ -507,6 +534,36 @@ const ownFolderCredentialRequests = (folder: string, cwd: string) => [
 
 // R126S3 / ISOLATION-REPAIR-1114 / MEMBER-SCM-READ-1114 / SEC-FORKC-1115F on a separate-users Machine.
 describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placement', () => {
+  it.each([
+    ['native', 'completed'], ['native', 'refused'], ['requester', 'completed'], ['requester', 'refused'],
+  ] as const)('reports failed %s retirement beside a %s guest Git mutation', async (boundary, outcome) => {
+    const warning = vi.spyOn(logger, 'warnLocalFile');
+    const releaseRequesterCustody = vi.fn(async () => { throw new Error('Requester custody release failed'); });
+    const f = await fixture(boundary === 'native' ? { realNativeCustody: true } : { releaseRequesterCustody });
+    git(f.memberRepository, 'config', 'user.name', 'Guest identity');
+    git(f.memberRepository, 'config', 'user.email', 'guest@example.invalid');
+    await writeFile(join(f.memberRepository, 'guest.txt'), 'guest change');
+    git(f.memberRepository, 'add', 'guest.txt');
+    if (boundary === 'native') os.failNativeRetirement = true;
+    const failureCause = { phase: 'execution_authorization', errorClass: 'Error', errorCode: 'credential_scope_denied' } as const;
+    if (outcome === 'refused') os.workerFailure = new PluginError({ code: 'credential_scope_denied', message: 'Refused',
+      details: { requestId: 'guest-git-mutation' }, effectAttempted: false, failureCause });
+    const response = await f.invoke(RPC_METHODS.SCM_COMMIT_CREATE,
+      { cwd: f.memberRepository, message: 'guest mutation' }, 'member-account', 'use');
+    if (outcome === 'completed') {
+      expect(response).toMatchObject({ success: true });
+      expect(git(f.memberRepository, 'log', '-1', '--format=%s|%an')).toBe('guest mutation|Guest identity\n');
+    } else {
+      expect(response).toMatchObject({ success: false, actionErrorCode: 'credential_scope_denied',
+        requestId: 'guest-git-mutation', effectAttempted: false, failureCause });
+      expect(git(f.memberRepository, 'log', '-1', '--format=%s')).toBe('initial\n');
+    }
+    expect(git(f.ownerRepository, 'log', '-1', '--format=%s')).toBe('initial\n');
+    if (boundary === 'native') expect(os.failedRetirements).toBe(1);
+    else expect(releaseRequesterCustody).toHaveBeenCalledOnce();
+    expect(warning).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ code: 'requester_material_cleanup_failed' }));
+  });
+
   it.each(['native', 'child'] as const)('retains a %s refusal through real guest SCM dispatch', async origin => {
     const refusal = createActionExecuteFailureError({ ok: false, errorCode: 'credential_scope_denied', error: 'Refused',
       requestId: 'guest-scm-native-refusal', effectAttempted: false,

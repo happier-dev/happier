@@ -27,6 +27,12 @@ vi.mock('node:child_process', async importOriginal => ({
   }),
 }));
 
+function createProbeFixture(directory: string): string {
+  const binary = join(directory, 'fixture-ffmpeg');
+  writeFileSync(binary, 'executable identity');
+  return binary;
+}
+
 const recording: RecordingSession = {
   v: 1, recordingId: 'recording', captureKind: 'streamFrameCapture', startedAtMs: 1_000,
   status: 'recording', durationMs: 0, byteSize: 0, frameCount: 0, fps: 12,
@@ -35,6 +41,16 @@ const recording: RecordingSession = {
 };
 
 describe('recording encoder output ownership', () => {
+  it('refuses an executable that disappeared before recording admission', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-missing-encoder-'));
+    try {
+      await expect(resolveRecordingOutputFormat(join(directory, 'missing')))
+        .rejects.toMatchObject({ code: 'encoder_unavailable' });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it.each(['drained', 'closed'] as const)('settles a backpressured stop when the pipe is %s', async outcome => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-encoder-drain-'));
     let releaseWrite: (() => void) | undefined;
@@ -52,7 +68,7 @@ describe('recording encoder output ownership', () => {
     });
     try {
       const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
-        workingDirectory: directory, resolveFfmpegBinaryPath: async () => '/fixture/ffmpeg',
+        workingDirectory: directory, resolveFfmpegBinaryPath: async () => createProbeFixture(directory),
         spawnFfmpeg: (_binary, args) => {
           outputPath = args.at(-1)!;
           writeFileSync(outputPath, 'encoded recording');
@@ -92,22 +108,22 @@ describe('recording encoder output ownership', () => {
       expect(probe.calls - before).toBe(2);
       probe.encoders = ' V..... libvpx VP8 encoder\n';
       writeFileSync(binary, 'replacement executable identity');
-      expect(await resolveRecordingOutputFormat(binary)).toMatchObject({ mimeType: 'video/webm', encoder: 'libvpx', container: 'webm' });
-      expect(probe.calls - before).toBe(4);
+      await expect(resolveRecordingOutputFormat(binary)).rejects.toMatchObject({ code: 'encoder_unavailable' });
+      expect(probe.calls - before).toBe(3);
     } finally {
       probe.encoders = ' V..... libx264 H.264 encoder\n';
       await rm(directory, { recursive: true, force: true });
     }
   });
 
-  it('falls back to truthful WebM when listed software H.264 cannot produce MP4', async () => {
+  it('refuses recording when listed software H.264 cannot produce MP4 even if VPX is usable', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-software-encoder-'));
     const binary = join(directory, 'encoder');
     try {
       writeFileSync(binary, 'software build with unavailable runtime dependency');
       probe.softwareUnavailable = true;
       probe.encoders = ' V..... libx264 H.264 encoder\n V..... libvpx VP8 encoder\n';
-      expect(await resolveRecordingOutputFormat(binary)).toMatchObject({ mimeType: 'video/webm', encoder: 'libvpx', container: 'webm' });
+      await expect(resolveRecordingOutputFormat(binary)).rejects.toMatchObject({ code: 'encoder_unavailable' });
     } finally {
       probe.softwareUnavailable = false;
       probe.encoders = ' V..... libx264 H.264 encoder\n';
@@ -136,13 +152,13 @@ describe('recording encoder output ownership', () => {
     }
   });
 
-  it('keeps WebM when a listed hardware encoder cannot encode on this machine', async () => {
+  it('refuses recording when a listed hardware encoder cannot encode on this machine', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-hardware-encoder-'));
     const binary = join(directory, 'encoder');
     try {
       writeFileSync(binary, 'hardware build');
       probe.encoders = ' V..... h264_nvenc H.264 encoder\n V..... libvpx VP8 encoder\n';
-      expect(await resolveRecordingOutputFormat(binary)).toMatchObject({ mimeType: 'video/webm', encoder: 'libvpx' });
+      await expect(resolveRecordingOutputFormat(binary)).rejects.toMatchObject({ code: 'encoder_unavailable' });
     } finally {
       probe.encoders = ' V..... libx264 H.264 encoder\n';
       await rm(directory, { recursive: true, force: true });
@@ -202,7 +218,7 @@ describe('recording encoder output ownership', () => {
     let outputPath = '';
     try {
       const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
-        workingDirectory: directory, resolveFfmpegBinaryPath: async () => '/fixture/ffmpeg',
+        workingDirectory: directory, resolveFfmpegBinaryPath: async () => createProbeFixture(directory),
         spawnFfmpeg: (_binary, args) => {
           outputPath = args.at(-1)!;
           writeFileSync(outputPath, 'partial output');
@@ -241,7 +257,7 @@ describe('recording encoder output ownership', () => {
       let outputPath = '';
       try {
         const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
-          workingDirectory: directory, resolveFfmpegBinaryPath: async () => '/fixture/ffmpeg',
+          workingDirectory: directory, resolveFfmpegBinaryPath: async () => createProbeFixture(directory),
           spawnFfmpeg: (_binary, args) => {
             outputPath = args.at(-1)!;
             writeFileSync(outputPath, 'owned by the child');
@@ -292,7 +308,7 @@ describe('recording encoder output ownership', () => {
     let nextId = 0;
     try {
       const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
-        workingDirectory: directory, resolveFfmpegBinaryPath: async () => '/fixture/ffmpeg',
+        workingDirectory: directory, resolveFfmpegBinaryPath: async () => createProbeFixture(directory),
         randomId: () => `00000000-0000-4000-8000-${String(++nextId).padStart(12, '0')}`,
         spawnFfmpeg: (_binary, args) => {
           paths.push(args.at(-1)!);
@@ -312,7 +328,7 @@ describe('recording encoder output ownership', () => {
       }
       for (const path of paths) {
         expect(dirname(path)).toBe(join(directory, '.happier', 'tmp', 'browser-recordings'));
-        expect(basename(path)).toMatch(/\.webm$/);
+        expect(basename(path)).toMatch(/\.mp4$/);
         expect(basename(path)).not.toMatch(/[<>:"\\|?*]/);
         await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
       }
