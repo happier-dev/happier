@@ -95,9 +95,10 @@ export function readCodexAppServerErrorPayload(
 
   const upstreamError = upstreamEnvelope ?? error;
   const requestId = trimStringValue(error.requestId ?? error.request_id);
-  const upstreamErrorCode = readCodexUpstreamIdentifierCandidate(
-    upstreamError.code ?? upstreamError.errorCode ?? upstreamError.providerErrorCode,
-  );
+  // The native modelNotFound variant carries the refusal without HTTP transport details.
+  const upstreamErrorCode = errorInfo === 'modelNotFound'
+    ? 'model_not_found'
+    : readCodexUpstreamIdentifierCandidate(upstreamError.code ?? upstreamError.errorCode ?? upstreamError.providerErrorCode);
   const upstreamType = readCodexUpstreamIdentifierCandidate(upstreamError.type ?? upstreamError.errorType);
   const upstreamErrorType = upstreamType ?? (typeof errorInfo === 'string' ? errorInfo : undefined);
   return {
