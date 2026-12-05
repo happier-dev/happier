@@ -770,7 +770,9 @@ export function useCreateNewSession(params: Readonly<{
         }
         let current = latestParamsRef.current;
         const createsMachineOnly = opts?.managedMachineOnly === true && !!current.managedMachineSelection;
-        if (!createsMachineOnly && current.teamCredentialModelReady === false) {
+        const deletesManagedMachine = opts?.managedMachineSetupRecovery === 'delete' && !!current.managedMachineSelection;
+        const launchesSession = !createsMachineOnly && !deletesManagedMachine;
+        if (launchesSession && current.teamCredentialModelReady === false) {
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
         }
@@ -791,7 +793,8 @@ export function useCreateNewSession(params: Readonly<{
             }
             launchIntentSignatureRef.current = signature;
             const admitted = { signature };
-            launchAbortIntentRef.current = admitted;
+            // Delete belongs to the retained resource, so unrelated Session authoring may continue.
+            launchAbortIntentRef.current = deletesManagedMachine ? null : admitted;
             return admitted;
         };
         const settings = storage.getState().settings;
@@ -901,19 +904,19 @@ export function useCreateNewSession(params: Readonly<{
                 throw new Error('instructions_draft_retired');
             }
         };
-        if (current.authoringCommitPending === true) {
+        if (!deletesManagedMachine && current.authoringCommitPending === true) {
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
         }
         try {
-            if (!createsMachineOnly && !current.poolLaunchSelection?.suppliesLaunchRoute) current.requireConnectedAccountDefaultsReady?.();
+            if (launchesSession && !current.poolLaunchSelection?.suppliesLaunchRoute) current.requireConnectedAccountDefaultsReady?.();
         } catch (error) {
             const failure = normalizeActionExecutorThrownError(error);
             Modal.alert(t('common.error'), t('errors.errorWithCode', { message: getErrorMessage(error instanceof Error ? error : failure.error), code: failure.errorCode }));
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
         }
-        if (!createsMachineOnly && !canCreateSessionWithInitialAccess(current.authoringDraft?.access, collaborationAvailabilityRef.current)) {
+        if (launchesSession && !canCreateSessionWithInitialAccess(current.authoringDraft?.access, collaborationAvailabilityRef.current)) {
             Modal.alert(t('common.error'), t('session.collaboration.accessUnavailableReason'));
             reportAfterCreatedSettlement({ status: 'rejected' });
             return;
@@ -943,7 +946,7 @@ export function useCreateNewSession(params: Readonly<{
             cancellation.signal.addEventListener('abort', releaseAccount, { once: true });
             releaseManagedAccountOnRejection = releaseAccount;
             const isCurrent = () => mountedRef.current && !cancellation.signal.aborted
-                && readLaunchIntent(latestParamsRef.current) === admittedIntent.signature
+                && (deletesManagedMachine || readLaunchIntent(latestParamsRef.current) === admittedIntent.signature)
                 && sameStrictJsonValue(managedMachineCreationIntent(latestParamsRef.current.managedMachineSelection), managedMachineCreationIntent(managedDraft))
                 && areServerAccountScopesEqual(latestParamsRef.current.targetAccountScope ?? latestParamsRef.current.draftScope, scope)
                 && (account === null || account.accountLifetime.isCurrent());

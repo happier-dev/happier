@@ -73,7 +73,8 @@ import { useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 import { useHeaderHeight } from '@/utils/platform/responsive';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
-import { getTempData, type NewSessionData } from '@/utils/sessions/tempDataStore';
+import type { NewSessionData } from '@/utils/sessions/tempDataStore';
+import { useNewSessionTargetRequest } from './screenModel/useNewSessionTargetRequest';
 import { navigateWithBlurOnWeb } from '@/utils/platform/deferOnWeb';
 import {
     buildNewSessionAutomationHandoffSeed,
@@ -594,7 +595,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const simpleNewSessionTopPadding = screenWidth < 420 ? 20 : 28;
     const simpleNewSessionSidePadding = screenWidth < 420 ? 16 : 24;
     const simpleNewSessionBottomPadding = 8;
-    const { params: routeParams, promptLink: linkedPrompt } = useNewSessionHostEntry();
+    const { params: requestedRouteParams, promptLink: linkedPrompt } = useNewSessionHostEntry();
+    const releaseFailedCreationThenRef = React.useRef<(apply: () => void) => Promise<void>>(async (apply) => apply());
+    const { params: routeParams, tempSessionData } = useNewSessionTargetRequest(
+        requestedRouteParams, releaseFailedCreationThenRef, router.setParams,
+    );
     const promptLinkBanner = usePromptLinkComposerBanner(linkedPrompt);
     const expandedPromptLink = newSessionLayoutPresented && !promptLinkBanner.collapsed ? promptLinkBanner.offer : null;
     const {
@@ -634,14 +639,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         () => resolveNewSessionDraftAttachmentFlowId(draftId),
         [draftId],
     );
-    // Try to get data from temporary store first so server-target hydration can decide
-    // whether route/temp selections should replace saved draft selections.
-    const tempSessionData = React.useMemo(() => {
-        if (dataId) {
-            return getTempData<NewSessionData>(dataId);
-        }
-        return null;
-    }, [dataId]);
     const shouldReplacePersistedDraftSelections = tempSessionData?.replacePersistedDraftSelections === true;
     const loadScopedNewSessionDraft = React.useCallback(() => {
         return draftScope ? readNewSessionDraftProjectionFromRepository({ scope: draftScope, draftId }) : null;
@@ -2987,9 +2984,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
      * here: the path owner decides whether this is a qualified target change and
      * therefore whether the authored folder may be reconciled at all.
      */
-    // Replacing the machine after a failed creation first releases what it allocated (`releaseFailedCreationThen`, bound
-    // below once the creation owner exists); opening and dismissing the picker replaces nothing, so releases nothing.
-    const releaseFailedCreationThenRef = React.useRef<(apply: () => void) => void>((apply) => apply());
+    // Every explicit replacement uses the creation owner's existing reviewed release.
+    // Opening and dismissing a picker replaces nothing, so releases nothing.
     const commitExactMachineTarget = React.useCallback((target: Readonly<{
         serverId: string | null;
         machineId: string;
@@ -3022,15 +3018,17 @@ export function useNewSessionScreenModel(input?: Readonly<{
         packageExpiresAt?: number,
     ) => {
         if (!targetServerId) return;
-        setTemporaryComputerTarget({
-            serverId: targetServerId,
-            artifactTarget,
-            workspace,
-            // Omitted is Never, the product default; only an explicit author
-            // choice writes an absolute instant.
-            ...(packageExpiresAt !== undefined ? { packageExpiresAt } : {}),
+        void releaseFailedCreationThenRef.current(() => {
+            setTemporaryComputerTarget({
+                serverId: targetServerId,
+                artifactTarget,
+                workspace,
+                // Omitted is Never, the product default; only an explicit author
+                // choice writes an absolute instant.
+                ...(packageExpiresAt !== undefined ? { packageExpiresAt } : {}),
+            });
+            router.setParams({ machineId: undefined, machinePoolId: undefined, spawnServerId: targetServerId });
         });
-        router.setParams({ machineId: undefined, machinePoolId: undefined, spawnServerId: targetServerId });
     }, [router, setTemporaryComputerTarget, targetServerId]);
     const selectManagedMachine = React.useCallback((draft: ManagedMachineSelectionDraft, serverId = targetServerId, options?: NewSessionData['managedMachineUseOptions']) => {
         // A stable Home identity is never a local server-profile routing id.
@@ -4477,7 +4475,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // A failed creation's Cancel (owner ruling 2026-12-05) removes what it allocated through the reviewed Delete, which
     // retires the draft's machine once accepted; with nothing allocated, the draft just drops the machine. Text stays.
     const allocatedManagedId = managedMachineAcquisition?.managedId;
-    releaseFailedCreationThenRef.current = (apply) => { void releaseFailedCreationThen(apply); };
+    releaseFailedCreationThenRef.current = releaseFailedCreationThen;
     const cancelFailedManagedMachineCreation = React.useCallback(() => {
         if (allocatedManagedId) deleteManagedMachineAfterFailedCreation();
         else cancelManagedMachineCreation();
@@ -4587,10 +4585,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const commitLinkedCheckout = React.useCallback((machineId: string, path: string) => {
         if (!newSessionComposerDocument.isCurrent() || !temporaryComputerTargetBinding?.isCurrent()
             || linkedCheckoutHome.current !== temporaryComputerTargetBinding) return;
-        setReviewedPromptLink(null);
-        setCheckoutCreationDraft(null);
-        setSelectedMachineTarget({ machineId, path });
-        setDirectoryIntent({ kind: 'path', path });
+        void releaseFailedCreationThenRef.current(() => {
+            setReviewedPromptLink(null);
+            setCheckoutCreationDraft(null);
+            setSelectedMachineTarget({ machineId, path });
+            setDirectoryIntent({ kind: 'path', path });
+        });
     }, [newSessionComposerDocument.isCurrent, setCheckoutCreationDraft, setDirectoryIntent, setSelectedMachineTarget, temporaryComputerTargetBinding]);
 
     const {

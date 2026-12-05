@@ -64,6 +64,9 @@ import { applyTeamProjection, resetTeamsSnapshotsForTests } from '@/sync/store/t
 import { createTeamAddress } from '@/sync/domains/teams/teamAddress';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
+// Register the external presentation boundary before eager runtime imports.
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
+
 vi.mock('socket.io-client', async (importOriginal) => (
     await import('@/dev/testkit/harness/serverAccountConnectionHarness')
 ).createSocketIoClientBoundary(importOriginal));
@@ -858,6 +861,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         definitionInventory?: boolean;
         includeCodex?: boolean;
         serverIdentityId?: string;
+        prepareHome?: Parameters<typeof restoreServerAccountForTest>[0]['prepareHome'];
         isolated?: boolean;
         profilesPresentationEnabled?: boolean;
         seedProfile?: boolean;
@@ -920,6 +924,7 @@ describe('New Session ACP catalog authority and retained authoring', () => {
         const connection = await restoreServerAccountForTest({ serverUrl: `https://${accountId}.test`, accountId,
             credentials: input.credentials,
             serverIdentityId: input.serverIdentityId,
+            prepareHome: input.prepareHome,
             request: async (request, init) => {
                 const actionResponse = await input.externalActionRequest?.(new URL(String(request)), init);
                 if (actionResponse) return actionResponse;
@@ -1264,6 +1269,225 @@ describe('New Session ACP catalog authority and retained authoring', () => {
             await hook.unmount();
             authoringRoute.dataId = undefined;
         }
+    });
+
+    it.each(['route', 'temp-data', 'temporary-computer', 'linked-checkout', 'remounted-temp-data'] as const)('reviews the failed allocation before accepting a %s target request', async (entry) => {
+        const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const { installRealActionExecutorModuleLoader, createServedHomeAccountToken } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
+        const { ActionsSettingsV1Schema } = await import('@happier-dev/protocol/actions/actionSettings');
+        const { managedMachineActionEndpointPathV1 } = await import('@happier-dev/protocol/machines/managed/actionsV1');
+        const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+        const { storeTempData } = await import('@/utils/sessions/tempDataStore');
+        const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { WorkspaceRefV1Schema } = await import('@happier-dev/protocol/workspaces/workspaceRefV1');
+        const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+        const { RunnerArtifactAvailabilityProjectionV1Schema } = await import('@happier-dev/protocol/ephemeralRunner/runnerArtifact');
+        const { EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1 } = await import('@happier-dev/protocol/ephemeralRunner/routes');
+        const { NewSessionMachineSelectionContent } = await import('../components/NewSessionMachineSelectionContent');
+        const { PromptLinkComposerBanner } = await import('@/components/sessions/composerBanners/PromptLinkComposerBanner');
+        const { useNewSessionEmbeddedHostState } = await import('@/components/sessions/new/navigation/useNewSessionEmbeddedHostState');
+        const { holdNewSessionPickerReturn, noteOrdinaryNewSessionPickerOrigin, clearOrdinaryNewSessionPickerOrigin } = await import('@/components/sessions/new/navigation/newSessionPickerReturns');
+        const { NewSessionEmbeddedHostProvider, mergeNewSessionHostParams } = await import('@/components/sessions/new/navigation/newSessionHost');
+        const restoreExecutor = await installRealActionExecutorModuleLoader();
+        onTestFinished(restoreExecutor);
+        const name = `replacement-${entry}`;
+        const accountId = `catalog-authoring-${name}`;
+        const homeId = `srv_replacement_${entry.replaceAll('-', '_')}`;
+        const workspace = WorkspaceRefV1Schema.parse({ id: 'linked-checkout', serverId: homeId, machineId: 'credential-devbox',
+            rootPath: '/replacement', createdAtMs: 1, repositoryIdentity: { kind: 'github', deployment: 'https://github.com', repository: 'acme/example' } });
+        const runnerArtifacts = RunnerArtifactAvailabilityProjectionV1Schema.parse({ status: 'available', artifacts: [{
+            identity: { product: 'happier-runner', version: '0.3.0', target: 'linux-x64', sha256: 'a'.repeat(64) },
+            channel: 'stable', url: 'https://runner.test/runner.tar.gz', checksumsUrl: 'https://runner.test/SHA256SUMS',
+            checksumsSignatureUrl: 'https://runner.test/SHA256SUMS.asc', sizeBytes: 1,
+            entries: [{ path: 'happier-runner', kind: 'file', sizeBytes: 1, mode: 493 }],
+        }] });
+        const deleteAccepted = createDeferred<void>();
+        onTestFinished(() => deleteAccepted.resolve());
+        const deleted: unknown[] = [];
+        const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'machines.managed.delete': ['ui'] } });
+        let managed: ReturnType<typeof ManagedMachineV1Schema.parse>;
+        const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: `https://${accountId}.test`,
+            serverIdentityId: homeId, accountId, machineId: 'credential-devbox', installationId: 'installation',
+            actionId: 'machines.managed.delete', tokenEpoch: 0,
+            execute: async input => {
+                deleted.push(input);
+                await deleteAccepted.promise;
+                return { kind: 'accepted', managedId: 'retained-paid', intentRevision: 5, operation: { operationId: 'delete' },
+                    machineReferences: { homeId, machineId: 'failed-guest', coverage: 'complete', references: [], unavailable: [] } };
+            },
+        });
+        const fixture = await restoreCatalogAuthoringFixture({ name, target: bundledTarget, seedDraft: false,
+            serverIdentityId: homeId, actionsSettings,
+            prepareHome: async home => {
+                const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+                await adoptHomeProfile({ source: 'manual', descriptor: { v: 1, homeServerIdentityId: homeId,
+                    canonicalServerUrl: home.serverUrl, revision: 1, endpoints: [{ kind: 'https', url: home.serverUrl }] } });
+            },
+            credentials: { token: createServedHomeAccountToken(accountId, true) },
+            externalActionRequest: async (request, init) => {
+                if (entry === 'temporary-computer' && request.pathname === '/v1/features') {
+                    const features = buildServerFeaturesResponse();
+                    return Response.json({ ...features, features: { ...features.features, sessions: { ...features.features.sessions, enabled: true, drafts: { enabled: true }, ephemeralRunner: { enabled: true } } } });
+                }
+                if (request.pathname === EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1) return Response.json(runnerArtifacts);
+                if (request.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: [workspace] }));
+                if (request.pathname === managedMachineActionEndpointPathV1('machines.managed.get')) return Response.json(managed);
+                if (request.pathname === '/v1/deployments/machine-references') return Response.json({ homeId,
+                    machineId: 'failed-guest', coverage: 'complete', references: [], nextCursor: null });
+                if (request.pathname === '/v1/machines/pools/list') return Response.json({ pools: [] });
+                return boundary.handle(request, init);
+            },
+        });
+        const selection = createManagedMachineSelectionDraft({
+            selection: { kind: 'preset', homeId, id: 'guest', revision: 1 },
+            receipt: { launch: { provider: { pluginId: 'happier.machine.lima', localId: 'lima' }, schemaVersion: 1, name: 'Guest', choices: {} },
+                controller: { machineId: 'credential-devbox', installationId: 'installation' }, optionStatus: 'current', prerequisites: [],
+                billing: { location: 'local', stoppedBilling: 'not-billed' }, retentionCapabilities: { supportedIntents: ['delete'] },
+                retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false },
+        });
+        managed = ManagedMachineV1Schema.parse({ id: 'retained-paid', homeId, custodianAccountId: accountId,
+            launch: selection.receipt.launch, controller: selection.receipt.controller,
+            enrolledMachineId: 'failed-guest', allocation: 'bound',
+            resource: { contributionRef: selection.receipt.launch.provider, schemaVersion: 1, value: {} },
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 4,
+            preset: { id: 'guest', revision: 1, contentEncryptionMode: 'plain' },
+            machineSetup: { setup: { scripts: [{ body: 'echo setup' }] }, state: 'failed', errorCode: 'setup_failed' },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+        const acquisition = { requestId: 'retained-send', selection: selection.selection, managedId: managed.id };
+        writeNewSessionDraftToRepository({ ...fixture, draft: { input: 'Keep my held prompt', targetServerId: fixture.scope.serverId,
+            selectedMachineId: null, selectedPath: '/authored/retained', agentType: 'claude', backendTarget: bundledTarget,
+            acpSessionModeId: null, selectedProfileId: null, selectedSecretId: null, permissionMode: 'default', updatedAt: 1,
+            managedMachineSelection: selection, managedMachineAcquisition: acquisition } });
+        if (entry === 'linked-checkout') {
+            const { sync } = await import('@/sync/sync');
+            const projects = await sync.projectAccountRowsOwnerFor(fixture.scope);
+            if (!projects) throw new Error('Expected the restored Account Project census');
+            expect((await projects.read()).workspaceRefs).toEqual([workspace]);
+        }
+        let host: import('@/components/sessions/new/navigation/newSessionHost').NewSessionEmbeddedHost = {
+            kind: 'docked', demanded: true, params: { draftId: fixture.draftId, spawnServerId: fixture.scope.serverId },
+            ...(entry === 'linked-checkout' ? { promptLink: { text: 'Linked prompt', removedOffsets: [], project: 'acme/example' } } : {}),
+            setParams: patch => { host = { ...host, params: mergeNewSessionHostParams(host.params, patch) }; },
+            openDraft: vi.fn(), onHandedOff: vi.fn(),
+        };
+        let hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }), {
+            wrapper: ({ children }: React.PropsWithChildren) => <NewSessionEmbeddedHostProvider host={host}>{children}</NewSessionEmbeddedHostProvider>,
+        });
+        const model = () => {
+            const current = hook.getCurrent();
+            if (current.variant !== 'simple') throw new Error('Expected simple composer');
+            return current;
+        };
+        let picker: Awaited<ReturnType<typeof renderScreen>> | null = null;
+        let replacementDataId: string | null = null;
+        const replace = () => {
+            if (entry === 'temporary-computer') {
+                const row = picker?.findByType(NewSessionMachineSelectionContent).props.temporaryComputers?.[0];
+                if (!row || row.disabled) throw new Error('Expected available Temporary computer');
+                row.onSelect({ kind: 'choose_on_endpoint' }, undefined);
+            } else if (entry === 'linked-checkout') {
+                const content = model().simpleProps.composerTopContent;
+                if (!React.isValidElement<{ children: React.ReactNode }>(content)) throw new Error('Expected composer banners');
+                const banner = React.Children.toArray(content.props.children).find(child => React.isValidElement(child) && child.type === PromptLinkComposerBanner);
+                if (!React.isValidElement<React.ComponentProps<typeof PromptLinkComposerBanner>>(banner)) throw new Error('Expected linked prompt banner');
+                const row = banner.props.targetRows?.find(row => row.id === 'project');
+                expect(row?.detail).toBe('/replacement');
+                const action = row?.action;
+                if (!action) throw new Error('Expected linked checkout choice');
+                action.press();
+            } else {
+                const patch = entry === 'route' ? { machineId: 'credential-devbox', directory: '/replacement' }
+                    : { dataId: replacementDataId ??= storeTempData({ executionTarget: { kind: 'machine', target: {
+                        serverId: fixture.scope.serverId, machineId: 'credential-devbox' } }, directory: '/replacement',
+                        prompt: 'A new request prompt', replacePersistedDraftSelections: true }) };
+                if (entry === 'remounted-temp-data') holdNewSessionPickerReturn(fixture.draftId, patch);
+                else host.setParams(patch);
+            }
+        };
+        try {
+            await vi.waitFor(() => expect(model().managedMachineDraft?.acquisition).toEqual(acquisition));
+            await act(async () => { await model().simpleProps.handleCreateSession(); });
+            await vi.waitFor(() => expect(model().managedMachineDraft?.progress).toMatchObject({ kind: 'failed', code: 'setup_failed' }));
+            model().simpleProps.promptStore.setPrompt('Preserve my later edits too');
+            if (entry === 'route') {
+                vi.mocked(Modal.confirm).mockClear();
+                host.setParams({ directory: '/authored/changed' });
+                await hook.rerender();
+                await vi.waitFor(() => expect(model().simpleProps.selectedPath).toBe('/authored/changed'));
+                expect(model().managedMachineDraft?.selection).toEqual(selection);
+                expect(model().managedMachineDraft?.acquisition).toEqual(acquisition);
+                expect(Modal.confirm).not.toHaveBeenCalled();
+                host.setParams({ directory: '/authored/retained' });
+                await hook.rerender();
+                await vi.waitFor(() => expect(model().simpleProps.selectedPath).toBe('/authored/retained'));
+            }
+            // Opening and dismissing the picker has no target intent.
+            vi.mocked(Modal.confirm).mockClear();
+            await act(async () => {
+                model().simpleProps.machinePopover?.onRequestOpen?.();
+                model().simpleProps.machinePopover?.onRequestClose?.();
+            });
+            expect(Modal.confirm).not.toHaveBeenCalled();
+            expect(deleted).toEqual([]);
+            if (entry === 'temporary-computer') {
+                const renderContent = model().simpleProps.machinePopover?.renderContent;
+                if (typeof renderContent !== 'function') throw new Error('Expected Machine picker');
+                const content = renderContent({ maxHeight: 560, requestClose: () => {} });
+                picker = await renderScreen(<>{content}</>);
+                await vi.waitFor(() => expect(picker?.findByType(NewSessionMachineSelectionContent).props.temporaryComputers).toHaveLength(1));
+                expect(picker.findByType(NewSessionMachineSelectionContent).props.temporaryComputers[0].disabled).not.toBe(true);
+            }
+            const declined = createDeferred<boolean>();
+            vi.mocked(Modal.confirm).mockReturnValueOnce(declined.promise);
+            if (entry === 'remounted-temp-data') {
+                await vi.waitFor(() => expect(readNewSessionDraftFromRepository(fixture)?.input).toBe('Preserve my later edits too'));
+                expect(readNewSessionDraftFromRepository(fixture)?.managedMachineAcquisition).toEqual(acquisition);
+                expect(readNewSessionDraftFromRepository(fixture)?.managedMachineSelection).toEqual(selection);
+                await hook.unmount();
+                noteOrdinaryNewSessionPickerOrigin(fixture.draftId);
+                replace();
+                const RestoredHost = ({ children }: React.PropsWithChildren) => {
+                    const restored = useNewSessionEmbeddedHostState();
+                    return <NewSessionEmbeddedHostProvider host={restored.host}>{children}</NewSessionEmbeddedHostProvider>;
+                };
+                hook = await renderHook(() => useNewSessionScreenModel({ draftId: fixture.draftId }), { wrapper: RestoredHost });
+            } else {
+                await act(async () => { replace(); });
+                await hook.rerender();
+            }
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalledOnce());
+            expect(model().managedMachineDraft?.selection).toEqual(selection);
+            expect(model().managedMachineDraft?.acquisition).toEqual(acquisition);
+            expect(model().simpleProps.selectedPath).toBe('/authored/retained');
+            expect(model().simpleProps.promptStore.getPrompt()).toBe('Preserve my later edits too');
+            await act(async () => { declined.resolve(false); });
+            await flushHookEffects();
+            expect(model().managedMachineDraft?.selection).toEqual(selection);
+            expect(model().managedMachineDraft?.acquisition).toEqual(acquisition);
+            expect(deleted).toEqual([]);
+            // The embedded navigation boundary publishes its rollback before another choice.
+            await hook.rerender();
+            // A second explicit choice of that same target can be accepted.
+            vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+            await act(async () => { replace(); });
+            await hook.rerender();
+            await vi.waitFor(() => expect(deleted).toHaveLength(1));
+            expect(model().managedMachineDraft?.selection).toEqual(selection);
+            expect(model().managedMachineDraft?.acquisition).toEqual(acquisition);
+            if (entry === 'route') {
+                model().simpleProps.promptStore.setPrompt('Keep editing while Delete is accepted');
+                await hook.rerender();
+            }
+            await act(async () => { deleteAccepted.resolve(); });
+            if (entry === 'temporary-computer') await vi.waitFor(() => expect(model().simpleProps.isTemporaryComputer).toBe(true));
+            else await vi.waitFor(() => expect(model().simpleProps.selectedMachineId).toBe('credential-devbox'));
+            expect(model().managedMachineDraft?.selection).toBeNull();
+            expect(model().managedMachineDraft?.acquisition).toBeNull();
+            if (entry !== 'temporary-computer') expect(model().simpleProps.selectedPath).toBe('/replacement');
+            if (entry === 'route') expect(model().simpleProps.promptStore.getPrompt()).toBe('Keep editing while Delete is accepted');
+            expect(deleted).toEqual([{ homeId, managedId: 'retained-paid', when: 'now', expectedRevision: 4,
+                intent: 'delete', reviewedDependencies: true }]);
+        } finally { deleteAccepted.resolve(); clearOrdinaryNewSessionPickerOrigin(fixture.draftId); await picker?.unmount(); await hook.unmount(); }
     });
 
     it('recovers a managed draft and its authored folder through a local Home profile alias', async () => {
