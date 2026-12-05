@@ -764,14 +764,16 @@ export function readManagedCreationSetup(row: StoredManagedMachine): Readonly<{
         runnable: recorded && state !== 'succeeded' && state !== 'skipped', preset };
 }
 
-/** The same audience is prepared by enclosing lifecycle mutations before locks. */
-export async function readManagedMachinePolicyPublicationAudienceInTx(tx: Tx, row: StoredManagedMachine,
-    admittedInput = row.admittedInput) {
-    const machineIds = [row.controllerMachineId, row.enrolledMachineId].filter((id): id is string => id !== null);
-    const audiences = await readMachineAudienceAccountIdsForMachinesInTx(tx, machineIds);
+type ManagedPublicationRoles = Awaited<ReturnType<typeof resolveEffectiveMachineAccessForMachinesInTx>>;
+
+function managedPolicyMachineIds(row: StoredManagedMachine): string[] {
+    return [row.controllerMachineId, row.enrolledMachineId].filter((id): id is string => id !== null);
+}
+
+function projectManagedPolicyPublicationAudience(row: StoredManagedMachine, admittedInput: StoredManagedMachine['admittedInput'],
+    audiences: ReadonlyMap<string, string[]>, access: ManagedPublicationRoles) {
     const controllerAccountIds = row.controllerMachineId ? audiences.get(row.controllerMachineId) ?? [] : [row.custodianAccountId];
     const candidates = [...new Set([...controllerAccountIds, ...(row.enrolledMachineId ? audiences.get(row.enrolledMachineId) ?? [] : [])])];
-    const access = await resolveEffectiveMachineAccessForMachinesInTx(tx, { machineIds, accountIds: candidates });
     const recipients = candidates.filter(accountId => resolveManagedMachineRole(row, accountId,
         row.controllerMachineId ? access.get(row.controllerMachineId)?.get(accountId) ?? null : null,
         row.enrolledMachineId ? access.get(row.enrolledMachineId)?.get(accountId) ?? null : null));
@@ -780,68 +782,110 @@ export async function readManagedMachinePolicyPublicationAudienceInTx(tx: Tx, ro
         resourceAccountIds: [...new Set([...recipients, ...(creatorAccountId ? [creatorAccountId] : [])])] };
 }
 
+async function readManagedPolicyPublicationFactsInTx(tx: Tx, rows: readonly StoredManagedMachine[], additionalMachineIds: readonly string[] = []) {
+    const machineIds = [...new Set(rows.flatMap(managedPolicyMachineIds))];
+    const audiences = await readMachineAudienceAccountIdsForMachinesInTx(tx, [...machineIds, ...additionalMachineIds]);
+    const access = await resolveEffectiveMachineAccessForMachinesInTx(tx, { machineIds,
+        accountIds: [...new Set([...machineIds.flatMap(id => audiences.get(id) ?? []),
+            ...rows.filter(row => row.controllerMachineId === null).map(row => row.custodianAccountId)])] });
+    return { audiences, access };
+}
+
+/** The same audience is prepared by enclosing lifecycle mutations before locks. */
+export async function readManagedMachinePolicyPublicationAudienceInTx(tx: Tx, row: StoredManagedMachine,
+    admittedInput = row.admittedInput) {
+    const { audiences, access } = await readManagedPolicyPublicationFactsInTx(tx, [row]);
+    return projectManagedPolicyPublicationAudience(row, admittedInput, audiences, access);
+}
+
+export async function readManagedMachinesPolicyPublicationAccountIdsInTx(tx: Tx, rows: readonly StoredManagedMachine[]): Promise<string[]> {
+    const { audiences, access } = await readManagedPolicyPublicationFactsInTx(tx, rows);
+    return [...new Set(rows.flatMap(row =>
+        projectManagedPolicyPublicationAudience(row, row.admittedInput, audiences, access).resourceAccountIds))];
+}
+
 export async function publishManagedMachinePolicyChangeInTx(tx: Tx,
     row: Pick<StoredManagedMachine, 'id' | 'controllerMachineId'>, accountIds: readonly string[]): Promise<void> {
     await markAccountsChanged(tx, { accountIds, kind: 'account', entityId: row.id,
         hint: { managedMachinePolicy: true, ...(row.controllerMachineId ? { machineId: row.controllerMachineId } : {}) } satisfies ManagedMachinePolicyChangeHintV1 });
 }
 
-export async function invalidateManagedMachineInTx(tx: Tx, row: StoredManagedMachine): Promise<void> {
-    const { controllerAccountIds, resourceAccountIds, controllerReplaced, children } = await fenceManagedMachinePublicationInTx(tx, async () => {
-        const fresh = await tx.managedMachine.findUnique({ where: { id: row.id } });
-        const { controllerAccountIds, resourceAccountIds } = await readManagedMachinePolicyPublicationAudienceInTx(tx, row,
-            fresh ? fresh.admittedInput : row.admittedInput);
-        const previous = readStoredManagedDevcontainerChild(row);
-        const machineIds = new Set([row.enrolledMachineId, fresh?.enrolledMachineId].filter((id): id is string => typeof id === 'string'));
-        const enrollmentChanged = row.enrolledMachineId !== (fresh?.enrolledMachineId ?? null);
-        const observedMachines = enrollmentChanged ? await tx.machine.findMany({ where: { id: { in: [...machineIds] } },
-            select: { id: true, managedResource: { select: { id: true, homeId: true } } } }) : [];
-        const enrollmentReferences = new Map(observedMachines.map(machine => [machine.id, serializeManagedMachineRef(machine)]));
-        const [beforeWakeProjection, currentWakeProjection] = await withManagedWakeAvailabilityInTx(tx,
-            [{ managedResource: row }, { managedResource: fresh }]);
-        const machineIdList = [...machineIds];
-        const [childrenByMachineId, audiencesByMachineId] = machineIdList.length > 0
-            ? await Promise.all([
-                readMachineDevcontainerChildrenInTx(tx, machineIdList),
-                readMachineAudienceAccountIdsForMachinesInTx(tx, machineIdList),
-            ])
-            : [new Map<string, DevcontainerChildProjectionV1 | null>(), new Map<string, string[]>()];
-        const children: Array<{ machineId: string; child: Awaited<ReturnType<typeof readMachineDevcontainerChildInTx>>;
-            managedMachineRef?: ReturnType<typeof serializeManagedMachineRef>;
-            managedInputRuntime: ReturnType<typeof serializeManagedInputRuntime>; accountIds: string[] }> = [];
-        for (const machineId of machineIds) {
-            const child = childrenByMachineId.get(machineId) ?? null;
-            const before = row.enrolledMachineId === machineId ? previous : null;
-            const beforeWake = serializeManagedInputRuntime({ id: machineId, ...beforeWakeProjection });
-            const managedInputRuntime = serializeManagedInputRuntime({ id: machineId, ...currentWakeProjection });
-            if (!enrollmentReferences.has(machineId) && pluginJsonValuesEqual(beforeWake, managedInputRuntime)
-                && managedDevcontainerChildProjectionsEqualV1(before ?? undefined, child ?? undefined)) continue;
-            children.push({ machineId, child, managedInputRuntime, ...(enrollmentReferences.has(machineId) ? { managedMachineRef: enrollmentReferences.get(machineId) } : {}),
-                accountIds: audiencesByMachineId.get(machineId) ?? [] });
+export function invalidateManagedMachineInTx(tx: Tx, row: StoredManagedMachine): Promise<void> {
+    return invalidateManagedMachinesInTx(tx, [row]);
+}
+
+export async function invalidateManagedMachinesInTx(tx: Tx, rows: readonly StoredManagedMachine[]): Promise<void> {
+    if (rows.length === 0) return;
+    const rowIds = rows.map(row => row.id);
+    const { changes } = await fenceManagedMachinePublicationInTx(tx, async () => {
+        const freshById = new Map<string, StoredManagedMachine>();
+        for (const ids of portableQueryChunks({ values: rowIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            for (const row of await tx.managedMachine.findMany({ where: { id: { in: [...ids] } } })) freshById.set(row.id, row);
         }
-        return { accountIds: [...resourceAccountIds, ...children.flatMap(child => child.accountIds)], controllerAccountIds, resourceAccountIds,
-            controllerReplaced: fresh !== null && fresh.controllerMachineId !== row.controllerMachineId, children };
+        const pairs = rows.map(row => {
+            const fresh = freshById.get(row.id) ?? null;
+            const enrollmentChanged = row.enrolledMachineId !== (fresh?.enrolledMachineId ?? null);
+            const childIds = [...new Set([row.enrolledMachineId, fresh?.enrolledMachineId]
+                .filter((id): id is string => id != null))];
+            return { row, fresh, enrollmentChanged, childIds };
+        });
+        const childMachineIds = [...new Set(pairs.flatMap(pair => pair.childIds))];
+        const changedEnrollmentIds = [...new Set(pairs.flatMap(pair => pair.enrollmentChanged ? pair.childIds : []))];
+        const references = new Map<string, ReturnType<typeof serializeManagedMachineRef>>();
+        for (const ids of portableQueryChunks({ values: changedEnrollmentIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const machines = await tx.machine.findMany({ where: { id: { in: [...ids] } },
+                select: { id: true, managedResource: { select: { id: true, homeId: true } } } });
+            for (const machine of machines) references.set(machine.id, serializeManagedMachineRef(machine));
+        }
+        const { audiences, access } = await readManagedPolicyPublicationFactsInTx(tx, rows, childMachineIds);
+        const childrenByMachineId = await readMachineDevcontainerChildrenInTx(tx, childMachineIds);
+        const wakeProjections = await withManagedWakeAvailabilityInTx(tx, pairs.flatMap(({ row, fresh }) =>
+            [{ managedResource: row }, { managedResource: fresh }]));
+        const changes = pairs.map(({ row, fresh, enrollmentChanged, childIds }, index) => {
+            const { controllerAccountIds, resourceAccountIds } = projectManagedPolicyPublicationAudience(
+                row, fresh ? fresh.admittedInput : row.admittedInput, audiences, access);
+            const previous = readStoredManagedDevcontainerChild(row);
+            const beforeWakeProjection = wakeProjections[2 * index];
+            const currentWakeProjection = wakeProjections[2 * index + 1];
+            const children = childIds.flatMap(machineId => {
+                const child = childrenByMachineId.get(machineId) ?? null;
+                const before = row.enrolledMachineId === machineId ? previous : null;
+                const beforeWake = serializeManagedInputRuntime({ id: machineId, ...beforeWakeProjection });
+                const managedInputRuntime = serializeManagedInputRuntime({ id: machineId, ...currentWakeProjection });
+                const managedMachineRef = enrollmentChanged ? references.get(machineId) : undefined;
+                if (managedMachineRef === undefined
+                    && pluginJsonValuesEqual(beforeWake, managedInputRuntime)
+                    && managedDevcontainerChildProjectionsEqualV1(before ?? undefined, child ?? undefined)) return [];
+                return [{ machineId, child, managedInputRuntime, managedMachineRef, accountIds: audiences.get(machineId) ?? [] }];
+            });
+            return { row, controllerAccountIds, resourceAccountIds,
+                controllerReplaced: fresh !== null && fresh.controllerMachineId !== row.controllerMachineId, children };
+        });
+        return { changes, accountIds: [...new Set(changes.flatMap(change =>
+            [...change.resourceAccountIds, ...change.children.flatMap(child => child.accountIds)]))] };
     });
-    await publishManagedMachinePolicyChangeInTx(tx, row, resourceAccountIds);
-    // Old/new controller publications coalesce at the same Account-row key.
-    // Retain the former controller's retirement wake under its own Machine key.
-    if (controllerReplaced && row.controllerMachineId) await markAccountsChanged(tx, {
-        accountIds: controllerAccountIds, kind: 'machine', entityId: row.controllerMachineId,
-    });
-    for (const { machineId, child, managedMachineRef, managedInputRuntime, accountIds: childAccountIds } of children) {
-        const cursors = await markAccountsChanged(tx, { accountIds: childAccountIds, kind: 'machine', entityId: machineId });
-        const recipientAccess = child
-            ? await resolveMachineAccessForActorsInTx(tx, { machineId, actorAccountIds: cursors.map(publication => publication.accountId) })
-            : null;
-        for (const publication of cursors) {
-            const { accountId } = publication;
-            const access = recipientAccess?.get(accountId);
-            const devcontainerChild = access?.accessState === 'ready' ? child : null;
-            afterTx(tx, () => eventRouter.emitUpdate({ userId: accountId,
-                payload: buildUpdateMachineUpdate(machineId, publication.resolveCursor(), randomKeyNaked(12), undefined, undefined, {
-                    devcontainerChild, managedInputRuntime, ...(managedMachineRef !== undefined ? { managedMachineRef } : {}),
-                }),
-                recipientFilter: { type: 'machine-scoped-only', machineId } }));
+    for (const { row, controllerAccountIds, resourceAccountIds, controllerReplaced, children } of changes) {
+        await publishManagedMachinePolicyChangeInTx(tx, row, resourceAccountIds);
+        // Old/new controller publications coalesce at the same Account-row key.
+        // Retain the former controller's retirement wake under its own Machine key.
+        if (controllerReplaced && row.controllerMachineId) await markAccountsChanged(tx, {
+            accountIds: controllerAccountIds, kind: 'machine', entityId: row.controllerMachineId,
+        });
+        for (const { machineId, child, managedMachineRef, managedInputRuntime, accountIds: childAccountIds } of children) {
+            const cursors = await markAccountsChanged(tx, { accountIds: childAccountIds, kind: 'machine', entityId: machineId });
+            const recipientAccess = child
+                ? await resolveMachineAccessForActorsInTx(tx, { machineId, actorAccountIds: cursors.map(publication => publication.accountId) })
+                : null;
+            for (const publication of cursors) {
+                const { accountId } = publication;
+                const access = recipientAccess?.get(accountId);
+                const devcontainerChild = access?.accessState === 'ready' ? child : null;
+                afterTx(tx, () => eventRouter.emitUpdate({ userId: accountId,
+                    payload: buildUpdateMachineUpdate(machineId, publication.resolveCursor(), randomKeyNaked(12), undefined, undefined, {
+                        devcontainerChild, managedInputRuntime, ...(managedMachineRef !== undefined ? { managedMachineRef } : {}),
+                    }),
+                    recipientFilter: { type: 'machine-scoped-only', machineId } }));
+            }
         }
     }
 }

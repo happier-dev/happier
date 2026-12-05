@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { readManagedCreationBirthInTx } from './managedCreationBirth';
 import { isSessionSpawnNewActionIdV1, getManagedBoundSetupReportActionIdsV1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -295,25 +296,33 @@ export function registerManagedMachineRoutes(app: Fastify): void {
             const presetAcquisitions = wakeRead.presetAcquisitions;
             const installedController = { controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId };
             const nativeCredentials = request.body.includeNativeCredentialBindings;
-            const accountAccess = nativeCredentials ? undefined : selectedIds
-                ? await resolveSignedManagedAccountExecutorInTx(tx, current, { custodianAccountId: request.userId })
-                    ? { controllerMachineId: null } : undefined
-                : { controllerMachineId: null, id: { in: targets.filter(target => !target.controller).map(target => target.managedId) } };
-            const readRows = (ids?: readonly string[]) => tx.managedMachine.findMany({ where: { homeId, custodianAccountId: request.userId,
-                // Exact observers need the terminal allocation fact to end a placed Session.
-                // Only the fleet census selects outstanding reconciliation work.
-                ...(ids ? { id: { in: [...ids] } } : { archivedAt: null,
-                    OR: [{ allocation: 'bound', creationState: 'active' },
+            const accountAccess = !nativeCredentials && selectedIds
+                && await resolveSignedManagedAccountExecutorInTx(tx, current, { custodianAccountId: request.userId });
+            const controllerless = { controllerMachineId: null } as const;
+            const guestStop = { ...controllerless, enrolledMachineId: controller.machineId,
+                retention: jsonPathEquals(['effect'], 'stop') };
+            const placement = nativeCredentials ? installedController
+                : { OR: [installedController, guestStop, ...(accountAccess ? [controllerless] : [])] };
+            const readRows = (placement: Prisma.ManagedMachineWhereInput, ids?: readonly string[]) =>
+                tx.managedMachine.findMany({ where: { homeId, custodianAccountId: request.userId,
+                    // Exact observers need the terminal allocation fact to end a placed Session.
+                    // Only the fleet census selects outstanding reconciliation work.
+                    ...(selectedIds ? {} : { archivedAt: null, OR: [{ allocation: 'bound', creationState: 'active' },
                         { allocation: { in: ['bound', 'may-exist'] }, creationState: 'canceled', desired: 'delete', desiredWhen: 'now' }] }),
-                // Account execution and guest Stop do not place native credential delivery.
-                ...(nativeCredentials ? installedController : { AND: [{ OR: [installedController,
-                    ...(accountAccess ? [accountAccess] : []),
-                    { controllerMachineId: null, enrolledMachineId: controller.machineId,
-                        retention: jsonPathEquals(['effect'], 'stop') }] }] }) } });
-            // Reserve the Home, custody, controller, JSON filter and pagination binds.
+                    ...(ids ? { id: { in: [...ids] } } : {}), AND: [placement] } });
+            // Reserve the Home, custody, placement, JSON and policy filter and pagination binds.
             const rows = selectedIds
-                ? (await Promise.all(portableQueryChunks({ values: selectedIds, bindingsPerValue: 1, fixedBindings: 10 }).map(readRows))).flat()
-                : await readRows();
+                ? (await Promise.all(portableQueryChunks({ values: selectedIds, bindingsPerValue: 1, fixedBindings: 10 })
+                    .map(ids => readRows(placement, ids)))).flat()
+                : await readRows(placement);
+            if (!selectedIds && !nativeCredentials) {
+                const included = new Set(rows.map(row => row.id));
+                const wakeIds = [...new Set(targets.filter(target => !target.controller && !included.has(target.managedId))
+                    .map(target => target.managedId))];
+                for (const ids of portableQueryChunks({ values: wakeIds, bindingsPerValue: 1, fixedBindings: 10 })) {
+                    rows.push(...await readRows(controllerless, ids));
+                }
+            }
             const retentionContinuations = rows.flatMap(row => {
                 const admitted = readManagedAdmissionState(row.admittedInput);
                 return admitted.currentAdmission?.kind === 'policy'

@@ -32,6 +32,7 @@ import { machineInstallationPublicKeysEqual, type VerifiedMachineInstallationIde
 import { readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
 import { admitRegisteredPersistentMachineInTx } from "@/app/plans/accountPlanEntitlement";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
+import { readInstallationReplacementPublicationAccountIdsInTx, resolveMachineContentPublicKeyFingerprintForStorage } from "./installationIdentityUpdate";
 
 function copyToArrayBufferBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
     const copy = new Uint8Array(bytes.byteLength);
@@ -68,14 +69,6 @@ export class MachineRegistrationLimitError extends Error {
     }
 }
 
-/** Normalize persistence only; callers must verify the complete signed proof first. */
-export function resolveMachineContentPublicKeyFingerprintForStorage(params: Readonly<{
-    dataEncryptionKey: string | Uint8Array | null | undefined;
-    contentPublicKeyFingerprint: string | null;
-}>): string | null {
-    return isPlainMachineDataKeyMarker(params.dataEncryptionKey) ? null : params.contentPublicKeyFingerprint;
-}
-
 /** A peer key transition cannot make a legacy mutation return a plain carrier. */
 export function recheckMachineStoredContentMutationAdmissionInTx(tx: Tx, input: Readonly<{
     accountId: string; machineId: string; supportsCurrentStoredContentProtocol: boolean;
@@ -107,9 +100,13 @@ export async function acquireMachineRegistrationAccountsInTx(tx: Tx, input: Read
             select: { id: true } })
         : null;
     const replacementControllers = replacesMachine ? [replacesMachine.id] : [];
+    const installationAccounts = intent === 'exclusive' && input.installationIdentity
+        ? await readInstallationReplacementPublicationAccountIdsInTx(tx, { accountId: input.accountId,
+            machineId: input.machineId, installationId: input.installationIdentity.installationId }) : [];
+    const registrationAccounts = [input.accountId, ...installationAccounts];
     if (managedEnrollment) {
         await acquireManagedMachinePublicationAccountsInTx(tx, managedEnrollment,
-            { intent, additionalAccountIds: [input.accountId], additionalMachineIds: [input.machineId],
+            { intent, additionalAccountIds: registrationAccounts, additionalMachineIds: [input.machineId],
                 readAdditionalAccountIdsInTx: (client, row) => {
                     const previousId = readManagedAdmissionState(row.admittedInput).replacementEnrollment?.machineId;
                     return readManagedWakeControllerPublicationAccountIdsInTx(client,
@@ -118,7 +115,7 @@ export async function acquireMachineRegistrationAccountsInTx(tx: Tx, input: Read
             });
     } else {
         const guestAccountIds = await readManagedWakeControllerPublicationAccountIdsInTx(tx, replacementControllers);
-        await acquireAccountChangePublicationLocksInTx(tx, [input.accountId, ...guestAccountIds], { includeSingleAccount: true, intent });
+        await acquireAccountChangePublicationLocksInTx(tx, [...registrationAccounts, ...guestAccountIds], { includeSingleAccount: true, intent });
     }
     return declarationBodies;
 }

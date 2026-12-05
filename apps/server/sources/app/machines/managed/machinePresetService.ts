@@ -290,8 +290,12 @@ export async function rewriteMachinePresetContentInTx(tx: Tx, input: Readonly<{
     return { kind: 'saved', revision: row.revision + 1 };
 }
 
+export function readStoredPresetPublicationAudienceInTx(tx: Tx, row: Pick<StoredPreset, 'teamId' | 'custodianAccountId'>) {
+    return readMachinePresetPublicationAudienceInTx(tx, ownerOf(row));
+}
+
 export async function invalidatePresetInTx(tx: Tx, row: Pick<StoredPreset, 'teamId' | 'custodianAccountId'>): Promise<void> {
-    const accountIds = await readMachinePresetPublicationAudienceInTx(tx, ownerOf(row));
+    const accountIds = await readStoredPresetPublicationAudienceInTx(tx, row);
     await markAccountsChanged(tx, { accountIds, entityId: MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
 }
 

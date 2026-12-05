@@ -10,11 +10,13 @@ import tweetnacl from 'tweetnacl';
 import { decodeBase64 } from 'privacy-kit';
 import { readCurrentSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
-import { markAccountChanged } from '@/app/changes/markAccountChanged';
+import { acquireAccountChangePublicationLocksInTx, markAccountChanged } from '@/app/changes/markAccountChanged';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { enqueuePendingMessageByAuthenticatedMachine } from '@/app/session/pending/pendingMessageService';
 import { createCreatorFixture } from './managedCreatorAccess.testkit';
 import { registerManagedMachineRoutes } from './managedRoutes';
+import { updateMachineInstallationIdentityInTx } from '../installationIdentityUpdate';
+import { acquireMachineRegistrationAccountsInTx } from '../machineMutations';
 
 beforeAll(async () => {
     if (!process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
@@ -25,6 +27,115 @@ beforeAll(async () => {
     vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
     initDbPostgres();
     await db.$connect();
+});
+
+it('rebinds a controller with one managed set write and one snapshot per publication phase', async () => {
+    const { homeId, custodian, creator, stranger, controller, row, create } = await createCreatorFixture();
+    const rows = [row, await create(creator.id), await create(stranger.id)];
+    const oldKeys = tweetnacl.sign.keyPair();
+    const newKeys = tweetnacl.sign.keyPair();
+    await db.machine.update({ where: { id: controller.id }, data: { installationPublicKey: new Uint8Array(oldKeys.publicKey) } });
+    const data = { installationId: randomUUID(), installationPublicKey: new Uint8Array(newKeys.publicKey) };
+    let snapshotReads = 0;
+    const { statements } = await measurePostgresCreate(() => inTx(async tx => {
+        await acquireAccountChangePublicationLocksInTx(tx, [custodian.id, creator.id, stranger.id]);
+        return updateMachineInstallationIdentityInTx(tx, controller, data);
+    }), (query, params) => {
+        if (query.startsWith('SELECT') && query.includes('FROM "public"."ManagedMachine"')
+            && query.includes('"id"') && rows.some(item => params.includes(item.id))) snapshotReads++;
+    });
+    const writes = statements.filter(sql => /^UPDATE (?:"public"\.)?"ManagedMachine"/u.test(sql));
+    expect.soft(writes).toHaveLength(1);
+    expect.soft(snapshotReads).toBe(3);
+    const rebound = await db.managedMachine.findMany({ where: { id: { in: rows.map(item => item.id) } } });
+    expect(rebound.map(item => item.controllerInstallationId)).toEqual(rows.map(() => data.installationId));
+    const changes = await db.accountChange.findMany({ where: { entityId: { in: rows.map(item => item.id) } } });
+    for (const [index, item] of rows.entries()) {
+        expect(new Set(changes.filter(change => change.entityId === item.id).map(change => change.accountId)))
+            .toEqual(new Set([custodian.id, index === 2 ? stranger.id : creator.id]));
+    }
+    await withAuthenticatedTestApp(registerManagedMachineRoutes, async app => {
+        const read = (installationId: string, privateKey: Uint8Array) => {
+            const binding = { machineId: controller.id, installationId };
+            return app.inject({ method: 'POST', url: '/v1/machines/managed/controller/policies',
+                headers: { 'x-test-user-id': custodian.id }, payload: { homeId, controller: binding, managedId: row.id,
+                    proof: createManagedPolicyCensusProofV1({ homeId, controller: binding, custodianAccountId: custodian.id, privateKey }) } });
+        };
+        expect((await read(controller.installationId!, oldKeys.secretKey)).statusCode).toBe(409);
+        const current = await read(data.installationId, newKeys.secretKey);
+        expect(current.statusCode, current.body).toBe(200);
+        expect(ManagedPolicyCensusOutputV1Schema.parse(current.json()).machines[0]?.controller?.installationId).toBe(data.installationId);
+    });
+    const registration = { installationId: randomUUID(), installationPublicKey: data.installationPublicKey,
+        contentPublicKeyFingerprint: null, replacesMachineId: null };
+    await inTx(async tx => {
+        await acquireMachineRegistrationAccountsInTx(tx, {
+            accountId: custodian.id, machineId: controller.id, installationIdentity: registration,
+        });
+        const current = await tx.machine.findUniqueOrThrow({ where: { id: controller.id } });
+        await updateMachineInstallationIdentityInTx(tx, current, { installationId: registration.installationId });
+    });
+    expect(await db.managedMachine.count({ where: { id: { in: rows.map(item => item.id) },
+        controllerInstallationId: registration.installationId } })).toBe(rows.length);
+});
+
+it('bounds controllerless census binds while retaining every distinct allocation and duplicate wake origin', async () => {
+    const { homeId, custodian, controller, row, launch } = await createCreatorFixture();
+    const keys = tweetnacl.sign.keyPair();
+    await db.machine.update({ where: { id: controller.id }, data: { installationPublicKey: new Uint8Array(keys.publicKey) } });
+    const binding = { machineId: controller.id, installationId: controller.installationId! };
+    const proof = createManagedPolicyCensusProofV1({ homeId, controller: binding, custodianAccountId: custodian.id, privateKey: keys.secretKey });
+    const guests = Array.from({ length: 1_000 }, () => ({ id: randomUUID(), accountId: custodian.id,
+        installationId: randomUUID(), metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) }));
+    await db.machine.createMany({ data: guests });
+    const managed = guests.map(guest => ({ id: randomUUID(), homeId, custodianAccountId: custodian.id,
+        enrolledMachineId: guest.id, admittedActionRequestId: randomUUID(), admittedInput: {}, launch,
+        allocation: 'bound' as const, creationState: 'active' as const, wakeOnAcceptedMessage: true,
+        resource: { contributionRef: launch.provider, schemaVersion: 1, value: {} },
+        observation: { observedAt: 1, availability: 'present', power: 'stopped', storage: 'retained' },
+        retention: { kind: 'until-delete' } }));
+    await db.managedMachine.createMany({ data: managed });
+    const origin = await db.session.create({ data: { accountId: custodian.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+    const run = () => db.automationRun.create({ data: { accountId: custodian.id, state: 'queued',
+        originKind: 'direct', causeKind: null, originSessionId: origin.id, workflowAcceptedSnapshotEnvelope: '{}',
+        workflowCustodyState: 'pending', scheduledAt: new Date(), dueAt: new Date() } });
+    const [all, repeated] = await Promise.all([run(), run()]);
+    await db.automationRunAssignment.createMany({ data: [
+        ...guests.map(guest => ({ runId: all.id, machineId: guest.id })), { runId: repeated.id, machineId: guests[0].id },
+    ] });
+    await db.managedMachine.update({ where: { id: row.id }, data: { allocation: 'confirmed-absent', creationState: 'canceled' } });
+    const guestStop = await db.managedMachine.create({ data: { ...managed[0], id: randomUUID(), admittedActionRequestId: randomUUID(),
+        enrolledMachineId: controller.id, wakeOnAcceptedMessage: false, retention: { kind: 'unused', afterMs: 1_000, effect: 'stop' } } });
+    await db.managedMachine.create({ data: { ...managed[0], id: randomUUID(), admittedActionRequestId: randomUUID(),
+        homeId: `srv_${'b'.repeat(32)}`, enrolledMachineId: null } });
+    await db.managedMachine.create({ data: { ...managed[0], id: randomUUID(), admittedActionRequestId: randomUUID(),
+        controllerMachineId: guests[1].id, controllerInstallationId: guests[1].installationId, enrolledMachineId: null } });
+
+    await withAuthenticatedTestApp(registerManagedMachineRoutes, async app => {
+        const read = (managedId?: string) => app.inject({ method: 'POST', url: '/v1/machines/managed/controller/policies',
+            headers: { 'x-test-user-id': custodian.id }, payload: { homeId, controller: binding, proof, ...(managedId ? { managedId } : {}) } });
+        const binds: number[] = [];
+        let firstIdBindings = 0;
+        const { value } = await measurePostgresCreate(() => read(), (query, params) => {
+            if (query.includes('"ManagedMachine"') && managed.some(item => params.includes(item.id)) && query.includes('"archivedAt" IS NULL')) {
+                const values = JSON.parse(params) as unknown[];
+                binds.push(values.length);
+                firstIdBindings += values.filter(value => value === managed[0].id).length;
+            }
+        });
+        expect(value.statusCode, value.body).toBe(200);
+        const census = ManagedPolicyCensusOutputV1Schema.parse(value.json());
+        expect(census.machines.map(item => item.id).sort()).toEqual([...managed.map(item => item.id), guestStop.id].sort());
+        expect(census.targets).toHaveLength(1_001);
+        expect(census.targets.filter(target => target.managedId === managed[0].id)).toHaveLength(2);
+        expect(binds.length).toBeGreaterThan(0);
+        console.info('managed-census-bind-cost', { maximumBinds: Math.max(...binds), firstIdBindings });
+        expect.soft(Math.max(...binds)).toBeLessThanOrEqual(999);
+        expect(firstIdBindings).toBe(1);
+        const exact = await read(row.id);
+        expect(exact.statusCode, exact.body).toBe(200);
+        expect(ManagedPolicyCensusOutputV1Schema.parse(exact.json()).machines[0]?.allocation).toBe('confirmed-absent');
+    });
 });
 
 it('keeps exact controller context delivery work proportional to selected placements and preserves every Run revision', async () => {

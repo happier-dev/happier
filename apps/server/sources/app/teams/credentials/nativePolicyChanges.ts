@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { invalidateManagedMachineInTx, readManagedMachinePolicyPublicationAudienceInTx } from '@/app/machines/managed/managedRows';
+import { invalidateManagedMachinesInTx, readManagedMachinesPolicyPublicationAccountIdsInTx } from '@/app/machines/managed/managedRows';
 
 /** Capture the controller identities before FK cascade. Existing managed
  * publication delivers the wake after commit; reconnect reconstructs missed work. */
@@ -30,8 +30,7 @@ async function readNativePolicyMachinesInTx(tx: Tx, input: NativePolicyScope) {
 
 export async function readNativeCredentialPolicyPublicationAccountIdsInTx(tx: Tx, input: NativePolicyScope): Promise<string[]> {
     const machines = await readNativePolicyMachinesInTx(tx, input);
-    const audiences = await Promise.all(machines.map(machine => readManagedMachinePolicyPublicationAudienceInTx(tx, machine)));
-    return [...new Set(audiences.flatMap(audience => audience.resourceAccountIds))];
+    return readManagedMachinesPolicyPublicationAccountIdsInTx(tx, machines);
 }
 
 export async function publishNativeCredentialPolicyChangesInTx(tx: Tx, input: NativePolicyScope): Promise<void> {
@@ -41,7 +40,5 @@ export async function publishNativeCredentialPolicyChangesInTx(tx: Tx, input: Na
 /** Conditional deletes capture before cascade and publish only after their CAS wins. */
 export async function prepareNativeCredentialPolicyChangesInTx(tx: Tx, input: NativePolicyScope): Promise<() => Promise<void>> {
     const machines = await readNativePolicyMachinesInTx(tx, input);
-    return async () => {
-        for (const machine of machines) await invalidateManagedMachineInTx(tx, machine);
-    };
+    return () => invalidateManagedMachinesInTx(tx, machines);
 }
