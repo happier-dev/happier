@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { WORKSPACE_BUILD_MODE_ENV, resolveWorkspaceBuildMode } from '../../../scripts/workspaces/workspaceChildBuildEnv.mjs';
 import { prepareUiBrowserBundles } from './prepareUiBrowserBundles.mjs';
+import localeAssetPaths from './localeAssetPaths.cjs';
 
 import {
   ensureWorkspacePackagesBuiltForComponent as ensureWorkspacePackagesBuiltForComponentDefault,
@@ -61,7 +62,9 @@ async function waitForMetroPluginUiInventory({ metroServer, metroConfig, invento
   if (!pluginPaths) throw new Error(`Invalid source Plugin UI inventory: ${inventoryPath}`);
   const pluginAssets = new Set(pluginPaths);
   const sourceAssets = readSourceUiAssetsRecord(sourceAssetsRecordPath)?.assetPaths ?? [];
-  const paths = [...pluginPaths, ...sourceAssets];
+  // Locale assets resolve and transform from disk even without a Metro watcher.
+  const paths = [...pluginPaths, ...sourceAssets.filter(path =>
+    !localeAssetPaths.isLocaleBundlePath(metroConfig.projectRoot, path))];
   const roots = [metroConfig.projectRoot, ...metroServer.getWatchFolders()];
   const realRoots = (await Promise.all(roots.map(async root => {
     try { return await realpath(root); }

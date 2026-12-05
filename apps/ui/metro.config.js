@@ -1,6 +1,7 @@
 const path = require("node:path");
 const { createArtifactAssetResponse } = require('./scripts/metroArtifactAssetResponse.cjs');
 const fs = require("node:fs");
+const { resolveLocaleAsset } = require('./scripts/metroLocaleAssets.cjs');
 const { selectNativeBundleResponse } = require('./scripts/metroNativeBundleResponse.cjs');
 const { isIP } = require('node:net');
 const { createHash } = require('node:crypto');
@@ -1041,6 +1042,9 @@ const resolveAppRequest = (context, moduleName, platform) => {
 
   const bundledPluginUiArtifactAsset = resolveBundledPluginUiArtifactAsset(resolvedModuleName);
   if (bundledPluginUiArtifactAsset) return bundledPluginUiArtifactAsset;
+
+  const localeAsset = resolveLocaleAsset(config.projectRoot, context.originModulePath, resolvedModuleName);
+  if (localeAsset) return localeAsset;
 
   const internalWorkspaceRelativeSourceImport = resolveInternalWorkspaceRelativeSourceImportFromOrigin({
     originModulePath: context?.originModulePath,

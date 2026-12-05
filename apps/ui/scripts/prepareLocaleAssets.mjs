@@ -8,6 +8,8 @@ import { getStacksStorageRoot } from '../../stack/scripts/utils/paths/paths.mjs'
 import { withJsonOwnerFileLock } from '../../stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
 import { isPidAlive } from '../../stack/scripts/utils/proc/pids.mjs';
 import { SOURCE_UI_ASSET_OUTPUT_PATHS, SOURCE_UI_ASSET_RECORD_FILENAME } from './sourceUiAssetPaths.mjs';
+import localeAssetPaths from './localeAssetPaths.cjs';
+const { localeStorePath, isLocaleBundleName } = localeAssetPaths;
 
 async function writeChanged(path, contents) {
     if (await readFile(path, 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error; }) === contents) return;
@@ -35,7 +37,6 @@ async function writeChanged(path, contents) {
 const OWNERS = '.tmp.locale-preparations';
 const REFERENCES = '.tmp.locale-references';
 const HOST = hostname();
-const BUNDLE_NAME = /^[a-f0-9]{64}\.locale\.bundle$/u;
 const withLocaleStore = (directory, action) =>
     withJsonOwnerFileLock(action, { lockPath: join(directory, '.tmp.locale-retention.lock'), errorLabel: 'locale bundle store' });
 
@@ -55,7 +56,6 @@ async function readJsonFile(path) {
 }
 
 const ownerMarkerPath = directory => join(directory, OWNERS, `${process.pid}-${randomUUID()}.json`);
-const localeStorePath = uiPackageDir => resolve(uiPackageDir, '.expo/hstack/locales');
 
 /** A dev Metro reader retains the current and immediately previous locale map. */
 export async function openLocaleMapReader(uiPackageDir) {
@@ -101,7 +101,7 @@ const referencePath = (directory, recordPath) =>
     join(directory, REFERENCES, `${createHash('sha256').update(recordPath).digest('hex').slice(0, 32)}.json`);
 
 const namesIn = (directory, assetPaths) => (assetPaths ?? [])
-    .filter(assetPath => dirname(resolve(assetPath)) === resolve(directory) && BUNDLE_NAME.test(basename(assetPath)))
+    .filter(assetPath => dirname(resolve(assetPath)) === resolve(directory) && isLocaleBundleName(basename(assetPath)))
     .map(assetPath => basename(assetPath));
 
 async function writeReference(directory, recordPath, names) {
@@ -114,7 +114,7 @@ async function writeReference(directory, recordPath, names) {
  * preparation under any storage root or HOME keeps them while the record exists.
  * Like retirement, a failure is reported and never fails the record's writer. */
 export async function registerLocaleReferences(recordPath, assetPaths) {
-    const stores = new Set(assetPaths.filter(path => BUNDLE_NAME.test(basename(path))).map(path => dirname(resolve(path))));
+    const stores = new Set(assetPaths.filter(path => isLocaleBundleName(basename(path))).map(path => dirname(resolve(path))));
     for (const directory of stores) {
         await withLocaleStore(directory, () => writeReference(directory, resolve(recordPath), namesIn(directory, assetPaths)))
             .catch(error => console.error(`[source-ui] phase=locale-reference status=failed reason=${error.code ?? error.message}`));
@@ -230,7 +230,7 @@ export async function publishLocaleMap({ uiPackageDir, directory = localeStorePa
                 for (const path of owner.paths) retained.add(basename(path));
             }
             for (const entry of await entries(directory)) {
-                if (!entry.isFile() || !BUNDLE_NAME.test(entry.name) || retained.has(entry.name)) continue;
+                if (!entry.isFile() || !isLocaleBundleName(entry.name) || retained.has(entry.name)) continue;
                 await unlink(join(directory, entry.name)).catch(error => { if (error.code !== 'ENOENT') throw error; });
             }
         } catch (error) {
@@ -259,7 +259,8 @@ async function compileLocaleAssets({ uiPackageDir,
     const languagePath = resolve(uiPackageDir, 'sources/text/_all.ts');
     const { SUPPORTED_LANGUAGE_CODES } = await import(pathToFileURL(languagePath).href);
     const sourceOptions = await sourcePluginUiBuildOptions({ repoRoot });
-    const inputPaths = new Set([fileURLToPath(import.meta.url), fileURLToPath(new URL('./sourceUiAssetPaths.mjs', import.meta.url)), languagePath]);
+    const inputPaths = new Set([fileURLToPath(import.meta.url), fileURLToPath(new URL('./sourceUiAssetPaths.mjs', import.meta.url)),
+        fileURLToPath(new URL('./localeAssetPaths.cjs', import.meta.url)), languagePath]);
     const assets = [];
     const assetPaths = [];
     for (const language of SUPPORTED_LANGUAGE_CODES.filter(language => language !== 'en')) {

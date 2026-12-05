@@ -1,5 +1,6 @@
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
+const { consumeLocaleAssetsFromDisk } = require('./metroLocaleAssets.cjs');
 
 const owner = () => import(pathToFileURL(path.join(__dirname, '../../stack/scripts/utils/proc/dependency_refresh.mjs')).href);
 const consumeDependencies = async (projectRoot, signal, consume, { waitForPublication = false } = {}) => {
@@ -14,6 +15,7 @@ exports.processMetroDependencyChanges = (projectRoot, processChanges, signal) =>
 // Keep the watcher and status endpoint live while package consumers share the
 // installer's existing reader/writer boundary.
 exports.protectMetroDependencyConsumption = (metroServer, projectRoot) => {
+  consumeLocaleAssetsFromDisk(metroServer.getBundler().getBundler(), projectRoot);
   const controller = new AbortController();
   let localeReader;
   const deltaBundler = metroServer.getBundler().getDeltaBundler();

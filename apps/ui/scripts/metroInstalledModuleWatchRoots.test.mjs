@@ -315,3 +315,62 @@ for (const source of ['checkout generation', 'pinned revision tree']) test(`a ca
     } finally { await server.end(); }
   } finally { rmSync(fixture, { recursive: true, force: true }); }
 });
+
+test('non-watching Metro bundles a locale published after its initial crawl', async () => {
+  const fixture = realpathSync(mkdtempSync(path.join(tmpdir(), 'metro-locale-late-')));
+  const configPath = path.join(uiRoot, 'metro.config.js');
+  const previousCi = process.env.CI;
+  let server;
+  try {
+    process.env.CI = '1';
+    const ui = path.join(fixture, 'apps/ui');
+    const locales = path.join(ui, '.expo/hstack/locales');
+    const text = path.join(ui, 'sources/text');
+    mkdirSync(locales, { recursive: true });
+    mkdirSync(text, { recursive: true });
+    const before = path.join(locales, `${'a'.repeat(64)}.locale.bundle`);
+    const after = path.join(locales, `${'b'.repeat(64)}.locale.bundle`);
+    writeFileSync(before, 'module.exports = { greeting: "before" };');
+    const map = path.join(text, 'localeAssets.generated.js');
+    const mapSource = asset => `module.exports = require(${JSON.stringify(path.relative(text, asset).replaceAll('\\', '/'))});`;
+    writeFileSync(map, mapSource(before));
+    const control = path.join(ui, 'control.js');
+    writeFileSync(control, `module.exports = require(${JSON.stringify(`./.expo/hstack/locales/${path.basename(before)}`)});`);
+    const entry = path.join(ui, 'entry.js');
+    writeFileSync(entry, 'module.exports = require("./sources/text/localeAssets.generated.js");');
+    const registry = path.join(ui, 'registry.js');
+    writeFileSync(registry, 'exports.registerAsset = asset => asset;');
+    delete require.cache[require.resolve(configPath)];
+    const config = require(configPath);
+    config.projectRoot = ui;
+    config.watchFolders = [ui, path.dirname(require.resolve('metro-runtime/package.json'))];
+    config.resolver.useWatchman = false;
+    config.cacheStores = [];
+    config.fileMapCacheDirectory = path.join(fixture, 'filemap');
+    mkdirSync(config.fileMapCacheDirectory);
+    config.maxWorkers = 1;
+    config.reporter = { update() {} };
+    config.transformer = { ...config.transformer, assetRegistryPath: registry, assetPlugins: [] };
+    config.serializer = { ...config.serializer, getModulesRunBeforeMainModule: () => [], getPolyfills: () => [] };
+    const { default: Server } = require('metro/private/Server');
+    server = new Server(config, { watch: false });
+    config.server.enhanceMiddleware(server.processRequest, server);
+    const build = entryFile => server.build({ ...Server.DEFAULT_BUNDLE_OPTIONS,
+      entryFile, platform: 'web', dev: false, minify: false, lazy: false });
+    await build(control);
+    // Another real source preparer can publish while CI Metro has no watcher.
+    writeFileSync(after, 'module.exports = { greeting: "after" };');
+    writeFileSync(map, mapSource(after));
+    const graph = await server.getBundler().getBundler().getDependencyGraph();
+    assert.equal(graph.doesFileExist(after), false, 'the CI crawl does not contain the new bundle');
+    const result = await build(entry);
+    assert.match(result.code, new RegExp(path.basename(after).replaceAll('.', '\\.')));
+    assert.doesNotMatch(result.code, new RegExp(path.basename(before).replaceAll('.', '\\.')));
+  } finally {
+    await server?.end();
+    if (previousCi === undefined) delete process.env.CI;
+    else process.env.CI = previousCi;
+    delete require.cache[require.resolve(configPath)];
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});

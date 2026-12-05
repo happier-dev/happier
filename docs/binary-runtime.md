@@ -1529,7 +1529,11 @@ and indexed extensions before waiting for Metro's file map. An
 unindexable candidate reports `plugin_ui_inventory_unindexable` with its inventory
 and asset path, preserves the serving inventory and releases the refresh queue
 for subsequent source edits. An admitted candidate waits on Metro's existing
-file-map change events until every asset is indexed before atomic publication.
+file-map change events until every crawl-dependent asset is indexed before atomic publication.
+In current 0.3 development, locale bundles consume the canonical locale store
+directly for resolution and transformation, including Metro's transform hash.
+They do not wait for the file map: CI Metro has no watcher, and another source
+preparation can publish a new locale map after its initial crawl.
 Bundle and artifact-asset requests consume the admitted last-green inventory
 while a background refresh runs; they do not wait for that refresh queue.
 Plugin compilation runs only for changes in its compiler, declaration or artifact

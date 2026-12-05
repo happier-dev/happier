@@ -2243,8 +2243,12 @@ locale, including formatter functions, and retains its cache and explicit retry
 behavior. Native translation loading keeps its synchronous adapter.
 The source UI preparation child builds both asset inventories for the live or
 captured UI project. Its existing Metro watcher refreshes changed inputs through
-one queue, reuses unchanged producer inputs, and publishes source references only
-after Metro indexes their asset files. The locale publisher keeps outgoing bundle
+one queue and reuses unchanged producer inputs. Grammar and Plugin UI references
+publish after Metro indexes their asset files. In current 0.3 development, locale
+assets resolve from their canonical store on disk and pass their bytes to Metro's
+transformer, including its cache hash. A non-watching CI Metro can therefore
+consume a map another preparation publishes after its initial crawl.
+The locale publisher keeps outgoing bundle
 references for each running Metro that can still serve them. Retirement reclaims
 a bundle on a later publication once Metro readers, the current map, and source
 asset records and preparations have released it. Startup admission requires the
