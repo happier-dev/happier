@@ -1101,6 +1101,16 @@ const deploymentPlatformLinkTranslations = {
     hostReviewShort: '查看设置',
     hostUnchecked: "无法检查这台机器能否托管部署",
     hostUncheckedBody: ({ machine }) => `“检查设置”会打开 ${machine} 的设置，Happier 会在那里检查它能否构建和运行应用。`,
+    homeToken: '令牌',
+    homeTokenChoose: '选择令牌',
+    homeTokenNew: '新建令牌…',
+    homeTokenNewTitle: ({ platform }) => `新的 ${platform} 令牌`,
+    homeTokenPlaceholder: ({ platform }) => `粘贴 ${platform} API 令牌`,
+    homeTokenName: ({ platform }) => `${platform} 部署令牌`,
+    homeTokenSave: '保存令牌',
+    homeTokenSaveFailed: '无法保存此令牌',
+    homeTokensFailed: '无法读取已保存的令牌',
+    onPlatformBodyHome: '先选择令牌，再选择一个已存在的项目。',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "zh-Hans">;
 

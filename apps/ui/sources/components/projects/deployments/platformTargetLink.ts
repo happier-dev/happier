@@ -15,6 +15,7 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect
 import type { ConnectedAccountActionFormSelectionV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import type { AgentConnectedAccountPurposeTeamResourceDefault } from '@happier-dev/protocol/account/settings/connected-services';
 import type { DeploymentTargetCredentialPrincipalV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+import type { DeploymentTargetHostedCheckInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import type { DeploymentTargetCheckResultV1, DeploymentTargetLinkCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploySuggestionCatalogV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
@@ -226,7 +227,13 @@ export function platformTargetCredentialRef(
     : { teamId: teamResource.teamId, selection: teamResource.selection };
 }
 
-/** The options resolver and Inspect share this draft; saved Environments include their revision. */
+/** The person's consented saved token the Home uses for a machine-free platform target, pinned to its revision. */
+export type DeploymentHostedCredentialPin = DeploymentTargetHostedCheckInputV1['hostedCredential'];
+
+/**
+ * The options resolver and Inspect share this draft; saved Environments include their revision. On the Home (no
+ * controller Machine) the person's consented saved token is the credential, so the draft names it and no connection.
+ */
 export function buildPlatformTargetDraft(
   input: Readonly<{
     target: Pick<DeploymentPlatformTarget, 'pluginId' | 'inspectLocalId' | 'purpose'> & Partial<Pick<DeploymentPlatformTarget, 'fields'>>;
@@ -235,6 +242,7 @@ export function buildPlatformTargetDraft(
     environment: Readonly<{ id?: string; revision?: number }>;
     account?: QualifiedConnectedAccountRef | null;
     teamResource?: AgentConnectedAccountPurposeTeamResourceDefault | null;
+    hostedCredential?: DeploymentHostedCredentialPin | null;
     repository: ScmHostingRepositoryIdentityV1 | null;
     values: Readonly<Record<string, unknown>>;
     sourceMethod?: DeploymentSourceMethodV1;
@@ -247,8 +255,11 @@ export function buildPlatformTargetDraft(
     },
     purpose: input.target.purpose,
   };
-  const credentialRef = platformTargetCredentialRef(input.account ?? null, input.teamResource ?? null);
-  const credentialPrincipal: DeploymentTargetCredentialPrincipalV1 = input.teamResource
+  const hostedCredential = input.hostedCredential ?? null;
+  const credentialRef = hostedCredential ? null : platformTargetCredentialRef(input.account ?? null, input.teamResource ?? null);
+  const credentialPrincipal: DeploymentTargetCredentialPrincipalV1 = hostedCredential
+    ? { kind: 'account', accountId: input.ownerAccountId, purpose, target: { kind: 'hosted', hostedCredential } }
+    : input.teamResource
     ? {
         kind: 'team',
         teamId: input.teamResource.teamId,
@@ -266,7 +277,7 @@ export function buildPlatformTargetDraft(
     serverId: input.serverId,
     ...(input.environment.id ? { environmentId: input.environment.id } : {}),
     ...(input.environment.revision !== undefined ? { expectedRevision: input.environment.revision } : {}),
-    credentialRef,
+    ...(hostedCredential ? {} : { credentialRef }),
     credentialPrincipal,
     ...(input.repository ? { repository: input.repository } : {}),
     ...seedPlatformTargetDraftValues(input.target.fields, input.values, input.repository),
@@ -323,6 +334,15 @@ export function readPreparedPlatformSourceMethod(prepared: PreparedPlatformTarge
   const method = prepared.kind === 'existing' ? prepared.provider.sourceMethod
     : prepared.providerCreate.sourceMethod;
   return method === 'gitIntegration' || method === 'upload' ? method : undefined;
+}
+
+/**
+ * The consented saved token a prepared platform resource was checked with on the Home, when it was. The checked
+ * provider content is the one owner of that fact: Link, Deploy and Setup read it here instead of carrying a copy.
+ */
+export function readPreparedPlatformHostedCredential(prepared: PreparedPlatformTargetLink | null): DeploymentHostedCredentialPin | null {
+  const principal = prepared?.kind === 'existing' ? prepared.provider.credentialPrincipal : null;
+  return principal?.kind === 'account' && principal.target.kind === 'hosted' ? principal.target.hostedCredential : null;
 }
 
 /** The connected account a prepared platform draft acts through, when it names one Account-held account. */
@@ -417,6 +437,11 @@ export function platformTargetAssociation(target: Pick<DeploymentPlatformTarget,
   };
 }
 
+/**
+ * Link spends exactly the checked provider content. A resource checked on the Home (a hosted credential principal)
+ * links as that disclosed plain content, which the Home stores for its machine-free Environment; any other is authored
+ * by its Machine's host Action.
+ */
 export function buildPlatformTargetLinkInput(
   input: Readonly<{
     target: Pick<DeploymentPlatformTarget, 'targetId' | 'pluginId' | 'targetKind'>;
@@ -426,6 +451,7 @@ export function buildPlatformTargetLinkInput(
     role?: 'runtime' | 'data';
   }>,
 ) {
+  const hosted = readPreparedPlatformHostedCredential({ kind: 'existing', provider: input.provider, reviewNotice: null }) !== null;
   return {
     environmentId: input.environment.id,
     expectedRevision: input.environment.revision,
@@ -434,7 +460,7 @@ export function buildPlatformTargetLinkInput(
     role: input.role ?? 'runtime',
     ...platformTargetAssociation(input.target),
     machines: [],
-    provider: input.provider,
+    ...(hosted ? { hostedProvider: { t: 'plain' as const, v: input.provider } } : { provider: input.provider }),
   };
 }
 

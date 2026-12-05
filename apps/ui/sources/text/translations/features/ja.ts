@@ -1112,6 +1112,16 @@ const deploymentPlatformLinkTranslations = {
     hostReviewShort: 'セットアップを確認',
     hostUnchecked: "このマシンがデプロイをホストできるか確認できませんでした",
     hostUncheckedBody: ({ machine }) => `「設定を確認」で ${machine} の設定が開き、Happier がアプリをビルドして実行できるか確認します。`,
+    homeToken: 'トークン',
+    homeTokenChoose: 'トークンを選択',
+    homeTokenNew: '新しいトークン…',
+    homeTokenNewTitle: ({ platform }) => `新しい ${platform} トークン`,
+    homeTokenPlaceholder: ({ platform }) => `${platform} の API トークンを貼り付け`,
+    homeTokenName: ({ platform }) => `${platform} デプロイトークン`,
+    homeTokenSave: 'トークンを保存',
+    homeTokenSaveFailed: 'このトークンを保存できませんでした',
+    homeTokensFailed: '保存済みのトークンを読み込めませんでした',
+    onPlatformBodyHome: 'トークンを選び、次に既存のプロジェクトを選びます。',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "ja">;
 

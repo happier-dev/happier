@@ -4,7 +4,7 @@ import {
     type SavedSecretCatalogEntryV1,
 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { parseSavedSecretRefV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { SharedSavedSecretListOutputV1Schema, type SharedSavedSecretListInputV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { requestHomeDomain, type HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
@@ -22,26 +22,59 @@ function catalogProviderDeclarations(scope: ServerAccountScope) {
 
 import type { SavedSecretResourceMaterialSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
-import type { SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import type { HostedWorkerSecretConsentV1, SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
 export type SavedSecretCatalogReadResult =
     | Readonly<{ ok: true; resources: readonly SavedSecretResourceMaterialV1[] }>
     | Readonly<{ ok: false; failure: HomeDomainFailure }>;
 
-/** Catalog presentation requests metadata only; material reads retain their admitted owner below. */
+/**
+ * Catalog presentation requests metadata only; material reads retain their admitted owner below. A Home credential
+ * picker selects the owner-only hosted worker consents, so only it asks the Home for them.
+ */
 export async function readSavedSecretCatalogMetadataInContext(
     context: Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'request' | 'assertCurrent'>,
     signal?: AbortSignal,
+    selection?: Pick<SharedSavedSecretListInputV1, 'includeHostedWorkerConsents'>,
 ): Promise<Readonly<{ ok: true; resources: ReturnType<typeof SharedSavedSecretListOutputV1Schema.parse>['resources'] }>
     | Readonly<{ ok: false; failure: HomeDomainFailure }>> {
+    const query = selection?.includeHostedWorkerConsents ? '?includeHostedWorkerConsents=true' : '';
     const result = await requestHomeDomain({
         scope: { serverId: context.serverId, accountId: context.accountId },
-        path: '/v1/account/saved-secrets/resources', effect: 'read', method: 'GET',
+        path: `/v1/account/saved-secrets/resources${query}`, effect: 'read', method: 'GET',
         input: undefined, schema: SharedSavedSecretListOutputV1Schema, signal, requestAuthority: context,
     });
     return result.ok ? { ok: true, resources: withSavedSecretProviderLabels(result.value.resources.map(entry => ({ entry })),
         catalogProviderDeclarations({ serverId: context.serverId, accountId: context.accountId })).map(resource => resource.entry) }
         : { ok: false, failure: result.failure };
+}
+
+/** One saved secret the Home may use for a consented purpose, pinned to the revision that consent was read at. */
+export type HostedWorkerSecretChoice = Readonly<{ resourceId: string; revision: number; name: string }>;
+
+/**
+ * The person's own saved secrets their Home may read for one hosted worker purpose (`always_on`/`api_deploy` for a
+ * platform deploy). Consents are owner-only metadata the Home discloses on request; recipients never see them.
+ */
+export async function readHostedWorkerSecretChoices(
+    scope: ServerAccountScope,
+    consent: HostedWorkerSecretConsentV1,
+    signal?: AbortSignal,
+): Promise<Readonly<{ ok: true; choices: readonly HostedWorkerSecretChoice[] }> | Readonly<{ ok: false; failure: HomeDomainFailure }>> {
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const context = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+    try {
+        const read = await readSavedSecretCatalogMetadataInContext(context, signal, { includeHostedWorkerConsents: true });
+        if (!read.ok) return read;
+        return { ok: true, choices: read.resources.flatMap(entry => {
+            if (entry.relationship !== 'owner' || entry.materialStatus !== 'ready' || entry.revision === null || entry.name === null
+                || !entry.hostedWorkerConsents?.some(granted => granted.service === consent.service && granted.purpose === consent.purpose)) return [];
+            const ref = parseSavedSecretRefV1(entry.ref);
+            return ref.kind === 'shared_resource' ? [{ resourceId: ref.resourceId, revision: entry.revision, name: entry.name }] : [];
+        }) };
+    } finally {
+        context.dispose();
+    }
 }
 
 export async function readSavedSecretCatalog(

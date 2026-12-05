@@ -1121,6 +1121,16 @@ const deploymentPlatformLinkTranslations = {
     hostReviewShort: 'Rivedi la preparazione',
     hostUnchecked: "Impossibile verificare se questa macchina può ospitare deployment",
     hostUncheckedBody: ({ machine }) => `«Rivedi configurazione» apre la configurazione di ${machine}, dove Happier verifica che possa compilare ed eseguire le app.`,
+    homeToken: 'Token',
+    homeTokenChoose: 'Scegli un token',
+    homeTokenNew: 'Nuovo token…',
+    homeTokenNewTitle: ({ platform }) => `Nuovo token ${platform}`,
+    homeTokenPlaceholder: ({ platform }) => `Incolla un token API di ${platform}`,
+    homeTokenName: ({ platform }) => `Token di distribuzione ${platform}`,
+    homeTokenSave: 'Salva token',
+    homeTokenSaveFailed: 'Impossibile salvare questo token',
+    homeTokensFailed: 'Impossibile leggere i token salvati',
+    onPlatformBodyHome: 'Scegli il token, poi un progetto già esistente.',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "it">;
 

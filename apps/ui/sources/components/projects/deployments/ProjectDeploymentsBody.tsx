@@ -186,7 +186,7 @@ export const ProjectDeploymentsView = React.memo(
       /** The Action owner's callbacks; the dev specimen renders without them. */
       actions?: (Pick<NonNullable<ReturnType<typeof useDeploymentProject>['actions']>,
         'rollback' | 'restore' | 'restart' | 'cancel' | 'deploy' | 'readLogs' | 'prepareCreate' | 'setBindings' | 'deleteEnvironment' | 'unlink' | 'teardown' | 'link' | 'checkPlatformTarget' | 'inspectPlatformTarget' | 'addDomain' | 'removeDomain' | 'verifyDomain' | 'setController' | 'updateEnvironment'> &
-        Partial<Pick<NonNullable<ReturnType<typeof useDeploymentProject>['actions']>, 'promote'>>) | null;
+        Partial<Pick<NonNullable<ReturnType<typeof useDeploymentProject>['actions']>, 'promote' | 'createHosted'>>) | null;
       demand: DeploymentReadDemandV1;
       accountId: string;
       serverId: string;

@@ -6,9 +6,9 @@ import { MachineServicesListResultV1Schema } from '@happier-dev/protocol/actions
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { z } from 'zod/mini';
 import type { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DeploymentDomainAttachedVerifyResultV1Schema, DeploymentActionOutputSchemasV1, DeploymentEnvironmentCreateResultV1Schema, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1, type DeploymentTargetLinkInputV1, type DeploymentTargetLinkIntentInputV1, type DeploymentTargetLinkProviderIntentInputV1, type DeploymentTargetLinkCreateIntentInputV1, type DeploymentEnvironmentHeaderV1, type DeploymentEnvironmentUpdateInputV1, type DeploymentDeployInputV1, type DeploymentRollbackInputV1, type DeploymentTargetUnlinkInputV1, type DeploymentEnvironmentDeleteInputV1, type DeploymentCancelInputV1, type DeploymentRestartInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentDomainAttachedVerifyResultV1Schema, DeploymentActionOutputSchemasV1, DeploymentEnvironmentCreateResultV1Schema, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1, type DeploymentHostedEnvironmentCreateInputV1Schema, type DeploymentTargetLinkInputV1, type DeploymentTargetLinkIntentInputV1, type DeploymentTargetLinkProviderIntentInputV1, type DeploymentTargetLinkCreateIntentInputV1, type DeploymentHostedTargetLinkInputV1, type DeploymentEnvironmentHeaderV1, type DeploymentEnvironmentUpdateInputV1, type DeploymentDeployInputV1, type DeploymentRollbackInputV1, type DeploymentTargetUnlinkInputV1, type DeploymentEnvironmentDeleteInputV1, type DeploymentCancelInputV1, type DeploymentRestartInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentBindingsPatchInputV1, DeploymentTeardownActionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { type DeploymentDeployIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import { type DeploymentDeployIntentInputV1, type DeploymentHostedDeployIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import type { DeploymentPromoteIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentPromoteIntentV1';
 import { DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentDomainDnsInputV1 } from '@happier-dev/protocol/deployments/deploymentDomainDnsV1';
@@ -40,6 +40,9 @@ import { DeploymentPrepareResultV1Schema, type DeploymentPrepareInputV1 } from '
 import type { DeploymentCreationDefaultsV1 } from '@happier-dev/protocol/projects/deploymentCreationDefaultsV1';
 
 type PreparedCreate = Omit<DeploymentEnvironmentCreateInputV1, 'serverId' | 'projectSourceId'>;
+/** A repository Environment the Home places with no Machine (`controllerMachineId: null`). */
+export type DeploymentUiHostedCreateInput = Omit<z.infer<typeof DeploymentHostedEnvironmentCreateInputV1Schema>, 'serverId' | 'requestKey'>
+    & Readonly<{ requestKey?: string }>;
 export type DeploymentUiCreateInput = Omit<DeploymentEnvironmentCreateIntentInputV1,
     'serverId' | 'requestKey' | 'mode'> & Readonly<{ requestKey?: string }>;
 type PreparedLink = Omit<DeploymentTargetLinkInputV1, 'serverId'>;
@@ -48,7 +51,8 @@ export type DeploymentUiLinkInput = (Omit<DeploymentTargetLinkIntentInputV1, 'se
     source?: Extract<NonNullable<DeploymentTargetLinkIntentInputV1['source']>, { kind: 'host' }>;
     requestKey?: string;
 }>) | (Omit<DeploymentTargetLinkProviderIntentInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>)
-    | (Omit<DeploymentTargetLinkCreateIntentInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>);
+    | (Omit<DeploymentTargetLinkCreateIntentInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>)
+    | (Omit<DeploymentHostedTargetLinkInputV1, 'serverId' | 'requestKey'> & Readonly<{ requestKey?: string }>);
 type PreparedRollback = Omit<DeploymentRollbackInputV1, 'serverId'>;
 /** Only the controller authors teardown candidates, including native resource inventory. */
 export type DeploymentUiTeardownInput = DeploymentTeardownActionInputV1 extends infer T
@@ -503,6 +507,15 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 },
             };
         },
+        /**
+         * The Home's zero-Machine placement: the hosted shape is admitted as authored (no controller preparation, so no
+         * carried Review to retain); `confirmation` hosts the front door's own confirmation in the step.
+         */
+        async createHosted(input: DeploymentUiHostedCreateInput, operation?: UiActionOperation, confirmation?: DeploymentStepConfirmation) {
+            assertCurrent();
+            return DeploymentEnvironmentCreateResultV1Schema.parse(await invoke('deployments.environments.create', {
+                ...input, requestKey: input.requestKey ?? randomUUID(), serverId: lifetime.scope.serverId }, operation, confirmation));
+        },
         /** Already-prepared callers retain their exact refs; they never resolve defaults again. */
         async create(input: PreparedCreate, operation?: UiActionOperation) {
             assertCurrent();
@@ -546,6 +559,7 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         },
         async deploy(input: Omit<DeploymentDeployInputV1, 'serverId'>
             | Omit<DeploymentDeployIntentInputV1, 'serverId'>
+            | Omit<DeploymentHostedDeployIntentInputV1, 'serverId'>
             | Pick<DeploymentDeployInputV1, 'environmentId' | 'targetLinkId'>
             | Pick<DeploymentDeployIntentInputV1, 'environmentId' | 'targetLinkId' | 'sha' | 'whenBusy' | 'sourceMethod'>, operation?: UiActionOperation,
             confirmation?: DeploymentStepConfirmation) {

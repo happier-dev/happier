@@ -18,8 +18,8 @@ import { readApprovalIncludedSteps } from '@/components/approvals/ApprovalInclud
 export type DeploySetupFacts = Readonly<{
   environmentId: string;
   targetLinkId: string;
-  /** The Machine Setup named (Uploads from / Reaches … from, or the Machine card). */
-  machineId: string;
+  /** The Machine Setup named (Uploads from / Reaches … from, or the Machine card); null when the Home deploys. */
+  machineId: string | null;
   /** The delivery Setup chose for a platform, when it has one. */
   sourceMethod: DeploymentSourceMethodV1 | undefined;
   /** The branch Setup named ("then deploys main"); null for a definition that carries its own. */

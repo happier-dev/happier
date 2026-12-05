@@ -1102,6 +1102,16 @@ const deploymentPlatformLinkTranslations = {
     hostReviewShort: '檢視設定',
     hostUnchecked: "無法檢查這台機器能否託管部署",
     hostUncheckedBody: ({ machine }) => `「檢查設定」會開啟 ${machine} 的設定，Happier 會在那裡檢查它能否建置和執行應用程式。`,
+    homeToken: '權杖',
+    homeTokenChoose: '選擇權杖',
+    homeTokenNew: '新增權杖…',
+    homeTokenNewTitle: ({ platform }) => `新的 ${platform} 權杖`,
+    homeTokenPlaceholder: ({ platform }) => `貼上 ${platform} API 權杖`,
+    homeTokenName: ({ platform }) => `${platform} 部署權杖`,
+    homeTokenSave: '儲存權杖',
+    homeTokenSaveFailed: '無法儲存此權杖',
+    homeTokensFailed: '無法讀取已儲存的權杖',
+    onPlatformBodyHome: '先選擇權杖，再選擇一個已存在的專案。',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "zh-Hant">;
 

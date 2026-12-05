@@ -1114,6 +1114,16 @@ const deploymentPlatformLinkTranslations = {
     hostReviewShort: 'Przejrzyj konfigurację',
     hostUnchecked: "Nie udało się sprawdzić, czy ta maszyna może hostować wdrożenia",
     hostUncheckedBody: ({ machine }) => `„Sprawdź konfigurację” otwiera konfigurację ${machine}, gdzie Happier sprawdza, czy może budować i uruchamiać aplikacje.`,
+    homeToken: 'Token',
+    homeTokenChoose: 'Wybierz token',
+    homeTokenNew: 'Nowy token…',
+    homeTokenNewTitle: ({ platform }) => `Nowy token ${platform}`,
+    homeTokenPlaceholder: ({ platform }) => `Wklej token API ${platform}`,
+    homeTokenName: ({ platform }) => `Token wdrożeń ${platform}`,
+    homeTokenSave: 'Zapisz token',
+    homeTokenSaveFailed: 'Nie udało się zapisać tego tokenu',
+    homeTokensFailed: 'Nie udało się odczytać zapisanych tokenów',
+    onPlatformBodyHome: 'Wybierz token, a potem istniejący projekt.',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "pl">;
 

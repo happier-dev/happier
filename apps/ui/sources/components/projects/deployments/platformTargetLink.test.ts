@@ -17,7 +17,9 @@ import {
   applyPlatformFieldPatch,
   drawPlatformFields,
   readWaitingPlatformFields,
+  readPreparedPlatformHostedCredential,
 } from './platformTargetLink';
+import { DeploymentHostedTargetLinkInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 
 const service = {
   pluginId: 'happier.machine.vercel',
@@ -417,6 +419,39 @@ describe('deployment platforms from bundled declarations', () => {
         providerEnvironment: { kind: 'native', selection: { kind: 'production' } } } })).toMatchObject({
       targetId: 'pages', targetKind: 'cloudflare-pages', source: { contribution: { localId: 'pages' } },
     });
+  });
+
+  it('links every bundled platform checked on the Home as disclosed plain provider content, never a Machine artifact', () => {
+    const hostedCredential = { resourceId: 'deploy-token', resourceRevision: 2 };
+    const targets = readDeploymentPlatformTargets([bundled('deploy-vercel'), bundled('deploy-railway'), bundled('deploy-cloudflare')]);
+    expect(targets.map(target => target.pluginId)).toEqual(expect.arrayContaining(
+      ['happier.deploy.vercel', 'happier.deploy.railway', 'happier.deploy.cloudflare']));
+    for (const target of targets) {
+      const draft = buildPlatformTargetDraft({ target, hostedCredential, ownerAccountId: 'owner', serverId: 'home',
+        environment: {}, repository: null, values: {} });
+      expect(draft.credentialRef, target.key).toBeUndefined();
+      expect(draft.credentialPrincipal, target.key).toMatchObject({ kind: 'account', accountId: 'owner',
+        target: { kind: 'hosted', hostedCredential } });
+      const provider = { credentialPrincipal: draft.credentialPrincipal,
+        providerIdentity: { providerAccountId: 'account', providerResourceId: 'resource', providerEnvironment: 'production' },
+        providerEnvironment: { kind: 'native' as const, selection: { kind: 'production' } } };
+      const prepared = { kind: 'existing' as const, provider, reviewNotice: null };
+      expect(readPreparedPlatformHostedCredential(prepared), target.key).toEqual(hostedCredential);
+      const link = buildPlatformTargetLinkInput({ target, environment: { id: 'env', revision: 1 }, provider, title: 'Web' });
+      expect(link, target.key).toEqual({ environmentId: 'env', expectedRevision: 1, title: 'Web', targetId: target.targetId,
+        role: 'runtime', targetKind: target.targetKind, machines: [],
+        source: { kind: 'plugin', contribution: { pluginId: target.pluginId, localId: target.targetId } },
+        hostedProvider: { t: 'plain', v: provider } });
+      expect(DeploymentHostedTargetLinkInputV1Schema.safeParse({ ...link, serverId: 'home', requestKey: 'link' }).success, target.key).toBe(true);
+    }
+    const machineProvider = { credentialPrincipal: { kind: 'account' as const, accountId: 'owner',
+      purpose: { consumer: { pluginId: 'p', localId: 'l' }, purpose: 'deploy' },
+      target: { kind: 'account' as const, account: { service, accountId: 'acct' } } },
+      providerIdentity: { providerAccountId: 'a', providerResourceId: 'r', providerEnvironment: 'production' },
+      providerEnvironment: { kind: 'native' as const, selection: { kind: 'production' } } };
+    expect(readPreparedPlatformHostedCredential({ kind: 'existing', provider: machineProvider, reviewNotice: null })).toBeNull();
+    expect(buildPlatformTargetLinkInput({ target: targets[0]!, environment: { id: 'env', revision: 1 }, provider: machineProvider }))
+      .toMatchObject({ provider: machineProvider, machines: [] });
   });
 });
 

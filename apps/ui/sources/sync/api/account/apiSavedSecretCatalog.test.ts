@@ -117,6 +117,23 @@ describe('SavedSecret catalog captured request boundary', () => {
             request, assertCurrent: () => {} })).resolves.toEqual({ ok: true, resources: [entry] });
     });
 
+    it('asks the Home for owner-only hosted worker consents only when the caller selects them', async () => {
+        const entry = SavedSecretCatalogEntryV1Schema.parse({ ref: 'happier:shared-secret:v1:deploy-token', source: 'shared_resource',
+            relationship: 'owner', name: 'Vercel deploy', kind: 'token', revision: 3, materialStatus: 'ready', encryptionMode: 'plain',
+            hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }],
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } });
+        const paths: string[] = [];
+        const request = vi.fn((async path => {
+            paths.push(path);
+            return Response.json({ resources: [entry] });
+        }) satisfies ServerFetch);
+        const context = { serverId: 'home-a', accountId: 'deploy-owner', request, assertCurrent: () => {} };
+        await expect(catalog.readSavedSecretCatalogMetadataInContext(context, undefined, { includeHostedWorkerConsents: true }))
+            .resolves.toEqual({ ok: true, resources: [entry] });
+        await catalog.readSavedSecretCatalogMetadataInContext(context);
+        expect(paths).toEqual(['/v1/account/saved-secrets/resources?includeHostedWorkerConsents=true', '/v1/account/saved-secrets/resources']);
+    });
+
     it.each(['plain', 'e2ee'] as const)('reads %s passkey contents once for selected references and keeps scalar consumers closed', async mode => {
         const ref = 'happier:shared-secret:v1:passkey';
         const secret = new Uint8Array(32).fill(11);

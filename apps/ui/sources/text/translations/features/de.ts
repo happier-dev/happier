@@ -1118,6 +1118,16 @@ const deploymentPlatformLinkTranslations = {
     hostReviewShort: 'Einrichtung prüfen',
     hostUnchecked: "Konnte nicht prüfen, ob diese Maschine Deployments hosten kann",
     hostUncheckedBody: ({ machine }) => `„Einrichtung prüfen“ öffnet die Einrichtung von ${machine}; dort prüft Happier, ob Apps gebaut und ausgeführt werden können.`,
+    homeToken: 'Token',
+    homeTokenChoose: 'Token auswählen',
+    homeTokenNew: 'Neuer Token…',
+    homeTokenNewTitle: ({ platform }) => `Neuer ${platform}-Token`,
+    homeTokenPlaceholder: ({ platform }) => `${platform}-API-Token einfügen`,
+    homeTokenName: ({ platform }) => `${platform}-Deploy-Token`,
+    homeTokenSave: 'Token speichern',
+    homeTokenSaveFailed: 'Dieser Token konnte nicht gespeichert werden',
+    homeTokensFailed: 'Deine gespeicherten Tokens konnten nicht gelesen werden',
+    onPlatformBodyHome: 'Wähle den Token, dann ein bereits vorhandenes Projekt.',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "de">;
 

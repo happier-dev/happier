@@ -653,6 +653,33 @@ describe('Saved Secret operations through their real Account and Action owners',
         } finally { context.dispose(); }
     });
 
+    it.each(['plain', 'e2ee'] as const)('stores an explicitly consented Home deploy token readable, with no envelope or grants, on a %s Account', async mode => {
+        const account = await openAccount(mode);
+        const consents = [{ service: 'always_on' as const, purpose: 'api_deploy' as const }];
+        account.setEffect((path, body) => {
+            expect(path).toBe(SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create']);
+            const input = SharedSavedSecretCreateInputV1Schema.parse(body);
+            // The Home can only use what it can read: the consented token is the one plain exception, even on E2EE.
+            expect(input).toMatchObject({ encryptionMode: 'plain', accountGrants: [], teamGrants: [], groupGrants: [] });
+            expect(input.keyEnvelopes).toBeUndefined();
+            expect(input.storedContent).toEqual({ t: 'plain', v: { v: 1, name: 'Vercel deploy', kind: 'token',
+                value: 'deploy-token-sentinel', hostedWorkerConsents: consents }, storage: { kind: 'value' } });
+            return Response.json({ resourceId: input.resourceId, revision: 1 });
+        });
+        const created = await createSavedSecretResource({ scope: account.scope, name: 'Vercel deploy', kind: 'token',
+            value: 'deploy-token-sentinel', accountGrants: [], teamGrants: [], groupGrants: [], hostedWorkerConsents: consents });
+        expect(created).toMatchObject({ ok: true, revision: 1, resourceRef: expect.stringMatching(/^happier:shared-secret:v1:/) });
+        expect(account.writes).toHaveLength(1);
+        // An ordinary secret on the same Account keeps its Account's mode.
+        account.setEffect((_path, body) => {
+            const input = SharedSavedSecretCreateInputV1Schema.parse(body);
+            expect(input.encryptionMode).toBe(mode);
+            return Response.json({ resourceId: input.resourceId, revision: 1 });
+        });
+        expect(await createSavedSecretResource({ scope: account.scope, name: 'Other', kind: 'token', value: 'other',
+            accountGrants: [], teamGrants: [], groupGrants: [] })).toMatchObject({ ok: true });
+    });
+
     it('keeps the closed create refusal through the full transaction', async () => {
         const account = await openAccount();
         const draft = { id: 'refused-create', name: 'Synthetic', kind: 'token' as const,

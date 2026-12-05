@@ -34,9 +34,10 @@ export type LookedAfterByMachine = Readonly<{
 /**
  * What the caretaker looks after, which picks the words its rows say: Deploy's `server` (start, stop, check and
  * watch it) or a one-off machine (`oneOffMachine`: create and wake it). A one-off machine takes no managed-server slot,
- * so the Home's row shows no "Uses N of M" and no add-on price; only a missing plan is priced.
+ * so the Home's row shows no "Uses N of M" and no add-on price; only a missing plan is priced. A platform deploy
+ * (`platformDeploy`: who sends deploys to Vercel, Railway or Cloudflare) needs neither a slot nor a plan, so nothing is priced.
  */
-export type LookedAfterByPurpose = 'server' | 'oneOffMachine';
+export type LookedAfterByPurpose = 'server' | 'oneOffMachine' | 'platformDeploy';
 
 export type LookedAfterByOption = Readonly<{
   id: string;
@@ -78,13 +79,18 @@ export function resolveLookedAfterByOptions(
   const { offer, t } = input;
   const hosted = offer.kind === 'hosted' ? offer : null;
   const oneOff = input.purpose === 'oneOffMachine';
+  const deploy = input.purpose === 'platformDeploy';
   // A machine costs nothing extra, so its row shows no price at all: only a priced choice (the Home's plan or add-on)
   // names one (owner ruling 2026-12-04).
   const options: LookedAfterByOption[] = input.machines.map((machine) => ({
     id: lookedAfterByChoiceId({ kind: 'machine', machineId: machine.id }),
     choice: { kind: 'machine', machineId: machine.id },
     label: machine.name,
-    description: oneOff
+    description: deploy
+      ? machine.online
+        ? t(`${K}.deploy.machine`, 'Deploys while it is online')
+        : t(`${K}.deploy.machine.offline`, 'Offline · deploys wait for it')
+      : oneOff
       ? machine.online
         ? t(`${K}.oneOff.machine`, 'Creates and wakes it while {machine} is online', { machine: machine.name })
         : t(`${K}.oneOff.machine.offline`, 'Offline · creates it once {machine} is back', { machine: machine.name })
@@ -103,7 +109,7 @@ export function resolveLookedAfterByOptions(
   if (offer.kind === 'unavailable') return options;
   let homeUses: string | null = null;
   const homePrice = (() => {
-    if (!hosted) return null;
+    if (!hosted || deploy) return null;
     if (hosted.status === 'available') {
       if (!hosted.price) return null;
       return hosted.planName
@@ -133,7 +139,9 @@ export function resolveLookedAfterByOptions(
     id: lookedAfterByChoiceId({ kind: 'home' }),
     choice: { kind: 'home' },
     label: offer.homeName,
-    description: oneOff
+    description: deploy
+      ? t(`${K}.deploy.home`, 'Deploys around the clock, even when your devices are off')
+      : oneOff
       ? offer.kind === 'selfHosted'
         ? t(`${K}.oneOff.selfHostedHome`, 'Your Home creates and wakes it, even when your devices are off')
         : t(`${K}.oneOff.home`, 'Creates and wakes it around the clock, even when your devices are off')
@@ -273,15 +281,21 @@ export type HomeTokenInformationProps = Readonly<{
   offer: AlwaysOnOffer;
   /** The provider whose token the Home keeps ("Hetzner"). */
   providerName: string;
-  /** The server it is kept for ("vps-1"). */
-  machineName: string;
-  canControlPower: boolean;
   testID?: string;
-}>;
+} & (
+  | {
+      purpose?: 'server';
+      /** The server it is kept for ("vps-1"). */
+      machineName: string;
+      canControlPower: boolean;
+    }
+  /** A platform deploy token: the Home reads it to deploy, so the block says it is not end-to-end encrypted. */
+  | { purpose: 'deploy' }
+)>;
 
 /**
- * How the Home protects the provider token when it looks after a server: information, not a switch. Choosing the Home
- * and pressing the primary is the consent. Draws nothing unless the offer is the Home's.
+ * How the Home protects the provider token when it looks after a server or deploys for the person: information, not a
+ * switch. Choosing the Home and pressing the primary is the consent. Draws nothing unless the offer is the Home's.
  */
 export function HomeTokenInformation(
   props: HomeTokenInformationProps,
@@ -291,13 +305,19 @@ export function HomeTokenInformation(
   if (props.offer.kind === 'unavailable') return null;
   const T = 'happier.plugin-ui.alwaysOn.token';
   const glyph = (name: IconName) => <LeaderGlyph name={name} />;
+  const home = props.offer.homeName;
+  const usedFor = props.purpose === 'deploy'
+    ? t(`${T}.usedFor.deploy`, 'deploys to {provider}, even when your devices are off', { provider: props.providerName })
+    : props.canControlPower
+      ? t(`${T}.usedFor.power`, 'start, reboot and checks for {machine}', { machine: props.machineName })
+      : t(`${T}.usedFor.checks`, 'checks for {machine}', { machine: props.machineName });
   return (
     <HappierDecisionBlock
       frame="quiet"
       theme={theme}
       testID={props.testID ?? 'home-token-information'}
       title={t(`${T}.title`, 'How {home} protects this {provider} token', {
-        home: props.offer.homeName,
+        home,
         provider: props.providerName,
       })}
     >
@@ -308,16 +328,14 @@ export function HomeTokenInformation(
           {
             label: t(`${T}.usedFor`, 'used for'),
             glyph: glyph('run'),
-            value: props.canControlPower
-              ? t(
-                  `${T}.usedFor.power`,
-                  'start, reboot and checks for {machine}',
-                  { machine: props.machineName },
-                )
-              : t(`${T}.usedFor.checks`, 'checks for {machine}', {
-                  machine: props.machineName,
-                }),
+            value: usedFor,
           },
+          // Deploying needs the Home to read the token, so it is honest that this one secret is the exception.
+          ...(props.purpose === 'deploy' ? [{
+            label: t(`${T}.readable`, 'this token'),
+            glyph: glyph('locked'),
+            value: t(`${T}.readable.value`, '{home} can read it to deploy; it is not end-to-end encrypted', { home }),
+          }] : []),
           {
             label: t(`${T}.sessions`, 'your sessions'),
             glyph: glyph('conversations'),

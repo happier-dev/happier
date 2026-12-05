@@ -16,7 +16,8 @@ export async function findWizardEnvironment(lifetime: ServerAccountScopeLifetime
   projectSourceId: string;
   name: string;
   protection: DeploymentEnvironmentHeaderV1['protection'];
-  machineId: string;
+  /** null: the Home deploys this platform Environment with no Machine. */
+  machineId: string | null;
   platform: Pick<DeploymentPlatformTarget, 'pluginId' | 'targetId'> | null;
 }>): Promise<WizardEnvironmentMatch | null> {
   const transport = createDeploymentReadTransport(lifetime);
@@ -38,7 +39,7 @@ export async function findWizardEnvironment(lifetime: ServerAccountScopeLifetime
         const samePlace = choice.platform
           ? link.source.kind === 'plugin' && link.source.contribution.pluginId === choice.platform.pluginId
             && link.source.contribution.localId === choice.platform.targetId
-          : link.source.kind === 'host' && link.machines.includes(choice.machineId);
+          : link.source.kind === 'host' && choice.machineId !== null && link.machines.includes(choice.machineId);
         if (samePlace) return { kind: choice.platform ? 'name-taken' : 'open', environment };
       } else if (choice.platform && !environment.runtimeTargetLinkId && environment.controllerMachineId === choice.machineId) {
         // Create may have settled before Link refused. Recover the draft only for its intended place.

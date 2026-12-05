@@ -115,6 +115,16 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   hostReviewShort: string;
   hostUnchecked: string;
   hostUncheckedBody: (params: { machine: string }) => string;
+  homeToken: string;
+  homeTokenChoose: string;
+  homeTokenNew: string;
+  homeTokenNewTitle: (params: { platform: string }) => string;
+  homeTokenPlaceholder: (params: { platform: string }) => string;
+  homeTokenName: (params: { platform: string }) => string;
+  homeTokenSave: string;
+  homeTokenSaveFailed: string;
+  homeTokensFailed: string;
+  onPlatformBodyHome: string;
 }>;
 
 export const deploymentPlatformLinkTranslations = {
@@ -228,5 +238,15 @@ export const deploymentPlatformLinkTranslations = {
     hostReviewShort: 'Review setup',
     hostUnchecked: 'Couldn’t check whether this Machine can host deploys',
     hostUncheckedBody: ({ machine }) => `Review setup opens ${machine}’s setup, where Happier checks it can build and run apps.`,
+    homeToken: 'Token',
+    homeTokenChoose: 'Choose a token',
+    homeTokenNew: 'New token…',
+    homeTokenNewTitle: ({ platform }) => `New ${platform} token`,
+    homeTokenPlaceholder: ({ platform }) => `Paste a ${platform} API token`,
+    homeTokenName: ({ platform }) => `${platform} deploy token`,
+    homeTokenSave: 'Save token',
+    homeTokenSaveFailed: 'Couldn’t save this token',
+    homeTokensFailed: 'Couldn’t read your saved tokens',
+    onPlatformBodyHome: 'Pick the token, then a project that already exists.',
   },
 } satisfies Pick<Record<SupportedLanguage, DeploymentPlatformLinkCopy>, 'en'>;

@@ -5,7 +5,7 @@ import { listAccountSettingsSavedSecretReferences, listSavedSecretPersonalImport
     deriveSavedSecretImportResourceIdV1, readSavedSecretTransferSourceV1, type SavedSecretReferenceCatalogsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import type { AccountSettingsHistorySavedSecretTransferV1 } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, prepareSavedSecretResourceRecipientEnvelopesV1, prepareSavedSecretResourceUpdateContentV1, type SavedSecretExternalSourceV1, type SavedSecretResourceSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, prepareSavedSecretResourceRecipientEnvelopesV1, prepareSavedSecretResourceUpdateContentV1, type HostedWorkerSecretConsentV1, type SavedSecretExternalSourceV1, type SavedSecretResourceSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { SavedSecretBackupRekeyRequiredV1Schema, type SavedSecretBackupRekeyRequiredV1, SavedSecretResourceActionErrorCodeV1Schema, SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedSavedSecretCreateInputV1Schema, SharedSavedSecretPromoteInputV1Schema, SharedSavedSecretMutationOutputV1Schema, SavedSecretResourceEnvelopeRepairOutputV1Schema, SharedSavedSecretPromoteOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
 import type { SavedSecretLegacyImportResult, SavedSecretVerifiedImportReference } from '@/sync/domains/settings/savedSecretTypes';
@@ -458,14 +458,21 @@ async function sweepOwedSavedSecretResourceEnvelopes(params: Parameters<typeof r
     }
 }
 
-/** Sealing and the owner envelope have one owner for standalone and atomic domain writes. */
+/**
+ * Sealing and the owner envelope have one owner for standalone and atomic domain writes. Explicit hosted worker
+ * consents (a token the person chose to let their Home use, e.g. to deploy) store the value readable by that Home:
+ * the Home admits exactly that plain consented shape on either Account mode. No other secret is ever stored plain here.
+ */
 export async function prepareSavedSecretResourceCreateInContext(
     context: Pick<ProfileAccountContext, 'resolveAccountEncryption' | 'assertCurrent' | 'accountId'>,
-    mode: 'plain' | 'e2ee',
+    accountMode: 'plain' | 'e2ee',
     input: Readonly<{ resourceId: string; displayName: string; kind: SavedSecret['kind']; value?: string; source?: SavedSecretResourceSourceV1;
-        accountGrants: readonly string[]; teamGrants: readonly string[]; groupGrants: readonly string[] }>,
+        accountGrants: readonly string[]; teamGrants: readonly string[]; groupGrants: readonly string[];
+        hostedWorkerConsents?: readonly HostedWorkerSecretConsentV1[] }>,
 ): Promise<Readonly<{ input: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>;
     resourceDataKey: Uint8Array | null; dispose(): void }>> {
+    const hostedWorkerConsents = input.hostedWorkerConsents?.length ? [...input.hostedWorkerConsents] : undefined;
+    const mode = hostedWorkerConsents ? 'plain' : accountMode;
     const { encryption } = await context.resolveAccountEncryption();
     context.assertCurrent();
     if (mode === 'e2ee' && !encryption) throw new Error('saved_secret_encryption_unavailable');
@@ -473,7 +480,8 @@ export async function prepareSavedSecretResourceCreateInContext(
     try {
         const content = SavedSecretResourceContentV1Schema.parse(input.source
             ? { v: 2 as const, name: input.displayName, kind: input.kind, source: input.source }
-            : { v: 1 as const, name: input.displayName, kind: input.kind, value: input.value! });
+            : { v: 1 as const, name: input.displayName, kind: input.kind, value: input.value!,
+                ...(hostedWorkerConsents ? { hostedWorkerConsents } : {}) });
         const storedContent = resourceDataKey
             ? sealSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode: 'e2ee', resourceDataKey, content, randomBytes: getRandomBytes })
             : sealSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode: 'plain', content });
@@ -1064,6 +1072,8 @@ export async function createSavedSecretResource(params: Readonly<{
     accountGrants: readonly string[];
     teamGrants: readonly string[];
     groupGrants: readonly string[];
+    /** The person's explicit consent for their Home to read and use this value (see the preparation owner). */
+    hostedWorkerConsents?: readonly HostedWorkerSecretConsentV1[];
     executeAdmittedMutation?: SavedSecretAdmittedMutationExecute;
     signal?: AbortSignal;
     onApprovalSucceeded?: (result: Extract<SavedSecretCreationResult, Readonly<{ ok: true }>>) => void | Promise<void>;
@@ -1079,8 +1089,10 @@ export async function createSavedSecretResource(params: Readonly<{
             const prepared = await prepareSavedSecretResourceCreateInContext(context, mode, {
                 resourceId, displayName: params.name, kind: params.kind, value: params.value, source: params.source,
                 accountGrants: params.accountGrants, teamGrants: params.teamGrants, groupGrants: params.groupGrants,
+                ...(params.hostedWorkerConsents ? { hostedWorkerConsents: params.hostedWorkerConsents } : {}),
             });
             const resourceDataKey = prepared.resourceDataKey;
+            const storedMode = prepared.input.encryptionMode;
             const publishReceipt = (revision: number) => applySavedSecretCatalogEntryAcknowledgement(params.scope,
                 SavedSecretCatalogEntryV1Schema.parse({ ref: resourceRef, source: 'shared_resource', relationship: 'owner',
                     ownerAccountId: params.scope.accountId, name: prepared.input.displayName, kind: prepared.input.kind,
@@ -1101,7 +1113,7 @@ export async function createSavedSecretResource(params: Readonly<{
             try {
                 const finishApproved = async (value: { resourceId: string; revision: number }) => {
                     publishReceipt(value.revision);
-                    const recipientsReady = mode !== 'e2ee' || await repairApprovedSavedSecretResourceEnvelopesBestEffort({
+                    const recipientsReady = storedMode !== 'e2ee' || await repairApprovedSavedSecretResourceEnvelopesBestEffort({
                         scope: params.scope, resourceId, expectedRevision: value.revision,
                     });
                     const result = creationReceipt(value.revision, recipientsReady);
@@ -1126,7 +1138,7 @@ export async function createSavedSecretResource(params: Readonly<{
                                 ? catalog.resources.find((resource): resource is HealthySavedSecretResourceMaterialV1 => (
                                     isHealthySavedSecretResourceMaterialV1(resource)
                                     && resource.resourceId === resourceId
-                                    && resource.encryptionMode === mode
+                                    && resource.encryptionMode === storedMode
                                     && resource.entry.relationship === 'owner'
                                     && (resource.entry.owner?.accountId ?? resource.entry.ownerAccountId) === params.scope.accountId
                                     && resource.entry.materialStatus === 'ready'

@@ -100,6 +100,7 @@ import {
   type PreparedPlatformTargetLink,
   readPlatformReviewNotice,
   readPlatformGitCreateReview,
+  type DeploymentHostedCredentialPin,
   readPlatformReviewRuntime,
   type PlatformInspectOutcome,
   applyPlatformFieldPatch,
@@ -110,6 +111,7 @@ import {
 } from './platformTargetLink';
 import { managedDataTargets } from './managedData';
 import { useActionFieldCreation } from '@/components/sessions/actions/useActionFieldCreation';
+import { DeploymentHostedCredentialField } from './DeploymentHostedCredentialField';
 
 type Actions = ReturnType<typeof createDeploymentActions>;
 type TargetMode = 'existing' | 'create' | 'createParent';
@@ -124,7 +126,8 @@ export type DeploymentPlatformLinkActions = Pick<
 type PlatformLinkEnvironment = Readonly<{
   projectSourceId: string;
   definition: PublishTargetRecommendationInput['definition'];
-  controllerMachineId?: string;
+  /** `null`: no Machine; the Home deploys with a saved token the person let it read. */
+  controllerMachineId?: string | null;
 }>;
 
 export type DeploymentPlatformTargetSheetInput = Readonly<{
@@ -387,8 +390,12 @@ export function DeploymentPlatformTargetEditor(
   const target = provisioned
     ? targets.find(entry => entry.pluginId === provisioned.source.contribution.pluginId && entry.targetId === provisioned.source.contribution.localId) ?? null
     : targets.find((entry) => entry.key === targetKey) ?? targets[0] ?? null;
-  // Create new makes the resource for an existing Environment here, or for the draft's Environment once it exists.
-  const createAvailable = Boolean(props.onPrepared || (props.environment.id && props.environment.revision !== undefined));
+  // With no Machine the Home checks, links and deploys, using a saved token the person let it read (never a Machine's
+  // connected account).
+  const hosted = props.environment.controllerMachineId === null;
+  // Create new makes the resource for an existing Environment here, or for the draft's Environment once it exists. The
+  // Home links a resource that already exists; making one runs on a Machine.
+  const createAvailable = !hosted && Boolean(props.onPrepared || (props.environment.id && props.environment.revision !== undefined));
   const create = mode !== 'existing' && createAvailable ? target?.create : undefined;
   const resourceField = props.presentation === 'card' && createAvailable ? target?.create?.resourceField : undefined;
   const parentField = createAvailable ? target?.create?.resourceField?.parent : undefined;
@@ -404,7 +411,8 @@ export function DeploymentPlatformTargetEditor(
   const [teamResource, setTeamResource] =
     React.useState<AgentConnectedAccountPurposeTeamResourceDefault | null>(null);
   const selectedCredentialRef = platformTargetCredentialRef(account, teamResource);
-  const hasCredential = selectedCredentialRef !== null;
+  const [hostedCredential, setHostedCredential] = React.useState<DeploymentHostedCredentialPin | null>(null);
+  const hasCredential = hosted ? hostedCredential !== null : selectedCredentialRef !== null;
   const teamResourcesEnabled = useFeatureEnabled('teams.credentialResources', {
     scopeKind: 'spawn',
     serverId: props.lifetime.scope.serverId,
@@ -412,7 +420,7 @@ export function DeploymentPlatformTargetEditor(
   const teamCredentialCatalog = useHomeTeamCredentialModelCatalog({
     serverId: props.lifetime.scope.serverId,
     machineId: props.environment.controllerMachineId,
-    enabled: teamResourcesEnabled,
+    enabled: teamResourcesEnabled && !hosted,
   });
   const [enteredValues, setValues] =
     React.useState<Readonly<Record<string, unknown>>>(EMPTY_VALUES);
@@ -437,7 +445,7 @@ export function DeploymentPlatformTargetEditor(
   const [linkRefused, setLinkRefused] = React.useState<Readonly<{ code: string; details?: unknown; failureCause?: ActionExecuteFailure['failureCause'] }> | null>(null);
   // Add a token runs the one shared connect flow for this service; its account becomes this link's account,
   // and the platform's own choices and Check (what the token can do) follow in place.
-  const firstConnection = useFirstConnection(props.lifetime, form?.service ?? null, (connected) => {
+  const firstConnection = useFirstConnection(props.lifetime, hosted ? null : form?.service ?? null, (connected) => {
     setAccount(connected);
     setTeamResource(null);
     resetValues();
@@ -501,6 +509,7 @@ export function DeploymentPlatformTargetEditor(
             environment: props.environment,
             account,
             teamResource,
+            ...(hosted ? { hostedCredential } : {}),
             repository,
             values,
             ...(!create && form.sourceMethods.includes('upload') && sourceMethod ? { sourceMethod } : {}),
@@ -511,6 +520,8 @@ export function DeploymentPlatformTargetEditor(
       hasCredential,
       account,
       teamResource,
+      hosted,
+      hostedCredential,
       connectionNeeded,
       props.ownerAccountId,
       props.lifetime.scope.serverId,
@@ -531,8 +542,8 @@ export function DeploymentPlatformTargetEditor(
   );
   // A refusal may declare that the target's own reviewed Create recovers it (Protocol `createRecovery`): the same card
   // asks only the declared Create fields and prepares that Create. The sheet never reads the refusal's code.
-  const createRecovery = React.useMemo(() => target?.create && outcome?.kind === 'refused'
-    ? readDeploymentTargetCreateRecoveryV1(outcome.failure?.details) : null, [target, outcome]);
+  const createRecovery = React.useMemo(() => target?.create && createAvailable && outcome?.kind === 'refused'
+    ? readDeploymentTargetCreateRecoveryV1(outcome.failure?.details) : null, [target, createAvailable, outcome]);
   const [recoveryPatch, setRecoveryPatch] = React.useState<Readonly<Record<string, unknown>>>(EMPTY_VALUES);
   React.useEffect(() => { setRecoveryPatch(EMPTY_VALUES); }, [createRecovery]);
   const recoveryForm = React.useMemo(() => createRecovery && target?.create
@@ -575,16 +586,23 @@ export function DeploymentPlatformTargetEditor(
     ],
     [form, draft, fields, cursors, recoveryForm, recoveryDraft, recoveryFields],
   );
+  // The Home reads the platform's choices with the chosen token, as it will check and deploy; no Machine is asked.
+  const hostedDeploymentTarget = React.useMemo(() => hosted && hostedCredential && target ? {
+    controllerMachineId: null, projectSourceId: props.environment.projectSourceId,
+    ...(props.environment.id ? { environmentId: props.environment.id } : {}),
+    target: { pluginId: target.pluginId, localId: target.targetId }, hostedCredential,
+  } : undefined, [hosted, hostedCredential, target, props.environment.projectSourceId, props.environment.id]);
   const options = useInputFieldOptions({
     requests,
     declaredInputTypes: form?.declaredInputTypes,
     enabled: draft !== null,
     serverId: props.lifetime.scope.serverId,
     accountLifetime: props.lifetime,
+    ...(hostedDeploymentTarget ? { hostedDeploymentTarget } : {}),
   });
   const fieldCreation = useActionFieldCreation({
     declarations: platformsState.status === 'ready' ? platformsState.declarations : undefined,
-    lifetime: props.lifetime, enabled: draft !== null, account, teamResource, fields: effectiveFields, values,
+    lifetime: props.lifetime, enabled: draft !== null && !hosted, account, teamResource, fields: effectiveFields, values,
     onCreated: (created) => patch(created, true),
   });
   const resolveOptions = fieldCreation.withCreatedChoices(options.resolveOptions);
@@ -676,6 +694,7 @@ export function DeploymentPlatformTargetEditor(
     setSourceMethod('gitIntegration');
     setAccount(null);
     setTeamResource(null);
+    setHostedCredential(null);
     if (newParent) setMode('create');
     resetValues(mode !== 'existing' ? targets.find(entry => entry.key === id)?.create?.fields ?? null : null);
     setCursors({});
@@ -796,7 +815,11 @@ export function DeploymentPlatformTargetEditor(
   const finishAssociation = useEventCallback(() => { onClose(); onLinked?.(); });
   const connect = firstConnection.connect;
   const check = async () => {
-    if (!target || !draft || !selectedCredentialRef || busy) return;
+    // The Home checks with the chosen token; a Machine checks with the chosen connection.
+    const placement = hosted ? hostedCredential ? { controllerMachineId: null, hostedCredential } : null
+      : selectedCredentialRef ? { ...(props.environment.controllerMachineId ? { controllerMachineId: props.environment.controllerMachineId } : {}),
+        credentialRef: selectedCredentialRef } : null;
+    if (!target || !draft || !placement || busy) return;
     setBusy('check');
     setOutcome(null);
     props.onPrepared?.(null);
@@ -820,9 +843,8 @@ export function DeploymentPlatformTargetEditor(
       const inspected = await actions.checkPlatformTarget({
         projectSourceId: props.environment.projectSourceId,
         ...(props.environment.id ? { environmentId: props.environment.id } : {}),
-        ...(props.environment.controllerMachineId ? { controllerMachineId: props.environment.controllerMachineId } : {}),
+        ...placement,
         target: { pluginId: target.pluginId, localId: target.targetId },
-        credentialRef: selectedCredentialRef,
         fields: mutableFields,
       });
       if (!shouldContinue() || !props.lifetime.isCurrent()) return;
@@ -1029,7 +1051,7 @@ export function DeploymentPlatformTargetEditor(
     : connectLabel ?? (connectionPending || awaitingNotice || (draft && reservedResource) || (autoCheck && busy === 'check') ? t('common.loading')
       : recoveryMissing ? t('projects.deployments.platformLink.reviewMissing', { field: recoveryMissing.title ?? recoveryMissing.path })
       : firstConnection.unavailable ? t('errors.connectedAccountsUnavailable')
-      : !hasCredential ? t('projects.deployments.platformLink.onPlatformBody')
+      : !hasCredential ? t(hosted ? 'projects.deployments.platformLink.onPlatformBodyHome' : 'projects.deployments.platformLink.onPlatformBody')
       : optionRefusal ? t('projects.deployments.platformLink.choicesFailed', { platform: target.title })
       : reviewMissing ?? (!create && !autoCheck ? t(outcome ? 'projects.deployments.platformLink.checkAgain' : 'projects.deployments.platformLink.check')
         // The footer says the place's own cause in its words, never a vaguer second one beside it (R10 D12).
@@ -1205,7 +1227,16 @@ export function DeploymentPlatformTargetEditor(
       </React.Fragment>
     );
   }
-  const accountChooser = connectionNeeded || !target ? null : (
+  const chooseHostedCredential = useEventCallback((next: DeploymentHostedCredentialPin) => {
+    setHostedCredential(next);
+    resetValues();
+    setCursors({});
+    resetFrom();
+  });
+  const accountChooser = connectionNeeded || !target ? null : hosted ? (
+    <DeploymentHostedCredentialField key={target.key} lifetime={props.lifetime} platform={target.title}
+      value={hostedCredential} onChange={chooseHostedCredential} disabled={busy !== null || reviewingCreate} />
+  ) : (
     <ConnectedAccountPurposeTargetChooser
       key={`${target.key}:${buildQualifiedPluginContributionKey(form!.service)}`}
       testID="project-deployments.platform.account"
@@ -1294,7 +1325,8 @@ export function DeploymentPlatformTargetEditor(
               title: t('projects.deployments.platformLink.onPlatformTitle', { platform: target.title }),
               // Create new says its consequence once, as the section's sentence, not as a bold row among the account rows
               // (PAGE-ACCEPT-176 R7-D2).
-              description: t(create ? 'projects.deployments.platformLink.createConsequences' : 'projects.deployments.platformLink.onPlatformBody'),
+              description: t(create ? 'projects.deployments.platformLink.createConsequences'
+                : hosted ? 'projects.deployments.platformLink.onPlatformBodyHome' : 'projects.deployments.platformLink.onPlatformBody'),
               // The section's Check stands only once it can run (an account and its choices made); a disabled
               // header action that cannot succeed yet is not drawn (DESIGN-ACCEPT C1 follow-up).
               ...(primary && (!primary.disabled || primary.loading) ? { action: <SectionActionButton {...primary} /> } : {}),

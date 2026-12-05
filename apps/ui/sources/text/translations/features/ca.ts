@@ -1124,6 +1124,16 @@ const deploymentPlatformLinkTranslations = {
     hostReviewShort: 'Revisa la preparació',
     hostUnchecked: "No s’ha pogut comprovar si aquesta màquina pot allotjar desplegaments",
     hostUncheckedBody: ({ machine }) => `«Revisa la configuració» obre la configuració de ${machine}, on Happier comprova que pot compilar i executar apps.`,
+    homeToken: 'Token',
+    homeTokenChoose: 'Tria un token',
+    homeTokenNew: 'Token nou…',
+    homeTokenNewTitle: ({ platform }) => `Token nou de ${platform}`,
+    homeTokenPlaceholder: ({ platform }) => `Enganxa un token d’API de ${platform}`,
+    homeTokenName: ({ platform }) => `Token de desplegament de ${platform}`,
+    homeTokenSave: 'Desa el token',
+    homeTokenSaveFailed: 'No s’ha pogut desar aquest token',
+    homeTokensFailed: 'No s’han pogut llegir els teus tokens desats',
+    onPlatformBodyHome: 'Tria el token i després un projecte que ja existeixi.',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "ca">;
 

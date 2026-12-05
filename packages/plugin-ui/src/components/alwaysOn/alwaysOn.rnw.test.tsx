@@ -402,6 +402,30 @@ describe('Looked after by', () => {
     view.unmount();
   });
 
+  it('a platform deploy: machines deploy while online, the Home deploys around the clock with no price or slot', () => {
+    const deploy = (offer: AlwaysOnOffer) =>
+      resolveLookedAfterByOptions({ offer, machines, canControlPower: false, unit: '/mo', t, purpose: 'platformDeploy' });
+    const [mine, offline, home] = deploy(PRO_FREE);
+    expect(mine).toMatchObject({ label: 'maya-mbp', price: null, description: 'Deploys while it is online' });
+    expect(offline!.description).toBe('Offline · deploys wait for it');
+    // A hosted deploy takes no managed-server slot and no plan, so the Home is never priced or counted here.
+    expect(home).toMatchObject({ label: 'Fathom Cloud', price: null, fieldFact: null, glyph: 'cloud',
+      description: 'Deploys around the clock, even when your devices are off' });
+    expect(deploy(PRO_FULL)[2]).toMatchObject({ price: null, fieldFact: null });
+    expect(deploy(SELF_HOSTED)[2]).toMatchObject({ label: 'home.fathom.dev', price: null, fieldFact: null });
+  });
+
+  it('a deploy token says what it deploys to and that the Home can read it', () => {
+    const view = mount(<HomeTokenInformation offer={SELF_HOSTED} providerName="Vercel" purpose="deploy" />);
+    const block = view.container.querySelector('[data-testid="home-token-information"]')!;
+    expect(block.textContent).toContain('How home.fathom.dev protects this Vercel token');
+    expect(block.textContent).toContain('deploys to Vercel, even when your devices are off');
+    expect(block.textContent).toContain('home.fathom.dev can read it to deploy; it is not end-to-end encrypted');
+    expect(block.textContent).toContain('stay end-to-end encrypted');
+    expect(block.textContent).not.toContain('reboot');
+    view.unmount();
+  });
+
   it('token information is information only: the Home, the provider, what it is used for, no switch', () => {
     const view = mount(<HomeTokenInformation offer={PRO_TWO_USED} providerName="Hetzner" machineName="vps-1" canControlPower />);
     const block = view.container.querySelector('[data-testid="home-token-information"]')!;

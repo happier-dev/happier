@@ -1116,6 +1116,16 @@ const deploymentPlatformLinkTranslations = {
     hostReviewShort: 'Проверить настройку',
     hostUnchecked: "Не удалось проверить, может ли эта машина размещать развертывания",
     hostUncheckedBody: ({ machine }) => `«Проверить настройку» открывает настройку ${machine}, где Happier проверяет, может ли она собирать и запускать приложения.`,
+    homeToken: 'Токен',
+    homeTokenChoose: 'Выберите токен',
+    homeTokenNew: 'Новый токен…',
+    homeTokenNewTitle: ({ platform }) => `Новый токен ${platform}`,
+    homeTokenPlaceholder: ({ platform }) => `Вставьте API-токен ${platform}`,
+    homeTokenName: ({ platform }) => `Токен развёртывания ${platform}`,
+    homeTokenSave: 'Сохранить токен',
+    homeTokenSaveFailed: 'Не удалось сохранить этот токен',
+    homeTokensFailed: 'Не удалось прочитать сохранённые токены',
+    onPlatformBodyHome: 'Выберите токен, затем уже существующий проект.',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "ru">;
 

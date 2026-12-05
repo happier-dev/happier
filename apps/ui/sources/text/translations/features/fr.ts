@@ -1124,6 +1124,16 @@ const deploymentPlatformLinkTranslations = {
     hostReviewShort: 'Vérifier la préparation',
     hostUnchecked: "Impossible de vérifier si cette machine peut héberger des déploiements",
     hostUncheckedBody: ({ machine }) => `« Vérifier la configuration » ouvre la configuration de ${machine}, où Happier vérifie qu’elle peut compiler et exécuter des apps.`,
+    homeToken: 'Jeton',
+    homeTokenChoose: 'Choisir un jeton',
+    homeTokenNew: 'Nouveau jeton…',
+    homeTokenNewTitle: ({ platform }) => `Nouveau jeton ${platform}`,
+    homeTokenPlaceholder: ({ platform }) => `Collez un jeton d’API ${platform}`,
+    homeTokenName: ({ platform }) => `Jeton de déploiement ${platform}`,
+    homeTokenSave: 'Enregistrer le jeton',
+    homeTokenSaveFailed: 'Impossible d’enregistrer ce jeton',
+    homeTokensFailed: 'Impossible de lire vos jetons enregistrés',
+    onPlatformBodyHome: 'Choisissez le jeton, puis un projet qui existe déjà.',
   },
 } as const satisfies Pick<Record<deploymentPlatformLinkTranslations__SupportedLanguage, Shared_deploymentPlatformLinkTranslations.DeploymentPlatformLinkCopy>, "fr">;
 
