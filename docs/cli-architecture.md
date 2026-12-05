@@ -1747,29 +1747,34 @@ The implementation follows herdr-core's published protocol (generation 1, from `
 and its `schema/README.md`, observed on `0.1.22`):
 
 - `endpoint.ts` resolves the client socket by herdr-core's documented endpoint order
-  (`HC_SOCKET`, `HC_TERMINAL_SOCKET` inside a terminal, then the runtime, per-user and state
-  directories for `HC_SESSION`). It never starts a core; a missing socket fails launch closed
+  (`HC_SOCKET`, `HC_TERMINAL_SOCKET` inside a terminal, then the directory selected for
+  `HC_SESSION` using the runtime, per-user, and state directory rules). It checks for a
+  socket only in that directory. It never starts a core. A missing socket fails launch closed
   with `installation_unavailable`. A core is admitted by the protocol generation and methods
   `hello` advertises, not by parsing a version.
 - `client.ts` speaks JSON-RPC over that socket, one request per plain-mode connection.
   Literal input for runtime controls has no request method (`terminal.send` always submits and
   `terminal.keys` accepts only named keys), so it uses a framed attach stream at the terminal's
   current size and tags the bytes as `AUTOMATIC_INPUT` when negotiated, leaving herdr-core's
-  human quiet period and draft detection untouched.
+  human quiet period and draft detection untouched. The client checks the program identity
+  in the attach reply and again after Core acknowledges detach, since detach can discard a
+  queued exit notification.
 - `adapter.ts` launches through the shared `terminalHost/launchSpec.ts` handoff (also used by
-  Herdr, and written by `terminal/runtime/terminalLaunchSpec.ts`), so launch environment never
+  Herdr and Agent Manager), so launch environment never
   crosses the host API. A herdr-core terminal starts in the core's environment, so the adapter
   refuses a `preparedLaunch` (an optional native client whose spec expects its host to supply
-  the environment) as `not_started`. Each terminal carries
-  `happier.session=<host session name>`; liveness, adoption, input and `happier attach`
-  (`terminal/attachment/herdrCoreAttach.ts`) require that label on a live terminal, and
-  disposal requires the label, because an address is stable only for one
-  core lifetime and can later name a terminal the session never owned. herdr-core keeps a
+  the environment) as `not_started`. The adapter keeps the handoff when a launch error
+  could have occurred after dispatch. Liveness, adoption, input and `happier attach`
+  (`terminal/attachment/herdrCoreAttach.ts`) require a live process, the session label, and
+  the managed runner's command. Herdr Core can restart a lost kept terminal as a shell
+  with the same address and labels. Happier retires the attachment and leaves that shell available.
+  Herdr Core keeps a
   finished terminal (its last screen and exit code) until it is removed, which tmux, zellij and
   Herdr panes do not, so the shared confirmed-dead retirement in
   `terminal/attachment/terminalHostDisposition.ts` calls the optional adapter hook
   `releaseEndedHost`; the herdr-core adapter removes the record only when it is finished and
-  carries this session's label. A failure there is logged and never holds the retirement. Placement copies `herdr.space` from the live terminal
+  still describes the session's managed runner. A failure there is logged and never holds
+  the retirement. Placement copies `herdr.space` from the live terminal
   whose folder most closely contains the session directory, the documented way for an
   `hc`-started terminal to opt into a space; the app's layout document is not read.
 - Prompt delivery is one `terminal.send` under the shared prompt-submission owner and the

@@ -108,7 +108,7 @@ With it selected and the unified runtime enabled, a Claude session started from 
 - The terminal joins the Herdr space of the open terminal whose folder most closely contains the session's directory. When no open terminal matches, the terminal still runs and is listed by `hc ls`, but is not placed in a space.
 - Status in Herdr (working, idle, blocked) is whatever Claude Code itself reports to herdr-core. Happier does not add or change it.
 - `happier attach <session-id>` runs `hc attach` on that terminal. Inside a herdr-core terminal it names the session's terminal instead of opening it a second time in your tab. Prompts from the app are pasted and submitted through herdr-core. While Claude is showing a permission prompt, Happier holds the prompt and retries afterwards. herdr-core waits for a draft someone is typing in that terminal; if the draft is still there when Happier's write budget for the prompt runs out, the prompt fails and is not delivered late.
-- Stopping the session ends and removes its terminal. When the terminal ends some other way (Claude exits, the tab is closed, or `hc kill`), the session ends and Happier removes the finished terminal from herdr-core.
+- Happier removes the managed terminal when you stop the session or when Claude exits. If Herdr Core replaces a lost Claude process with a shell, Happier ends the old attachment and leaves the shell available.
 
 What it does not do:
 
