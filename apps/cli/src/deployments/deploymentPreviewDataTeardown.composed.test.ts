@@ -73,8 +73,11 @@ describe('ordinary preview data teardown composition', () => {
             const environment = createDeploymentEnvironmentHeaderV1({ id: 'environment-A', serverId: 'home',
                 owner: { kind: 'account', accountId }, controllerMachineId: 'host', purpose: 'preview',
                 previewTemplateEnvironmentId: 'template-A', previewRepositoryId: 'repository-source',
-                previewPullRequestId: '17', previewTargetLinkId: 'template-runtime' });
-            if (scenario === 'project delete denied') environment.capabilities.manageTargets = false;
+                previewPullRequestId: '17', previewTargetLinkId: 'template-runtime',
+                ...(scenario === 'project delete denied' ? {
+                    capabilities: { ...baseline.environment.capabilities, manageTargets: false },
+                } : {}),
+            });
             const link = createDeploymentTargetLinkHeaderV1({ id: 'data-link', environmentId: environment.id,
                 createdByAccountId: accountId, role: 'data', revision: 2, targetKind: 'supabase', machines: [], members: [],
                 contentArtifactId: 'artifact-data-link',
@@ -442,8 +445,9 @@ describe('ordinary preview data teardown composition', () => {
                     expect(result, diagnostic).toMatchObject({ ok: false,
                         errorCode: scenario === 'another person' ? 'deployment_access_denied'
                             : scenario === 'wrong invocation' ? 'run_not_found'
+                                : scenario === 'wrong result' ? 'target_mismatch'
                                 // An unreadable creation result and an uncoded throw are not missing Source content.
-                                : scenario === 'unknown creation' ? 'invalid_action_output' : 'action_failed' });
+                                    : scenario === 'unknown creation' ? 'invalid_action_output' : 'action_failed' });
                     expect(providerRequests).toEqual([]);
                     expect(materializations).toEqual([]);
                     expect(transitions).toEqual([]);
