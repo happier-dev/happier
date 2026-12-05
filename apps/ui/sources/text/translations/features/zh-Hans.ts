@@ -10310,7 +10310,7 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
             sessionsWorking: ({ count }) => count === 1 ? `${count} 个会话进行中` : `${count} 个会话进行中`,
             onlineOfTotal: ({ online, total }) => `${total} 台中 ${online} 台在线`,
             searchMachines: "搜索机器",
-            openMachine: "打开机器",
+            openMachine: ({ machine }) => `打开 ${machine}`,
             foldedDetail: ({ detail }) => `· ${detail}`,
             offlineCount: ({ count }) => `${count} 台离线`,
             offlineFoldOpen: "最新的在前 · 会话和设置都会保留",

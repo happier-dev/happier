@@ -164,7 +164,8 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
         .map(section => searching ? { ...section, rows: section.rows.filter(matches),
             ...(filter.activeCount > 0 && !section.title ? { title: t('settings.machines') } : {}) } : section)
         .filter(section => section.rows.length > 0), [filter.activeCount, matches, searching, sections]);
-    const onlineTotal = React.useMemo(() => sections.reduce((count, section) => count + section.rows.length, 0), [sections]);
+    // While searching, each section counts its matches against its own rows ("Your machines 2 of 2").
+    const sectionTotals = React.useMemo(() => new Map(sections.map(section => [section.key, section.rows.length])), [sections]);
     const offlineMatches = React.useMemo(() => searching && normalizedQuery && filter.activeCount === 0 ? offlineRows.filter(matches).length : 0,
         [filter.activeCount, matches, normalizedQuery, offlineRows, searching]);
     const latestGuardAction = React.useMemo(() => selectLatestGuardAction(attention.entries, props.guardSeenAt), [attention.entries, props.guardSeenAt]);
@@ -244,7 +245,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
             section={section}
             firstRowIndex={shownSections.slice(0, index).reduce((count, previous) => count + previous.rows.length, 0)}
             metrics={summarySetting.metrics}
-            count={searching ? t('allMachines.matchCount', { count: section.rows.length, total: onlineTotal }) : undefined}
+            count={searching ? t('allMachines.matchCount', { count: section.rows.length, total: sectionTotals.get(section.key) ?? section.rows.length }) : undefined}
             thisComputerMachineId={thisComputerMachineId}
             onOpenRow={openRow}
         />
@@ -271,7 +272,7 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
                 <View>
                     <MachinesPopoverSearch value={query ?? ''} onChangeText={setQuery} onClose={closeSearch}
                         filterButton={filter.filterButton} />
-                    {filter.tokenRow}
+                    {filter.tokenRow ? <View style={styles.tokenRow}>{filter.tokenRow}</View> : null}
                 </View>
             ) : undefined}
             summary={(
@@ -799,6 +800,10 @@ const styles = StyleSheet.create((theme) => ({
     offlineMoreLink: {
         color: theme.colors.text.secondary,
         textDecorationLine: 'underline',
+    },
+    // The condition tokens stand on the collection's text edge, with the section titles below them.
+    tokenRow: {
+        paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
     },
     searchHead: {
         minHeight: theme.space.s32 + theme.space.s12,

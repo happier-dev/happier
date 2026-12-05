@@ -10452,7 +10452,7 @@ const machineDetailPageTranslations = { ru: translated({
             sessionsWorking: ({ count }) => count === 1 ? `1 сессия в работе` : `Сессий в работе: ${count}`,
             onlineOfTotal: ({ online, total }) => `${online} из ${total} в сети`,
             searchMachines: "Искать машины",
-            openMachine: "Открыть машину",
+            openMachine: ({ machine }) => `Открыть ${machine}`,
             foldedDetail: ({ detail }) => `· ${detail}`,
             offlineCount: ({ count }) => `${count} не в сети`,
             offlineFoldOpen: "Сначала новые · сеансы и настройки сохраняются",

@@ -301,8 +301,12 @@ export const PageHeader = React.memo(function PageHeader(props: PageHeaderProps)
         });
         return () => subscription.remove();
     }, [primaryDidNotFitAt]);
-    // A page that keeps its actions beside its identity (`actionsPlacement="page"`) keeps its primary there too.
-    const primaryInPageAlways = props.actionsPlacement === 'page';
+    // A page keeps its actions beside its identity (`actionsPlacement="page"`) only while it has one to keep: with "⋯"
+    // alone left, a phone's navigation bar draws it rather than a row of its own under the title (lab b6/390).
+    const keepsActionsInPage = props.actionsPlacement === 'page'
+        && (!chromeShowsTitle || props.actions != null || primaryAction != null || pendingPagePrimary != null || props.menu == null);
+    // A page that keeps its actions beside its identity keeps its primary there too.
+    const primaryInPageAlways = keepsActionsInPage;
     const showPageButtons = !chromeShowsTitle || primaryInPage || primaryInPageAlways || pagePrimary != null;
     const pageButtons = showPageButtons && (primaryAction || props.cancelAction || pendingPagePrimary) ? (
         <>
@@ -320,7 +324,7 @@ export const PageHeader = React.memo(function PageHeader(props: PageHeaderProps)
     const routeActions = useClaimedStackHeaderActions();
     // A page that is a pane host's main column offers "Hide <page>" as its header's last control.
     const hideMain = usePaneMainHideAvailable() ? <PaneMainHideButton /> : null;
-    const inPage = !chromeShowsTitle || props.actionsPlacement === 'page';
+    const inPage = !chromeShowsTitle || keepsActionsInPage;
     const pageActions = inPage ? props.actions : null;
     // One order for every header: the page's controls, the route's, the primary, then "⋯" (only a pane's Hide follows).
     const menu = inPage ? props.menu ?? null : null;
@@ -331,9 +335,12 @@ export const PageHeader = React.memo(function PageHeader(props: PageHeaderProps)
         ? <View style={stylesheet.actions}>{pageActions}{routeActions}{pageButtons}{trailingActions}{hideMain}</View>
         : hideMain ? <>{pageActions}{trailingActions}{hideMain}</>
         : trailingActions === null ? pageActions : <>{pageActions}{trailingActions}</>;
+    // A header whose only control is "⋯" ends its own Back line with it on a narrow page, as the phone bar would (lab b6/390).
+    const overflowOnly = menu != null && pageActions == null && pageButtons == null && routeActions == null && hideMain == null
+        && trailingActions === menu;
     // On phones the page's controls and its menu rows fold into the bar's one `⋯`, which the bar draws after the primary.
-    const barActions = React.useMemo(() => props.actionsPlacement === 'page' ? undefined
-        : props.menu == null ? props.actions : <>{props.actions}{props.menu}</>, [props.actions, props.actionsPlacement, props.menu]);
+    const barActions = React.useMemo(() => keepsActionsInPage ? undefined
+        : props.menu == null ? props.actions : <>{props.actions}{props.menu}</>, [keepsActionsInPage, props.actions, props.menu]);
     const meta = usePageHeaderMeta(props.meta);
 
     const titleMaxLines = usePageTitleMaxLines();
@@ -385,6 +392,7 @@ export const PageHeader = React.memo(function PageHeader(props: PageHeaderProps)
             // The editor takes the title's column. The shared hanging layout moves controls below
             // once the remaining width cannot hold the title column.
             actionsLayout={props.actionsLayout ?? (props.titleControl == null && props.titleEditor ? 'hang' : undefined)}
+            overflowOnly={overflowOnly}
             status={props.status}
             renderBack={renderBack}
             initialFrameWidthPx={initialFrameWidthPx}

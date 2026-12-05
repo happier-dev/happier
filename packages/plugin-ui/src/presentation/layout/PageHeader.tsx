@@ -122,6 +122,11 @@ export type HappierPageHeaderProps = Readonly<{
    * chooser truncates its name) rather than wrapping beneath it.
    */
   actionsLayout?: 'wrap' | 'inline' | 'hang' | 'shrink';
+  /**
+   * The actions are only the page's overflow "⋯". Where Back takes its own line above the title (a narrow page), "⋯"
+   * ends that line, as a phone's navigation bar draws it, instead of standing on a row of its own under the title.
+   */
+  overflowOnly?: boolean;
   /** How the default text owner copies a mono meta fact; without it the fact is plain mono text. */
   metaIdCopy?: HappierPageHeaderMetaIdCopy;
   /**
@@ -408,7 +413,10 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
   const measuringOnLine = measuring && resolveHappierPageBackMeasuringLine({ backShown: showsBack, collectionMode, detailWidthPx });
   const titleRole = props.largeTitle === true && !props.leading ? 'heroTitle' : 'pageTitle';
   const titleLineHeight = HAPPIER_PAGE_TEXT[titleRole].lineHeight;
-  const backLine = renderBack && !centered && (backPlacement === 'above-title' || measuringOnLine) ? (
+  const backOnLine = Boolean(renderBack) && !centered && (backPlacement === 'above-title' || measuringOnLine);
+  const actionsOnBackLine = props.overflowOnly === true && Boolean(props.actions) && backOnLine;
+  const actions = actionsOnBackLine ? undefined : props.actions;
+  const backLine = renderBack && backOnLine ? (
     <View
       testID={props.testID ? `${props.testID}-back-line` : undefined}
       style={[
@@ -417,6 +425,7 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
       ]}
     >
       {renderBack({})}
+      {actionsOnBackLine ? <View style={{ marginLeft: 'auto' }}>{props.actions}</View> : null}
     </View>
   ) : null;
   const gutterBack = renderBack && (backPlacement === 'gutter' || (measuring && !measuringOnLine)) ? (
@@ -463,7 +472,7 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
   // Reserve the normal two-line readout before its words change. Longer/scaled content can still grow instead of being clipped.
   const statusReserveStyle = { minHeight: HAPPIER_PAGE_TEXT.meta.lineHeight * metricScale * 2 + HAPPIER_PAGE_METRICS.pageHeaderLineGapPx };
   // A status with no actions has no actions row to sit under: it closes the identity's text instead (FIN-DESIGN-ACCEPT-4 A).
-  const statusUnderIdentity = Boolean(props.status) && !props.actions && !centered;
+  const statusUnderIdentity = Boolean(props.status) && !actions && !centered;
   const textBelowTitleContent = (
     <>
       {props.description ? (
@@ -512,7 +521,7 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
   const hasSupporting = Boolean(props.description) || Boolean(props.details && props.detailsPlacement !== 'column') || meta !== undefined;
   // Only actions still drawn wrap beneath: a remembered wrap never reserves room for actions that left
   // (a phone's navigation chrome takes Save and Cancel when the window narrows).
-  const actionsBelowIdentity = measureSplit && Boolean(props.actions)
+  const actionsBelowIdentity = measureSplit && Boolean(actions)
     && actionsWrapWidthPx !== null && splitWidthPx !== null && splitWidthPx <= actionsWrapWidthPx;
   const columnContentWidthPx = measuredWidthPx === null ? splitWidthPx
     : Math.max(0, Math.min(measuredWidthPx, columnMaxWidthPx) - textInsetPx * 2 - contentInsetPx);
@@ -525,7 +534,7 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
   const wrappedActionsTopPx = Math.max(sharedLeadingHeightPx, identityHeightPx) - identityOffsetTopPx + 12
     + (markOnTitleRow ? textBelowRowHeightPx : 0);
   const wrappedActionsWidthPx = splitWidthPx === null ? undefined : splitWidthPx + leadingInsetPx;
-  const actionsContent = props.actions ? (
+  const actionsContent = actions ? (
             <View
               onLayout={measureSplit || hangsFromTitle ? (event: HappierLayoutChangeEvent) => {
                 handleActionsNaturalLayout(event);
@@ -539,11 +548,11 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
                 rowGap: HAPPIER_PAGE_METRICS.pageHeaderLineGapPx,
               }}
             >
-              {props.actions ? (
+              {actions ? (
                 // Controls wider than the whole column (large text in a narrow document) wrap within it, ending on
                 // the actions' edge, rather than drawing past it; shrinking controls give up width instead.
                 <View style={{ flexDirection: 'row', flexWrap: shrinkActions ? 'nowrap' : 'wrap', alignItems: 'center', justifyContent: centered ? 'center' : inlineActions ? 'flex-end' : 'flex-start', gap: 8, maxWidth: '100%', ...(shrinkActions ? { flexShrink: 1, minWidth: 0 } : null) }}>
-                  {props.actions}
+                  {actions}
                 </View>
               ) : null}
               {props.status && !statusUnderIdentity ? (

@@ -10416,7 +10416,7 @@ const machineDetailPageTranslations = { ca: translated({
             sessionsWorking: ({ count }) => count === 1 ? `1 sessió treballant` : `${count} sessions treballant`,
             onlineOfTotal: ({ online, total }) => `${online} de ${total} en línia`,
             searchMachines: "Cerca màquines",
-            openMachine: "Obre la màquina",
+            openMachine: ({ machine }) => `Obre ${machine}`,
             foldedDetail: ({ detail }) => `· ${detail}`,
             offlineCount: ({ count }) => `${count} fora de línia`,
             offlineFoldOpen: "Les més recents primer · conserven les sessions i la configuració",

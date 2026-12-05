@@ -57,7 +57,8 @@ vi.mock('@/text', async (importOriginal) => {
     return createTextModuleMock({ translate: (key, params) => {
         // The real catalog's contract: a parameterized entry called without its params throws in production.
         if (!params && typeof real.getTranslationValue(key) === 'function') (real.t as (key: string) => string)(key);
-        return params && 'count' in params ? `${key}:${params.count}` : params && 'team' in params ? `${key}:${params.team}` : key;
+        return params && 'count' in params ? `${key}:${params.count}${'total' in params ? `/${params.total}` : ''}`
+            : params && 'team' in params ? `${key}:${params.team}` : key;
     } });
 });
 vi.mock('@/components/settings/machines/machinesSettingsViewModel', () => ({
@@ -150,10 +151,12 @@ it.each([false, true])('keeps needs-you machines in the open popover demand and 
     state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines }];
     state.source = source([]); state.managed = {}; state.pools = [];
     storage.setState({ machineListByServerId: { [HOME]: machines }, machineListStatusByServerId: { [HOME]: 'idle' } });
-    const watches: AbortSignal[] = [];
-    resourceRpc.mockImplementation(async ({ method, signal }: { method: string; signal?: AbortSignal }) => {
-        if (method === RPC_METHODS.DAEMON_VITALS_WATCH) {
-            if (signal) watches.push(signal);
+    // A live demand opens the machine's pushed Vitals stream (its source admission), or the legacy watch where a
+    // daemon has no stream; either one is held while the popover is open and released on background or close.
+    const live: Array<Readonly<{ machineId: string; signal: AbortSignal }>> = [];
+    resourceRpc.mockImplementation(async ({ method, signal, machineId }: { method: string; signal?: AbortSignal; machineId: string }) => {
+        if (method === RPC_METHODS.DAEMON_VITALS_WATCH || method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT) {
+            if (signal) live.push({ machineId, signal });
             return new Promise(() => {});
         }
         return { state: 'reporting', sample: { v: 1, sampledAt: Date.now(), intervalMs: 15_000,
@@ -168,13 +171,13 @@ it.each([false, true])('keeps needs-you machines in the open popover demand and 
         await act(async () => { await vi.waitFor(() => {
             const reads = resourceRpc.mock.calls.map(([input]) => input).filter(input => input.method === RPC_METHODS.MACHINES_VITALS_GET);
             expect(reads.map(input => input.machineId).sort()).toEqual(machines.map(row => row.id).sort());
-            expect(watches).toHaveLength(machines.length);
+            expect([...new Set(live.map(entry => entry.machineId))].sort()).toEqual(machines.map(row => row.id).sort());
         }); });
         await act(async () => appVisibility.emit('background'));
-        expect(watches.every(signal => signal.aborted)).toBe(true);
+        expect(live.every(entry => entry.signal.aborted)).toBe(true);
         await act(async () => appVisibility.emit('active'));
         await screen.unmount();
-        expect(watches.every(signal => signal.aborted)).toBe(true);
+        expect(live.every(entry => entry.signal.aborted)).toBe(true);
     } finally {
         machineResourceStore.reset(); resourceRpc.mockReset(); await connection.dispose();
     }
@@ -320,6 +323,22 @@ describe('SidebarMachinesPopoverContent', () => {
         await act(async () => { screen.findByTestId('sidebar-machines-search-offline')!.props.onPress(); });
         expect(screen.findByTestId('sidebar-machines-search-header')).toBeNull();
         expect(screen.findByTestId(`sidebar-machines-offline.row.machine:${HOME}:nl-old`)).toBeTruthy();
+    });
+
+    it('counts each searched section against its own machines, not the whole fleet', async () => {
+        const shared = (id: string) => machine(id, { isShared: true, access: { custodian: { accountId: 'alice', displayName: 'Alice' },
+            role: 'use', resourceMode: 'plain', accessState: 'ready' } as Machine['access'] });
+        state.groups = [{ serverId: HOME, serverName: 'Home A', accountScope: SCOPE, status: 'idle', machines: [
+            machine('nl2'), machine('nl3'), machine('mac3'), shared('nl-shared'),
+        ] }];
+        state.managed = {};
+        state.pools = [];
+        const screen = await renderPopover();
+        await screen.pressByTestIdAsync('sidebar-machines-search');
+        await act(async () => { typing(screen, 'sidebar-machines-search-header')('nl'); });
+        const { CollectionListGroupLabel } = await import('@/components/ui/lists/collection/CollectionList');
+        const counts = screen.findAllByType(CollectionListGroupLabel).map(node => node.props.count);
+        expect(counts.sort()).toEqual(['allMachines.matchCount:1/1', 'allMachines.matchCount:2/3']);
     });
 
     it('names the columns only while a listed machine is online to show them', async () => {

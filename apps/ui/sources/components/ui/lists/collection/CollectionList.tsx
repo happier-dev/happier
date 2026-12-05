@@ -130,8 +130,10 @@ const styles = StyleSheet.create((theme) => ({
         flexShrink: 1,
         color: theme.colors.text.primary,
     },
+    // A count never wraps: the group's title truncates first ("Shared with you · QA T… 2 of 4").
     groupCount: {
         ...listText('groupCount'),
+        flexShrink: 0,
         color: theme.colors.text.tertiary,
         fontVariant: ['tabular-nums'],
     },

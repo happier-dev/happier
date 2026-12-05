@@ -10370,7 +10370,7 @@ const machineDetailPageTranslations = { ja: translated({
             sessionsWorking: ({ count }) => count === 1 ? `${count} 件のセッションが作業中` : `${count} 件のセッションが作業中`,
             onlineOfTotal: ({ online, total }) => `${total} 台中 ${online} 台がオンライン`,
             searchMachines: "マシンを検索",
-            openMachine: "マシンを開く",
+            openMachine: ({ machine }) => `${machine} を開く`,
             foldedDetail: ({ detail }) => `· ${detail}`,
             offlineCount: ({ count }) => `${count} 台がオフライン`,
             offlineFoldOpen: "新しい順 · セッションと設定は保持されます",

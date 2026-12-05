@@ -344,6 +344,13 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
     const { onRename, renaming } = props;
     const terminalInMenu = needsYouAction !== null && canOpenTerminal;
     const headerPrimary = machineHeaderPrimary({ tab: props.tab ?? 'overview', online: target.online === true, needsYou: needsYouAction !== null });
+    // The header's own controls, each shown only when it applies. With none of them (an offline machine), "⋯" is all
+    // the header keeps, and a phone's navigation bar draws it.
+    const showPresetsChip = Boolean(attachedPresets?.length);
+    const showStartSession = headerPrimary !== 'startSession' && startReadiness?.status !== 'offline';
+    const showOpenTerminal = canOpenTerminal && !terminalInMenu;
+    const showNeedsYouAction = needsYouAction !== null && headerPrimary !== 'needsYou';
+    const hasHeaderActions = showPresetsChip || showStartSession || Boolean(editRolesHref) || showOpenTerminal || showNeedsYouAction;
     // The two actions that can lead: whichever leads is the header's primary, the other a quiet control beside it.
     const needsYouPrimary = {
         testID: 'machine-detail-needs-you-action',
@@ -431,14 +438,14 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
             // One header order: the page's controls, its primary (the needs-you action, or Start session), then "⋯".
             primaryAction={identified && headerPrimary === 'needsYou' && needsYouAction ? needsYouPrimary
                 : identified && headerPrimary === 'startSession' ? startSessionPrimary : undefined}
-            actions={identified ? (
+            actions={identified && hasHeaderActions ? (
                 <View style={styles.actions}>
-                    {attachedPresets?.length ? <MachineAttachedPresetsChip serverId={target.serverId} attached={attachedPresets}
+                    {showPresetsChip && attachedPresets ? <MachineAttachedPresetsChip serverId={target.serverId} attached={attachedPresets}
                         onPress={() => router.setParams(machinePageTabRouteParams({ id: 'setup' }))} /> : null}
                     {/* When offline is the reason it can't start (the spawn readiness owner's verdict), Start session leaves
                         the header: the sentence says its sessions wait until it is back (lab b6). A removed, replaced or
                         sessions-off machine keeps the button and its reason; a created machine that wakes on start keeps it. */}
-                    {headerPrimary !== 'startSession' && startReadiness?.status !== 'offline' ? (
+                    {showStartSession ? (
                         <RoundButton
                             testID={startSessionPrimary.testID}
                             // Off the Overview, or not yet answered, it keeps the action's place but not its weight.
@@ -457,7 +464,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
                             onPress={handleEditRoles}
                         />
                     ) : null}
-                    {canOpenTerminal && !terminalInMenu ? (
+                    {showOpenTerminal ? (
                         <RoundButton
                             testID="machine-detail-open-terminal"
                             display="secondary"
@@ -468,7 +475,7 @@ export const MachinePageHeader = React.memo(function MachinePageHeader(props: Re
                     ) : null}
                     {/* A machine that needs you leads with its one action; Start session steps back (MPG-5). Off the
                         Overview it keeps the primary's place, last before "⋯", so a tab switch changes weight, not order. */}
-                    {needsYouAction && headerPrimary !== 'needsYou' ? (
+                    {showNeedsYouAction ? (
                         <RoundButton testID={needsYouPrimary.testID} display="secondary" title={needsYouPrimary.title}
                             onPress={needsYouPrimary.onPress} />
                     ) : null}

@@ -10310,7 +10310,7 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
             sessionsWorking: ({ count }) => count === 1 ? `${count} 個工作階段進行中` : `${count} 個工作階段進行中`,
             onlineOfTotal: ({ online, total }) => `${total} 台中 ${online} 台在線`,
             searchMachines: "搜尋機器",
-            openMachine: "開啟機器",
+            openMachine: ({ machine }) => `開啟 ${machine}`,
             foldedDetail: ({ detail }) => `· ${detail}`,
             offlineCount: ({ count }) => `${count} 台離線`,
             offlineFoldOpen: "最新的在前 · 工作階段和設定都會保留",

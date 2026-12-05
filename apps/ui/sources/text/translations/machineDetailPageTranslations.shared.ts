@@ -936,7 +936,7 @@ export const english = {
         sessionsWorking: ({ count }: { count: number }) => count === 1 ? `1 session working` : `${count} sessions working`,
         onlineOfTotal: ({ online, total }: { online: number; total: number }) => `${online} of ${total} online`,
         searchMachines: "Search machines",
-        openMachine: "Open machine",
+        openMachine: ({ machine }: { machine: string }) => `Open ${machine}`,
         foldedDetail: ({ detail }: { detail: string }) => `· ${detail}`,
         offlineCount: ({ count }: { count: number }) => `${count} offline`,
         offlineFoldOpen: "Newest first · they keep their sessions and settings",

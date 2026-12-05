@@ -370,6 +370,26 @@ describe('PageHeader primary action placement', () => {
         } finally { await screen.unmount(); }
     });
 
+    // With nothing but "⋯" left to keep beside its identity (an offline Machine, lab b6/390), a phone page does not hang
+    // the menu on a row of its own: the navigation bar draws it.
+    it('hands a page-placed menu to the phone navigation bar when the menu is all it has', async () => {
+        (router.state as { navigation: unknown }).navigation = { setOptions, getParent: () => ({ setOptions: parentSetOptions }) };
+        const screen = await renderScreen(
+            <NavigationTitleChromeProvider showsTitle>
+                <PageHeader title="Studio Mac" actionsPlacement="page"
+                    menu={<PageHeaderMenu testID="only-menu" actions={[{ id: 'rename', title: 'Rename', onSelect: () => {} }]} />} />
+            </NavigationTitleChromeProvider>,
+        );
+        try {
+            expect(screen.findHostByTestId('only-menu.trigger')).toBeNull();
+            const bar = lastHeaderRight();
+            expect(bar).not.toBeNull();
+            const inHeader = await renderScreen(bar as unknown as React.ReactElement);
+            expect(inHeader.findHostByTestId('page-header-actions.trigger')).not.toBeNull();
+            await inHeader.unmount();
+        } finally { await screen.unmount(); }
+    });
+
     // Why the primary can't run now is the button's own: announced with it, and shown on hover, focus or a press.
     it('announces a disabled primary\'s reason with it', async () => {
         const screen = await renderScreen(

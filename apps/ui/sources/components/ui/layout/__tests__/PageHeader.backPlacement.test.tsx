@@ -77,6 +77,19 @@ describe('PageHeader back control placement', () => {
         expect(titleRow?.findAllByType('Summary' as never)).toHaveLength(0);
         expect(screen.root.findAllByType('Summary' as never)).toHaveLength(1);
     });
+    // Lab b6/390: an offline Machine keeps only "⋯"; on a narrow page it ends the Back line instead of a row of its own.
+    it('ends the Back line with "⋯" when it is the header\'s only control, and keeps it beside the title when Back sits in the gutter', async () => {
+        const screen = await renderScreen(<NavigationBackChromeProvider control={BackArrow}><PageHeader testID="page-header" title="build-box"
+            actionsPlacement="page" menu={React.createElement('Overflow')} /></NavigationBackChromeProvider>);
+        const onBackLine = () => screen.findHostByTestId('page-header-back-line')?.findAllByType('Overflow' as never).length ?? 0;
+        layoutPane(screen, 390);
+        expect(onBackLine()).toBe(1);
+        expect(screen.root.findAllByType('Overflow' as never)).toHaveLength(1);
+        layoutPane(screen, 1440);
+        expect(onBackLine()).toBe(0);
+        expect(screen.root.findAllByType('Overflow' as never)).toHaveLength(1);
+    });
+
     it('keeps back mounted (unseen) until the pane is measured, so no fallback arrow flashes', async () => {
         const screen = await renderHeader();
         expect(screen.root.findAllByType('BackArrow' as never)).toHaveLength(1);

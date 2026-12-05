@@ -33,15 +33,15 @@ export const HappierCollectionConditionTokens = memo(function HappierCollectionC
   const { host, testIDPrefix, tokens } = props;
   const appearance = host.useAppearance();
   if (tokens.length === 0) return null;
+  // One wrapping line: a token keeps its words and takes a line of its own before it shortens them; the + follows the
+  // last token, and "Save as view" ends whichever line the + ends on.
   return <View testID={`${testIDPrefix}-chips`} style={{
-    flexDirection: 'row', alignItems: 'flex-start', gap: appearance.gap,
+    flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: appearance.gap,
     paddingTop: appearance.paddingTop, paddingBottom: appearance.paddingBottom,
   }}>
-    <View style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: appearance.gap }}>
-      {tokens.map((token) => <host.Token key={token.rowId} token={token} testID={`${testIDPrefix}-token:${token.fieldId}`} />)}
-      <host.Add testID={`${testIDPrefix}-tokens-add`} />
-    </View>
-    {props.onSave ? <View style={{ flexShrink: 0 }}>
+    {tokens.map((token) => <host.Token key={token.rowId} token={token} testID={`${testIDPrefix}-token:${token.fieldId}`} />)}
+    <host.Add testID={`${testIDPrefix}-tokens-add`} />
+    {props.onSave ? <View style={{ flexShrink: 0, marginLeft: 'auto' }}>
       <host.Save testID={`${testIDPrefix}-tokens-save`} label={props.labels.saveAsView} onPress={props.onSave} />
     </View> : null}
   </View>;

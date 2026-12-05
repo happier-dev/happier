@@ -10410,7 +10410,7 @@ const machineDetailPageTranslations = { pt: translated({
             sessionsWorking: ({ count }) => count === 1 ? `1 sessão a trabalhar` : `${count} sessões a trabalhar`,
             onlineOfTotal: ({ online, total }) => `${online} de ${total} online`,
             searchMachines: "Pesquisar máquinas",
-            openMachine: "Abrir máquina",
+            openMachine: ({ machine }) => `Abrir ${machine}`,
             foldedDetail: ({ detail }) => `· ${detail}`,
             offlineCount: ({ count }) => `${count} offline`,
             offlineFoldOpen: "Mais recentes primeiro · mantêm as sessões e as definições",
