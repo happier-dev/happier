@@ -7,6 +7,7 @@ import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { renderScreen, standardCleanup, flushHookEffects } from '@/dev/testkit';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { serveEmptyProviderUsageCoverage } from '@/dev/testkit/harness/providerUsageCoverageHttpBoundary';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -22,7 +23,7 @@ import { WidgetFrameDemandContext, WidgetFrameInstanceIdContext } from '@/compon
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { createUsageWidgetPresets } from '../usageWidgetPresets';
 import { flattenWidgetLayoutWidgetsV1, WidgetLayoutItemsV1Schema, type UsageBuiltinWidgetIdV1 } from '@happier-dev/protocol/widgets';
-import { QualifiedConnectedServiceUsageSourceResolveV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedServiceUsageSourceResolveV4Schema, type QualifiedConnectedServiceUsageSourceV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
 import { USAGE_COACH_DETECTOR_IDS } from '@happier-dev/protocol/usage/coach/coachDetectorIds';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -61,6 +62,12 @@ it('keeps real How bodies quiet while unrelated current quota answers and Coach 
   const profile = AccountProfileSchema.parse({ id: 'account-a', connectedAccountsV4: quotas.map(({ ref }) => ({ ref,
     status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
     credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] })) });
+  const resolveAllowance = (source: QualifiedConnectedServiceUsageSourceV4) => {
+    const quota = source.bindingKind === 'account' ? quotas.find(row => row.ref.accountId === source.ref.accountId) : undefined;
+    if (!quota) throw new Error('Unexpected quota source');
+    return { source, recordId: quota.snapshot.recordId, providerAccountId: quota.ref.accountId,
+      fetchedAt: nowMs, staleAfterMs: quota.snapshot.staleAfterMs };
+  };
   home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://usage-real-body-quota.test', accountId: 'account-a', profile }],
     route: async request => {
       if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
@@ -72,11 +79,10 @@ it('keeps real How bodies quiet while unrelated current quota answers and Coach 
       }
       if (request.path === '/v4/connect/qualified/provider-account-usage/sources/resolve') {
         const source = parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedServiceUsageSourceResolveV4Schema, request.url.searchParams.get('source'));
-        const quota = source.bindingKind === 'account' ? quotas.find(row => row.ref.accountId === source.ref.accountId) : undefined;
-        if (!quota) throw new Error('Unexpected quota source');
-        return Response.json({ source, recordId: quota.snapshot.recordId, providerAccountId: quota.ref.accountId,
-          fetchedAt: nowMs, staleAfterMs: 60_000 });
+        return Response.json(resolveAllowance(source));
       }
+      const coverage = serveEmptyProviderUsageCoverage(request, resolveAllowance);
+      if (coverage) return coverage;
       if (request.path === '/v4/connect/qualified/provider-account-usage/record') {
         const quota = quotas.find(row => row.snapshot.recordId === request.url.searchParams.get('recordId'))!;
         quota.issued = true;
