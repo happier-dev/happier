@@ -5,6 +5,7 @@ import { openEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/enc
 
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SharedSavedSecretListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 
 import type { SavedSecretResourceContentV1, SavedSecretResourceMaterialV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
@@ -21,7 +22,7 @@ import { beginActiveSavedSecretCatalogRefresh, commitActiveSavedSecretCatalog, g
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createSavedSecretMaterializerFromSnapshotV1, savedSecretOperationAdmissionReason, type SavedSecretOperationAdmissionFailureReason, type SavedSecretCatalogResourceInputV1, type SavedSecretCatalogState } from "./savedSecretCatalog";
-import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { TargetSecretSourcesV1 } from '@/plugins/runtime/lifecycle/contributions/targetSecretSources';
 import { MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import type { SavedSecretExternalAcquisitionV1, SavedSecretMaterializerV1 } from './savedSecretCatalog';
@@ -412,6 +413,44 @@ export async function readSavedSecretMaterializerForOperation(input: SavedSecret
   const materializer = await acquireSavedSecretMaterializerForOperation({ ...input, snapshot,
     references: readRequestedSavedSecretOperationReferences(input) });
   return { snapshot, materializer };
+}
+
+/** A server-owned resource reference has no legacy Settings alias to resolve. */
+export async function withExactSavedSecretResourceForOperation<T>(input: Readonly<{
+  credentials: StoredCredentials;
+  serverHttpBaseUrl: string;
+  resourceId: string;
+  expectedRevision?: number;
+  signal?: AbortSignal;
+  machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
+  secretSources?: TargetSecretSourcesV1;
+  isCurrent(): boolean;
+}>, use: (material: Readonly<{ value: string; revision: number }>) => T): Promise<T> {
+  const expectedScopeKey = resolveAccountSettingsScopeKeyForToken(input.credentials.token);
+  const operationContext = createInvocationSavedSecretOperationContextV1({
+    credentials: input.credentials, serverHttpBaseUrl: input.serverHttpBaseUrl, machineAdmission: input.machineAdmission,
+    isCurrent: async () => input.isCurrent(),
+    snapshot: { scopeKey: expectedScopeKey, source: 'none', settings: accountSettingsParse({}),
+      settingsVersion: 0, loadedAtMs: 0, settingsSecretsReadKeys: [] },
+  });
+  const ref = formatSharedSavedSecretRefV1(input.resourceId);
+  try {
+    const { snapshot, materializer } = await readSavedSecretMaterializerForOperation({
+      expectedScopeKey, operationContext, signal: input.signal, secretSources: input.secretSources,
+      references: [{ ref, ...(input.expectedRevision === undefined ? {} : { revision: input.expectedRevision }) }],
+    });
+    input.signal?.throwIfAborted();
+    const material = materializer.resolve(ref);
+    const revision = snapshot.savedSecretResources?.find(resource => resource.resourceId === input.resourceId)?.revision;
+    if (!input.isCurrent() || material.status !== 'ready' || material.source !== 'shared_resource' || revision === undefined) {
+      throw new SavedSecretOperationAdmissionError({ reason: material.status === 'ready'
+        ? 'reference_unavailable' : savedSecretOperationAdmissionReason(material.status), reference: ref });
+    }
+    return use({ value: material.value, revision });
+  } catch (error) {
+    input.signal?.throwIfAborted();
+    throw error;
+  } finally { operationContext.withdrawCatalog(); }
 }
 
 /** Canonical row-write proof capture; it neither imports nor activates a domain. */

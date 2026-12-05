@@ -14,7 +14,6 @@ import { reconcileManagedMachine as reconcileManagedMachineShared, reconcileMana
 import tweetnacl from 'tweetnacl';
 import { sameAccountEncryptionIdentity } from '@happier-dev/sync-client';
 import { SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { createAccountScopedCryptoMaterialSnapshotV1, resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -248,15 +247,17 @@ export async function readBootstrapCredentialValue(params: BootstrapCredentialCu
     expectedRevision?: number): Promise<Readonly<{ value: string; guestHostPrivateKey?: string; guestHostPublicKey?: string; revision: number }>> {
     assertBootstrapCredentialAccount(params, machine);
     if (!machine.bootstrapCredentialRef) throw new ManagedMachineControllerError('credential_unavailable');
-    const [{ resolveAccountSettingsScopeKeyForToken }, { refreshSavedSecretCatalogForOperation, createInvocationSavedSecretOperationContextV1 },
-        { acquireSavedSecretMaterializerForOperation }, { bootstrapAccountSettingsContext }, { runWithServerHttpBaseUrl },
-        { fetchAccountProfile }, { fetchAccountEncryptionCurrentness }] = await Promise.all([
-        import('@/settings/accountSettings/accountSettingsScopeKey'), import('@/settings/secrets/hydrateSavedSecretCatalog'), import('@/settings/secrets/savedSecretCatalogRead'),
-        import('@/settings/accountSettings/bootstrapAccountSettingsContext'), import('@/api/client/serverHttpBaseUrl'),
-        import('@/api/accountProfile'), import('@/api/client/connectedServiceCredentialApi'),
+    const [{ withExactSavedSecretResourceForOperation }, { runWithServerHttpBaseUrl }, {
+        readObservedAccountEncryptionCurrentnessWitness, peekObservedAccountEncryptionCurrentness,
+    }, { fetchAccountEncryptionCurrentness }] = await Promise.all([
+        import('@/settings/secrets/savedSecretCatalogRead'), import('@/api/client/serverHttpBaseUrl'),
+        import('@/api/client/accountEncryptionCurrentnessObservation'), import('@/api/client/connectedServiceCredentialApi'),
     ]);
-    const credentials = params.input.credentials;
-    const { token } = credentials;
+    const { credentials, serverUrl } = params.input;
+    const { signal } = params.options;
+    const scope = { token: credentials.token, serverBaseUrl: serverUrl, signal };
+    const observed = readObservedAccountEncryptionCurrentnessWitness(scope);
+    const admitted = await (observed ?? fetchAccountEncryptionCurrentness({ ...scope, credentials }));
     const cryptoSnapshot = credentials.encryption ? createAccountScopedCryptoMaterialSnapshotV1({
         accountEncryptionMode: 'e2ee', material: credentials.encryption,
         ...(credentials.encryption.type === 'dataKey' ? { dataKeyPublicKey: credentials.encryption.publicKey } : {}),
@@ -265,59 +266,30 @@ export async function readBootstrapCredentialValue(params: BootstrapCredentialCu
         ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(cryptoSnapshot.contentPublicKeyFingerprint) : null;
     if (cryptoSnapshot?.material.type === 'dataKey') cryptoSnapshot.material.machineKey.fill(0);
     else if (cryptoSnapshot?.material.type === 'legacy') cryptoSnapshot.material.secret.fill(0);
-    const readAccountCurrentness = async () => await runWithServerHttpBaseUrl(params.input.serverUrl, async () => {
-        const currentness = await fetchAccountEncryptionCurrentness({ credentials, token,
-            serverBaseUrl: params.input.serverUrl, signal: params.options.signal });
-        return (currentness.mode === 'plain' ? credentials.encryption === null : credentials.encryption !== null)
-            && (currentness.mode === 'plain' || currentness.contentKeyFingerprint === contentKeyFingerprint) ? currentness : null;
-    });
-    const [profile, admitted] = await Promise.all([
-        runWithServerHttpBaseUrl(params.input.serverUrl, () => fetchAccountProfile({ token,
-            projection: 'self', signal: params.options.signal })),
-        readAccountCurrentness(),
-    ]);
-    if (profile.id !== machine.custodianAccountId || !admitted) throw new ManagedMachineControllerError('credential_unavailable');
-    const isCurrent = async () => {
-        const current = await readAccountCurrentness();
-        // Home already proved this bearer names the custodian. Each later read
-        // authenticates the same bearer and checks the changing encryption identity.
-        // Account.seq also advances for the import below and unrelated writes.
-        // Custody follows the canonical mode/key/timestamp identity instead.
-        return current !== null && sameAccountEncryptionIdentity(current, admitted);
-    };
-    const accountSettings = await runWithServerHttpBaseUrl(params.input.serverUrl, () => bootstrapAccountSettingsContext({
-        credentials, signal: params.options.signal, mode: 'blocking', refresh: 'force',
-        publication: 'invocation', honorAccountSettingsModeEnv: false,
-        minSettingsVersion: admitted.settingsVersion, shouldCommit: () => !params.options.signal?.aborted,
-    }));
-    // The canonical Settings importer owns source CAS/readback, including its
-    // own version advance. Account custody is a separate mode/key/row lifetime.
-    if (accountSettings.source !== 'network' || !await isCurrent()) throw new ManagedMachineControllerError('credential_unavailable');
-    const operationContext = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: accountSettings,
+    if (admitted.mode === 'plain' ? credentials.encryption !== null
+        : !contentKeyFingerprint || admitted.contentKeyFingerprint !== contentKeyFingerprint) {
+        throw new ManagedMachineControllerError('credential_unavailable');
+    }
+    const resourceId = machine.bootstrapCredentialRef.resourceId;
+    return runWithServerHttpBaseUrl(serverUrl, () => withExactSavedSecretResourceForOperation({
+        credentials, serverHttpBaseUrl: serverUrl, signal, resourceId, expectedRevision,
         machineAdmission: readRequesterAccountActionContext(params.options.context?.externalActionExecutionAuthorization)
             ?.savedSecretOperationContext.machineAdmission,
-        serverHttpBaseUrl: params.input.serverUrl, isCurrent });
-    const reference = formatSharedSavedSecretRefV1(machine.bootstrapCredentialRef.resourceId);
-    try {
-        const snapshot = await refreshSavedSecretCatalogForOperation({
-            expectedScopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
-            references: [{ ref: reference, ...(expectedRevision === undefined ? {} : { revision: expectedRevision }) }],
-            operationContext, signal: params.options.signal,
-        });
-        if (!await isCurrent()) throw new ManagedMachineControllerError('credential_unavailable');
-        const materializer = await acquireSavedSecretMaterializerForOperation({ snapshot, operationContext,
-            references: [{ ref: reference, ...(expectedRevision === undefined ? {} : { revision: expectedRevision }) }],
-            signal: params.options.signal, secretSources: params.input.runtimeRegistry?.secretSources });
-        const secret = materializer.resolve(reference);
-        const revision = snapshot.savedSecretResources?.find(resource => resource.resourceId === machine.bootstrapCredentialRef?.resourceId)?.revision;
-        if (secret.status !== 'ready' || secret.source !== 'shared_resource' || revision === undefined) {
-            throw new ManagedMachineControllerError('credential_unavailable');
-        }
-        const credential = readManagedBootstrapCredential(secret.value);
+        secretSources: params.input.runtimeRegistry?.secretSources,
+        isCurrent: () => {
+            if (signal?.aborted) return false;
+            // The exact material request authorizes the finite read. A live holder can
+            // also withdraw local key custody while the request is in flight.
+            if (!observed) return true;
+            const current = peekObservedAccountEncryptionCurrentness(scope);
+            return current !== null && sameAccountEncryptionIdentity(current, admitted);
+        },
+    }, ({ value, revision }) => {
+        const credential = readManagedBootstrapCredential(value);
         return { value: credential.bootstrapPrivateKey, revision,
             ...(credential.guestHostPrivateKey === undefined ? {} : { guestHostPrivateKey: credential.guestHostPrivateKey }),
             ...(credential.guestHostPublicKey === undefined ? {} : { guestHostPublicKey: credential.guestHostPublicKey }) };
-    } finally { operationContext.withdrawCatalog(); }
+    }));
 }
 
 export async function materializeBootstrapCredential(params: Readonly<{

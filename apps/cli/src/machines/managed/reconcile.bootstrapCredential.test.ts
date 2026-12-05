@@ -32,7 +32,7 @@ afterEach(async () => {
 });
 
 describe('managed acquire guest-host private reader producer', () => {
-    it.each(['bundle', 'scalar', 'stale', 'external', 'external_use', 'external_manage', 'cancel_settings'] as const)('reads the retained %s through the acquire invocation without crossing into login delivery', async scenario => {
+    it.each(['bundle', 'scalar', 'stale', 'external', 'external_use', 'external_manage', 'cancel_material'] as const)('reads the retained %s through the acquire invocation without crossing into login delivery', async scenario => {
         const resourceId = 'guest-key-resource';
         const login = 'retained-login-private-key';
         const value = scenario === 'scalar' ? login : createManagedBootstrapSshCredential({
@@ -51,7 +51,7 @@ describe('managed acquire guest-host private reader producer', () => {
         let nativeVaultReads = 0;
         let savedSecretReads = 0;
         const stop = new AbortController();
-        let settingsHttpSignal: { readonly aborted: boolean } | undefined;
+        let materialHttpSignal: { readonly aborted: boolean } | undefined;
         let ownerStopped: unknown;
         const credentialRefusals: unknown[] = [];
         const sourcePlugin = definePlugin({ id: 'acme.managed-vault', version: '1.0.0', displayName: 'Managed vault',
@@ -96,7 +96,7 @@ describe('managed acquire guest-host private reader producer', () => {
                         const unexpected = await binding.readGuestHostCredential();
                         if (unexpected instanceof Uint8Array) unexpected.fill(0);
                     } catch (error) { credentialRefusals.push(error); }
-                } else if (scenario === 'cancel_settings') {
+                } else if (scenario === 'cancel_material') {
                     ownerStopped = await binding.readGuestHostCredential().catch((error: unknown) => error);
                     return;
                 } else if (scenario === 'scalar') {
@@ -138,27 +138,30 @@ describe('managed acquire guest-host private reader producer', () => {
             }), requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(), resolveRequestAuthHttpPort: () => 43123,
             createRedactionLease: () => ({ add() {}, close() {} }),
         });
+        const accountReads = { profile: 0, currentness: 0, settings: 0, history: 0 };
         vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
             if (url === 'https://vault.test/bootstrap') {
                 nativeVaultReads++;
                 return { status: 200, data: { value } };
             }
             const path = new URL(String(url)).pathname;
-            if (path.endsWith('/account/profile')) return { status: 200, data: {
+            if (path.endsWith('/account/profile')) { accountReads.profile++; return { status: 200, data: {
                 id: config?.headers?.Authorization === `Bearer ${requesterToken}` ? 'owner' : custodianAccountId,
-            } };
-            if (path.endsWith('/encryption/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
-                settingsVersion: 0, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 } };
+            } }; }
+            if (path.endsWith('/encryption/currentness')) { accountReads.currentness++; return { status: 200, data: { mode: 'plain', version: 1,
+                settingsVersion: 0, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 } }; }
             if (path.endsWith('/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
             if (path.endsWith('/account/settings')) {
-                if (scenario === 'cancel_settings') {
-                    settingsHttpSignal = config?.signal;
-                    stop.abort();
-                }
+                accountReads.settings++;
                 return { status: 200, data: { content: null, version: 0 } };
             }
+            if (path.includes('/account/settings/history')) accountReads.history++;
             if (path.endsWith('/resources/materials')) {
                 savedSecretReads++;
+                if (scenario === 'cancel_material') {
+                    materialHttpSignal = config?.signal;
+                    stop.abort();
+                }
                 return { status: 200, data: { resources: [{ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
                     storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
                         content: sourceFixture ? { v: 2, name: 'Bootstrap fixture', kind: 'other', source: { kind: 'external',
@@ -197,18 +200,18 @@ describe('managed acquire guest-host private reader producer', () => {
             requesterCleanups.push(() => admitted.dispose());
             return admitted;
         })() : null;
-        const options = { requestId: 'retained-guest-reader', ...(scenario === 'cancel_settings' ? { signal: stop.signal } : {}), context: { operationOwnerUpdate: { update() {} },
+        const options = { requestId: 'retained-guest-reader', ...(scenario === 'cancel_material' ? { signal: stop.signal } : {}), context: { operationOwnerUpdate: { update() {} },
             ...(requester ? { externalActionExecutionAuthorization: requester.authorization } : {}),
         } };
         const client = createManagedMachineControllerClient(driverInput, options, 'machines.managed.acquire');
         const invocation = createManagedNativeInvocation({ input: driverInput, options, client,
             machine: current, action: 'machines.managed.acquire' }, () => current, () => 7);
         const result = invocation.invoke('acquire', { launch: {} });
-        if (scenario === 'cancel_settings') {
+        if (scenario === 'cancel_material') {
             await result.catch(() => undefined);
-            expect(settingsHttpSignal?.aborted).toBe(true);
+            expect(materialHttpSignal?.aborted).toBe(true);
             expect(ownerStopped).toMatchObject({ name: 'AbortError' });
-            expect(savedSecretReads).toBe(0);
+            expect(savedSecretReads).toBe(1);
             return;
         }
         expect(await result).toEqual(roleResult('acquire'));
@@ -221,6 +224,9 @@ describe('managed acquire guest-host private reader producer', () => {
         expect(observedGuest).toBe(scenario === 'bundle' || scenario === 'external' || scenario === 'external_manage' ? credential.guestHostPrivateKey : undefined);
         expect(await invocation.invoke('bootstrap', { resource: {} })).toEqual(roleResult('bootstrap'));
         expect(nonAcquireGuestReader).toBe(false);
-        if (scenario === 'bundle') expect(savedSecretReads).toBe(1);
+        if (scenario === 'bundle') {
+            expect(savedSecretReads).toBe(1);
+            expect(accountReads).toEqual({ profile: 0, currentness: 1, settings: 0, history: 0 });
+        }
     });
 });
