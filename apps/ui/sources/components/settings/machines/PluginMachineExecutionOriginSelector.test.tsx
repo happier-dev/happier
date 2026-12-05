@@ -265,7 +265,7 @@ describe('PluginMachineExecutionOriginSelector', () => {
             testID: 'plugin.origin.current',
             title: 'machine.unlistedMachine',
             subtitle: expect.stringContaining('common.version 1.0.0'),
-            detail: 'common.change',
+            showChevron: true,
             selected: true,
         }));
         expect(capturedPickerProps).toHaveLength(0);
@@ -292,7 +292,7 @@ describe('PluginMachineExecutionOriginSelector', () => {
             testID: 'plugin.origin.current',
             title: 'common.warning',
             subtitle: 'settingsPlugins.targetSelection.differentVersions',
-            detail: 'common.change',
+            showChevron: true,
             selected: false,
         }));
         await act(async () => { capturedItemProps.find((item) => item.testID === 'plugin.origin.current')?.onPress?.(); });
@@ -399,7 +399,7 @@ describe('PluginMachineExecutionOriginSelector', () => {
             testID: 'plugin.origin.current',
             title: 'common.warning',
             subtitle: 'settingsPlugins.executionOriginReleaseContentConflict',
-            detail: 'common.change',
+            showChevron: true,
             selected: false,
         }));
         await act(async () => { capturedItemProps.find((item) => item.testID === 'plugin.origin.current')?.onPress?.(); });
@@ -485,6 +485,32 @@ describe('PluginMachineExecutionOriginSelector', () => {
     });
 });
 
+
+// A destination row is its value plus a chevron (lab cplugins G2); a row whose plugin no Machine can run explains
+// why and offers nothing to change (Providers ORCH 2026-12-05).
+it('draws the section row as value and chevron, and as an inert reason when no Machine can run the plugin', async () => {
+    const machine = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });
+    const origin: PluginMachineExecutionOriginV1 = { serverIdentityId: 'srv_one',
+        materializationRef: { machineId: 'machine-a', materializationId: 'mat-a', pluginId: 'acme.plugin' } };
+    const selected = selection({ candidates: [machine], state: { kind: 'selected', candidate: machine, origin, selectionSource: 'auto' } });
+    capturedItemProps.length = 0;
+    const first = await renderScreen(<PluginMachineExecutionOriginSelectorView selection={selected.value} testIDPrefix="origin" />);
+    const chooseRow = capturedItemProps.filter((item) => item.testID === 'origin.current').at(-1);
+    expect(chooseRow).toMatchObject({ showChevron: true, mode: 'interactive' });
+    expect(chooseRow?.detail).toBeUndefined();
+    await first.unmount();
+
+    const unavailable = selection({ candidates: [machine],
+        state: { kind: 'unavailable', storedOrigin: null, candidates: [machine], reasons: ['offline'] } });
+    capturedItemProps.length = 0;
+    const second = await renderScreen(<PluginMachineExecutionOriginSelectorView selection={unavailable.value} testIDPrefix="origin" />);
+    const reasonRow = capturedItemProps.filter((item) => item.testID === 'origin.current').at(-1);
+    expect(reasonRow).toMatchObject({ title: 'settingsPlugins.surfaces.runOnNoneAvailable', showChevron: false, mode: 'info' });
+    expect(reasonRow?.subtitle).toBeTruthy();
+    expect(reasonRow?.detail).toBeUndefined();
+    expect(reasonRow?.onPress).toBeUndefined();
+    await second.unmount();
+});
 
 it('keeps an unavailable chip as the Run-on control while the body owns the failure sentence', async () => {
     const machine = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });

@@ -180,6 +180,20 @@ export function projectInstalledPluginLifecycleCapabilities(
     });
 }
 
+/**
+ * The one Enabled switch decision for an installed plugin on its Machine: the value it shows, the lifecycle Action a
+ * press runs and whether that Action exists. The plugin card's footer and the detail head both draw it.
+ */
+export function resolveInstalledPluginEnablementToggle(installed: InstalledPluginEntry): Readonly<{
+    value: boolean;
+    action: 'enable' | 'disable';
+    canToggle: boolean;
+}> {
+    const value = (installed.machineEnabled ?? installed.enabled) === true;
+    const capabilities = projectInstalledPluginLifecycleCapabilities(installed);
+    return { value, action: value ? 'disable' : 'enable', canToggle: value ? capabilities.canDisable : capabilities.canEnable };
+}
+
 export type DevelopmentPluginEntry = PluginDevelopmentStatusV1['plugins'][number] & Readonly<{
     /**
      * The installed plugin this source produced. Null while the daemon has not

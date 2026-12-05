@@ -98,6 +98,19 @@ describe('Pending plugin changes', () => {
         } finally { await screen.unmount(); }
     });
 
+    // A failed approvals read confirms nothing: it shows the section's failure and Retry, never the "Waiting for your
+    // decision" heading that claims pending changes (Providers ORCH 2026-12-05).
+    it('shows a failed approvals read without claiming pending changes', async () => {
+        account.home.answer(account.serverId, 'GET /v1/artifacts', { status: 503, body: { code: 'unavailable' } });
+        const target = { serverId: account.serverId, machineId: 'machine-a' };
+        const screen = await renderScreen(<PendingPluginChangesSection active target={target} pendingChanges={[]} />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('settings.plugins.management.pendingChanges.approvalsUnavailable')).not.toBeNull());
+            expect(screen.getTextContent()).not.toContain('settingsPlugins.pendingChangesTitle');
+            expect(screen.getTextContent()).not.toContain('settingsPlugins.pendingChangesFooter');
+        } finally { await screen.unmount(); }
+    });
+
     it('keeps hidden management idle and renders applying only from the daemon listing', async () => {
         const before = account.home.requests.length;
         const target = { serverId: account.serverId, machineId: 'machine-a' };

@@ -419,6 +419,7 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
     const clearAccessibilityScope = props.groupTitle ?? t('settingsPlugins.executionOriginTitle');
 
     const canChoose = hasCandidates || hasChoice;
+    const canChangeOrigin = hasCandidates && props.selection.state.kind !== 'unavailable';
     const menuMeta = !rail ? '' : [current.titleParts?.name ?? current.title,
         current.automatic ? t('settingsPlugins.surfaces.runOnAuto') : null].filter(Boolean).join(' · ');
     const leading = React.useMemo(() => publishLeading && !current.needsPerson && !props.selection.loading && canChoose
@@ -512,18 +513,19 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
                 {pendingApproval ? <PluginOriginApprovalNotice key={pendingApproval.approval.artifactId} pending={pendingApproval} presentation="row"
                     testID={props.testIDPrefix ? `${props.testIDPrefix}.approvalPending` : undefined}
                     onFinished={finishApproval} onScopeChanged={dismissApproval} /> : null}
+                {/* A destination row: its value and a chevron (lab cplugins G2). When no Machine can run the plugin the
+                    row only gives the reason; there is nothing to change to. */}
                 <Item
                     testID={currentTestID}
                     title={current.title}
                     subtitle={[current.subtitle, current.automatic ? `${t('settingsPlugins.surfaces.runOnAutoHint')} · ${current.detail}` : current.detail].filter(Boolean).join('\n')}
                     subtitleLines={0}
-                    detail={hasCandidates ? t('common.change') : undefined}
                     selected={current.selected}
-                    mode={hasCandidates ? 'interactive' : 'info'}
-                    showChevron={hasCandidates}
-                    accessibilityExpanded={hasCandidates ? pickerOpen : undefined}
-                    accessibilityHint={hasCandidates ? t('common.change') : undefined}
-                    onPress={hasCandidates ? () => setPickerOpen((open) => !open) : undefined}
+                    mode={canChangeOrigin ? 'interactive' : 'info'}
+                    showChevron={canChangeOrigin}
+                    accessibilityExpanded={canChangeOrigin ? pickerOpen : undefined}
+                    accessibilityHint={canChangeOrigin ? t('common.change') : undefined}
+                    onPress={canChangeOrigin ? () => setPickerOpen((open) => !open) : undefined}
                 />
                 {hasChoice ? (
                     <Item

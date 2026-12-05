@@ -64,6 +64,7 @@ import {
     projectBrowseSections,
     projectDevelopmentPluginPresentation,
     projectInstalledPluginLifecycleCapabilities,
+    resolveInstalledPluginEnablementToggle,
     projectInstalledPluginPresentation,
     installedPluginVersionLabel,
     isPluginIncludedWithHappier,
@@ -428,10 +429,8 @@ function projectInstalledPluginRows(
     const { added, included } = partitionInstalledPlugins(props.installedPlugins);
     /** `sectionNamesSource`: the group header already says where these plugins come from. */
     const project = (entry: InstalledPluginEntry, group: InstalledPluginRow['group']): InstalledPluginRow => {
-        const capabilities = projectInstalledPluginLifecycleCapabilities(entry);
-        const machineEnabled = entry.machineEnabled ?? entry.enabled;
-        const toggleAction = machineEnabled ? 'disable' as const : 'enable' as const;
-        const canToggle = machineEnabled ? capabilities.canDisable : capabilities.canEnable;
+        // The detail head's own switch decision, so the card and the detail never disagree.
+        const { value: machineEnabled, action: toggleAction, canToggle } = resolveInstalledPluginEnablementToggle(entry);
         const busy = props.isPluginActionInFlight(entry.pluginId);
         const presentation = projectInstalledPluginPresentation(entry);
         const observedOnly = entry.accountInstallations !== undefined;
@@ -492,7 +491,9 @@ function projectInstalledPluginRows(
             // Healthy included plugins stay quiet; their switch conveys the Machine setting.
             statusLabel: coverage ?? (includedWithHappier && !observedOnly && entry.enabled && !needsDecision && !offline ? null : statusLabel),
             statusTone,
-            control: observedOnly ? null : control,
+            // Every card keeps the Enabled switch in its footer (lab cplugins G1/G2); one this machine has not
+            // described shows it unavailable, as the detail head does.
+            control,
             byline: group === 'included' ? null : presentation.sourceLabel,
         };
     };
@@ -618,18 +619,21 @@ function PendingPluginChangesRows(props: Readonly<{
     onRetry?: () => void;
 }>) {
     const applying = props.pendingChanges.flatMap(entry => entry.kind === 'applying' ? [entry.pendingChangeId] : []);
-    if (props.approvalRows.length === 0 && applying.length === 0 && !props.sourceUnavailable) return null;
+    const confirmed = props.approvalRows.length > 0 || applying.length > 0;
+    if (!confirmed && !props.sourceUnavailable) return null;
     return (
         <View
             testID="settings.plugins.management.pendingChanges"
             accessibilityLiveRegion="polite"
         >
+            {/* The heading claims changes are waiting; a failed read with nothing retained confirms none, so it shows
+                only its failure and Retry. */}
             <ItemGroup
-                title={t('settingsPlugins.pendingChangesTitle')}
-                description={t('settingsPlugins.pendingChangesFooter')}
+                title={confirmed ? t('settingsPlugins.pendingChangesTitle') : undefined}
+                description={confirmed ? t('settingsPlugins.pendingChangesFooter') : undefined}
             >
                 {/* The Inbox's own words for a partial source: retained rows stay at full strength under the line. */}
-                {props.sourceUnavailable ? (props.approvalRows.length > 0 || applying.length > 0 ? <SurfaceFreshnessOnSheetProvider><SurfaceFreshnessLine
+                {props.sourceUnavailable ? (confirmed ? <SurfaceFreshnessOnSheetProvider><SurfaceFreshnessLine
                     testID="settings.plugins.management.pendingChanges.approvalsUnavailable"
                     reason={t('inbox.work.stale.sources')}
                     action={props.onRetry ? { label: t('common.retry'), onPress: props.onRetry } : undefined} /></SurfaceFreshnessOnSheetProvider> : <SurfaceStateCard

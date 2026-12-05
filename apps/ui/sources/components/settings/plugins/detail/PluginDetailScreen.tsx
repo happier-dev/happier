@@ -40,6 +40,7 @@ import { buildPluginsHomeRoute } from '../model/pluginsSurfaceRoutes';
 import { usePluginsSurfaceHost } from '../model/usePluginsSurfaceHost';
 import {
     projectInstalledPluginLifecycleCapabilities,
+    resolveInstalledPluginEnablementToggle,
     type InstalledPluginEntry,
 } from '../model/pluginMarketplaceModel';
 import { PluginAccountReleaseSelectionSection } from '../PluginAccountReleaseSelectionSection';
@@ -91,10 +92,12 @@ function PluginDetailCurrentContent(props: Readonly<{
     const capabilities = installed ? projectInstalledPluginLifecycleCapabilities(installed) : null;
     const actionsDisabled = !state.canRefreshInstalledPlugins
         || (installed ? state.isPluginActionInFlight(installed.pluginId) : true);
-    const machineEnabled = installed?.machineEnabled ?? installed?.enabled;
     const scopedEnablement = installed?.machineEnabled !== undefined;
-    const toggleAction = machineEnabled ? 'disable' : 'enable';
-    const canToggle = machineEnabled ? capabilities?.canDisable === true : capabilities?.canEnable === true;
+    // The same decision the plugin's card draws in its footer.
+    const enablement = installed ? resolveInstalledPluginEnablementToggle(installed) : null;
+    const machineEnabled = enablement?.value;
+    const toggleAction = enablement?.action ?? 'enable';
+    const canToggle = enablement?.canToggle === true;
     const runAction = (action: InstalledPluginActionId) => {
         if (installed) state.runInstalledPluginAction(action, installed.pluginId);
     };

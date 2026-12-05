@@ -301,6 +301,22 @@ describe('Installed plugins collection', () => {
         expect(text).not.toContain(t('common.loading'));
     });
 
+    // Every card carries the Enabled switch in its footer (lab cplugins G1/G2), decided by the same owner as the
+    // detail head: an Account installation this machine has not described shows it, unavailable (ORCH 2026-12-05).
+    it('gives an Account installation card the same Enabled switch the detail head decides, unavailable here', async () => {
+        const observed = installed('elsewhere', {
+            source: { kind: 'bundled', locator: '' }, install: { mode: 'observed', manifestVersion: '' },
+            accountInstallations: [{ declarationState: 'preparing' }] as never,
+        });
+        const { resolveInstalledPluginEnablementToggle } = await import('./model/pluginMarketplaceModel');
+        const decided = resolveInstalledPluginEnablementToggle(observed);
+        const screen = await renderInstalled({ collectionState: 'ready', presentation: 'grid', plugins: [observed] });
+        const toggle = screen.findByTestId(`settings.plugins.marketplace.installed.elsewhere.action.${decided.action}`);
+        expect(toggle).not.toBeNull();
+        expect(toggle?.props.value).toBe(decided.value);
+        expect(toggle?.props.disabled).toBe(true);
+    });
+
     it('draws a card with no purpose without an empty description band, while healthy list rows stay quiet', async () => {
         const bundled = installed('quiet', { description: null, source: { kind: 'bundled', locator: 'quiet' } });
         const described = await renderInstalled({ collectionState: 'ready', plugins: [{ ...bundled, description: 'Does a thing' }] });
