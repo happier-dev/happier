@@ -562,12 +562,6 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
     && candidate.availability === 'available'
   ));
   if (!row) throw new SessionTeamCredentialLaunchUnavailableError();
-  // Session reopens admit the current revision. A brokered Run opens its captured revision,
-  // which prevents a resource edit from replacing the source after Run selection.
-  if (consumer.kind === 'execution_run' && input.binding.deliveryMode === 'brokered'
-    && row.selection.expectedResourceRevision !== input.binding.expectedResourceRevision) {
-    throw new SessionTeamCredentialLaunchUnavailableError('resource_changed', 'binding');
-  }
   if (input.binding.deliveryMode === 'direct') {
     const descriptor = await assertTeamCredentialModelAdmission({ lease: input.lease, agentId: input.agentId,
       model: { ...row, deliveryMode: 'direct' }, signal: input.signal });

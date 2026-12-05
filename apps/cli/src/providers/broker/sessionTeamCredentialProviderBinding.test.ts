@@ -930,14 +930,19 @@ describe('Session Team credential Provider binding', () => {
     expect(closeOrder).toEqual(['retire', 'close']);
   });
 
-  it('opens a fresh binding at the revision the catalog owner reports now, not the stale selection revision', async () => {
+  it.each([
+    { kind: 'session', sessionId: 'session-1' },
+    { kind: 'execution_run', executionRunId: 'run-1' },
+  ] as const)('opens a fresh brokered $kind binding after a resource edit', async (consumer) => {
     // The Session selected revision 3; a policy edit since advanced the
     // resource to 8. The revision is a mutation precondition of the selection,
     // not identity (`04-private-iroh-broker-transport.md:272`, 10.11 A2(4)), so
     // the open re-reads it through the catalog owner and the Home rechecks it.
     const current = { ...row, selection: { ...row.selection, expectedResourceRevision: 8 } };
     const readCatalog = vi.fn(async () => [current]);
-    const openBroker = vi.fn(async () => ({ ok: true as const, authority,
+    const openBroker = vi.fn(async () => ({ ok: true as const,
+      authority: { ...authority, payload: { ...authority.payload, consumer,
+        ...(consumer.kind === 'execution_run' ? { executionRunOccurrenceId: 'occurrence-1' } : {}) } },
       target: { custodianAccountId: 'account-2', brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }));
     const adapter: ProviderAdapter = {
       v: 1, adapterVersion: 1,
@@ -946,7 +951,7 @@ describe('Session Team credential Provider binding', () => {
     };
 
     const opened = await openSessionTeamCredentialProviderBinding({
-      sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
+      sessionId: 'session-1', consumer, machineId: 'worker-1', agentId: 'codex',
       agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5',
       binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource-1', expectedResourceRevision: 3, deliveryMode: 'brokered' },
       lease: lease(adapter), materializationBaseDir: '/tmp/happier-team-broker-test',
@@ -955,27 +960,12 @@ describe('Session Team credential Provider binding', () => {
     });
 
     expect(openBroker).toHaveBeenCalledWith(expect.objectContaining({
+      consumer,
       resourceId: 'resource-1',
       expectedResourceRevision: 8,
     }), expect.anything());
     expect(opened?.providerBinding.source).toEqual({ kind: 'team_resource', resourceId: 'resource-1', resourceRevision: 8 });
     await opened?.cleanup();
-  });
-
-  it('refuses a brokered Run when the catalog revision differs from its admitted selection', async () => {
-    const current = { ...row, selection: { ...row.selection, expectedResourceRevision: 8 } };
-    const openBroker = vi.fn(async () => ({ ok: false as const, reasonCode: 'resource_unavailable' as const }));
-    await expect(openSessionTeamCredentialProviderBinding({
-      sessionId: 'session-1', consumer: { kind: 'execution_run', executionRunId: 'run-1' },
-      machineId: 'worker-1', agentId: 'codex', agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'gpt-5',
-      binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource-1',
-        expectedResourceRevision: 3, deliveryMode: 'brokered' },
-      lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv }),
-      materializationBaseDir: '/tmp/happier-team-broker-test', signal: new AbortController().signal,
-      readCatalog: async () => [current], openBroker,
-      openTunnel: async () => { throw new Error('unexpected tunnel open'); },
-    })).rejects.toMatchObject({ code: 'resource_changed' });
-    expect(openBroker).not.toHaveBeenCalled();
   });
 
   it('does not revalidate a selected brokered binding against its available direct twin', async () => {

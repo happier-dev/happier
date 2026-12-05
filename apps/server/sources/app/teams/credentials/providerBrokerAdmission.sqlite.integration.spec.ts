@@ -1222,6 +1222,44 @@ describe('Team credential Provider broker admission', () => {
             slot: { kind: 'provider_model' }, deliveryMode: 'brokered' }))).toMatchObject({ resourceRevision: resource.revision });
     });
 
+    it('opens a child Run after a non-revoking resource edit and refuses it after access is revoked', async () => {
+        const fixture = await createBrokerFixture('child-run-policy-edit');
+        const resource = await fixture.createResource('child-run-connection');
+        const session = await fixture.createSession();
+        await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
+        await db.session.update({ where: { id: session.id }, data: { primaryTeamId: fixture.team.id } });
+        const resolveRun: NonNullable<OpenInput['resolveExecutionRunCurrentness']> = async () => ({
+            ok: true, parentSessionId: session.id, occurrenceId: 'child-occurrence',
+            intent: 'agent', runtimeState: 'active_turn',
+            teamCredentialProviderModel: { resourceId: resource.id, deliveryMode: 'brokered' },
+        });
+        const openChild = async (revision: number) => await fixture.open({
+            resource: { ...resource, revision },
+            consumer: { kind: 'execution_run', executionRunId: 'child-run' },
+            authentication: TEST_AUTHENTICATION,
+            resolveExecutionRunCurrentness: resolveRun,
+        });
+
+        await expect(openChild(resource.revision)).resolves.toMatchObject({ ok: true });
+        const edited = await inTx(tx => updateTeamCredentialResourceInTx(tx, {
+            actorAccountId: fixture.custodian.id,
+            authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+            patch: { resourceId: resource.id, expectedRevision: resource.revision, sessionUsePolicy: 'team_context_required' },
+        }));
+        if (!edited.ok) throw new Error(edited.error);
+        expect(edited.revision).toBe(resource.revision + 1);
+        await expect(openChild(edited.revision)).resolves.toMatchObject({ ok: true });
+
+        await expect(inTx(tx => setTeamCredentialAudienceInTx(tx, {
+            actorAccountId: fixture.custodian.id,
+            authentication: { authenticationAuthority: 'present_user', authenticationEvidence: [] },
+            input: { resourceId: resource.id, expectedRevision: edited.revision, allMembersAllowedRoutes: null,
+                groupGrants: [], memberGrants: [] },
+        }))).resolves.toMatchObject({ ok: true });
+        const revoked = await db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } });
+        await expect(openChild(revoked.revision)).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });
+    });
+
     it('admits a personal connection with positive partial presence and withdraws it when the exact hub capability disappears', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const createMachine = async (id: string, endpointId: string, ingress: readonly number[]) => await db.machine.create({ data: {

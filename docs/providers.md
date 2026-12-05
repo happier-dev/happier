@@ -1295,9 +1295,9 @@ Provider, Team, Workflow and role choices retain precedence. An explicit native
 reset is distinct from omission.
 
 A same-Agent child that inherits a brokered Team model uses the parent's
-applied resource, revision, delivery route and model. The Run opens through the
-broker under the requester's current grant. To use a different model, the
-caller supplies an explicit credential route.
+applied resource, delivery route and model. A fresh broker open uses the
+current catalog revision, and Home checks the requester's current grant. To use
+a different model, the caller supplies an explicit credential route.
 
 Attached omissions, structured model references and explicit native resets use
 the existing Provider-safe ensure/start method with no retained run id. The host
@@ -2791,8 +2791,8 @@ For a brokered Team model, pass the current entitled catalog row's
 `selection` as the Run's top-level `teamCredentialModel` and omit
 `modelSelection`. The shared model selection projection maps the Session's
 `team_resource` ref to this operand. This applies to both detached and
-Session-owned Runs. Brokered Runs refuse a replacement catalog revision with
-`resource_changed`. To retry, select the current catalog row explicitly.
+Session-owned Runs. A fresh broker open uses the current revision for the
+selected resource and model. Home checks the requester's grant at that open.
 
 In 0.3 development, signed Action admission allows a person with Machine Use
 to start their own detached Run on a shared Machine. For a detached Agent Run,
