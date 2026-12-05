@@ -425,7 +425,7 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
       </Stack>
       {stacked ? (
         <ContentInset>
-          <Row gap="small" align="center" justify="end" wrap>
+          <Row gap="small" align="center" justify="flex-end" wrap>
             {explainControl}
             {stopControl}
             {runControl}
