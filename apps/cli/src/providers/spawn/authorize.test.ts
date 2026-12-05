@@ -862,7 +862,7 @@ it('retains the real Agent materialization failure when redaction teardown also 
 });
 
 
-it.each(['generation', 'retained'] as const)('retains ordered cleanup failures for a %s Agent materialization', async owner => {
+it.each(['generation', 'retained', 'refused'] as const)('reports ordered cleanup failures for a %s Agent materialization', async owner => {
   const fixture = await createManagedRunLaunchFixture({ materializationFiles: [{ relativePath: 'config.json', utf8: '{}' }] });
   onTestFinished(() => fixture.cleanup());
   const registered = readLeasedAgentProviderBindingAdapter({ lease: fixture.lease, agentId: fixture.agentId });
@@ -874,8 +874,10 @@ it.each(['generation', 'retained'] as const)('retains ordered cleanup failures f
   const redactionError = Object.assign(new Error('private redaction cleanup fixture'), { code: 'EBUSY' });
   const subscriptionError = Object.assign(new Error('private subscription cleanup fixture'), { code: 'EIO' });
   const order: string[] = [];
+  let authorizationCurrent = true;
   const attempt = createProviderSpawnAuthorizationAttempt({
     initial,
+    isCurrent: () => authorizationCurrent,
     resolveCredential: () => ({ ok: true, credential: { kind: 'apiKey', value: 'fixture-private' } }),
     materialize: ({ authorization: admitted, binding, credential }) => materializeLeasedAgentProviderBinding({
       lease: fixture.lease, agentId: fixture.agentId, binding, prepared: admitted.prepared, credential,
@@ -895,6 +897,19 @@ it.each(['generation', 'retained'] as const)('retains ordered cleanup failures f
     return actualFs.rmSync(path, options);
   });
   try {
+    if (owner === 'refused') {
+      const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+      onTestFinished(() => diagnostic.mockRestore());
+      authorizationCurrent = false;
+      await expect(attempt.revalidateBeforeCommit()).resolves.toEqual({ ok: false, error: changedError });
+      expect(diagnostic).toHaveBeenCalledWith('[PROVIDER] Unexpected failure', expect.objectContaining({
+        failureCause: expect.objectContaining({ errorCode: 'EACCES' }),
+      }));
+      expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('private');
+      expect(order).toEqual(['physical', 'redaction', 'subscription']);
+      expect(attempt.takeCleanupOnExit()).toBeNull();
+      return;
+    }
     const cleanup = owner === 'retained' ? attempt.takeCleanupOnExit() : attempt.cleanupOnFailure;
     if (!cleanup) throw new Error('Missing cleanup custody');
     let failure: unknown;

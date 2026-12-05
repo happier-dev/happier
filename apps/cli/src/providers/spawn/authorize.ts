@@ -260,6 +260,11 @@ export function createProviderSpawnAuthorizationAttempt<
     );
   };
 
+  const cleanupAfterFailure = () => {
+    try { cleanup(); }
+    catch (error) { logProviderUnexpectedFailure('launch', error); }
+  };
+
   const revalidate = async (signal?: AbortSignal) => {
     if (input.signal?.aborted || signal?.aborted) throw new ProviderOperationAbandonedError('cancelled');
     if (!isAuthorizationCurrent()) {
@@ -317,7 +322,7 @@ export function createProviderSpawnAuthorizationAttempt<
         sessionBindingMetadata: input.initial.sessionBindingMetadata,
       };
     } catch (error) {
-      try { cleanup(); } catch (cleanupError) { logProviderUnexpectedFailure('launch', cleanupError); }
+      cleanupAfterFailure();
       if (error instanceof ProviderOperationAbandonedError || error instanceof Error && error.name === 'AbortError') throw error;
       const providerError = ProviderErrorV1Schema.safeParse(error);
       if (providerError.success) return { ok: false as const, error: providerError.data };
@@ -337,7 +342,7 @@ export function createProviderSpawnAuthorizationAttempt<
     revalidateBeforeEffect: revalidate,
     revalidateBeforeCommit: async (signal?: AbortSignal) => {
       const current = await revalidate(signal);
-      if (!current.ok) cleanup();
+      if (!current.ok) cleanupAfterFailure();
       return current;
     },
     cleanupOnFailure: cleanup,
