@@ -114,6 +114,29 @@ export function installPersonTransientConfirmationBoundary(): () => void {
     return () => { restoreTransfer(); show.mockRestore(); };
 }
 
+export const pressUiEnvironmentDatabaseAction: typeof import('./actionClientIntegrationTestkit.d.mts').pressUiEnvironmentDatabaseAction =
+    async ({ target, action, input, execute }) => {
+        const [{ createPluginSurfaceActionControls }, { projectNativeJsonValueForTransport }, { PluginUiActionControlExecutionV1Schema }] = await Promise.all([
+            import('@/components/plugins/surfaces/pluginSurfaceActionControls'),
+            import('@happier-dev/protocol/json/strictJsonValue'),
+            import('@happier-dev/protocol/plugins/ui'),
+        ]);
+        const lifetime = new AbortController();
+        const isCurrent = () => !lifetime.signal.aborted;
+        const controls = createPluginSurfaceActionControls({
+            pluginId: action.pluginId, surfaceId: 'environment-console', hostAction: { execute },
+            environmentDatabaseTarget: target, signal: lifetime.signal, isCurrent,
+            captureCurrentBinding: () => isCurrent,
+        });
+        try {
+            const result = await controls.commit({ action,
+                prepare: () => ({ input: projectNativeJsonValueForTransport(input) }), onSettled: execution => execution }, undefined);
+            return PluginUiActionControlExecutionV1Schema.parse(result);
+        } finally {
+            lifetime.abort();
+        }
+    };
+
 /** Mount the actual managed detail surface after restoring the journey's Account. */
 export async function mountUiManagedMachineDetail(params: Readonly<{ serverId: string; managedId: string }>) {
     const [{ createElement }, { ManagedMachineDetail }, { renderMountedCurrentUiContext }] = await Promise.all([

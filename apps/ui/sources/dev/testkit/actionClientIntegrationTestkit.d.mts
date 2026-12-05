@@ -15,6 +15,13 @@ export function installBundledPluginUiArtifactsForTests(artifacts: BundledPlugin
 export function installBundledPluginUiDeclarationsForTests(declarations: readonly PluginHostBundledUiDeclaration[]): () => void;
 export function installPersonTransientConfirmationBoundary(): () => void;
 
+export function pressUiEnvironmentDatabaseAction(params: Readonly<{
+    target: Extract<import('@happier-dev/protocol/plugins/ui').PluginUiHostApiSurfaceTargetV1, { kind: 'deploymentEnvironment' }>;
+    action: PluginContributionIdentityV1;
+    input: unknown;
+    execute(actionId: ActionId, input: unknown, context?: ActionExecutorContext): Promise<ActionExecuteResult>;
+}>): Promise<import('@happier-dev/protocol/plugins/ui').PluginUiActionControlExecutionV1>;
+
 export function buildUiServiceStartRequest(input: Readonly<{
     target: LocalServiceLaunchTargetV1;
     choice: DaemonLocalServiceLauncherStartRequestV1['choice'];

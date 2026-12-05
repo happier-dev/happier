@@ -12,8 +12,7 @@ import { DATABASE_DESCRIBE_ACTION_ID_V1, DATABASE_EDITS_APPLY_ACTION_ID_V1, DATA
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { AutomationEventActionHttpPathsV1 } from '@happier-dev/protocol/automations/event';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { PluginUiActionControlExecutionV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { pressUiEnvironmentDatabaseAction } from '@happier-tests/ui-action-client';
 import { EXTERNAL_ACTION_HTTP_BODY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import {
@@ -40,7 +39,6 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { createPluginSurfaceActionControls } from '../../../../apps/ui/sources/components/plugins/surfaces/pluginSurfaceActionControls';
 import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SETUP_LOCAL_ID } from '../../../plugins/database-workbench/src/insights/events';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { fetchJson } from '../../src/testkit/http';
@@ -392,22 +390,10 @@ it('P4 F9: an owner Workflow describes the selected native database', async () =
     expect(DatabaseOperationResultV1Schema.parse(control.result)).toMatchObject(expectedStats);
 
     const consoleAction = { pluginId: DATABASE_PLUGIN_ID_V1, localId: databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1) };
-    const consoleAsPerson = (account: typeof owner, input: unknown) => account.withPersonActionClient(async execute => {
-      const lifetime = new AbortController();
-      const controls = createPluginSurfaceActionControls({
-        pluginId: DATABASE_PLUGIN_ID_V1, surfaceId: 'environment-console', hostAction: { execute },
-        environmentDatabaseTarget: { kind: 'deploymentEnvironment', ...target.environment, controllerMachineId: machine.target.machineId },
-        signal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted,
-        captureCurrentBinding: () => () => !lifetime.signal.aborted,
-      });
-      try {
-        const result = await controls.commit({ action: consoleAction,
-          prepare: () => ({ input: projectNativeJsonValueForTransport(input) }), onSettled: execution => execution }, undefined);
-        return PluginUiActionControlExecutionV1Schema.parse(result);
-      } finally {
-        lifetime.abort();
-      }
-    }, { confirmation: 'presented' });
+    const consoleAsPerson = (account: typeof owner, input: unknown) => account.withPersonActionClient(execute =>
+      pressUiEnvironmentDatabaseAction({ action: consoleAction, input, execute,
+        target: { kind: 'deploymentEnvironment', ...target.environment, controllerMachineId: machine.target.machineId },
+      }), { confirmation: 'presented' });
     const readConsole = { operation: 'statement.run', target, mode: 'read',
       statement: { sql: 'SELECT note FROM public.dbw_f9 WHERE id = 1', parameters: [] } };
     const expectConsoleRead = async (account: typeof owner) => {
