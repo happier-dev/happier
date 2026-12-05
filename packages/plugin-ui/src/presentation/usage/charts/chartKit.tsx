@@ -188,7 +188,10 @@ function UsageChartSwatchMark(props: Readonly<{ swatch: UsageChartSwatch }>) {
   return <View style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: s.color, marginHorizontal: (8 - size) / 2 }} />;
 }
 
-/** The sentence under a chart that says how to read it. */
+/**
+ * A sentence a chart must keep in view: what is missing or empty, where a mark would mislead without it. How to read the
+ * chart is never this line: it is the values' `reading`, one press away (82E: definitions out of the resting card).
+ */
 export function UsageChartCaption(props: Readonly<{ theme: HappierUiTheme; children: string; testID?: string }>) {
   const text = useHappierDataTextStyles(props.theme);
   return <HappierText testID={props.testID} style={text.caption}>{props.children}</HappierText>;
@@ -212,9 +215,15 @@ export function UsageChartValues(props: Readonly<{
    * of its own (design clarity 1203 #29). Without one, the toggle keeps its own line at the trailing edge.
    */
   lead?: ReactNode;
+  /**
+   * How to read the chart ("Colour is the agent that led the day"): said at the head of the exact values it opens with,
+   * never as a caption at rest. Without values to open it stays a caption, so it is never lost.
+   */
+  reading?: string;
 }>) {
   const [open, setOpen] = useState(false);
-  if (props.table.rows.length === 0) return <>{props.lead}</>;
+  const text = useHappierDataTextStyles(props.theme);
+  if (props.table.rows.length === 0) return <>{props.lead}{props.reading ? <UsageChartCaption theme={props.theme}>{props.reading}</UsageChartCaption> : null}</>;
   const toggle = <HappierDataValuesToggle theme={props.theme} testID={props.testID ? `${props.testID}-values-toggle` : undefined}
     label={open ? props.labels.hide : props.labels.show} expanded={open}
     accessibilityLabel={`${props.label} · ${open ? props.labels.hide : props.labels.show}`} onPress={() => setOpen((value) => !value)}
@@ -224,6 +233,7 @@ export function UsageChartValues(props: Readonly<{
       <View style={{ flex: 1, minWidth: 0 }}>{props.lead}</View>
       {toggle}
     </View> : toggle}
+    {open && props.reading ? <HappierText testID={props.testID ? `${props.testID}-reading` : undefined} style={text.caption}>{props.reading}</HappierText> : null}
     {open ? <HappierDataTable testID={props.testID ? `${props.testID}-values` : undefined} theme={props.theme}
       label={props.label} columns={props.table.columns} rows={props.table.rows} rowLeads={props.table.rowLeads} /> : null}
   </View>;

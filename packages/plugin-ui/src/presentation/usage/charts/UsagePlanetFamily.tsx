@@ -194,9 +194,7 @@ export function UsageAgentMoons(
           <View style={{ height: box + 44 }} />
         )}
       </ChartDrawing>
-      <UsageChartValues lead={<UsageChartCaption theme={props.theme}>
-        {props.labels.caption(members.some((member) => phase(member) !== null))}
-      </UsageChartCaption>}
+      <UsageChartValues reading={props.labels.caption(members.some((member) => phase(member) !== null))}
         theme={props.theme}
         label={props.label}
         labels={props.labels.values}
@@ -715,9 +713,7 @@ export function UsageAtmosphere(
             })()
           : null}
       </ChartDrawing>
-      <UsageChartValues lead={<UsageChartCaption theme={props.theme}>
-        {props.labels.caption(props.model.peakParallel ?? null, props.model.peakParallelPartial)}
-      </UsageChartCaption>}
+      <UsageChartValues reading={props.labels.caption(props.model.peakParallel ?? null, props.model.peakParallelPartial)}
         theme={props.theme}
         label={props.label}
         labels={props.labels.values}

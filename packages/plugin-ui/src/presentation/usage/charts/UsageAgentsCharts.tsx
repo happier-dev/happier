@@ -277,7 +277,8 @@ export function UsageCrew(props: AgentsProps & Readonly<{ model: readonly UsageA
           : agent?.mark ?? <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: agent?.color ?? ink.neutral }} />}</View>
         <View style={{ flex: 1, minWidth: 0 }}>
           <HappierText style={text.strong} numberOfLines={1}>{compact ? shortName(props.agents, entry.agentId, props.labels.unknownAgent) : fullName(props.agents, entry.agentId, props.labels.unknownAgent)}</HappierText>
-          {entry.coverage ? <HappierText style={text.caption} numberOfLines={compact ? 1 : 2}>{compact ? entry.coverage.short : entry.coverage.long}</HappierText> : null}
+          {/* The short word at rest keeps the row one line and its share level with its bar; the long reason is the share's press detail (82E N4). */}
+          {entry.coverage ? <HappierText style={text.caption} numberOfLines={1} testID={props.testID ? `${props.testID}.coverage.${entry.agentId}` : undefined}>{entry.coverage.short}</HappierText> : null}
         </View>
         {!compact ? <View style={{ width: 100, height: 4, borderRadius: 2, backgroundColor: ink.track, overflow: 'hidden' }}>
           {entry.share !== null ? <View style={{ width: `${Math.round(Math.sqrt(entry.share) * 100)}%`, height: 4, borderRadius: 2, backgroundColor: agent?.color ?? ink.neutral }} /> : null}
@@ -524,10 +525,10 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
       {drawing?.node}
     </ChartDrawing>
     {/* When no band has room for its name, the shared key names every colour under the plot. */}
-    {drawing?.unnamed ? <UsageChartKey theme={props.theme} testID={`${props.testID}.key`} items={order.slice().reverse().map((id) => ({
+    {/* How the shares are counted is said when the values open (82E). */}
+    <UsageChartValues lead={drawing?.unnamed ? <UsageChartKey theme={props.theme} testID={`${props.testID}.key`} items={order.slice().reverse().map((id) => ({
       id: id ?? 'unknown', label: shortName(props.agents, id, props.labels.unknownAgent),
-      swatch: { kind: 'dot' as const, color: colour(id) } }))} /> : null}
-    <UsageChartValues lead={caption ? <UsageChartCaption theme={props.theme}>{caption}</UsageChartCaption> : null} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
+      swatch: { kind: 'dot' as const, color: colour(id) } }))} /> : null} reading={caption || undefined} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
       table={{ columns: [{ label: props.labels.values.weekColumn }, ...(showTotals ? [{ label: totalColumn }] : []),
         ...order.slice().reverse().map((id) => ({ label: shortName(props.agents, id, props.labels.unknownAgent), priority: 'secondary' as const }))], rows }} />
   </UsageChartColumn>;
@@ -751,8 +752,11 @@ export function UsageConstellation(props: AgentsProps & Readonly<{ model: UsageC
         </>;
       })() : null}
     </ChartDrawing>
-    {props.model.edges?.length ? <UsageChartKey theme={props.theme} items={keyItems} note={props.labels.arrowNote} /> : <UsageChartCaption theme={props.theme}>{props.labels.nodesOnly}</UsageChartCaption>}
-    <UsageChartValues lead={props.model.edges && props.model.unknownStarts !== null && props.model.unknownStarts > 0 ? <UsageChartCaption theme={props.theme}>{props.labels.unknownStarts(props.model.unknownStarts)}</UsageChartCaption> : null} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
+    {/* The arrow's meaning and the unnamed starters are read with the values (82E); "no collaboration yet" stays in view. */}
+    {props.model.edges?.length ? null : <UsageChartCaption theme={props.theme}>{props.labels.nodesOnly}</UsageChartCaption>}
+    <UsageChartValues lead={props.model.edges?.length ? <UsageChartKey theme={props.theme} items={keyItems} /> : null}
+      reading={props.model.edges?.length ? [props.labels.arrowNote, props.model.unknownStarts !== null && props.model.unknownStarts > 0
+        ? props.labels.unknownStarts(props.model.unknownStarts) : null].filter(Boolean).join(' · ') : undefined} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
       table={{ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.shareColumn },
         { label: props.labels.values.kindColumn }, { label: props.labels.values.countColumn }], rows: [
           ...props.model.nodes.map(node => [fullName(props.agents, node.agentId, props.labels.unknownAgent), node.share === null ? unknown : exactPercent(node.share), '', '']),

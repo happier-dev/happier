@@ -216,7 +216,7 @@ export function UsageSteeringTide(props: UsageChartBaseProps & Readonly<{ agents
     </View>)}</View> : null}
     {folded.length ? <HappierText style={text.caption} testID={props.testID ? `${props.testID}-unsteered` : undefined}>
       {props.labels.unsteered(folded.map((row) => name(row.agentId)))}</HappierText> : null}
-    <UsageChartValues lead={<UsageChartCaption theme={props.theme}>{props.labels.caption}</UsageChartCaption>} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
+    <UsageChartValues reading={props.labels.caption} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
       table={{ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.steersColumn },
         ...(hasPhoneValues ? [{ label: props.labels.fromPhoneHeader }] : [])],
         rows: props.model.rows.flatMap(row => row.steersByHour.map((steers, hour) => {
@@ -389,7 +389,7 @@ export function UsageRunLength(props: UsageRunLengthProps) {
           }} /></>;
       })()}
     </ChartDrawing>
-    <UsageChartValues lead={<UsageChartCaption theme={props.theme}>{props.labels.caption}</UsageChartCaption>} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
+    <UsageChartValues reading={props.labels.caption} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
       table={{ columns: [{ label: props.labels.values.agentColumn }, { label: props.labels.values.medianColumn }, { label: props.labels.values.p90Column }, { label: props.labels.values.samplesColumn }, { label: `${props.label} (ms)` }], rows: table }} />
   </UsageChartColumn>;
 }

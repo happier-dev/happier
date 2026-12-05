@@ -98,6 +98,12 @@ export type StackedSeriesChartProps = Readonly<{
    * the bucket's own x). Plain strings are spread over the buckets in order, the first on the first bucket and the last on the
    * last, so a label is never set between buckets. Absent, the first and last bucket name the plot's two ends. */
   axisTicks?: readonly (string | Readonly<{ label: string; bucket: number }>)[];
+  /**
+   * Labelled points on a line (lab p2burn B1: "64% now", "~97% at reset"): a dot on that series at that bucket with its
+   * label beside it, inside the plot. The chart says the reading where it is drawn instead of in a caption under it.
+   * A mark whose series or bucket is absent draws nothing. Line form only.
+   */
+  marks?: readonly Readonly<{ seriesId: string; bucketId: string; label: string; hollow?: boolean }>[];
   /** One labelled reference level (a typical day): a quiet dotted rule, never a series of its own. */
   reference?: Readonly<{ value: number; label: string }>;
   /** Quiet background for caller-selected semantic bar slots (for example, weekends). */
@@ -731,6 +737,36 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       fill={threshold && props.series[index]?.axis !== 'right' && inset + geometry.yAt(entry.upper, props.series[index]?.axis) < thresholdY ? thresholdColor : entry.color ?? color(index)}
       stroke={props.theme.colors.surface} strokeWidth={HAPPIER_DATA_METRICS.barSeamPx} />)}
   </Svg> : null;
+  // Each mark sits on its own drawn point; its label stands beside the dot and stays inside the plot: leading-aligned at
+  // the start, trailing-aligned at the end, centred between, and below the dot when the dot is at the plot's top.
+  const markLabelPx = 160;
+  const placedMarks = props.variant === 'line' && plotWidth > 0 ? (props.marks ?? []).flatMap((mark) => {
+    const bucketIndex = geometry.buckets.findIndex((bucket) => bucket.id === mark.bucketId);
+    const seriesIndex = props.series.findIndex((entry) => entry.id === mark.seriesId);
+    const value = bucketIndex < 0 || seriesIndex < 0 ? null : geometry.buckets[bucketIndex]!.values[seriesIndex]!;
+    if (!value || value.value === null) return [];
+    const x = geometry.xAt(bucketIndex);
+    const y = inset + geometry.yAt(value.upper, props.series[seriesIndex]?.axis);
+    return [{ mark, x, y, color: value.color ?? color(seriesIndex) }];
+  }) : [];
+  const markInk = placedMarks.length ? <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"
+    style={{ position: 'absolute', left: 0, top: 0, width: plotWidth, height }}>
+    <Svg width={plotWidth} height={height} style={{ position: 'absolute', left: 0, top: 0 }}>
+      {placedMarks.map(({ mark, x, y, color: ink }) => <Circle key={`${mark.seriesId}:${mark.bucketId}`}
+        testID={props.testID ? `${props.testID}-mark-dot-${mark.seriesId}-${mark.bucketId}` : undefined}
+        cx={Math.min(plotWidth - 4, Math.max(4, x))} cy={y} r={3.5} fill={mark.hollow ? props.theme.colors.surface : ink}
+        stroke={mark.hollow ? ink : props.theme.colors.surface} strokeWidth={mark.hollow ? 1.6 : HAPPIER_DATA_METRICS.barSeamPx} />)}
+    </Svg>
+    {placedMarks.map(({ mark, x, y }) => {
+      const align = x > plotWidth * 2 / 3 ? 'right' : x < plotWidth / 3 ? 'left' : 'center';
+      const left = align === 'right' ? x - markLabelPx : align === 'left' ? x : Math.min(plotWidth - markLabelPx, Math.max(0, x - markLabelPx / 2));
+      const below = y < 22;
+      return <HappierText key={`${mark.seriesId}:${mark.bucketId}`} numberOfLines={1}
+        testID={props.testID ? `${props.testID}-mark-${mark.seriesId}-${mark.bucketId}` : undefined}
+        style={{ ...text.captionStrong, position: 'absolute', left, width: markLabelPx, textAlign: align,
+          ...(below ? { top: y + 6 } : { bottom: height - y + 6 }) }} tabularNumbers>{mark.label}</HappierText>;
+    })}
+  </View> : null;
   const ink = props.liveMotion ? <View style={{ width: plotWidth, height, overflow: 'hidden' }}>
     <Animated.View ref={liveInk} testID={props.testID ? `${props.testID}-sliding-ink` : undefined} style={{ transform: [{ translateX: Platform.OS === 'web' ? 0 : liveOffset }] }}>
       {pathInk}{thresholdInk}{areaGapMarks}
@@ -739,6 +775,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const plot = <View style={{ width: props.renderFrame ? undefined : plotWidth, height, marginTop: peakInset, position: 'relative', borderBottomWidth: inline || showGrid ? 0 : 1, borderBottomColor: props.theme.colors.divider }}>
     {props.variant === 'bar' ? null : <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants" style={{ position: 'absolute', width: '100%', height }}>
       {props.renderInk ? props.renderInk(ink, reducedMotion) : ink}
+      {markInk}
     </View>}
     <View style={{ height, flexDirection: 'row', gap: props.variant === 'bar' ? barGap : 0, paddingHorizontal: props.variant === 'bar' ? props.barLeadingInset : undefined }}>
       {props.decorative ? null : denseLine ? historyControl : geometry.buckets.map((bucket, index) => {

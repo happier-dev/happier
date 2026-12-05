@@ -34,6 +34,8 @@ export const HAPPIER_DATA_METRICS = Object.freeze({
   areaSeamPx: 1.5,
   barSeamPx: 1,
   axisGapPx: 4,
+  /** The trailing column a line chart's scale and reference labels stand in ("50%", "limit"), clear of the plot's marks. */
+  scaleGutterPx: 44,
   /** A lanes timeline: one bar per run, packed into tracks under one lane label (a machine, an agent). */
   laneBarHeightPx: 10,
   laneTrackGapPx: 4,

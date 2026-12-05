@@ -175,6 +175,9 @@ describe('Rhythm and planet chart datum targets', () => {
       model={model} />);
     try {
       expect(mount.values()).toContainEqual(expect.objectContaining({ value: '2', subtitle: 'Cost · $2.00' }));
+      // The busiest hour is read with the values, not as a caption at rest (82E).
+      expect(mount.container.textContent).not.toContain('Peak hour');
+      act(() => mount.container.querySelector<HTMLButtonElement>('[data-testid="chart-values-toggle"]')!.click());
       expect(mount.container.textContent).toContain('Peak hour 1');
       expect(mount.container.textContent).not.toContain('Peak hour 0');
     } finally { mount.unmount(); }

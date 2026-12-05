@@ -1207,3 +1207,29 @@ describe('default series colour', () => {
     } finally { mount.unmount(); }
   });
 });
+
+describe('labelled points inside a line chart', () => {
+  it('draws each mark as a dot on its series with its label inside the plot, and no mark for an absent point', () => {
+    const burn = [
+      { id: 'used', label: 'Used', points: [{ id: 't0', x: 0, y: 10 }, { id: 't1', x: 50, y: 64 }] },
+      { id: 'pace', label: 'At this pace', lineStyle: 'dashed' as const, points: [{ id: 't1', x: 50, y: 64 }, { id: 't2', x: 100, y: 97 }] },
+    ];
+    const mount = mountThroughReactNativeWeb(<BurnUpChart theme={theme} label="Weekly" width={300} viewportHeight={150} size="full"
+      series={burn} minimumMaximum={100} testID="burn" marks={[
+        { seriesId: 'used', bucketId: 't1', label: '64% now' },
+        { seriesId: 'pace', bucketId: 't2', label: '~97% at reset', hollow: true },
+        { seriesId: 'used', bucketId: 'missing', label: 'nowhere' },
+      ]} />);
+    try {
+      const now = find(mount.container, 'burn-mark-used-t1');
+      const reset = find(mount.container, 'burn-mark-pace-t2');
+      expect(now.textContent).toBe('64% now');
+      expect(reset.textContent).toBe('~97% at reset');
+      expect(mount.container.querySelector('[data-testid="burn-mark-used-missing"]')).toBeNull();
+      // Inside the plot: the label never runs past the plot's right edge at the reset end.
+      const plotRight = find(mount.container, 'burn').getBoundingClientRect().left + 300;
+      expect(reset.getBoundingClientRect().right).toBeLessThanOrEqual(plotRight + 0.5);
+      expect(mount.container.querySelectorAll('[data-testid^="burn-mark-dot-"]')).toHaveLength(2);
+    } finally { mount.unmount(); }
+  });
+});

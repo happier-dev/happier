@@ -387,6 +387,17 @@ describe('Agent chart exact data targets', () => {
     } finally { chart.unmount(); }
   });
 
+  it('keeps a Crew row to one line: its short coverage word at rest, the long reason on its share (82E N4)', () => {
+    const chart = mount(<UsageCrew {...common} testID="crew" model={[
+      { agentId: 'claude', share: 0.5, coverage: { long: 'Partial · some of its sources are incomplete', short: 'Partial' } },
+    ]} labels={{ percent, days: String, unknownAgent: 'Unknown' }} />);
+    try {
+      const word = chart.container.querySelector('[data-testid="crew.coverage.claude"]')!;
+      expect(word.textContent).toBe('Partial');
+      expect(chart.container.textContent).not.toContain('some of its sources are incomplete');
+    } finally { chart.unmount(); }
+  });
+
   it('uses the host missing-value label for Crew shares and days', () => {
     const chart = mount(<UsageCrew {...common} model={[{ agentId: 'codex', share: null, activeDays: null }]}
       labels={{ percent, days: String, unknownAgent: 'Unknown', unknownLabel: 'Not reported by source' }} />);
@@ -407,6 +418,9 @@ describe('Agent chart exact data targets', () => {
     try {
       const axis = chart.container.querySelector('svg');
       expect(axis?.textContent?.includes('first–last partial')).toBe(partial);
+      // How partial weeks read is said with the values, not under the river at rest (82E).
+      expect(chart.container.textContent?.includes(partialCaption)).toBe(false);
+      act(() => chart.container.querySelector<HTMLButtonElement>('[data-testid="chart-values-toggle"]')!.click());
       expect(chart.container.textContent?.includes(partialCaption)).toBe(partial);
     } finally { chart.unmount(); }
   });

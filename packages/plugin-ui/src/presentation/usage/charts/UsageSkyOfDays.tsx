@@ -18,7 +18,6 @@ import { HAPPIER_DATA_METRICS } from '../../data/dataMetrics.js';
 
 import {
   UsageDecorativeSvg as Svg,
-  UsageChartCaption,
   UsageChartColumn,
   UsageChartKey,
   UsageChartValues,
@@ -675,14 +674,13 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
           {streakWords}
         </HappierText>
       ) : null}
-      <UsageChartKey
+      {/* The key ends with the values toggle; how colour reads is said when the values open (82E). */}
+      <UsageChartValues lead={<UsageChartKey
         theme={props.theme}
         items={keyItems}
         testID={props.testID ? `${props.testID}-key` : undefined}
-      />
-      <UsageChartValues lead={<UsageChartCaption theme={props.theme}>
-        {labels.caption}
-      </UsageChartCaption>}
+      />}
+        reading={labels.caption}
         theme={props.theme}
         label={props.label}
         labels={labels.values}
