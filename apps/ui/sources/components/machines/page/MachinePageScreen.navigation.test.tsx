@@ -15,7 +15,7 @@ import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/react
 
 const probe = vi.hoisted(() => ({ rpc: vi.fn() }));
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-    params: { id: 'navigation-machine', serverId: 'srv_machine_navigation', tab: 'overview' },
+    params: { id: 'navigation-machine', serverId: 'srv_machine_navigation', tab: 'overview', page: 'computer' },
 }).module);
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
     useWindowDimensions: () => ({ width: 1440, height: 1000, scale: 1, fontScale: 1 }),
@@ -29,7 +29,9 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
     (await import('@/dev/testkit/mocks/serverScopedRpc')).createServerScopedMachineRpcBoundaryMock(probe.rpc));
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
+await import('@/sync/ops/actions/defaultActionExecutor');
 const { MachinePageScreen } = await import('./MachinePageScreen');
+const { MachineSubPageScreen } = await import('./MachineSubPageScreen');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { invokeScopeAction } = await import('@/sync/ops/actions/scopeActionFamily');
 const { AuthProvider } = await import('@/auth/context/AuthContext');
@@ -43,7 +45,7 @@ const { router } = await import('expo-router');
 beforeEach(() => { installReactDomPortalBoundaryForTests(); });
 afterEach(() => { standardCleanup(); vi.restoreAllMocks(); probe.rpc.mockReset(); });
 
-it('refreshes the open Machine without fetching the rest of the fleet', async () => {
+it('refreshes the open Machine from the overview and sub-page without fetching the rest of the fleet', async () => {
     await prepareSessionDraftPersistenceStorage();
     const machine = createMachineFixture({
         id: 'navigation-machine', active: false, storageMode: 'plain', isShared: false,
@@ -51,13 +53,13 @@ it('refreshes the open Machine without fetching the rest of the fleet', async ()
     const sibling = createMachineFixture({
         id: 'other-machine', active: false, storageMode: 'plain', isShared: false,
     });
-    const updated = { ...machine, metadataVersion: machine.metadataVersion + 1 };
     const rows = new Map([machine, sibling].map(row => [row.id, createPlainMachineRowFixture({ id: row.id, accountId: 'account-a', machine: row })]));
     const reads: (string | readonly string[])[] = [];
     const connection = await restoreServerAccountForTest({
         serverUrl: 'https://machine-navigation.example.test', serverIdentityId: 'srv_machine_navigation',
         request: async (url, init) => {
             const path = new URL(String(url)).pathname;
+            if (path === '/v1/account/profile') return Response.json({ id: 'account-a' });
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/machines') {
@@ -79,20 +81,27 @@ it('refreshes the open Machine without fetching the rest of the fleet', async ()
     } } });
     await publishMachineInventoryForTest({ serverId: connection.serverId, accountId: 'account-a' }, [machine, sibling]);
     probe.rpc.mockImplementation(() => new Promise(() => {}));
-    const screen = await renderScreen(<AuthProvider initialCredentials={connection.credentials}>
-        <PresentedDetailNavigationProvider><MachinePageScreen /></PresentedDetailNavigationProvider>
-    </AuthProvider>);
-    onTestFinished(() => screen.unmount());
-    const list = screen.findAllByType(ItemList).find(node => node.props.refreshControl);
-    expect(list).toBeDefined();
-    const retainedSibling = storage.getState().machines[sibling.id];
-    expect(storage.getState().machines[machine.id]?.metadataVersion).toBe(machine.metadataVersion);
-    rows.set(machine.id, createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine: updated }));
-    reads.length = 0;
-    await act(async () => { await list!.props.refreshControl.props.onRefresh(); });
-    expect(reads).toEqual([[machine.id]]);
-    expect(storage.getState().machines[machine.id]?.metadataVersion).toBe(updated.metadataVersion);
-    expect(storage.getState().machines[sibling.id]).toBe(retainedSibling);
+    let metadataVersion = machine.metadataVersion;
+    for (const Screen of [MachinePageScreen, MachineSubPageScreen]) {
+        const screen = await renderScreen(<AuthProvider initialCredentials={connection.credentials}>
+            <PresentedDetailNavigationProvider><Screen /></PresentedDetailNavigationProvider>
+        </AuthProvider>);
+        try {
+            const list = screen.findAllByType(ItemList).find(node => node.props.refreshControl);
+            expect(list).toBeDefined();
+            const retainedSibling = storage.getState().machines[sibling.id];
+            expect(storage.getState().machines[machine.id]?.metadataVersion).toBe(metadataVersion);
+            const updated = { ...machine, metadataVersion: ++metadataVersion };
+            rows.set(machine.id, createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a', machine: updated }));
+            reads.length = 0;
+            await act(async () => { await list!.props.refreshControl.props.onRefresh(); });
+            expect(reads).toEqual([[machine.id]]);
+            expect(storage.getState().machines[machine.id]?.metadataVersion).toBe(updated.metadataVersion);
+            expect(storage.getState().machines[sibling.id]).toBe(retainedSibling);
+        } finally {
+            await screen.unmount();
+        }
+    }
 });
 
 /** Mounts the Machine page on its Overview for a stopped, plain Machine; machine RPCs never answer. */

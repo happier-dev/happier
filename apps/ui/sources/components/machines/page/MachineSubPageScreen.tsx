@@ -28,6 +28,7 @@ import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { isMachineDisplayHydrating } from '@/utils/sessions/machineDisplayNames';
 import { runRefreshDiagnosticAction } from '@/utils/system/userInteractionDiagnostics';
+import { sync } from '@/sync/sync';
 
 import { MachineTabSubHead } from './MachineTabSubHead';
 import { useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
@@ -35,7 +36,6 @@ import { useMachinesDoor } from './machinesDoor';
 import { isMachineSubPageId, MACHINE_SUB_PAGE_TITLE_KEYS, machineSubPageMovedToTab, type MachineSubPageId } from './machineSubPages';
 import { useMachinePageTarget, type MachinePageTarget } from './useMachinePageTarget';
 import { useMachinePagePresenceTarget } from './machinePagePresence';
-import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 
 /**
  * A page "This machine" pushes in the detail pane (lab `DD`), in both doors, with the one head every page a machine
@@ -55,19 +55,19 @@ export function MachineSubPageScreen() {
     const underChrome = useNavigationTitleChromeShowsTitle();
     const [refreshKey, bumpRefreshKey] = React.useReducer((value: number) => value + 1, 0);
     const [isRefreshing, setIsRefreshing] = React.useState(false);
-    const { execute: refreshInventory } = useMountedActionExecution(target.serverId);
+    const { serverId, machineId } = target;
     const handleRefresh = React.useCallback(async () => {
+        if (!machineId) return;
         setIsRefreshing(true);
         try {
             await runRefreshDiagnosticAction({ action: 'pull_to_refresh', screen: 'machine_detail' }, async () => {
                 bumpRefreshKey();
-                const result = await refreshInventory('machines.list', { serverId: target.serverId, refresh: true });
-                if (!result.ok) throw new Error(result.error);
+                await sync.refreshMachines({ serverId, machineId });
             });
         } finally {
             setIsRefreshing(false);
         }
-    }, [refreshInventory, target.serverId]);
+    }, [machineId, serverId]);
     // The way back names the machine once its name is read; while its details are still being read it says Back,
     // never the loading placeholder as if it were the name.
     const backLabel = target.machine && !isMachineDisplayHydrating(target.machine) ? target.machineName : t('machine.back');
