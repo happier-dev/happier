@@ -16,6 +16,7 @@ import { FILESYSTEM_ACTION_IDS } from './filesystemActionFamily.js';
 import { NOTIFICATION_CONFIGURATION_ACTION_IDS } from './notificationConfigurationActionIds.js';
 import { MCP_SERVER_ACTION_SPECS_V1 } from './specs/mcpServers.js';
 import { qualifyPooledSimulatorResourceIdV1 } from '../devices/simulator/v1.js';
+import { BROWSER_RECORDING_ACTION_IDS_V1, COMPUTER_RECORDING_ACTION_IDS_V1 } from './recordingActionIds.js';
 import {
   AGENT_INITIATED_APPROVAL_REQUIRED_ACTION_IDS,
   isAgentInitiatedApprovalRequiredByDefault,
@@ -25,9 +26,31 @@ import {
 
 const EMPTY_SETTINGS: ActionsSettingsV1 = { v: 1, actions: {} as any };
 
+it.each([BROWSER_RECORDING_ACTION_IDS_V1, COMPUTER_RECORDING_ACTION_IDS_V1])(
+  'asks before discarding $discard while keeping cancel direct',
+  ({ discard, cancel }) => {
+    const args = { actionId: discard, spec: getActionSpec(discard), settings: EMPTY_SETTINGS };
+    for (const surface of ['agent', 'mcp'] as const) {
+      const context = { surface, authority: 'account_automation' } as const;
+      expect(resolveActionApprovalRouting({ ...args, context }).required).toBe(true);
+      const waived = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [discard]: [surface] } });
+      expect(resolveActionApprovalRouting({ ...args, context, settings: waived }).required).toBe(false);
+      expect(resolveActionApprovalRouting({ actionId: cancel, spec: getActionSpec(cancel), context }).required).toBe(false);
+    }
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    expect(resolveActionApprovalRouting({ ...args, context })).toMatchObject({
+      required: false, uiConfirmationRequired: true,
+    });
+    expect(resolveActionApprovalRouting({ actionId: cancel, spec: getActionSpec(cancel), context }).uiConfirmationRequired)
+      .not.toBe(true);
+  },
+);
+
 it.each([
   ['execution.run.start', { intent: 'scm_commit_message', runClass: 'bounded', ioMode: 'request_response' }],
   ['execution.run.start', { intent: 'task', intentInput: { taskId: 'voice_cleanup' }, runClass: 'bounded', ioMode: 'request_response' }],
+  ['connectedServices.quota.refresh', {}],
+  ['session.usageLimit.checkNow', { sessionId: 'limited-session' }],
   ['session.spawn_new', { multiProviderPoolId: 'pool' }],
   ['session.agent.transition', { sessionId: 'limited-session' }],
 ] as const)('uses configurable Agent Ask for %s and accepts the admitted replay', (actionId, input) => {

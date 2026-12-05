@@ -1,5 +1,6 @@
 import { SIMULATOR_INPUT_ACTION_IDS_V1, SIMULATOR_MUTATING_DEVICE_ACTION_IDS_V1, type RuntimeActionIdV1 } from './actionIds.js';
 import { BROWSER_EXTENSION_MUTATION_ACTION_IDS, BROWSER_PROFILE_MUTATION_ACTION_IDS } from './actionIdsBrowser.js';
+import { BROWSER_RECORDING_ACTION_IDS_V1, COMPUTER_RECORDING_ACTION_IDS_V1 } from './recordingActionIds.js';
 
 // Side-effect danger SSOT: the actions whose `sideEffectClass` is `'danger'` (the highest
 // host-effect class). This is intentionally NARROWER than the SAFETY danger SSOT below: navigation
@@ -13,8 +14,9 @@ export const RUNTIME_SIDE_EFFECT_DANGER_ACTION_IDS: ReadonlySet<RuntimeActionIdV
   'projects.service.relocate',
   'browser.sandbox.install',
   'browser.diagnostics.eval',
-  'browser.recording.start',
-  'browser.recording.discard',
+  BROWSER_RECORDING_ACTION_IDS_V1.start,
+  BROWSER_RECORDING_ACTION_IDS_V1.discard,
+  COMPUTER_RECORDING_ACTION_IDS_V1.discard,
   'localServices.launcher.start',
   'localServices.publicPreview.create',
   'localServices.publicPreview.revoke',

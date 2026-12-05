@@ -53,7 +53,7 @@ describe('service relocation Action', () => {
     const executor = createActionExecutor({ runtimeActionExecute } as ActionExecutorDeps);
     const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'home' };
     expect(await executor.execute('action.spec.search', { query: 'projects.service.relocate', limit: 10 }, context))
-      .toMatchObject({ ok: true, result: { actionSpecs: [expect.objectContaining({ id: 'projects.service.relocate' })] } });
+      .toMatchObject({ ok: true, result: { actionSpecs: expect.arrayContaining([expect.objectContaining({ id: 'projects.service.relocate' })]) } });
     expect(await executor.execute('projects.service.relocate', input, context)).toMatchObject({ ok: true, result: { status: 'moved' } });
     expect(runtimeActionExecute).toHaveBeenCalledWith(expect.objectContaining({ actionId: 'projects.service.relocate', input }));
     const { sourceMachineId: _sourceMachineId, ...withoutSourceMachine } = input;

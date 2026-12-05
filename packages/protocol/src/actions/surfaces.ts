@@ -55,7 +55,7 @@ export function resolveRuntimeActionSurfaces(actionId: RuntimeActionIdV1): PreNo
     return { ...RUNTIME_ACTION_ENABLED_SURFACES, cli: true };
   }
   if (actionId === 'projects.service.relocate' && isRuntimeActionExecutorReal(actionId)) {
-    return { ...RUNTIME_ACTION_ENABLED_SURFACES, voice: true };
+    return { ...RUNTIME_ACTION_ENABLED_SURFACES, voice: true, cli: true };
   }
   return isRuntimeActionExecutorReal(actionId)
     ? RUNTIME_ACTION_ENABLED_SURFACES

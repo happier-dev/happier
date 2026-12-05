@@ -172,8 +172,6 @@ function createRuntimeActionSpecFor<
       ...(isBrowserProfileActionIdV1(actionId) ? { cli: true } : {}),
       ...(actionId === 'localServices.launcher.start' || controlRpcMethod ? { rpc: true, cli: true, voice: !requiresAnsweringClient } : {}),
       ...(domainRpc ? { cli: true, voice: !requiresAnsweringClient, ...(requiresAnsweringClient ? { rpc: false } : {}) } : {}),
-      ...(actionId === 'projects.service.relocate' && executorReal ? { cli: true } : {}),
-      ...(actionId === 'projects.service.relocate' && executorReal ? { cli: true } : {}),
     },
     sideEffectClass,
     outputSchema: params.outputSchema,
