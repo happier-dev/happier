@@ -459,7 +459,7 @@ describe("plugin webhook durable ingress owner", () => {
             rawBody: BODY,
             headers: { "x-hub-signature-256": signature(), "x-github-delivery": "delivery-guid-1" },
             dependencies: unavailable,
-        })).resolves.toEqual({ kind: "rejected", statusCode: 503, code: "unavailable" });
+        })).resolves.toEqual({ kind: "rejected", statusCode: 429, code: "quotaExceeded" });
     });
 });
 

@@ -104,7 +104,9 @@ export type PluginWebhookIngestResultV1 =
     | Readonly<{ kind: "accepted"; deliveryId: string; duplicate: boolean; hostedStatusNotice?: Promise<void> }>
     | Readonly<{ kind: "challenge"; challenge: string }>
     | Readonly<{ kind: "receiptAccepted" }>
-    | Readonly<{ kind: "rejected"; statusCode: 401 | 404 | 405 | 503; code: "unauthorized" | "not_found" | "method_not_allowed" | "unavailable" }>;
+    | Readonly<{ kind: "rejected"; statusCode: 401 | 404 | 405 | 503; code: "unauthorized" | "not_found" | "method_not_allowed" | "unavailable" }>
+    | Readonly<{ kind: "rejected"; statusCode: 429; code: "quotaExceeded" }>
+    | Readonly<{ kind: "rejected"; statusCode: 403; code: "always_on_required" }>;
 
 export type VerifiedPluginWebhookSignatureV1 = Readonly<{
     route: ActivePluginWebhookRouteV1;
@@ -357,6 +359,8 @@ export async function admitVerifiedPluginWebhookV1(params: Readonly<{
                 ...(notice ? { hostedStatusNotice: notice } : {}),
             };
         }
+        if (admitted.kind === "alwaysOnRequired") return { kind: "rejected", statusCode: 403, code: "always_on_required" };
+        if (admitted.kind === "quotaExceeded") return { kind: "rejected", statusCode: 429, code: "quotaExceeded" };
         return admitted.kind === "endpointUnavailable"
             ? { kind: "rejected", statusCode: 404, code: "not_found" }
             : { kind: "rejected", statusCode: 503, code: "unavailable" };

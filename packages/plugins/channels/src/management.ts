@@ -5156,34 +5156,26 @@ async function continueDurablePushConnectionCreation(input: Readonly<{
     providerPluginId: input.providerPluginId,
     setup: input.setup,
   });
-  if (existing !== null) {
-    await assertDurablePushConnectionRejoinEndpoint({
-      context: input.context,
-      connectionId: existing.rowId,
-      webhookEndpointId,
-      webhookSourceInstanceId: sourceInstanceId,
-    });
-    return { kind: 'rejoined', connectionId: existing.rowId, connectionRow: existing };
-  }
-
   const { publicUrl } = correspondence;
   const { credentialRef } = input.setup;
-  const registration = input.webhookRegistration === undefined
+  const registration = input.webhookRegistration === undefined || (existing !== null && registrationSecret === undefined)
     ? undefined
     : prepareWebhookRegistration({ operation: input.webhookRegistration, registrationSecret, publicUrl, credentialRef });
-  const outcome = await createOrRejoinConnection({
-    context: input.context,
-    createInput: input.createInput,
-    providerPluginId: input.providerPluginId,
-    setup: input.setup,
-    transportOrigin: getConversationConnectionTransportOrigin(input.transportOrigin),
-    connectionId: input.connectionId,
-    webhookEndpoint: {
-      webhookContributionRef: readDurablePushWebhookContribution(input.setup),
-      webhookEndpointId,
-      webhookSourceInstanceId: sourceInstanceId,
-    },
-  });
+  const outcome = existing !== null
+    ? { kind: 'rejoined' as const, connectionId: existing.rowId, connectionRow: existing }
+    : await createOrRejoinConnection({
+      context: input.context,
+      createInput: input.createInput,
+      providerPluginId: input.providerPluginId,
+      setup: input.setup,
+      transportOrigin: getConversationConnectionTransportOrigin(input.transportOrigin),
+      connectionId: input.connectionId,
+      webhookEndpoint: {
+        webhookContributionRef: readDurablePushWebhookContribution(input.setup),
+        webhookEndpointId,
+        webhookSourceInstanceId: sourceInstanceId,
+      },
+    });
   if (outcome.kind === 'rejoined') {
     // The shared reservation owner may observe an incumbent that won after
     // the pre-check above, either before its batch or through the conflict
@@ -5196,7 +5188,7 @@ async function continueDurablePushConnectionCreation(input: Readonly<{
       webhookSourceInstanceId: sourceInstanceId,
     });
   }
-  if (outcome.kind === 'created' && registration !== undefined) {
+  if (registration !== undefined) {
     const result = await registerConnectionWebhook({ ...input, registration });
     if (result.kind === 'notReady') return result;
   }
@@ -5539,7 +5531,22 @@ export async function transferConversationConnectionForInvocation(
   const authorityChangedDuringSetup = incumbent.lifecycle.authorityEpoch !== current.lifecycle.authorityEpoch;
   if (!authorityChangedDuringSetup && isRequestedTransferAlreadyCurrent({ current: incumbent, transferInput })
     && areConversationConnectionTransportOriginsEqual(incumbent.transportOrigin, getConversationConnectionTransportOrigin(prepared.transportOrigin))) {
-    if (transferInput.selectedTransport === 'durablePush') await convergeCommittedConversationConnectionEndpoint(transferInput.connectionId, context);
+    if (transferInput.selectedTransport === 'durablePush') {
+      const continuation = transferInput.endpointContinuation;
+      if (continuation?.registrationSecret !== undefined && provider.webhookRegistration !== undefined) {
+        const admitted = await admitDurablePushTransferEndpointContinuation({ context, connectionId: transferInput.connectionId,
+          setup: prepared.setup, transportOrigin: prepared.transportOrigin, continuation,
+          webhookRegistration: provider.webhookRegistration });
+        await assertDurablePushConnectionRejoinEndpoint({ context, connectionId: transferInput.connectionId,
+          webhookEndpointId: admitted.endpoint.webhookEndpointId, webhookSourceInstanceId: admitted.endpoint.webhookSourceInstanceId });
+        if (admitted.registration !== undefined) {
+          const result = await registerConnectionWebhook({ context, setup: prepared.setup,
+            transportOrigin: prepared.transportOrigin, providerPluginId: provider.pluginId, registration: admitted.registration });
+          if (result.kind === 'notReady') return result;
+        }
+      }
+      await convergeCommittedConversationConnectionEndpoint(transferInput.connectionId, context);
+    }
     return { kind: startsAtRequestedRevision ? 'rejoined' : 'transferred', connectionId: transferInput.connectionId,
       revision: incumbent.configurationRevision, authorityEpoch: incumbent.lifecycle.authorityEpoch };
   }

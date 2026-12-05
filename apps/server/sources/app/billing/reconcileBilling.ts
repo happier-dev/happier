@@ -1,13 +1,14 @@
 import type { SupporterKindV1 } from "@happier-dev/protocol";
+import type { AlwaysOnAddOnV1, PlansConfigV1 } from "@happier-dev/protocol/plans/accountPlanV1";
 
 import { resolveLimitTable } from "@/app/plans/accountLimits";
 import {
-    lockAlwaysOnCapacityInTx, writeVerifiedAccountBackupVaultInTx, writeVerifiedAccountPlanAddOnsInTx,
+    lockAlwaysOnCapacityInTx, readAccountPlanAddOnsInTx, writeVerifiedAccountBackupVaultInTx, writeVerifiedAccountPlanAddOnsInTx,
     type AccountBackupVaultReadback,
 } from "@/app/plans/accountPlanAddOns";
 import { readBackupVaultConfig, resolveBackupVaultTierByProductId, type BackupVaultConfig } from "@/app/plans/backupVaultConfig";
 import { markAccountChangedForPlanInTx, writeAccountPlanStateInTx, type AccountPlanColumns, type AccountPlanSource } from "@/app/plans/accountPlanState";
-import { inTx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/db";
 import { readPolarVoicePackOrders } from "@/app/voice/voicePacksConfig";
 import { isAccountIdForStorageKey } from "@happier-dev/protocol/auth/accountIdForStorageKey";
@@ -25,11 +26,11 @@ export function readPolarAddOnSubscription(subscriptions: readonly PolarSubscrip
         .filter(subscription => subscription.product_id === productId && LIVE_SUBSCRIPTION_STATUSES.has(subscription.status))
         .sort((left, right) => (toDate(left.started_at)?.getTime() ?? Infinity) - (toDate(right.started_at)?.getTime() ?? Infinity)
             || left.id.localeCompare(right.id));
-    if (matches.length === 0) return undefined;
-    if (matches.some(subscription => subscription.units == null)) return null;
     const [primary, ...duplicates] = matches;
+    if (!primary) return undefined;
+    if (primary.units == null || duplicates.some(subscription => subscription.units == null)) return null;
     const units = matches.reduce((sum, subscription) => sum + (subscription.units ?? 0), 0);
-    return { id: primary!.id, productId, units, duplicateIds: duplicates.map(subscription => subscription.id) };
+    return { id: primary.id, primaryUnits: primary.units, productId, units, duplicateIds: duplicates.map(subscription => subscription.id) };
 }
 
 /** Orders whose money remains paid (a partial refund changes nothing). */
@@ -48,6 +49,40 @@ function parseReconcileEpoch(raw: string | undefined): { issued: number; applied
     } catch {
         return { issued: 0, applied: 0 };
     }
+}
+
+async function readReconcileEpochInTx(tx: Tx, ref: string) {
+    const key = `${RECONCILE_EPOCH_PREFIX}${ref}`;
+    const row = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
+    return parseReconcileEpoch(row?.value);
+}
+
+async function writeReconcileEpochInTx(tx: Tx, ref: string, issued: number, applied: number) {
+    const key = `${RECONCILE_EPOCH_PREFIX}${ref}`;
+    const value = JSON.stringify({ issued, applied });
+    await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
+}
+
+/** Apply a provider-confirmed decrease and supersede any older provider snapshot. */
+export async function applyConfirmedPolarAddOnDecrease(input: Readonly<{
+    accountId: string;
+    addOns: NonNullable<PlansConfigV1["alwaysOn"]>;
+    addOn: AlwaysOnAddOnV1;
+    units: number;
+}>): Promise<void> {
+    const { accountId, addOns, addOn, units } = input;
+    await inTx(async tx => {
+        await lockAlwaysOnCapacityInTx(tx, [accountId]);
+        const state = await readReconcileEpochInTx(tx, accountId);
+        const epoch = state.issued + 1;
+        await writeReconcileEpochInTx(tx, accountId, epoch, epoch);
+        const readback = await readAccountPlanAddOnsInTx(tx, accountId, addOns);
+        if (units >= (readback[addOn]?.units ?? 0)) return;
+        const changed = await writeVerifiedAccountPlanAddOnsInTx(tx, accountId, {
+            ...readback, [addOn]: units === 0 ? null : { productId: addOns[addOn].polarProductId, units },
+        });
+        if (changed) await markAccountChangedForPlanInTx(tx, accountId);
+    }, { isolationLevel: "Serializable" });
 }
 
 type ReconcileBillingDeps = Readonly<{
@@ -242,12 +277,9 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
     const issuedEpochByRef = await inTx(async (tx) => {
         const epochs = new Map<string, number>();
         for (const id of [...refs].sort()) {
-            const key = `${RECONCILE_EPOCH_PREFIX}${id}`;
-            const row = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
-            const state = parseReconcileEpoch(row?.value);
+            const state = await readReconcileEpochInTx(tx, id);
             const nextEpoch = state.issued + 1;
-            const value = JSON.stringify({ issued: nextEpoch, applied: state.applied });
-            await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
+            await writeReconcileEpochInTx(tx, id, nextEpoch, state.applied);
             epochs.set(id, nextEpoch);
         }
         return epochs;
@@ -267,12 +299,9 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             const freshIds = new Set<string>();
             for (const entry of entries) {
                 const epoch = issuedEpochByRef.get(entry.id) ?? 0;
-                const key = `${RECONCILE_EPOCH_PREFIX}${entry.id}`;
-                const row = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
-                const state = parseReconcileEpoch(row?.value);
+                const state = await readReconcileEpochInTx(tx, entry.id);
                 if (state.applied >= epoch) continue;
-                const value = JSON.stringify({ issued: Math.max(state.issued, epoch), applied: epoch });
-                await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
+                await writeReconcileEpochInTx(tx, entry.id, Math.max(state.issued, epoch), epoch);
                 freshEntries.push(entry);
                 freshIds.add(entry.id);
             }

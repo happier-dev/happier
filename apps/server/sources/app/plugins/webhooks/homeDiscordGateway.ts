@@ -124,7 +124,7 @@ export function startHomeDiscordGateway(params: Readonly<{
                         signal: deliverySignal,
                         onCommittedWake: emitPluginWebhookDeliveryCommittedWakeV1,
                     });
-                    if (admission.kind === 'rejected' && admission.code !== 'not_found' && admission.code !== 'unauthorized') {
+                    if (admission.kind === 'rejected' && admission.code === 'unavailable') {
                         throw new Error('Home Discord Gateway delivery admission unavailable');
                     }
                 },

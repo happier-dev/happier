@@ -611,7 +611,7 @@ const SHARED_SLACK_WEBHOOK_BINDING = { kind: 'slackSharedInstallationV1', teamId
 function durablePushCreateActionExecutor(input: Readonly<{
   contributorPluginId?: string;
   sharedInstallation?: boolean;
-  registerWebhook?: (input: unknown) => void;
+  registerWebhook?: (input: unknown) => unknown;
 }>): Readonly<{
   executeAdmittedTargetedOperationWithExecutionOrigin: ReturnType<typeof vi.fn>;
   connectionTestInputs: unknown[];
@@ -659,8 +659,7 @@ function durablePushCreateActionExecutor(input: Readonly<{
       };
     }
     if (action === webhookRegistrationAction && input.registerWebhook !== undefined) {
-      input.registerWebhook(actionInput);
-      return { result: { kind: 'registered' }, executionOrigin };
+      return { result: input.registerWebhook(actionInput) ?? { kind: 'registered' }, executionOrigin };
     }
     throw new Error('Expected only the selected setup and connection-test Actions.');
   });
@@ -686,7 +685,7 @@ function durablePushCreateContext(input: Readonly<{
   contributorPluginId?: string;
   sharedInstallation?: boolean;
   correspondence?: ReturnType<typeof correspondenceReadyExecutor>;
-  registerWebhook?: (input: unknown) => void;
+  registerWebhook?: (input: unknown) => unknown;
   signal?: AbortSignal;
 }>): Readonly<{
   context: PluginInvocationContext;
@@ -2695,7 +2694,7 @@ describe('transferConversationConnectionForInvocation targeted provider selectio
         outboundTextLimit: { maximum: 4_000, unit: 'unicodeCodePoints' },
       }),
     });
-    const registerWebhook = vi.fn(() => expect(collection.rows.get(connectionId)?.revision).toBe(5));
+    const registerWebhook = vi.fn(() => { expect(collection.rows.get(connectionId)?.revision).toBe(5); });
     const first = durablePushCreateContext({ stateCollection: collection, registerWebhook });
     const transferInput = {
       connectionId,
@@ -3715,13 +3714,14 @@ describe('durablePush connection create endpoint continuation', () => {
     expect(retry.correspondenceInputs).toHaveLength(1);
   });
 
-  it('registers the host-proven URL once after retaining the exact connection without retaining its secret', async () => {
+  it('retries a refused registration on the retained connection without retaining its secret', async () => {
     const collection = createMutableConnectionStateCollection();
     const publicUrl = 'https://home.example/v1/plugins/webhooks/telegram-endpoint';
     const calls: unknown[] = [];
     const registerWebhook = (input: unknown) => {
       expect([...collection.rows.values()].some(row => row.value[CHANNEL_STATE_FIELD.recordKind] === CHANNEL_STATE_RECORD_KIND.connection)).toBe(true);
       calls.push(input);
+      if (calls.length === 1) return { kind: 'notReady', reason: 'providerConflict' };
     };
     const first = durablePushCreateContext({ stateCollection: collection, registerWebhook });
     const planned = await createConversationConnectionForInvocation(
@@ -3744,13 +3744,14 @@ describe('durablePush connection create endpoint continuation', () => {
       .rejects.toMatchObject({ code: 'channels_connection_webhook_registration_unavailable' });
     expect(collection.rows.size).toBe(0);
     await expect(createConversationConnectionForInvocation(continuation, second.context))
-      .resolves.toEqual({ kind: 'created', connectionId: planned.connectionId });
+      .resolves.toEqual({ kind: 'notReady', reason: 'providerConflict' });
     await expect(createConversationConnectionForInvocation(continuation, second.context))
       .resolves.toEqual({ kind: 'rejoined', connectionId: planned.connectionId });
-    expect(calls).toEqual([{
+    const registration = {
       credentialRef: selectedCredentialRef, providerConnectionKey: 'example:connection',
       publicUrl, secretToken: 'one_time-token',
-    }]);
+    };
+    expect(calls).toEqual([registration, registration]);
     expect(JSON.stringify([...collection.rows.values()])).not.toContain('one_time-token');
   });
 

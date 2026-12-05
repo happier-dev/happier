@@ -143,6 +143,21 @@ export async function readAccountPlanEntitlementInTx(tx: Tx, accountId: string, 
     return { account, resolved: teamResolved, team };
 }
 
+async function readHostedBaseEntitlementInTx(
+    tx: Tx,
+    accountId: string,
+    table: ResolvedLimitTable,
+    now: Date,
+    options: Readonly<{ includeVoiceBilling?: boolean }>,
+) {
+    const entitlement = await readAccountPlanEntitlementInTx(tx, accountId, table, now, options);
+    if (!entitlement) return { ok: false, error: 'account_not_found' } as const;
+    if (table.plans.size > 0 && entitlement.account.plan !== null && !table.plans.has(entitlement.account.plan)) {
+        return { ok: false, error: 'plan_config_unavailable' } as const;
+    }
+    return { ok: true, ...entitlement } as const;
+}
+
 export async function readAccountLimitsInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, now = new Date()) {
     const table = resolveLimitTable(env);
     const result = await readAccountPlanEntitlementInTx(tx, accountId, table, now);
@@ -224,18 +239,21 @@ function resolveAlwaysOnPlan(table: ResolvedLimitTable, plan: PlanDefinitionV1 |
     return { selfHosted, monthlyOffer, status: selfHosted ? 'included' as const : active ? 'active' as const : 'available' as const };
 }
 
-/** Decide shared-app install eligibility at the Account's OAuth start. */
+function hasHostedSharedAppEntitlement(table: ResolvedLimitTable, resolved: {
+    plan: PlanDefinitionV1 | null; graceEndsAt: Date | null;
+}): boolean {
+    return resolveAlwaysOnPlan(table, resolved.plan, resolved.graceEndsAt).status !== 'available';
+}
+
+/** Decide shared-app eligibility before OAuth and at new-event admission. */
 export async function readHostedSharedAppEligibilityInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, now = new Date()):
     Promise<'plan_config_unavailable' | 'always_on_required' | null> {
     const table = resolveLimitTable(env);
     if (!table.ok) return 'plan_config_unavailable';
     if (table.plans.size === 0) return null;
-    const entitlement = await readAccountPlanEntitlementInTx(tx, accountId, table, now, { includeVoiceBilling: false });
-    if (!entitlement || (entitlement.account.plan !== null && !table.plans.has(entitlement.account.plan))) {
-        return 'plan_config_unavailable';
-    }
-    return resolveAlwaysOnPlan(table, entitlement.resolved.plan, entitlement.resolved.graceEndsAt).status === 'active'
-        ? null : 'always_on_required';
+    const entitlement = await readHostedBaseEntitlementInTx(tx, accountId, table, now, { includeVoiceBilling: false });
+    if (!entitlement.ok) return 'plan_config_unavailable';
+    return hasHostedSharedAppEntitlement(table, entitlement.resolved) ? null : 'always_on_required';
 }
 
 /** Effective Always-On quotas come from resolved base allowances and verified monthly units. */
@@ -372,11 +390,8 @@ export async function readHostedAccountLimitsInTx(
 ): Promise<HostedAccountLimitsResult> {
     const table = resolveLimitTable(env);
     if (!table.ok) return { ok: false, error: 'plan_config_unavailable' };
-    const entitlement = await readAccountPlanEntitlementInTx(tx, accountId, table, now, options);
-    if (!entitlement) return { ok: false, error: 'account_not_found' };
-    if (table.plans.size > 0 && entitlement.account.plan !== null && !table.plans.has(entitlement.account.plan)) {
-        return { ok: false, error: 'plan_config_unavailable' };
-    }
+    const entitlement = await readHostedBaseEntitlementInTx(tx, accountId, table, now, options);
+    if (!entitlement.ok) return entitlement;
     const selfHosted = table.plans.size === 0;
     const limits = withAlwaysOnLimits(entitlement.resolved.limits, table.config?.alwaysOn
         ? await readAlwaysOnCapacityInTx(tx, accountId, table, entitlement.resolved) : null);
@@ -500,6 +515,7 @@ export type HostedCapAdmissionResult =
             | 'concurrent_interactive_runs_limit'
             | 'automation_concurrent_runs_limit'
             | 'hosted_ingress_events_limit'
+            | 'always_on_required'
             | 'webhook_deliveries_limit'
             | 'server_monitor_probe_limit'
             | 'hosted_homes_limit'
@@ -714,6 +730,7 @@ export async function admitHostedIngressEventInTx(
         env: NodeJS.ProcessEnv;
         now?: Date;
         requestedEvents?: number;
+        requireSharedAppEntitlement?: boolean;
     }>,
 ): Promise<HostedCapAdmissionResult> {
     const table = resolveLimitTable(input.env);
@@ -722,16 +739,20 @@ export async function admitHostedIngressEventInTx(
         return { ok: true, allowance: { kind: 'unlimited' } };
     }
     const now = input.now ?? new Date();
-    const hosted = await readHostedAccountLimitsInTx(tx, input.accountId, input.env, now, { includeVoiceBilling: false });
-    if (!hosted.ok) return hosted;
-    const allowance = hosted.allowances.hostedIngressEventsPerMonth;
+    const entitlement = await readHostedBaseEntitlementInTx(tx, input.accountId, table, now, { includeVoiceBilling: false });
+    if (!entitlement.ok) return entitlement;
+    if (input.requireSharedAppEntitlement && !hasHostedSharedAppEntitlement(table, entitlement.resolved)) {
+        return { ok: false, error: 'always_on_required' };
+    }
+    const { limits } = entitlement.resolved;
+    const allowance = resolveAccountAllowances(limits, { selfHosted: table.plans.size === 0 }).hostedIngressEventsPerMonth;
     if (allowance.kind === 'unlimited') return { ok: true, allowance };
     if (allowance.kind === 'disabled') return { ok: false, error: 'hosted_ingress_events_limit', limit: 0, current: 0 };
-    const owner = hosted.team
-        ? { ownerKind: 'team', ownerId: hosted.team.id } as const
+    const owner = entitlement.team
+        ? { ownerKind: 'team', ownerId: entitlement.team.id } as const
         : { ownerKind: 'account', ownerId: input.accountId } as const;
-    const limit = hosted.team
-        ? poolTeamLimitsBySeats(hosted.limits, hosted.team.paidSeats).hostedIngressEventsPerMonth ?? allowance.value
+    const limit = entitlement.team
+        ? poolTeamLimitsBySeats(limits, entitlement.team.paidSeats).hostedIngressEventsPerMonth ?? allowance.value
         : allowance.value;
     const usage = await reserveHostedUsageBucketInTx(tx, {
         ...owner, metric: 'hosted_ingress_events', now, limit,
@@ -748,8 +769,9 @@ export async function admitWebhookDeliveryInTx(
     accountId: string,
     env: NodeJS.ProcessEnv,
     now = new Date(),
+    requireSharedAppEntitlement = false,
 ): Promise<HostedCapAdmissionResult> {
-    return await admitHostedIngressEventInTx(tx, { accountId, env, now });
+    return await admitHostedIngressEventInTx(tx, { accountId, env, now, requireSharedAppEntitlement });
 }
 
 /**

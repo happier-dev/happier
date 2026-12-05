@@ -7,22 +7,18 @@ import { homeDomainActionPathForMethod } from '@/app/api/routes/actions/homeDoma
 import type { Fastify } from '@/app/api/types';
 import { PresentUserRequiredResponseSchema, requirePresentUser } from '@/app/api/utils/requirePresentUser';
 import { readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
-import {
-    lockAlwaysOnCapacityInTx, readAccountPlanAddOnsInTx, writeVerifiedAccountPlanAddOnsInTx,
-} from '@/app/plans/accountPlanAddOns';
 import { resolveLimitTable } from '@/app/plans/accountLimits';
 import {
     alwaysOnLimitFailure, alwaysOnUnitsPerPack, countAccountManagedServersInTx, countAccountServerMonitorsInTx,
     readAccountAlwaysOnCapacityInTx,
 } from '@/app/plans/accountPlanEntitlement';
 import { DEFAULT_PLAN_RETURN_URL } from '@/app/plans/planReturnUrl';
-import { markAccountChangedForPlanInTx } from '@/app/plans/accountPlanState';
 import { inTx } from '@/storage/inTx';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 
 import { PolarRequestError, type createPolarClient } from './polarClient';
 import { syncPolarSubscriptionUnits } from './polarSubscriptionQuantity';
-import { readPolarAddOnSubscription } from './reconcileBilling';
+import { applyConfirmedPolarAddOnDecrease, readPolarAddOnSubscription } from './reconcileBilling';
 
 export function registerAlwaysOnAddOnRoutes(app: Fastify, input: Readonly<{
     env?: NodeJS.ProcessEnv;
@@ -53,7 +49,8 @@ export function registerAlwaysOnAddOnRoutes(app: Fastify, input: Readonly<{
             // Keep Polar HTTP calls outside the DB capacity lock.
             const subscription = readPolarAddOnSubscription(await input.polar.listSubscriptionsForRef(accountId, 'units'), productId);
             if (subscription === null) return reply.code(409).send(unavailable);
-            if (units < Math.max(subscription?.units ?? 0, allowance.addOnUnits)) {
+            const decrease = units < Math.max(subscription?.units ?? 0, allowance.addOnUnits);
+            if (decrease) {
                 const limitFailure = await inTx(async tx => {
                     const active = await (addOn === 'managedServers' ? countAccountManagedServersInTx(tx, accountId)
                         : countAccountServerMonitorsInTx(tx, accountId));
@@ -73,25 +70,15 @@ export function registerAlwaysOnAddOnRoutes(app: Fastify, input: Readonly<{
                 }
                 verifiedUnits = 0;
             } else if (subscription) {
-                verifiedUnits = await syncPolarSubscriptionUnits(input.polar, subscription, units);
+                verifiedUnits = await syncPolarSubscriptionUnits(input.polar, { id: subscription.id, units: subscription.primaryUnits }, units);
+                if (verifiedUnits !== units) return reply.code(502).send({ ok: false, error: 'provider_unavailable' });
                 for (const duplicateId of subscription.duplicateIds) {
                     await input.polar.revokeSubscription(duplicateId);
                 }
             }
             // Only signed webhook readback can raise capacity. Apply confirmed reductions
             // here under the capacity lock so another admission cannot consume the old allowance.
-            if (verifiedUnits < allowance.addOnUnits) {
-                await inTx(async tx => {
-                    await lockAlwaysOnCapacityInTx(tx, [accountId]);
-                    const readback = await readAccountPlanAddOnsInTx(tx, accountId, addOns);
-                    if (verifiedUnits < (readback[addOn]?.units ?? 0)) {
-                        const changed = await writeVerifiedAccountPlanAddOnsInTx(tx, accountId, {
-                            ...readback, [addOn]: verifiedUnits === 0 ? null : { productId, units: verifiedUnits },
-                        });
-                        if (changed) await markAccountChangedForPlanInTx(tx, accountId);
-                    }
-                });
-            }
+            if (decrease) await applyConfirmedPolarAddOnDecrease({ accountId, addOns, addOn, units: verifiedUnits });
             return reply.send({ ok: true, kind: 'updated', units: verifiedUnits } as const);
         } catch (error) {
             if (error instanceof PolarRequestError) return reply.code(502).send({ ok: false, error: 'provider_unavailable' });

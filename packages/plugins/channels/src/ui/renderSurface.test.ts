@@ -2018,6 +2018,7 @@ describe('Channels mounted provider setup recovery', () => {
         expect(input.endpointContinuation).toEqual({
           connectionId: 'connection-durable-1',
           webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw',
+          registrationSecret: 'secret-shown-once',
         });
         endpointContinuationCalls += 1;
         if (endpointContinuationCalls === 1) {
@@ -8393,7 +8394,8 @@ describe('Channels connection lifecycle actions', () => {
         return {
           webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw',
           publicUrl: 'https://example.test/webhooks/channels',
-          readiness: 'ready',
+          readiness: 'providerConfirmationRequired',
+          oneTimeGeneratedSecret: 'transfer-token',
           revision: 1,
         };
       }
@@ -8466,7 +8468,7 @@ describe('Channels connection lifecycle actions', () => {
         request.input as Readonly<{ endpointContinuation?: unknown }>
       ).endpointContinuation)).toEqual([
         undefined,
-        { connectionId: 'connection-1', webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw' },
+        { connectionId: 'connection-1', webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw', registrationSecret: 'transfer-token' },
       ]);
       expect(transferRequests.map((request) => request.selectedActionInput))
         .toEqual([selectedActionInput, selectedActionInput]);

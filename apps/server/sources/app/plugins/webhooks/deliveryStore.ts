@@ -23,6 +23,7 @@ import {
 import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
 import { publishManagedPresetAcquisitionWakeInTx, publishManagedWebhookDeliveryWakeInTx, resolveManagedPresetWakeControllerInTx } from "@/app/machines/managed/managedWake";
 import { admitWebhookDeliveryInTx } from "@/app/plans/accountPlanEntitlement";
+import { isHostedSharedAppWebhookSetupV1 } from "./routingKind";
 import type { PluginWebhookStoredEnvelopeReadyV1 } from "./storedEnvelope";
 import type { PluginWebhookCommittedDeliveryWakeV1 } from "./wake";
 import type { PluginWebhookHostedStatusNoticeJob } from "./hostedTelegramStatusNotice";
@@ -296,7 +297,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
 }>): Promise<
     | Readonly<{ kind: "admitted"; deliveryId: string; hostedStatusNotice?: PluginWebhookHostedStatusNoticeJob }>
     | Readonly<{ kind: "duplicate"; deliveryId: string }>
-    | Readonly<{ kind: "endpointUnavailable" | "accountEncryptionChanged" | "targetUnavailable" | "quotaExceeded" }>
+    | Readonly<{ kind: "endpointUnavailable" | "accountEncryptionChanged" | "targetUnavailable" | "quotaExceeded" | "alwaysOnRequired" }>
 > {
     const { envelope, payloadBytes } = params.stored;
     if (
@@ -346,6 +347,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                     sourceInstanceId: true,
                     providerConfirmedAt: true,
                     providerRepositoryHookId: true,
+                    setupKind: true,
                     telegramStatusNoticeBinding: true,
                     executionTarget: true,
                     route: {
@@ -521,9 +523,11 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             }
             return { kind: "quotaExceeded" };
         }
-        const planDeliveryAdmission = await admitWebhookDeliveryInTx(tx, endpoint.accountId, await readHomeEffectiveEnv({ tx }), now);
+        const planDeliveryAdmission = await admitWebhookDeliveryInTx(tx, endpoint.accountId,
+            await readHomeEffectiveEnv({ tx }), now, isHostedSharedAppWebhookSetupV1(endpoint.setupKind));
         if (!planDeliveryAdmission.ok) {
-            return { kind: "quotaExceeded" };
+            if (planDeliveryAdmission.error === "always_on_required") return { kind: "alwaysOnRequired" };
+            return { kind: planDeliveryAdmission.error === "hosted_ingress_events_limit" ? "quotaExceeded" : "targetUnavailable" };
         }
 
         const created = await tx.pluginWebhookDelivery.create({

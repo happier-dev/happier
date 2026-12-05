@@ -600,6 +600,9 @@ describe("Polar billing end to end on a real database", () => {
         const polar = createFakePolar();
         let lockVerifiedOutsideTx = false;
         let activeAccountIdForLockCheck: string | null = null;
+        const snapshotRead = Promise.withResolvers<void>();
+        const releaseSnapshot = Promise.withResolvers<void>();
+        let pauseNextSubscriptionRead = false;
         const wrappedFetch: typeof fetch = async (input, init) => {
             if (activeAccountIdForLockCheck && init?.method === "PATCH") {
                 // If Polar HTTP runs inside an open SQLite write transaction holding lockAlwaysOnCapacityInTx,
@@ -611,7 +614,13 @@ describe("Polar billing end to end on a real database", () => {
                 });
                 lockVerifiedOutsideTx = true;
             }
-            return await polar.fetchImpl(input, init);
+            const response = await polar.fetchImpl(input, init);
+            if (pauseNextSubscriptionRead && new URL(String(input)).pathname === "/v1/subscriptions/") {
+                pauseNextSubscriptionRead = false;
+                snapshotRead.resolve();
+                await releaseSnapshot.promise;
+            }
+            return response;
         };
         const app = await buildApp(env, wrappedFetch);
         try {
@@ -636,10 +645,10 @@ describe("Polar billing end to end on a real database", () => {
             // 2. Duplicate add-on checkouts preserve paid capacity (never 0) and collapse cleanly on resize.
             const proSub = subscription(accountId, "plus", { recurring_interval: "month" });
             const dup1 = subscription(accountId, "managed-servers", { product_id: managedSku, units: 1, started_at: new Date(Date.now() - 2 * DAY_MS).toISOString() });
-            const dup2 = subscription(accountId, "managed-servers", { product_id: managedSku, units: 2, started_at: new Date(Date.now() - DAY_MS).toISOString() });
+            const dup2 = subscription(accountId, "managed-servers", { product_id: managedSku, units: 1, started_at: new Date(Date.now() - DAY_MS).toISOString() });
             polar.state.subscriptions.push(proSub, dup1, dup2);
             expect((await webhook()).statusCode).toBe(200);
-            expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(3);
+            expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(2);
 
             // 3. Polar HTTP calls during resize must run outside the DB capacity lock, and collapse duplicates.
             activeAccountIdForLockCheck = accountId;
@@ -651,9 +660,28 @@ describe("Polar billing end to end on a real database", () => {
             expect(resized.statusCode, resized.body).toBe(200);
             expect(resized.json()).toEqual({ ok: true, kind: "updated", units: 2 });
             expect(lockVerifiedOutsideTx).toBe(true);
-            expect(polar.state.unitMutations).toContainEqual({ method: "PATCH", id: String(dup1.id), body: { units: 2 } });
-            expect(polar.state.unitMutations).toContainEqual({ method: "DELETE", id: String(dup2.id), body: null });
+            expect(polar.state.unitMutations).toEqual([
+                { method: "PATCH", id: String(dup1.id), body: { units: 2 } },
+                { method: "DELETE", id: String(dup2.id), body: null },
+            ]);
             expect(dup2.status).toBe("canceled");
+
+            // An already-issued webhook can have captured the pre-decrease quantity.
+            pauseNextSubscriptionRead = true;
+            const staleDelivery = webhook();
+            try {
+                await snapshotRead.promise;
+                const reduced = await app.inject({
+                    method: "POST", url: "/v1/billing/always-on/add-ons/set", headers,
+                    payload: { addOn: "managedServers", units: 1 },
+                });
+                expect(reduced.json()).toEqual({ ok: true, kind: "updated", units: 1 });
+                expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(1);
+            } finally {
+                releaseSnapshot.resolve();
+                await staleDelivery;
+            }
+            expect((await readPlan()).offers?.alwaysOn?.managedServers.addOnUnits).toBe(1);
 
             // 4. When Pro lapses, live add-on subscriptions are revoked in Polar and cleared locally.
             proSub.status = "canceled";

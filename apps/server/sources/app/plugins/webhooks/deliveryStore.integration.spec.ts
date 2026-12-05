@@ -54,6 +54,7 @@ import {
     movePendingPluginWebhookDeliveriesV1,
 } from "./deliveryStore";
 import { ingestPluginWebhookV1, type PluginWebhookIngestDependenciesV1 } from "./ingest";
+import { slackProviderInstallationIdV1 } from "./routingKind";
 import { startHomeDiscordGateway } from "./homeDiscordGateway";
 import { ensureDiscordGatewayWebhookRouteV1 } from "./routeStore";
 import { authorizeSharedInstallationV1 } from "./sharedInstallationAuthorization";
@@ -319,7 +320,7 @@ describe("plugin webhook durable delivery admission", () => {
         return { promise, resolve };
     }
 
-    it("requires a Discord sender allow-list before waking compute or debiting quota and preserves OAuth-bound routing", async () => {
+    it("requires a Discord sender allow-list before waking compute or debiting quota and isolates an exhausted tenant on the same Gateway", async () => {
         const { account } = await seedCurrentTarget();
         const { managed } = await seedStoppedWakeTarget(account.id);
         const route = (await ensureDiscordGatewayWebhookRouteV1(DISCORD_HOME_GATEWAY_CONTRIBUTION))!;
@@ -335,6 +336,7 @@ describe("plugin webhook durable delivery admission", () => {
         const authorId = "144000000000000006";
         const directChannelId = "144000000000000010";
         const directMessageId = "144000000000000011";
+        const overQuotaMessageId = "144000000000000015";
         const directAccount = await db.account.create({ data: { id: "account-discord-direct", publicKey: null, encryptionMode: "plain" } });
         const joinedAt = "2026-08-01T10:00:00.001000+00:00";
         await db.accountPluginIntent.updateMany({ where: { accountId: account.id }, data: { pluginId, desiredVersion: version } });
@@ -370,11 +372,13 @@ describe("plugin webhook durable delivery admission", () => {
             message(3, "144000000000000012", channelId, "144000000000000013"),
             message(4, "144000000000000014", channelId, "144000000000000013"),
             message(5, providerMessageId, channelId), message(6, providerMessageId, channelId),
-            message(7, "144000000000000007", wrongChannelId),
-            { op: 0, s: 8, t: "GUILD_DELETE", d: { id: guildId } },
-            { op: 0, s: 9, t: "GUILD_CREATE", d: { id: guildId, joined_at: "2026-08-02T10:00:00.001000+00:00" } },
-            message(10, "144000000000000008", channelId), message(11, "144000000000000009", channelId),
-            { op: 0, s: 12, t: "MESSAGE_CREATE", d: { id: directMessageId, channel_id: directChannelId,
+            message(7, overQuotaMessageId, channelId),
+            message(8, "144000000000000016", channelId),
+            message(9, "144000000000000007", wrongChannelId),
+            { op: 0, s: 10, t: "GUILD_DELETE", d: { id: guildId } },
+            { op: 0, s: 11, t: "GUILD_CREATE", d: { id: guildId, joined_at: "2026-08-02T10:00:00.001000+00:00" } },
+            message(12, "144000000000000008", channelId), message(13, "144000000000000009", channelId),
+            { op: 0, s: 14, t: "MESSAGE_CREATE", d: { id: directMessageId, channel_id: directChannelId,
                 timestamp: "2026-08-10T00:00:00.000Z", type: 0, content: "hello in DM", author: { id: authorId, bot: false }, mentions: [] } },
         ];
         const close = { kind: "local", code: 4_000, wasClean: true } as const;
@@ -431,7 +435,7 @@ describe("plugin webhook durable delivery admission", () => {
             HAPPIER_ALWAYS_ON_DISCORD_APPLICATION_ID: applicationId, HAPPIER_ALWAYS_ON_DISCORD_BOT_TOKEN: "fixture-token",
             HAPPIER_ALWAYS_ON_DISCORD_CLIENT_SECRET: "fixture-client-secret", HAPPIER_PUBLIC_SERVER_URL: "https://happier.example",
         };
-        harness!.resetEnv({ ...env, HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: "10" });
+        harness!.resetEnv({ ...env, HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: "1" });
         vi.useFakeTimers({ toFake: ["setTimeout", "setInterval"] });
         try {
             expect(startHomeDiscordGateway({ env: {}, role: "worker", http })).toBeNull();
@@ -540,7 +544,8 @@ describe("plugin webhook durable delivery admission", () => {
             const deliveries = () => db.pluginWebhookDelivery.findMany({ where: { accountId: account.id } });
             await vi.waitFor(async () => {
                 // Lookups for the same channel are serialized with delivery admission.
-                expect(request.mock.calls.filter(([input]) => new URL(input.url).pathname.endsWith(`/channels/${channelId}`))).toHaveLength(6);
+                expect(request.mock.calls.filter(([input]) => new URL(input.url).pathname.endsWith(`/channels/${channelId}`))).toHaveLength(8);
+                expect(socket.close).not.toHaveBeenCalled();
                 expect(await db.pluginWebhookDelivery.findMany({ orderBy: { accountId: "asc" } })).toMatchObject([
                     { accountId: account.id, endpointId, payload: { t: "plain", v: {
                         verified: { verifier: "discord_gateway_v1", providerDeliveryId: `discord:message:${providerMessageId}` },
@@ -808,6 +813,66 @@ describe("plugin webhook durable delivery admission", () => {
             expect((await post(allowed)).statusCode).toBe(202);
             expect((await post(allowed, { id: "msg_duplicate" })).statusCode).toBe(202);
             await expectHostedDeliveryEffects(account.id, managed.id, 1);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("refuses signed shared Slack events after Pro lapse, then admits resumption without an add-on read", async () => {
+        const { account, route, endpoint } = await seedCurrentTarget("slack_events_hmac_v1");
+        const { managed } = await seedStoppedWakeTarget(account.id);
+        Object.assign(process.env, {
+            HAPPIER_PLANS__CONFIG: JSON.stringify({
+                v: 1, graceDays: 0, teams: null, supporter: null,
+                plans: [{ id: "pro", name: "Pro", prices: [{ interval: "month", amountMinor: 1900, currency: "usd" }],
+                    limits: { sessionRetentionDays: null, subagentRetentionDays: null, toolOutputRetentionDays: null,
+                        pinnedSessions: null, artifactStorageBytes: null, hostedIngressEventsPerMonth: 10,
+                        includedManagedServers: 1, includedServerMonitors: 1 } }],
+                alwaysOn: { planId: "pro", managedServers: { polarProductId: randomUUID(), amountMinor: 400 },
+                    serverMonitors: { polarProductId: randomUUID(), amountMinor: 900 } },
+            }),
+        });
+        await db.pluginWebhookRoute.update({ where: { id: route.id }, data: {
+            routingKind: "providerInstallation", currentCredentialId: null, accountEndpointId: null,
+            operatorPluginId: "acme.github", operatorWebhookContributionId: "github-events",
+        } });
+        await db.pluginWebhookEndpoint.update({ where: { id: endpoint.id }, data: {
+            routingKind: "providerInstallation", setupKind: "slackSharedInstallationV1",
+            providerInstallationId: slackProviderInstallationIdV1("T123", "A123"),
+            routingPolicy: { kind: "slackSenderAllowListV1", allowedSenderIds: ["UALLOWED"] },
+        } });
+        await createInitialPluginWebhookCredentialV1({ routeId: route.id, credentialVersionId: "slack-signed-fixture", secret: "shared-slack-secret" });
+        const app = createAuthenticatedTestApp();
+        registerPluginWebhookIngressRoute(app, {
+            env: { HAPPIER_FEATURE_PLUGINS__ENABLED: "1", HAPPIER_FEATURE_PLUGINS_WEBHOOKS__ENABLED: "1" },
+            distributedAdmission: { acquire: async () => ({ ok: true, release: async () => {} }) },
+        });
+        const post = (eventId: string, user: string) => {
+            const payload = JSON.stringify({ type: "event_callback", event_id: eventId, team_id: "T123", api_app_id: "A123",
+                event: { type: "message", user } });
+            const timestamp = String(Math.floor(Date.now() / 1_000));
+            const signature = createHmac("sha256", "shared-slack-secret").update(`v0:${timestamp}:${payload}`).digest("hex");
+            return app.inject({ method: "POST", url: `/v1/plugins/webhooks/${route.opaqueRouteId}`, payload, headers: {
+                "content-type": "application/json", "x-slack-request-timestamp": timestamp, "x-slack-signature": `v0=${signature}`,
+            } });
+        };
+        try {
+            await db.account.update({ where: { id: account.id }, data: { plan: "pro", planSource: "manual", planEndsAt: new Date(0) } });
+            expect((await post("EvLAPSED", "UALLOWED")).statusCode).toBe(403);
+            await expectHostedDeliveryEffects(account.id, managed.id, 0);
+            await db.account.update({ where: { id: account.id }, data: { planEndsAt: null } });
+            expect((await post("EvREMOVED", "UINSTALLER")).statusCode).toBe(401);
+            await expectHostedDeliveryEffects(account.id, managed.id, 0);
+
+            const operations: string[] = [];
+            const stopObserving = observeSqliteRequests({ before: ({ action, model, args }) => {
+                if (model === "SimpleCache" && action === "findUnique"
+                    && JSON.stringify(args).includes(`billing.polar-monthly-add-ons.v1:${account.id}`)) operations.push(action);
+            } });
+            const response = await post("EvLAPSED", "UALLOWED").finally(stopObserving);
+            expect(response.statusCode).toBe(202);
+            await expectHostedDeliveryEffects(account.id, managed.id, 1);
+            expect(operations).toEqual([]);
         } finally {
             await app.close();
         }

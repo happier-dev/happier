@@ -352,6 +352,7 @@ type ProviderSetupFormDraft = Readonly<{
 type ConnectionEndpointContinuation = Readonly<{
   connectionId: string;
   webhookEndpointId?: string;
+  registrationSecret?: string;
   endpointEnsureInput: PluginActionInputById['plugin.webhook.endpoint.ensure'];
 }>;
 type EndpointSetupPresentation = ConversationConnectionWebhookEndpointSetupRequiredResultV1;
@@ -11326,6 +11327,8 @@ function ConnectionTransferControls(props: Readonly<{
       }
       setEndpointSetupRequired(setupRequired.data);
     }
+    const registrationSecret = ensured.result.oneTimeGeneratedSecret ?? retained.registrationSecret;
+    retainedEndpointEnsureRef.current = { ...retained, registrationSecret };
     // The one selected Connected Account stays purpose-bound through the
     // continuation too. Dropping the carrier here would make the continuation
     // an unselected invocation of the same mounted transfer attempt.
@@ -11334,6 +11337,7 @@ function ConnectionTransferControls(props: Readonly<{
       endpointContinuation: {
         connectionId: retained.connectionId,
         webhookEndpointId: ensured.result.webhookEndpointId,
+        ...(registrationSecret === undefined ? {} : { registrationSecret }),
       },
     }, { signal: props.signal, selectedActionInput });
     if (!mountedRef.current || props.signal.aborted) return;
@@ -13173,6 +13177,7 @@ function ProviderSetupPicker(props: Readonly<{
           const ensuredDraft: ConnectionEndpointContinuation = {
             ...continuedDraft,
             webhookEndpointId: ensured.result.webhookEndpointId,
+            registrationSecret: ensured.result.oneTimeGeneratedSecret ?? continuedDraft.registrationSecret,
           };
           if (retainEndpointSetupIfNeeded(ensured.result)) {
             setEndpointContinuation(ensuredDraft);
@@ -13200,6 +13205,7 @@ function ProviderSetupPicker(props: Readonly<{
         endpointContinuation: {
           connectionId: continuedDraft.connectionId,
           webhookEndpointId,
+          ...(continuedDraft.registrationSecret === undefined ? {} : { registrationSecret: continuedDraft.registrationSecret }),
         },
       }, { signal: props.signal, selectedActionInput });
       if (!mountedRef.current || props.signal.aborted) return;
@@ -13294,6 +13300,7 @@ function ProviderSetupPicker(props: Readonly<{
         const ensuredDraft: ConnectionEndpointContinuation = {
           ...draft,
           webhookEndpointId: ensured.result.webhookEndpointId,
+          registrationSecret: ensured.result.oneTimeGeneratedSecret ?? draft.registrationSecret,
         };
         if (retainEndpointSetupIfNeeded(ensured.result)) {
           setEndpointContinuation(ensuredDraft);
@@ -13312,6 +13319,7 @@ function ProviderSetupPicker(props: Readonly<{
           endpointContinuation: {
             connectionId: continuedDraft.connectionId,
             webhookEndpointId,
+            ...(continuedDraft.registrationSecret === undefined ? {} : { registrationSecret: continuedDraft.registrationSecret }),
           },
         }, { signal: props.signal, selectedActionInput });
         if (!mountedRef.current || props.signal.aborted) return;
