@@ -224,8 +224,12 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
         causeOccurredAt: due, scheduledAt: due, dueAt: due,
     })) });
     await db.automation.update({ where: { id: hosted.id }, data: {
-        templateCiphertext: recipe({ presetId: randomUUID(), controllerMachineId }),
+        templateCiphertext: recipe({ presetId: randomUUID() }),
     } });
+    const afterEdit = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id, automationId: hosted.id,
+        cause: { kind: 'manual', invokedAt: Date.now() }, manualIdempotencyKey: randomUUID(),
+        triggerEvidenceEnvelope: null, now: new Date(), recipeFeaturePolicy: { workflowsEnabled: true } }));
+    if (afterEdit.kind !== 'admitted') throw new Error(`Fixture not admitted: ${afterEdit.kind}`);
     const requested: string[] = [];
     const worker = startHostedPresetWorker({ onError: () => undefined, provisionSandbox: async ({ job }) => {
         if (job.requesterAccountId !== account.id) throw new ManagedMachineError('provider_unavailable');
@@ -241,6 +245,8 @@ it('drains past an older non-hosted window and a full page of failed hosted jobs
         expect(run.assignments).toHaveLength(1);
         expect(new Set(requested)).toEqual(new Set([...rejected, eligible.run.id]));
         expect(requested).toHaveLength(33);
+        const refused = await db.automationRun.findUniqueOrThrow({ where: { id: afterEdit.run.id } });
+        expect(refused).toMatchObject({ state: 'failed', errorCode: 'preset_not_found' });
     } finally {
         await worker.stop();
         await db.automation.updateMany({ where: { id: { in: [controller.id, hosted.id, failing.id] } }, data: { enabled: false } });

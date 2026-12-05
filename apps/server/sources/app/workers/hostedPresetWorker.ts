@@ -19,6 +19,7 @@ import {
 } from '@/app/machines/managed/hostedPresetController';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { warn } from '@/utils/logging/log';
+import { failAutomationRunWithoutContentInTx } from '@/app/automations/automationRunSucceeded';
 import { subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 
 export type HostedPresetSandboxProvisioner = (input: Readonly<{
@@ -141,7 +142,18 @@ export function startHostedPresetWorker(options: Readonly<{
                             requestId: candidate.runId, presetId: candidate.presetId,
                         }));
                         if (controller.signal.aborted) return;
-                        const admitted = await admitHostedPresetSandbox({ job });
+                        const admitted = await admitHostedPresetSandbox({ job }).catch(async error => {
+                            // A missing Preset at admission has no native work to recover.
+                            if (error instanceof ManagedMachineError && error.code === 'preset_not_found') {
+                                await inTx(tx => failAutomationRunWithoutContentInTx({
+                                    tx, runId: candidate.runId, accountId: candidate.requesterAccountId,
+                                    previousState: 'queued', errorCode: error.code, settleWorkflowCustody: true,
+                                    where: { revision: candidate.revision, claimedByMachineId: null, assignments: { none: {} } },
+                                    now: new Date(),
+                                })).catch(onError);
+                            }
+                            throw error;
+                        });
                         if (controller.signal.aborted) return;
                         const provisioned = await provisionSandbox({ job, managed: admitted.machine,
                             ...('presetContent' in admitted ? { presetContent: admitted.presetContent } : {}),

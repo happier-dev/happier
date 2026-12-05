@@ -208,7 +208,7 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         if (admitted.kind !== 'admitted') throw new Error('Expected admitted run');
 
         // 1. Stateless runtime_worker discovers the Home-owned job.
-        const jobs = await inTx(tx => readHostedPresetAutomationRunJobsInTx(tx, { homeId }));
+        const { jobs } = await inTx(tx => readHostedPresetAutomationRunJobsInTx(tx, { homeId, legacy: false }));
         expect(jobs).toEqual([
             {
                 runId: admitted.run.id,
@@ -290,7 +290,7 @@ describe('A2 Home-owned hosted preset enrollment and binding seam (real composed
         const activeManagedServers = await inReadSnapshot(tx => countAccountManagedServersInTx(tx, account.id));
         expect(activeManagedServers).toBe(0);
 
-        const remainingJobs = await inTx(tx => readHostedPresetAutomationRunJobsInTx(tx, { homeId }));
+        const { jobs: remainingJobs } = await inTx(tx => readHostedPresetAutomationRunJobsInTx(tx, { homeId, legacy: false }));
         expect(remainingJobs).toEqual([]);
     });
 });
