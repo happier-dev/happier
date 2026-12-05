@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { z } from 'zod/mini';
+import { isAccountIdForStorageKey } from '@happier-dev/protocol/auth/accountIdForStorageKey';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { publishPrivateBearerFileIfAbsent, readPrivateBearerFile } from '@/daemon/privateBearerFile';
 
@@ -9,7 +10,7 @@ const RECOVERY_PREFIX = 'happier-vault-v1:';
 const PURPOSE = 'backup_vault_repository_password';
 
 function accountPath(homeDir: string, accountId: string): string {
-  if (!/^c[a-z0-9]{20,31}$/.test(accountId)) throw new Error('backup_vault_account_invalid');
+  if (!isAccountIdForStorageKey(accountId)) throw new Error('backup_vault_account_invalid');
   return join(homeDir, 'backup-vault', `${accountId}.json`);
 }
 

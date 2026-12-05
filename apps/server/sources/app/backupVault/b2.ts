@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod/mini';
+import { isAccountIdForStorageKey } from '@happier-dev/protocol/auth/accountIdForStorageKey';
 
 const B2ConfigSchema = z.strictObject({
     v: z.literal(1),
@@ -48,7 +49,7 @@ const KeysSchema = z.object({
 });
 
 export function backupVaultPrefix(accountId: string): string {
-    if (!/^c[a-z0-9]{20,31}$/.test(accountId)) throw new Error('invalid_backup_vault_account_id');
+    if (!isAccountIdForStorageKey(accountId)) throw new Error('invalid_backup_vault_account_id');
     return `accounts/${accountId}/vault/`;
 }
 

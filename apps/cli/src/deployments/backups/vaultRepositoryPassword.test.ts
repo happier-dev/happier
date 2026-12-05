@@ -11,7 +11,7 @@ it('keeps a stable Account repository password only in protected device-local ci
   const firstRoot = await mkdtemp(join(tmpdir(), 'happier-vault-secret-a-'));
   const secondRoot = await mkdtemp(join(tmpdir(), 'happier-vault-secret-b-'));
   roots.push(firstRoot, secondRoot);
-  const accountId = 'c12345678901234567890';
+  const accountId = '91af2c4a-0fda-4a80-b770-1d42289634c0';
   const first = createVaultRepositoryPasswordCustody({ homeDir: firstRoot, keyFile: join(firstRoot, 'device-local-key.json') });
   const password = await first.readOrCreate(accountId);
   expect(password).toMatch(/^[A-Za-z0-9_-]{43}$/);
@@ -40,7 +40,7 @@ it('rejects an invalid Account or recovery phrase before writing custody', async
 it('requires the recovery phrase on a new Machine when the Account Vault already holds backups', async () => {
   const root = await mkdtemp(join(tmpdir(), 'happier-vault-existing-'));
   roots.push(root);
-  const accountId = 'c12345678901234567890';
+  const accountId = '91af2c4a-0fda-4a80-b770-1d42289634c0';
   const custody = createVaultRepositoryPasswordCustody({ homeDir: root, keyFile: join(root, 'device-local-key.json') });
   await expect(custody.readForRepository(accountId, true)).rejects.toThrow('backup_vault_recovery_required');
   const password = await custody.readForRepository(accountId, false);

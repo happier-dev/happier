@@ -10,6 +10,7 @@ import { markAccountChangedForPlanInTx, writeAccountPlanStateInTx, type AccountP
 import { inTx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/db";
 import { readPolarVoicePackOrders } from "@/app/voice/voicePacksConfig";
+import { isAccountIdForStorageKey } from "@happier-dev/protocol/auth/accountIdForStorageKey";
 import { eraseBackupVaultForAccount } from "@/app/backupVault/lifecycle";
 import { readKnownVoicePackOrderIds, reconcileVoicePackOrdersInTx } from "@/app/voice/voicePackLedger";
 
@@ -56,11 +57,10 @@ type ReconcileBillingDeps = Readonly<{
     now?: () => Date;
 }>;
 
-/** `ref` is what a purchase carries: an Account id (cuid) on Cloud, a supporter code otherwise. */
-const ACCOUNT_ID_PATTERN = /^c[a-z0-9]{20,31}$/;
+/** `ref` is what a purchase carries: an Account id on Cloud, a supporter code otherwise. */
 
 export function isBillingRef(ref: string): boolean {
-    return ACCOUNT_ID_PATTERN.test(ref) || isSupporterCode(ref);
+    return isAccountIdForStorageKey(ref) || isSupporterCode(ref);
 }
 
 export type DerivedPlanFacts = Readonly<{ planId: string; source: AccountPlanSource; endsAt: Date | null; renews: boolean; voiceBillingBlocked: boolean }>;
@@ -215,10 +215,10 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
     const backupVaultConfig = backupVaultRead.config;
     const now = deps.now?.() ?? new Date();
     const knownPackOrders = new Map(await Promise.all(refs.map(async id => [id,
-        ACCOUNT_ID_PATTERN.test(id) && deps.polar ? await readKnownVoicePackOrderIds(id) : [],
+        isAccountIdForStorageKey(id) && deps.polar ? await readKnownVoicePackOrderIds(id) : [],
     ] as const)));
     const read = async (id: string) => {
-        const addOnConfig = ACCOUNT_ID_PATTERN.test(id) ? table.config?.alwaysOn : undefined;
+        const addOnConfig = isAccountIdForStorageKey(id) ? table.config?.alwaysOn : undefined;
         const [subscriptions, orders, subscriber] = await Promise.all([
             deps.polar?.listSubscriptionsForRef(id, addOnConfig ? "units" : undefined) ?? [],
             deps.polar?.listOrdersForRef(id) ?? [],
@@ -226,18 +226,18 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
         ]);
         const polar = deriveBillingFacts({ subscriptions, orders, planOrder: table.planOrder });
         const revenueCat = deriveRevenueCatFacts(subscriber, table.planOrder, now);
-        const voicePackOrders = ACCOUNT_ID_PATTERN.test(id) && deps.polar
+        const voicePackOrders = isAccountIdForStorageKey(id) && deps.polar
             ? await readPolarVoicePackOrders(deps.polar, orders, deps.env, knownPackOrders.get(id) ?? [], id) : [];
         const addOns = addOnConfig && deps.polar ? {
             managedServers: readPolarAddOnSubscription(subscriptions, addOnConfig.managedServers.polarProductId),
             serverMonitors: readPolarAddOnSubscription(subscriptions, addOnConfig.serverMonitors.polarProductId),
         } : null;
-        const backupVault = ACCOUNT_ID_PATTERN.test(id) && backupVaultConfig && deps.polar
+        const backupVault = isAccountIdForStorageKey(id) && backupVaultConfig && deps.polar
             ? readPolarBackupVaultSubscription(subscriptions, backupVaultConfig) : undefined;
         return { id, revenueCat, facts: combineBillingFacts([polar, revenueCat], table.planOrder), addOns, backupVault, voicePackOrders };
     };
     const [first, ...rest] = refs;
-    const capacityOwners = table.config?.alwaysOn && deps.polar ? refs.filter(id => ACCOUNT_ID_PATTERN.test(id)) : [];
+    const capacityOwners = table.config?.alwaysOn && deps.polar ? refs.filter(isAccountIdForStorageKey) : [];
     // Allocate a DB-monotonic integer epoch per ref BEFORE calling Polar (immune to same-ms reads & replica clock skew).
     const issuedEpochByRef = await inTx(async (tx) => {
         const epochs = new Map<string, number>();
@@ -290,7 +290,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             let changed = movedFrom !== null;
             const alwaysOnPlanId = table.config?.alwaysOn?.planId ?? null;
             for (const { id, facts, addOns, backupVault, voicePackOrders } of freshEntries) {
-                const account = ACCOUNT_ID_PATTERN.test(id)
+                const account = isAccountIdForStorageKey(id)
                     ? await tx.account.findUnique({ where: { id }, select: { id: true, plan: true, planSource: true, planEndsAt: true } })
                     : null;
                 if (!account && !isSupporterCode(id)) continue;

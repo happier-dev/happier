@@ -26,7 +26,7 @@ type AddOnRow = Readonly<{
 /**
  * Happier Cloud's add-ons, one line each (plans-system r2): each opens its owner's own page or sheet, so this list
  * decides nothing about them. The App Store and Play builds leave out what is bought on the web only (Voice packs,
- * the Company Supporter Pass, company sponsorships; Guideline 3.1.1). Hosted Homes are not offered.
+ * Backup Vault, the Company Supporter Pass, company sponsorships; Guideline 3.1.1). Hosted Homes are not offered.
  */
 export function PlanAddOns(props: Readonly<{
     /** The person already has the Supporter Pack, through a plan or their own support. */
@@ -51,7 +51,7 @@ export function PlanAddOns(props: Readonly<{
         },
         { id: 'server', icon: 'hard-drives', title: t('planSurface.addOnServerTitle'), subtitle: t('planSurface.addOnServerBody'), onPress: () => router.push(SETTINGS_ROUTES.deployments) },
         ...(web ? [{ id: 'voice', icon: 'microphone' as const, title: t('planSurface.addOnVoiceTitle'), subtitle: t('planSurface.addOnVoiceBody'), onPress: () => router.push(SETTINGS_ROUTES.voice) }] : []),
-        { id: 'vault', icon: 'archive', title: t('planSurface.addOnVaultTitle'), subtitle: t('planSurface.addOnVaultBody'), onPress: () => router.push(SETTINGS_ROUTES.homeAdministration) },
+        ...(web ? [{ id: 'vault', icon: 'archive' as const, title: t('planSurface.addOnVaultTitle'), subtitle: t('planSurface.addOnVaultBody'), onPress: () => router.push(SETTINGS_ROUTES.homeAdministration) }] : []),
         ...companyPassRows(props.companyPass),
         ...(web ? [{ id: 'sponsors', icon: 'github-logo' as const, title: t('planSurface.addOnSponsorsTitle'), subtitle: t('planSurface.addOnSponsorsBody'), onPress: () => void openExternalUrl(GITHUB_SPONSORS_URL), external: true }] : []),
     ];

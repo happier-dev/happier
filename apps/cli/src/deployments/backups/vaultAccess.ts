@@ -1,5 +1,6 @@
 import { z } from 'zod/mini';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { isAccountIdForStorageKey } from '@happier-dev/protocol/auth/accountIdForStorageKey';
 
 const RefusalSchema = z.object({ error: z.enum(['vault_entitlement_required', 'vault_quota_exceeded', 'vault_unavailable']) });
 
@@ -15,7 +16,7 @@ export async function readBackupVaultAccessForHost(input: Readonly<{
   accountId: string; token: string; serverHttpBaseUrl: string; requestedBytes: number;
   signal?: AbortSignal; fetchImpl?: typeof fetch;
 }>) {
-  if (!/^c[a-z0-9]{20,31}$/.test(input.accountId)) throw new Error('backup_vault_scope_invalid');
+  if (!isAccountIdForStorageKey(input.accountId)) throw new Error('backup_vault_scope_invalid');
   const url = new URL('/v1/account/backup-vault/credentials', input.serverHttpBaseUrl);
   const response = await (input.fetchImpl ?? fetch)(url.href, { method: 'POST', redirect: 'error',
     headers: { authorization: `Bearer ${input.token}`, 'content-type': 'application/json' },

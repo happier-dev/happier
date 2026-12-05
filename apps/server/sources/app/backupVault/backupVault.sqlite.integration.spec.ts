@@ -12,7 +12,7 @@ import { reconcileBillingForRef } from '@/app/billing/reconcileBilling';
 import type { PolarClient } from '@/app/billing/polarClient';
 
 const GB = 1_000_000_000;
-const accountId = 'c12345678901234567890';
+const accountId = '91af2c4a-0fda-4a80-b770-1d42289634c0';
 const otherId = 'c12345678901234567891';
 const productId = '11111111-1111-4111-8111-111111111101';
 const env = {

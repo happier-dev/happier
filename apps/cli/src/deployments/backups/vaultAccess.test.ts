@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { readBackupVaultAccessForHost } from './vaultAccess';
 
-const accountId = 'c12345678901234567890';
+const accountId = '91af2c4a-0fda-4a80-b770-1d42289634c0';
 const valid = { endpoint: 'https://s3.us-east-005.backblazeb2.com', region: 'us-east-005', bucket: 'vault-fixture',
   prefix: `accounts/${accountId}/vault`, accessKeyId: 'scoped-id', secretAccessKey: 'scoped-key',
   usageBytes: 10, storageBytes: 100, expiresAt: new Date(Date.now() + 3_600_000).toISOString() };

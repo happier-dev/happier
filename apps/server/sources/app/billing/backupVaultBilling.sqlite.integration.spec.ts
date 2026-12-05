@@ -81,7 +81,7 @@ describe("Backup Vault add-on vertical (web-only checkout + dedicated B2 entitle
         billingRoutes(app, { env, fetchImpl });
         registerAccountPlanRoute(app);
         try {
-            const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+            const account = await db.account.create({ data: { id: '91af2c4a-0fda-4a80-b770-1d42289634c0', publicKey: `pk-${randomUUID()}` }, select: { id: true } });
             const headers = { "x-test-user-id": account.id };
             const webReturnUrl = "https://app.happier.dev/settings/plan";
 

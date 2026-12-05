@@ -143,6 +143,23 @@ describe('PlanSupporterScreen', () => {
         expect(texts(screen.root as never)).not.toMatch(/\bFree\b/);
     });
 
+    it('shows the web-only Backup Vault purchase row on web and omits it from native plans', async () => {
+        respond = () => Response.json(freeOnCloud([{ id: 'lite', name: 'Lite', limits: limits(90, 14, 100), prices: [price(299)] }]));
+        const web = await renderScreen(<PlanSupporterScreen plans supporter />);
+        await flush();
+        expect(web.findAllByTestId('plan-add-on-vault').length).toBeGreaterThan(0);
+        await web.unmount();
+
+        for (const os of ['ios', 'android'] as const) {
+            Platform.OS = os;
+            resetAccountPlanResourceForTests();
+            const native = await renderScreen(<PlanSupporterScreen plans supporter />);
+            await flush();
+            expect(native.findAllByTestId('plan-add-on-vault')).toHaveLength(0);
+            await native.unmount();
+        }
+    });
+
     it('speaks only of supporting Happier where the server offers no plans', async () => {
         const selfHosted = freeOnCloud([]);
         respond = () => new Response(JSON.stringify({ ...selfHosted, offers: { ...selfHosted.offers, baseLimits: null } }), { status: 200 });
