@@ -4,7 +4,9 @@ import {
     readCurrentAppShellDeclarationsPending,
     subscribeCommittedAppShellPluginUiProjection,
 } from '@/components/appShell/plugins/committedPluginUiProjection';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { sync } from '@/sync/sync';
 
 export type FailureActionsBinding = PluginUiFailureActionsBindingV1 & Readonly<{ pluginId: string }>;
 
@@ -21,7 +23,12 @@ export function readFailureActionsBinding(scope: ServerAccountScope | null): Fai
 /** The shell's declaration source owns when an absent binding becomes a final answer. */
 export function waitForFailureActionsBinding(scope: ServerAccountScope, signal?: AbortSignal): Promise<FailureActionsBinding | null> {
   const source = { scope, declarationsOnly: true } as const;
-  return new Promise(resolve => {
+  // A receipt can be this Account's first plugin reader. Observing the shell's
+  // census alone does not demand the Availability queue that produces it.
+  const lifetime = captureActiveServerAccountScopeLifetime();
+  const release = !signal?.aborted && lifetime && areServerAccountScopesEqual(lifetime.scope, scope)
+    ? sync?.acquirePluginAccountAvailability?.(lifetime) : undefined;
+  return new Promise<FailureActionsBinding | null>(resolve => {
     const settle = () => {
       const binding = signal?.aborted ? null : readFailureActionsBinding(scope);
       if (!signal?.aborted && !binding && readCurrentAppShellDeclarationsPending(source)) return;
@@ -32,5 +39,5 @@ export function waitForFailureActionsBinding(scope: ServerAccountScope, signal?:
     const stop = subscribeCommittedAppShellPluginUiProjection(settle);
     signal?.addEventListener('abort', settle);
     settle();
-  });
+  }).finally(() => release?.());
 }

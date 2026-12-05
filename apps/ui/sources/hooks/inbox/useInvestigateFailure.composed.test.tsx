@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import type { FailureInvestigationSubject } from './accountNoticeInvestigation';
 import {
@@ -98,4 +98,23 @@ it('settles a guest receipt catalog after its Account census while passive Machi
         expect(publication.getSnapshot().projectionUnion.hasEstablishingMembers).toBe(true);
         expect(hook.getCurrent().catalogOutcome).toEqual({ kind: 'unavailable', code: 'failure_actions_unavailable' });
     } finally { await hook.unmount(); publication.dispose(); }
+});
+
+it('demands the Guest Account census when a receipt is the first plugin reader', async () => {
+    await account.restore({ accountId: 'receipt-first-reader-guest', machines: [] });
+    const { AppShellPluginUiProjectionProvider } = await import('@/components/appShell/plugins/AppShellPluginUiProjection');
+    const scope = storage.getState().profileScope!;
+    function Shell({ children }: React.PropsWithChildren) {
+        return <AppShellPluginUiProjectionProvider><AccountNoticeInvestigationBoundary>
+            {children}
+        </AccountNoticeInvestigationBoundary></AppShellPluginUiProjectionProvider>;
+    }
+    const hook = await renderHook(() => useInvestigateFailure({ kind: 'deploymentReceipt',
+        serverId: scope.serverId, environmentId: 'shared-environment', deploymentId: 'failed-shared-receipt' },
+    { agentActions: 'withDefault' }), { wrapper: Shell });
+    try {
+        await vi.waitFor(() => expect(hook.getCurrent().catalogOutcome).toEqual({
+            kind: 'unavailable', code: 'failure_actions_unavailable',
+        }));
+    } finally { await hook.unmount(); }
 });
