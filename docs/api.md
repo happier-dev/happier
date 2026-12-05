@@ -3682,16 +3682,20 @@ the amount. This keeps covered/unavailable cells truthful through Resource JSON;
 it does not add private report identities or new fields to legacy rich delivery.
 
 The captured UI transport requests `Accept: application/x-ndjson`. Each line is
-one closed V1 batch response. Compact streams deliver the shared catalog and all
-keyed summary results before the requested `contributionPages`. A detail page carries its query, offset,
+one closed V1 batch response. Compact streams send a shared catalog frame, then
+publish each keyed result as its projection settles. Aggregate queries project
+ahead of contribution queries from the same capture. All result frames precede
+the requested `contributionPages`. A detail page carries its query, offset,
 total count and nullable next offset; its row count uses the query's existing
 `topLimit`. NDJSON delivers all pages from the same captured snapshot. JSON returns
 the first requested page and its explicit continuation; `contributionOffset`
 selects a later page on a subsequent read, without promising a retained snapshot.
 Ready slices publish without waiting for an unrelated held slice; incomplete,
 duplicate or foreign membership is rejected. JSON remains available to ordinary
-HTTP readers. A per-slice projection failure is `usage_query_failed`; a shared
-acquisition failure remains the normal HTTP storage failure.
+HTTP readers and retain request order in JSON. A per-slice projection failure
+returns `usage_query_failed`. A shared acquisition failure remains the normal
+HTTP storage failure. Transport failures settle outstanding slices through the
+captured read owner and expose Retry.
 
 `POST /v2/usage-events/delete-native-history` deletes only the authenticated
 Account's native captures for the owned Machine and opaque source-root key,

@@ -83,7 +83,7 @@ export function resolveUsageComparisonQuery(candidate: UsageQuery, period?: Read
   // whole-Session message counts from this preceding population.
   return normalizeUsageQuery({ ...query, period: { startMs: previousStart, endMs: startMs },
     breakdown: [], includeSeries: false, includeInsights: false, includeActivity: false,
-    includeLeaders: false, includeModelTimeline: false, includeMessageStats: false,
+    includeLeaders: false, includeModelTimeline: false, includeEngineTimeline: undefined, includeMessageStats: false,
     includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false });
 }
 

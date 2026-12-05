@@ -1575,13 +1575,13 @@ describe('Usage page batch', () => {
   });
   it('requests only the output sections consumed by mounted Usage bodies and their chart styles', async () => {
     type WidgetId = Exclude<UsageBuiltinWidgetIdV1, 'usage_sources'>;
-    const outputs = ['includeContributions', 'includeSeries', 'includeInsights', 'includeActivity', 'includeLeaders', 'includeModelTimeline', 'includeMessageStats', 'includeQuotaHistory', 'includeComparison'] as const;
+    const outputs = ['includeContributions', 'includeSeries', 'includeInsights', 'includeActivity', 'includeLeaders', 'includeEngineTimeline', 'includeModelTimeline', 'includeMessageStats', 'includeQuotaHistory', 'includeComparison'] as const;
     type Output = typeof outputs[number];
     const defaults = {
-      usage_daily: ['includeSeries', 'includeModelTimeline'],
+      usage_daily: ['includeSeries', 'includeEngineTimeline'],
       usage_period_summary: ['includeInsights', 'includeMessageStats', 'includeComparison'],
       usage_cost_facts: [],
-      usage_flow: ['includeSeries', 'includeModelTimeline'],
+      usage_flow: ['includeSeries', 'includeEngineTimeline'],
       usage_efficiency: ['includeInsights', 'includeComparison'],
       usage_breakdowns: [],
       usage_capacity: [],
@@ -1597,7 +1597,7 @@ describe('Usage page batch', () => {
       usage_human_loop: [],
       usage_night_shift: ['includeActivity'],
       // The report draws the period by Agent inside it (acceptance 78 N4).
-      usage_recap: ['includeSeries', 'includeInsights', 'includeActivity', 'includeLeaders', 'includeModelTimeline'],
+      usage_recap: ['includeSeries', 'includeInsights', 'includeActivity', 'includeLeaders', 'includeEngineTimeline'],
       usage_footprint: [],
       usage_source_coverage: [],
       usage_unpriced: [],
@@ -1610,12 +1610,13 @@ describe('Usage page batch', () => {
       usage_machines: [],
       usage_projects: [],
     } satisfies Record<WidgetId, readonly Output[]>;
-    const cases: readonly Readonly<{ id: WidgetId; style?: string; session?: string | string[]; reads: readonly Output[]; size?: WidgetPresentation['size']; exactHistory?: boolean }>[] = [
+    const cases: readonly Readonly<{ id: WidgetId; style?: string; breakdown?: string[]; session?: string | string[]; reads: readonly Output[]; size?: WidgetPresentation['size']; exactHistory?: boolean }>[] = [
       ...Object.entries(defaults).map(([id, reads]) => ({ id: id as WidgetId, reads })),
       // Wide limits and small tiles draw no exact earlier-window curves; Large keeps the chart.
       { id: 'usage_projections', size: 'wide', reads: defaults.usage_projections, exactHistory: false },
       { id: 'usage_projections', size: 'small', reads: defaults.usage_projections, exactHistory: false },
       { id: 'usage_projections', size: 'large', reads: defaults.usage_projections, exactHistory: false },
+      { id: 'usage_flow', breakdown: ['model'], reads: ['includeSeries', 'includeModelTimeline'] },
       { id: 'usage_flow', style: 'agentRiver', reads: ['includeActivity'] },
       { id: 'usage_breakdowns', style: 'crew', reads: ['includeActivity'] },
       { id: 'usage_rhythm', style: 'sky', reads: ['includeActivity'] },
@@ -1652,14 +1653,14 @@ describe('Usage page batch', () => {
       <UsageWidgetBatchProvider clauses={readUsageWidgetQueryOverrides(pageQuery)} inventoryQuery={entry ? undefined : inventoryQuery} inventoryOnly={!entry}>
         <DemandProbe /><WidgetPresentationProvider value={entry?.size ? { size: entry.size,
           footprint: { columns: 2, columnSpan: 1, rowSpan: 2, height: 'regular', width: 'half' }, geometry: { width: 500, height: 400 } } : undefined}>{entry ? <UsageWidgetBody id={entry.id} input={{ ...scope, period: { startMs: 0, endMs: 1000 }, metric: 'tokens',
-          ...(entry.style ? { style: entry.style } : {}), ...(entry.session ? { session: entry.session } : {}) }} serverId={serverId} testID="output-demand" /> : null}</WidgetPresentationProvider>
+          ...(entry.style ? { style: entry.style } : {}), ...(entry.breakdown ? { breakdown: entry.breakdown } : {}), ...(entry.session ? { session: entry.session } : {}) }} serverId={serverId} testID="output-demand" /> : null}</WidgetPresentationProvider>
       </UsageWidgetBatchProvider></CoreCollectionScope></AppShellPluginUiProjectionValueProvider></InjectedAuthProvider>;
     const screen = await renderScreen(view(cases[0]!));
     const allowanceOnly = new Set<WidgetId>(['usage_capacity', 'usage_projections', 'usage_resets', 'usage_atmosphere', 'usage_machines', 'usage_projects']);
     try {
       for (const entry of cases) {
         await screen.update(view(entry));
-        await expect.poll(() => slices.map(slice => ({ ...Object.fromEntries(outputs.map(output => [output, slice.requestedQuery[output]])),
+        await expect.poll(() => slices.map(slice => ({ ...Object.fromEntries(outputs.map(output => [output, slice.requestedQuery[output] === true])),
           includeAccounting: slice.requestedQuery.includeAccounting })),
           { message: `${entry.id} ${entry.style ?? 'default'} consumes only its declared output sections` })
           .toEqual([{ ...Object.fromEntries(outputs.map(output => [output, entry.reads.includes(output)])), includeAccounting: !allowanceOnly.has(entry.id) }]);
@@ -1686,8 +1687,11 @@ describe('Usage page batch', () => {
         }
       }
       await screen.update(view());
-      await expect.poll(() => inventory?.requestedQuery).toMatchObject({
-        ...Object.fromEntries(outputs.map(output => [output, false])), includeAccounting: true,
+      await expect.poll(() => {
+        const query = inventory?.requestedQuery;
+        return query && { ...query, outputSections: outputs.filter(output => query[output] === true) };
+      }).toMatchObject({
+        outputSections: [], includeAccounting: true,
         includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false,
         breakdown: [], scopeKeyDimensions: ['agent', 'machine', 'project', 'source'], period: { startMs: 0, endMs: 1000 },
       });

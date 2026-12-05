@@ -2,7 +2,7 @@ import type { UsageCoachPreferencesV1 } from '../account/settings/usageCoachPref
 import type { AccountSettings } from '../account/settings/accountSettings.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { getUsageQueryKey, normalizeUsageQuery, resolveUsageQueryPeriod, usageQueryToAnalyticsRequest, usageQueryNeedsContributionRows, type UsageQuery } from '../inputs/usageQuery.js';
-import type { UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
+import { hasUsageTimelineDemand, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
 import { projectUsageCostFactTotals } from './usageCostFactTotals.js';
 import { allocateUsageOutcomes, summarizeUsageMergedOutcomes, projectUsageWorkSummary, resolveUsageWorkOutcomeAdmissions, type UsageMergedOutcomeSummary, type UsageWorkEvidence } from './usageOutcomeAllocation.js';
 import { hasUsagePullRequestRead, projectUsagePublicWorkLenses, readUsageWorkSessionTurns } from './usageWorkSources.js';
@@ -333,7 +333,7 @@ export function projectUsageAccountingSnapshotCalendar(snapshot: UsageAccounting
   const value = snapshot.priceProjection && snapshot.priceProjection.input === snapshot.value
     && snapshot.priceProjection.costBasis === query.costBasis ? snapshot.priceProjection.value : snapshot.value;
   const range = witnessedPeriod ?? ('relative' in query.period ? readBoundedAccountingPeriod(value) ?? snapshot.period : snapshot.period ?? query.period);
-  if (!value || !query.includeAccounting || !query.includeActivity && !query.includeModelTimeline
+  if (!value || !query.includeAccounting || !query.includeActivity && !hasUsageTimelineDemand(query)
     || !canRetainUsageReadFailure(snapshot.errorCode) || range?.endMs === undefined) return snapshot.agentCalendarAccounting
     ? { ...snapshot, agentCalendarAccounting: undefined } : snapshot;
   const period = resolveUsageAccountingCalendarPeriod({ accounting: value, timeZoneOffsetMinutes: query.timeZoneOffsetMinutes,
@@ -872,7 +872,7 @@ export function resolveUsagePageAggregation(input: UsagePageAggregationInput, fa
       accountingCalendar: calendar.value,
       calendarPeriod: { startMs: calendarStartMs, endMs: detailPeriod.endMs },
       includeSteering: query.includeTranscriptEvidence,
-      includeAgentCalendar: query.includeActivity || query.includeModelTimeline,
+      includeAgentCalendar: query.includeActivity || hasUsageTimelineDemand(query),
       costMode: query.costBasis,
       sessionCoverage,
       retained: retainedHowYouWork,

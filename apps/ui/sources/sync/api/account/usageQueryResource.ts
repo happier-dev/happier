@@ -10,7 +10,7 @@ import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCa
 import { readUsageAppCallsAccounting, readUsageAppCallsPriceOverrides } from './usageAppCallsAccounting';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
-import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { getUsageAnalyticsQueryRequestKey, hasUsageTimelineDemand, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createPluginUiResourceStore, isPluginUiResourceReadAuthorityLost, pluginUiResourceReferenceKey, type PluginUiResourceStore, type PluginUiResourceEntry } from '@happier-dev/plugin-ui/advanced';
 import type { PluginUiResourceSnapshot } from '@happier-dev/plugin-ui/hostApi';
 import type { ResourceContent, ResourceSubscriptionEvent } from '@happier-dev/plugin-sdk/ui';
@@ -1683,7 +1683,7 @@ export async function readUiUsageQueryBatch(
         await sync?.awaitInitialAccountRead(context.accountLifetime.scope, signal);
         requireCurrent(context, signal);
     }
-    const calendarQueryKeys = new Set(queries.filter(query => query.includeAccounting && (query.includeActivity || query.includeModelTimeline))
+    const calendarQueryKeys = new Set(queries.filter(query => query.includeAccounting && (query.includeActivity || hasUsageTimelineDemand(query)))
         .map(query => getUsageQueryKey(query)));
     getUsageQueryResourceStore(context);
     const accountOwner = accountStores.get(resolveUsageOwnerLifetime(context))!;

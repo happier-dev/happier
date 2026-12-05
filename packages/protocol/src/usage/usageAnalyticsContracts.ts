@@ -294,11 +294,23 @@ export const UsageAnalyticsQueryRequestSchema = lazyZodSchema(() => z.strictObje
   includeActivity: z.optional(z.boolean()),
   includeLeaders: z.optional(z.boolean()),
   includeModelTimeline: z.optional(z.boolean()),
+  /** Omission preserves legacy callers that requested both timelines through includeModelTimeline. */
+  includeEngineTimeline: z.optional(z.boolean()),
   includeMessageStats: z.optional(z.boolean()),
   activityResolution: z.optional(z.enum(['calendar', 'weekdayHour', 'both'])),
   topLimit: z._default(z.number().check(z.int(), z.minimum(1)), 20),
 }));
 export type UsageAnalyticsQueryRequest = z.infer<typeof UsageAnalyticsQueryRequestSchema>;
+
+type UsageTimelineDemand = Pick<UsageAnalyticsQueryRequest, 'includeEngineTimeline' | 'includeModelTimeline'>;
+
+export function hasUsageEngineTimelineDemand(query: UsageTimelineDemand): boolean {
+  return query.includeEngineTimeline ?? query.includeModelTimeline === true;
+}
+
+export function hasUsageTimelineDemand(query: UsageTimelineDemand): boolean {
+  return query.includeModelTimeline === true || hasUsageEngineTimelineDemand(query);
+}
 
 export const UsageAnalyticsTotalsSchema = lazyZodSchema(() => z.strictObject({
   eventCount: z.number().check(z.int(), z.minimum(0)),

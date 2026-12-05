@@ -57,10 +57,10 @@ type BoundRegistration = Registration & Readonly<{ clauses: UsageWidgetBatchClau
 // Each body declares the facts it renders. Unlisted accounting output sections
 // remain undemanded; style-specific consumers refine this at resolveQuery.
 const USAGE_WIDGET_DEMAND = {
-  usage_daily: { includeSeries: true, includeModelTimeline: true, includeSessionEvidence: false, includeWorkEvidence: false },
+  usage_daily: { includeSeries: true, includeEngineTimeline: true, includeSessionEvidence: false, includeWorkEvidence: false },
   usage_period_summary: { includeInsights: true, includeMessageStats: true, includeComparison: true, includeSessionEvidence: true, includeWorkEvidence: true, workProjection: 'summary', deferUnconvertedTranscripts: true },
   usage_cost_facts: { includeSessionEvidence: false, includeWorkEvidence: false },
-  usage_flow: { includeSeries: true, includeModelTimeline: true, includeSessionEvidence: false, includeWorkEvidence: false },
+  usage_flow: { includeSeries: true, includeSessionEvidence: false, includeWorkEvidence: false },
   usage_efficiency: { includeInsights: true, includeComparison: true, includeSessionEvidence: false, includeWorkEvidence: false },
   usage_breakdowns: { includeSessionEvidence: false, includeWorkEvidence: false },
   usage_capacity: { includeAccounting: false, includeQuota: true, includeSessionEvidence: false, includeWorkEvidence: false },
@@ -94,7 +94,7 @@ const USAGE_WIDGET_DEMAND = {
   usage_projects: { includeAccounting: false, includeSessionEvidence: false, includeWorkEvidence: false },
 } satisfies Record<UsageQueryWidgetId, Readonly<Pick<UsageQuery, 'includeSessionEvidence' | 'includeWorkEvidence'> & Partial<Pick<UsageQuery,
   'includeAccounting' | 'includeCoach' | 'includeQuota' | 'includeQuotaHistory' | 'includeTranscriptEvidence' | 'includeSeries' | 'includeInsights' | 'includeActivity' | 'includeComparison'
-  | 'includeLeaders' | 'includeModelTimeline' | 'includeMessageStats' | 'workProjection' | 'deferUnconvertedTranscripts'>>>>;
+  | 'includeLeaders' | 'includeModelTimeline' | 'includeEngineTimeline' | 'includeMessageStats' | 'workProjection' | 'deferUnconvertedTranscripts'>>>>;
 
 export function isUsageQueryWidget(id: string): id is UsageQueryWidgetId {
   return Object.hasOwn(USAGE_WIDGET_DEMAND, id);
@@ -344,6 +344,10 @@ const projectIntervalCalendarFacts: UsageWidgetSliceProjection = (slice, previou
     intervals: intervals ? retainShallow(previous?.howYouWork?.intervals ?? undefined, { ...intervals, night: null }) : null });
 };
 
+export function usesUsageModelFlow(breakdown: JsonValue | undefined): boolean {
+  return Array.isArray(breakdown) && breakdown.includes('model');
+}
+
 export function resolveUsageWidgetQuery(
   clauses: UsageWidgetBatchClauses,
   input: Readonly<Record<string, JsonValue>>,
@@ -382,7 +386,7 @@ export function resolveUsageWidgetQuery(
       // into a summary body or turn a detailed Work body into a summary.
       includeContributions: false, workProjection: 'detail',
       includeSeries: false, includeInsights: false, includeActivity: false, activityResolution: 'both',
-      includeLeaders: false, includeModelTimeline: false, includeMessageStats: false, includeQuotaHistory: false, includeQuotaExactHistory, includeComparison: false,
+      includeLeaders: false, includeModelTimeline: false, includeEngineTimeline: undefined, includeMessageStats: false, includeQuotaHistory: false, includeQuotaExactHistory, includeComparison: false,
       includeTranscriptEvidence: false, deferUnconvertedTranscripts: undefined, includeCoach: false, includeQuota: false,
       ...USAGE_WIDGET_DEMAND[widgetId],
       ...(widgetId === 'usage_coach' && coachGlance ? { includeTranscriptEvidence: false, deferUnconvertedTranscripts: true } : {}),
@@ -390,11 +394,15 @@ export function resolveUsageWidgetQuery(
       // Ranked rows consume accounting totals and selected breakdowns. Crew
       // also consumes the Agent calendar; neither style reads quota, series or timelines.
       ...(widgetId === 'usage_breakdowns' ? { includeActivity: style === 'crew' } : {}),
-      ...(widgetId === 'usage_flow' && style === 'agentRiver' ? { includeSeries: false, includeModelTimeline: false, includeActivity: true } : {}),
+      ...(widgetId === 'usage_flow' ? style === 'agentRiver'
+        ? { includeSeries: false, includeActivity: true }
+        : usesUsageModelFlow(queryInput.breakdown)
+          ? { includeModelTimeline: true, includeEngineTimeline: false }
+          : { includeEngineTimeline: true } : {}),
       ...(widgetId === 'usage_rhythm' ? {
         includeInsights: style === 'heatmap' || style === 'weekdayHour',
         ...(style === 'sky' && rhythmMetric === 'cost' && _colourBy === 'leadingAgent'
-          ? { granularity: 'day', includeModelTimeline: true } : {}),
+          ? { granularity: 'day', includeEngineTimeline: true } : {}),
         includeSessionEvidence: rhythmMetric !== 'tokens' && rhythmMetric !== 'cost',
         includeTranscriptEvidence: rhythmMetric === 'steering',
       } : {}),
@@ -402,7 +410,7 @@ export function resolveUsageWidgetQuery(
       ...(widgetId === 'usage_recap' ? style === 'personalRecords'
         ? { includeInsights: false, includeLeaders: false, includeWorkEvidence: false, includeCoach: false }
         // The report draws the period by Agent second (the stock Usage flow body, acceptance 78 N4): it reads the series.
-        : { breakdown: ['agent'], includeSeries: true, includeModelTimeline: true } : {}),
+        : { breakdown: ['agent'], includeSeries: true, includeEngineTimeline: true } : {}),
       ...(widgetId === 'usage_run_length' && style === 'galaxy' ? { includeActivity: true } : {}),
       ...(autopsy ? { includeWorkEvidence: true, includeSessionEvidence: true, includeTranscriptEvidence: true } : {}),
     });

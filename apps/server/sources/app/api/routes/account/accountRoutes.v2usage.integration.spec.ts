@@ -329,7 +329,7 @@ describe("accountRoutes v2 usage", () => {
                 const frames = mixed.body.trim().split('\n')
                     .map(line => UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
                 expect(frames.slice(0, 3).map(frame => frame.results.map(result => result.query)))
-                    .toEqual([[], [query], [aggregate]]);
+                    .toEqual([[], [aggregate], [query]]);
                 expect(frames.slice(0, 3).every(frame => frame.contributionPages === undefined)).toBe(true);
                 expect(frames.slice(3).flatMap(frame => frame.contributionPages ?? []))
                     .toEqual(chunks.flatMap(frame => frame.contributionPages ?? []));

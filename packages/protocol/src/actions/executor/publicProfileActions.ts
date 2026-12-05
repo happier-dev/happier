@@ -155,7 +155,7 @@ async function snapshot(query: UsageQuery, policy: PublicProfilePolicyV1, ports:
   }
   if (!ports.usage || !ports.buildSnapshot) return { kind: 'unavailable', reason: 'usage_unavailable' };
   const requested = normalizeUsageQuery({ ...query, ...demand, includeSeries: false,
-    includeInsights: false, includeLeaders: false, includeModelTimeline: false, includeMessageStats: false,
+    includeInsights: false, includeLeaders: false, includeModelTimeline: false, includeEngineTimeline: undefined, includeMessageStats: false,
     includeQuotaHistory: false, includeTranscriptEvidence: false,
     activityResolution: demand.includeActivity ? policy.fields.punch ? 'both' : 'calendar' : undefined });
   const queried = await ports.usage.query({ queries: [requested] }, { ...context, usageQueryReadiness: 'public_profile' });

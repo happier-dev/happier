@@ -15,11 +15,12 @@ import { readUsageModelPriceCatalog, refreshUsageModelPriceCatalog } from '@/app
 import { readCurrentSessionIdsInTx } from '@/app/session/access/sessionReadAdmission';
 import { readSessionAccessAuthenticationFromRequest, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
-import { queryUsageAnalyticsBatch } from '@/app/usage/query/queryUsageAnalyticsBatch';
+import { copyUsageBatchProjectionTiming, queryUsageAnalyticsBatch, startUsageAnalyticsBatch } from '@/app/usage/query/queryUsageAnalyticsBatch';
 import { Readable } from 'node:stream';
 import { collectUsageAnalyticsBatchDelivery, encodeUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery,
     readUsageContributionEncoding, readUsageContributionProjection } from '@happier-dev/protocol/usage/usageCost';
-import { USAGE_PRICE_CATALOG_VERSION_QUERY, USAGE_PRICE_CATALOG_RETAINED } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
+import { prepareUsageAnalyticsBatchResultDelivery, projectUsageAnalyticsBatchContributionPages,
+    USAGE_PRICE_CATALOG_VERSION_QUERY, USAGE_PRICE_CATALOG_RETAINED } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { getUsageModelPriceCatalogVersion } from '@happier-dev/protocol/usage/usagePricingReuse';
 import { UsageQueryTiming } from '@/app/usage/query/usageQueryTiming';
 import { registerSessionEvidenceRoute } from '@/app/usage/query/registerSessionEvidenceRoute';
@@ -170,49 +171,64 @@ export function registerAccountUsageRoutes(app: Fastify): void {
         // Authentication, validation and feature/Session admission remain request-local.
         timing.durations.auth = performance.now() - timing.startedAt;
         if (reply.raw.destroyed) { reply.hijack(); return; }
-        const projected = admitted.length ? await queryUsageAnalyticsBatch(request.userId, request.body, admitted,
-            () => reply.raw.destroyed, timing).catch(error => {
-                if (reply.raw.destroyed) { reply.hijack(); return undefined; }
-                throw error;
-            }) : undefined;
-        if (reply.raw.destroyed) { reply.hijack(); return; }
-        const results = new Map(projected?.results.map(result => [getUsageAnalyticsQueryRequestKey(result.query), result]));
-        const catalog = projected?.priceCatalog;
-        const knownVersion = request.query[USAGE_PRICE_CATALOG_VERSION_QUERY];
-        const retainedCatalog = catalog !== undefined && knownVersion !== undefined
-            && knownVersion === getUsageModelPriceCatalogVersion(catalog);
-        const batch = { v: 1 as const, ...(catalog && !retainedCatalog ? { priceCatalog: catalog } : {}),
-            results: queries.map(query => results.get(getUsageAnalyticsQueryRequestKey(query)) ?? { query, error: 'not_found' as const }) };
-        const contentType = (media: string) => retainedCatalog ? `${media}; ${USAGE_PRICE_CATALOG_RETAINED}` : media;
-        const sendJson = (value: typeof batch) => {
-            const serialized = timing.measure('serialize', () => reply.serialize(value));
-            return reply.header('Server-Timing', timing.header()).type(contentType('application/json')).send(serialized);
-        };
-        const sendLines = (chunks: Iterable<typeof batch>) => {
-            const encoding = readUsageContributionEncoding(request.headers.accept);
-            const lines = (function* () {
-                for (const chunk of chunks) {
-                    yield JSON.stringify(encoding ? encodeUsageAnalyticsBatchDelivery(chunk, encoding) : chunk) + '\n';
-                }
-            })();
-            return reply.header('Server-Timing', timing.header({ streaming: true }))
-                .type(contentType('application/x-ndjson')).send(Readable.from(lines));
-        };
-        if (request.body.contributionQueries !== undefined) {
-            const streaming = request.headers.accept?.includes('application/x-ndjson') === true;
-            const chunks = projectUsageAnalyticsBatchDelivery(batch, request.body, streaming,
-                readUsageContributionProjection(request.headers.accept));
-            return streaming ? sendLines(chunks) : sendJson(timing.measure('project', () => collectUsageAnalyticsBatchDelivery(chunks)));
+        const isReaderClosed = () => reply.raw.destroyed;
+        const retainedCatalog = (catalog: UsageAnalyticsQueryBatchResponse['priceCatalog']) =>
+            catalog !== undefined && request.query[USAGE_PRICE_CATALOG_VERSION_QUERY] !== undefined
+            && request.query[USAGE_PRICE_CATALOG_VERSION_QUERY] === getUsageModelPriceCatalogVersion(catalog);
+        const contributionProjection = readUsageContributionProjection(request.headers.accept);
+
+        try {
+            if (request.headers.accept?.includes('application/x-ndjson')) {
+                const running = admitted.length ? startUsageAnalyticsBatch(request.userId, request.body, admitted, isReaderClosed) : undefined;
+                const slices = running?.slices();
+                // Wait for the first settled slice before committing HTTP headers,
+                // so capture failures still use the existing typed HTTP path.
+                const header = (await slices?.next())?.value;
+                if (reply.raw.destroyed) { reply.hijack(); return; }
+                if (running) copyUsageBatchProjectionTiming(running.timing, timing);
+                const catalog = header?.priceCatalog;
+                const retained = retainedCatalog(catalog);
+                const deliveredCatalog = retained ? undefined : catalog;
+                const encoding = readUsageContributionEncoding(request.headers.accept);
+                const projectResult = prepareUsageAnalyticsBatchResultDelivery(request.body);
+                const admittedKeys = new Set(admitted.map(getUsageAnalyticsQueryRequestKey));
+                const chunks = (async function* (): AsyncGenerator<UsageAnalyticsQueryBatchResponse> {
+                    yield { v: 1, ...(deliveredCatalog ? { priceCatalog: deliveredCatalog } : {}), results: [] };
+                    for await (const slice of slices ?? []) {
+                        yield { v: 1, results: [projectResult(slice.results[0]!, deliveredCatalog)] };
+                    }
+                    for (const query of queries) if (!admittedKeys.has(getUsageAnalyticsQueryRequestKey(query))) {
+                        yield { v: 1, results: [{ query, error: 'not_found' }] };
+                    }
+                    if (running) yield* projectUsageAnalyticsBatchContributionPages((await running.result).results, request.body,
+                        true, contributionProjection);
+                })();
+                const lines = (async function* () {
+                    for await (const chunk of chunks) {
+                        yield JSON.stringify(encoding ? encodeUsageAnalyticsBatchDelivery(chunk, encoding) : chunk) + '\n';
+                    }
+                })();
+                return reply.header('Server-Timing', timing.header({ streaming: true }))
+                    .type(retained ? `application/x-ndjson; ${USAGE_PRICE_CATALOG_RETAINED}` : 'application/x-ndjson').send(Readable.from(lines));
+            }
+            const value = admitted.length
+                ? await queryUsageAnalyticsBatch(request.userId, request.body, admitted, isReaderClosed, timing) : undefined;
+            if (reply.raw.destroyed) { reply.hijack(); return; }
+            const results = new Map(value?.results.map(result => [getUsageAnalyticsQueryRequestKey(result.query), result]));
+            const catalog = value?.priceCatalog;
+            const retained = retainedCatalog(catalog);
+            const batch: UsageAnalyticsQueryBatchResponse = { v: 1, ...(catalog && !retained ? { priceCatalog: catalog } : {}),
+                results: queries.map(query => results.get(getUsageAnalyticsQueryRequestKey(query)) ?? { query, error: 'not_found' }) };
+            const response = request.body.contributionQueries === undefined ? batch
+                : timing.measure('project', () => collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(batch,
+                    request.body, false, contributionProjection)));
+            const serialized = timing.measure('serialize', () => reply.serialize(response));
+            return reply.header('Server-Timing', timing.header())
+                .type(retained ? `application/json; ${USAGE_PRICE_CATALOG_RETAINED}` : 'application/json').send(serialized);
+        } catch (error) {
+            if (reply.raw.destroyed) { reply.hijack(); return; }
+            throw error;
         }
-        if (request.headers.accept?.includes('application/x-ndjson')) {
-            // Each line is the same closed response schema. The shared catalog
-            // is delivered once before per-query facts, not copied per slice.
-            return sendLines((function* () {
-                yield { v: 1 as const, ...(batch.priceCatalog ? { priceCatalog: batch.priceCatalog } : {}), results: [] };
-                for (const result of batch.results) yield { v: 1 as const, results: [result] };
-            })());
-        }
-        return sendJson(batch);
     });
 
     app.post(accountUsageRoutePaths.analyticsEventsIngest, {

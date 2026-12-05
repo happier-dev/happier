@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useUsageFlowPlotPx } from './usageWidgetFirstRead';
-import { useUsageAgentRecordingBuckets } from './usageWidgetBatch';
+import { useUsageAgentRecordingBuckets, usesUsageModelFlow } from './usageWidgetBatch';
 import { UsageAccountingMetricSchema } from '@happier-dev/protocol/inputs/usageQuery';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -67,7 +67,7 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
   const chartTheme = useUsagePluginTheme();
   const view = useUsageAnalyticsView(props.slice, props.query);
   const areaInk = useUsageSeriesAreaInk();
-  const byModel = props.query.breakdown.includes('model');
+  const byModel = usesUsageModelFlow(props.query.breakdown);
   const cost = metric === 'cost';
   const format = usageSeriesValueFormatter(metric, view?.pageCost.selection?.currency ?? 'USD');
   const accounting = cost ? view?.pageCost.accounting : props.slice.accounting;

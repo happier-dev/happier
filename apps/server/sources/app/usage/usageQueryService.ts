@@ -1,5 +1,5 @@
 import { getUsageAnalyticsRankedDimensions, type UsageAnalyticsPricingPartitions } from '@happier-dev/protocol/usage/usageLeaderProjection';
-import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsBreakdownDimension, type UsageAnalyticsBreakdowns, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse, type UsageAnalyticsSeriesBucket, type UsageAnalyticsTotals, type UsageObservationContext } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { getUsageAnalyticsQueryRequestKey, hasUsageEngineTimelineDemand, hasUsageTimelineDemand, type UsageAnalyticsBreakdownDimension, type UsageAnalyticsBreakdowns, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse, type UsageAnalyticsSeriesBucket, type UsageAnalyticsTotals, type UsageObservationContext } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { Tx } from "@/storage/inTx";
 import {
     buildUsageActivity,
@@ -173,7 +173,7 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     const rankedDimensions = getUsageAnalyticsRankedDimensions(request);
     // Compact pricing replaces these money outputs before any result leaves
     // this owner. Do not first aggregate event-money facts that it discards.
-    const grouped = groupPrices && !publicPopulation && rankedDimensions.size === 0 && !request.includeModelTimeline;
+    const grouped = groupPrices && !publicPopulation && rankedDimensions.size === 0 && !hasUsageTimelineDemand(request);
     const totals = toUsageTotals(totalContributions, grouped);
     yield;
     const sessionIds = Array.from(
@@ -197,19 +197,32 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     const modelTimeline = request.includeModelTimeline ? buildUsageModelTimeline(totalContributions,
         request.granularity, request.topLimit, request.timeZoneOffsetMinutes, request.costMode, true) : undefined;
     if (request.includeModelTimeline) yield;
-    const engineTimeline = request.includeModelTimeline ? buildUsageEngineTimeline(totalContributions,
+    const includeEngineTimeline = hasUsageEngineTimelineDemand(request);
+    const engineTimeline = includeEngineTimeline ? buildUsageEngineTimeline(totalContributions,
         request.granularity, request.topLimit, request.timeZoneOffsetMinutes, request.costMode, true) : undefined;
-    if (request.includeModelTimeline) yield;
-    const timelineCardinalities = new Map<number, { models: Set<string>; engines: Set<string> }>();
-    if (request.includeModelTimeline) for (const row of totalContributions) {
-        const { bucketStartMs } = resolveBucketBounds(request.granularity, row.observedAt.getTime(), request.timeZoneOffsetMinutes);
-        const counts = timelineCardinalities.get(bucketStartMs) ?? { models: new Set<string>(), engines: new Set<string>() };
-        counts.models.add(resolveUsageContributionDimensionKey(row, 'model') ?? 'unknown');
-        counts.engines.add(deriveEngineKey(row) ?? 'unknown');
-        timelineCardinalities.set(bucketStartMs, counts);
+    if (includeEngineTimeline) yield;
+    const timelineCardinalities = new Map<number, { models?: Set<string>; engines?: Set<string> }>();
+    if (hasUsageTimelineDemand(request)) {
+        for (const row of totalContributions) {
+            const { bucketStartMs } = resolveBucketBounds(request.granularity, row.observedAt.getTime(), request.timeZoneOffsetMinutes);
+            let counts = timelineCardinalities.get(bucketStartMs);
+            if (!counts) {
+                counts = { models: request.includeModelTimeline ? new Set() : undefined,
+                    engines: includeEngineTimeline ? new Set() : undefined };
+                timelineCardinalities.set(bucketStartMs, counts);
+            }
+            counts.models?.add(resolveUsageContributionDimensionKey(row, 'model') ?? 'unknown');
+            counts.engines?.add(deriveEngineKey(row) ?? 'unknown');
+        }
+        yield;
     }
-    if (request.includeModelTimeline) yield;
-    const timelineTruncatedFor = (limit: number) => [...timelineCardinalities.values()].some((counts) => counts.models.size > limit || counts.engines.size > limit);
+    // A timeline can only truncate coverage for a ranking the slice requested.
+    const timelineTruncatedFor = (selected: UsageAnalyticsQueryRequest) => {
+        const engines = hasUsageEngineTimelineDemand(selected);
+        return [...timelineCardinalities.values()].some(counts =>
+            selected.includeModelTimeline && (counts.models?.size ?? 0) > selected.topLimit
+            || engines && (counts.engines?.size ?? 0) > selected.topLimit);
+    };
     const dimensionCounts = new Map<UsageAnalyticsBreakdownDimension, number>();
     const scopeKeys: NonNullable<UsageAnalyticsQueryResponse['scopeKeys']> = [];
     const scopeDemand = new Set(publicPopulation ? [] : getUsageAnalyticsScopeKeyDimensions(request));
@@ -246,7 +259,7 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
             ranked.push({ dimension: 'model',
                 totalEntries: dimensionCounts.get('model')!,
                 returnedEntries: new Set(modelTimeline.flatMap((bucket) => bucket.leaders.slice(0, selected.topLimit).map((leader) => leader.key))).size,
-                complete: [...timelineCardinalities.values()].every((counts) => counts.models.size <= selected.topLimit),
+                complete: [...timelineCardinalities.values()].every((counts) => (counts.models?.size ?? 0) <= selected.topLimit),
             });
         }
         return ranked;
@@ -254,7 +267,7 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     const { projectCoverage, ...projection } = buildUsageResultProjection({
         contributions: totalContributions, evidenceRows, coverageEvidence: population.coverageEvidence,
         coverageReasons: totalContributions.flatMap((row) => row.coverageReasons ?? []),
-        timelineTruncated: timelineTruncatedFor(request.topLimit), request, ranked: rankedFor(request),
+        timelineTruncated: timelineTruncatedFor(request), request, ranked: rankedFor(request),
     });
     yield;
     const series = request.includeSeries
@@ -307,7 +320,7 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
     if (!retainContributions) delete value.contributions;
     return { value, pricingPartitions,
         select(selected: UsageAnalyticsQueryRequest, selectedSnapshot: UsageAnalyticsProjectionContext): UsageAnalyticsQueryResponse {
-        const selectedCoverage = projectCoverage(selected, rankedFor(selected), selected.includeModelTimeline === true && timelineTruncatedFor(selected.topLimit));
+        const selectedCoverage = projectCoverage(selected, rankedFor(selected), timelineTruncatedFor(selected));
         const coverage = repriceUsageAnalyticsCoverage(selectedCoverage, selectedCoverage,
             value.costFacts?.some(fact => fact.kind === 'unpriced') ?? false);
         const complete = hasCompleteUsageCostEvidence({ ...value, coverage });
@@ -324,7 +337,7 @@ export function* prepareUsageAnalyticsProjectionSteps(snapshot: UsageAnalyticsPr
                 weekdayHourBuckets: selected.activityResolution === 'calendar' ? undefined : value.activity.weekdayHourBuckets } : undefined,
             leaders: selected.includeLeaders && value.leaders ? Object.fromEntries(Object.entries(value.leaders).map(([dimension, entries]) => [dimension, entries?.slice(0, selected.topLimit)])) : undefined,
             modelTimeline: selected.includeModelTimeline ? value.modelTimeline?.map(bucket => ({ ...bucket, leaders: bucket.leaders.slice(0, selected.topLimit) })) : undefined,
-            engineTimeline: selected.includeModelTimeline ? value.engineTimeline?.map(bucket => ({ ...bucket, leaders: bucket.leaders.slice(0, selected.topLimit) })) : undefined,
+            engineTimeline: hasUsageEngineTimelineDemand(selected) ? value.engineTimeline?.map(bucket => ({ ...bucket, leaders: bucket.leaders.slice(0, selected.topLimit) })) : undefined,
             messageStats: hasMessages ? value.messageStats : undefined,
         };
     } };

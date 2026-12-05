@@ -53,13 +53,11 @@ function transactionReader() {
             if (sql.includes('FROM "UsageEvent"')) {
                 usageEventReads.push(readingInTransaction);
                 const rows = await usageEventRawRead(query) as object[];
-                if (!sql.includes('"captureKind"')) return rows;
-                const captured = rows.map(row => ({ ...row, captureKind: 'body' }));
-                const payload = /jsonb_build_array\((.*?)\)::text AS payload/s.exec(sql);
-                if (!payload) return captured;
-                // Mirror the actual SQL result columns; the production decoder stays real.
-                const keys = [...payload[1]!.matchAll(/c\."([^"]+)"/g)].map(match => match[1]!);
-                return captured.map(row => ({ payload: JSON.stringify(keys.map(key => Reflect.get(row, key) ?? null)),
+                const payload = /json_build_array\('body', (.*?)\)::text AS payload/s.exec(sql);
+                if (!payload) return rows;
+                // Mirror the real packed SQL body arm; the production decoder stays real.
+                const keys = [...payload[1]!.matchAll(/e\."([^"]+)"/g)].map(match => match[1]!);
+                return rows.map(row => ({ payload: JSON.stringify(['body', ...keys.map(key => Reflect.get(row, key) ?? null)]),
                     observedAt: Reflect.get(row, 'observedAt'), createdAt: Reflect.get(row, 'createdAt'),
                     reportUpdatedAt: null }));
             }
@@ -107,6 +105,34 @@ describe('Usage snapshot transaction lifetime', () => {
         });
     });
     afterEach(() => { restoreEnv(env); boundary.reset(); usageEventRawRead.mockReset(); });
+
+    it('opens NDJSON on a satisfied aggregate before projecting a later detail population', async () => {
+        const detail = { dateRange: { startMs: 0, endMs: 200 }, topLimit: 1 };
+        const aggregate = { dateRange: { startMs: 1, endMs: 200 }, includeSeries: true };
+        const payload = { queries: [detail, aggregate], contributionQueries: [detail] };
+        let yields = 0;
+        let yieldsAtSend = -1;
+        schedulerBoundary.onYield = () => { yields++; };
+        try {
+            await withAuthenticatedTestApp(app => {
+                app.addHook('onSend', async (_request, _reply, payload) => { yieldsAtSend = yields; return payload; });
+                registerAccountUsageRoutes(app);
+            }, async app => {
+                const response = await app.inject({ method: 'POST', url: '/v2/usage/query-batch', payload,
+                    headers: { 'x-test-user-id': 'account', accept: 'application/x-ndjson' } });
+                expect(response.statusCode, response.body).toBe(200);
+                const frames = response.body.trim().split('\n').map(line =>
+                    UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(line)));
+                expect(frames.slice(1).map(frame => frame.results[0]?.query ?? frame.contributionPages?.[0]?.query))
+                    .toEqual([aggregate, detail, detail].map(query => UsageAnalyticsQueryRequestSchema.parse(query)));
+                expect(frames[1]?.results[0]).toHaveProperty('value.totals.tokens.total', 7);
+                expect(frames[3]?.contributionPages?.[0]?.rows).toHaveLength(1);
+                expect(yieldsAtSend).toBeGreaterThan(0);
+                expect(yieldsAtSend).toBeLessThan(yields);
+                expect(usageEventRawRead).toHaveBeenCalledTimes(1);
+            });
+        } finally { schedulerBoundary.onYield = () => {}; }
+    });
 
     it('shares identical running batch accounting and projection across independent JSON and NDJSON deliveries', async () => {
         let releaseCapture = () => {};

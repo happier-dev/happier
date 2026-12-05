@@ -85,6 +85,69 @@ describe('captured usage query projection', () => {
         };
     }
 
+    it('keeps engine/source and price facts without building unrequested model timeline partitions', async () => {
+        const rows = Array.from({ length: 64 }, (_, index) => ({
+            ...row(String(index), index + 1, null), modelId: `model-${index % 8}`,
+            costSource: 'provider_reported', reportedCostUsd: 0.125,
+        }));
+        const snapshot: UsageAnalyticsSnapshot = { rows, legacyReports: [], priceCatalog: { fetchEnabled: false, stored: null } };
+        const rich = projectUsageAnalytics(snapshot, UsageAnalyticsQueryRequestSchema.parse({ includeModelTimeline: true }));
+        const inspector = new InspectorSession();
+        inspector.connect();
+        try {
+            await inspector.post('Profiler.enable');
+            await inspector.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+            const engine = projectUsageAnalytics(snapshot, {
+                ...UsageAnalyticsQueryRequestSchema.parse({ includeModelTimeline: false }), includeEngineTimeline: true,
+            });
+            const profile = await inspector.post('Profiler.takePreciseCoverage');
+            const builds = (name: string) => profile.result.filter(script => script.url.includes('buildUsagePremiumSections.'))
+                .flatMap(script => script.functions).filter(fn => fn.functionName === name)
+                .reduce((sum, fn) => sum + fn.ranges[0]!.count, 0);
+            expect(builds('buildUsageEngineTimeline')).toBe(1);
+            expect(builds('buildUsageModelTimeline')).toBe(0);
+            expect(engine.modelTimeline).toBeUndefined();
+            expect(rich.modelTimeline?.[0]?.leaders).toHaveLength(8);
+            expect(engine.engineTimeline).toEqual(rich.engineTimeline);
+            expect(engine.series).toEqual(rich.series);
+            expect(engine.totals).toEqual(rich.totals);
+            expect(engine.costFacts).toEqual(rich.costFacts);
+            expect(engine.coverage).toEqual({ ...rich.coverage, ranked: [] });
+
+            const limitedModels = projectUsageAnalytics(snapshot, UsageAnalyticsQueryRequestSchema.parse({
+                includeModelTimeline: true, includeEngineTimeline: false, topLimit: 1,
+            }));
+            const limitedEngines = projectUsageAnalytics(snapshot, UsageAnalyticsQueryRequestSchema.parse({
+                includeEngineTimeline: true, topLimit: 1,
+            }));
+            expect(limitedModels.engineTimeline).toBeUndefined();
+            expect(limitedModels.coverage?.reasons).toContain('ranked_truncation');
+            expect(limitedEngines.coverage?.reasons).not.toContain('ranked_truncation');
+            expect(limitedEngines.coverage?.sources).toEqual(limitedModels.coverage?.sources);
+        } finally {
+            await inspector.post('Profiler.stopPreciseCoverage');
+            inspector.disconnect();
+        }
+
+        const modelDemand = UsageAnalyticsQueryRequestSchema.parse({ includeModelTimeline: true, includeEngineTimeline: false });
+        const engineDemand = UsageAnalyticsQueryRequestSchema.parse({ includeEngineTimeline: true });
+        const mixed = await projectUsageAnalyticsBatch({ priceCatalog: snapshot.priceCatalog,
+            snapshots: new Map([modelDemand, engineDemand].map(query => [getUsageAnalyticsQueryRequestKey(query), snapshot])),
+        }, [modelDemand, engineDemand], false, true, undefined, { contributionQueries: [] });
+        const [models, engines] = mixed.results.map(result => {
+            if ('error' in result) throw new Error(result.error);
+            return result.value;
+        });
+        expect(models?.modelTimeline).toEqual(rich.modelTimeline);
+        expect(models?.engineTimeline).toBeUndefined();
+        expect(engines?.engineTimeline).toEqual(rich.engineTimeline);
+        expect(engines?.modelTimeline).toBeUndefined();
+        const timelinePricingKeys = (value: typeof models) => Object.keys(value?.summary?.rankedPricing ?? {})
+            .filter(key => /Timeline:/.test(key));
+        expect(timelinePricingKeys(models)).toEqual(['modelTimeline:0']);
+        expect(timelinePricingKeys(engines)).toEqual(['engineTimeline:0']);
+    });
+
     it('matches Session Usage to the no-period Usage Read for events before the page read', () => {
         expect(readSessionUsageWithPageAndAction(1000, [100, 900])).toEqual({ page: 17, action: 17 });
     });

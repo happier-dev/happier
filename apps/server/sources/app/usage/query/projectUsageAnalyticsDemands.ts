@@ -1,5 +1,5 @@
 import { getUsageAnalyticsScopeKeyDimensions } from '@happier-dev/protocol/usage/usageFilterOptions';
-import type { UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse, UsageAnalyticsSummary } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { hasUsageEngineTimelineDemand, hasUsageTimelineDemand, type UsageAnalyticsQueryRequest, type UsageAnalyticsQueryResponse, type UsageAnalyticsSummary } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
 import { hasCompleteUsageCostEvidence } from '@happier-dev/protocol/usage/usageCost';
 import { prepareUsageAnalyticsSummarySteps } from '@happier-dev/protocol/usage/usageSummary';
@@ -35,6 +35,7 @@ export function unionUsageAnalyticsProjectionDemands(queries: readonly UsageAnal
         includeActivity: queries.some(query => query.includeActivity),
         includeLeaders: queries.some(query => query.includeLeaders),
         includeModelTimeline: queries.some(query => query.includeModelTimeline),
+        includeEngineTimeline: queries.some(hasUsageEngineTimelineDemand),
         includeMessageStats: queries.some(query => query.includeMessageStats),
         activityResolution: queries[0]!.population === 'public_eligible_personal' ? queries[0]!.activityResolution : 'both',
         breakdowns: [...new Set(queries.flatMap(query => query.breakdowns ?? []))],
@@ -67,7 +68,7 @@ export async function projectUsageAnalyticsDemands(snapshot: UsageAnalyticsProje
         const rankedPricing = summary.rankedPricing && Object.fromEntries(Object.entries(summary.rankedPricing).filter(([key]) => {
             if (key.startsWith('breakdowns:')) return query.breakdowns?.some(dimension => key === `breakdowns:${dimension}`);
             if (key.startsWith('leaders:')) return query.includeLeaders;
-            return query.includeModelTimeline;
+            return key.startsWith('modelTimeline:') ? query.includeModelTimeline : hasUsageEngineTimelineDemand(query);
         }).map(([key, candidates]) => {
             // Private prices can reorder every candidate tied at the displayed
             // token frontier. Retain that whole tie, not just N priced entries.
@@ -77,6 +78,6 @@ export async function projectUsageAnalyticsDemands(snapshot: UsageAnalyticsProje
                 compareUsageMeasurementsDescending(resolveUsageMeasuredTokens(candidate.value.tokens).total, frontier) <= 0)];
         }));
         return { ...value, summary: { ...summary, pricing, rankedPricing,
-            accountingCalendar: query.includeActivity || query.includeModelTimeline ? summary.accountingCalendar : undefined } };
+            accountingCalendar: query.includeActivity || hasUsageTimelineDemand(query) ? summary.accountingCalendar : undefined } };
     };
 }

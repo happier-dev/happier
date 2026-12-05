@@ -11,14 +11,14 @@ interface RunningUsageBatch {
     isReaderClosed: () => boolean;
     timing: UsageQueryTiming;
     result: Promise<UsageAnalyticsQueryBatchResponse>;
+    slices: () => AsyncGenerator<UsageAnalyticsQueryBatchResponse, void>;
 }
 
 const runningBatches = new Map<string, RunningUsageBatch>();
 
 /** Share only running computation, after each caller's own authentication and admission. */
-export async function queryUsageAnalyticsBatch(accountId: string, body: UsageAnalyticsQueryBatchRequest,
-    admittedQueries: readonly UsageAnalyticsQueryRequest[], isReaderClosed: () => boolean,
-    timing?: UsageQueryTiming): Promise<UsageAnalyticsQueryBatchResponse> {
+export function startUsageAnalyticsBatch(accountId: string, body: UsageAnalyticsQueryBatchRequest,
+    admittedQueries: readonly UsageAnalyticsQueryRequest[], isReaderClosed: () => boolean) {
     assertUsageReaderOpen(isReaderClosed);
     const key = createCanonicalJsonSigningInput(projectNativeJsonValueForTransport({ accountId, body,
         admittedQueries: admittedQueries.map(getUsageAnalyticsQueryRequestKey) }));
@@ -38,27 +38,66 @@ export async function queryUsageAnalyticsBatch(accountId: string, body: UsageAna
             remove();
             return true;
         };
+        let projected: UsageAnalyticsQueryBatchResponse | undefined;
+        let progress: PromiseWithResolvers<void> | null = Promise.withResolvers<void>();
+        const slices = async function* (): AsyncGenerator<UsageAnalyticsQueryBatchResponse, void> {
+            let index = 0;
+            while (true) {
+                if (projected && index < projected.results.length) {
+                    if (index === 0) yield { v: 1, ...(projected.priceCatalog ? { priceCatalog: projected.priceCatalog } : {}), results: [] };
+                    yield { v: 1, results: [projected.results[index++]!] };
+                } else if (progress) {
+                    await progress.promise;
+                } else {
+                    await result;
+                    return;
+                }
+            }
+        };
         const result = (async () => {
             const readStarted = performance.now();
             let snapshot;
             try { snapshot = await captureUsageAnalyticsBatch(accountId, admittedQueries, allReadersClosed); }
             finally { sharedTiming.durations.read += performance.now() - readStarted; }
-            return projectUsageAnalyticsBatch(snapshot, admittedQueries,
+            const detail = new Set(body.contributionQueries?.map(getUsageAnalyticsQueryRequestKey));
+            const aggregateQueries: UsageAnalyticsQueryRequest[] = [];
+            const detailQueries: UsageAnalyticsQueryRequest[] = [];
+            for (const query of admittedQueries) {
+                (detail.has(getUsageAnalyticsQueryRequestKey(query)) ? detailQueries : aggregateQueries).push(query);
+            }
+            // One capture and the same union projections serve both deliveries;
+            // independent aggregate populations get the first projection slots.
+            return projectUsageAnalyticsBatch(snapshot, [...aggregateQueries, ...detailQueries],
                 body.includeContributions || body.contributionQueries !== undefined,
-                body.contributionQueries !== undefined, sharedTiming, body, allReadersClosed);
+                body.contributionQueries !== undefined, sharedTiming, body, allReadersClosed, batch => {
+                    projected = batch;
+                    progress?.resolve();
+                    progress = Promise.withResolvers<void>();
+                });
         })().finally(() => {
             remove();
             readers.clear();
+            progress?.resolve();
+            progress = null;
         });
-        running = { readers, isReaderClosed: allReadersClosed, timing: sharedTiming, result };
+        // The stream can close before its iterator reaches the terminal result.
+        void result.catch(() => {});
+        running = { readers, isReaderClosed: allReadersClosed, timing: sharedTiming, result, slices };
         runningBatches.set(key, running);
     }
+    return running;
+}
+
+export function copyUsageBatchProjectionTiming(source: UsageQueryTiming, timing: UsageQueryTiming): void {
+    // Shared compute phases are the same; admission and encoding belong to this reader.
+    const { auth, serialize } = timing.durations;
+    Object.assign(timing.durations, source.durations, { auth, serialize });
+}
+
+export async function queryUsageAnalyticsBatch(accountId: string, body: UsageAnalyticsQueryBatchRequest,
+    admittedQueries: readonly UsageAnalyticsQueryRequest[], isReaderClosed: () => boolean,
+    timing?: UsageQueryTiming): Promise<UsageAnalyticsQueryBatchResponse> {
+    const running = startUsageAnalyticsBatch(accountId, body, admittedQueries, isReaderClosed);
     try { return await running.result; }
-    finally {
-        if (timing) {
-            // Shared compute phases are the same; admission and encoding belong to this reader.
-            const { auth, serialize } = timing.durations;
-            Object.assign(timing.durations, running.timing.durations, { auth, serialize });
-        }
-    }
+    finally { if (timing) copyUsageBatchProjectionTiming(running.timing, timing); }
 }

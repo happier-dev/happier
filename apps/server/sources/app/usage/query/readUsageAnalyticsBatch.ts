@@ -264,7 +264,7 @@ export async function projectUsageAnalyticsBatch(snapshot: Awaited<ReturnType<ty
     queries: readonly UsageAnalyticsQueryRequest[], includeContributions: boolean, prepareSummary = false,
     timing?: UsageQueryTiming,
     deliveryDemand?: Pick<UsageAnalyticsQueryBatchRequest, 'contributionQueries'>,
-    isReaderClosed?: () => boolean): Promise<UsageAnalyticsQueryBatchResponse> {
+    isReaderClosed?: () => boolean, onProgress?: (batch: UsageAnalyticsQueryBatchResponse) => void): Promise<UsageAnalyticsQueryBatchResponse> {
     const startedAt = performance.now();
     await admitUsageBatchMetadata(snapshot, queries, timing, isReaderClosed);
     const priceCatalog = resolveCapturedUsageModelPriceCatalog(snapshot.priceCatalog);
@@ -293,7 +293,11 @@ export async function projectUsageAnalyticsBatch(snapshot: Awaited<ReturnType<ty
         demands.set(key, group);
     }
     const projections = new Map<string, Awaited<ReturnType<typeof projectUsageAnalyticsDemands>>>();
-    const results: UsageAnalyticsQueryBatchResponse['results'] = [];
+    const batch: UsageAnalyticsQueryBatchResponse = { v: 1,
+        ...(queries.some(query => query.includePriceCatalog === true) ? { priceCatalog } : {}), results: [] };
+    const updateProjectTiming = () => {
+        if (timing) timing.durations.project = performance.now() - startedAt - timing.durations.fold - timing.durations.price;
+    };
     for (const query of queries) {
         try {
             assertUsageReaderOpen(isReaderClosed);
@@ -353,15 +357,17 @@ export async function projectUsageAnalyticsBatch(snapshot: Awaited<ReturnType<ty
             }
             const value = await project(query, captured);
             const { priceCatalog: _catalog, contributions, ...facts } = value;
-            results.push({ query, value: includeContributions ? { ...facts, contributions } : facts });
+            batch.results.push({ query, value: includeContributions ? { ...facts, contributions } : facts });
         } catch {
             assertUsageReaderOpen(isReaderClosed);
             // A projection failure belongs to this slice; the shared database
             // acquisition has already succeeded and readable siblings survive.
-            results.push({ query, error: 'usage_query_failed' });
+            batch.results.push({ query, error: 'usage_query_failed' });
         }
+        updateProjectTiming();
+        onProgress?.(batch);
         await setImmediate();
     }
-    if (timing) timing.durations.project += performance.now() - startedAt - timing.durations.fold - timing.durations.price;
-    return { v: 1, ...(queries.some(query => query.includePriceCatalog === true) ? { priceCatalog } : {}), results };
+    updateProjectTiming();
+    return batch;
 }

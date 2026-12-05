@@ -2543,15 +2543,6 @@ export type ActionDtoShape_0bb4e311ac3b0b4a = [
 export type ActionDtoShape_0bb7ab8fd46a0305 = [
     undefined | ActionDtoShape_3207240f18b9fab7
 ][0];
-export type ActionDtoShape_0bc2cdb71f1bf50f = [
-    {
-        query: ActionDtoShape_24c8d20daa89eab8;
-        sourceSelection?: 'happier_only' | 'whole_usage' | undefined;
-        style?: 'daybreak' | 'editorial' | 'glass' | 'holo' | 'sigil' | 'skyline' | 'terminal' | undefined;
-        format?: 'link-preview' | 'square' | 'story' | undefined;
-        selectedFields?: ('activeDays' | 'agentMix' | 'cache' | 'coach' | 'dollars' | 'highlights' | 'modelMix' | 'names' | 'night' | 'parallel' | 'rhythm' | 'streak' | 'tokens' | 'work')[] | undefined;
-    }
-][0];
 export type ActionDtoShape_0bc554024dfbe710 = [
     {
         actionId: string;
@@ -6099,6 +6090,21 @@ export type ActionDtoShape_1e45969ff073c27d = [
         selectedTextHash?: `lh1:${string}` | undefined;
     }
 ][0];
+export type ActionDtoShape_1e49f7d3b6ccb0d3 = [
+    {
+        state: 'draft' | 'paused' | 'published';
+        policy: ActionDtoShape_18ed497b2b91be00;
+        metadata: ActionDtoShape_e41c7bdf0ed255df;
+        projectSelections: ActionDtoShape_261926f8b8fe02dd[];
+        query: ActionDtoShape_d7ef8744a0a1fa0a;
+        snapshot: ActionDtoShape_359d30abffd54b91;
+        layout: ActionDtoShape_0bd34540390aaf2c;
+        appearance: ActionDtoShape_816c9bd7611603d3;
+        updatedAtMs: number;
+        publishedAtMs: null | number;
+        restriction: ActionDtoShape_ebc122b7b6940ef2;
+    }
+][0];
 export type ActionDtoShape_1e4a474edd34ab7e = [
     {
         kind: string;
@@ -7544,6 +7550,15 @@ export type ActionDtoShape_2470cf8055ad54c0 = [
         t: 'session_not_running';
     }
 ][0];
+export type ActionDtoShape_247dd1903bb9bb9c = [
+    {
+        query: ActionDtoShape_78e556aac1d5d49b;
+        sourceSelection?: 'happier_only' | 'whole_usage' | undefined;
+        style?: 'daybreak' | 'editorial' | 'glass' | 'holo' | 'sigil' | 'skyline' | 'terminal' | undefined;
+        format?: 'link-preview' | 'square' | 'story' | undefined;
+        selectedFields?: ('activeDays' | 'agentMix' | 'cache' | 'coach' | 'dollars' | 'highlights' | 'modelMix' | 'names' | 'night' | 'parallel' | 'rhythm' | 'streak' | 'tokens' | 'work')[] | undefined;
+    }
+][0];
 export type ActionDtoShape_24909b3f67cffa75 = [
     {
         code: string;
@@ -7583,48 +7598,6 @@ export type ActionDtoShape_24c57e58e441e907 = [
         modelId?: string | undefined;
         providerConnectionId?: string | undefined;
         effort?: string | undefined;
-    }
-][0];
-export type ActionDtoShape_24c8d20daa89eab8 = [
-    {
-        population?: 'all_personal_history' | 'public_eligible_personal' | undefined;
-        granularity?: 'day' | 'hour' | 'month' | 'week' | undefined;
-        timeZoneOffsetMinutes?: number | undefined;
-        scopeKeyDimensions?: ('agent' | 'backendMode' | 'machine' | 'model' | 'project' | 'session' | 'source' | 'workspace')[] | undefined;
-        includeSeries?: boolean | undefined;
-        includePriceCatalog?: boolean | undefined;
-        includeInsights?: boolean | undefined;
-        includeActivity?: boolean | undefined;
-        includeLeaders?: boolean | undefined;
-        includeModelTimeline?: boolean | undefined;
-        includeMessageStats?: boolean | undefined;
-        activityResolution?: 'both' | 'calendar' | 'weekdayHour' | undefined;
-        topLimit?: number | undefined;
-        period?: ActionDtoShape_08c427c5f7b5f4d3;
-        agents?: string[] | undefined;
-        machines?: string[] | undefined;
-        projects?: string[] | undefined;
-        sources?: string[] | undefined;
-        execution?: 'happier' | 'outside' | 'unknown' | undefined;
-        session?: null | string | string[] | undefined;
-        costBasis?: 'api_equivalent' | 'auto' | 'estimated' | 'reported' | undefined;
-        metric?: 'busy' | 'cost' | 'peakParallel' | 'sessions' | 'steering' | 'tokens' | undefined;
-        includeAccounting?: boolean | undefined;
-        includeContributions?: boolean | undefined;
-        includeComparison?: boolean | undefined;
-        includeQuotaHistory?: boolean | undefined;
-        includeQuotaExactHistory?: boolean | undefined;
-        includeQuota?: boolean | undefined;
-        includeSessionEvidence?: boolean | undefined;
-        includeCoach?: boolean | undefined;
-        includeTranscriptEvidence?: boolean | undefined;
-        deferUnconvertedTranscripts?: true | undefined;
-        includeWorkEvidence?: boolean | undefined;
-        workProjection?: 'detail' | 'summary' | undefined;
-        breakdown?: ('agent' | 'backendMode' | 'machine' | 'model' | 'project' | 'session' | 'source' | 'workspace')[] | undefined;
-        modelIds?: string[] | undefined;
-        workspaceIds?: string[] | undefined;
-        backendModes?: string[] | undefined;
     }
 ][0];
 export type ActionDtoShape_24c948366ee942b7 = [
@@ -9214,6 +9187,9 @@ export type ActionDtoShape_2e1c7613683d2c41 = [
         projectFilesSource?: ActionDtoShape_5f5b7a7e37983652;
     }
 ][0];
+export type ActionDtoShape_2e22db875497bc2d = [
+    ActionDtoShape_96fe3a05397a54be | ActionDtoShape_85d5de66a40bc3de
+][0];
 export type ActionDtoShape_2e2d2cf8c422452c = [
     {
         totalBytes: number;
@@ -9998,20 +9974,6 @@ export type ActionDtoShape_31a71668f95ce0d8 = [
 ][0];
 export type ActionDtoShape_31a75717ba342509 = [
     null | ActionDtoShape_dea916df3f284fc2
-][0];
-export type ActionDtoShape_31b42fb497c85395 = [
-    {
-        kind: 'recurring_automation';
-        queryKey: string;
-        query: ActionDtoShape_f77611e51f4fc7ed;
-        lookbackMs: number;
-        actionId: 'workflow.trigger.add';
-        requiredInputs: [
-            'project',
-            'trigger'
-        ];
-        target: ActionDtoShape_0c5700190b87dfe2;
-    }
 ][0];
 export type ActionDtoShape_31da05be4b01d7d2 = [
     {
@@ -12155,6 +12117,9 @@ export type ActionDtoShape_3bca22192cf5bbe5 = [
         leaseId?: string | undefined;
         durationMs?: number | undefined;
     }
+][0];
+export type ActionDtoShape_3bd13e64ef3aeac6 = [
+    null | ActionDtoShape_1e49f7d3b6ccb0d3
 ][0];
 export type ActionDtoShape_3be47c046bce416a = [
     {
@@ -17701,9 +17666,6 @@ export type ActionDtoShape_5a17193b1cee6349 = [
         operation?: 'install' | 'release' | undefined;
     }
 ][0];
-export type ActionDtoShape_5a1e5c99e0107ea8 = [
-    null | ActionDtoShape_f77611e51f4fc7ed
-][0];
 export type ActionDtoShape_5a24e7b5aeefb62f = [
     {
         scopeKind: 'main_selection' | 'runtime' | 'spawn';
@@ -19187,6 +19149,49 @@ export type ActionDtoShape_61a0eb3f1892850c = [
 ][0];
 export type ActionDtoShape_61aa94fe639c263a = [
     undefined | ActionDtoShape_96101229b28999be
+][0];
+export type ActionDtoShape_61b13e1c54efa0bd = [
+    {
+        granularity: 'day' | 'hour' | 'month' | 'week';
+        timeZoneOffsetMinutes: number;
+        includeSeries: boolean;
+        topLimit: number;
+        period: ActionDtoShape_4f4aca365caff273;
+        agents: string[];
+        machines: string[];
+        projects: string[];
+        sources: string[];
+        session: null | string | string[];
+        costBasis: 'api_equivalent' | 'auto' | 'estimated' | 'reported';
+        metric: 'busy' | 'cost' | 'peakParallel' | 'sessions' | 'steering' | 'tokens';
+        includeAccounting: boolean;
+        includeContributions: boolean;
+        includeComparison: boolean;
+        includeQuotaHistory: boolean;
+        includeSessionEvidence: boolean;
+        includeTranscriptEvidence: boolean;
+        includeWorkEvidence: boolean;
+        workProjection: 'detail' | 'summary';
+        breakdown: ('agent' | 'backendMode' | 'machine' | 'model' | 'project' | 'session' | 'source' | 'workspace')[];
+        modelIds: string[];
+        workspaceIds: string[];
+        backendModes: string[];
+        population?: 'all_personal_history' | 'public_eligible_personal' | undefined;
+        scopeKeyDimensions?: ('agent' | 'backendMode' | 'machine' | 'model' | 'project' | 'session' | 'source' | 'workspace')[] | undefined;
+        includePriceCatalog?: boolean | undefined;
+        includeInsights?: boolean | undefined;
+        includeActivity?: boolean | undefined;
+        includeLeaders?: boolean | undefined;
+        includeModelTimeline?: boolean | undefined;
+        includeEngineTimeline?: boolean | undefined;
+        includeMessageStats?: boolean | undefined;
+        activityResolution?: 'both' | 'calendar' | 'weekdayHour' | undefined;
+        execution?: 'happier' | 'outside' | 'unknown' | undefined;
+        includeQuotaExactHistory?: boolean | undefined;
+        includeQuota?: boolean | undefined;
+        includeCoach?: boolean | undefined;
+        deferUnconvertedTranscripts?: true | undefined;
+    }
 ][0];
 export type ActionDtoShape_61b4396646debdff = [
     {
@@ -21756,9 +21761,6 @@ export type ActionDtoShape_70aae4f25a85091f = [
         text: string;
     }
 ][0];
-export type ActionDtoShape_70b178b89e90a008 = [
-    null | ActionDtoShape_91d03f735ea86e0d
-][0];
 export type ActionDtoShape_70be2470625cc165 = [
     undefined | ActionDtoShape_ae6a2a5b02c95a04
 ][0];
@@ -22803,6 +22805,20 @@ export type ActionDtoShape_767b36b7f7d1fbf7 = [
         voice: ActionDtoShape_3f801d246d29a738;
     }
 ][0];
+export type ActionDtoShape_7680f6fe20436f8b = [
+    {
+        kind: 'recurring_automation';
+        queryKey: string;
+        query: ActionDtoShape_61b13e1c54efa0bd;
+        lookbackMs: number;
+        actionId: 'workflow.trigger.add';
+        requiredInputs: [
+            'project',
+            'trigger'
+        ];
+        target: ActionDtoShape_0c5700190b87dfe2;
+    }
+][0];
 export type ActionDtoShape_769029397b5c5ba6 = [
     {
         kind: 'workflow_result';
@@ -23340,6 +23356,49 @@ export type ActionDtoShape_78e45833dee1f966 = [
         failure?: ActionDtoShape_d4eae54b9b1320d0;
         nextStep?: 'close_idle_terminals' | 'review_processes' | undefined;
         undoneAt?: number | undefined;
+    }
+][0];
+export type ActionDtoShape_78e556aac1d5d49b = [
+    {
+        population?: 'all_personal_history' | 'public_eligible_personal' | undefined;
+        granularity?: 'day' | 'hour' | 'month' | 'week' | undefined;
+        timeZoneOffsetMinutes?: number | undefined;
+        scopeKeyDimensions?: ('agent' | 'backendMode' | 'machine' | 'model' | 'project' | 'session' | 'source' | 'workspace')[] | undefined;
+        includeSeries?: boolean | undefined;
+        includePriceCatalog?: boolean | undefined;
+        includeInsights?: boolean | undefined;
+        includeActivity?: boolean | undefined;
+        includeLeaders?: boolean | undefined;
+        includeModelTimeline?: boolean | undefined;
+        includeEngineTimeline?: boolean | undefined;
+        includeMessageStats?: boolean | undefined;
+        activityResolution?: 'both' | 'calendar' | 'weekdayHour' | undefined;
+        topLimit?: number | undefined;
+        period?: ActionDtoShape_08c427c5f7b5f4d3;
+        agents?: string[] | undefined;
+        machines?: string[] | undefined;
+        projects?: string[] | undefined;
+        sources?: string[] | undefined;
+        execution?: 'happier' | 'outside' | 'unknown' | undefined;
+        session?: null | string | string[] | undefined;
+        costBasis?: 'api_equivalent' | 'auto' | 'estimated' | 'reported' | undefined;
+        metric?: 'busy' | 'cost' | 'peakParallel' | 'sessions' | 'steering' | 'tokens' | undefined;
+        includeAccounting?: boolean | undefined;
+        includeContributions?: boolean | undefined;
+        includeComparison?: boolean | undefined;
+        includeQuotaHistory?: boolean | undefined;
+        includeQuotaExactHistory?: boolean | undefined;
+        includeQuota?: boolean | undefined;
+        includeSessionEvidence?: boolean | undefined;
+        includeCoach?: boolean | undefined;
+        includeTranscriptEvidence?: boolean | undefined;
+        deferUnconvertedTranscripts?: true | undefined;
+        includeWorkEvidence?: boolean | undefined;
+        workProjection?: 'detail' | 'summary' | undefined;
+        breakdown?: ('agent' | 'backendMode' | 'machine' | 'model' | 'project' | 'session' | 'source' | 'workspace')[] | undefined;
+        modelIds?: string[] | undefined;
+        workspaceIds?: string[] | undefined;
+        backendModes?: string[] | undefined;
     }
 ][0];
 export type ActionDtoShape_78f14ecd45adc1d4 = [
@@ -25843,6 +25902,12 @@ export type ActionDtoShape_85c3bddaf60781e7 = [
         projectKey: string;
     }
 ][0];
+export type ActionDtoShape_85d5de66a40bc3de = [
+    {
+        kind: 'updated';
+        record: ActionDtoShape_3bd13e64ef3aeac6;
+    }
+][0];
 export type ActionDtoShape_85df41dae34fbe91 = [
     {
         kind: 'non_dependent';
@@ -28106,21 +28171,6 @@ export type ActionDtoShape_91c58ae4ba9a4017 = [
 export type ActionDtoShape_91ca059c427acc11 = [
     undefined | ActionDtoShape_fdd924bbe1e51545 | ActionDtoShape_30fd59b31927f721 | ActionDtoShape_07cf7febdec961ca
 ][0];
-export type ActionDtoShape_91d03f735ea86e0d = [
-    {
-        state: 'draft' | 'paused' | 'published';
-        policy: ActionDtoShape_18ed497b2b91be00;
-        metadata: ActionDtoShape_e41c7bdf0ed255df;
-        projectSelections: ActionDtoShape_261926f8b8fe02dd[];
-        query: ActionDtoShape_5a1e5c99e0107ea8;
-        snapshot: ActionDtoShape_359d30abffd54b91;
-        layout: ActionDtoShape_0bd34540390aaf2c;
-        appearance: ActionDtoShape_816c9bd7611603d3;
-        updatedAtMs: number;
-        publishedAtMs: null | number;
-        restriction: ActionDtoShape_ebc122b7b6940ef2;
-    }
-][0];
 export type ActionDtoShape_91d3e24d1a5cbbd6 = [
     {
         mode: 'allowed' | 'ask_first' | 'default' | 'off';
@@ -29124,6 +29174,9 @@ export type ActionDtoShape_97a20b0f90fa0eda = [
         replacementText?: string | undefined;
         url?: string | undefined;
     }
+][0];
+export type ActionDtoShape_97aef6978cce2e0a = [
+    undefined | ActionDtoShape_7680f6fe20436f8b
 ][0];
 export type ActionDtoShape_97c57411e63bdaa3 = [
     {
@@ -35498,13 +35551,6 @@ export type ActionDtoShape_b8ec6768a82b8f75 = [
         status: 'removed';
     } | ActionDtoShape_7e5bb5dda97c4a4c
 ][0];
-export type ActionDtoShape_b8f20f134166bb02 = [
-    {
-        kind: 'updated';
-        record: ActionDtoShape_70b178b89e90a008;
-        omittedPrivateProjectCount?: number | undefined;
-    }
-][0];
 export type ActionDtoShape_b901eca908acb067 = [
     {
         machine: ActionDtoShape_d82f26cec8bf05c3;
@@ -38634,6 +38680,13 @@ export type ActionDtoShape_c7c572abcdd66f45 = [
         updated?: ActionDtoShape_1130a70707132d3e;
     }
 ][0];
+export type ActionDtoShape_c7d5287555a34ed6 = [
+    {
+        kind: 'updated';
+        record: ActionDtoShape_3bd13e64ef3aeac6;
+        omittedPrivateProjectCount?: number | undefined;
+    }
+][0];
 export type ActionDtoShape_c7d59d13f774f451 = [
     {
         operationId: string;
@@ -38995,12 +39048,6 @@ export type ActionDtoShape_c9392b5d1ed2f014 = [
         [x: string]: unknown;
         updatedAt: number;
         value: boolean | null | number | string;
-    }
-][0];
-export type ActionDtoShape_c943068dd7ec779a = [
-    {
-        kind: 'updated';
-        record: ActionDtoShape_70b178b89e90a008;
     }
 ][0];
 export type ActionDtoShape_c949dc4bf1ff7037 = [
@@ -41096,6 +41143,9 @@ export type ActionDtoShape_d48af66bf3d04c30 = [
 export type ActionDtoShape_d4978c5c8ff85e91 = [
     undefined | ActionDtoShape_cf489b7ab9063559
 ][0];
+export type ActionDtoShape_d498d9fdfc201059 = [
+    ActionDtoShape_96fe3a05397a54be | ActionDtoShape_c7d5287555a34ed6
+][0];
 export type ActionDtoShape_d49b48b264f9082c = [
     {
         path: string;
@@ -41358,9 +41408,6 @@ export type ActionDtoShape_d634b4a41a4f263c = [
         rect: ActionDtoShape_dc198d93fef7d89b;
     }
 ][0];
-export type ActionDtoShape_d63b75507dc62893 = [
-    ActionDtoShape_96fe3a05397a54be | ActionDtoShape_c943068dd7ec779a
-][0];
 export type ActionDtoShape_d63fa8c5cea81dcc = [
     {
         status: 'unavailable';
@@ -41608,6 +41655,9 @@ export type ActionDtoShape_d7e7b1566ffe6c00 = [
         exceptions?: boolean | undefined;
         events?: boolean | undefined;
     }
+][0];
+export type ActionDtoShape_d7ef8744a0a1fa0a = [
+    null | ActionDtoShape_61b13e1c54efa0bd
 ][0];
 export type ActionDtoShape_d7ef901a677a709e = [
     {
@@ -42551,9 +42601,6 @@ export type ActionDtoShape_ddb80938fba1d966 = [
         deviceLabel: null | string;
         state?: ActionDtoShape_2aa4952334f4f46f;
     }
-][0];
-export type ActionDtoShape_ddbfea9aa063aa40 = [
-    ActionDtoShape_96fe3a05397a54be | ActionDtoShape_b8f20f134166bb02
 ][0];
 export type ActionDtoShape_ddcf3973bad57e10 = [
     undefined | ActionDtoShape_348c649f75c97994
@@ -44333,9 +44380,6 @@ export type ActionDtoShape_e7653a2a0453a785 = [
         executionRunId?: string | undefined;
         operation?: "install" | "release" | undefined;
     }
-][0];
-export type ActionDtoShape_e76827999ad5d233 = [
-    undefined | ActionDtoShape_31b42fb497c85395
 ][0];
 export type ActionDtoShape_e76ca60ecdeecc41 = [
     {
@@ -47331,48 +47375,6 @@ export type ActionDtoShape_f74e95d1cbeb2d20 = [
 ][0];
 export type ActionDtoShape_f76fbcc82905f1ae = [
     undefined | ActionDtoShape_5632d5bcc0b47767
-][0];
-export type ActionDtoShape_f77611e51f4fc7ed = [
-    {
-        granularity: 'day' | 'hour' | 'month' | 'week';
-        timeZoneOffsetMinutes: number;
-        includeSeries: boolean;
-        topLimit: number;
-        period: ActionDtoShape_4f4aca365caff273;
-        agents: string[];
-        machines: string[];
-        projects: string[];
-        sources: string[];
-        session: null | string | string[];
-        costBasis: 'api_equivalent' | 'auto' | 'estimated' | 'reported';
-        metric: 'busy' | 'cost' | 'peakParallel' | 'sessions' | 'steering' | 'tokens';
-        includeAccounting: boolean;
-        includeContributions: boolean;
-        includeComparison: boolean;
-        includeQuotaHistory: boolean;
-        includeSessionEvidence: boolean;
-        includeTranscriptEvidence: boolean;
-        includeWorkEvidence: boolean;
-        workProjection: 'detail' | 'summary';
-        breakdown: ('agent' | 'backendMode' | 'machine' | 'model' | 'project' | 'session' | 'source' | 'workspace')[];
-        modelIds: string[];
-        workspaceIds: string[];
-        backendModes: string[];
-        population?: 'all_personal_history' | 'public_eligible_personal' | undefined;
-        scopeKeyDimensions?: ('agent' | 'backendMode' | 'machine' | 'model' | 'project' | 'session' | 'source' | 'workspace')[] | undefined;
-        includePriceCatalog?: boolean | undefined;
-        includeInsights?: boolean | undefined;
-        includeActivity?: boolean | undefined;
-        includeLeaders?: boolean | undefined;
-        includeModelTimeline?: boolean | undefined;
-        includeMessageStats?: boolean | undefined;
-        activityResolution?: 'both' | 'calendar' | 'weekdayHour' | undefined;
-        execution?: 'happier' | 'outside' | 'unknown' | undefined;
-        includeQuotaExactHistory?: boolean | undefined;
-        includeQuota?: boolean | undefined;
-        includeCoach?: boolean | undefined;
-        deferUnconvertedTranscripts?: true | undefined;
-    }
 ][0];
 export type ActionDtoShape_f77811a762fa58a2 = [
     undefined | ActionDtoShape_882e671294106390[]

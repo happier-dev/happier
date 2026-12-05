@@ -120,7 +120,7 @@ export function buildUsageScopeInventoryQuery(input: Readonly<Record<string, unk
     agents: [], machines: [], projects: [], sources: [],
     metric: 'tokens', breakdown: [], scopeKeyDimensions: Object.values(usageScopeFilterDimensions), includeAccounting: true,
     includeContributions: false, includeSeries: false, includeInsights: false, includeActivity: false,
-    includeLeaders: false, includeModelTimeline: false, includeMessageStats: false,
+    includeLeaders: false, includeModelTimeline: false, includeEngineTimeline: undefined, includeMessageStats: false,
     includeComparison: false, includeQuotaHistory: false, includeQuotaExactHistory: false, includeQuota: false,
     includeSessionEvidence: false, includeTranscriptEvidence: false, includeWorkEvidence: false, includeCoach: false,
   });

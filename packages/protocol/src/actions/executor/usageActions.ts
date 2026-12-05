@@ -135,7 +135,7 @@ export async function executeUsageAction(actionId: UsageActionId, value: unknown
         includeAccounting: true, includeContributions: false, includeComparison: false, includeQuotaHistory: false,
         includeInsights: selected.has('activeDays') || selected.has('streak'),
         includeActivity: selected.has('rhythm') || selected.has('night'), activityResolution: 'both',
-        includeSeries: selected.has('highlights'), includeLeaders: false, includeModelTimeline: false, includeMessageStats: false,
+        includeSeries: selected.has('highlights'), includeLeaders: false, includeModelTimeline: false, includeEngineTimeline: undefined, includeMessageStats: false,
         includeSessionEvidence: privateDetail, includeTranscriptEvidence: privateDetail, includeCoach: selected.has('coach'),
         includeWorkEvidence: selected.has('work') || selected.has('highlights'), workProjection: 'detail',
         breakdown: [

@@ -79,26 +79,36 @@ export function* projectUsageAnalyticsBatchDelivery(batch: UsageAnalyticsQueryBa
     yield batch;
     return;
   }
-  const detail = new Set(input.contributionQueries.map(getUsageAnalyticsQueryRequestKey));
-  const sessions = new Set(input.sessionQueries?.map(getUsageAnalyticsQueryRequestKey));
+  const projectResult = prepareUsageAnalyticsBatchResultDelivery(input);
   yield { v: 1, ...(batch.priceCatalog ? { priceCatalog: batch.priceCatalog } : {}), results: [] };
-  for (const result of batch.results) {
-    if ('error' in result) {
-      yield { v: 1, results: [result] };
-      continue;
-    }
-    const value = { ...result.value, ...(batch.priceCatalog ? { priceCatalog: batch.priceCatalog } : {}) };
+  for (const result of batch.results) yield { v: 1, results: [projectResult(result, batch.priceCatalog)] };
+  yield* projectUsageAnalyticsBatchContributionPages(batch.results, input, stream, contributionProjection);
+}
+
+/** Settle one slice independently while retaining the same compact delivery for JSON and NDJSON. */
+export function prepareUsageAnalyticsBatchResultDelivery(input: UsageAnalyticsQueryBatchRequest) {
+  const sessions = new Set(input.sessionQueries?.map(getUsageAnalyticsQueryRequestKey));
+  return (result: UsageAnalyticsQueryBatchResponse['results'][number], catalog?: UsageAnalyticsQueryBatchResponse['priceCatalog']):
+    UsageAnalyticsQueryBatchResponse['results'][number] => {
+    if (input.contributionQueries === undefined || 'error' in result) return result;
+    const value = { ...result.value, ...(catalog ? { priceCatalog: catalog } : {}) };
     const { priceCatalog: _catalog, contributions: _rows, ...facts } = projectUsageAnalyticsSummary(value, result.query);
-    yield { v: 1, results: [{ query: result.query, value: { ...facts,
-      ...(sessions.has(getUsageAnalyticsQueryRequestKey(result.query)) && value.contributions !== undefined ? { sessionIds:
-        projectUsageAccountingSessionIds(value.contributions),
-        sessionMembership: projectUsageAccountingSessionMembership(value.contributions ?? []),
+    return { query: result.query, value: { ...facts,
+      ...(sessions.has(getUsageAnalyticsQueryRequestKey(result.query)) && value.contributions !== undefined ? {
+        sessionIds: projectUsageAccountingSessionIds(value.contributions),
+        sessionMembership: projectUsageAccountingSessionMembership(value.contributions),
       } : {}),
-    } }] };
-  }
+    } };
+  };
+}
+
+export function* projectUsageAnalyticsBatchContributionPages(results: UsageAnalyticsQueryBatchResponse['results'],
+  input: UsageAnalyticsQueryBatchRequest, stream: boolean,
+  contributionProjection?: UsageContributionProjection): Generator<UsageAnalyticsQueryBatchResponse> {
+  const detail = new Set(input.contributionQueries?.map(getUsageAnalyticsQueryRequestKey));
   if (detail.size === 0) return;
   // Release every summary before preparing or encoding the first detail page.
-  for (const result of batch.results) {
+  for (const result of results) {
     if ('error' in result || !detail.has(getUsageAnalyticsQueryRequestKey(result.query))) continue;
     const contributions = result.value.contributions ?? [];
     const rows = contributionProjection === 'work' ? contributions.map(row => {

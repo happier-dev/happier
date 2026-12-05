@@ -2074,6 +2074,23 @@ direct cut; no compatibility shim, capability flag or persistence change is adde
 The scoped clean `../0.2` frontier at `c680de922e4475b7dfbaeedcd63a8af7d985d3c3`
 has no current analytics query service/contracts.
 
+## Usage timeline demand (unreleased 0.3)
+
+The closed V1 Usage query accepts optional `includeEngineTimeline`. When omitted,
+the existing `includeModelTimeline` flag still requests both timelines. Explicit
+engine demand lets Daily and other engine/source charts skip model ranking.
+Coverage reports truncation for the rankings requested by the slice and keeps
+source, historical-range, missing-dimension, and token evidence. Model Flow
+selects its own model timeline and retains its requested model pricing frontier.
+
+The 0.3 direct cut uses matching Protocol, Home, and UI builds. Earlier strict
+development readers reject the new field. The checked 0.2 predecessor
+(`4062a96ac5b`) exposes the earlier `/v1/usage/query`, with no current batch
+route or analytics request schema. No persisted data or wire epoch changes.
+Compact NDJSON consumers already identify slices by their query. They can now
+receive settled aggregate results before detail results. The catalog still
+precedes results and result frames precede their contribution pages.
+
 ## Usage selected cost coverage (unreleased 0.3)
 
 Compact usage cost projections carry optional `selectedBasis.missing` evidence
