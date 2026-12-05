@@ -3213,7 +3213,15 @@ These rows describe registered source capabilities, not a promise that the Agent
 | Pi | Supported | `reconcile_only`; no live follow | Supported for persisted takeover; linked takeover remains unavailable because writer safety is `unsupported` | Not registered |
 | Antigravity CLI | Supported | `watch_file_changes` over CLI print transcripts | Not registered | Not registered |
 
-Auggie exposes no External Sessions registration in the current release and is intentionally reported unsupported until a stable vendor history/page/read-after contract exists. Cursor and Copilot also expose no External Sessions registration in the current source tree; do not present them as supported until their feasibility decisions and consumed implementations land. Absence of an auxiliary registration fails closed and must not be replaced by Agent-id branches or inferred from generic resume/ACP capability.
+Auggie, Cursor, and Copilot also register External Sessions source operations in
+0.3 development. Their readers use local Auggie session JSON, Cursor CLI and App
+conversation stores, and Copilot CLI session events, respectively. Their source
+descriptors declare file watches. Each reader handles native format support for
+the selected source. See [Cursor native conversation stores](plugin-platform.md#cursor-native-conversation-stores-03-development)
+for the separate CLI and App formats.
+
+The host requires an auxiliary registration to offer External Sessions for an
+Agent. Its generic resume and ACP capabilities are independent.
 
 ---
 
