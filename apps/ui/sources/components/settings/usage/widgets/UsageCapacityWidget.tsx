@@ -410,14 +410,14 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
     heroLine && oldestReadMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(oldestReadMs, nowMs) }) : null,
     othersLine,
   ].filter(Boolean).join(' · ') || null;
-  // The pooled headline's members, each metering the pooled window, with its place in the switching order.
-  const pooledCells = pooledHeadline === null ? null : pooledHeadline.segments.flatMap((segment): Cell[] => {
-    const cell = runs.flatMap(run => run.cells).find(candidate => candidate.account.key === segment.accountKey);
-    const account = cell?.account ?? projection.accounts.find(candidate => candidate.key === segment.accountKey);
-    if (!account) return [];
-    return [{ ...(cell ?? { account, quotaExhausted: account.quotaExhausted, quotaBlocked: false, rank: null, selected: false,
-      excluded: null }), window: segment.window }];
-  });
+  // Meter the pooled window in the same switching order as the account rows.
+  const pooledWindows = new Map(pooledHeadline?.segments.map(segment => [segment.accountKey, segment.window]));
+  const pooledCells = pooledHeadline === null ? null : runs.flatMap(run => run.cells.flatMap((cell): Cell[] => {
+    const window = pooledWindows.get(cell.account.key);
+    if (!window) return [];
+    pooledWindows.delete(cell.account.key);
+    return [{ ...cell, window }];
+  }));
   const pooledUnlabelled = pooledCells !== null && width !== null && width / Math.max(1, pooledCells.length) < POOLED_COLUMN_LABEL_MIN_WIDTH_PX;
   const pooledPercent = pooledHeadline === null ? null : Math.round(pooledHeadline.remainingFraction * 100);
   const pooledUnit = pooledHeadline === null ? null : t('usage.board.plans.capacityPooledUnit', { count: pooledHeadline.accountCount });

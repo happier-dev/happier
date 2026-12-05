@@ -1062,7 +1062,10 @@ it('names the window of a cell figure whenever its caption names another window 
   expect(text).toContain(`Weekly · ${amount(22)}`);
 });
 
-function pooledLimitsSlice(meters: Readonly<Record<string, Readonly<{ used: number; limit: number | null }>>>) {
+function pooledLimitsSlice(
+  meters: Readonly<Record<string, Readonly<{ used: number; limit: number | null }>>>,
+  selectorOrder?: readonly string[],
+) {
   const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
   const query = normalizeUsageQuery({});
   const now = Date.now();
@@ -1081,9 +1084,21 @@ function pooledLimitsSlice(meters: Readonly<Record<string, Readonly<{ used: numb
       pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
     });
   });
+  const group = { service, groupId: 'duo' };
+  const candidates = selectorOrder?.map((profileId, priority) => ({ profileId, priority, createdAtMs: 1, enabled: true, leastLimitedScore: null }));
+  const selection = candidates ? {
+    status: 'available' as const, machineId: 'machine', asOfMs: now,
+    value: ConnectedServicePoolSelectionGetResponseV1Schema.parse({
+      group, observedAtMs: now, activeAccountRef: { service, accountId: 'max' },
+      selection: { selected: candidates.find(candidate => candidate.profileId === 'max'), reason: 'selected', excluded: [],
+        decisionTrace: { activeProfileId: 'max', reason: 'selected', strategy: 'priority', selectionBasis: 'active_stickiness',
+          sticky: true, orderedEligibleCandidates: candidates, candidates: candidates.map(({ profileId }) => ({
+            profileId, decision: profileId === 'max' ? 'selected' : 'eligible', quotaEvidence: { status: 'stale_or_missing' },
+          })) } },
+    }),
+  } : { status: 'pending' as const };
   const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: quota },
-    pools: [{ query, value: [{ group: { service, groupId: 'duo' }, memberAccountIds: ['max', 'pro'], activeAccountId: 'max',
-      selection: { status: 'pending' } }] }],
+    pools: [{ query, value: [{ group, memberAccountIds: ['max', 'pro'], activeAccountId: 'max', selection }] }],
   }, bundledUsageModelPriceCatalog).results[0]!;
   const model = { requestedQuery: null, shownQuery: null, slice, pending: false, error: null,
     freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} } satisfies UsageWidgetBodyModel;
@@ -1131,6 +1146,16 @@ it('draws the pooled bar without labels where a segment cannot hold one, each se
   expect(['max', 'pro'].filter(id => screen.findHostByTestId(`capacity.cell.${id}`) !== null)).toEqual([]);
   const datums = screen.findAllByType(ChartDatum).map(datum => datum.props.datum.value);
   expect(datums).toEqual(expect.arrayContaining(['74%', '25%']));
+});
+
+it('orders the pooled bar by daemon preference even when the daemon keeps another account active', async () => {
+  const { screen } = await renderPooledLimits(pooledLimitsSlice({
+    max: { used: 26, limit: 100 }, pro: { used: 150, limit: 200 },
+  }, ['pro', 'max']), 200);
+
+  const segments = screen.findAllByType(ChartDatum).map(datum => datum.props.datum.value);
+  expect(segments.filter(value => value === '25%' || value === '74%')).toEqual(['25%', '74%']);
+  expect(screen.getTextContent()).toContain('41%');
 });
 
 it('keeps today\'s Limits headline when the pool has no comparable pair: one member with a cap is no pooled figure', async () => {
