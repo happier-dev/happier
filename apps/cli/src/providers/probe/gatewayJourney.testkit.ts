@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import tweetnacl from 'tweetnacl';
 import { expect, vi } from 'vitest';
-import { ProviderConnectionIdSchema, type AgentSessionRuntimeEventV1 } from '@happier-dev/protocol';
+import type { AgentSessionRuntimeEventV1, ProviderRuntimeBindingBasisV1 } from '@happier-dev/protocol';
 import { createProviderManagedRuntimeBindingFingerprintV1 } from '@happier-dev/protocol/providers/contributions';
 import { createProviderBrokerRouteGrantSigningInputV2, type SignedProviderBrokerRouteGrantV2 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { IROH_MACHINE_ADMISSION_PATH, IROH_MACHINE_APPLICATION_CAPABILITY_HEADER,
@@ -435,25 +435,27 @@ function createJourneyCodex(sessionId: string, endpoint: Readonly<{ endpointUrl:
 export async function exerciseGatewayStreamJourney(input: Readonly<{
   fixture: Fixture;
   upstream: Awaited<ReturnType<typeof startGatewayJourneyUpstream>>;
+  bindingBasis: ProviderRuntimeBindingBasisV1;
   snapshot(): ActiveAccountSettingsSnapshot;
   hubModels: ReturnType<typeof createRuntimeProviderModelManagementServices>;
   peerId: string;
   setEnabled(enabled: boolean): Promise<unknown>;
   deliverPending(send: (text: string) => Promise<void>): Promise<void>;
 }>) {
-  const { fixture, upstream, peerId } = input;
+  const { fixture, upstream, peerId, bindingBasis } = input;
   const gateway = fixture.gateway!;
   const signal = new AbortController().signal;
   const declaration = fixture.contributes.providersByContributionKey.get(`${gateway.identity.pluginId}/${gateway.identity.localId}`)!.definition;
   const custody = createManagedProviderExplicitStartCustody({ machineId: fixture.machineId, happyHomeDir: fixture.happyHomeDir, controller: gateway.controller });
-  const application = { agentTargetKey: fixture.agentTargetKey, implementationIdentity: gateway.identity, endpointTemplateId: 'api', protocol: 'openai-responses' as const };
-  const resolved = resolveProviderConnectionForMachine({ connectionId: 'run-gateway', machineId: fixture.machineId,
-    providerSettings: readProviderSettingsForCli(input.snapshot()).settings, registry: fixture.contributes, dnsEvidenceByEndpointUrl: new Map() });
-  if (resolved.status !== 'resolved' || resolved.record.deployment.kind !== 'managedLocal') throw new Error('Expected exact managed hub');
-  const source = { kind: 'account_connection' as const, connectionId: ProviderConnectionIdSchema.parse('run-gateway'),
-    expectedConnectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
-    expectedManagedRuntimeBindingFingerprint: createProviderManagedRuntimeBindingFingerprintV1({ implementationIdentity: gateway.identity,
-      managedRuntime: declaration.managedRuntime!, purposeBindings: resolved.record.deployment.purposeBindingIntents }) };
+  const { deployment } = bindingBasis;
+  if (deployment.kind !== 'managedLocal') throw new Error('Expected admitted managed hub');
+  const application = { agentTargetKey: bindingBasis.agentTargetKey, implementationIdentity: deployment.implementationIdentity,
+    endpointTemplateId: bindingBasis.endpoint.endpointTemplateId, protocol: bindingBasis.endpoint.protocol };
+  const source = { kind: 'account_connection' as const, connectionId: bindingBasis.connectionId,
+    expectedConnectionSecurityFingerprint: bindingBasis.credentialAuthorization.connectionSecurityFingerprint,
+    expectedManagedRuntimeBindingFingerprint: createProviderManagedRuntimeBindingFingerprintV1({
+      implementationIdentity: deployment.implementationIdentity, managedRuntime: deployment.managedRuntime,
+      purposeBindings: deployment.purposeBindings }) };
   const current = (machineId: string) => {
     const value = resolveProviderConnectionForMachine({ connectionId: source.connectionId, machineId,
       providerSettings: readProviderSettingsForCli(input.snapshot()).settings, registry: fixture.contributes, dnsEvidenceByEndpointUrl: new Map() });
@@ -572,8 +574,15 @@ export async function exerciseGatewayStreamJourney(input: Readonly<{
     expect(first.native.events.filter(event => event.kind === 'turn-cancelled')).toHaveLength(1);
     await (await survivor.native.send('after-cancel'))();
     expect([...survivor.native.stored.values()]).toContainEqual({ type: 'message', message: 'SENTINEL:after-cancel' });
+    // Cancelling an outstanding exchange marks the child unavailable. The
+    // survivor's next request opens one replacement with its admitted claim.
+    const recoveredPid = Number(await readFile(processFile, 'utf8'));
+    expect(recoveredPid).not.toBe(originalPid);
+    expect(await waitForProcessExit(originalPid, { timeoutMs: 0 })).toBe(true);
+    const recoveredStarts = [...baselineStarts, String(recoveredPid)];
+    expect((await readFile(join(gateway.directory, 'gateway-starts'), 'utf8')).trim().split('\n')).toEqual(recoveredStarts);
     await first.native.close(); await first.endpoint.cleanup(); await first.access.retire();
-    expect(process.kill(originalPid, 0)).toBe(true);
+    expect(await waitForProcessExit(recoveredPid, { timeoutMs: 0 })).toBe(false);
     await (await survivor.native.send('after-close'))();
     expect([...survivor.native.stored.values()]).toContainEqual({ type: 'message', message: 'SENTINEL:after-close' });
 
@@ -581,15 +590,15 @@ export async function exerciseGatewayStreamJourney(input: Readonly<{
     await vi.waitFor(() => expect(upstream.held.has('hold:outage')).toBe(true));
     await vi.waitFor(() => expect([...survivor.native.stored.values()])
       .toContainEqual({ type: 'message', message: 'unfinished prefix' }));
-    process.kill(originalPid, 'SIGTERM');
-    expect(await waitForProcessExit(originalPid)).toBe(true);
+    process.kill(recoveredPid, 'SIGTERM');
+    expect(await waitForProcessExit(recoveredPid)).toBe(true);
     await interrupted();
     expect([...survivor.native.stored.values()].filter(body => body.type === 'message' && body.message === 'unfinished prefix')).toEqual([]);
     expect([...survivor.native.stored.values()].filter(body => body.type === 'message' && body.message === 'Interrupted answer settled')).toHaveLength(1);
     await input.deliverPending(async text => { await (await survivor.native.send(text))(); });
     const replacementPid = Number(await readFile(processFile, 'utf8'));
-    expect(replacementPid).not.toBe(originalPid);
-    expect((await readFile(join(gateway.directory, 'gateway-starts'), 'utf8')).trim().split('\n')).toEqual([...baselineStarts, String(replacementPid)]);
+    expect(replacementPid).not.toBe(recoveredPid);
+    expect((await readFile(join(gateway.directory, 'gateway-starts'), 'utf8')).trim().split('\n')).toEqual([...recoveredStarts, String(replacementPid)]);
     expect(upstream.effects.filter(text => text === 'hold:outage')).toHaveLength(1);
     expect(upstream.effects.filter(text => text === 'pending-fresh')).toHaveLength(1);
     expect(survivor.native.sends.filter(text => text === 'pending-fresh')).toHaveLength(1);

@@ -7,6 +7,7 @@ import { ProviderConnectionIdSchema, ProviderSettingsV1Schema, SessionModelSelec
 import { ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { DaemonProviderBindingStatusResponseV1Schema, DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema, DaemonProviderModelsResponseV1Schema, DaemonProviderProbeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema, SessionPendingAdmissionSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 import { createProviderManagedProbeRequestFingerprintV1, createProviderProbeRequestFingerprintV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import * as persistence from '@/persistence';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -32,7 +33,7 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { ApiSessionClient } from '@/api/session/sessionClient';
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
-import { createMockSession } from '@/testkit/backends/sessionFixtures';
+import { createMockSession, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { bindApiSessionSocketPairMock, createApiSessionSocketStub, createSessionRuntimeActivityHomeStub, createSessionTranscriptHomeStub, resolveApiSessionSocketDefaultAck } from '@/testkit/backends/apiSessionSocketHarness';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
@@ -441,7 +442,10 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
           status: 'present', revision, content: { t: 'plain', v: catalog } } };
         if (path === '/v2/account/settings') return { status: 200, data: { version: settingsVersion, content: { t: 'plain', v: {} } } };
         if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
-        if (path === '/v2/sessions/main-two') return { status: 404, data: { error: 'Session not found' } };
+        if (path === '/v2/sessions/main-two') return { status: 200, data: {
+          session: createSessionRecordFixture({ id: 'main-two', encryptionMode: 'plain', metadata: '{}',
+            active: true, latestTurnStatus: 'completed', pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }),
+        } };
         // The real Session transport checks its Machine binding before connect.
         if (path === `/v1/access-keys/main-two/${encodeURIComponent(fixture.machineId)}`) {
           return { status: 200, data: { accessKey: 'journey-session-access-key' } };
@@ -699,7 +703,10 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
       expect(await setEnabled(true)).toMatchObject({ status: 'success' });
       expect(await projectPeerModels()).toMatchObject({ status: 'success',
         groups: [{ connectionId: 'run-gateway', authorization: { authorized: true } }] });
-      await exerciseGatewayStreamJourney({ fixture, upstream, snapshot: () => {
+      const admitted = await admission;
+      const bindingBasis = admitted.ok ? admitted.attempt.authorization.sessionBindingMetadata.runtimeBindingBasis : undefined;
+      if (!bindingBasis) throw new Error('Expected admitted Gateway binding');
+      await exerciseGatewayStreamJourney({ fixture, upstream, bindingBasis, snapshot: () => {
         const active = getActiveAccountSettingsSnapshot();
         if (!active) throw new Error('Expected current Account owner snapshot');
         return active;
@@ -712,16 +719,22 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
             ? Promise.resolve(new Response(JSON.stringify({ features: {}, capabilities: { session: {
               runtimeActivity: { protocolVersion: 2 }, pendingInput: { protocolVersion: 1 }, publisherAuthority: { protocolVersion: 1 },
             } } }), { status: 200, headers: { 'content-type': 'application/json' } })) : nativeFetch(url, init)) satisfies typeof fetch);
+          const localId = 'fresh-original';
           let claims = 0;
           const activityHome = createSessionRuntimeActivityHomeStub({ machineId: fixture.machineId });
           const transcriptHome = createSessionTranscriptHomeStub();
           const socket = createApiSessionSocketStub({ emitWithAck: async (event, payload) => {
             const homeAnswer = activityHome.answer(event, payload) ?? transcriptHome.answer(event, payload);
             if (homeAnswer !== null) return homeAnswer;
+            if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {
+              const settlement = SessionPendingAdmissionSettlementRequestV1Schema.parse(payload);
+              expect(settlement).toMatchObject({ sessionId: 'main-two', localId, decision: { kind: 'admit' } });
+              return SessionPendingAdmissionSettlementResponseV1Schema.parse({ v: 1, result: { status: 'accepted', localId } });
+            }
             if (event !== 'pending-materialize-next') return resolveApiSessionSocketDefaultAck(event, payload);
             claims += 1;
             return { ok: true, didMaterialize: true, didWrite: false, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 2,
-              deliveryState: { mode: 'provider', unresolved: true }, message: { id: null, seq: null, localId: 'fresh-original',
+              deliveryState: { mode: 'provider', unresolved: true }, message: { id: null, seq: null, localId,
                 messageRole: 'user', providerAction: 'send', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'pending-fresh' },
                   meta: { source: 'ui' } } }, createdAt: 1, updatedAt: 1 } };
           } });
@@ -734,8 +747,8 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
           const consumer = createSessionProviderInputConsumer({ messageQueue: queue, refreshBeforeQueuedBatch: false, reconcileWhenEmpty: 'skip',
             session: { waitForMetadataUpdate: signal => client.waitForMetadataUpdate(signal), getMetadataSnapshot: () => client.getMetadataSnapshot(),
               materializeNextPendingMessageSafely: options => client.materializeNextPendingMessageSafely(options),
-              hasPendingProviderInput: () => client.hasPendingProviderInput('fresh-original'),
-              reconcilePendingProviderInputCustodyBeforeMaterialization: () => client.reconcilePendingProviderInputCustodyBeforeMaterialization() } });
+              hasPendingProviderInput: () => client.hasPendingProviderInput(localId),
+              reconcilePendingProviderInputCustodyBeforeMaterialization: options => client.reconcilePendingProviderInputCustodyBeforeMaterialization(options) } });
           const stop = new AbortController();
           try {
             if (!Reflect.get(client, 'sessionSyncPendingInputServerContractResult')) {
@@ -747,7 +760,7 @@ it('composes G1 Gateway setup, hub and peer tool turns, isolation, outage, Pendi
             if (!batch) throw new Error('Expected retained Pending input');
             await send(batch.message);
             expect(claims).toBe(1); expect(queue.size()).toBe(0);
-            expect(client.hasPendingProviderInput('fresh-original')).toBe(true);
+            expect(client.hasPendingProviderInput(localId)).toBe(true);
           } finally { stop.abort(); await client.close(); vi.unstubAllGlobals(); }
         } });
       const ownedSnapshot = getActiveAccountSettingsSnapshot();
