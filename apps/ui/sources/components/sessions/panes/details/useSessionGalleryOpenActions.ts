@@ -6,7 +6,7 @@ import { useWorkspaceRouterFacts } from '@/components/appShell/workspace/Workspa
 import { createWorkspaceGalleryDetailsTab, readGalleryDetailsResource, type GalleryDetailsResource } from '@/components/appShell/panes/details/galleryDetailsTab';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { useDestinationPaneScopeId } from '@/components/appShell/workspace/DestinationInstanceHost';
-import { buildSessionDetailsTabHref } from '@/components/sessions/panes/url/sessionPaneUrlState';
+import { buildSessionDetailsHref } from '@/components/sessions/panes/url/sessionPaneUrlState';
 
 type SessionGalleryAddress = Readonly<{ sessionId: string; serverId: string | null }>;
 export type SessionGalleryOpen = (resource: GalleryDetailsResource, options?: Readonly<{ title?: string; event?: unknown; beside?: boolean }>) => boolean;
@@ -27,7 +27,7 @@ export function useSessionGalleryOpener(input: SessionGalleryAddress): SessionGa
         if (!resource) return false;
         const tab = createWorkspaceGalleryDetailsTab(resource, options?.title);
         const mode = options?.beside ? null : resolveWorkspaceOpenModeFromPointer(options?.event);
-        if (mode && openInWorkspace(factsRef.current?.read() ?? null, buildSessionDetailsTabHref({ sessionId, serverId, tab }), mode)) return true;
+        if (mode && openInWorkspace(factsRef.current?.read() ?? null, buildSessionDetailsHref({ sessionId, serverId, details: resource }), mode)) return true;
         if (!openDetailsTab) return false;
         openDetailsTab(tab, { origin: 'side' });
         return true;
@@ -42,7 +42,7 @@ export function useSessionGalleryOpenActions(input: Readonly<{
 }>) {
     const resource = readGalleryDetailsResource(input.resource);
     const tab = resource ? createWorkspaceGalleryDetailsTab(resource, input.title) : null;
-    const href = tab ? buildSessionDetailsTabHref({ ...input, tab }) : null;
+    const href = resource ? buildSessionDetailsHref({ ...input, details: resource }) : null;
     const open = useSessionGalleryOpener(input);
     const workspace = useWorkspaceOpenActions(href);
     const openBeside = (): boolean => resource ? open(resource, { title: input.title, beside: true }) : false;

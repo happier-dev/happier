@@ -181,7 +181,7 @@ describe('remembered launch profile through real New Session state', () => {
             if (current.variant !== 'simple') throw new Error('Expected simple New Session surface');
             return current.simpleProps;
         };
-        expect(projection.getCurrent().inputs?.pluginProjectionV2?.agentsById.claude?.capabilities.nativeSandbox).toEqual({ off: true });
+        expect(projection.getCurrent().inputs?.pluginProjectionV2?.agentsById?.claude?.capabilities.nativeSandbox).toEqual({ off: true });
         expect(simple().selectedMachineId).toBe('studio');
         expect(simple().agentPickerSelectedOptionId).toBe(explicitTargetKey);
         await act(async () => { await vi.waitFor(() => expect(simple().nativeSandbox?.value).toBe('off')); });

@@ -66,7 +66,7 @@ it.each(['empty', 'refused', 'unbound'] as const)('settles a VIEW recipient Serv
             scope: 'workspace', workspaceRoot: null, accountId: 'qa-verify-1116c', credentialKey: resolveAuthCredentialsScopeKey(credentials) });
         expect(state).toMatchObject(outcome === 'refused' ? { refreshStatus: 'error', refreshError: RPC_ERROR_CODES.FORBIDDEN }
             : { refreshStatus: 'idle', updatedAt: 1000, targetIds: [] });
-        if (outcome === 'refused') expect(pane.getTextContent()).toContain(t('localServices.actions.failure.refused'));
+        if (outcome === 'refused') expect(pane.getTextContent()).toContain(t('localServices.actions.failure.refused', {}));
         expect(reads.filter(method => method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT)).toHaveLength(1);
     } finally {
         await pane.unmount();

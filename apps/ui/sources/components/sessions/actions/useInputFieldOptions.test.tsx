@@ -32,6 +32,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { useActionFieldOptionsForMachine } from './useSessionActionFieldOptions';
 import { ReviewEngineListItemSchema } from '@happier-dev/protocol/reviews/reviewEngines';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { InputFieldHintSchema } from '@happier-dev/protocol/inputs/inputFields';
 
 // Hoist the physical transport before cross-package imports can capture Socket.IO.
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -264,8 +265,9 @@ describe('qualified input field options scope', () => {
         const machine = createPlainMachineRowFixture({ id: 'controller-a', accountId: 'viewer' });
         harness.answer(serverId, 'GET /v1/machines/controller-a', { body: { machine } });
         harness.answer(serverId, 'GET /v1/machines', { body: [machine] });
-        const reviewField = getActionSpec('review.start').inputHints?.fields.find(field => field.path === 'reviewers');
-        if (!reviewField) throw new Error('Review Action must declare its reviewer choices');
+        const reviewField = InputFieldHintSchema.parse(
+            getActionSpec('review.start').inputHints?.fields.find(field => field.path === 'reviewers'),
+        );
         let observed: InputFieldOptionsState | undefined;
         function ReviewOptions() {
             const options = useActionFieldOptionsForMachine({ machineId: 'controller-a', serverId, enabled: true,

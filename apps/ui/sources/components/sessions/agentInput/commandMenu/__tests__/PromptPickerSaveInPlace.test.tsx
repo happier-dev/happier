@@ -19,7 +19,7 @@ vi.mock('react-native', async () => {
     const stub = await vi.importActual<typeof import('@/dev/reactNativeStub')>('@/dev/reactNativeStub');
     return (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
         Platform: { OS: 'ios', select: (value: Record<string, unknown>) => value.ios ?? value.native ?? value.default },
-        useWindowDimensions: () => viewport.current ?? stub.Dimensions.get('window'),
+        useWindowDimensions: () => viewport.current ?? stub.Dimensions.get(),
     });
 });
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());

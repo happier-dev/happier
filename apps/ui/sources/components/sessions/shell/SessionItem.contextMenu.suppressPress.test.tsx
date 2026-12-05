@@ -744,10 +744,16 @@ describe('SessionItem context menu press suppression', () => {
     it('toggles another Sessions row on a hybrid hover-and-touch tap without opening its menu', async () => {
         platformState.os = 'web';
         const previousMatchMedia = globalThis.matchMedia;
-        globalThis.matchMedia = ((query: string) => ({
+        globalThis.matchMedia = query => ({
+            media: query,
             matches: query === '(pointer: fine)' || query === '(hover: hover)' || query === '(any-pointer: coarse)',
-            addEventListener() {}, removeEventListener() {},
-        })) as typeof globalThis.matchMedia;
+            onchange: null,
+            addListener() {},
+            removeListener() {},
+            addEventListener() {},
+            removeEventListener() {},
+            dispatchEvent: () => true,
+        });
         try {
             const SessionItem = await importSessionItem();
             const keys = ['server_a:first', 'server_a:second'] as const;

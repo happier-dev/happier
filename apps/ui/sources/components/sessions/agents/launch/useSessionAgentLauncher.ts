@@ -1,4 +1,4 @@
-import { prepareExecutionRunLauncherDraft, type ExecutionRunLauncherDraftSeed } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
+import { prepareExecutionRunLauncherDraft } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
 import * as React from 'react';
 import type { WorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
 
@@ -40,7 +40,7 @@ export type SessionAgentLauncher = Readonly<{
      * The composer-first start for an ask; no intent is "Advanced…" (a review with every choice). A
      * preset starts it with a role (Second opinion: a review run by `second_opinion`).
      */
-    openRun: (intent?: ExecutionRunIntent, preset?: ExecutionRunStartPreset, seed?: ExecutionRunLauncherDraftSeed) => void;
+    openRun: (intent?: ExecutionRunIntent, preset?: ExecutionRunStartPreset, seed?: Parameters<typeof prepareExecutionRunLauncherDraft>[0]) => void;
     /** Starts one of FIN's built-in workflows from this Session (its machine and folder). */
     startBuiltinWorkflow: (workflowId: string) => void;
     /** Starts a read-only plugin catalog source through that same Session start owner. */
@@ -92,7 +92,7 @@ export function useSessionAgentLauncher(params: Readonly<{
         openDetails(createInteractiveExecutionRunDraftDetailsTab());
     }, [openDetails]);
 
-    const openRun = React.useCallback((intent?: ExecutionRunIntent, preset?: ExecutionRunStartPreset, seed?: ExecutionRunLauncherDraftSeed) => {
+    const openRun = React.useCallback<SessionAgentLauncher['openRun']>((intent, preset, seed) => {
         openDetails(seed ? prepareExecutionRunLauncherDraft(seed) : createExecutionRunLauncherDetailsTab(intent, preset));
     }, [openDetails]);
 

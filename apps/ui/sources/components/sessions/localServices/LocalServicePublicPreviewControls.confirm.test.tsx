@@ -21,7 +21,7 @@ import { LocalServicePublicPreviewControls, resolveLocalServicePublicLinkOffer }
 import { storage } from '@/sync/domains/state/storage';
 import { createBrowserWorkspaceOpeningFixture } from '@/dev/testkit/fixtures/browserWorkspaceOpening';
 import { createLocalServicesRuntimeActionExecutor } from '@/sync/domains/local/services/actions/runtimeActionExecutor';
-import { createFrontDoorRuntimeActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { createFrontDoorRuntimeActionExecutor, type FrontDoorRuntimeActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { createLocalServicePublicPreviewActions } from './publicPreviewActions';
 import { t } from '@/text';
 import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -263,7 +263,7 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
                 await vi.waitFor(() => expect(modalSpies.alert).toHaveBeenCalled());
             });
             expect(rpc).toHaveBeenCalledOnce();
-            expect(modalSpies.alert.mock.calls.at(-1)?.[1]).toBe(t('localServices.actions.failure.refused'));
+            expect(modalSpies.alert.mock.calls.at(-1)?.[1]).toBe(t('localServices.actions.failure.refused', {}));
             expect(copyToClipboard).not.toHaveBeenCalled();
             const details = modalSpies.alert.mock.calls.at(-1)?.[2]?.find(button => button.text === t('common.details'));
             expect(details).toBeTruthy();
@@ -378,7 +378,7 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         });
         // The create Action is observed at the front-door transport boundary; its approval owner is not under test.
         const createRequests: Parameters<typeof frontDoor>[0][] = [];
-        const runtimeActionExecute: typeof frontDoor = async request => {
+        const runtimeActionExecute: FrontDoorRuntimeActionExecute = async request => {
             if (request.actionId !== 'localServices.publicPreview.create') return frontDoor(request);
             createRequests.push(request);
             return { protocolVersion: 1, exposure: created };
@@ -518,7 +518,7 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
                 { provider: 'tailscaleServe', audience: 'tailnet', testOnly: false, availability: 'available' },
             ],
         });
-        const runtimeActionExecute = vi.fn<RuntimeActionExecute>(async () => undefined);
+        const runtimeActionExecute = vi.fn<FrontDoorRuntimeActionExecute>(async () => undefined);
         const actions = createLocalServicePublicPreviewActions({ runtimeActionExecute, copyToClipboard: async () => true });
         const result = await renderWithAppProviders(
             <LocalServicePublicPreviewControls launchTargets={[target]} state={state} actions={actions} />,

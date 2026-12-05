@@ -10,6 +10,9 @@ it('presents the account choice for an engine without a runner or selectable mod
     const reviewer = { kind: 'engine' as const, engineId: 'coderabbit' };
     expect(presentReviewLauncherReviewer(reviewer, 0, [reviewer], choices[0]!).subtitle)
         .toBe(t('connectedServices.authModal.nativeAuthTitle'));
+    const unbound = { ...reviewer, connectedServices: { v: 2 } };
+    expect(presentReviewLauncherReviewer(unbound, 0, [unbound], choices[0]!).subtitle)
+        .toBe(t('connectedServices.authModal.nativeAuthTitle'));
     const connected = { ...reviewer, connectedServices: { v: 2 as const, bindingsByServiceId: {
         'happier.review.coderabbit/coderabbit-account': { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' },
     } } };

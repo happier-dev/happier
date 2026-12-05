@@ -175,7 +175,7 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
             expect(hook.getCurrent().modelSelection).toEqual(valid);
             apply(selection);
             expect(hook.getCurrent().modelSelection).toBeNull();
-            expect(hook.getCurrent().modelMode).toBe(getAgentCore('pi').model?.defaultMode);
+            expect(hook.getCurrent().modelMode).toBe(getAgentCore('pi')?.model?.defaultMode);
         } finally { await hook.unmount(); }
     });
 
@@ -208,7 +208,7 @@ describe('useNewSessionAgentAuthoringOptionsState', () => {
             expect(hook.getCurrent().modelSelection).toEqual(team);
             await hook.rerender(props(pi, team));
             expect(hook.getCurrent().modelSelection).toBeNull();
-            expect(hook.getCurrent().modelMode).toBe(getAgentCore('pi').model?.defaultMode);
+            expect(hook.getCurrent().modelMode).toBe(getAgentCore('pi')?.model?.defaultMode);
             const valid = SessionModelSelectionV2Schema.parse({ ...team, ref: { ...team.ref, agentTargetKey: pi } });
             await hook.rerender(props(pi, valid));
             expect(hook.getCurrent().modelSelection).toEqual(valid);

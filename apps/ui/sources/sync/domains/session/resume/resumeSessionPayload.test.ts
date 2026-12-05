@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'vitest';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/selection/v1';
 
 import { buildResumeHappySessionRpcParams as buildResumeHappySessionRpcParamsForMachine } from './resumeSessionPayload';
@@ -14,7 +15,7 @@ function buildResumeHappySessionRpcParams(
 
 describe('buildResumeHappySessionRpcParams', () => {
     test.each([
-        { source: 'account_provider_connection' as const, providerConnectionId: 'pc_work', modelId: 'shared-model' },
+        { source: 'account_provider_connection' as const, providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'), modelId: 'shared-model' },
         { source: 'team_resource' as const, teamId: 'team-design', resourceId: 'resource-model',
             expectedResourceRevision: 3, deliveryMode: 'vendor-native' as const, modelId: 'shared-model' },
     ])('preserves a current $source model through Resume', ref => {

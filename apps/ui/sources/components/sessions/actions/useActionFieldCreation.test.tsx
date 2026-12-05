@@ -124,6 +124,7 @@ it.each(['blank', 'duplicate', 'duplicate environment', 'available', 'standalone
       handlerInvocations++;
       const input = getActionSpec(ACTION_INVOKE_ACTION_ID_V1).inputSchema.parse(raw);
       expect(input.action.pluginId).toBe(railway.manifest.id);
+      if (input.input === undefined) throw new Error("Expected an Action input");
       return kit.invokeAction(input.action.localId, input.input);
     } });
   const installationPublicKey = boundary.machine.installationPublicKey;
@@ -189,6 +190,7 @@ it.each(['blank', 'duplicate', 'duplicate environment', 'available', 'standalone
     }
     const submitDisabled = () => {
       const submit = screen.findByTestId('plugin-contributed-action-form-submit');
+      if (!submit) throw new Error('Expected the contributed Action submit control');
       return submit.props.disabled ?? submit.props.accessibilityState?.disabled;
     };
     // A duplicate name is said once, under the name field it is about, not at the form's foot.

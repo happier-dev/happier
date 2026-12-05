@@ -130,7 +130,13 @@ const machineDirectSessionStatusGetSpy = vi.hoisted(() => vi.fn());
 const machineDirectSessionTakeoverSpy = vi.hoisted(() => vi.fn<(input: unknown) => Promise<unknown>>(async () => ({ ok: true })));
 const machineDirectSessionTakeoverPersistSpy = vi.hoisted(() => vi.fn<(input: unknown) => Promise<unknown>>(async () => ({ ok: true })));
 let agentTransitionResult: 'accepted' | 'outcome_unknown' = 'accepted';
-let agentTransitionReply: ((request: ReturnType<typeof SessionAgentTransitionRequestV1Schema.parse>) => SessionAgentTransitionResultV1) | undefined;
+type AgentTransitionRequest = ReturnType<typeof SessionAgentTransitionRequestV1Schema.parse>;
+let agentTransitionReply: ((request: AgentTransitionRequest) => SessionAgentTransitionResultV1) | undefined;
+
+function requireTransitionInput(request: AgentTransitionRequest) {
+  if (!request.input) throw new Error('Expected the Agent transition to carry the composed input');
+  return request.input;
+}
 let inputPermissionCapability: 'supported' | 'unknown' = 'supported';
 let usageLimitBoundaryStatus: 'ready' | 'resumed' | 'switch_applied' | 'switch_observed' | 'cancelled' | 'not_found' | null = null;
 let resetCreditBoundaryFailure: 'rejected' | 'transport_error' | null = null;
@@ -874,7 +880,7 @@ installDisconnectedServerSocketBoundary((socket: Socket, serverUrl) => {
         result = SessionConfigOptionWriteReceiptSchema.parse({ ...request, metadataVersion: 2 });
       } else if (method === RPC_METHODS.SESSION_AGENT_TRANSITION) {
         const request = SessionAgentTransitionRequestV1Schema.parse(rpc.params);
-        result = agentTransitionReply?.(request) ?? { type: agentTransitionResult, localId: request.input.localId };
+        result = agentTransitionReply?.(request) ?? { type: agentTransitionResult, localId: requireTransitionInput(request).localId };
       } else if (method === 'session.update.post' && postUpdateRpcResponse !== undefined) {
         result = postUpdateRpcResponse;
       } else if (legacyAttachmentUpload && method === RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT) {
@@ -1240,7 +1246,7 @@ describe('SessionView (direct sessions)', () => {
       await settleDirectSessionView();
       const dispatch = externalRpcRequests.find((request) => request.method === RPC_METHODS.SESSION_AGENT_TRANSITION);
       if (!dispatch) throw new Error('Agent transition did not reach the Socket boundary');
-      return SessionAgentTransitionRequestV1Schema.parse(dispatch.payload).input.localId;
+      return requireTransitionInput(SessionAgentTransitionRequestV1Schema.parse(dispatch.payload)).localId;
     }
 
     async function publishCustody(localId: string) {
@@ -1305,9 +1311,9 @@ describe('SessionView (direct sessions)', () => {
 
     it('offers Machine sign-in for a committed target refusal and consumes the admitted draft', async () => {
       agentTransitionReply = request => ({ type: 'partially_applied', applied: 'current_view_committed',
-        code: 'target_start_failed', localId: request.input.localId,
+        code: 'target_start_failed', localId: requireTransitionInput(request).localId,
         errorDetail: { kind: 'launch_error', code: 'agent_signed_out', message: 'Sign in to the target Agent.',
-          failureCause: { phase: 'authentication', failureReason: 'authentication_required', requestId: request.input.localId } },
+          failureCause: { phase: 'authentication', failureReason: 'authentication_required', requestId: requireTransitionInput(request).localId } },
       });
       const screen = await renderSessionViewAndSettle();
       await submitSwitch(screen);
@@ -1506,7 +1512,7 @@ describe('SessionView (direct sessions)', () => {
       expect(readCurrentSessionDraftDocument()?.extensions.happier?.nextPromptPermissionModeV1?.value).toBe('read-only');
       const localId = await submitSwitch(screen);
       const dispatch = externalRpcRequests.find((request) => request.method === RPC_METHODS.SESSION_AGENT_TRANSITION);
-      expect(SessionAgentTransitionRequestV1Schema.parse(dispatch?.payload).input.meta.permissionMode).toBe('read-only');
+      expect(requireTransitionInput(SessionAgentTransitionRequestV1Schema.parse(dispatch?.payload)).meta.permissionMode).toBe('read-only');
       expect(readArm()?.submission).toMatchObject({ localId, input: { meta: { permissionMode: 'read-only' } } });
       await publishCustody(localId);
       expect(readArm()).toBeNull();
@@ -1647,8 +1653,6 @@ describe('SessionView (direct sessions)', () => {
       ...localSettingsDefaults,
       uiMultiPanePanelsEnabled: true,
       detailsPaneTabsBehavior: 'preview',
-      rightPaneWidthPx: 360,
-      detailsPaneWidthPx: 520,
     }, { persist: false });
     const sessions = Object.fromEntries(Object.entries(storageState.sessions).map(([id, session]) => [
       id,

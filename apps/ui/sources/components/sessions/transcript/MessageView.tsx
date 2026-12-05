@@ -745,7 +745,7 @@ function RenderBlock(props: {
           </>;
         }
         const receipt = readApprovalResultReceipt(props.message);
-        if (receipt?.workflowTriggerResult !== undefined) {
+        if (receipt && 'workflowTriggerResult' in receipt && receipt.workflowTriggerResult !== undefined) {
           const draft = readSavedAutomationDraft(receipt.workflowTriggerResult);
           if (draft) return <SavedAutomationDraft draft={draft} serverId={props.serverId ?? undefined} />;
         }

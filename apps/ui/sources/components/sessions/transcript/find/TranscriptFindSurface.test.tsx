@@ -101,9 +101,17 @@ describe('transcript Find surface registration', () => {
         const release = registerFindActionRuntime(registry);
         const keyboard: KeyboardShortcutContextSnapshot = {
             registration: {
-                find: registry, refreshFindAvailability() {}, registerHandlers: () => () => {},
-                executeCommand: () => false, submitFindInput: () => false,
+                find: registry,
+                refreshFindAvailability() {},
+                registerHandlers: () => () => {},
+                registerGesture: () => () => {},
+                executeCommand: () => false,
+                isCommandAvailable: () => false,
+                submitFindInput: () => false,
+                inspectNextKey() {},
+                beginKeyRecording: () => () => {},
                 labels: { getState: () => NO_KEYBOARD_SHORTCUT_LABELS, subscribe: () => () => {} },
+                hintsShown: { getState: () => false, subscribe: () => () => {} },
             },
         };
         const viewportRef = React.createRef<React.ElementRef<typeof View>>();

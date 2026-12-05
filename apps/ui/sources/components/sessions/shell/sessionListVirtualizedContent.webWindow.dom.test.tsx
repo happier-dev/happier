@@ -6,6 +6,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ScmHostingProviderRefSchema } from '@happier-dev/protocol/scm/pullRequests';
 import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndex';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -597,7 +598,7 @@ describe('session list web window while row and header heights change', () => {
       if (['/v2/sessions/active', '/v2/sessions/attention'].includes(path)) return Response.json({ sessions: [], nextCursor: null, hasNext: false });
       return createEmptyAccountBootstrapHttpResponse(path, init) ?? http.request(input, init);
     } });
-    const provider = { id: 'scm.github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' } as const;
+    const provider = ScmHostingProviderRefSchema.parse({ id: 'scm.github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' });
     const snapshot = {
       repo: { isRepo: true, rootPath: '/repo/held', backendId: 'git', mode: '.git' },
       branch: { head: 'fix/settings-remount', upstream: null, ahead: 0, behind: 0, detached: false },

@@ -796,7 +796,7 @@ export function useSessionAccessDirectory(input: Readonly<{
             const scoped: SessionAccessDirectorySectionModel[] = [{
                 kind: 'account' as const, title: t('session.access.people'), candidates: accountRows,
                 status: teamMembers.status === 'error' ? 'error' as const : teamMembers.status === 'loading' ? 'loading' as const : teamMembers.status === 'loading_more' ? 'refreshing' as const : 'idle' as const,
-                ...(teamMembers.status === 'error' ? { error: teamDirectoryError(teamMembers.error && homeDomainFailureFromSnapshotError(teamMembers.error), 'team', navigateTo) } : {}),
+                ...(teamMembers.status === 'error' ? { error: teamDirectoryError(teamMembers.error, 'team', navigateTo) } : {}),
                 cursor: teamMembers.hasMore ? `team-members:${teamMemberQuery}:${teamMembers.rows.length}` : null,
                 hasMore: teamMembers.hasMore, loadingMore: teamMembers.status === 'loading_more',
                 resolverKey: `${scopeKey}:team-members:${revision}:${teamMemberQuery}:${teamMembers.rows.length}:${teamMembers.status}:${operationsKey}:${viewerPresentationKey}`,

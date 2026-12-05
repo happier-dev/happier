@@ -1,4 +1,5 @@
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { normalizeConnectedServiceSelectionInput } from '@happier-dev/protocol/connect/normalizeConnectedServiceSelectionInput';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { getAgentModelConfig, resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
 import type { ReviewEngineReviewerSelectionV1, ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
@@ -29,8 +30,9 @@ export function presentReviewLauncherReviewer(reviewer: ReviewEngineReviewerSele
         agentId ?? buildQualifiedPluginContributionKey(reviewer.runnerAgentTarget.identity),
     ) : null);
     if (agentId && getAgentModelConfig(agentId)?.supportsSelection === false) {
-        const connected = agent?.agentCatalogEntry?.connectedAccounts.some(declaration =>
-            reviewer.connectedServices?.bindingsByServiceId[buildQualifiedPluginContributionKey(declaration.service)]?.source === 'connected');
+        const selection = normalizeConnectedServiceSelectionInput(reviewer.connectedServices);
+        const connected = selection.ok && agent?.agentCatalogEntry?.connectedAccounts.some(declaration =>
+            selection.bindings?.bindingsByServiceId[buildQualifiedPluginContributionKey(declaration.service)]?.source === 'connected');
         return { label, subtitle: choice.unavailableReason ?? (connected
             ? t('settings.connectedAccounts') : t('connectedServices.authModal.nativeAuthTitle')) };
     }

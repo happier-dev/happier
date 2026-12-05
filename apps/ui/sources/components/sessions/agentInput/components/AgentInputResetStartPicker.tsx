@@ -6,6 +6,7 @@ import { ActionListSection } from '@/components/ui/lists/ActionListSection';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useUsageWidgetModel } from '@/components/settings/usage/widgets/usageWidgetBatch';
+import type { UsageWidgetBodyModel } from '@/components/settings/usage/useUsageWidgetResource';
 import { useUsagePlans } from '@/components/settings/usage/widgets/plans/useUsagePlans';
 import { resolveUsageResetStartBinding } from '@/components/settings/usage/widgets/plans/usagePlansModel';
 import { t } from '@/text';
@@ -34,7 +35,7 @@ export default function AgentInputResetStartPicker(props: Props) {
 
 function ResetStartOptions(props: Props & Readonly<{
     slice: UsageQueryResultSlice;
-    resource: Readonly<{ refreshing: boolean; refresh(): Promise<void> }>;
+    resource: Pick<UsageWidgetBodyModel, 'refresh'>;
 }>) {
     const plans = useUsagePlans(props.slice, props.resource.refresh);
     const actions = plans.projection.accounts.flatMap(account => account.windows.flatMap(window => {

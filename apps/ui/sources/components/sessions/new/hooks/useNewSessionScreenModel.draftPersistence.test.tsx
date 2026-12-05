@@ -1865,10 +1865,9 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
 
     it.each(['native', 'account_provider_connection'] as const)('retains the %s V2 carrier through the wizard model Action', async (source) => {
         const { SessionModelSelectionV2Schema } = await import('@happier-dev/protocol/providers/selection/v2');
-        const backendTarget = { kind: 'backend' as const, backendId: 'codex' as const };
         Object.assign(settingsState, { useEnhancedSessionWizard: true });
         persistedDraft.agentType = 'codex';
-        persistedDraft.backendTarget = backendTarget;
+        persistedDraft.backendTarget = { kind: 'builtInAgent', agentId: 'codex' };
         const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 100, ref: {
             source, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'shared-model',
             ...(source === 'account_provider_connection' ? { providerConnectionId: ProviderConnectionIdSchema.parse('pc_work') } : {}),

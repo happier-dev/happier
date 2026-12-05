@@ -14,6 +14,7 @@ import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { createNearViewportTracker } from '@/components/widgets/nearViewport';
 import { PAGE_ROW_TOUCH_MIN_HEIGHT_PX } from '@/components/ui/lists/pageRowMetrics';
+import type { PageScrollTarget } from '@/components/ui/lists/pageScroller';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
@@ -184,7 +185,7 @@ export const WalkthroughView = React.memo(function WalkthroughView(
   const phone = props.layout === 'phone';
   const reducedMotion = useReducedMotionPreference();
   const rootRef = React.useRef<View>(null);
-  const scrollRef = React.useRef<ScrollView>(null);
+  const scrollRef = React.useRef<ScrollView & Pick<PageScrollTarget, 'getInnerViewRef'>>(null);
   const hasEvidenceReader = Boolean(props.presentFileEvidence);
   const nativeViewport = React.useMemo(() => {
     if (!hasEvidenceReader || Platform.OS === 'web') return null;

@@ -167,6 +167,7 @@ describe('New Session selected credential launch gate', () => {
         applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record: acpRecord }, true);
         const { BUNDLED_CANONICAL_AGENT_DECLARATIONS } = await import('@/agents/registry/generatedBundledPluginEntries');
         const codex = BUNDLED_CANONICAL_AGENT_DECLARATIONS.codex;
+        if (!codex) throw new Error("Expected the bundled Codex agent");
         const descriptor = ConnectedAccountUiProjectionEntryV1Schema.parse({ ...connectedDescriptor,
             id: 'muse-account', serviceId: 'muse-account', pluginId: museService.pluginId, title: 'Muse' });
         installConnectedAccountDescriptorProjection({ scopeKey: accountId, status: 'ready', conflicts: [], errorReason: null,
@@ -199,7 +200,8 @@ describe('New Session selected credential launch gate', () => {
         writeNewSessionDraftToRepository({ scope, draftId, draft: {
             input: 'hello', selectedMachineId: machine.id, selectedPath: '/repo', targetServerId: scope.serverId,
             agentType: 'codex', selectedProfileId: null, selectedSecretId: null,
-            backendTarget: { kind: 'backend', backendId: 'codex' }, permissionMode: 'default', modelMode: 'default', updatedAt: 1,
+            backendTarget: { kind: 'backend', backendId: 'codex' }, permissionMode: 'default', modelMode: 'default',
+            acpSessionModeId: null, updatedAt: 1,
             backendNewSessionOptionStateByTargetKey: source === 'connected' ? { [agentTargetKey]: { connectedServices: {
                 v: 2, bindingsByServiceId: { 'happier.agent.muse/muse-account': {
                     source: 'connected', selection: 'profile', profileId: 'work',

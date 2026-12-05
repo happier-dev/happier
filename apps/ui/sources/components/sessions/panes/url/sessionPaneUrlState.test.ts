@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import type { SessionScmReviewComparison } from '../details/sessionDetailsTabBuilders';
+
 import { applySessionPaneUrlState, buildActiveDetailsRouteParams, createSessionPaneDetailsTab, deriveSessionPaneUrlStateFromScopeState, parseSessionPaneUrlState, reconcileSessionPaneScopeFromUrlState, serializeSessionPaneUrlState } from './sessionPaneUrlState';
 
 describe('sessionPaneUrlState', () => {
@@ -69,10 +71,10 @@ describe('sessionPaneUrlState', () => {
         expect(deriveSessionPaneUrlStateFromScopeState(state)?.details)
             .toMatchObject({ changes: { kind: 'workingTree' } });
     });
-    it.each([
-        { kind: 'turnCheckpoint' as const, turnId: 'turn-4' },
-        { kind: 'session' as const },
-        { kind: 'workingTree' as const },
+    it.each<SessionScmReviewComparison>([
+        { kind: 'turnCheckpoint', turnId: 'turn-4' },
+        { kind: 'session' },
+        { kind: 'workingTree' },
     ])('carries a file Changes scope through links and the existing file tab identity ($kind)', (changes) => {
         const target = { kind: 'file' as const, path: 'src/a.ts', changes };
         const params = serializeSessionPaneUrlState({ details: target });

@@ -65,7 +65,7 @@ type DetailsTabCommandResult =
     | Readonly<{ ok: false; code: 'stale_surface' }>;
 
 /** Project the reducer's settlement, including a draft that keeps its tab pinned. */
-function detailsTabCommandResult(state: AppPaneState, scopeId: string, tabKey: string): DetailsTabCommandResult {
+export function detailsTabCommandResult(state: AppPaneState, scopeId: string, tabKey: string): DetailsTabCommandResult {
     const details = state.scopes[scopeId]?.details;
     const tab = details && getOwnDetailsWorkspaceRecordEntry(details.tabsByKey, tabKey);
     if (!details || !tab) return { ok: false, code: 'stale_surface' };

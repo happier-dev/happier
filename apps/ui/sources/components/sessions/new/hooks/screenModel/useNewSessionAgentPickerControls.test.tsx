@@ -1149,6 +1149,7 @@ describe('useNewSessionAgentPickerControls', () => {
         const hook = await renderHook(({ configured }) => {
             const [target, setBackendTarget] = React.useState<PersistedBackendTargetRefV2>(claude.backendTarget);
             const entry = formatBackendTargetKeyV2(target) === codex.backendTargetKey ? codex : claude;
+            if (!entry.catalogAgentId) throw new Error("Expected a catalog-backed Agent in the fixture");
             const authoring = useNewSessionAgentAuthoringOptionsState({
                 agentType: entry.catalogAgentId, backendTargetKey: entry.backendTargetKey,
                 hydratedTempAuthoringDraft: null, hydratedPersistedAuthoringDraft: null,

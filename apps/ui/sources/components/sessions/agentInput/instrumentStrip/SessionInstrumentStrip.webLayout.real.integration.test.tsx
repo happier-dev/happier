@@ -504,6 +504,7 @@ describe('a long side question beside the Session status (QA-1 pass 2, 2026-11-2
     const chip = layout.rect('chip');
     // The Session's own status keeps its full words (its box holds all of its text); the question is what gives way.
     expect(sentence.clipped).toBe(false);
+    if (sentence.clientWidth === undefined) throw new Error("Expected to measure the status sentence");
     expect(sentence.scrollWidth).toBeLessThanOrEqual(sentence.clientWidth + 1);
     expect(layout.rect(`chip:toggle`).width).toBeGreaterThanOrEqual(44);
     expect(chip.width).toBeGreaterThanOrEqual(66 - 0.5);

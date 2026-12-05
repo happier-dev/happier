@@ -5,6 +5,8 @@ import { ReviewRunnerPicker } from '@happier-dev/plugin-ui/components';
 import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 
 // Native layout and portal placement are platform boundaries; the picker and selection owner remain real.
 vi.mock('react-native', async () =>
@@ -14,7 +16,10 @@ vi.mock('react-native-unistyles', async () =>
 vi.mock('@/components/ui/popover', async importOriginal =>
     (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
 
-const { renderReviewRunnerPicker } = await import('./ReviewRunnerPickerPresentation');
+installDisconnectedServerSocketBoundary();
+await loadSyncSingletonForTests();
+const { createPluginUiPrivatePresentationHost } = await import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost');
+const presentationHost = createPluginUiPrivatePresentationHost(undefined);
 afterEach(standardCleanup);
 
 it('selects an offered runner through public Plugin UI and the shared native menu', async () => {
@@ -22,7 +27,7 @@ it('selects an offered runner through public Plugin UI and the shared native men
     function Launcher() {
         const [selected, setSelected] = React.useState('first');
         return <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(createSurfaceContextFixture())}
-            presentationHost={{ renderReviewRunnerPicker }}>
+            presentationHost={presentationHost}>
             <ReviewRunnerPicker testID="public-runner" title="Agent" selectedId={selected}
                 options={[{ id: 'first', title: 'First Agent' },
                     { id: 'second', title: 'Second Agent', testID: 'public-runner-second' }]}

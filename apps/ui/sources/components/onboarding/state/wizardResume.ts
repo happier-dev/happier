@@ -19,6 +19,8 @@ export const WizardAuthReturnRouteContext = createContext<Readonly<{
     abandon: () => void;
 }> | null>(null);
 
+export function resolveWizardAuthReturnToRoute(entry?: null): ReturnType<typeof resolveWebServerEntrySignInRoute>;
+export function resolveWizardAuthReturnToRoute(entry: string | null | undefined): string;
 export function resolveWizardAuthReturnToRoute(entry?: string | null): string {
     return entry ?? resolveWebServerEntrySignInRoute();
 }

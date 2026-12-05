@@ -1697,7 +1697,7 @@ const SessionItemContent = React.memo(
         const latestMessageText = latestMessage
             ? <SessionRowLineText testID={`session-list-latest-message-${occurrenceTestId}`} tone="secondary">{latestMessage}</SessionRowLineText>
             : null;
-        const lineTwoText = rowLines === 2 && workText && latestMessageText ? <>
+        const lineTwoText = rowLines === 2 && workText && latestMessage ? <>
             {workText}
             <SessionRowLineText tone="secondary" afterDot>{latestMessage}</SessionRowLineText>
         </> : workText ?? latestMessageText ?? checkoutText;

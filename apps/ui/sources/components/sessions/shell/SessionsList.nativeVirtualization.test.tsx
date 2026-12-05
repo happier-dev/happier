@@ -19,6 +19,7 @@ import type { SessionListRenderableSession } from '@/sync/domains/session/listin
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { buildSessionListServerScopedRowKey } from '@/sync/domains/session/listing/sessionListKeyNormalization';
+import { ScmHostingProviderRefSchema } from '@happier-dev/protocol/scm/pullRequests';
 import { HAPPIER_COLLECTION_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 const SESSION_LIST_ROW_HEIGHT_DEFAULT = HAPPIER_COLLECTION_ROW_METRICS.height.detailed;
@@ -769,7 +770,7 @@ describe('SessionsList (native virtualization)', () => {
         try {
             const list = expectPresent(virtualizedListState.current?.props, 'missing virtualized list');
             const idsByNodeId = new Map(rows.map(({ id }) => [buildSessionListIndexNodeId({ type: 'session', serverId, sessionId: id }), id]));
-            const allNodes = list.data.filter((item: { id: string }) => idsByNodeId.has(item.id));
+            const allNodes: { id: string }[] = list.data.filter((item: { id: string }) => idsByNodeId.has(item.id));
             expect(allNodes).toHaveLength(620);
             const nodes = allNodes.slice(0, 20);
             const ids = nodes.map((item: { id: string }) => idsByNodeId.get(item.id)!);
@@ -884,8 +885,8 @@ describe('SessionsList (native virtualization)', () => {
         mockVisibleSessionListViewData = [mockVisibleSessionListViewData[0], ...rows.map(session => ({
             type: 'session', session, groupKey: defaultProjectGroupKey, groupKind: 'project', serverId: scope.serverId,
         }))];
-        const provider = { id: 'scm.github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com',
-            nameWithOwner: 'happier-dev/happier', remoteName: 'origin' } as const;
+        const provider = ScmHostingProviderRefSchema.parse({ id: 'scm.github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com',
+            nameWithOwner: 'happier-dev/happier', remoteName: 'origin' });
         const snapshot: import('@/sync/domains/state/storageTypes').ScmWorkingSnapshot = {
             projectKey: 'held-scm', fetchedAt: 100,
             repo: { isRepo: true, rootPath: scope.rootPath },

@@ -5,6 +5,7 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 import { renderScreen } from '@/dev/testkit';
+import { createSimulatorPreviewDetailsTab } from '@/components/sessions/simulator/simulatorPreviewDetailsTab';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -39,6 +40,19 @@ vi.mock('@/text', async () => {
 const { renderSessionSurfaceTab } = await import('./sessionSurfaces');
 
 describe('plugin session surface registry', () => {
+    it('can select a device while a mounted preview has no runtime selection action', async () => {
+        const { SessionSimulatorPreviewPane } = await import('@/components/sessions/simulator/SessionSimulatorPreviewPane');
+        const node = renderSessionSurfaceTab({
+            sessionId: 'session_1',
+            simulatorPreview: { actions: {} },
+            tab: { ...createSimulatorPreviewDetailsTab({ title: 'Simulator' }), isPinned: true, isPreview: false },
+        });
+        const screen = await renderScreen(<>{node}</>);
+        const pane = screen.tree.findByType(SessionSimulatorPreviewPane);
+        expect(() => pane.props.actions.selectDevice('simulator_2')).not.toThrow();
+        expect(screen.findByTestId('session-simulator:session_1')).toBeTruthy();
+    });
+
     it('routes simulator preview resources through the simulator session pane', async () => {
         const node = renderSessionSurfaceTab({
             sessionId: 'session_1',

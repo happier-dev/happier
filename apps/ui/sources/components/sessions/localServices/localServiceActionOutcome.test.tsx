@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
-import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, projectUnexpectedActionFailureV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, projectUnexpectedActionFailureV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { LocalServiceNativePrerequisiteV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { LocalServiceLaunchTargetV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -57,10 +57,10 @@ describe('readLocalServiceActionOutcome', () => {
         expect(details).toContain('custodian_only');
     });
     it.each([
-        { carrier: 'coded transport', presentation: 'inline' as const, reasonCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE,
+        { carrier: 'coded transport' as const, presentation: 'inline' as const, reasonCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE,
             failureCause: { phase: 'rpc.discovery', errorClass: 'RpcError',
-                errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, httpStatus: null } },
-        { carrier: 'uncoded handler', presentation: 'dialog' as const, reasonCode: 'action_failed', failureCause: { phase: 'rpc.handler' } },
+                errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, httpStatus: null } satisfies ActionFailureCauseV1 },
+        { carrier: 'uncoded handler' as const, presentation: 'dialog' as const, reasonCode: 'action_failed', failureCause: { phase: 'rpc.handler' } },
     ])('shows the public-preview failure through the real client and Action executor ($carrier)', async ({ carrier, presentation, reasonCode, failureCause }) => {
         primeServerFeaturesSnapshot({ serverId: 'public-preview-cause', snapshot: { status: 'ready',
             features: createRootLayoutFeaturesResponse({ features: { localServices: { publicPreview: { enabled: true } } } }) } });
@@ -109,7 +109,7 @@ describe('readLocalServiceActionOutcome', () => {
         }
     });
     it('keeps a lost launcher acknowledgement unknown through the real client and Action executor', async () => {
-        const failureCause = { phase: 'rpc.dispatch', errorClass: 'RpcError',
+        const failureCause: ActionFailureCauseV1 = { phase: 'rpc.dispatch', errorClass: 'RpcError',
             errorCode: RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, httpStatus: null };
         previewRpc.mockRejectedValueOnce(Object.assign(new RpcError('private request details', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, failureCause), {
             requestId: 'lost-start-reply', effectAttempted: true, details: { status: 'dispatched' },
@@ -133,7 +133,7 @@ describe('readLocalServiceActionOutcome', () => {
         expect(readLocalServiceActionOutcome(result)).toMatchObject({ kind: 'outcome_unknown' });
     });
     it('shows the inventory count transport cause through the real Action executor', async () => {
-        const failureCause = { phase: 'rpc.discovery', errorClass: 'RpcError',
+        const failureCause: ActionFailureCauseV1 = { phase: 'rpc.discovery', errorClass: 'RpcError',
             errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, httpStatus: null };
         previewRpc.mockRejectedValueOnce(new RpcError('private request details', RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, failureCause));
         const execute = createLocalServicesRuntimeActionExecutor();

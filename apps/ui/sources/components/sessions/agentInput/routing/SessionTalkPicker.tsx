@@ -28,14 +28,13 @@ import { AGENT_INPUT_MENU_ICON_SIZE_PX } from '../definitions/agentInputChipIcon
 import { resolveSessionParticipantTargetLabel } from './recipientOptions';
 import { SessionTalkDiscussionChoices } from './SessionTalkDiscussionChoices';
 import { createSessionTalkMatchingFilter, SessionTalkMatchingStep } from './SessionTalkMatchingStep';
-import { useSessionTalkTargets, type SessionTalkTargets } from './sessionTalkTargets';
+import { useSessionTalkTargets, type SessionTalkSelector, type SessionTalkTargets } from './sessionTalkTargets';
 import { SessionTalkModelStep } from './SessionTalkModelStep';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 export type SessionTalkIntent = SessionDraftSessionMessagingValueV1;
 export type SessionTalkVerb = 'send' | 'ask' | 'post_update';
-/** The selectors the composer offers, each previewed by the Action's own resolver. */
-export type SessionTalkSelector = 'manager' | 'workers' | 'siblings' | 'followers' | 'following' | 'matching' | 'discussion';
+export type { SessionTalkSelector } from './sessionTalkTargets';
 /** A chosen selector: Discussion carries which Discussion, Matching its filter (never the rows it showed). */
 export type SessionTalkTarget =
   | Readonly<{ selector: Exclude<SessionTalkSelector, 'discussion' | 'matching'> }>

@@ -765,7 +765,7 @@ describe('web shell Docked composer', () => {
     await act(async () => {
       writeNewSessionDraft({ scope, draftId, materializationIntent: 'seeded', patch: { authoring: { sessionName: 'Saved review' } } });
       writeSessionDraftLocalSupplement({ scope, address: { kind: 'newSession', draftId }, patch: {
-        newSessionLocalState: { composerAttachmentSeeds: [{
+        newSessionLocalState: { selectedSecretId: null, composerAttachmentSeeds: [{
           instanceId: 'entry-seed', pluginId: 'happier.triage', attachmentLocalId: 'entry',
           value: { key: 'entry:4', value: { v: 1 }, presentation: { label: 'happier-dev/triage-qa-sandbox#4' } },
         }] },

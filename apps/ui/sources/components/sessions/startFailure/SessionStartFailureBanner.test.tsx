@@ -54,6 +54,7 @@ describe('SessionStartFailureBanner', () => {
             notice={resolveSessionStartFailureNotice({ issue, sessionActive: false })!} retry={null} />);
         // Fix 16: codes and ids are "Technical details", in the one disclosure's labelled lines.
         const toggle = screen.findByTestId('transcript-event-runtime-issue-details-toggle');
+        if (!toggle) throw new Error('Expected the technical details toggle');
         expect(toggle.props.accessibilityLabel).toBe(t('approvals.technicalDetails'));
         await pressTestInstanceAsync(toggle);
         expect(screen.getTextContent()).toContain('agent_startup_model_reconciliation_failed');

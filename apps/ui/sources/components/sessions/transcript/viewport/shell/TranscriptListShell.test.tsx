@@ -86,7 +86,7 @@ describe('TranscriptListShell', () => {
             host.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 300 } } });
             capturedLegendListProps.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 1200 }, layoutMeasurement: { width: 390, height: 300 }, contentSize: { width: 390, height: 5000 } } });
         });
-        expect(tracker.getVisibleWindow()).toEqual({ top: 1200, bottom: 1500 });
+        expect(tracker.getVisibleWindow?.()).toEqual({ top: 1200, bottom: 1500 });
         const afterMovement = publications;
         await act(async () => {
             capturedLegendListProps.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 1200 }, layoutMeasurement: { width: 390, height: 300 }, contentSize: { width: 390, height: 5000 } } });
@@ -96,7 +96,7 @@ describe('TranscriptListShell', () => {
             legendScrollOffset = 1800;
             capturedLegendListProps.onLoad({});
         });
-        expect(tracker.getVisibleWindow()).toEqual({ top: 1800, bottom: 2100 });
+        expect(tracker.getVisibleWindow?.()).toEqual({ top: 1800, bottom: 2100 });
         expect(await tracker.measureSpan({ measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(0, 150, 390, 400) }))
             .toEqual({ top: 250, height: 400 });
         release();

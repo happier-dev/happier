@@ -1600,15 +1600,15 @@ describe('SessionItem activity time', () => {
         });
         const SessionItem = await importSessionItem();
         const sessionPath = '~/Documents/Development/happier/dev';
+        const session = { ...createSession('sess_date_working', { path: sessionPath, host: 'host' }),
+            thinking: true, thinkingAt: Date.now() };
 
         const screen = await renderScreen(
             <SessionItem
-                session={{
-                    ...createSession('sess_date_working'),
-                    thinking: true,
-                    thinkingAt: Date.now(),
-                }}
-                subtitleOverride={sessionPath}
+                session={session}
+                rowViewModel={createSessionItemRowViewModel({ session, overrides: {
+                    sessionStatus: mockSessionStatus, subtitleOverride: sessionPath, secondaryLineMode: 'path',
+                } })}
                 serverId="server_a"
                 pinned={false}
                 selected={false}

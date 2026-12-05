@@ -28,6 +28,7 @@ describe('sessionListRenderableMetadataComparison', () => {
         expect(ended).not.toBe(before);
         expect(buildSessionListRenderableMetadataComparison(withdrawn, ended)).toBe(ended);
         expect(buildSessionListRenderableMetadataComparison(metadata, ended)?.lifecycleStateReason).toBeUndefined();
+        expect(readSessionListRenderableMetadataComparison({ ...metadata, lifecycleStateReason: 'unrecognized' }, before)).toBe(before);
     });
 
     it('retains external unread inputs through compact metadata reconciliation', () => {

@@ -530,7 +530,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
             issue.failureCause?.phase ? { key: 'phase', label: t('approvals.failureTechnicalLabels.phase'), value: issue.failureCause.phase } : null,
             issue.failureCause?.code && issue.failureCause.code !== issue.code ? { key: 'cause-code', label: t('approvals.failureTechnicalLabels.causeCode'), value: issue.failureCause.code } : null,
             issue.failureCause?.providerErrorCode ? { key: 'provider-code', label: t('approvals.failureTechnicalLabels.providerCode'),
-                value: issue.failureCause.providerErrorCode } : null,
+                value: String(issue.failureCause.providerErrorCode) } : null,
             carrierFailure ? { key: 'connection', label: t('approvals.failureTechnicalLabels.connection'),
                 value: `${carrierFailure.closingSide}: ${carrierFailure.closingStage}` } : null,
             requestId ? { key: 'request-id', label: t('approvals.failureTechnicalLabels.requestId'), value: requestId } : null,

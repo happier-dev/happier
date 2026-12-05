@@ -152,6 +152,11 @@ let restoreCompactWebBoundary: (() => void) | undefined;
 const clearArmedContinuationSpy = vi.hoisted(() => vi.fn());
 const clearPersistedArmedContinuationSubmissionSpy = vi.hoisted(() => vi.fn());
 const recordArmedContinuationSubmissionSpy = vi.hoisted(() => vi.fn());
+function requireTransitionInput(request: SessionAgentTransitionRequestV1) {
+    if (!request.input) throw new Error('Expected the Agent transition to carry the composed input');
+    return request.input;
+}
+
 const runSessionAgentTransitionSpy = vi.hoisted(() => vi.fn(async (_input: Readonly<{
     machineId: string; serverId: string; request: SessionAgentTransitionRequestV1;
 }>): Promise<SessionAgentTransitionResultV1> => ({
@@ -869,7 +874,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 const request = SessionAgentTransitionRequestV1Schema.parse({ v: 1, ...Object(input) });
                 const result = await runSessionAgentTransitionSpy({ machineId: 'm1', serverId: 'srv_session_view', request });
                 return SessionAgentTransitionResultV1Schema.parse({ ...result,
-                    ...('localId' in result ? { localId: request.input.localId } : {}) });
+                    ...('localId' in result ? { localId: requireTransitionInput(request).localId } : {}) });
             } });
         const permissionGuidanceHttp = task.name === PERMISSION_REDIRECT_DELIVERY_CASE || task.name.startsWith(NATIVE_PERMISSION_REDIRECT_CASE)
             ? await createExternalActionAccountHttpBoundary({ serverUrl: 'https://server-1',
@@ -4435,25 +4440,26 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     metadata: { ...sessionState.session.metadata, flavor: 'muse' } });
                 serverTurnMessages = [];
                 runSessionAgentTransitionSpy.mockImplementationOnce(async ({ request }) => {
+                    const input = requireTransitionInput(request);
                     if (target === 'claude') {
                         // The owner admits input before starting the target. A
                         // target_start_failed result therefore retains it in
                         // the server queue while displaying the typed refusal.
-                        serverPendingRows.set(request.input.localId, pendingWireRow({
-                            id: `pending-${request.input.localId}`, localId: request.input.localId,
+                        serverPendingRows.set(input.localId, pendingWireRow({
+                            id: `pending-${input.localId}`, localId: input.localId,
                             createdAt: 1, updatedAt: 1, source: 'server_pending', messageRole: 'user',
                             pendingDeliveryStatus: 'server_queued', pendingRequestedAction: { v: 1, kind: 'enqueue' },
-                            pendingOutboxScope: TEST_SERVER_ACCOUNT_SCOPE, text: request.input.text,
-                            rawRecord: RawRecordSchema.parse({ role: 'user', content: { type: 'text', text: request.input.text }, meta: request.input.meta }),
+                            pendingOutboxScope: TEST_SERVER_ACCOUNT_SCOPE, text: input.text,
+                            rawRecord: RawRecordSchema.parse({ role: 'user', content: { type: 'text', text: input.text }, meta: input.meta }),
                         }));
                         serverPendingVersion += 1;
-                        return { type: 'partially_applied', localId: request.input.localId,
+                        return { type: 'partially_applied', localId: input.localId,
                             applied: 'current_view_committed', code: 'target_start_failed', errorDetail };
                     }
                     serverTurnMessages = [
-                        SessionMessageV1Schema.parse({ id: 'pi-user', seq: 1, localId: request.input.localId,
+                        SessionMessageV1Schema.parse({ id: 'pi-user', seq: 1, localId: input.localId,
                             createdAt: 1, updatedAt: 1, content: { t: 'plain', v: { role: 'user',
-                                content: { type: 'text', text: request.input.text }, meta: request.input.meta } } }),
+                                content: { type: 'text', text: input.text }, meta: input.meta } } }),
                         SessionMessageV1Schema.parse({ id: 'pi-reply', seq: 2, localId: null, createdAt: 2, updatedAt: 2,
                             content: { t: 'plain', v: { role: 'agent', content: { type: 'output', data: {
                                 type: 'assistant', uuid: 'pi-turn', message: { role: 'assistant', content: [{ type: 'text', text: reply }] },
@@ -4461,7 +4467,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     ];
                     sessionState.session = createSessionFixture({ ...sessionState.session, seq: 2,
                         metadata: { ...sessionState.session.metadata, flavor: request.selection.agentId } });
-                    return { type: 'accepted', localId: request.input.localId };
+                    return { type: 'accepted', localId: input.localId };
                 });
                 const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
                 try {
@@ -4520,7 +4526,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                     await act(async () => { await Promise.all([...pendingFireAndForget]); });
                     expect(runSessionAgentTransitionSpy).toHaveBeenCalledTimes(target === 'claude' ? 1 : 2);
                     expect(runSessionAgentTransitionSpy.mock.calls.at(-1)?.[0].request.selection.agentId).toBe(target);
-                    expect(runSessionAgentTransitionSpy.mock.calls.at(-1)?.[0].request.input.text).toBe(`Continue through ${target}`);
+                    expect(runSessionAgentTransitionSpy.mock.calls.at(-1)?.[0].request.input?.text).toBe(`Continue through ${target}`);
                     const { t } = await import('@/text');
                     expect(screen.getTextContent()).not.toContain(t('session.agentContinuation.transition.unknown'));
                     if (target === 'claude') {
@@ -4531,7 +4537,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                         expect(readSessionShellDraftTextForTest('s1') ?? '').toBe('');
                         expect(serverPendingRows.size).toBe(1);
                         expect([...serverPendingRows.values()][0]).toMatchObject({
-                            localId: runSessionAgentTransitionSpy.mock.calls.at(-1)?.[0].request.input.localId,
+                            localId: runSessionAgentTransitionSpy.mock.calls.at(-1)?.[0].request.input?.localId,
                             content: { t: 'plain', v: { content: { type: 'text', text: 'Continue through claude' } } },
                         });
                         expect(serverTurnMessages).toEqual([]);
@@ -4562,7 +4568,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             const errorDetail = { kind: 'launch_error' as const, code: 'agent_signed_out', message: 'Sign in',
                 failureCause: { requestId: 'typed-launch', phase: 'authentication' as const, failureReason: 'authentication_required' as const } };
             runSessionAgentTransitionSpy.mockImplementationOnce(async ({ request }) => ({
-                type: 'partially_applied', localId: request.input.localId, applied: 'current_view_committed',
+                type: 'partially_applied', localId: requireTransitionInput(request).localId, applied: 'current_view_committed',
                 code: 'target_start_failed', errorDetail,
             }));
             const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
@@ -4593,10 +4599,11 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             runSessionAgentTransitionSpy.mockImplementationOnce(async ({ request }) => {
                 // This is the daemon/Home network boundary. The composed core-e2e
                 // journey separately proves real cutover, admission and provider execution.
+                const input = requireTransitionInput(request);
                 serverTurnMessages = [
-                    SessionMessageV1Schema.parse({ id: 'continued-user', seq: 1, localId: request.input.localId,
+                    SessionMessageV1Schema.parse({ id: 'continued-user', seq: 1, localId: input.localId,
                         createdAt: 1, updatedAt: 1, content: { t: 'plain', v: {
-                            role: 'user', content: { type: 'text', text: request.input.text }, meta: request.input.meta,
+                            role: 'user', content: { type: 'text', text: input.text }, meta: input.meta,
                         } } }),
                     SessionMessageV1Schema.parse({ id: 'continued-assistant', seq: 2, localId: null,
                         createdAt: 2, updatedAt: 2, content: { t: 'plain', v: { role: 'agent', content: {
@@ -4607,7 +4614,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
                 ];
                 sessionState.session = createSessionFixture({ ...sessionState.session, active: true, seq: 2,
                     metadata: { ...sessionState.session.metadata, flavor: request.selection.agentId } });
-                return { type: 'accepted', localId: request.input.localId };
+                return { type: 'accepted', localId: input.localId };
             });
             const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
             try {
@@ -4640,7 +4647,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         it.each(['', ' \n\t '])('continues with a default prompt from a blank composer (%j)', async (text) => {
             armSecondAgent();
             runSessionAgentTransitionSpy.mockImplementationOnce(async ({ request }) => ({
-                type: 'outcome_unknown', localId: request.input.localId,
+                type: 'outcome_unknown', localId: requireTransitionInput(request).localId,
             }));
             const { t } = await import('@/text');
             const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
@@ -4746,8 +4753,9 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             armSecondAgent();
             let retainedBeforeDispatch: unknown;
             runSessionAgentTransitionSpy.mockImplementationOnce(async ({ request }) => {
+                const input = requireTransitionInput(request);
                 retainedBeforeDispatch = readSessionDraftValue(TEST_SERVER_ACCOUNT_SCOPE, 's1', 'routing.agentContinuation')?.submission;
-                return { type: 'accepted', localId: request.input.localId };
+                return { type: 'accepted', localId: input.localId };
             });
 
             let tree: renderer.ReactTestRenderer | undefined;
@@ -4791,7 +4799,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         async function sendArmedAndReadBanner(result: unknown, pendingBeforeResult = false) {
             armSecondAgent();
             runSessionAgentTransitionSpy.mockImplementationOnce(async ({ request }) => {
-                if (pendingBeforeResult) syncPendingRowForLocalId(request.input.localId);
+                if (pendingBeforeResult) syncPendingRowForLocalId(requireTransitionInput(request).localId);
                 return result as any;
             });
             const screen = await renderScreen(<AppPaneProvider>

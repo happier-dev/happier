@@ -154,7 +154,7 @@ type Handlers = Readonly<{
  * the machine popover's `renderContent({ requestClose, maxHeight })` does on
  * every measured-placement pass while the popover is open.
  */
-function buildParams(fixture: Fixture, handlers: Handlers): BuildMachineSelectionListModelParams {
+function buildParams(fixture: Fixture, handlers: Handlers) {
     return {
         groups: fixture.groups,
         selectedMachine: fixture.machines[0]!,
@@ -172,7 +172,7 @@ function buildParams(fixture: Fixture, handlers: Handlers): BuildMachineSelectio
         autoDetectCliGlyphs: true,
         favoriteGroupPlacement: 'afterRecent',
         testIdPrefix: 'new-session-machine',
-    };
+    } satisfies BuildMachineSelectionListModelParams;
 }
 
 function makeHandlers(): Handlers {
@@ -260,7 +260,7 @@ describe('useMachineSelectionListModel', () => {
                 serverId: 'server-a', accountId: 'account-a', serverName: 'Server A', status: 'idle' as const,
                 projectionReady: true, pools: [{ pool: { id: 'pool-a', name: 'Development', description: null,
                     revision: 1, createdAt: 1, updatedAt: 1,
-                    members: [{ machineId: 'own-a', enabled: true, priorityTier: 0 }] },
+                    members: [{ machineId: 'own-a', enabled: true, priorityTier: 0, state: 'unknown' as const }] },
                     availability: { state: 'known' as const, connectedCount: 0, enabledCount: 1 } }],
             }] }));
         const ids = rendered.getCurrent().rootStep.sections.map((section) => section.id);
@@ -582,7 +582,7 @@ describe('useMachineSelectionListModel', () => {
             .find(option => option.id === named!.id || option.id.endsWith(`::${named!.id}`))!.label;
         const neverNamed = { ...other!, id: 'machine-never-named', metadata: null };
         groups = fixture.groups.map(group => ({ ...group, machines: [...group.machines.map(machine => machine.id === named!.id
-            ? { ...machine, metadata: null } : machine), neverNamed] }));
+            ? { ...machine, metadata: null } : machine), createScopedMachine(neverNamed)] }));
         await act(async () => { await rendered.rerender(); });
         const options = rendered.getCurrent().rootStep.sections.flatMap(section => section.kind === 'static' ? section.options : []);
         const find = (id: string) => options.find(option => option.id === id || option.id.endsWith(`::${id}`));

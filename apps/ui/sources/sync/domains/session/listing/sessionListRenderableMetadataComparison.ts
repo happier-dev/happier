@@ -1,4 +1,4 @@
-import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionLifecycleStateReasonSchema, type SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { buildExternalSessionAttentionV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import { readExternalSessionAttention } from '@/sync/domains/session/external/readExternalSessionAttention';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
@@ -373,7 +373,8 @@ export function readSessionListRenderableMetadataComparison(
         sessionTurnProgressV1: metadata.sessionTurnProgressV1 === undefined
             ? undefined : SessionTurnProgressV1Schema.safeParse(metadata.sessionTurnProgressV1).data,
         sessionUsageLimitRecoveryV1: readSessionUsageLimitRecoveryFromMetadata(metadata),
-        lifecycleStateReason: metadata.lifecycleStateReason,
+        lifecycleStateReason: metadata.lifecycleStateReason === undefined
+            ? undefined : SessionLifecycleStateReasonSchema.safeParse(metadata.lifecycleStateReason).data,
         lifecycleState: typeof metadata.lifecycleState === 'string' ? metadata.lifecycleState : undefined,
         projectId: typeof metadata.projectId === 'string' || metadata.projectId === null ? metadata.projectId : undefined,
         workspaceId: typeof metadata.workspaceId === 'string' || metadata.workspaceId === null ? metadata.workspaceId : undefined,

@@ -52,7 +52,7 @@ it('projects a rate-limited report as Waiting only while its known reset is in t
     const session = createSessionListRenderableSessionFixture({
         active: true, activeAt: fixtureNow, latestTurnStatus: 'failed', latestTurnStatusObservedAt: fixtureNow,
         lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit',
-            source: 'usage_limit', occurredAt: fixtureNow, usageLimit: { v: 1, resetAtMs } },
+            source: 'usage_limit', occurredAt: fixtureNow, usageLimit: { v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'unknown', recoverability: 'wait' } },
     });
     const projectAt = (now: number) => projectWork(input({ reportSessions: [
         report({ sessionId: 'child', managerSessionId: 'lead', statusFacts: readSessionWorkStatusFacts(session, now) }),

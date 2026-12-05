@@ -428,7 +428,7 @@ await import('./SessionHeaderActionMenu');
 /** Rows exist only on an open menu: open the ⋯ the way its trigger does, then read them. */
 async function renderOpenMenu(...args: Parameters<typeof renderScreen>) {
   const screen = await renderScreen(...args);
-  const menus = screen.root.findAll((node) => node.type === 'DropdownMenu');
+  const menus = screen.root.findAll((node) => Object.is(node.type, 'DropdownMenu'));
   if (menus.length > 0) await act(async () => { menus[0]!.props.onOpenChange(true); });
   return screen;
 }

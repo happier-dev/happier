@@ -56,7 +56,7 @@ async function restoreTeamModelContext(sessionUsePolicy: 'personal_allowed' | 't
         supportsFreeform: false, runtimeDescriptorV1Accepted: true, source: 'dynamic' } });
     const { serverId } = await account.restore({ accountId: 'account-b',
         machines: [createMachineFixture({ id: 'machine-a', activeAt: Date.now() })], features: createRootLayoutFeaturesResponse({ features: {
-        providers: { enabled: true }, teams: { enabled: true, credentialResources: { enabled: true } },
+        providers: { enabled: true, externalApi: { enabled: false } }, teams: { enabled: true, credentialResources: { enabled: true } },
     } }), httpAnswers: {
         [ACP_CATALOG_ROWS_ROUTE_V1]: { body: { status: 'present', revision: 1,
             content: { t: 'plain', v: { v: 1, definitions: [] } } } },
@@ -171,6 +171,7 @@ it.each(['native', 'team_resource'] as const)('keeps a %s model when reselected 
             detail = option?.renderDetailContent?.({ onRequestClose: () => {} });
             expect(React.isValidElement(detail)).toBe(true);
         });
+        if (!React.isValidElement(detail)) throw new Error("Expected the model picker details element");
         return renderScreen(detail);
     };
     const picker = await openDetail(screen);

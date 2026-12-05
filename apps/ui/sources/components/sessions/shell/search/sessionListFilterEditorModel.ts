@@ -512,7 +512,7 @@ function replaceSetCondition(
     values: readonly (QualifiedAudienceSelection | QualifiedTagAddress)[],
 ): SessionListViewFilters {
     const field = sessionWorkFilterFields.find(candidate => candidate.id === fieldId)!;
-    return { ...field.conditions!.replace(filters, { fieldId, operator, values: [...values] }), searchQuery: filters.searchQuery };
+    return { ...field.conditions!.replace(filters, { operator, values: [...values] }), searchQuery: filters.searchQuery };
 }
 
 export function reduceSessionListFilterEditorSelection(

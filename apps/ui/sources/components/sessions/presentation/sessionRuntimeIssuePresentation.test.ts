@@ -112,6 +112,10 @@ describe('model recovery', () => {
         const distinct = presentSessionRuntimeIssue(issue({ failureCause: { code: 'native_cause', phase: 'turn' } }));
         expect(distinct.technicalLines).toContainEqual(expect.objectContaining({ value: 'native_cause' }));
     });
+    it('presents a numeric provider error code as technical text', () => {
+        const presented = presentSessionRuntimeIssue(issue({ failureCause: { phase: 'turn', providerErrorCode: 429 } }));
+        expect(presented.technicalLines).toContainEqual(expect.objectContaining({ key: 'provider-code', value: '429' }));
+    });
     it('offers the same model recovery for startup reconciliation', () => {
         expect(presentSessionRuntimeIssue(issue({ code: 'agent_startup_model_reconciliation_failed',
             failureCause: { phase: 'client_start', failureReason: 'model_selection_required' } })).recoveryAction).toBe('choose_model');

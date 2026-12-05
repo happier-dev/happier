@@ -175,7 +175,7 @@ describe('observed session handoff progress presentation', () => {
         presentation.showResult(result);
         const shown = modalShowMock.mock.calls.at(-1)?.[0] as { component: ProgressModalComponent; props: Record<string, unknown> };
         const update = modalUpdateMock.mock.calls.at(-1)?.[1] as Record<string, unknown>;
-        const setChrome = vi.fn();
+        const setChrome = vi.fn<(chrome: import('@/modal').CustomModalChromeConfig | null) => void>();
         const screen = await renderScreen(React.createElement(shown.component, {
             ...shown.props, ...update, onClose: () => {}, setChrome,
         }));
@@ -184,7 +184,8 @@ describe('observed session handoff progress presentation', () => {
         expect(screen.findByTestId('session-handoff-progress-status')?.props.accessibilityLabel)
             .toContain('sessionHandoff.progress.completedMessage');
         if (kind !== 'none') expect(screen.findByTestId('session-handoff-workspace-outcome')).toBeTruthy();
-        const chrome = setChrome.mock.calls.at(-1)?.[0] as { footer: React.ReactNode };
+        const chrome = setChrome.mock.calls.at(-1)?.[0];
+        if (!chrome || !React.isValidElement(chrome.footer)) throw new Error("Expected a handoff footer element");
         const footer = await renderScreen(chrome.footer);
         expect(footer.findByTestId('action-operation-done')).toBeTruthy();
         presentation.close();

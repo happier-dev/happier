@@ -83,8 +83,10 @@ type Phase =
   | Readonly<{ kind: 'applied'; count: number }>;
 
 function readFailureAppliedPaths(failure: ActionExecuteFailure): readonly string[] {
-  return Array.isArray(failure.details?.appliedPaths)
-    ? failure.details.appliedPaths.filter((path): path is string => typeof path === 'string')
+  const { details } = failure;
+  const paths = details && typeof details === 'object' && 'appliedPaths' in details ? details.appliedPaths : undefined;
+  return Array.isArray(paths)
+    ? paths.filter((path: unknown): path is string => typeof path === 'string')
     : [];
 }
 

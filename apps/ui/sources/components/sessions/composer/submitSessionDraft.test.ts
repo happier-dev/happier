@@ -159,7 +159,7 @@ describe('submitSessionDraft', () => {
             machineListByServerId: { ...storage.getState().machineListByServerId, [serverId]: [machine] } });
         const session = installSessionActionFixture({ homes, storage, serverId, session: {
             id: sessionId, active: false, pendingVersion: 2,
-            metadata: { machineId: machine.id, path: '/repo', flavor: 'claude', claudeSessionId: 'retained-session' },
+            metadata: { machineId: machine.id, path: '/repo', host: 'devbox', flavor: 'claude', claudeSessionId: 'retained-session' },
         } });
         const pending = createSessionPendingHttpBoundary(sessionId);
         homes.answer(serverId, `POST /v2/sessions/${sessionId}/pending`, { select: async (body, request) => {
@@ -577,7 +577,12 @@ describe('submitSessionDraft', () => {
             structuredInput: { sessionAttachments: [{ id: 'marked', sessionId }] } } });
         const uploads = [buildUploadedAttachment({ id: 'marked', name: 'settings.png', path: 'settings.png', sizeBytes: 2,
             mimeType: 'image/png', attachmentHandle: { v: 1, sessionId, id: 'marked' } })];
-        const message = (sent[0]!.input as { message: string }).message;
+        const envelope = sent[0];
+        if (!envelope || !("input" in envelope) || !envelope.input || typeof envelope.input !== "object"
+            || !("message" in envelope.input) || typeof envelope.input.message !== "string") {
+            throw new Error("Expected a plaintext message in the send envelope");
+        }
+        const { message } = envelope.input;
         expect(projectSessionInputReferencesV1({ text: message, references: { uploads,
             imageInputs: uploads.flatMap(upload => upload.structuredInput ? [StructuredImageInputV1Schema.parse(upload.structuredInput)] : []) } }).text)
             .toBe(`Enter should queue, not interrupt.\n\n[Image #1]\n\n${steps}`);

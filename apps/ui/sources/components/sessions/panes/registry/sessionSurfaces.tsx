@@ -126,7 +126,7 @@ function SessionSimulatorSurface(props: Readonly<{
             if (props.scopeId && pane?.dispatch) pane.dispatch({
                 type: 'setSimulatorPreviewSelection', scopeId: props.scopeId, simulatorId: selectedSimulatorId,
             });
-            runtime?.actions.selectDevice(selectedSimulatorId);
+            runtime?.actions?.selectDevice?.(selectedSimulatorId);
         },
     }), [runtime?.actions, pane?.dispatch, props.scopeId]);
     return <SessionSimulatorPreviewPane

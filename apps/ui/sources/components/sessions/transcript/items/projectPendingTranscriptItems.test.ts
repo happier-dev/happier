@@ -44,12 +44,12 @@ describe('Pending presentation: one section docked at the tail', () => {
         const second: PendingMessage = { ...blocked, id: 'retry-2', localId: 'retry-2-local', createdAt: 7, updatedAt: 8 };
         const queued: PendingMessage = { id: 'next', localId: 'next-local', createdAt: 9, updatedAt: 9, text: 'And then this',
             rawRecord: {}, source: 'server_pending' };
-        const messages: Message[] = [
+        const messages = [
             { kind: 'user-text', id: 'u1', localId: 'retry-local', createdAt: 3, seq: 1, text: 'Please continue' },
             { kind: 'agent-text', id: 'f1', localId: null, createdAt: 4, seq: 2, text: 'Usage limit reached' },
             { kind: 'user-text', id: 'u2', localId: 'retry-2-local', createdAt: 7, seq: 3, text: 'Please continue' },
             { kind: 'agent-text', id: 'f2', localId: null, createdAt: 8, seq: 4, text: 'Provider session failed' },
-        ];
+        ] satisfies Message[];
         const messagesById = Object.fromEntries(messages.map((message) => [message.id, message]));
         const items = projectPendingTranscriptItems({
             items: messages.map((message) => ({ kind: 'message' as const, id: `msg:${message.id}`, messageId: message.id, createdAt: message.createdAt, seq: message.seq })),
