@@ -312,13 +312,13 @@ function ProviderConnectionDraft(props: ProviderConnectionAuthoringScreenProps) 
             recordFingerprint: selected.fingerprint,
             materialStatus: selected.entry?.materialStatus ?? null,
         };
-        if (selected.status !== 'ready' || !selected.secret) {
+        if (selected.status !== 'ready' || !selected.entry) {
             return { ...identity, status: 'missing' as const };
         }
         return {
             ...identity,
             status: 'present' as const,
-            name: selected.secret.name,
+            name: selected.entry.name,
         };
     }, [draftRequiresApiKey, effectiveSecretId, savedSecretCatalog.resolveReference]);
     // Unsaved work is the draft itself. The target machine is a persisted

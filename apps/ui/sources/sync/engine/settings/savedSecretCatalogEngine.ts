@@ -211,14 +211,9 @@ export function observeSavedSecretCatalog(scope: ServerAccountScope, options?: R
     };
 }
 
-/** Initial material consumers join the existing producer; metadata-only reads need an upgrade. */
-export async function awaitSavedSecretCatalogMaterial(scope: ServerAccountScope): Promise<void> {
-    const upgrade = !materialDemand.has(targetFor(scope).key)
-        && getSavedSecretCatalogSnapshot(scope)?.includesMaterial === false;
-    const releaseMaterial = retainDemand(materialDemand, scope);
-    try {
-        await (upgrade ? loader.invalidate(targetFor(scope)) : loader.refresh(targetFor(scope)));
-    } finally { releaseMaterial(); }
+/** Join the catalog producer without requesting resource bodies. */
+export async function awaitSavedSecretCatalogMetadata(scope: ServerAccountScope): Promise<void> {
+    await loader.refresh(targetFor(scope));
 }
 
 export async function refreshSavedSecretCatalog(scope: ServerAccountScope, options?: Readonly<{ includeMaterial?: boolean }>): Promise<void> {

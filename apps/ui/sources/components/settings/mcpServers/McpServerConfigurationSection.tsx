@@ -17,7 +17,7 @@ import { StringListField } from '@/components/ui/forms/StringListField';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
-import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
+import type { SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
 
@@ -41,7 +41,7 @@ export const McpServerConfigurationSection = React.memo(function McpServerConfig
     draftServer: McpServerCatalogEntryV1;
     /** The last reviewed/acknowledged server, separate from the controlled local draft. */
     committedServer?: McpServerCatalogEntryV1 | null;
-    secrets: SavedSecret[];
+    secrets: readonly SavedSecretName[];
     scope?: AccountSettingsScope | null;
     /**
      * `create` adds the transport choice; a saved server's transport is a fact of its header. `machine` edits the

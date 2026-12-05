@@ -8,7 +8,7 @@ import { reachPlaceKeyV1 } from '@happier-dev/protocol/reach/reachPlaceV1';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Modal } from '@/modal';
-import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
+import type { SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { McpMachineDifferenceEditorModal } from './McpMachineDifferenceEditorModal';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -58,7 +58,7 @@ export const McpServerMachineDifferences = React.memo(
       machineName: (machineId: string) => string;
       /** The Account's machines a difference can name. */
       machines: readonly Readonly<{ machineId: string; name: string }>[];
-      secrets: SavedSecret[];
+      secrets: readonly SavedSecretName[];
       scope: AccountSettingsScope | null | undefined;
       onChangeServer: (
         updater: (current: McpServerCatalogEntryV1) => McpServerCatalogEntryV1,

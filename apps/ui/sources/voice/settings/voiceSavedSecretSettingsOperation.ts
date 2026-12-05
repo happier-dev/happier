@@ -35,13 +35,13 @@ export async function invokeVoiceSavedSecretSettingsOperation(
     const sourceMutation = { contribution, credentialSlotId: input.credentialSlotId,
         expectedSettingsVersion: input.expectedSettingsVersion, selection: { kind: 'savedSecret' as const } };
     let settings = await context.readSettings();
-    const resolve = (id: string) => resolveSavedSecretReference(scope, settings.secrets, id);
+    const resolve = (id: string) => resolveSavedSecretReference(scope, settings.secrets, id, { includeMaterial: false });
     const resolveExactId = () => resolveExactAccountVoiceCredentialSecretId({ settings, contribution,
         credentialSlotId: input.credentialSlotId, machineId: input.machineId });
     const retainedId = resolveExactId();
     const neededIds = input.operation === 'bind' ? [retainedId, input.secretId] : [retainedId];
     if (neededIds.some(id => id && resolve(id).status !== 'ready')) {
-        await refreshSavedSecretCatalog(scope);
+        await refreshSavedSecretCatalog(scope, { includeMaterial: false });
         settings = await context.readSettings();
     }
     const exactId = resolveExactId();

@@ -18,7 +18,9 @@ import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/acc
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { sync } from '@/sync/sync';
 import { getConnectedAccountCatalogValue } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
-import { awaitSavedSecretCatalogMaterial, refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
+import { awaitSavedSecretCatalogMetadata } from '@/sync/engine/settings/savedSecretCatalogEngine';
+import { readSavedSecretReferenceInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { refreshConnectedAccountCatalog } from '@/sync/engine/settings/connectedAccountCatalogEngine';
 import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 import {
@@ -119,7 +121,6 @@ type AccountCredentialAuthority = Readonly<{
   settingsScope: ReturnType<typeof storage.getState>['settingsScope'];
   providerEnvelope: unknown;
   binding: ReturnType<typeof storage.getState>['settings']['voiceSettingsV1']['credentialBindings'][number] | null;
-  secret: ReturnType<typeof storage.getState>['settings']['secrets'][number] | null;
   savedSecret: SavedSecretReferenceResolution | null;
   source: ReturnType<typeof resolveAccountVoiceCredentialSourceSelection>;
 }>;
@@ -172,7 +173,7 @@ export async function awaitAccountVoiceCredentialResolution(input: Readonly<{
   try {
     await race.race(Promise.all([
       refreshConnectedAccountCatalog(scope, 'purposes'),
-      awaitSavedSecretCatalogMaterial(scope),
+      awaitSavedSecretCatalogMetadata(scope),
     ]));
   } catch {
     if (input.signal.aborted) throw operationError('voice_account_operation_cancelled');
@@ -209,7 +210,7 @@ function captureAccountCredentialAuthority(
     machineId,
   });
   const savedSecret = reference
-    ? resolveSavedSecretReference(state.settingsScope, state.settings.secrets, reference.secretId)
+    ? resolveSavedSecretReference(state.settingsScope, state.settings.secrets, reference.secretId, { includeMaterial: false })
     : null;
   return {
     settingsScope: state.settingsScope,
@@ -219,11 +220,7 @@ function captureAccountCredentialAuthority(
         && candidate.contribution.localId === contribution.localId
         && candidate.credentialSlotId === credentialSlotId,
     ) ?? null,
-    secret: savedSecret?.status === 'ready' ? savedSecret.secret : null,
-    // Local Settings hydration may reseal identical plaintext with a fresh
-    // nonce. The SavedSecret owner advances revision on edits; ciphertext is
-    // captured material, not an authority identity.
-    savedSecret: savedSecret ? { ...savedSecret, secret: null } : null,
+    savedSecret,
     source,
   };
 }
@@ -490,7 +487,7 @@ export function createAccountVoiceOperationService(input: Readonly<{
       }
       return authorization;
     }
-    if (accountAuthority.source.selection.kind !== 'savedSecret' || !accountAuthority.secret) {
+    if (accountAuthority.source.selection.kind !== 'savedSecret' || accountAuthority.savedSecret?.status !== 'ready') {
       throw operationError('credential_unavailable');
     }
     return authorization;
@@ -575,28 +572,36 @@ export function createAccountVoiceOperationService(input: Readonly<{
           if (!response) throw operationError('credential_unavailable');
           return response;
         } else {
-          const capturedSecret = accountAuthority.secret;
-          if (accountAuthority.source.selection.kind !== 'savedSecret' || !capturedSecret) {
+          const { savedSecret, settingsScope } = accountAuthority;
+          if (!savedSecret || savedSecret.status !== 'ready' || !settingsScope) {
             throw operationError('voice_account_operation_unauthorized');
-          }
-          // A new Provider request is an authorization observation boundary
-          // for a shared secret (plan 10.08 §5.8, SECRET-05): AccountChange is
-          // only a hint, so the canonical catalog owner re-reads the Home's
-          // authorized answer before the value leaves this device. A revoked
-          // or rotated resource changes the captured resolution, which the
-          // authority lease below then reports as no longer current, so the
-          // request ends as a cancelled operation before any materialization.
-          if (accountAuthority.savedSecret?.kind === 'shared_resource' && accountAuthority.settingsScope) {
-            // A failed read leaves the catalog stale, which also changes the
-            // resolution: an unobservable Home never admits the value.
-            await refreshSavedSecretCatalog(accountAuthority.settingsScope).catch(() => undefined);
           }
           if (!isAuthorityCurrent(operationAuthority)) {
             throw operationError('voice_account_operation_cancelled');
           }
-          const materializeSecret = input.materializeSecret
-            ?? (() => sync.decryptSecretValue(capturedSecret.encryptedValue));
-          const sourceCredential = await materializeSecret();
+          let sourceCredential: string | null;
+          if (savedSecret.kind === 'shared_resource') {
+            if (savedSecret.revision === null) throw operationError('credential_unavailable');
+            // Home admits use of this exact revision immediately before provider dispatch.
+            const context = await captureLazyActionAccountContext(settingsScope.serverId, operationSignal.signal, undefined, settingsScope);
+            try {
+              const read = await readSavedSecretReferenceInContext(context, savedSecret.ref, operationSignal.signal, {
+                expectedRevision: savedSecret.revision,
+                requireManage: false,
+                isCurrent: () => isAuthorityCurrent(operationAuthority),
+              });
+              if (!read.ok) throw operationError('voice_account_operation_cancelled');
+              sourceCredential = read.value;
+            } finally {
+              context.dispose();
+            }
+          } else {
+            const materializeSecret = input.materializeSecret ?? (() => {
+              const secret = resolveSavedSecretReference(settingsScope, storage.getState().settings.secrets, savedSecret.ref).secret;
+              return secret ? sync.decryptSecretValue(secret.encryptedValue) : null;
+            });
+            sourceCredential = await materializeSecret();
+          }
           if (!sourceCredential) throw operationError('credential_unavailable');
           credentialHeaders = Object.freeze({
             [operation.request.credential.name]: operation.request.credential.format === 'bearer'

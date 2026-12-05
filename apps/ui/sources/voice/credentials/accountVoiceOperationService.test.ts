@@ -167,7 +167,7 @@ let accountScope = { serverId: 'server-1', accountId: 'account-1' };
 // catalog engine, snapshot store and resolver below it stay real.
 const catalogBoundary = {
   readMetadata: vi.fn(async () => Response.json({ resources: [] })),
-  readMaterials: vi.fn(async () => Response.json({ resources: [] })),
+  readMaterials: vi.fn(async (_query?: URLSearchParams) => Response.json({ resources: [] })),
 };
 let accountRowBoundary: ((path: string, init?: RequestInit) => Response | null) | null = null;
 
@@ -499,7 +499,7 @@ describe('account Voice operation service', () => {
             value: credentialFixture.settings.connectedPurposes ?? { v: 1, bindings: [] } } },
         });
         if (path === '/v1/account/saved-secrets/resources') return catalogBoundary.readMetadata();
-        if (path === '/v1/account/saved-secrets/resources/materials') return catalogBoundary.readMaterials();
+        if (path === '/v1/account/saved-secrets/resources/materials') return catalogBoundary.readMaterials(new URL(String(url)).searchParams);
         return Response.json({}, { status: 404 });
       },
     });
@@ -678,13 +678,13 @@ describe('account Voice operation service', () => {
     expect(lease.isCurrent()).toBe(false);
   });
 
-  it.each(['ready', 'absent', 'failed'] as const)('awaits the first Saved Secret material resolution before credential admission (%s)', async outcome => {
+  it.each(['ready', 'absent', 'failed'] as const)('awaits the first Saved Secret metadata resolution before credential admission (%s)', async outcome => {
     const ref = 'happier:shared-secret:v1:first-call';
     accountFixture.state = { ...accountFixture.state, settings: { ...createSettings(ref, 1), secrets: [] } };
     const readStarted = createDeferred<void>();
     const read = createDeferred<Response>();
-    catalogBoundary.readMaterials.mockImplementationOnce(() => { readStarted.resolve(); return read.promise; });
-    const catalogRead = refreshSavedSecretCatalog(accountScope).catch(() => undefined);
+    catalogBoundary.readMetadata.mockImplementationOnce(() => { readStarted.resolve(); return read.promise; });
+    const catalogRead = refreshSavedSecretCatalog(accountScope, { includeMaterial: false }).catch(() => undefined);
     await readStarted.promise;
     expect(resolveSavedSecretReference(accountScope, [], ref).status).toBe('temporarily_unavailable');
     const service = createAccountVoiceOperationService({ providerId: 'happier.voice.openai/realtime-openai',
@@ -697,18 +697,14 @@ describe('account Voice operation service', () => {
     const entry = { ref, source: 'shared_resource', relationship: 'owner', name: 'Voice', kind: 'apiKey',
       encryptionMode: 'plain', owner: null, accessSources: [{ kind: 'account' }], audience: null, ownerAccountId: null,
       revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } };
-    read.resolve(outcome === 'failed' ? Response.json({}, { status: 503 }) : Response.json(SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: outcome === 'absent' ? [] : [{
-      resourceId: 'first-call', encryptionMode: 'plain', entry,
-      storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'first-call', mode: 'plain',
-        content: { v: 1, name: 'Voice', kind: 'apiKey', value: 'fixture-key' } }),
-      recipientEnvelope: null,
-    }] })));
+    read.resolve(outcome === 'failed' ? Response.json({}, { status: 503 }) : Response.json({ resources: outcome === 'absent' ? [] : [entry] }));
     const result = await admission;
     await catalogRead;
     if (outcome === 'ready') expect(result).toEqual({ ok: true });
     else expect(result).toMatchObject({ ok: false, error: { code: outcome === 'absent' ? 'credential_unavailable' : 'service_temporarily_unavailable' } });
     expect(pendingBeforeRead).toBe(true);
-    expect(catalogBoundary.readMaterials).toHaveBeenCalledTimes(1);
+    expect(catalogBoundary.readMetadata).toHaveBeenCalledTimes(1);
+    expect(catalogBoundary.readMaterials).toHaveBeenCalledTimes(0);
   });
 
   it('uses a shared-only catalog ref and fails closed once that scoped material is stale', async () => {
@@ -773,6 +769,37 @@ describe('account Voice operation service', () => {
     await expect(service.inspectAvailability()).rejects.toMatchObject({ code: 'voice_account_operation_cancelled' });
   });
 
+  it('inspects Saved Secret metadata and requests material only for the selected revision at use', async () => {
+    const resourceId = 'resource-voice-exact';
+    const ref = `happier:shared-secret:v1:${resourceId}`;
+    const entry = {
+      ref, source: 'shared_resource', relationship: 'owner', name: 'Voice key', kind: 'apiKey',
+      encryptionMode: 'plain', owner: null, accessSources: [{ kind: 'account' }], audience: null, ownerAccountId: null,
+      revision: 3, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+    };
+    catalogBoundary.readMetadata.mockImplementation(async () => Response.json({ resources: [entry] }));
+    catalogBoundary.readMaterials.mockImplementation(async () => Response.json(SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
+      resourceId, encryptionMode: 'plain', entry, recipientEnvelope: null,
+      storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
+        content: { v: 1, name: 'Voice key', kind: 'apiKey', value: 'exact-fixture-value' } }),
+    }] })));
+    accountFixture.state = { ...accountFixture.state, settings: { ...createSettings(ref, 3), secrets: [] } };
+    const fetch = vi.fn(async (_url: Parameters<typeof globalThis.fetch>[0], _init?: RequestInit) => new Response('{}', {
+      status: 200, headers: { 'content-type': 'application/json' },
+    }));
+    const service = createAccountVoiceOperationService({
+      providerId: 'happier.voice.openai/realtime-openai', recipientContract,
+      signal: new AbortController().signal, isCurrent: () => true, fetch,
+    });
+
+    await expect(service.inspectAvailability()).resolves.toBeUndefined();
+    expect(catalogBoundary.readMaterials).toHaveBeenCalledTimes(0);
+    await requestClientAuth(service);
+    expect(catalogBoundary.readMaterials.mock.calls.map(([query]) => [query?.get('resourceId'), query?.get('expectedRevision')]))
+      .toEqual([[resourceId, '3']]);
+    expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get('authorization')).toBe('Bearer exact-fixture-value');
+  });
+
   it('re-reads the Home before a new request spends a shared secret whose revocation hint was missed', async () => {
     const ref = 'happier:shared-secret:v1:resource-voice-revoked';
     const scope = accountScope;
@@ -824,7 +851,8 @@ describe('account Voice operation service', () => {
     // The re-read withdrew the captured authority, which the service reports
     // as a cancelled operation, exactly as for any authority change.
     await expect(requestClientAuth(service)).rejects.toMatchObject({ code: 'voice_account_operation_cancelled' });
-    expect(resolveSavedSecretReference(scope, [], ref).status).toBe('access_removed');
+    expect(catalogBoundary.readMaterials.mock.calls.map(([query]) => [query?.get('resourceId'), query?.get('expectedRevision')]))
+      .toEqual([['resource-voice-revoked', '3']]);
     // The revoked value never reached the Provider.
     expect(fetch).not.toHaveBeenCalled();
   });

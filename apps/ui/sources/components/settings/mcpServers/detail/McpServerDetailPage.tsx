@@ -6,7 +6,7 @@ import { CapabilityDetailHeader } from '@/components/capabilities/detail/Capabil
 import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { PageLeaveActions } from '@/components/ui/layout/PageLeaveActions';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
+import type { SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -47,7 +47,7 @@ export const McpServerDetailPage = React.memo(function McpServerDetailPage(
     draftServer: McpServerCatalogEntryV1;
     configurationBaseServer?: McpServerCatalogEntryV1 | null;
     catalogRevision: number | 'absent' | null;
-    secrets: SavedSecret[];
+    secrets: readonly SavedSecretName[];
     secretAvailability: McpSavedSecretAvailability;
     scope: AccountSettingsScope | null | undefined;
     /** A Configuration value was committed (blur, a type or secret chosen): save it now. */

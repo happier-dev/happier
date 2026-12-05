@@ -8,7 +8,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
+import type { SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
 
@@ -25,7 +25,7 @@ export function McpPasteServer(
   props: Readonly<{
     server: McpPasteServerModel;
     answers: McpPasteAnswers;
-    secrets: SavedSecret[];
+    secrets: readonly SavedSecretName[];
     scope: AccountSettingsScope | null;
     canFlip: boolean;
     /** The caller already names the server above this editor (a Found row), so its own head would repeat it. */

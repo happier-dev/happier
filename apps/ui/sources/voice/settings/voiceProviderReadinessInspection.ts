@@ -210,7 +210,7 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
     const connectedPurposes = inspectedConnectedPurposes === undefined
         ? purposeSnapshot.status === 'ready' && !purposeSnapshot.stale ? purposeSnapshot.value : null
         : inspectedConnectedPurposes;
-    const resolveSavedSecret = (ref: string) => resolveSavedSecretReference(scope, settings.secrets, ref);
+    const resolveSavedSecret = (ref: string) => resolveSavedSecretReference(scope, settings.secrets, ref, { includeMaterial: false });
     const rawTargets = dictation?.source !== 'hosted' && (purpose === 'dictation' || localSelected)
         ? projectVoiceRawSpeechReadinessTargets(settings, registry, machine.machineId, purpose, connectedPurposes) : [];
     // A selected speech credential that cannot be resolved without the connected-purpose catalog is not "ready":

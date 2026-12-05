@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
+import { useSavedSecretCatalogEntries } from '@/components/secrets/useSavedSecretCatalog';
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 
 /**
@@ -8,16 +8,13 @@ import { presentConnectSheet } from '@/components/settings/connectedServices/set
  * label. The add form and a registry's detail both read it, so a token never has two pickers.
  */
 export function useRegistryTokenPicker() {
-  const catalog = useSavedSecretCatalog();
-  const { personalSecrets, sharedEntries } = catalog.picker;
+  const entries = useSavedSecretCatalogEntries();
   const nameOf = React.useCallback(
     (secretRef: string | null): string | null =>
       secretRef === null
         ? null
-        : (personalSecrets.find((secret) => secret.id === secretRef)?.name ??
-          sharedEntries.find((entry) => entry.ref === secretRef)?.name ??
-          null),
-    [personalSecrets, sharedEntries],
+        : entries.find((entry) => entry.ref === secretRef)?.name ?? null,
+    [entries],
   );
   const pick = React.useCallback(
     (props: Readonly<{

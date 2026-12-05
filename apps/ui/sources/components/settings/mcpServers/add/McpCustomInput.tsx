@@ -10,7 +10,7 @@ import { CapabilityAddDetailAction, type CapabilityAddInputContext } from '@/com
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
 import { buildCapabilityCollectionAnatomy } from '@/components/capabilities/row/buildCapabilityCollectionAnatomy';
 import { WhereItsOnControl } from '@/components/capabilities/where/WhereItsOnControl';
-import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
+import { useSavedSecretCatalog, useSavedSecretNames } from '@/components/secrets/useSavedSecretCatalog';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -179,7 +179,7 @@ function McpCustomSections(props: Pick<Props, 'draft' | 'approval' | 'places'> &
     const state = useStore(draft.store);
     const router = useRouter();
     const secrets = useSavedSecretCatalog({ scope: draft.scope });
-    const materializedSecrets = React.useMemo(() => [...secrets.materializedSecrets], [secrets.materializedSecrets]);
+    const secretNames = useSavedSecretNames(secrets.entries);
     const projection = React.useMemo(() => projectReachOnMachines(draft.reach.rules, places.machines, undefined, places.workspaceRefs),
         [draft.reach.rules, places.machines, places.workspaceRefs]);
     const readOnly = state.busy || state.addedId !== null;
@@ -189,7 +189,7 @@ function McpCustomSections(props: Pick<Props, 'draft' | 'approval' | 'places'> &
                 onOpenApproval={() => router.pushRetainingCurrent(`/inbox/approvals/${encodeURIComponent(approval.approvalId!)}?serverId=${encodeURIComponent(draft.scope!.serverId)}`)} />
         </ItemGroup> : null}
         {state.error ? <SurfaceStateCard kind="error" size="line" title={state.error} testID="mcp.server.editor.error" /> : null}
-        <McpServerConfigurationSection draftServer={state.server} secrets={materializedSecrets}
+        <McpServerConfigurationSection draftServer={state.server} secrets={secretNames}
             scope={draft.scope} mode="create" readOnly={readOnly}
             {...(props.transports ? { transports: props.transports } : {})}
             onChangeServer={draft.changeServer} />

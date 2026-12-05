@@ -61,7 +61,7 @@ export default React.memo(function ProfilePickerScreen() {
         spawnServerId?: string;
     }>();
     const useProfiles = useSetting('useProfiles');
-    const { personalSecrets: secrets } = useSavedSecretCatalog();
+    const { personalSecrets: secrets } = useSavedSecretCatalog({ includeMaterial: true });
     const [secretBindingsByProfileId, setSecretBindingsByProfileId] = useCurrentSecretBindingsByProfileIdMutable();
     const deleteAiLaunchProfile = useDeleteAiLaunchProfile();
     const profiles = useAiLaunchProfilesForLegacyUi();

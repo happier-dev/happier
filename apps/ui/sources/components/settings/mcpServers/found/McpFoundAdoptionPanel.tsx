@@ -5,7 +5,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Text } from '@/components/ui/text/Text';
-import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
+import type { SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
 
@@ -23,7 +23,7 @@ export const McpFoundAdoptionPanel = React.memo(function McpFoundAdoptionPanel(
     testID: string;
     adoption: ReturnType<typeof useMcpFoundAdoption>;
     /** The selected Home's Saved Secrets, so a key is chosen where the server will be saved. */
-    secrets: SavedSecret[];
+    secrets: readonly SavedSecretName[];
     scope: AccountSettingsScope | null;
   }>,
 ) {

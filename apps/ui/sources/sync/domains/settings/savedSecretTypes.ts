@@ -5,6 +5,7 @@ import type { SavedSecretImportSourceV1, SavedSecretLegacyChatCredentialV1 } fro
 export const SavedSecretSchema = ProtocolSavedSecretSchema;
 
 export type SavedSecret = z.infer<typeof SavedSecretSchema>;
+export type SavedSecretName = Pick<SavedSecret, 'id' | 'name'>;
 
 /** Transient import/cleanup facts; usable resource material has its own admission. */
 export type SavedSecretVerifiedImportReference = Readonly<{

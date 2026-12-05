@@ -13,7 +13,7 @@ import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
-import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
+import type { SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
 import { Typography } from '@/constants/Typography';
@@ -58,7 +58,7 @@ export type ValueRefEditorModalProps = CustomModalInjectedProps & Readonly<{
     /** The name is declared elsewhere: shown, not edited. */
     lockKey?: boolean;
     initialValueRef: ValueRefV1;
-    secrets: SavedSecret[];
+    secrets: readonly SavedSecretName[];
     scope?: AccountSettingsScope | null;
     onSubmit: (result: Readonly<{ key: string; valueRef: ValueRefV1 }>) => boolean;
     onDelete?: (() => void) | null;

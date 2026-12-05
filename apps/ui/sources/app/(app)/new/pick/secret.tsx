@@ -76,7 +76,7 @@ export default React.memo(function SecretPickerScreen() {
         remembered.lastUsedBackendTarget,
     ]);
 
-    const savedSecretCatalog = useSavedSecretCatalog();
+    const savedSecretCatalog = useSavedSecretCatalog({ includeMaterial: true });
 
     const setSecretParamAndClose = React.useCallback((secretId: string) => {
         const roundTripFallbackTarget = resolveRouteCloseoutFallbackTarget({

@@ -5,11 +5,11 @@ import {
   type SavedSecretCatalogCorruptEntryV1,
   type SavedSecretCatalogEntryV1,
 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
-import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
-import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
+import type { SavedSecret, SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { Modal } from '@/modal';
@@ -152,7 +152,7 @@ function useSavedSecretCatalogSource(
   const catalogEnabled = Boolean(scope);
   const serverId = scope?.serverId;
   const accountId = scope?.accountId;
-  const includeMaterial = options?.includeMaterial !== false;
+  const includeMaterial = options?.includeMaterial === true;
   const demanded = options?.demanded !== false;
   React.useEffect(() => {
     if (!serverId || !accountId || !catalogEnabled || !demanded) return;
@@ -248,7 +248,7 @@ export function useSavedSecretReferenceResolver(
     catch { return false; } // Invalid selections remain unavailable through the resolution owner.
   });
   const { scope, catalogEnabled, serverId, accountId } = useSavedSecretCatalogSource({ ...options, demanded });
-  const includeMaterial = options.includeMaterial !== false;
+  const includeMaterial = options.includeMaterial === true;
   const source = catalogEnabled ? scope : null;
   const readerRef = React.useRef<Readonly<{
     key: string;
@@ -277,27 +277,24 @@ export function useSavedSecretReferenceResolver(
   return React.useSyncExternalStore(subscribe, read, read);
 }
 
+function isPrivateSavedSecretEntry(entry: SavedSecretCatalogEntryV1): boolean {
+  return entry.relationship === 'owner' &&
+    entry.audience !== null &&
+    entry.audience.accounts.length === 0 &&
+    entry.audience.teams.length === 0 &&
+    entry.audience.groups.length === 0 &&
+    entry.capabilities.rename &&
+    entry.capabilities.rotate &&
+    entry.capabilities.delete;
+}
+
 /** Private resources the active Account may use, classified once for the full catalog and narrow readers. */
 function projectPersonalSavedSecrets(
   entries: readonly SavedSecretCatalogEntryV1[],
   usableSecrets: readonly SavedSecret[],
 ): readonly SavedSecret[] {
   if (usableSecrets.length === 0) return EMPTY_MATERIALIZED_SECRETS;
-  const privateRefs = new Set(
-    entries
-      .filter(
-        (entry) =>
-          entry.relationship === 'owner' &&
-          entry.audience !== null &&
-          entry.audience.accounts.length === 0 &&
-          entry.audience.teams.length === 0 &&
-          entry.audience.groups.length === 0 &&
-          entry.capabilities.rename &&
-          entry.capabilities.rotate &&
-          entry.capabilities.delete,
-      )
-      .map((entry) => entry.ref),
-  );
+  const privateRefs = new Set(entries.filter(isPrivateSavedSecretEntry).map(entry => entry.ref));
   return usableSecrets.filter((secret) => privateRefs.has(secret.id));
 }
 
@@ -305,7 +302,7 @@ function projectPersonalSavedSecrets(
 export function useSavedSecretCatalogPersonalSecrets(
   options?: Readonly<{ scope?: AccountSettingsScope | null }>,
 ): readonly SavedSecret[] {
-  const { scope, scopeIsActive, catalogEnabled, serverId, accountId } = useSavedSecretCatalogSource(options);
+  const { scope, scopeIsActive, catalogEnabled, serverId, accountId } = useSavedSecretCatalogSource({ ...options, includeMaterial: true });
   const readShallow = useShallow(React.useCallback(
     () => catalogEnabled && scopeIsActive
       ? projectPersonalSavedSecrets(getSavedSecretCatalogSnapshot(scope)?.data ?? EMPTY_SHARED_ENTRIES,
@@ -342,6 +339,12 @@ export function useSavedSecretCatalogError<T>(
   return React.useSyncExternalStore(catalogEnabled ? subscribeSavedSecretCatalogSnapshots : subscribeNoop, read, read);
 }
 
+/** Reference editors display names from the Account catalog without opening values. */
+export function useSavedSecretNames(entries: readonly SavedSecretCatalogEntryV1[]): readonly SavedSecretName[] {
+  return React.useMemo(() => entries.flatMap(entry => entry.name === null
+    ? [] : [{ id: entry.ref, name: entry.name }]), [entries]);
+}
+
 export function useSavedSecretCatalog(
   options?: Readonly<{
     /** Sharing visibility; private owner resources do not depend on Teams. */
@@ -357,7 +360,7 @@ export function useSavedSecretCatalog(
   const { scope, scopeIsActive, catalogEnabled } =
     useSavedSecretCatalogSource(options);
   const sharedEnabled = Boolean(scope) && options?.sharedEnabled !== false;
-  const includeMaterial = options?.includeMaterial !== false;
+  const includeMaterial = options?.includeMaterial === true;
   const snapshot = React.useSyncExternalStore(
     catalogEnabled ? subscribeSavedSecretCatalogSnapshots : subscribeNoop,
     () => (catalogEnabled ? getSavedSecretCatalogSnapshot(scope) : null),
@@ -394,11 +397,11 @@ export function useSavedSecretCatalog(
         expectedRevision: entry.repair.expectedRevision,
       });
       if (!result.ok && result.reason === 'outcome_unknown') {
-        await refreshSavedSecretCatalog(scope).catch(() => undefined);
+        await refreshSavedSecretCatalog(scope, { includeMaterial }).catch(() => undefined);
       }
       return result;
     },
-    [scope, scopeIsActive, catalogEnabled],
+    [scope, scopeIsActive, catalogEnabled, includeMaterial],
   );
 
   const updateResource = React.useCallback(
@@ -431,7 +434,7 @@ export function useSavedSecretCatalog(
           result.kind === 'failed' &&
           result.failure.kind === 'outcome_unknown'
         )
-          await refreshSavedSecretCatalog(scope).catch(() => undefined);
+          await refreshSavedSecretCatalog(scope, { includeMaterial }).catch(() => undefined);
         if (result.kind === 'failed' && !isActionApprovalDeclinedErrorCode(result.failure.code))
           throw createActionExecuteFailureError(homeDomainActionFailureFromDomainFailure('secrets.update', result.failure));
         return result.kind === 'succeeded';
@@ -444,7 +447,7 @@ export function useSavedSecretCatalog(
         return false;
       }
     },
-    [scope, scopeIsActive, catalogEnabled, sharedEntries],
+    [scope, scopeIsActive, catalogEnabled, sharedEntries, includeMaterial],
   );
   const createPersonal = React.useCallback(
     async (
@@ -611,10 +614,10 @@ export function useSavedSecretCatalog(
           ].parse(value),
       });
       if (result.kind === 'failed' && result.failure.kind === 'outcome_unknown')
-        await refreshSavedSecretCatalog(scope).catch(() => undefined);
+        await refreshSavedSecretCatalog(scope, { includeMaterial }).catch(() => undefined);
       return result.kind === 'succeeded';
     },
-    [scope, scopeIsActive, catalogEnabled, sharedEntries],
+    [scope, scopeIsActive, catalogEnabled, sharedEntries, includeMaterial],
   );
   const linkVaultItems = React.useCallback(async (input: VaultInput<'secrets.link'>, signal?: AbortSignal) => {
     if (!scope || !scopeIsActive || !catalogEnabled) return { kind: 'failed' as const,
@@ -665,23 +668,18 @@ export function useSavedSecretCatalog(
     ) => {
       if (!scope || !scopeIsActive)
         return { ok: false as const, reason: 'unavailable' as const };
-      const secret = personalSecrets.find((secret) => {
-        const reference = parseSavedSecretRefV1(secret.id);
-        return (
-          reference.kind === 'shared_resource' &&
-          reference.resourceId === input.resourceId
-        );
-      });
-      // Privacy is decided once by this catalog projection. Storage conversion
-      // retains the resource Action, with its separate disclosure and review.
-      if (!secret || input.toMode !== undefined)
+      const resolution = resolveSavedSecretReference(scope, EMPTY_MATERIALIZED_SECRETS,
+        formatSharedSavedSecretRefV1(input.resourceId), { includeMaterial: false });
+      // Storage conversion retains the resource Action and its disclosure review.
+      if (resolution.status !== 'ready' || !resolution.entry || !isPrivateSavedSecretEntry(resolution.entry)
+        || input.toMode !== undefined)
         return updateSavedSecretResource({ ...input, scope });
       const result = await updatePrivateResource(scope, input);
       return result.kind === 'succeeded'
         ? { ok: true as const }
         : projectSavedSecretResourceUpdateFailure(result.failure);
     },
-    [personalSecrets, scope, scopeIsActive],
+    [scope, scopeIsActive],
   );
   const resolveReference = React.useCallback(
     (ref: string) => {

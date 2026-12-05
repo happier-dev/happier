@@ -25,7 +25,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
 import { Modal } from '@/modal';
-import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
+import type { SavedSecretName } from '@/sync/domains/settings/savedSecretTypes';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { t } from '@/text';
 
@@ -115,7 +115,7 @@ export const ValueRefRowsEditor = React.memo(function ValueRefRowsEditor(
     onChangeEntries: (next: Record<string, ValueRefV1>) => void;
     /** In-memory authoring drafts can retain valid edits before the input loses focus. Saved settings use blur. */
     commitOnChange?: boolean;
-    secrets: SavedSecret[];
+    secrets: readonly SavedSecretName[];
     scope?: AccountSettingsScope | null;
     /** The add-a-row button's label; absent when `declaredNames` fixes the rows. */
     addLabel?: string;

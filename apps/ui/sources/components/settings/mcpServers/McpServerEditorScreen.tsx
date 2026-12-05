@@ -12,7 +12,7 @@ import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { Modal } from '@/modal';
-import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
+import { useSavedSecretCatalog, useSavedSecretNames } from '@/components/secrets/useSavedSecretCatalog';
 import { t } from '@/text';
 import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert';
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
@@ -88,7 +88,7 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
         phase: 'detected' | 'reviewing'; currentServer: McpServerCatalogEntryV1 | null;
     }> | null>(null);
     const savedSecretCatalog = useSavedSecretCatalog({ scope: draftBaseRef.current?.scope ?? scope });
-    const secrets = React.useMemo(() => [...savedSecretCatalog.materializedSecrets], [savedSecretCatalog.materializedSecrets]);
+    const secrets = useSavedSecretNames(savedSecretCatalog.entries);
     const { resolveReference } = savedSecretCatalog;
     const secretAvailability = React.useMemo(() => ({ resolveReference }), [resolveReference]);
     const approvalScope = draftBaseRef.current?.scope ?? scope;

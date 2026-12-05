@@ -10,7 +10,7 @@ import { createActionExecuteFailureError, isActionApprovalDeclinedErrorCode } fr
 import { createCustomAcpAgentSettingsRoute } from '@/agents/catalog/agentSettingsRoutes';
 import { CapabilityMachineTruth, type CapabilityMachineTruthRow } from '@/components/capabilities/detail/CapabilityMachineTruth';
 import { listAgentMachines } from '@/components/settings/agents/detail/agentMachinesModel';
-import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
+import { useSavedSecretCatalog, useSavedSecretNames } from '@/components/secrets/useSavedSecretCatalog';
 import { useAgentAuthoringEntry } from '@/components/settings/agents/authoring/useAgentAuthoringEntry';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import {
@@ -185,7 +185,7 @@ export const AcpBackendEditorScreen = React.memo(function AcpBackendEditorScreen
     const executeAction = React.useCallback<typeof action.execute>((actionId, input, operation) =>
         action.execute(actionId, input, { ...operation, signal: departure.current.signal }), [action.execute]);
     const secretCatalog = useSavedSecretCatalog({ scope: capturedScope, personalSecrets: NO_PERSONAL_SECRETS });
-    const secrets = React.useMemo(() => [...secretCatalog.materializedSecrets], [secretCatalog.materializedSecrets]);
+    const secrets = useSavedSecretNames(secretCatalog.entries);
     const settings = React.useMemo(() => ({ v: 2 as const, backends: snapshot?.data?.definitions ?? [] }), [snapshot?.data]);
     const [state, setState] = React.useState<EditorState>(() => createInitialState(
         props.backendId ? settings.backends.find((entry) => entry.id === props.backendId) ?? null : null,

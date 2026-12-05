@@ -212,7 +212,7 @@ export function useNewSessionSecretSelectionState(params: Readonly<{
         }));
     }, [params.selectedProfileId, primarySecretEnvVarName]);
 
-    const savedSecretReferences = useSavedSecretReferenceResolver({ refs: secretRequirements.flatMap(({ name }) => {
+    const savedSecretReferences = useSavedSecretReferenceResolver({ includeMaterial: true, refs: secretRequirements.flatMap(({ name }) => {
         if (!params.selectedProfileId) return [];
         const ref = selectedSecretIdByProfileIdByEnvVarName[params.selectedProfileId]?.[name]
             ?? params.secretBindingsByProfileId[params.selectedProfileId]?.[name];

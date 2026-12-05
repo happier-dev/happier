@@ -11,7 +11,7 @@ import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprov
 import { FoundMachineGroup, FoundQuietMachines, type FoundMachineGroupCopy, type FoundQuietLine } from '@/components/capabilities/found/FoundMachineGroup';
 import { foldQuietFoundMachines, partitionFoundMachines, resolveFoundMachineBody } from '@/components/capabilities/found/foundMachineModel';
 import { CapabilityRow } from '@/components/capabilities/row/CapabilityRow';
-import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
+import { useSavedSecretCatalog, useSavedSecretNames } from '@/components/secrets/useSavedSecretCatalog';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -83,7 +83,7 @@ export const McpDetectedServersScreen = React.memo(function McpDetectedServersSc
         [catalog],
     );
     const savedSecretCatalog = useSavedSecretCatalog({ scope: execution.binding?.scope ?? null });
-    const secrets = React.useMemo(() => [...savedSecretCatalog.materializedSecrets], [savedSecretCatalog.materializedSecrets]);
+    const secrets = useSavedSecretNames(savedSecretCatalog.entries);
     const adoptionExecution = React.useMemo(() => ({ execute: execution.execute, ready: execution.ready, isCurrent: execution.isCurrent }),
         [execution.execute, execution.ready, execution.isCurrent]);
     const scopeKey = JSON.stringify([execution.binding?.scope]);

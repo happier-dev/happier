@@ -181,15 +181,14 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
       });
       const selectedSavedSecret = sourceResolution.savedSecret === null
         ? null
-        : savedSecretReferences.resolve(sourceResolution.savedSecret.secretId).secret;
+        : savedSecretReferences.resolve(sourceResolution.savedSecret.secretId);
       return createVoiceSelectedCredentialAuthorityFingerprint({
         sourceResolution,
         selectedSavedSecret: selectedSavedSecret === null
           ? null
           : {
-              id: selectedSavedSecret.id,
-              kind: selectedSavedSecret.kind,
-              updatedAt: selectedSavedSecret.updatedAt,
+              fingerprint: selectedSavedSecret.fingerprint,
+              status: selectedSavedSecret.status,
             },
         selectedConnectedAccountAuthority:
           createConnectedAccountTargetAuthorityFingerprint({

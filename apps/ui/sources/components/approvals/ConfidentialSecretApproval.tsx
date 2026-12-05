@@ -31,7 +31,7 @@ type SelectSaved = (choice: SavedChoice, name: string | null) => void;
 /** The picker consumes the captured Account's resource catalog directly. */
 function SavedChoicePicker(props: Readonly<{ account: Account;
     selected: SavedChoice | null; disabled: boolean; onSelect: SelectSaved; referenceOnly?: boolean }>) {
-    const catalog = useSavedSecretCatalog({ scope: props.account.accountLifetime.scope, includeMaterial: props.referenceOnly ? false : undefined });
+    const catalog = useSavedSecretCatalog({ scope: props.account.accountLifetime.scope });
     if (props.referenceOnly && catalog.status === 'ready' && !catalog.stale
         && catalog.personalSecrets.length === 0 && catalog.sharedEntries.length === 0) {
         return <Item title={t('approvals.confidential.noSavedChoices')} titleLines={0} mode="info" showChevron={false} />;
@@ -48,7 +48,7 @@ function SavedChoicePicker(props: Readonly<{ account: Account;
             // crosses into the live private continuation; the executor rechecks it.
             props.onSelect({ kind: 'saved', ref, fingerprint: resolved.fingerprint,
                 revision: resolved.kind === 'personal' ? null : resolved.revision },
-            resolved.entry?.name ?? resolved.secret?.name ?? null);
+            resolved.entry?.name ?? null);
         }} />;
 }
 

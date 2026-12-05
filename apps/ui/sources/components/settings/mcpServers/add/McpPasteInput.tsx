@@ -17,7 +17,7 @@ import {
   WhereItsOnControl,
 } from '@/components/capabilities/where/WhereItsOnControl';
 import { whereItsOnReach } from '@/components/capabilities/where/whereItsOnPresentation';
-import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
+import { useSavedSecretCatalog, useSavedSecretNames } from '@/components/secrets/useSavedSecretCatalog';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -195,7 +195,7 @@ export function McpPasteInput(props: Readonly<{
     ...state, text: next, retained: {}, added: false, error: null, ...(!next.trim() ? { preview: null, previewText: null } : {}),
   })), [store]);
   const catalog = useSavedSecretCatalog({ scope: props.draft.current ? props.scope : null });
-  const secrets = React.useMemo(() => [...catalog.materializedSecrets], [catalog.materializedSecrets]);
+  const secrets = useSavedSecretNames(catalog.entries);
   // Existing input-triggered preview cadence; cleanup withdraws the departed input's result.
   React.useEffect(() => {
     if (!props.draft.current || !props.execution.ready || !text.trim() || previewText === text) return;

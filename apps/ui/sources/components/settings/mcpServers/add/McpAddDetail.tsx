@@ -14,7 +14,7 @@ import {
   WhereItsOnControl,
 } from '@/components/capabilities/where/WhereItsOnControl';
 import { whereItsOnReach } from '@/components/capabilities/where/whereItsOnPresentation';
-import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalog';
+import { useSavedSecretCatalog, useSavedSecretNames } from '@/components/secrets/useSavedSecretCatalog';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
@@ -142,12 +142,9 @@ export const McpAddDetail = React.memo(function McpAddDetail(
     return { ok: true };
   }, [onEdit]);
   const catalog = useSavedSecretCatalog({
-    scope: model?.supported && model.fields.length > 0 ? props.scope : null,
+      scope: model?.supported && model.fields.length > 0 ? props.scope : null,
   });
-  const secrets = React.useMemo(
-    () => [...catalog.materializedSecrets],
-    [catalog.materializedSecrets],
-  );
+  const secrets = useSavedSecretNames(catalog.entries);
 
   const { onDraft } = props;
   React.useEffect(() => {
