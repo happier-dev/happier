@@ -13,7 +13,7 @@ import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentit
 
 import type { PreparedManagedPurposeLaunch } from '@/providers/lifecycle/managedPurposeLaunch';
 import { createAllowedEnvKeySet, isAllowedEnvKey } from '@/utils/env/envKeyAllowlist';
-import { mergeProcessEnv, stripUnsetEnvironmentVariables } from '@/utils/processEnv/buildScopedProcessEnv';
+import { mergeProcessEnv, stripUnsetEnvironmentVariables, type ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import type { CatalogAgentId } from '@/agent/catalog/ids';
 import type {
     SessionSyncPendingInputServerContractResult,
@@ -492,13 +492,20 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
         ? await catalogEntry?.getConnectedServiceStateSharingDescriptor?.() : null;
     const providerNativeHome = providerNativeHomeDescriptor?.providerSupportStatus === 'supported'
         ? providerNativeHomeDescriptor.nativeHome : undefined;
-    let providerHomeSource: NodeJS.ProcessEnv | undefined;
+    let providerHomeSource: ProcessEnvInput | undefined;
     if (providerNativeHome) {
         const profileEnvironment = expandSpawnProfileEnvironment(
             input.profileEnvironmentVariables ?? options.environmentVariables ?? {}, options.profileId, input.processEnv,
         );
         const homeKeys = createAllowedEnvKeySet([providerNativeHome.environmentKey]);
-        const explicitHome = Object.entries(profileEnvironment).findLast(([key]) => isAllowedEnvKey(key, homeKeys))?.[1].trim();
+        let explicitHome: string | undefined;
+        const profileEntries = Object.entries(profileEnvironment);
+        for (let index = profileEntries.length - 1; index >= 0; index -= 1) {
+            const entry = profileEntries[index];
+            if (!entry || !isAllowedEnvKey(entry[0], homeKeys)) continue;
+            explicitHome = entry[1].trim();
+            break;
+        }
         // Keep a valid explicit home. The committed materialization identity
         // otherwise gives the Agent the same native home after Stop.
         if (!explicitHome || !isAbsolute(explicitHome)) {

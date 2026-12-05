@@ -57,6 +57,7 @@ import { readConnectedServiceStateSharingManifest, writeConnectedServiceStateSha
 import { importConnectedServiceSessionFiles, type ConnectedServiceSessionFileImportRoot } from '../stateSharing/importConnectedServiceSessionFiles';
 import { verifyResumeReachableThroughCatalog } from '../catalogHooks';
 import { replaceDirectoryAtomically } from '@/utils/fs/replaceDirectoryAtomically';
+import type { ProcessEnvInput } from '@/utils/processEnv/buildScopedProcessEnv';
 import {
   HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_ENV_KEY,
   HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
@@ -185,7 +186,7 @@ async function materializeQualifiedConnectedAccountLaunchForSpawn(params: Readon
   candidatePersistedSessionFile?: string | null;
   previousMaterializedRoot?: string | null;
   sessionDirectory?: string | null;
-  processEnv?: NodeJS.ProcessEnv;
+  processEnv?: ProcessEnvInput;
   allowNativeAccountState?: boolean;
   accountPluginSettingsSource?: AgentPluginAccountSettingsSource;
   connectedAccountsOwner?: Parameters<typeof materializeQualifiedConnectedAccountLaunchUses>[0]['connectedAccountsOwner'];
@@ -936,7 +937,7 @@ export async function materializeConnectedServicesForSpawn(params: Readonly<{
   exactPurposeBindingSubjectId?: string;
   purposeBindingSessionId?: string;
   accountSettings?: AccountSettings | Readonly<Record<string, unknown>> | null;
-  processEnv?: NodeJS.ProcessEnv;
+  processEnv?: ProcessEnvInput;
   allowNativeAccountState?: boolean;
   accountPluginSettingsSource?: AgentPluginAccountSettingsSource;
   connectedAccountsOwner?: Parameters<typeof materializeQualifiedConnectedAccountLaunchUses>[0]['connectedAccountsOwner'];
@@ -988,7 +989,7 @@ async function materializeConnectedServicesForSpawnUnlocked(params: Readonly<{
   exactPurposeBindingSubjectId?: string;
   purposeBindingSessionId?: string;
   accountSettings?: AccountSettings | Readonly<Record<string, unknown>> | null;
-  processEnv?: NodeJS.ProcessEnv;
+  processEnv?: ProcessEnvInput;
   allowNativeAccountState?: boolean;
   accountPluginSettingsSource?: AgentPluginAccountSettingsSource;
   connectedAccountsOwner?: Parameters<typeof materializeQualifiedConnectedAccountLaunchUses>[0]['connectedAccountsOwner'];
