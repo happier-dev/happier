@@ -28,10 +28,13 @@ let viewerAccess: 'view' | 'edit' | 'admin' | 'owner' = 'view';
 const ownerRequests: string[] = [];
 const runtime = installSessionPaneRuntimeTestHarness({ request: async (url, init) => {
     const path = new URL(String(url)).pathname;
-    if (path === `/v1/user/${ownerAccountId}`) {
+    // People reads go through the batch owner (POST /v1/user/profiles), never a per-person GET.
+    if (path === '/v1/user/profiles' && init?.method === 'POST') {
+        const { ids } = JSON.parse(String(init.body)) as { ids: string[] };
+        if (!ids.includes(ownerAccountId)) return Response.json({ users: [] });
         ownerRequests.push(path);
         await ownerRead;
-        return Response.json({ user: owner });
+        return Response.json({ users: [owner] });
     }
     const stored = /^\/v1\/artifacts\/([^/]+)$/.exec(path);
     if (stored && (init?.method ?? 'GET') === 'GET') {
