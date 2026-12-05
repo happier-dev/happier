@@ -87,7 +87,7 @@ import {
 import { useOpenNewSession } from '@/components/sessions/new/navigation/newSessionEntry';
 import type { UsagePageHistoryFact } from './useUsageWidgetPageContext';
 import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePageCaptionHost, usageQuerySingleSession, USAGE_COST_BASIS_CHIP_WIDGETS, UsagePagePlanOwnershipNoticeContext, UsagePageDependencyNoticeContext, type UsagePageDependency, UsageScopeRefusalLine, UsageSessionPageHost, usageAdmittedAccountingCoverage, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
-import { readUsagePageWorkCauses, usageWorkCauseLabel } from './widgets/usageWorkPresentation';
+import { readUsagePageWorkCauses, readUsageWorkPlacementAllocationReasons, usageWorkAllocationReasonLabel, usageWorkCauseLabel, type UsageWorkUnallocatedReason } from './widgets/usageWorkPresentation';
 
 const PRESET_ICON: Readonly<Record<UsageWidgetPresetId, IconName>> = {
   overview: 'squares-four',
@@ -336,18 +336,27 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
   if (plansReading !== 'unknown' && plansReading !== plansFold) setPlansFold(plansReading);
   const holdsLimits = rows.some(row => row.instance.definition.kind === 'builtin' && row.instance.definition.id === 'usage_capacity');
   const costsView = ready?.preset?.id === 'costs';
-  const selectPlacementAbsences = React.useCallback(
-    (read: UsageWidgetPlacementRead): UsagePagePlacementAbsence[] => rows.flatMap(({ instance }) => {
-      if (instance.definition.kind !== 'builtin' || (instance.definition.id !== 'usage_outcomes'
-        && !(instance.definition.id === 'usage_plan_fit' && costsView))) return [];
+  const selectPlacementDetails = React.useCallback((read: UsageWidgetPlacementRead) => {
+    const absent: UsagePagePlacementAbsence[] = [];
+    const allocations = new Map<UsageWorkUnallocatedReason, UsagePageDetailReason>();
+    for (const { instance } of rows) {
       const admitted = read(instance.id);
-      if (!admitted) return [];
+      if (!admitted) continue;
+      if (admitted.slice) {
+        for (const reason of readUsageWorkPlacementAllocationReasons(admitted.slice)) {
+          if (!allocations.has(reason)) allocations.set(reason, { card: instance, reason: usageWorkAllocationReasonLabel(reason) });
+        }
+      }
+      if (instance.definition.kind !== 'builtin') continue;
       const reason = instance.definition.id === 'usage_outcomes'
         ? readUsageOutcomesPlacementAbsence(admitted.slice, admitted.style === 'shipped')
-        : admitted.slice && readUsagePlanFitPlacementAbsence(admitted.slice);
-      return reason ? [{ card: instance, reason }] : [];
-    }), [rows, costsView]);
-  const absent = useUsageWidgetPlacementSelection(selectPlacementAbsences, sameStrictJsonValue);
+        : instance.definition.id === 'usage_plan_fit' && costsView && admitted.slice
+          ? readUsagePlanFitPlacementAbsence(admitted.slice) : null;
+      if (reason) absent.push({ card: instance, reason });
+    }
+    return { absent, allocationDetails: [...allocations.values()] };
+  }, [rows, costsView]);
+  const { absent, allocationDetails } = useUsageWidgetPlacementSelection(selectPlacementDetails, sameStrictJsonValue);
   const shownLayout = React.useMemo(() => {
     if (layout.state.status !== 'ready' || (absent.length === 0 && (plansFold === 'keep' || !holdsLimits))) return layout;
     const items = omitUsagePlanDependentPlacements(layout.state.items, holdsLimits ? plansFold : 'keep', absent);
@@ -363,6 +372,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     onOmittedWidgets(omittedIds, absent.map(entry => entry.card.id));
   }, [onOmittedWidgets, omittedIds, absent]);
   const dependencyReasons = React.useMemo((): readonly UsagePageDetailReason[] => [
+    ...allocationDetails,
     ...instances.flatMap(card => {
       const dependency = dependencies.get(card.id);
       return dependency ? [{ card, reason: usagePageDependencyReason(dependency) }] : [];
@@ -371,7 +381,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
       const reason = usagePagePlacementAbsenceReason(absence);
       return reason ? [{ card, reason }] : [];
     }),
-  ], [instances, dependencies, absent]);
+  ], [instances, dependencies, absent, allocationDetails]);
   const { facts, agentIds: resultAgents } = pageRead;
   const outcomesOwnUnreachable = absent.some(({ reason }) => typeof reason !== 'string' && reason.kind === 'unreachable');
   const filterSlices = React.useMemo(() => pageRead.filterFallback ?? [], [pageRead.filterFallback]);

@@ -198,7 +198,6 @@ export function readUsageWorkOutcomesEvidence(slice: UsageQueryResultSlice, proj
 
 type UsageWorkUnreachableCause = Readonly<{ kind: 'unreachable'; count: number | null }>;
 type UsageWorkUnreadCause = UsageWorkUnreachableCause | Readonly<{ kind: 'unread'; count: number | null }>;
-type UsageWorkCause = UsageWorkUnreadCause | Readonly<{ kind: 'allocation'; reason: UsageWorkUnallocatedReason }>;
 
 export function readUsageWorkUnreachableCause(source: UsageQuerySourceState | undefined): UsageWorkUnreachableCause | null {
   const count = source?.unreadSessions?.machine_unavailable;
@@ -215,8 +214,7 @@ function readUsageWorkUnreadCauses(source: UsageQuerySourceState | undefined): U
   return causes;
 }
 
-export function usageWorkCauseLabel(cause: UsageWorkCause): string {
-  if (cause.kind === 'allocation') return usageWorkAllocationReasonLabel(cause.reason);
+export function usageWorkCauseLabel(cause: UsageWorkUnreadCause): string {
   if (cause.count === null) {
     return t(cause.kind === 'unreachable' ? 'usage.board.work.workUnreadUnreachableSome' : 'usage.board.work.workUnreadOtherSome');
   }
@@ -271,10 +269,17 @@ export function usageWorkLinksNotice(slice: UsageQueryResultSlice, pageHasDetail
   return { state, title, cause: causes.join(' · ') || null };
 }
 
-/** The page Details says the settled Work gaps that cards abbreviate. */
-export function readUsagePageWorkCauses(slices: readonly UsageQueryResultSlice[]): UsageWorkCause[] {
+export function readUsageWorkPlacementAllocationReasons(slice: UsageQueryResultSlice): readonly UsageWorkUnallocatedReason[] {
+  const source = slice.sources.find(row => row.source === 'work');
+  if (!slice.requestedQuery.includeWorkEvidence || !source) return [];
+  const state = readUsageWorkEvidence(slice, 'work', source);
+  if (state === 'reading' || (state === 'observed' && source.status === 'available')) return [];
+  return readUsageWorkAllocationReasons(slice, source, state);
+}
+
+/** Page Details also says Work read failures across the whole admitted cohort. */
+export function readUsagePageWorkCauses(slices: readonly UsageQueryResultSlice[]): UsageWorkUnreadCause[] {
   const unreadCauses = new Map<UsageWorkUnreadCause['kind'], UsageWorkUnreadCause>();
-  const reasons = new Set<UsageWorkUnallocatedReason>();
   let scopes = 0;
   for (const slice of slices) {
     if (!slice.requestedQuery.includeWorkEvidence) continue;
@@ -288,14 +293,9 @@ export function readUsagePageWorkCauses(slices: readonly UsageQueryResultSlice[]
       continue;
     }
     for (const cause of readUsageWorkUnreadCauses(source)) unreadCauses.set(cause.kind, cause);
-    for (const reason of readUsageWorkAllocationReasons(slice, source, state)) reasons.add(reason);
   }
   // The batch carries counts scoped to each query, with no Session identities for a page-wide total.
-  return [
-    ...Array.from(unreadCauses.values(), cause => scopes === 1 ? cause : { ...cause, count: null }),
-    ...USAGE_WORK_UNALLOCATED_REASONS.filter(reason => reasons.has(reason))
-      .map(reason => ({ kind: 'allocation' as const, reason })),
-  ];
+  return Array.from(unreadCauses.values(), cause => scopes === 1 ? cause : { ...cause, count: null });
 }
 
 /** Empty Outcomes consumes identities and evidence, never monetary or Project detail. */

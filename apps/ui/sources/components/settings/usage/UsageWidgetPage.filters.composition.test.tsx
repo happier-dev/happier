@@ -1575,7 +1575,7 @@ describe('mounted Usage page scope commands', () => {
             expect(screen.getTextContent()).not.toContain(missingTurn);
             await openDetails();
             expect(screen.getTextContent()).toContain(dependency);
-            expect(screen.getTextContent()).toContain(missingTurn);
+            expect(notice()?.props.reason?.split('\n')).toContain(`${t('usage.widgets.usage_project_ledger')}: ${missingTurn}`);
             expect(screen.getTextContent()).toContain(t('usage.board.work.workUnreadOther', { count: 1, formattedCount: '1' }));
             return;
         }
