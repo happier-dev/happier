@@ -41,6 +41,60 @@ export async function readQaGreen({ stateDir }) {
   return REVISION.test(record?.revision ?? '') ? record : null;
 }
 
+/** NAMED precedes proof. Historical Systemic READY records already establish named cuts. */
+export async function isNamedQaCut({ stateDir, revision }) {
+  if (!REVISION.test(revision ?? '')) return false;
+  const content = await readFile(join(stateDir, 'checks.log'), 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return '';
+    throw error;
+  });
+  return content.split('\n').some(line => line.endsWith(` NAMED rev=${revision}`)
+    || line.endsWith(` READY rev=${revision} phase=systemic_ruling`));
+}
+
+/** Systemic's naming command uses the existing cut log and lock, never the proven pointer. */
+export async function nameQaCut({ repoDir, stateDir, ref }) {
+  const revision = await resolveCutCommit(repoDir, ref);
+  if (!revision) throw new Error('cut naming requires a resolvable commit SHA');
+  await mkdir(stateDir, { recursive: true });
+  await withWorkspaceBundleLock(async () => {
+    if (!await isNamedQaCut({ stateDir, revision })) {
+      await appendFile(join(stateDir, 'checks.log'), `${new Date().toISOString()} NAMED rev=${revision}\n`);
+    }
+  }, { lockPath: join(stateDir, 'check.lock') });
+  return { revision };
+}
+
+/** Admission is controller-owned; workers consume this result without consulting their own cut logs. */
+export async function admitQaUiExport({ repoDir, stateDir, revision, candidateReason, env = process.env, log = console.log }) {
+  const reason = String(candidateReason ?? '').trim();
+  if (reason && REVISION.test(revision?.revision ?? '')) {
+    const { userInfo } = await import('node:os');
+    await log(JSON.stringify({ event: 'ui_export_candidate', requester: env.USER || env.USERNAME || userInfo().username,
+      revision: revision.revision, overlayDigest: revision.overlayDigest ?? null, reason }));
+    return { revision: revision.revision, candidate: true };
+  }
+  stateDir ??= await resolveQaGreenStateDir({ repoDir, env });
+  if (!revision?.overlayDigest && await isNamedQaCut({ stateDir, revision: revision?.revision })) {
+    return { revision: revision.revision, candidate: false };
+  }
+  const { projectBorrowedExpoWebappEnv } = await import('../runtime/shared/borrowed_expo.mjs');
+  const borrowed = await projectBorrowedExpoWebappEnv({ rootDir: repoDir,
+    consumerStackName: env.HAPPIER_STACK_STACK || 'source-qa', producerStackName: env.HAPPIER_STACK_EXPO_SOURCE_STACK,
+    env: { ...env, HAPPIER_WEBAPP_URL: '' } });
+  let borrowedUrl = '';
+  if (borrowed.HAPPIER_WEBAPP_URL) {
+    const url = new URL(borrowed.HAPPIER_WEBAPP_URL);
+    url.searchParams.set('happier_hmr', '0');
+    borrowedUrl = ` (${url})`;
+  }
+  const nextAction = `Use --ui=borrowed with ?happier_hmr=0${borrowedUrl} for functional and visual QA, or name the cut with qa_green.mjs --name <revision>.`;
+  throw Object.assign(new Error(`[source-ui] export requires a named cut (rev=${revision?.revision ?? 'unresolved'}). ${nextAction}`), {
+    code: 'source_ui_export_not_named_cut', component: 'ui', sourceStack: env.HAPPIER_STACK_STACK || 'source-qa',
+    reason: revision?.overlayDigest ? 'source_overlay_not_named_cut' : 'revision_not_named_cut', nextAction,
+  });
+}
+
 /**
  * Check HEAD once. `check(revision)` returns the reload verdict (`status`, `check`, `durationMs`).
  * Every verdict is appended to checks.log; a READY one moves green forward (never backwards: a
@@ -214,10 +268,13 @@ export async function kickQaGreenCheck({ repoDir, env = process.env }) {
 }
 
 if (process.argv[1] === self) {
-  const [command, repoArg] = process.argv.slice(2);
+  const [command, firstArg, secondArg] = process.argv.slice(2);
+  const repoArg = command === '--name' ? secondArg : firstArg;
   const repoDir = resolve(repoArg ?? process.cwd());
   try {
-    if (command === '--rolling') process.exitCode = await runQaGreenRolling({ repoDir });
+    if (command === '--name') console.log(JSON.stringify(await nameQaCut({ repoDir,
+      stateDir: await resolveQaGreenStateDir({ repoDir }), ref: firstArg })));
+    else if (command === '--rolling') process.exitCode = await runQaGreenRolling({ repoDir });
     else if (command === '--legacy-bed') {
       // Stopping the checker (TERM/INT) cancels its check: the reload stops, nothing is proven, the lock is released.
       const cancellation = new AbortController();
@@ -226,7 +283,7 @@ if (process.argv[1] === self) {
     }
     else if (command === '--kick') console.log(await kickQaGreenCheck({ repoDir }));
     else if (command === '--show') console.log(JSON.stringify(await readQaGreen({ stateDir: await resolveQaGreenStateDir({ repoDir }) })));
-    else { console.error('usage: qa_green.mjs --show | --kick | --rolling | --legacy-bed [repoDir]'); process.exitCode = 2; }
+    else { console.error('usage: qa_green.mjs --name <revision> [repoDir] | --show | --kick | --rolling | --legacy-bed [repoDir]'); process.exitCode = 2; }
   } catch (error) {
     console.error(`[qa-green] ${error?.message ?? error}`);
     process.exitCode = 2;

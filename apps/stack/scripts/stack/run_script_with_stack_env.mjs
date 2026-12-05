@@ -1032,7 +1032,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
         const recordedSourceSelection = ['server', 'daemon'].some(component =>
           existsSync(join(baseDir, 'source-runtime', `selected-${component}.json`)));
         const selectsSource = wantsRestart || (!wasRunning
-          && (Boolean(requestedSource.rev || requestedSource.overlay?.length) || !recordedSourceSelection));
+          && (Boolean(requestedSource.rev || requestedSource.overlay?.length) || requestedSource.kv.get('--ui') === 'export' || !recordedSourceSelection));
         if (selectsSource && !wantsJson) {
           // Recovery explicitly selects the already-recorded source. Only an
           // owner-requested fresh selection may capture and select current source.

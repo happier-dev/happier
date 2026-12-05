@@ -31,6 +31,7 @@ import { recordSourceSelectionRollback } from '../shared/source_selection_rollba
 import { emitSourceRuntimeSourceTimes, formatSourceRuntimeSourceTimes } from '../shared/source_bundle_record.mjs';
 import { redactFailureDiagnostic } from '../../utils/proc/proc.mjs';
 import { parseEnvToObject } from '../../utils/env/dotenv.mjs';
+import { admitQaUiExport } from '../../stack/qa_green.mjs';
 
 /** A placed reload worker receives the non-secret server projection; the placed
  * start retained the database connection in this host's Stack env file. Only that
@@ -100,7 +101,7 @@ async function readReloadGreen({ request, repoDir, env }) {
 /** Called by the existing restart owner before any incumbent retirement. */
 export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repoDir, args, env,
   activation = Promise.resolve(true), onPrepared = async () => {}, onHost = false, onPhase, sourceStartRequestId,
-  requestBaseArchive, retainedHostStack = true }) {
+  requestBaseArchive, retainedHostStack = true, uiExportAdmission }) {
   const started = performance.now();
   const request = resolveSourceRuntimeReloadArguments({ args });
   const { flags, kv, sourceCapturedAfter } = request;
@@ -152,6 +153,14 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
     // waiting for an edit. This record carries logs and terminal outcomes.
     await writeJsonAtomic(statusPath, { logPath });
     await log('[reload] preparing replacement while incumbent runtime remains loaded');
+    const green = await readReloadGreen({ request, repoDir, env });
+    const selectedRevision = request.revisionDescriptorPath
+      ? sourceRevisionIdentity(await readSourceRevisionDescriptor(request.revisionDescriptorPath))
+      : await resolveReloadSourceRevision({ request, repoDir, stackBaseDir, env, green });
+    if (uiMode === 'export' && !uiExportAdmission) {
+      uiExportAdmission = await admitQaUiExport({ repoDir, revision: selectedRevision,
+        candidateReason: kv.get('--ui-export-candidate'), env, log });
+    }
     // Activation starts this live launcher after incumbent retirement. Exercise
     // its real load now, while refusal can still preserve the incumbent.
     const launcher = join(repoDir, 'apps/stack/scripts/stack.mjs');
@@ -172,16 +181,14 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
     const sourceTree = hostTreeDescriptor || (!request.revisionDescriptorPath && sourceCapturedAfter == null
       && selectsSourceTreeReload({ env }) && canResolveSourceRevisions({ repoDir, env }));
     let treeRevision = null;
-    const green = await readReloadGreen({ request, repoDir, env });
     if (sourceTree && !request.revisionDescriptorPath) {
       const overlay = request.overlay ?? parseSourceOverlayPaths(env.HAPPIER_STACK_SOURCE_OVERLAY ?? '');
       treeRevision = await resolveSourceTreeRevision({ repoDir, treesRoot: sourceRevisionTreesRoot(stackBaseDir),
-        rev: selectReloadSourceRevision({ rev: request.rev, overlay, green }), overlay,
+        rev: selectedRevision?.revision ?? selectReloadSourceRevision({ rev: request.rev, overlay, green }), overlay,
         outputDir: revisionDir = await mkdtemp(join(await mkdir(sourceRoot, { recursive: true }).then(() => sourceRoot), 'revision-')) });
       await log(`[reload] source tree ${treeRevision.revision} = base ${treeRevision.base} + ${treeRevision.commitPaths} committed path(s); no bundle build`);
     }
-    const revision = request.revisionDescriptorPath || sourceTree ? null
-      : await resolveReloadSourceRevision({ request, repoDir, stackBaseDir, env, green });
+    const revision = request.revisionDescriptorPath || sourceTree ? null : selectedRevision;
     if (green && !request.rev && [treeRevision?.revision, revision?.revision].includes(green.revision)) {
       await log(`[reload] green commit ${green.revision} (proven ${green.checkedAt}); --rev=HEAD selects HEAD instead`);
     }
@@ -230,9 +237,23 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
           overlayDigest: (await readSourceRevisionDescriptor(treeRevision.descriptorPath)).overlayDigest ?? null } : revision;
         if (webRevision) {
           const { reuseSourceWebPublicationFromTarget } = await import('../../utils/dev_targets/runtime_artifact_transfer.mjs');
-          await reuseSourceWebPublicationFromTarget({ sourceTarget: placement.config.targets.find(target => target.name === 'nl3'),
+          const sourceTarget = placement.config.targets.find(target => target.name === 'nl3');
+          await reuseSourceWebPublicationFromTarget({ sourceTarget,
             destinationTarget: placement.target, repoDir, producerStackBaseDir: placement.authority.producerStackBaseDir,
-            producerStackName: placement.authority.producerStackName, revision: webRevision, env, signal: pending.signal, logger });
+            producerStackName: placement.authority.producerStackName, revision: webRevision, env, signal: pending.signal, logger,
+            buildOnSource: webRevision.overlayDigest ? undefined : async () => {
+              const { readSourceWebRevisionInputDigest } = await import('../../build/build_source_web_ui.mjs');
+              const { prepareSourceRuntimeProducerOnTarget } = await import('../../utils/dev_targets/source_runtime_producer.mjs');
+              const descriptorPath = treeRevision?.descriptorPath ?? sourceRevision?.descriptorPath
+                ?? await writeSourceRevisionDescriptor({ repoDir, identity: revision,
+                  outputDir: revisionDir ??= await mkdtemp(join(sourceRoot, 'revision-')), components: ['expo'] });
+              await prepareSourceRuntimeProducerOnTarget({ target: sourceTarget, repoDir,
+                producerStackBaseDir: placement.authority.producerStackBaseDir, producerStackName: placement.authority.producerStackName,
+                components: [], sourceRevisionDescriptorPath: descriptorPath,
+                web: { revision: webRevision.revision,
+                  uiInputDigest: await readSourceWebRevisionInputDigest({ repoDir, revision: webRevision.revision }) },
+                env, signal: pending.signal, logger });
+            } });
         }
       }
       const remotePreparation = (async () => {
@@ -246,7 +267,7 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
             env: { ...env, HAPPIER_STACK_SERVER_COMPONENT: serverComponent,
               HAPPIER_SERVER_URL: connection.startServer
                 ? (await resolveStackServerEndpoint({ env, stackName })).internalServerUrl : connection.internalServerUrl },
-            sourceStartRequestId: pending.requestId,
+            sourceStartRequestId: pending.requestId, uiExportAdmission,
             signal: pending.signal, onPhase: (target, phase) => pending.setPhase(phase, target),
             onLog: message => { retainLog(`${message}\n`); } });
         }

@@ -9,6 +9,14 @@ import { removeOwnedDirectorySync } from '../utils/fs/fs.mjs';
 
 // Transport never decides whether static bytes are reusable. The source-web
 // reader verifies revision/alias, payload health and every published asset hash.
+export async function hasSourceWebPublication({ repoDir, stackBaseDir, revision, env = process.env, signal }) {
+  return Boolean(await adoptReusableSourceBundle({ bundleRoot: join(dirname(stackBaseDir), 'source-bundles'),
+    candidateKey: sourceWebRevisionCandidateKey({ repoDir, revisionKey: sourceRevisionKey(revision) }),
+    component: 'web', env, signal,
+    verify: input => readReusableSourceWebUi({ ...input, repoDir, revision, env }),
+    publish: async () => true }));
+}
+
 export async function packSourceWebPublication({ repoDir, stackBaseDir, revision, archivePath, env = process.env, signal }) {
   const bundleRoot = join(dirname(stackBaseDir), 'source-bundles');
   const candidateKey = sourceWebRevisionCandidateKey({ repoDir, revisionKey: sourceRevisionKey(revision) });
@@ -62,8 +70,8 @@ export async function importSourceWebPublication({ repoDir, stackBaseDir, revisi
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [operation, input] = process.argv.slice(2);
   const options = { ...JSON.parse(input), signal: new AbortController().signal };
-  if (!['pack', 'import', 'remove'].includes(operation)) throw new Error('invalid source-web transfer operation');
+  if (!['has', 'pack', 'import', 'remove'].includes(operation)) throw new Error('invalid source-web transfer operation');
   const ok = operation === 'remove' ? await rm(options.archivePath, { force: true }).then(() => true)
-    : await (operation === 'pack' ? packSourceWebPublication : importSourceWebPublication)(options);
+    : await (operation === 'has' ? hasSourceWebPublication : operation === 'pack' ? packSourceWebPublication : importSourceWebPublication)(options);
   console.log(`HSTACK_SOURCE_WEB_TRANSFER ${JSON.stringify({ ok })}`);
 }

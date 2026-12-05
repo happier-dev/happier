@@ -2195,13 +2195,25 @@ reloads that adopt an already published product. Linux reclamation reuses the fi
 owner's open-descriptor, mapping and inode census, with no age boundary. Read-only previews
 do not acquire publication locks or create directories. Emitted code remains unchanged between restarts. The existing
 server can also serve a finite source web export with `--ui=export`. Explicit
-`--ui=export` reloads in 0.3 development first try the configured nl3 producer's completed
-publication for the selected revision and overlay. The controller relays its static
+`--ui=export` starts and reloads in 0.3 development require a named cut before
+preparation. Systemic runs
+`node apps/stack/scripts/stack/qa_green.mjs --name <revision> [repoDir]` to append
+`NAMED rev=<full revision>` to the existing repository qa-green `checks.log`.
+Naming does not move the proven pointer; historical `READY ... phase=systemic_ruling`
+records also establish named cuts. A source overlay needs the explicit candidate
+exception even on a named revision. An unnamed export returns
+`source_ui_export_not_named_cut` and the `--ui=borrowed` alternative with
+`?happier_hmr=0` for functional and visual QA. The single exception flag,
+`--ui-export-candidate=<reason>`, logs the requester, revision and reason through
+the existing Stack log owner; it does not create an approval workflow.
+Admitted exports first adopt an existing destination publication, then try the
+configured nl3 producer's completed publication for the selected revision and overlay. The controller relays its static
 export through the existing SSH artifact transfer; the source-web reader verifies
 revision identity, payload health and every published asset digest before publishing
 it in the destination's ordinary source-bundle store. Imported exports use the same
-lookup and retention owner as local exports. A missing, unreachable or invalid nl3
-publication reports its reason and leaves the normal local export path in place.
+lookup and retention owner as local exports. Only a confirmed publication miss leaves the normal local export path in place.
+An unreachable publisher or a failed transfer refuses preparation with
+`source_web_transfer_failed`; retry the transfer rather than rebuilding on another host.
 Source QA
 defaults to borrowed Expo from its configured producer; `--no-ui` keeps a source
 worker headless.

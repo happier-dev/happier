@@ -50,7 +50,7 @@ test('cross-host web publication copies real static files, adopts aliases locall
     copies++;
     await cp(direction === 'download' ? remotePath : localPath, direction === 'download' ? localPath : remotePath);
   }, runCommand: async (_target, operation, input) => {
-    const ok = operation === 'remove' ? await rm(input.archivePath, { force: true }).then(() => true)
+    const ok = operation === 'has' ? await transfer.hasSourceWebPublication(input) : operation === 'remove' ? await rm(input.archivePath, { force: true }).then(() => true)
       : await (operation === 'pack' ? transfer.packSourceWebPublication : transfer.importSourceWebPublication)({ ...input, signal });
     return { code: 0, out: `HSTACK_SOURCE_WEB_TRANSFER ${JSON.stringify({ ok })}\n` };
   } };
@@ -58,19 +58,47 @@ test('cross-host web publication copies real static files, adopts aliases locall
     producerStackName: 'producer', revision: alias, signal };
   assert.equal(await reuseSourceWebPublicationFromTarget(relay, relayBoundary), true);
   assert.equal(copies, 2, 'one download and upload; no local export');
-  assert.equal(await reuseSourceWebPublicationFromTarget({ ...relay, revision: { revision: 'c'.repeat(40) } }, relayBoundary), false);
-  assert.equal(copies, 2, 'missing revision transfers no payload');
-  await setBundleReadOnly(outputDir, false);
-  await rm(f.path('source'), { recursive: true, force: true });
+  assert.equal(await reuseSourceWebPublicationFromTarget(relay, relayBoundary), true);
+  assert.equal(copies, 2, 'local publication wins before any repeated transfer');
   const pending = await beginPendingSourceStart({ stackBaseDir: destination });
   t.after(() => pending.dispose());
-  const built = await exportSourceWebUi({ repoDir: destinationRepo, stackBaseDir: destination, pending, revision: alias,
-    reuseOnly: true, env: { ...process.env, HAPPIER_STACK_STACK: 'producer', HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer' } });
+  const consumerOptions = { repoDir: destinationRepo, stackBaseDir: destination, pending, revision: alias,
+    reuseOnly: true, env: { ...process.env, HAPPIER_STACK_STACK: 'producer', HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer' } };
+  assert.ok(await exportSourceWebUi(consumerOptions), 'retain the active publication before publishing another revision');
+
+  await assert.rejects(reuseSourceWebPublicationFromTarget({ ...relay, destinationTarget: null }, {
+    ...relayBoundary, transferFile: async () => { throw Object.assign(new Error('transport unavailable'), { code: 'ECONNRESET' }); },
+  }), error => error.code === 'source_web_transfer_failed', 'an existing remote export must not trigger a duplicate build on transfer failure');
+  await assert.rejects(reuseSourceWebPublicationFromTarget({ ...relay, destinationTarget: null }, {
+    ...relayBoundary, runCommand: async () => ({ code: 255, out: '' }),
+  }), error => error.code === 'source_web_transfer_failed', 'an unreachable publisher is not proof that no export exists');
+  assert.equal(await reuseSourceWebPublicationFromTarget({ ...relay, revision: { revision: 'c'.repeat(40) } }, relayBoundary), false);
+  assert.equal(copies, 2, 'missing revision transfers no payload');
+  let builds = 0;
+  const absentRevision = { revision: 'c'.repeat(40), overlayDigest: null };
+  const buildOnSource = async () => {
+    builds++;
+    await setBundleReadOnly(outputDir, false);
+    // Fake the Expo compiler boundary by publishing its finished static result.
+    // Indexing, archive transport and destination verification stay real.
+    await withSourceBundlePublication({ stackBaseDir: source, outputDir, record, signal }, () =>
+      publishSourceBundleCandidate({ bundleRoot: root, candidateKey: key(repoDir, absentRevision.revision), outputDir, record,
+        alias: { revision: absentRevision.revision, uiInputDigest: record.uiInputDigest } }));
+  };
+  const buildRequest = { ...relay, revision: absentRevision, buildOnSource };
+  assert.equal(await reuseSourceWebPublicationFromTarget(buildRequest, relayBoundary), true);
+  assert.equal(await reuseSourceWebPublicationFromTarget(buildRequest, relayBoundary), true);
+  assert.equal(builds, 1, 'a miss builds once on the source host and later requests reuse it');
+  assert.equal(copies, 4, 'the built publication transfers once');
+
+  await setBundleReadOnly(outputDir, false);
+  await rm(f.path('source'), { recursive: true, force: true });
+  const built = await exportSourceWebUi(consumerOptions);
   assert.equal(await readFile(join(built.uiDir, 'app.js'), 'utf8'), js);
   assert.equal(built.sourceCapture.revision, revision.revision);
   const empty = f.path('empty/stacks/producer');
   assert.equal(await transfer.packSourceWebPublication({ repoDir: destinationRepo, stackBaseDir: destination,
-    revision: { revision: 'c'.repeat(40) }, archivePath: f.path('missing.tar'), signal }), false);
+    revision: { revision: 'd'.repeat(40) }, archivePath: f.path('missing.tar'), signal }), false);
   assert.equal(await transfer.importSourceWebPublication({ repoDir: destinationRepo, stackBaseDir: empty,
     revision: { revision: 'c'.repeat(40) }, archivePath: localArchive, signal }), false, 'alias archive must not satisfy another revision');
   assert.equal(await transfer.importSourceWebPublication({ repoDir: destinationRepo, stackBaseDir: empty,

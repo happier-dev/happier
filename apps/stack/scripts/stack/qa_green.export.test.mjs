@@ -1,0 +1,70 @@
+// @happier-test-preparation source-condition
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
+import * as qa from './qa_green.mjs';
+
+test('naming records a cut without proving it; candidate exports require a logged reason', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'qa-export-gate-' });
+  const repoDir = fixture.path('repo'), stateDir = fixture.path('state');
+  await mkdir(repoDir);
+  const git = async (...args) => (await promisify(execFile)('git', ['-C', repoDir, ...args])).stdout.trim();
+  await git('init', '--quiet');
+  await git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'cut', '--quiet');
+  const revision = await git('rev-parse', 'HEAD');
+  await qa.nameQaCut({ repoDir, stateDir, ref: revision });
+  assert.equal(await qa.isNamedQaCut({ stateDir, revision }), true);
+  assert.equal(await qa.readQaGreen({ stateDir }), null);
+  await qa.admitQaUiExport({ repoDir, stateDir, revision: { revision, overlayDigest: null } });
+  await assert.rejects(qa.admitQaUiExport({ repoDir, stateDir, revision: { revision, overlayDigest: 'overlay' } }),
+    error => error.code === 'source_ui_export_not_named_cut');
+  await assert.rejects(qa.admitQaUiExport({ repoDir, stateDir, revision: { revision: 'f'.repeat(40) }, candidateReason: '  ' }),
+    error => error.code === 'source_ui_export_not_named_cut');
+  const logged = [];
+  await qa.admitQaUiExport({ repoDir, stateDir, revision: { revision: 'f'.repeat(40) },
+    candidateReason: 'approved candidate measurement', env: { USER: 'lane-test' }, log: line => logged.push(line) });
+  const event = JSON.parse(logged[0]);
+  assert.equal(event.requester, 'lane-test');
+  assert.equal(event.revision, 'f'.repeat(40));
+  assert.equal(event.reason, 'approved candidate measurement');
+  await qa.nameQaCut({ repoDir, stateDir, ref: revision });
+  assert.equal((await readFile(join(stateDir, 'checks.log'), 'utf8')).trim().split('\n').length, 1);
+  await writeFile(join(stateDir, 'checks.log'), `2026-12-05 READY rev=${revision} phase=systemic_ruling\n`);
+  assert.equal(await qa.isNamedQaCut({ stateDir, revision }), true);
+});
+
+
+test('temporary Stack reports typed export refusal and candidate admission through the real reload log', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'qa-export-reload-' });
+  const repoDir = process.cwd(), stackBaseDir = fixture.path('stacks/qa');
+  const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: fixture.path('stacks'), HAPPIER_STACK_STACK: 'qa',
+    HAPPIER_STACK_SOURCE_TREES: '0', HAPPIER_STACK_SOURCE_OVERLAY: '', HAPPIER_STACK_QA_TRAIN: '0',
+    HAPPIER_STACK_EXPO_SOURCE_STACK: '', HAPPIER_STACK_SOURCE_MIRROR: '0' };
+  const { prepareSourceRuntimeReload } = await import('../runtime/launch/prepareSourceRuntimeReload.mjs');
+  const options = { repoDir, stackBaseDir, stackName: 'qa', env,
+    args: ['--no-dev-targets', '--no-server', '--server-url=http://127.0.0.1:3005', '--no-daemon', '--ui=export'] };
+  await assert.rejects(prepareSourceRuntimeReload(options), error => error.code === 'source_ui_export_not_named_cut');
+  const refusal = JSON.parse(await readFile(join(stackBaseDir, 'source-runtime/reload.json'), 'utf8'));
+  assert.equal(refusal.code, 'source_ui_export_not_named_cut');
+  const admitted = await prepareSourceRuntimeReload({ ...options,
+    args: [...options.args, '--ui-export-candidate=approved owner-boundary smoke'] });
+  assert.equal(admitted.ui, null);
+  const { readdir } = await import('node:fs/promises');
+  const logs = await Promise.all((await readdir(join(stackBaseDir, 'logs'))).map(file => readFile(join(stackBaseDir, 'logs', file), 'utf8')));
+  const event = logs.join('\n').split('\n').filter(line => line.startsWith('{')).map(line => JSON.parse(line))
+    .find(value => value.event === 'ui_export_candidate');
+  assert.equal(event.reason, 'approved owner-boundary smoke');
+  assert.match(event.revision, /^[a-f0-9]{40}$/);
+  assert.ok(event.requester);
+  const admission = await qa.admitQaUiExport({ repoDir, revision: { revision: event.revision },
+    candidateReason: 'controller replay', env, log: () => {} });
+  await prepareSourceRuntimeReload({ ...options, onHost: true, uiExportAdmission: admission });
+
+  const stateDir = await qa.resolveQaGreenStateDir({ repoDir, env });
+  await qa.nameQaCut({ repoDir, stateDir, ref: event.revision });
+  await prepareSourceRuntimeReload({ ...options, args: [...options.args, `--rev=${event.revision}`] });
+});

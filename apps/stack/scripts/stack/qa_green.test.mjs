@@ -1,3 +1,4 @@
+// @happier-test-preparation source-condition
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFile } from 'node:child_process';
@@ -331,4 +332,17 @@ test('invalid or backwards Systemic rulings keep the same pointer and report the
   assert.equal(await runQaGreenRolling({ repoDir, env }), 1);
   assert.match(await readFile(board, 'utf8'), /cut_would_rewind_green/);
   assert.equal((await readQaGreen({ stateDir })).revision, cut);
+});
+
+
+test('export admission refuses an unnamed revision before preparation', async t => {
+  const { repoDir, commit } = await gitRepo(t);
+  const revision = await commit('candidate');
+  const stackBaseDir = join(repoDir, 'stacks/qa');
+  const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: join(repoDir, 'stacks'), HAPPIER_STACK_SOURCE_TREES: '0' };
+  const { prepareSourceRuntimeReload } = await import('../runtime/launch/prepareSourceRuntimeReload.mjs');
+  await assert.rejects(prepareSourceRuntimeReload({ repoDir, stackBaseDir, stackName: 'qa',
+    args: ['--no-dev-targets', '--no-daemon', '--ui=export', `--rev=${revision}`], env }),
+  error => error.code === 'source_ui_export_not_named_cut' && /--ui=borrowed/.test(error.nextAction)
+    && /happier_hmr=0/.test(error.nextAction));
 });

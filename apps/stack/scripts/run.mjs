@@ -247,6 +247,15 @@ async function main() {
   let sourceUi = sourceSnapshot ? resolveSourceQaUiMode({ uiMode: kv.get('--ui') ?? (flags.has('--ui') ? '' : undefined),
     noUi: flags.has('--no-ui'), consumerStackName: autostart.stackName,
     producerStackName: process.env.HAPPIER_STACK_EXPO_SOURCE_STACK }) : null;
+  if (sourceUi === 'export' && !reuseSourceRuntime && !json) {
+    const { admitQaUiExport } = await import('./stack/qa_green.mjs');
+    const { resolveSourceRevisionIdentity, parseSourceOverlayPaths } = await import('./build/source_revision.mjs');
+    const repoDir = getRepoDir(rootDir);
+    const revision = await resolveSourceRevisionIdentity({ repoDir, rev: kv.get('--rev') || 'HEAD',
+      overlay: parseSourceOverlayPaths(kv.get('--overlay') ?? process.env.HAPPIER_STACK_SOURCE_OVERLAY ?? '') });
+    // The existing Stack process tee retains candidate diagnostics from stdout.
+    await admitQaUiExport({ repoDir, revision, candidateReason: kv.get('--ui-export-candidate'), env: process.env });
+  }
   if (sourceSnapshot && controlledPlacement?.target) {
     await runControlledRemoteStack({ rootDir, argv, flags, json, autostart, runtimeSnapshot: null,
       runtimeLaunchContext, placement: controlledPlacement, serverComponentName, sourceSnapshot: true, sourceUi, pendingSourceStart,
