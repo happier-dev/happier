@@ -3,6 +3,8 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol";
+import { isPermissionModeGrantedV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { SESSION_PERMISSION_MODES } from "@happier-dev/protocol/sessions/metadata/sessionPermissionModes";
 
 import { auth } from "@/app/auth/auth";
 import { createMaterializedEphemeralRunnerFixture } from "@/app/ephemeralRunner/materializedRunner.testkit";
@@ -98,6 +100,11 @@ describe("Pending HTTP credential authority (integration)", () => {
                 where: { sessionId_localId: { sessionId: fixture.sessionId, localId } },
             })).inputAdmissionReceipt).toEqual({
                 v: 1, issuer: "authenticatedAccount", actorAccountId: fixture.accountId, sessionRelationship: "sharedEditor",
+                callerInputConstraints: {
+                    models: null,
+                    permissionModes: SESSION_PERMISSION_MODES.filter(mode =>
+                        !isPermissionModeGrantedV1({ models: null, permissionModes: ["yolo"] }, mode)),
+                },
             });
 
             const action = await app.inject({ method: "PATCH", url: `${base}/${localId}/action`, headers: headers(fixture.token),
