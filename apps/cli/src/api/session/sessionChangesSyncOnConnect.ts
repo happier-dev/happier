@@ -11,15 +11,7 @@ import { handleRequestAuthenticationFailure } from '@/api/connection/requestSupe
 import { readKnownPendingQueueState, readPendingExecutionRunIds, type KnownPendingQueueState } from './pendingQueueState';
 import type { SessionSnapshotRefreshReason } from './sessionSnapshotRefreshReason';
 import { readAccountSettingsVersionFromHint } from '@/settings/accountSettings/accountSettingsVersion';
-import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
-import { NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
-import { isProfileCatalogAccountChangeEntityIdV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
-import { artifactKindsMayIncludeKindV1, readArtifactKindsChangeHintV1 } from '@happier-dev/protocol/changes';
-import { launchProfileArtifactSharingAdapterV1 } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
-import { APPROVAL_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
-import { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
-import { parsePromptLibraryPhysicalKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { ACCOUNT_CATALOGS, readAccountCatalogChangePlan, type AccountCatalog } from '../client/accountCatalogChangePlan';
 import {
     publishPluginAccountSettingsWatchInvalidation,
     readPluginAccountSettingsWatchInvalidations,
@@ -244,7 +236,7 @@ export async function runSessionChangesSyncOnConnect(params: {
     applyPendingQueueState?: ((state: KnownPendingQueueState) => void) | null;
     reconcilePendingExecutionRunTarget?: ((runId: string) => Promise<void>) | null;
     refreshAccountSettingsForMinimumVersion?: (settingsVersion: number | null) => Promise<void>;
-    refreshDemandedAccountCatalogs?: () => Promise<void>;
+    refreshDemandedAccountCatalogs?: (catalogs: readonly AccountCatalog[]) => Promise<void>;
     onSessionFollowInvalidated?: (workflowOriginMayHaveChanged?: boolean) => void;
     connectionSupervisor?: ManagedConnectionSupervisor | null;
     onDebug: (message: string, data?: unknown) => void;
@@ -255,9 +247,15 @@ export async function runSessionChangesSyncOnConnect(params: {
         if (params.reason === 'live') params.onSessionFollowInvalidated?.();
         return;
     }
-    const refreshDemandedAccountCatalogs = async () => {
-        try { await params.refreshDemandedAccountCatalogs?.(); }
-        catch { params.onDebug('[API] Demanded Account catalog refresh unavailable'); }
+    const refreshDemandedAccountCatalogs = async (catalogs = ACCOUNT_CATALOGS as readonly AccountCatalog[]) => {
+        if (catalogs.length === 0) return true;
+        try {
+            await params.refreshDemandedAccountCatalogs?.(catalogs);
+            return true;
+        } catch {
+            params.onDebug('[API] Demanded Account catalog refresh unavailable');
+            return false;
+        }
     };
 
     const CHANGES_PAGE_LIMIT = 200;
@@ -290,10 +288,10 @@ export async function runSessionChangesSyncOnConnect(params: {
             }
         }
         await params.refreshAccountSettingsForMinimumVersion?.(null);
-        await refreshDemandedAccountCatalogs();
+        const catalogsSucceeded = await refreshDemandedAccountCatalogs();
         publishPluginAccountSettingsWatchInvalidation({ kind: 'full' });
         const snapshotSucceeded = await params.syncSessionSnapshotFromServer({ reason: snapshotReasonForChangesFallback(params.reason) });
-        if (transcriptCatchUpSucceeded && snapshotSucceeded) {
+        if (catalogsSucceeded && transcriptCatchUpSucceeded && snapshotSucceeded) {
             await params.writeChangesCursor(accountId, result.currentCursor);
         }
         return;
@@ -346,18 +344,9 @@ export async function runSessionChangesSyncOnConnect(params: {
     } else if (params.reason === 'reconnect' || pageFull) {
         await params.refreshAccountSettingsForMinimumVersion?.(null);
     }
-    // A new Session can reuse this Account's host slot after the daemon advanced
-    // its cursor while no Session was connected. Converge retained demand here too.
-    if (params.reason !== 'live' || highestAccountSettingsVersion !== null || pageFull
-        || changes.some(change => change.kind === 'account' && (change.entityId === MCP_SERVER_CATALOG_ACCOUNT_KEY_V1
-            || change.entityId === NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1
-            || change.entityId === PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1
-            || isProfileCatalogAccountChangeEntityIdV1(change.entityId)
-            || parsePromptLibraryPhysicalKeyV1(change.entityId) !== null)
-            || change.kind === 'artifact' && artifactKindsMayIncludeKindV1(readArtifactKindsChangeHintV1(change.hint),
-                [launchProfileArtifactSharingAdapterV1.kind, APPROVAL_PROFILE_ARTIFACT_KIND_V1, SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1]))) {
-        await refreshDemandedAccountCatalogs();
-    }
+    const catalogPlan = params.reason !== 'live' || highestAccountSettingsVersion !== null
+        ? ACCOUNT_CATALOGS : readAccountCatalogChangePlan(changes);
+    const catalogsSucceeded = await refreshDemandedAccountCatalogs(catalogPlan);
     if (pageFull) {
         publishPluginAccountSettingsWatchInvalidation({ kind: 'full' });
     } else {
@@ -457,6 +446,6 @@ export async function runSessionChangesSyncOnConnect(params: {
     }
 
     if (!transcriptCatchUpFailed && !snapshotSyncFailed) {
-        await params.writeChangesCursor(accountId, nextCursor);
+        if (catalogsSucceeded) await params.writeChangesCursor(accountId, nextCursor);
     }
 }

@@ -1,3 +1,4 @@
+import { ACCOUNT_CATALOGS, type AccountCatalog } from '../../../client/accountCatalogChangePlan';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { runSupervisedRequest } from '@/api/connection/requestSupervision/runSupervisedRequest';
 import { logger } from '@/ui/logger';
@@ -40,7 +41,7 @@ export function createSessionClientRecoveryRuntime(
         applyPendingQueueState: (state: KnownPendingQueueState) => void;
         reconcilePendingExecutionRunTarget?: (runId: string) => Promise<void>;
         refreshAccountSettingsForMinimumVersion?: (settingsVersion: number | null) => Promise<void>;
-        refreshDemandedAccountCatalogs?: () => Promise<void>;
+        refreshDemandedAccountCatalogs?: (catalogs: readonly AccountCatalog[]) => Promise<void>;
         onSessionFollowInvalidated?: (workflowOriginMayHaveChanged?: boolean) => void;
     }> & SessionStoredContentCryptoContext,
 ): SessionClientRecoveryRuntime {
@@ -146,7 +147,7 @@ export function createSessionClientRecoveryRuntime(
         if (params.accountChangesEnabled !== false && !isV2ChangesSyncEnabled(env.HAPPY_ENABLE_V2_CHANGES)) {
             if (opts.reason === 'live' && !params.getClosed()) {
                 params.onSessionFollowInvalidated?.();
-                await params.refreshDemandedAccountCatalogs?.();
+                await params.refreshDemandedAccountCatalogs?.(ACCOUNT_CATALOGS);
             }
             return;
         }

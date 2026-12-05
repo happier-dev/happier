@@ -1,3 +1,4 @@
+import type { AccountCatalog } from '../client/accountCatalogChangePlan';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveCatalogAgentRequestCoverageOptions } from '@/agent/catalog/registry';
@@ -1407,7 +1408,7 @@ export class ApiSessionClient extends EventEmitter {
                 }
             },
             reconcilePendingExecutionRunTarget: (runId) => this.notifyExecutionRunPendingTarget(runId),
-            refreshDemandedAccountCatalogs: () => this.refreshDemandedAccountCatalogs(),
+            refreshDemandedAccountCatalogs: catalogs => this.refreshDemandedAccountCatalogs(catalogs),
             onSessionFollowInvalidated: options.onSessionFollowInvalidated
                 ? (workflowOriginMayHaveChanged) => options.onSessionFollowInvalidated!(this.sessionId, workflowOriginMayHaveChanged) : undefined,
         });
@@ -2446,32 +2447,34 @@ export class ApiSessionClient extends EventEmitter {
         });
     }
 
-    private async refreshDemandedAccountCatalogs(): Promise<void> {
+    private async refreshDemandedAccountCatalogs(catalogs: readonly AccountCatalog[]): Promise<void> {
         if (this.closed || !this.hasOwnerMetadataAuthority()) return;
         // Both socket invalidation and recovery re-observe the admitted Home's
         // existing Account holders. Prompt hydration joins its in-flight read
         // and publishes to the captured host observer used by live selection.
         await runWithServerHttpBaseUrl(this.transport.serverUrl, async () => {
             await Promise.all([
-                this.sessionHandlersRegistration.refreshDemandedMcpCatalog(),
+                catalogs.includes('mcpServers') ? this.sessionHandlersRegistration.refreshDemandedMcpCatalog() : undefined,
                 (async () => {
                     const account = getActiveAccountSettingsSnapshot();
                     const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
+                    const scopeKey = account?.scopeKey;
                     const credentials = await this.readCurrentOwnerCredentials();
-                    if (!account?.scopeKey || credentials?.token !== this.token
-                        || resolveAccountSettingsScopeKey(credentials) !== account.scopeKey) return;
+                    if (!scopeKey || credentials?.token !== this.token
+                        || resolveAccountSettingsScopeKey(credentials) !== scopeKey) return;
                     // Runner admission may have hydrated only its private
                     // operation. A missing global catalog is not absent demand.
-                    await Promise.all([
-                        refreshActivePromptLibraryCatalogAfterChange({ credentials,
-                            scopeKey: account.scopeKey, lifetimeToken }),
-                        refreshDemandedActiveMcpServerCatalog({ token: this.token }),
-                        refreshDemandedActiveNotificationChannelCatalog({ token: this.token }),
-                        refreshDemandedActiveProfileCatalog({ token: this.token }),
-                        refreshDemandedActiveApprovalProfileCatalog({ token: this.token }),
-                        refreshDemandedSessionApprovalConsents({ credentials }),
-                        refreshDemandedActiveProviderConnectionsCatalog({ token: this.token }),
-                    ]);
+                    const refreshers: Record<AccountCatalog, () => Promise<unknown>> = {
+                        promptLibrary: () => refreshActivePromptLibraryCatalogAfterChange({ credentials,
+                            scopeKey, lifetimeToken }),
+                        mcpServers: () => refreshDemandedActiveMcpServerCatalog({ token: this.token }),
+                        notificationChannels: () => refreshDemandedActiveNotificationChannelCatalog({ token: this.token }),
+                        profiles: () => refreshDemandedActiveProfileCatalog({ token: this.token }),
+                        approvalProfiles: () => refreshDemandedActiveApprovalProfileCatalog({ token: this.token }),
+                        sessionApprovalConsents: () => refreshDemandedSessionApprovalConsents({ credentials }),
+                        providerConnections: () => refreshDemandedActiveProviderConnectionsCatalog({ token: this.token }),
+                    };
+                    await Promise.all(catalogs.map(catalog => refreshers[catalog]()));
                 })(),
             ]);
         });

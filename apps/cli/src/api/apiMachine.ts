@@ -1,3 +1,4 @@
+import { readAccountCatalogChangePlan } from './client/accountCatalogChangePlan';
 import { cliRequestOrigin } from '@/api/client/requestOrigin';
 import { publishDaemonHostEvent } from '@/daemon/events/publishDaemonHostEvent';
 import { registerManagedRepositoryHookFromHome } from './machine/writeManagedRepositoryHookFromHome';
@@ -42,7 +43,6 @@ import { DISCUSSION_AGENT_POST_EVENT_V1, DiscussionMachinePublicationV2Schema,
     DiscussionAgentApprovedReplayResponseV1Schema, type DiscussionAgentPostPublicationV1,
     type DiscussionAgentPostResponseV1, type DiscussionWorkflowPostPublicationV1 } from '@happier-dev/protocol/discussions/api';
 import { SESSION_PENDING_RESET_START_RELEASE_EVENT_V1, PendingResetStartReleaseRequestV1Schema, PendingResetStartReleaseResponseV1Schema, type PendingResetStartBindingV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
-import { NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { createMachineDaemonStatePublication, projectMachineDaemonRunningState } from './machine/machineDaemonStatePublication';
 import { projectMachineSetupAppliedObservation, projectMachineSetupUpdatesObservation } from './machine/machineSetupObservation';
 import { projectMachineMetadataChange, publishMachineMetadataOnce, publishMachineMetadataUpdate, readOpenedMachineMetadataSnapshot, type MachineMetadataChange } from './machine/machineMetadataPublication';
@@ -319,21 +319,14 @@ import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/boot
 import { hydrateSavedSecretCatalog } from "@/settings/secrets/savedSecretCatalogRead";
 import { createExecutionRunAccountSettingsSnapshotResolver } from './machine/resolveExecutionRunAccountSettingsSnapshot';
 import { readSavedSecretCatalogInvalidation } from '@/settings/secrets/savedSecretCatalogChangeInvalidation';
-import { isProfileCatalogAccountChangeEntityIdV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { refreshDemandedActiveProfileCatalog, refreshDemandedActiveApprovalProfileCatalog, readApprovalProfileCatalogInvalidation } from '@/settings/profiles/hydrateProfileCatalog';
-import { artifactKindsMayIncludeKindV1, readArtifactKindsChangeHintV1 } from '@happier-dev/protocol/changes';
-import { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { refreshDemandedSessionApprovalConsents } from '@/settings/profiles/sessionApprovalConsentsCatalog';
-import { launchProfileArtifactSharingAdapterV1 } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
-import { parsePromptLibraryPhysicalKeyV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { prepareActivePromptLibraryRecord, readActiveMachineSkillInstallArtifactIds, refreshDemandedActivePromptLibraryCatalog,
     type MachineSkillInstallCatalogDemand } from '@/settings/prompts/hydratePromptLibraryCatalog';
 import { getActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshotLifetimeToken,
     isActiveAccountSettingsSnapshotLifetimeCurrent } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { refreshDemandedActiveProviderConnectionsCatalog } from '@/providers/settings/hydrate';
-import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { refreshDemandedActiveMcpServerCatalog } from '@/settings/mcp/hydrateMcpServerCatalog';
-import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { refreshDemandedActiveNotificationChannelCatalog } from '@/settings/notifications/hydrateNotificationChannelCatalog';
 import { ACP_CATALOG_ACCOUNT_ROW_KEY_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { refreshDemandedActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
@@ -7778,27 +7771,21 @@ export class ApiMachineClient {
                 const hasConnectedMetadataCatalogChange = changes.some(change => change.kind === 'account'
                     && (change.entityId === CONNECTED_PRESENTATION_ACCOUNT_KV_KEY_V1
                         || change.entityId === CONNECTED_ACKNOWLEDGEMENTS_ACCOUNT_KV_KEY_V1));
-                const hasNotificationChannelCatalogChange = changes.some(change => change.kind === 'account'
-                    && change.entityId === NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1);
-                const hasProfileCatalogChange = changes.some((change) => change.kind === 'account'
-                    && isProfileCatalogAccountChangeEntityIdV1(change.entityId)
-                    || change.kind === 'artifact' && artifactKindsMayIncludeKindV1(readArtifactKindsChangeHintV1(change.hint),
-                        [launchProfileArtifactSharingAdapterV1.kind]));
+                const catalogPlan = readAccountCatalogChangePlan(changes);
+                const hasNotificationChannelCatalogChange = catalogPlan.includes('notificationChannels');
+                const hasProfileCatalogChange = catalogPlan.includes('profiles');
                 const approvalProfileChange = readApprovalProfileCatalogInvalidation(changes);
-                const hasPromptLibraryRowChange = changes.some((change) => change.kind === 'account'
-                    && parsePromptLibraryPhysicalKeyV1(change.entityId) !== null);
+                const hasPromptLibraryRowChange = catalogPlan.includes('promptLibrary');
                 const machineSkillInstalls = this.lifecycleDependencies.machineSkillInstalls;
                 const installedArtifactIds = new Set(machineSkillInstalls?.target.machineId === this.machine.id
                     ? readActiveMachineSkillInstallArtifactIds({ token: this.token, machineInstallDemand: machineSkillInstalls }) : []);
                 const changedInstalledArtifactIds = [...new Set(changes.filter(change => change.kind === 'artifact'
                     && installedArtifactIds.has(change.entityId)).map(change => change.entityId))];
                 const hasPromptLibraryChange = hasPromptLibraryRowChange || changedInstalledArtifactIds.length > 0;
-                const hasProviderConnectionsChange = changes.some((change) => change.kind === 'account'
-                    && change.entityId === PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1);
+                const hasProviderConnectionsChange = catalogPlan.includes('providerConnections');
                 const hasAcpCatalogChange = changes.some((change) => change.kind === 'account'
                     && change.entityId === ACP_CATALOG_ACCOUNT_ROW_KEY_V1);
-                const hasMcpServerCatalogChange = changes.some((change) => change.kind === 'account'
-                    && change.entityId === MCP_SERVER_CATALOG_ACCOUNT_KEY_V1);
+                const hasMcpServerCatalogChange = catalogPlan.includes('mcpServers');
                 const hasConnectedAccountCatalogChange = changes.some((change) => change.kind === 'account'
                     && parseConnectedAccountCatalogPhysicalKeyV1(change.entityId) !== null);
                 const hasTeamChange = changes.some((change) => (
@@ -7886,8 +7873,7 @@ export class ApiMachineClient {
                 }
                 // Session Actions forwarded to this daemon admit the calling Session's held
                 // "allow for this Session" rows here; this feed is their change wake.
-                if (reason !== 'live' || changes.some(change => change.kind === 'artifact' && artifactKindsMayIncludeKindV1(
-                    readArtifactKindsChangeHintV1(change.hint), [SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1]))) {
+                if (reason !== 'live' || catalogPlan.includes('sessionApprovalConsents')) {
                     const credentials = await readStoredCredentialsForServerId(this.machineRuntimeServerId).catch(() => null);
                     if (credentials?.token === this.token) await refreshDemandedSessionApprovalConsents({ credentials });
                     signal.throwIfAborted();
