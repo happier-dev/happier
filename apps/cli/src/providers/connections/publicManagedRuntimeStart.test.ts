@@ -42,6 +42,7 @@ import { withConfiguredDaemonTestHome, writeDaemonSettingsFixture } from '@/daem
 import { reloadConfiguration } from '@/configuration';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { createAccountConnectionManagedConsumerSourceOpen } from '@/providers/broker/accountConnectionSource';
+import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { createConnectedServicesBrokerSourceMemberSelect, createConnectedServicesBrokerSourceOpen } from '@/providers/broker/connectedServicesSource';
 import { createTeamCredentialBrokerSourceOwner } from '@/providers/broker/teamCredentialBrokerSourceOwner';
 import { startManagedProviderConsumerApplication } from '@/providers/broker/managedProviderConsumerApplication';
@@ -524,6 +525,36 @@ it('G1 releases only the deleted connection explicit Start claim through retaine
   });
 });
 
+async function admitGatewayConsumer(fixture: Awaited<ReturnType<typeof createManagedRunLaunchFixture>>) {
+  const gateway = fixture.gateway!;
+  const admitted = await createRuntimeProviderSpawnAuthorizationAttempt({
+    selection: { v: 1, updatedAt: 1, ref: {
+      agentTargetKey: fixture.agentTargetKey, providerConnectionId: fixture.record.connectionId, modelId: 'example',
+    } },
+    machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, agentId: fixture.agentId, lease: fixture.lease,
+    getAccountSettingsSnapshot: () => fixture.snapshot,
+    resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
+    materializationBaseDir: fixture.happyHomeDir,
+  });
+  if (!admitted.ok) throw new Error(`Fixture Gateway admission refused: ${admitted.error.code}`);
+  try {
+    const binding = admitted.attempt.authorization.sessionBindingMetadata.runtimeBindingBasis;
+    if (!binding || binding.deployment.kind !== 'managedLocal') throw new Error('Expected admitted managed Gateway binding');
+    const { deployment } = binding;
+    return {
+      application: { agentTargetKey: binding.agentTargetKey, implementationIdentity: deployment.implementationIdentity,
+        endpointTemplateId: binding.endpoint.endpointTemplateId, protocol: binding.endpoint.protocol },
+      source: { kind: 'account_connection' as const, connectionId: binding.connectionId,
+        expectedConnectionSecurityFingerprint: binding.credentialAuthorization.connectionSecurityFingerprint,
+        expectedManagedRuntimeBindingFingerprint: createProviderManagedRuntimeBindingFingerprintV1({
+          implementationIdentity: deployment.implementationIdentity, managedRuntime: deployment.managedRuntime,
+          purposeBindings: deployment.purposeBindings }) },
+    };
+  } finally {
+    admitted.attempt.cleanupOnFailure();
+  }
+}
+
 it.each(['Start', 'next-request', 'new-stream'] as const)('G1 recovers retained consumers through %s custody without changing native access or replaying input', async recovery => {
   await withManagedProviderTestHome({ prefix: 'gateway-outage-recovery-' }, async ({ homeDir }) => {
     const controller = createPluginReloadController();
@@ -533,8 +564,6 @@ it.each(['Start', 'next-request', 'new-stream'] as const)('G1 recovers retained 
     const identity = gateway.identity;
     const contributionKey = `${identity.pluginId}/${identity.localId}`;
     const declaration = fixture.contributes.providersByContributionKey.get(contributionKey)!.definition;
-    const managedRuntime = declaration.managedRuntime!;
-    const purposeBindings = gateway.purposeBindings;
     let admitted = true;
     const signal = new AbortController().signal;
     const custody = createManagedProviderExplicitStartCustody({ machineId: fixture.machineId, happyHomeDir: homeDir, controller });
@@ -547,12 +576,6 @@ it.each(['Start', 'next-request', 'new-stream'] as const)('G1 recovers retained 
       }, resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
       modelSettingsMutation: async (): Promise<never> => { throw new Error('No model mutation'); },
     });
-    const application = { agentTargetKey: fixture.agentTargetKey, implementationIdentity: identity,
-      endpointTemplateId: 'api', protocol: 'openai-responses' as const };
-    const source = { kind: 'account_connection' as const, connectionId: fixture.record.connectionId,
-      expectedConnectionSecurityFingerprint: fixture.record.connectionSecurityFingerprint,
-      expectedManagedRuntimeBindingFingerprint: createProviderManagedRuntimeBindingFingerprintV1({ implementationIdentity: identity,
-        managedRuntime, purposeBindings }) };
     const open = createAccountConnectionManagedConsumerSourceOpen({ homeId: 'home', accountId: 'account', machineId: fixture.machineId,
       custody, expectedAccountSettingsScopeKey: fixture.snapshot.scopeKey!, getAccountSettingsSnapshot: () => fixture.snapshot,
       withRegistry: async read => await read(fixture.contributes), resolveBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
@@ -576,6 +599,7 @@ it.each(['Start', 'next-request', 'new-stream'] as const)('G1 recovers retained 
     const consumers: { cleanup(): Promise<void> }[] = [];
     const opened: NonNullable<Awaited<ReturnType<typeof open>>>[] = [];
     try {
+      const { source, application } = await admitGatewayConsumer(fixture);
       const attach = async (sessionId: string, sourceSignal = signal) => {
         const request = { source, application, consumer: { kind: 'session' as const, sessionId }, consumerMachineId: fixture.machineId };
         let access = await open({ ...request, signal: sourceSignal });
@@ -687,12 +711,6 @@ it('finishes an in-flight physical response when the admitted job ends, then ref
       modelSettingsMutation: async (): Promise<never> => { throw new Error('No model mutation'); },
     });
     let admitted = true;
-    const application = { agentTargetKey: fixture.agentTargetKey, implementationIdentity: identity,
-      endpointTemplateId: 'api', protocol: 'openai-responses' as const };
-    const source = { kind: 'account_connection' as const, connectionId: fixture.record.connectionId,
-      expectedConnectionSecurityFingerprint: fixture.record.connectionSecurityFingerprint,
-      expectedManagedRuntimeBindingFingerprint: createProviderManagedRuntimeBindingFingerprintV1({ implementationIdentity: identity,
-        managedRuntime: declaration.managedRuntime!, purposeBindings: gateway.purposeBindings }) };
     const open = createAccountConnectionManagedConsumerSourceOpen({ homeId: 'home', accountId: 'account', machineId: fixture.machineId,
       custody, expectedAccountSettingsScopeKey: fixture.snapshot.scopeKey!, getAccountSettingsSnapshot: () => fixture.snapshot,
       withRegistry: async read => await read(fixture.contributes), resolveBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent,
@@ -700,6 +718,7 @@ it('finishes an in-flight physical response when the admitted job ends, then ref
       projectModels: request => models.projectModelsForAccount(request, { getAccountSettingsSnapshot: () => fixture.snapshot,
         resolveManagedPurposeBindingIntent: gateway.purposeBindingOwner.resolveBindingIntent, signal, isCurrent: () => admitted }),
     });
+    const { source, application } = await admitGatewayConsumer(fixture);
     const access = await open({ source, application, consumer: { kind: 'session', sessionId: 'inflight-session' },
       consumerMachineId: fixture.machineId, signal });
     if (!access) throw new Error('Expected admitted gateway consumer');
