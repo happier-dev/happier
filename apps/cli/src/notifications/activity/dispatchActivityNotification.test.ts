@@ -1142,6 +1142,37 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(webhookRequests).toHaveLength(0);
   });
 
+  it('activates a destination-backed plugin only when a delivery selects its destination', async () => {
+    const activation = vi.fn(async () => {});
+    const delivered: unknown[] = [];
+    const pluginNotifications = createStablePluginNotificationsOwner({
+      categories: [],
+      channels: [{ provenance: 'external', source: { kind: 'path' }, pluginId: 'acme.delivery',
+        definition: { id: 'alerts', kind: 'plugin', title: 'Alerts', configurable: true, defaultEnabled: true,
+          metadata: { destinationSetup: { pluginId: 'acme.delivery', localId: 'setup' } } } }],
+      activateChannel: activation,
+      readChannel: () => ({ occurrenceId: 'current', isCurrent: () => true,
+        send: async request => {
+          delivered.push(request.destination);
+          return { deliveryId: request.deliveryId, channelId: request.channelId,
+            status: 'accepted', evidence: 'provider' };
+        } }),
+    });
+    const params = {
+      settings: accountSettingsParse({ notificationChannelsV1: [] }),
+      pluginNotifications,
+      event: { topic: 'workflow_run_update' as const, updateKind: 'completed' as const, runId: 'destination-test-run' },
+    };
+    expect(await dispatchActivityNotificationAsync(params)).toEqual({ attemptedChannels: 0, deliveredChannels: 0 });
+    expect(activation).not.toHaveBeenCalled();
+    const destination = { connectionId: 'connection', endpoint: { kind: 'provider', externalId: 'alerts' } };
+    expect(await dispatchActivityNotificationAsync({ ...params,
+      channelDestinations: [{ channelId: 'acme.delivery/alerts', destination }],
+    })).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+    expect(activation).toHaveBeenCalledTimes(1);
+    expect(delivered).toEqual([destination]);
+  });
+
   it('delivers a restricted plugin channel through the real owner with policy-redacted content', async () => {
     const sent: unknown[] = [];
     const pluginNotifications = createStablePluginNotificationsOwner({

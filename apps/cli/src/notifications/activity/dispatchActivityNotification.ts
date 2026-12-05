@@ -649,10 +649,13 @@ async function dispatchActivityNotification(params: Readonly<{
       const decision = channelDecision(channel.kind);
       if (decision.delivery === 'suppress') params.onChannelSuppressed?.(channel.value, decision.reason);
       if (decision.delivery !== 'suppress') {
-        const event = await readEventContent();
         const destinations = channelDestinations === undefined ? [undefined]
           : channelDestinations.filter(selected => selected.channelId === channel.value).map(selected => selected.destination);
-        for (const destination of destinations) {
+        // A destination-backed channel cannot deliver until a destination is selected.
+        const eligibleDestinations = channel.destinationSetup ? destinations.filter(destination => destination != null) : destinations;
+        if (eligibleDestinations.length === 0) continue;
+        const event = await readEventContent();
+        for (const destination of eligibleDestinations) {
           outcome.attemptedChannels += 1;
           preparationSignal = undefined;
           try {
