@@ -1,6 +1,7 @@
 import { cp, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
 
 import { transferOpenSshFile } from '@happier-dev/cli-common/ssh';
 import { readReusableArtifactManifest, readComponentArtifactSupportReference } from '../../runtime/shared/artifact_manifest.mjs';
@@ -19,6 +20,75 @@ export async function transferRuntimeFile({ target, direction, localPath, remote
     auth: { mode: 'agent' }, knownHostsMode: 'system', direction,
     localPath, remotePath, signal, timeoutMs: null,
   });
+}
+
+/** Controller relay: the canonical nl3 publication, never a new export job.
+ * Both endpoints use the source-web publication owner; SSH only moves bytes. */
+export async function reuseSourceWebPublicationFromTarget({ sourceTarget, destinationTarget, repoDir,
+  producerStackBaseDir, producerStackName, revision, env = process.env, signal, logger = console },
+  { transferFile = transferRuntimeFile, runCommand } = {}) {
+  if (!sourceTarget || sourceTarget.name === destinationTarget?.name || !revision) return false;
+  const { resolveRemoteStackStatePaths } = await import('./remote_commands.mjs');
+  const execute = runCommand ?? (async (target, operation, input) => {
+    const { runDevTargetCommand } = await import('./executor.mjs');
+    let out = '';
+    const result = await runDevTargetCommand({ target, stackBaseDir: producerStackBaseDir, sourceDir: repoDir,
+      commandArgs: ['node', '--conditions=happier-source', '--import=./apps/stack/bin/localSourceRuntimeBootstrap.mjs',
+        './apps/stack/scripts/build/source_web_transfer.mjs', operation, JSON.stringify(input)],
+      dependencyAdmission: 'skip', workspacePreparation: 'skip', provenance: 'skip',
+      env, signal, silent: true, onLine: ({ stream, line }) => {
+        if (stream === 'stdout' && line.startsWith('HSTACK_SOURCE_WEB_TRANSFER ')) out = line;
+        if (stream === 'stderr' && line.startsWith('[source-ui] transferred publication verification failed')) logger.error(line);
+      } });
+    return { ...result, out };
+  });
+  const paths = target => resolveRemoteStackStatePaths(target, { stackName: producerStackName, runtimeMode: 'source-snapshot' });
+  const source = paths(sourceTarget);
+  const remoteArchive = join(source.stackStorageDir, `source-web-transfer-${randomUUID()}.tar`);
+  // Use retained controller storage, not a possibly quota-limited system tmpfs.
+  await mkdir(producerStackBaseDir, { recursive: true });
+  const temporary = await mkdtemp(join(producerStackBaseDir, '.web-transfer-'));
+  let destinationArchive;
+  const succeeded = result => result.code === 0 && String(result.stdout ?? result.out ?? '')
+    .split('\n').includes('HSTACK_SOURCE_WEB_TRANSFER {"ok":true}');
+  try {
+    const packed = await execute(sourceTarget, 'pack', { repoDir: sourceTarget.repoDir,
+      stackBaseDir: source.stackBaseDir, revision, archivePath: remoteArchive });
+    if (!succeeded(packed)) {
+      logger.error(`[source-ui] nl3 has no verified publication for ${revision.revision} (exit=${packed.code}); using local export`);
+      return false;
+    }
+    const localPath = join(temporary, 'web.tar');
+    await transferFile({ target: sourceTarget, direction: 'download', localPath, remotePath: remoteArchive, signal });
+    let imported;
+    if (destinationTarget) {
+      const destination = paths(destinationTarget);
+      destinationArchive = `${destinationTarget.cliHomeDir}/source-web-transfer-${randomUUID()}.tar`;
+      await transferFile({ target: destinationTarget, direction: 'upload', localPath, remotePath: destinationArchive, signal });
+      imported = succeeded(await execute(destinationTarget, 'import', { repoDir: destinationTarget.repoDir,
+        stackBaseDir: destination.stackBaseDir, revision, archivePath: destinationArchive }));
+    } else {
+      const { importSourceWebPublication } = await import('../../build/source_web_transfer.mjs');
+      imported = await importSourceWebPublication({ repoDir, stackBaseDir: producerStackBaseDir, revision, archivePath: localPath, env, signal });
+    }
+    logger.error(`[source-ui] nl3 publication ${imported ? 'imported' : 'rejected; using local export'} rev=${revision.revision} host=${destinationTarget?.name ?? 'local'}`);
+    return imported;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    logger.error(`[source-ui] nl3 publication transfer failed (${error.code ?? error.name}); using local export`);
+    return false;
+  } finally {
+    for (const [target, archive] of [[sourceTarget, remoteArchive], [destinationTarget, destinationArchive]]) {
+      if (!archive) continue;
+      try {
+        const cleanup = await execute(target, 'remove', { archivePath: archive });
+        if (cleanup.code !== 0) logger.error(`[source-ui] transfer archive cleanup failed (exit=${cleanup.code})`);
+      }
+      catch (error) { logger.error(`[source-ui] transfer archive cleanup failed (${error.code ?? error.name})`); }
+    }
+    try { await rm(temporary, { recursive: true, force: true }); }
+    catch (error) { logger.error(`[source-ui] local transfer cleanup failed (${error.code ?? error.name})`); }
+  }
 }
 
 export async function removeRemoteRuntimeTransferArchives({ archivePaths, runCommand }) {

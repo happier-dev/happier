@@ -221,6 +221,19 @@ export async function prepareSourceRuntimeReload({ stackName, stackBaseDir, repo
         ...(daemonRequested ? [{ component: 'daemon' }] : []),
       ];
       finishPhase('setup');
+      // Only the controller has fleet credentials. Reuse nl3's completed export
+      // before a serving host can request its own finite export; misses retain
+      // the normal source-web producer path. Mirrors never elect a publisher.
+      if (uiMode === 'export' && connection.startServer && placement?.config && !request.revisionDescriptorPath) {
+        const webRevision = treeRevision ? { revision: treeRevision.revision,
+          overlayDigest: (await readSourceRevisionDescriptor(treeRevision.descriptorPath)).overlayDigest ?? null } : revision;
+        if (webRevision) {
+          const { reuseSourceWebPublicationFromTarget } = await import('../../utils/dev_targets/runtime_artifact_transfer.mjs');
+          await reuseSourceWebPublicationFromTarget({ sourceTarget: placement.config.targets.find(target => target.name === 'nl3'),
+            destinationTarget: placement.target, repoDir, producerStackBaseDir: placement.authority.producerStackBaseDir,
+            producerStackName: placement.authority.producerStackName, revision: webRevision, env, signal: pending.signal, logger });
+        }
+      }
       const remotePreparation = (async () => {
         if (placement?.target || placement?.daemonTarget) {
           // Hosts without Git metadata receive one description of the revision.

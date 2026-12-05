@@ -2194,7 +2194,15 @@ Reload settlement invokes this same owner after releasing its rollback incumbent
 reloads that adopt an already published product. Linux reclamation reuses the filesystem
 owner's open-descriptor, mapping and inode census, with no age boundary. Read-only previews
 do not acquire publication locks or create directories. Emitted code remains unchanged between restarts. The existing
-server can also serve a finite source web export with `--ui=export`. Source QA
+server can also serve a finite source web export with `--ui=export`. Explicit
+`--ui=export` reloads in 0.3 development first try the configured nl3 producer's completed
+publication for the selected revision and overlay. The controller relays its static
+export through the existing SSH artifact transfer; the source-web reader verifies
+revision identity, payload health and every published asset digest before publishing
+it in the destination's ordinary source-bundle store. Imported exports use the same
+lookup and retention owner as local exports. A missing, unreachable or invalid nl3
+publication reports its reason and leaves the normal local export path in place.
+Source QA
 defaults to borrowed Expo from its configured producer; `--no-ui` keeps a source
 worker headless.
 

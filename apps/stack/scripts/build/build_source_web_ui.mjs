@@ -163,7 +163,7 @@ function sourceWebCandidateKey({ repoDir, buildOptions }) {
 /** The export of one revision (+overlay): every Stack on that revision adopts it.
  * Orchestrator decision (11-13 ruling): a Stack's own UI build options never fork
  * the shared export, so revision and UI-input keys carry no build options. */
-function sourceWebRevisionCandidateKey({ repoDir, revisionKey }) {
+export function sourceWebRevisionCandidateKey({ repoDir, revisionKey }) {
   return `web-rev-${createHash('sha256').update(JSON.stringify([repoDir, revisionKey])).digest('hex')}`;
 }
 
@@ -202,7 +202,7 @@ async function webOutputDigests(directory, prefix = '') {
   return Object.fromEntries(Object.entries(digests).sort(([left], [right]) => left.localeCompare(right)));
 }
 
-async function readReusableSourceWebUi({ repoDir, outputDir, record, buildOptions, env, inputIdentity, requireCurrentSource, sourceCapturedAfter, revision,
+export async function readReusableSourceWebUi({ repoDir, outputDir, record, buildOptions, env, inputIdentity, requireCurrentSource, sourceCapturedAfter, revision,
   candidate, uiInputDigest }) {
   // The producer's revision export serves every Stack on that revision with the
   // producer's options; checkout-keyed exports still match the caller's options.
