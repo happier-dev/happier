@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 import { buildHomeHubArtifactIdV1, type HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
 import { flattenWidgetLayoutWidgetsV1 } from '@happier-dev/protocol/widgets';
@@ -88,9 +89,11 @@ function getPrepaintHomeHubStore(presentation: LocalAccountPresentation): Store 
 function useHomeHubAccountStore(enabled = true, prepaint = false) {
     const credentials = useOptionalAuth()?.credentials ?? null;
     const lifetime = useActiveServerAccountScopeLifetime();
+    const allowsWarmPreview = Platform.OS !== 'web';
+    const readsLocalPresentation = prepaint && allowsWarmPreview;
     const presentation = React.useSyncExternalStore(
-        prepaint ? subscribeLocalAccountPresentation : ignorePresentation,
-        prepaint ? readLocalAccountPresentation : noPresentation,
+        readsLocalPresentation ? subscribeLocalAccountPresentation : ignorePresentation,
+        readsLocalPresentation ? readLocalAccountPresentation : noPresentation,
         noPresentation,
     );
     const scope = lifetime?.scope ?? null;
@@ -145,8 +148,10 @@ function useHomeHubAccountStore(enabled = true, prepaint = false) {
             });
             const domain = createHomeHubAccountStore({
                 accountId: scope.accountId, transport, isCurrent,
-                initialProjection: peekHomeHubLayoutWarmCache(scope.serverId, scope.accountId),
-                readWarmProjection: () => loadHomeHubLayoutWarmCache(scope.serverId, scope.accountId, isCurrent),
+                ...(allowsWarmPreview ? {
+                    initialProjection: peekHomeHubLayoutWarmCache(scope.serverId, scope.accountId),
+                    readWarmProjection: () => loadHomeHubLayoutWarmCache(scope.serverId, scope.accountId, isCurrent),
+                } : {}),
                 persistProjection: projection => { void saveHomeHubLayoutWarmCache(scope.serverId, scope.accountId, projection, isCurrent); },
                 execute: async intent => {
                     if (!isCurrent()) throw new Error('Home Account scope retired');
@@ -200,7 +205,7 @@ function useHomeHubAccountStore(enabled = true, prepaint = false) {
             byCredentials.set(credentials, mounted);
         }
         store = mounted;
-    } else if (enabled && prepaint && presentation && presentation.profileScope.accountId === accountId
+    } else if (enabled && presentation && presentation.profileScope.accountId === accountId
         && presentation.target.serverId === server.serverId && presentation.target.generation === server.generation
         && presentation.target.serverUrl === server.serverUrl) {
         store = getPrepaintHomeHubStore(presentation);

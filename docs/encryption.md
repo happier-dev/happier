@@ -5975,10 +5975,10 @@ refusals remain errors. The retired
 The 0.3 development UI keeps a device-local copy of the last verified Home
 layout and its Artifact revisions in `home-hub-layout-warm-cache-v1`. The cache
 key binds the Home and Account. Native uses the existing encrypted warm-cache
-store. Web uses IndexedDB for the serialized projection. The copy can paint
-the layout while Account and Artifact admission are pending. Editing and
-widget activation require their live owners. A verified layout replaces the
-preview in place. Sign-out, credential rejection, and revocation retire the
+store and can paint the layout while Account and Artifact admission are pending.
+Web stores the serialized projection in IndexedDB and waits for live admission
+before displaying the layout. Editing and widget activation require their live
+owners. Sign-out, credential rejection, and revocation retire the
 affected Home cache, and switching Accounts retires the previous Account's
 record. Switching Homes withdraws the previous preview.
 

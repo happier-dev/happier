@@ -16,9 +16,9 @@ installTokenStorageWebPlatformMocks();
 // bootstrap, declaration publication and workspace admission use production owners.
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
-const navigation = vi.hoisted(() => ({ pathname: '/' }));
+const navigation = vi.hoisted(() => ({ pathname: '/', replace: vi.fn() }));
 vi.mock('expo-router', async () => ({
-    ...(await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/', segments: [] }).module,
+    ...(await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/', segments: [], router: { replace: navigation.replace } }).module,
     usePathname: () => navigation.pathname,
 }));
 // Keep the cockpit router live and let the native tab view render its selected route.
@@ -61,6 +61,8 @@ await initializeRealAppRuntimeForTests();
 const { AuthProvider, InjectedAuthProvider, useAuth } = await import('@/auth/context/AuthContext');
 const { AppShellPluginUiProjectionProvider } = await import('../plugins/AppShellPluginUiProjection');
 const { WorkspaceAppShellProvider } = await import('./WorkspaceAppShellProvider');
+const { Home } = await import('@/app/(app)/index');
+const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
 const { WorkspaceRouteEntry } = await import('./createWorkspaceRouteEntry');
 const { WorkspacePhoneHomeArrivalContext, WorkspaceShellWillHostRoutesContext } = await import('./WorkspaceRouteHostingContext');
 const { useOptionalWorkspaceNavigation } = await import('./WorkspaceNavigationContext');
@@ -178,15 +180,17 @@ it('lets the live signed-out route commit its landing before the workspace takes
     }
 });
 
-it.each(['cold', 'compact arrival'] as const)('admits the first Account workspace after real Sync restore reaches data-ready (%s)', async arrival => {
-    const compact = arrival === 'compact arrival';
+it.each(['cold', 'compact arrival', 'compact root arrival'] as const)('admits the first Account workspace after real Sync restore reaches data-ready (%s)', async arrival => {
+    const compact = arrival !== 'cold';
+    const actualRoot = arrival === 'compact root arrival';
     const accountId = compact ? 'first-phone-restore' : 'first-shell-restore';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature` };
     const dimensions = compact ? vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 }) : null;
     const settingsStarted = createDeferred<void>();
     const settings = createDeferred<void>();
     const requests: string[] = [];
-    const replace = vi.fn();
+    const replace = actualRoot ? navigation.replace : vi.fn();
+    replace.mockReset();
     const restoration = restoreServerAccountForTest({
         serverUrl: `https://${accountId}.example.test`, accountId, credentials,
         request: async (input, init) => {
@@ -216,7 +220,7 @@ it.each(['cold', 'compact arrival'] as const)('admits the first Account workspac
         const openedWelcome = React.useRef(!isAuthenticated);
         const selected = React.useRef(false);
         React.useLayoutEffect(() => {
-            if (!compact || !isAuthenticated || selected.current) return;
+            if (actualRoot || !compact || !isAuthenticated || selected.current) return;
             const admitted = phoneArrival?.take();
             if (admitted) {
                 selected.current = true;
@@ -230,7 +234,10 @@ it.each(['cold', 'compact arrival'] as const)('admits the first Account workspac
         }, [isAuthenticated, phoneArrival]);
         return React.createElement('AdmittedWorkspace', { catalog: navigation?.catalog, accountId: storage.getState().profileScope?.accountId });
     }
-    const shell = <AppShellPluginUiProjectionProvider><WorkspaceAppShellProvider><WorkspaceRead /></WorkspaceAppShellProvider></AppShellPluginUiProjectionProvider>;
+    const shell = <AppShellPluginUiProjectionProvider><WorkspaceAppShellProvider>
+        {actualRoot ? <MainAppTabStateProvider><Home /></MainAppTabStateProvider> : null}
+        <WorkspaceRead />
+    </WorkspaceAppShellProvider></AppShellPluginUiProjectionProvider>;
     const inlineApp = (published: typeof credentials | null) => <InjectedAuthProvider credentials={published}>{shell}</InjectedAuthProvider>;
     const screen = await renderScreen(compact ? inlineApp(null) : <AuthProvider initialCredentials={credentials}>{shell}</AuthProvider>);
     try {
@@ -398,7 +405,7 @@ it('shows the startup state, then the Home Retry, while the first Account waits 
 });
 
 it.each(['/', '/settings', '/session/held-session'])(
-    'keeps the addressed workspace mounted and pending at %s until the Home verifies the Account',
+    'admits only Session detail prepaint before verification at %s',
     async pathname => {
         const { loadAccountSettings, saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
         const { loadAccountProfile, saveAccountProfile } = await import('@/sync/domains/state/accountProfilePersistence');
@@ -535,16 +542,17 @@ it.each(['/', '/settings', '/session/held-session'])(
                     </AppShellPluginUiProjectionProvider>
                 </SessionCockpitChromeRegistryProvider></AppPaneModalProvider></ThemeProvider>
             </InjectedAuthProvider>);
-            const probe = screen.root.findByType('PrepaintProbe');
-            expect(probe.props.chrome).toMatchObject({ profileId: accountId, displayName: 'Cached name', settings: { tabBarSize: 'large' } });
-            expect(probe.props.inputPending).toBe(true);
-            expect(probe.props.active).toBe(true);
-            expect(probe.props.visiblePathname?.split('?')[0]).toBe(pathname);
-            const firstPaintTabId: string = probe.props.visibleTabId;
-            expect(captureActiveServerAccountScopeLifetime()).toBeNull();
-            expect(screen.root.findAll(node => node.props.inert === true).length).toBeGreaterThan(0);
+            let firstPaintTabId: string | undefined;
             let firstPaintPane: ReturnType<typeof screen.findHostByTestId> = null;
-            if (!isHome) {
+            if (isSession) {
+                const probe = screen.root.findByType('PrepaintProbe');
+                expect(probe.props.chrome).toMatchObject({ profileId: accountId, displayName: 'Cached name', settings: { tabBarSize: 'large' } });
+                expect(probe.props.inputPending).toBe(true);
+                expect(probe.props.active).toBe(true);
+                expect(probe.props.visiblePathname?.split('?')[0]).toBe(pathname);
+                firstPaintTabId = probe.props.visibleTabId;
+                expect(captureActiveServerAccountScopeLifetime()).toBeNull();
+                expect(screen.root.findAll(node => node.props.inert === true).length).toBeGreaterThan(0);
                 const viewport = { x: 0, y: 0, width: 1440, height: 900 };
                 const layoutEvent = { nativeEvent: { layout: viewport } };
                 await act(async () => {
@@ -553,11 +561,16 @@ it.each(['/', '/settings', '/session/held-session'])(
                 });
                 firstPaintPane = screen.findHostByTestId(`workspace-retained-${firstPaintTabId}`);
                 expect(firstPaintPane).toBeTruthy();
-                if (isSession) expect(screen.findHostByTestId('session-composer-input')).toBeNull();
+                expect(screen.findHostByTestId('session-composer-input')).toBeNull();
+                vi.mocked(expoRouter.replace).mockClear();
+                await act(async () => { probe.props.requestNavigation(); });
+                expect(expoRouter.replace).not.toHaveBeenCalled();
+
+            } else {
+                expect(screen.root.findAllByType('PrepaintProbe')).toHaveLength(0);
+                expect(screen.findByTestId('workspace-account-restoring')).toBeTruthy();
+                expect(captureActiveServerAccountScopeLifetime()).toBeNull();
             }
-            vi.mocked(expoRouter.replace).mockClear();
-            await act(async () => { probe.props.requestNavigation(); });
-            expect(expoRouter.replace).not.toHaveBeenCalled();
 
             await act(async () => { release.resolve(); });
             await vi.waitFor(() => {
@@ -566,8 +579,16 @@ it.each(['/', '/settings', '/session/held-session'])(
                 expect(screen?.root.findByType('PrepaintProbe').props.active).toBe(true);
             });
             expect(readLocalAccountPresentation()).toBeNull();
+            await vi.waitFor(() => expect(screen?.root.findByType('PrepaintProbe').props.visiblePathname?.split('?')[0]).toBe(pathname));
+            if (!isHome && !isSession) {
+                const probe = screen.root.findByType('PrepaintProbe');
+                const layoutEvent = { nativeEvent: { layout: { x: 0, y: 0, width: 1440, height: 900 } } };
+                await act(async () => {
+                    invokeTestInstanceHandler(screen!.findByTestId('split-canvas-host'), 'onLayout', layoutEvent);
+                    invokeTestInstanceHandler(screen!.findByTestId(`split-canvas-content-slot-${probe.props.groupId}`), 'onLayout', layoutEvent);
+                });
+            }
             await vi.waitFor(() => {
-                expect(screen?.root.findByType('PrepaintProbe').props.visiblePathname?.split('?')[0]).toBe(pathname);
                 if (isHome) return;
                 const control = screen?.findByTestId(isSession ? 'session-composer-input' : 'settings-overview-notifications');
                 expect(control, JSON.stringify({
@@ -585,10 +606,12 @@ it.each(['/', '/settings', '/session/held-session'])(
                     expect(control?.props.editable).not.toBe(false);
                 }
             }, { timeout: 8000 });
-            expect(screen.root.findAll(node => node.props.inert === true)).toHaveLength(0);
             expect(mounts).toBe(1);
-            if (!isHome) expect(screen.findHostByTestId(`workspace-retained-${firstPaintTabId}`)).toBe(firstPaintPane);
-            expect(screen.root.findByType('PrepaintProbe').props.visibleTabId).toBe(firstPaintTabId);
+            if (isSession) {
+                expect(screen.root.findAll(node => node.props.inert === true)).toHaveLength(0);
+                expect(screen.findHostByTestId(`workspace-retained-${firstPaintTabId}`)).toBe(firstPaintPane);
+                expect(screen.root.findByType('PrepaintProbe').props.visibleTabId).toBe(firstPaintTabId);
+            }
             expect(window.location.pathname).toBe(pathname);
         } finally {
             release.resolve();

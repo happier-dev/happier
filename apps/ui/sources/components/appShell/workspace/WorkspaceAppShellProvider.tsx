@@ -20,6 +20,7 @@ import { readLocalAccountPresentation, subscribeLocalAccountPresentation } from 
 import { isPublicRouteForUnauthenticated, isWelcomeRoute } from '@/auth/routing/authRouting';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { selectHomeAdmission } from '@/sync/runtime/connectivity/homeAdmissionReadiness';
+import { matchWorkspaceDestinationRoute } from './workspaceRoutes';
 
 const workspacePresentationStyle = { flex: 1 } as const;
 
@@ -47,7 +48,9 @@ export function WorkspaceAppShellProvider(props: Readonly<{ children: React.Reac
         subscribeLocalAccountPresentation, readLocalAccountPresentation, () => null,
     );
     const allowsPrepaint = presentation !== null && presentation !== 'entry' && props.browserWindow == null
-        && resolveDesktopWindowContext().role === 'primary';
+        && resolveDesktopWindowContext().role === 'primary'
+        && (Platform.OS !== 'web' || ((localPresentation !== null || prepaintedAccount.current !== null)
+            && matchWorkspaceDestinationRoute(pathname)?.routeKey === 'session/[id]'));
     const localScope = allowsPrepaint && localPresentation?.target.serverId === requestedHome.serverId
         && localPresentation.target.generation === requestedHome.generation
         && localPresentation.target.serverUrl === requestedHome.serverUrl
