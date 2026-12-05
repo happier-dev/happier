@@ -896,6 +896,7 @@ describe("automation machine-assignment removal (integration)", () => {
             accountId,
             sourceSession,
             recipientAccountIds: [],
+            sourceTurnFacts: { initiator: "user", workDepth: 0 },
             occurrence: {
                 v: 1,
                 kind: "sessionLifecycle",

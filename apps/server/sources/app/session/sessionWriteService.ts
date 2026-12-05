@@ -2535,14 +2535,9 @@ async function publishCommittedSessionRequestOccurrencesInTx(tx: Tx, input: Read
     runtimeComposition?: SubmitSessionActivityRemoteAlertsParams['runtimeComposition'];
 }>): Promise<void> {
     for (const occurrence of input.occurrences) {
-        const sourceTurn = await tx.sessionTurn.findUnique({
-            where: { sessionId_turnId: { sessionId: input.sessionId, turnId: occurrence.sourceTurnId } },
-            select: { initiator: true, workDepth: true, workflowInvocationJson: true },
-        });
         const lifecycleAdmissions = await admitSessionLifecycleAutomationRunsTx({
             tx, accountId: input.ownerAccountId,
             sourceSession: input.sourceSession, recipientAccountIds: input.recipientAccountIds,
-            ...(sourceTurn ? { sourceTurnFacts: parseStoredSessionTurnFacts(sourceTurn) } : {}),
             occurrence: {
                 v: 1, kind: 'sessionLifecycle', event: 'userActionRequired', sourceSessionId: input.sessionId,
                 sourceTurnId: occurrence.sourceTurnId, requestId: occurrence.requestId,

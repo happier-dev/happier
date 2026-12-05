@@ -307,6 +307,7 @@ describe("automation assignment liveness (integration)", () => {
             accountId,
             sourceSession,
             recipientAccountIds: [],
+            sourceTurnFacts: { initiator: "user", workDepth: 0 },
             occurrence: {
                 v: 1,
                 kind: "sessionLifecycle",
@@ -520,6 +521,7 @@ describe("automation assignment liveness (integration)", () => {
             accountId,
             sourceSession,
             recipientAccountIds: [],
+            sourceTurnFacts: { initiator: "user", workDepth: 0 },
             occurrence: {
                 v: 1,
                 kind: "sessionLifecycle",
@@ -638,6 +640,7 @@ describe("automation assignment liveness (integration)", () => {
             accountId,
             sourceSession,
             recipientAccountIds: [],
+            sourceTurnFacts: { initiator: "user", workDepth: 0 },
             occurrence,
         }));
         expect(admission?.result).toMatchObject({ kind: "admitted", run: { state: "queued" } });
@@ -658,6 +661,7 @@ describe("automation assignment liveness (integration)", () => {
                 accountId,
                 sourceSession,
                 recipientAccountIds: [],
+                sourceTurnFacts: { initiator: "user", workDepth: 0 },
                 occurrence,
         }))).resolves.toEqual([{
             triggerId,

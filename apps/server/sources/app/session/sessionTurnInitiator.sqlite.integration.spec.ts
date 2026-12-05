@@ -273,7 +273,7 @@ describe("Host-stamped SessionTurn facts (SQLite integration)", () => {
     );
 
     it.each(["user", "agent_session", "host", "workflow"] as const)(
-        "persists %s facts unchanged and exposes them to both lifecycle admissions",
+        "persists %s facts unchanged and exposes them to parent-turn settlement admission",
         async (initiator) => {
             const suffix = randomUUID();
             const account = await db.account.create({ data: { publicKey: suffix, encryptionMode: "plain" } });
@@ -303,8 +303,6 @@ describe("Host-stamped SessionTurn facts (SQLite integration)", () => {
                 expectedVersion: 0, agentStateCiphertext: "{}", userActionRequiredOccurrences: [{
                     sourceTurnId: turnId, requestId: `request-${suffix}`, requestKind: "permission", occurredAt: 150,
                 }] })).toMatchObject({ ok: true });
-            expect(admission.mock.calls.find(([input]) => input.occurrence.event === "userActionRequired")?.[0])
-                .toMatchObject({ sourceTurnFacts: facts });
             expect(await applySessionTurnMutation({ actorUserId: account.id, authentication,
                 mutation: { v: 1, sessionId: session.id, turnId, action: "complete", mutationId: `complete-${suffix}`, observedAt: 200 } }))
                 .toMatchObject({ ok: true, didApply: true });

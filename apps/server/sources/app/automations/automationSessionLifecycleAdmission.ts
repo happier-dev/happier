@@ -29,6 +29,12 @@ export type SessionLifecycleAdmissionResult = Readonly<{
 }>;
 
 type SessionLifecycleOccurrence = AutomationSessionLifecycleOccurrenceEvidenceV1;
+type ParentTurnOccurrence = Exclude<SessionLifecycleOccurrence, {
+    event: "sessionStarted" | "sessionArchived" | "userActionRequired";
+}>;
+type SessionLifecycleAdmissionSource =
+    | { occurrence: ParentTurnOccurrence; sourceTurnFacts: SessionTurnFactsV1 }
+    | { occurrence: Exclude<SessionLifecycleOccurrence, ParentTurnOccurrence>; sourceTurnFacts?: never };
 
 function buildLifecycleCause(params: Readonly<{
     triggerId: string;
@@ -100,12 +106,9 @@ async function publishNoRunBudgetConsumptionTx(params: Readonly<{
 export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
     tx: Tx;
     accountId: string;
-    occurrence: SessionLifecycleOccurrence;
-    sourceTurnFacts?: SessionTurnFactsV1;
     sourceSession: AutomationSessionLifecycleSourceFacts;
     recipientAccountIds: readonly string[];
-    /** Authenticated write actor, distinct from immutable turn admission facts. */
-}>): Promise<ReadonlyArray<SessionLifecycleAdmissionResult>> {
+} & SessionLifecycleAdmissionSource>): Promise<ReadonlyArray<SessionLifecycleAdmissionResult>> {
     const launchProfileId = params.sourceSession.launchProfileDigest;
     const occurrence = AutomationSessionLifecycleOccurrenceEvidenceV1Schema.parse(launchProfileId
         ? { ...params.occurrence, facts: { ...params.occurrence.facts, launchProfileId } }
@@ -114,11 +117,9 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
         let resolvedOriginRunId: string | null | undefined;
         if (occurrence.event === "parentTurnStarted" || occurrence.event === "parentTurnCompleted" || occurrence.event === "parentTurnFailed"
             || occurrence.event === "parentTurnCancelled") {
-            const turn = await params.tx.sessionTurn.findUnique({
-                where: { sessionId_turnId: { sessionId: occurrence.sourceSessionId, turnId: occurrence.sourceTurnId } },
-                select: { initiator: true },
-            });
-            if (turn?.initiator !== "user" && turn?.initiator !== "agent_session") return [];
+            // These immutable facts come from the Turn written by this transaction.
+            const initiator = params.sourceTurnFacts?.initiator;
+            if (initiator !== "user" && initiator !== "agent_session") return [];
             // A user or agent_session turn is never workflow-originated, so we already proved originRunId === null.
             resolvedOriginRunId = null;
         }
@@ -247,7 +248,6 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
     tx: Tx;
     accountId: string;
     occurrence: SessionLifecycleOccurrence;
-    sourceTurnFacts?: SessionTurnFactsV1;
     resolvedOriginRunId?: string | null;
     rows: readonly SessionLifecycleCandidateRow[];
 }>): Promise<ReadonlyArray<SessionLifecycleAdmissionResult>> {

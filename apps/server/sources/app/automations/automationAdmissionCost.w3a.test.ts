@@ -415,7 +415,7 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
         expect(runFindManyCalls).toBe(1);
     });
 
-    it("W3-02: parentTurnCompleted with 2 scoped triggers runs sessionTurn.findUnique once, 0 trigger findUnique calls, and <=1 batched lock", async () => {
+    it("W3-02: parentTurnCompleted with 2 scoped triggers does not reread the Turn and batches trigger locks", async () => {
         vi.stubEnv("HAPPIER_DB_PROVIDER", "sqlite");
         const trig1 = AutomationTriggerIdSchema.parse("trig-scoped-1");
         const trig2 = AutomationTriggerIdSchema.parse("trig-scoped-2");
@@ -538,6 +538,7 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
         const results = await inTx((activeTx) => admitSessionLifecycleAutomationRunsTx({
             tx: activeTx,
             accountId: "acc-1",
+            sourceTurnFacts: { initiator: "user", workDepth: 0 },
             occurrence: {
                 v: 1,
                 kind: "sessionLifecycle",
@@ -558,7 +559,7 @@ describe("Wave 3A server admission cost contracts (W3-01, W3-02, W3-03)", () => 
 
         expect(results).toHaveLength(2);
         expect(results.every((r) => r.result.kind === "admitted")).toBe(true);
-        expect(sessionTurnFindUniqueCalls).toBe(1);
+        expect(sessionTurnFindUniqueCalls).toBe(0);
         expect(triggerFindUniqueCalls).toBe(0);
         expect(scopedLockUpdateManyCalls).toBe(1);
     });

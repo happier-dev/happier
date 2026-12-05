@@ -352,6 +352,7 @@ describe("automationRunService (integration)", () => {
         } });
         const admissions = await inTx(async (tx) => await admitSessionLifecycleAutomationRunsTx({
             tx, accountId: seeded.accountId, sourceSession: source, recipientAccountIds: [seeded.accountId],
+            sourceTurnFacts: { initiator: 'user', workDepth: 0 },
             occurrence: {
                 v: 1, kind: 'sessionLifecycle', event: 'parentTurnCompleted',
                 sourceSessionId: source.id, sourceTurnId, occurredAt: occurredAt.getTime(),
@@ -379,6 +380,7 @@ describe("automationRunService (integration)", () => {
         } });
         const unrelatedAdmissions = await inTx(async (tx) => admitSessionLifecycleAutomationRunsTx({
             tx, accountId: seeded.accountId, sourceSession: unrelated, recipientAccountIds: [seeded.accountId],
+            sourceTurnFacts: { initiator: 'user', workDepth: 0 },
             occurrence: { v: 1, kind: 'sessionLifecycle', event: 'parentTurnCompleted',
                 sourceSessionId: unrelated.id, sourceTurnId, occurredAt: occurredAt.getTime() },
         }));
