@@ -1,6 +1,6 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
-import { UsageQueryBatchInputSchema, UsageHistoryReadInputSchema, UsageHistoryReadStateSchema, USAGE_HISTORY_OPERATIONS } from '../../inputs/usageQuery.js';
-import { USAGE_HISTORY_ACTION_IDS, USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_PRICE_ACTION_IDS, USAGE_CALENDAR_EXPORT_ACTION_ID_V1, USAGE_QUERY_ACTION_ID_V1, USAGE_EXPORT_ACTION_ID_V1 } from '../../usage/usageActionIdsV1.js';
+import { UsageQueryBatchInputSchema, UsageHistoryReadInputSchema, UsageHistoryReadStateSchema, USAGE_HISTORY_OPERATIONS, UsageSourceInventoryScopeSchema } from '../../inputs/usageQuery.js';
+import { USAGE_HISTORY_ACTION_IDS, USAGE_PUBLIC_RECAP_ACTION_IDS, USAGE_PRIVATE_RECAP_ACTION_IDS, USAGE_PRICE_ACTION_IDS, USAGE_CALENDAR_EXPORT_ACTION_ID_V1, USAGE_QUERY_ACTION_ID_V1, USAGE_EXPORT_ACTION_ID_V1, USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '../../usage/usageActionIdsV1.js';
 import { UsageQueryBatchResultSchema } from '../../usage/projectUsageQueryDelivery.js';
 import { UsageExportInputSchema, UsageFileResultSchema } from '../../usage/usageExport.js';
 import { UsageRecapPrivateComposeInputSchema, UsageRecapPublicComposeInputSchema, UsageRecapComposeResultSchema, UsageRecapExportResultSchema, UsageRecapPrivateDeliveryInputSchema, UsageRecapPublicDeliveryInputSchema, UsageRecapDeliveryResultSchema, USAGE_RECAP_STYLES, USAGE_RECAP_FORMATS } from '../../usage/usageRecap.js';
@@ -10,6 +10,7 @@ import { UsageModelPriceReadInputSchema, UsageModelPriceReadResultSchema } from 
 import type { InputFieldHint } from '../../inputs/inputFields.js';
 import type { z } from '../../zodRuntimePolicy.js';
 import type { UsageActionId } from '../../usage/usageActionIdsV1.js';
+import { UsageNativeImportCoverageResultSchema } from '../../usage/usageNativeImportCoverage.js';
 
 export { USAGE_ACTION_IDS, type UsageActionId } from '../../usage/usageActionIdsV1.js';
 
@@ -33,7 +34,7 @@ const publicRecapFields = [{ path: 'source', title: 'Public source', widget: 'js
 const recapDeliveryField = { path: 'intent', title: 'Delivery', widget: 'select', required: true,
   options: ['copy', 'save', 'share'].map(value => ({ value, label: value })) } satisfies InputFieldHint;
 
-type UsageActionSpec<Id extends UsageActionId, Input extends z.ZodMiniType, Output extends z.ZodMiniType> =
+type UsageActionSpec<Id extends UsageActionId | typeof USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1, Input extends z.ZodMiniType, Output extends z.ZodMiniType> =
   Omit<PreNormalizedActionSpec, 'id' | 'inputSchema' | 'outputSchema' | 'surfaceBindings'> & Readonly<{
     id: Id; inputSchema: Input; outputSchema: Output;
   }>;
@@ -46,6 +47,7 @@ export type UsageActionSpecs = readonly [
   UsageActionSpec<typeof USAGE_PRIVATE_RECAP_ACTION_IDS.deliver, typeof UsageRecapPrivateDeliveryInputSchema, typeof UsageRecapDeliveryResultSchema>,
   UsageActionSpec<typeof USAGE_PRICE_ACTION_IDS.get, typeof UsageModelPriceReadInputSchema, typeof UsageModelPriceReadResultSchema>,
   UsageActionSpec<typeof USAGE_PRICE_ACTION_IDS.refresh, typeof UsageModelPriceReadInputSchema, typeof UsageModelPriceReadResultSchema>,
+  UsageActionSpec<typeof USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1, typeof UsageSourceInventoryScopeSchema, typeof UsageNativeImportCoverageResultSchema>,
   UsageActionSpec<typeof USAGE_CALENDAR_EXPORT_ACTION_ID_V1, typeof UsageCalendarExportInputSchema, typeof UsageFileResultSchema>,
   UsageActionSpec<typeof USAGE_PUBLIC_RECAP_ACTION_IDS.export, typeof UsageRecapPublicComposeInputSchema, typeof UsageRecapExportResultSchema>,
   UsageActionSpec<typeof USAGE_PRIVATE_RECAP_ACTION_IDS.export, typeof UsageRecapPrivateComposeInputSchema, typeof UsageRecapExportResultSchema>,
@@ -84,6 +86,16 @@ function createUsageActionSpecs(): UsageActionSpecs {
     description: 'Fetch and cache the fixed public LiteLLM catalog when server configuration permits it. Agent/MCP reads return modelCount and provenance by default; supply modelIds to read exact catalog entries. Unknown model ids remain absent. No Account or session data is sent; failure retains cached or bundled prices with visible provenance.',
     bindings: { mcpToolName: 'usage_prices_refresh' }, inputSchema: UsageModelPriceReadInputSchema, outputSchema: UsageModelPriceReadResultSchema,
     inputHints: { fields: [{ path: 'modelIds', title: 'Exact model ids', widget: 'text_list', listSeparator: 'newline' }] } },
+  { ...common, id: USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1, approval: { result: 'none' }, title: 'Read native usage import coverage',
+    serverTransport: { method: 'POST', path: '/v2/usage/sources/import-coverage' },
+    description: 'Read the Account’s accepted native usage record count, coverage dates and latest receipt by Machine and Agent. Works while the source Machine is offline. Supply agents, machines or accounting sources to narrow the read.',
+    bindings: { mcpToolName: 'usage_sources_import_coverage' },
+    inputSchema: UsageSourceInventoryScopeSchema, outputSchema: UsageNativeImportCoverageResultSchema,
+    inputHints: { fields: [
+      { path: 'agents', title: 'Agent ids', widget: 'text_list', listSeparator: 'newline' },
+      { path: 'machines', title: 'Machine ids', widget: 'text_list', listSeparator: 'newline' },
+      { path: 'sources', title: 'Accounting source ids', widget: 'text_list', listSeparator: 'newline' },
+    ] } },
   { ...common, id: USAGE_CALENDAR_EXPORT_ACTION_ID_V1, approval: {result: 'none'}, title: 'Export usage calendar',
     description: 'Return calendar file bytes for explicitly selected admitted quota resets and subscription renewals. This does not connect to or write a calendar service.',
     bindings: { mcpToolName: 'usage_calendar_export' }, inputSchema: UsageCalendarExportInputSchema, outputSchema: UsageFileResultSchema,

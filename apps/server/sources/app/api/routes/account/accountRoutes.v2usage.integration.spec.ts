@@ -79,6 +79,26 @@ describe("accountRoutes v2 usage", () => {
         ]);
     });
 
+    it('reads accepted native import coverage in Account scope without a connected Machine', async () => {
+        const account = await db.account.create({ data: { publicKey: 'native-import-coverage' } });
+        const other = await db.account.create({ data: { publicKey: 'native-import-coverage-other' } });
+        const seed = (accountId: string, agentId: string, observedAt: number, createdAt: number, captureOrigin = 'native') =>
+            db.usageEvent.create({ data: { accountId, machineId: 'offline', agentId, source: 'native_log',
+                scope: 'turn_delta', observedAt: new Date(observedAt), createdAt: new Date(createdAt), metadata: { captureOrigin } } });
+        await seed(account.id, 'claude', 100, 1_000);
+        await seed(account.id, 'claude', 200, 1_100);
+        await seed(account.id, 'claude', 800, 1_900, 'runtime');
+        await seed(account.id, 'codex', 300, 1_200);
+        await seed(other.id, 'claude', 900, 2_000);
+        await withAuthenticatedTestApp(accountRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v2/usage/sources/import-coverage',
+                headers: { 'x-test-user-id': account.id }, payload: { agents: ['claude'], machines: ['offline'] } });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toEqual({ imports: [{ machineId: 'offline', agentId: 'claude', recordCount: 2,
+                firstObservedAtMs: 100, lastObservedAtMs: 200, lastReceivedAtMs: 1_100 }] });
+        });
+    });
+
     it.each(['/v1/usage/query', '/v2/usage/query', '/v2/usage/query-batch'])(
         'reads raw Usage without building a projection through %s', async url => {
         const account = await db.account.create({ data: { publicKey: `pk-usage-lazy-${url}` } });

@@ -217,7 +217,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { isProjectWorkspaceSyncOpenActionV1 } from './projectActionIdsV1.js';
 import { HOME_CLIENT_SELECTION_ACTION_IDS, MACHINE_ADD_SSH_ACTION_IDS, MACHINE_PAGE_ACTION_IDS, MACHINE_ACTIVITY_LIST_ACTION_ID, MACHINE_MANAGED_INSTALLATION_ACTION_IDS, MACHINE_PAIRING_CANCEL_ACTION_ID_V1, PERSONAL_HOME_CREATE_ACTION_ID_V1 } from './specs/machineConnectionActionIdsV1.js';
 import { LOCAL_DAEMON_SERVICE_ACTION_IDS } from './specs/localDaemonServiceActionIdsV1.js';
-import { USAGE_ACTION_IDS, USAGE_COACH_ACTION_IDS } from '../usage/usageActionIdsV1.js';
+import { USAGE_ACTION_IDS, USAGE_COACH_ACTION_IDS, USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
 import { MACHINE_ACCESS_ACTION_IDS, MACHINE_ACCESS_GRANT_SET_ACTION_ID_V1, MACHINE_WORK_SUMMARY_ACTION_IDS } from './specs/machine/accessActionIdsV1.js';
 import { MACHINE_VITALS_ACTION_IDS } from './specs/machineVitalsActionIdsV1.js';
 import { MACHINE_SCHEDULED_ACTION_IDS } from '../machines/scheduled/actionIdsV1.js';
@@ -470,7 +470,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
   plugin_execution_origin: PLUGIN_EXECUTION_ORIGIN_ACTION_IDS,
   npm_registry_profiles: NPM_REGISTRY_PROFILE_ACTION_IDS_V1,
   plugin_account_administration: PLUGIN_ACCOUNT_ADMINISTRATION_ACTION_IDS,
-  usage: [...USAGE_ACTION_IDS, ...USAGE_COACH_ACTION_IDS],
+  usage: [...USAGE_ACTION_IDS, ...USAGE_COACH_ACTION_IDS, USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1],
   project_sources: [...PROJECT_SOURCE_ACTION_IDS_V1, ...PROJECT_STARTER_ACTION_IDS_V1],
   project_execution: PROJECT_ACTION_IDS_V1,
   project_readiness: PROJECT_READINESS_ACTION_IDS_V1,

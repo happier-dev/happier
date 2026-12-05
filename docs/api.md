@@ -3702,6 +3702,13 @@ Account's native captures for the owned Machine and opaque source-root key,
 optionally within inclusive `startMs`/`endMs` bounds. Runtime captures and other
 source roots remain intact; it is not vendor-log cleanup.
 
+`usage.sources.importCoverage` reads accepted native Usage records through
+`POST /v2/usage/sources/import-coverage` on matching 0.3 Homes. The Account read
+accepts Agent, Machine and accounting source filters. Each result groups retained
+records by Machine and Agent and returns a record count, first and last observed
+times, and the most recent record creation time. It uses no Machine connection
+and does not expose source paths, session keys or live capture state.
+
 Native ingest and deletion reuse the Account-scoped `usage` ephemeral wake with
 `id: null` because no Happier Session exists. Session wakes retain string IDs.
 These notifications invalidate the captured Home/Account query; their numeric

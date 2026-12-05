@@ -39,6 +39,11 @@ export type UsageActionInputById = {
     readonly "usage.prices.refresh": {
         modelIds?: string[] | undefined;
     };
+    readonly "usage.sources.importCoverage": {
+        machines?: string[] | undefined;
+        sources?: string[] | undefined;
+        agents?: string[] | undefined;
+    };
     readonly "usage.calendar.export": {
         query: ActionDtoShape_78e556aac1d5d49b;
         selectedEvents: ({
@@ -125,6 +130,16 @@ export type UsageActionResultById = {
     readonly "usage.recap.private.deliver": ActionDtoShape_f07f8accce96e79e;
     readonly "usage.prices.get": ActionDtoShape_4a5b0238eb87c24c;
     readonly "usage.prices.refresh": ActionDtoShape_4a5b0238eb87c24c;
+    readonly "usage.sources.importCoverage": {
+        imports: {
+            machineId: string;
+            agentId: string;
+            recordCount: number;
+            firstObservedAtMs: number;
+            lastObservedAtMs: number;
+            lastReceivedAtMs: number;
+        }[];
+    };
     readonly "usage.calendar.export": ActionDtoShape_395a680fce8fb0b4;
     readonly "usage.recap.export": ActionDtoShape_4c4e8d9b2e38350c;
     readonly "usage.recap.private.export": ActionDtoShape_4c4e8d9b2e38350c;

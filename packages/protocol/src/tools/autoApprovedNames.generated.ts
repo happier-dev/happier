@@ -692,6 +692,7 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "usage_sources_discover",
   "usage_sources_dismiss",
   "usage_sources_get",
+  "usage_sources_import_coverage",
   "voice_agent_start",
   "wait",
   "widgets_area_layout_list",

@@ -47,6 +47,7 @@ import {
   SavedSecretResourceActionErrorV1Schema,
 } from '../account/settings/savedSecretResourceActionsV1.js';
 import { SHARED_SAVED_SECRET_ACTION_IDS_V1, isSharedSavedSecretHomeActionIdV1, type SharedSavedSecretHomeActionIdV1 } from '../account/settings/savedSecretResourceActionIdsV1.js';
+import { USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 } from '../usage/usageActionIdsV1.js';
 
 /**
  * Home governance and Teams are two domains but one transport family: both are
@@ -64,6 +65,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1,
   ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1,
   HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
+  USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1,
   ...ACTION_ID_FAMILIES_V1.account_profile.filter((id): id is AccountProfileHomeDomainActionIdV1 => id !== 'account.public_profile.preview'),
   ...ACTION_ID_FAMILIES_V1.friends,
   ...HOME_GOVERNANCE_ACTION_IDS_V1,
@@ -87,6 +89,7 @@ export type HomeDomainActionIdV1 =
   | typeof ALWAYS_ON_ADD_ON_SET_ACTION_ID_V1
   | typeof ALWAYS_ON_SERVER_ENROLLMENT_SET_ACTION_ID_V1
   | typeof HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1
+  | typeof USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1
   | AccountProfileHomeDomainActionIdV1
   | typeof ACTION_ID_FAMILIES_V1.friends[number]
   | HomeGovernanceActionIdV1

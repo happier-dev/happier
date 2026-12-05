@@ -24,6 +24,9 @@ import { prepareUsageAnalyticsBatchResultDelivery, projectUsageAnalyticsBatchCon
 import { getUsageModelPriceCatalogVersion } from '@happier-dev/protocol/usage/usagePricingReuse';
 import { UsageQueryTiming } from '@/app/usage/query/usageQueryTiming';
 import { registerSessionEvidenceRoute } from '@/app/usage/query/registerSessionEvidenceRoute';
+import { UsageSourceInventoryScopeSchema } from '@happier-dev/protocol/inputs/usageQuery';
+import { UsageNativeImportCoverageResultSchema } from '@happier-dev/protocol/usage/usageNativeImportCoverage';
+import { readNativeUsageImportCoverage } from '@/app/usage/query/readNativeUsageImportCoverage';
 
 const batchTimings = new WeakMap<object, UsageQueryTiming>();
 
@@ -60,6 +63,11 @@ export function registerAccountUsageRoutes(app: Fastify): void {
         schema: { body: z.strictObject({}), response: { 200: UsageModelPriceCatalogSchema } },
         preHandler: app.authenticate,
     }, async (_request, reply) => reply.send(await refreshUsageModelPriceCatalog()));
+
+    app.post(accountUsageRoutePaths.nativeImportCoverage, {
+        schema: { body: UsageSourceInventoryScopeSchema, response: { 200: UsageNativeImportCoverageResultSchema } },
+        preHandler: app.authenticate,
+    }, async (request, reply) => reply.send(await readNativeUsageImportCoverage(request.userId, request.body)));
 
     app.post(accountUsageRoutePaths.legacyQuery, {
         schema: {

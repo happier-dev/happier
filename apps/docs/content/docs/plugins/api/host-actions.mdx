@@ -28382,6 +28382,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `sourceId` (text, required): Source id
 - `dateRange` (json): Date range
 
+## `usage.sources.importCoverage`
+
+**Read native usage import coverage** — Read the Account’s accepted native usage record count, coverage dates and latest receipt by Machine and Agent. Works while the source Machine is offline. Supply agents, machines or accounting sources to narrow the read.
+
+- Safety: `safe`; side effect: `read`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `agents` (text_list): Agent ids
+- `machines` (text_list): Machine ids
+- `sources` (text_list): Accounting source ids
+
 ## `usage.sources.root.set`
 
 **Set usage source folder** — Tell Happier which folder on the machine holds a source's usage records.

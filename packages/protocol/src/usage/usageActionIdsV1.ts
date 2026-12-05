@@ -2,6 +2,7 @@
 export const USAGE_QUERY_ACTION_ID_V1 = 'usage.query' as const;
 export const USAGE_EXPORT_ACTION_ID_V1 = 'usage.export' as const;
 export const USAGE_CALENDAR_EXPORT_ACTION_ID_V1 = 'usage.calendar.export' as const;
+export const USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1 = 'usage.sources.importCoverage' as const;
 export const USAGE_HISTORY_ACTION_IDS = { read: 'usage.history.read' } as const;
 export const USAGE_PRICE_ACTION_IDS = { get: 'usage.prices.get', refresh: 'usage.prices.refresh' } as const;
 export function isUsagePriceActionIdV1(value: string): value is typeof USAGE_PRICE_ACTION_IDS[keyof typeof USAGE_PRICE_ACTION_IDS] {

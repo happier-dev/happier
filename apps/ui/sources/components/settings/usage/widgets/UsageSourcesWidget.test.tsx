@@ -116,7 +116,8 @@ vi.mock('@/text', async () =>
     translate: (key: string, params?: Record<string, unknown>) => key === 'usage.board.sources.countedToggle' || key === 'usage.board.sources.sourceOptions'
       ? `${key}: ${params?.agent}` : key === 'machines.widgets.body.fleet.offlineGroup' ? `${params?.count} offline`
       : key === 'projects.identity.machineCount' ? `${params?.count} machines`
-      : key === 'usage.board.sources.importReading' || key === 'usage.board.sources.importComplete' ? `${key} ${params?.count}`
+      : key === 'usage.board.sources.importReading' || key === 'usage.board.sources.importComplete'
+        || key === 'usage.board.sources.importedRecords' ? `${key} ${params?.count}`
       : key === 'usage.board.sources.importRange' ? `${params?.result} ${params?.range}` : key,
   }),
 );
@@ -752,6 +753,26 @@ describe('Usage Sources body', () => {
     await showPushedImport({ status: 'reading', startedAtMs: 23, sessionCount: 1204, dateRange }, 'usage.board.sources.importReading 1,204');
     await showPushedImport({ status: 'complete', startedAtMs: 23, sessionCount: 3200, dateRange }, 'usage.board.sources.importComplete 3,200 Mar 2 – Dec 3');
     expect(boundary.calls).toEqual(['usage.sources.discover', ...Array(3).fill('usage.sources.get')]);
+
+  });
+
+  it('shows accepted import coverage on a cold mount with the Machine offline', async () => {
+    const dateRange = { startMs: Date.UTC(2026, 2, 2, 12), endMs: Date.UTC(2026, 11, 3, 12) };
+    const homeDomainAction = vi.fn<NonNullable<ActionExecutorDeps['homeDomainAction']>>(async () => ({ imports: [
+      { machineId: 'mac', agentId: 'claude', recordCount: 4000, firstObservedAtMs: dateRange.startMs,
+        lastObservedAtMs: dateRange.endMs, lastReceivedAtMs: dateRange.endMs },
+    ] }));
+    const usageSourceAction = vi.fn<NonNullable<ActionExecutorDeps['usageSourceAction']>>(async () => ({ sources: [] }));
+    const executor = createActionExecutor({ homeDomainAction, usageSourceAction } as ActionExecutorDeps);
+    const disconnected = [{ id: 'mac', name: 'MacBook Pro', online: false },
+      ...Array.from({ length: 520 }, (_, index) => ({ id: `off-${index}`, name: 'Offline', online: false }))];
+    const screen = await renderScreen(<UsageSourcesMachines lifetime={lifetime}
+      serverId="home" executor={executor} testID="offline-imports"
+      input={{ agents: ['claude'], machines: [], sources: [] }} machines={disconnected} />);
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('usage.board.sources.importedRecords 4,000 Mar 2 – Dec 3'));
+    expect(screen.getTextContent()).toContain('MacBook Pro');
+    expect(homeDomainAction).toHaveBeenCalledTimes(1);
+    expect(usageSourceAction).not.toHaveBeenCalled();
   });
 
   it('says the server disclosure once for the page however many sources can be added', async () => {

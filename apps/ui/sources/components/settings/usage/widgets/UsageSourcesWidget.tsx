@@ -48,7 +48,7 @@ import type {
   UsageSourcesController,
   UsageSourcesSnapshot,
 } from './usageSourcesController';
-import { useUsageSourcesController, type UsageSourcesHookOptions } from './useUsageSources';
+import { useOfflineUsageImports, useUsageSourcesController, type UsageSourcesHookOptions } from './useUsageSources';
 import { readUsageSourcesLastKnown } from './usageSourcesController';
 import { OutsideBrowsePage, UsageExternalSessionCandidates } from './UsageExternalSessionCandidates';
 import { useOptionalPluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
@@ -65,7 +65,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
  * Sources (lab d2src/usrc): agent usage already on your machines, found by reading metadata only.
  * Each source is consented per machine with the exact server-disclosure copy, then reads in place;
  * Stop keeps counted history and Delete history is its own confirmed operation. Every effect is the
- * machine's `usage.sources.*` Action through the mounted controller; this body holds no capture state.
+ * machine's `usage.sources.*` Action through the mounted controller. Offline coverage reads accepted Account records.
  */
 export function UsageSourcesWidget(
   props: Readonly<{ input: Readonly<Record<string, JsonValue>>; serverId: string; testID: string }>,
@@ -140,11 +140,16 @@ export function UsageSourcesMachines(
   const text = usePlanText();
   // Source membership comes from metadata discovery, never an Agent or capture-path guess.
   const inventoryStatus = useMachineListStatusForServer(props.serverId);
-  const machines = [...new Map(props.machines
+  const machines = React.useMemo(() => [...new Map(props.machines
     .filter(machine => !props.input.machines.length || props.input.machines.includes(machine.id))
-    .map(machine => [machine.id, machine])).values()];
+    .map(machine => [machine.id, machine])).values()], [props.machines, props.input.machines]);
   const online = machines.filter(machine => machine.online);
   const offlineCount = machines.length - online.length;
+  const offlineById = React.useMemo(() => new Map(machines.filter(machine => !machine.online)
+    .map(machine => [machine.id, machine])), [machines]);
+  // The Account read takes the selected scope once. Presence only chooses which
+  // rows replace disconnected Machine RPCs, so a reconnect does not query again.
+  const importCoverage = useOfflineUsageImports(offlineCount && !props.compact ? props.lifetime : null, props.input, props.executor);
   const [widthPx, setWidthPx] = React.useState<number | null>(null);
   // Below the row-stack width a source's status moves beneath its folder (phones recompose). Before the body measures
   // itself the frame's width decides, or else the window's (the body is never wider), so a phone draws stacked rows
@@ -239,6 +244,26 @@ export function UsageSourcesMachines(
           />
         ))}
       </OutsideBrowsePage>}
+      {importCoverage === 'unavailable'
+        ? <SurfaceFreshnessLine testID={`${props.testID}.importCoverageUnavailable`} tone="warning"
+            reason={t('usage.board.sources.importCoverageUnavailable')} />
+        : importCoverage?.imports.map(row => {
+          const machine = offlineById.get(row.machineId);
+          if (!machine) return null;
+          const label = t('usage.board.sources.importedRecords', {
+            count: row.recordCount.toLocaleString(getPreferredLanguage()), records: row.recordCount,
+          });
+          return <View key={JSON.stringify([row.machineId, row.agentId])} style={styles.source}>
+            <View style={styles.sourceMark}><UsageAgentMark agentId={row.agentId} serverId={props.serverId} /></View>
+            <View style={styles.sourceBody}>
+              <Text style={[styles.sourceTitle, text.title]}>{usageAgentTitle(row.agentId)} · {machine.name}</Text>
+              <Text style={[styles.sourceSubtitle, text.detail]}>{formatUsageImportRange(label, row.firstObservedAtMs, row.lastObservedAtMs)}</Text>
+              <Text style={[styles.sourceSubtitle, text.detail]}>{t('usage.board.sources.importReceivedAt', {
+                time: formatUsageObservedAt(row.lastReceivedAtMs),
+              })}</Text>
+            </View>
+          </View>;
+        })}
       {unreadable.length + emptyCount > 0 ? <View style={styles.groups}>
         {unreadable.length > 0 ? (
           <SurfaceFreshnessLine
@@ -336,7 +361,10 @@ function usageSourceImportLabel(run: UsageSourceImportV1): string {
   const label = t('usage.board.sources.importComplete', { count, sessions: run.sessionCount });
   const start = run.dateRange?.startMs;
   const end = run.dateRange?.endMs;
-  if (start === undefined || end === undefined) return label;
+  return start === undefined || end === undefined ? label : formatUsageImportRange(label, start, end);
+}
+
+function formatUsageImportRange(label: string, start: number, end: number): string {
   const day = (ms: number) => formatUsageCalendarDate(ms, -new Date(ms).getTimezoneOffset(),
     { month: 'short', day: 'numeric', ...(new Date(start).getFullYear() === new Date(end).getFullYear() ? {} : { year: 'numeric' }) });
   const from = day(start);
