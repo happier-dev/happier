@@ -235,3 +235,22 @@ it.each([
     await remounted.unmount();
     vi.useRealTimers();
 });
+
+it('does not probe a Team selection and resumes native discovery after returning to native', async () => {
+    capabilityRpc.mockReset().mockResolvedValue({ ok: true, result: {
+        source: 'dynamic', availableModels: [{ id: 'native-model', name: 'Native model' }], supportsFreeform: false,
+    } });
+    const selected = { kind: 'team_credential_provider_model' as const, teamId: 'team-a', resourceId: 'shared-source',
+        expectedResourceRevision: 1, deliveryMode: 'brokered' as const,
+        agentTargetKey: resolveBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' }), modelId: 'muse-spark-1.3-contributor' };
+    const hook = await renderHook(({ team }: { team: boolean }) => useNewSessionPreflightModelsState({
+        backendTarget: { kind: 'backend', backendId: 'codex' }, selectedMachineId: 'native-return-machine',
+        capabilityServerId: preflight.serverId, cwd: '/repo', selectedTeamCredentialModel: team ? selected : null,
+    }), { initialProps: { team: true } });
+    expect(hook.getCurrent().usesNativeCatalog).toBe(false);
+    expect(hook.getCurrent().modelOptions).toEqual([]);
+    expect(capabilityRpc).not.toHaveBeenCalled();
+    await hook.rerender({ team: false });
+    await waitForHomeGovernance(() => expect(hook.getCurrent().modelOptions.some(option => option.value === 'native-model')).toBe(true));
+    expect(capabilityRpc).toHaveBeenCalledTimes(1);
+});

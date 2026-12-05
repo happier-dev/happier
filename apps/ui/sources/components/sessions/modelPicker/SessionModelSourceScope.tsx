@@ -36,12 +36,19 @@ export function SessionModelHiddenSources(
   props: Readonly<{
     sources: readonly SessionModelHiddenSource[];
     onBrowse: (scope: SessionModelBrowseScope) => void;
+    nativeSource?: Readonly<{ label: string; onSelect: () => void }>;
   }>,
 ) {
   const { theme } = useUnistyles();
   return (
     <View testID="model-picker-hidden-sources" style={styles.sources}>
       <Text accessibilityRole="header" style={styles.sourcesTitle}>{t('agentInput.model.moreSources')}</Text>
+      {props.nativeSource ? <OptionPickerPaneRow
+        testID="model-picker-native-source"
+        title={props.nativeSource.label}
+        trailing={<Icon name="caret-right" size={14} color={theme.colors.text.tertiary} />}
+        onPress={props.nativeSource.onSelect}
+      /> : null}
       {props.sources.map((source) => {
         const scope = sessionModelBrowseScope(source);
         return (

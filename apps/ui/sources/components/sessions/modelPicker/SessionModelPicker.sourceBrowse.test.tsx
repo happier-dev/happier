@@ -128,6 +128,23 @@ describe('SessionModelPicker source browsing', () => {
     expect(screen.findByTestId('team-credential-remaining-quota')).toBeNull();
   });
 
+  it('returns from a Team-only catalog to native Automatic without browsing a Provider', async () => {
+    const selected = { kind: 'team_credential_provider_model' as const, teamId: 'team-a', resourceId: 'shared-source',
+      expectedResourceRevision: 1, deliveryMode: 'brokered' as const, agentTargetKey: AGENT, modelId: 'muse-spark-1.3-contributor' };
+    const choose = vi.fn();
+    const picker = (team: typeof selected | null) => <SessionModelPicker agentTargetKey={AGENT}
+      declarationContext={{ kind: 'account' }} nativeModels={[]} providerGroups={[]} providerProjectionAuthoritative
+      selected={null} selectedTeamCredentialModel={team} onSelect={choose} showTitle={false} />;
+    const screen = await renderScreen(picker(selected));
+    expect(screen.findByTestId('model-picker-native-source')).not.toBeNull();
+    await screen.pressByTestIdAsync('model-picker-native-source');
+    // Native Automatic uses the picker's canonical null selection.
+    expect(choose).toHaveBeenCalledWith(null);
+    expect(projectionRequests).toHaveLength(0);
+    await screen.update(picker(null));
+    expect(screen.findByTestId('model-picker-native-source')).toBeNull();
+  });
+
   it('keeps Account picker options stable while unchanged catalog buckets revalidate', async () => {
     const row = gatewayRow('gateway-model', 'Gateway model');
     const group = createProviderModelProjectionGroupFixture({ connectionId: GATEWAY, rows: [row] });

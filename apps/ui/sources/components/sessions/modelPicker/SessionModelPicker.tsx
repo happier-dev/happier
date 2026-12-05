@@ -1037,8 +1037,15 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
         if (line) { if (subject && !line.subjects.includes(subject)) line.subjects.push(subject); }
         else sourceFailureLines.push({ key, error: failure.error, subjects: subject ? [subject] : [] });
     }
-    const hiddenSourcesLine = !props.scope && props.onBrowseSource && hiddenSources.length > 0
-        ? <SessionModelHiddenSources sources={hiddenSources} onBrowse={props.onBrowseSource} />
+    // Team selection suppresses native discovery, so returning must not depend on native rows
+    // or a host's Provider browsing support. Selecting native goes through the usual commit owner.
+    const nativeSource = props.selectedTeamCredentialModel ? {
+        label: t('connectedServices.authModal.nativeAuthTitle'),
+        onSelect: () => { void commitSelection({ agentTargetKey: props.agentTargetKey, providerConnectionId: null, modelId: 'default' }); },
+    } : undefined;
+    const hiddenSourcesLine = !props.scope && (nativeSource || (props.onBrowseSource && hiddenSources.length > 0))
+        ? <SessionModelHiddenSources sources={props.onBrowseSource ? hiddenSources : []}
+            onBrowse={scope => props.onBrowseSource?.(scope)} nativeSource={nativeSource} />
         : null;
     const emptyFailureContent = props.scope && !presentedSections.some(section => section.options.length > 0)
         && sourceFailureLines.length > 0 ? <>
