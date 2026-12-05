@@ -110,7 +110,7 @@ it.each(['guest', 'guest-provider-target', 'guest-run-provider-target', 'guest-r
   }
   const result = await attempt;
   if (kind === 'guest-external-without-identity' || kind === 'guest-run-inaccessible-session') {
-    expect(result).toEqual({ status: 'unavailable', code: 'invalid_request' });
+    expect(result).toEqual({ status: 'unavailable', code: 'invalid_request', retryable: false });
     expect(events).toEqual([]);
     expect(reads).toEqual(['guest']);
     return;
