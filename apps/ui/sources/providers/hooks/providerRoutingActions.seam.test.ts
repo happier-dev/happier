@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/model-selection';
 import { SessionModelTransitionRequestV1Schema, SessionModelTransitionResultV1Schema } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { projectExecutionRunChildChoiceV1, withExecutionRunStartFailureDetails, ExecutionRunStartFailureDetailsV1Schema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -77,8 +78,15 @@ describe('Provider routing Actions through the real UI composition', () => {
             parentModelSelection: ProviderBoundModelRefSchema.parse({ agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_parent', modelId: 'parent-model' }),
             parentRouteCompatibility: 'incompatible' });
         const details = withExecutionRunStartFailureDetails({ childChoice }, 'noRunCreated');
+        const describeMethod = `machine_1:${RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE}`;
+        const startMethod = `lead:${SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1}`;
         respond = request => {
-            if (request.method !== `lead:${SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1}`) throw new Error('Wrong attached-child start wiring');
+            if (request.method === describeMethod) {
+                return DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1,
+                    projection: { v: 2, generation: 1, installedPackagesById: {}, agentsById: {}, actionsById: {},
+                        resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [] } });
+            }
+            if (request.method !== startMethod) throw new Error('Wrong attached-child start wiring');
             return { ok: false, error: 'Choose the child model', errorCode: 'execution_run_child_choice_required', details };
         };
         const result = await createDefaultActionExecutor().execute('execution.run.start', { sessionId: 'lead', intent: 'delegate',
@@ -88,6 +96,6 @@ describe('Provider routing Actions through the real UI composition', () => {
         expect(result).toMatchObject({ ok: false, errorCode: 'execution_run_child_choice_required', details });
         if (result.ok) throw new Error('A child choice refusal must never become a successful Run');
         expect(ExecutionRunStartFailureDetailsV1Schema.parse(result.details)).toEqual(details);
-        expect(requests).toHaveLength(1);
+        expect(requests.map(request => request.method).filter(method => method !== describeMethod)).toEqual([startMethod]);
     });
 });
