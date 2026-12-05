@@ -3,6 +3,7 @@ import type { CanonicalPluginManifest } from '@/plugins/manifest/types';
 
 export type PendingAccountPluginWriterClaim = {
     readonly promise: Promise<PluginError | null>;
+    readonly prioritize?: () => void;
     tracedWait?: Promise<PluginError | null>;
 };
 

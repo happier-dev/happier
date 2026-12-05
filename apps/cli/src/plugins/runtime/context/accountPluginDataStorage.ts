@@ -204,6 +204,7 @@ type DigestClaim = Extract<PluginAvailabilityCollectionWritersClaimActionInputV1
 type DeclarationClaimPublication = Readonly<{
     submit(input: Readonly<{ digestClaim: DigestClaim; manifest: CanonicalPluginManifest }>): Promise<boolean>;
     joinsPending(): void;
+    prioritize(): void;
 }>;
 
 export type AccountPluginDataStorageHost = StablePluginAccountStorageHost & Readonly<{
@@ -972,8 +973,14 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             const key = JSON.stringify([resolveBaseUrl(), scopeKey, lifecycle.pluginId]);
             const availabilityChangeKey = readPluginAccountAvailabilityChangeKey(scopeKey, lifecycle.pluginId);
             const realDemand = triggerKind === 'collection-operation';
-            const readClaimOutcome = ({ result, diagnosticClaimAttemptId }: AccountPluginWriterClaim) => {
+            const readClaimOutcome = (receipt: AccountPluginWriterClaim) => {
+                const { result, diagnosticClaimAttemptId } = receipt;
                 if (result === null || isPluginError(result)) return result;
+                if (realDemand && receipt.manifest === manifest && receipt.occurrenceId === lifecycle.occurrenceId
+                    && receipt.accountLifetimeToken === lifecycle.accountLifetimeToken
+                    && receipt.availabilityChangeKey === availabilityChangeKey) {
+                    result.prioritize?.();
+                }
                 if (!realDemand || !diagnosticClaimAttemptId) return result.promise;
                 // A background publication can already be in flight. Measure the
                 // first Collection demand that actually has to wait on this attempt.
@@ -1079,7 +1086,8 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     // publisher proof and claim owner as the digest request.
                     return await send({ manifest, ...(prepare ? { prepare } : {}) });
                 };
-                const result: PendingAccountPluginWriterClaim = { promise: (async () => {
+                const result: PendingAccountPluginWriterClaim = { ...(publication ? { prioritize: publication.prioritize } : {}),
+                    promise: (async () => {
                     try {
                         if (!await publication?.submit({ digestClaim, manifest })) await claimOnce();
                         return;
@@ -1248,18 +1256,27 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 digestClaim: DigestClaim;
                 manifest: CanonicalPluginManifest;
                 respond: PromiseWithResolvers<boolean>;
+                isPrioritized(): boolean;
             }>;
             // Each exact claim still owns its pending result. It either submits
             // fresh work here or settles by joining an already-pending claim.
             const slots = bindings.map(binding => {
                 const ready = Promise.withResolvers<Claim | null>();
                 let joined = false;
+                let prioritized = false;
+                const respond = Promise.withResolvers<boolean>();
                 const result = publishDeclaration(binding, {
                     submit(input) {
-                        if (joined) return Promise.resolve(false);
-                        const respond = Promise.withResolvers<boolean>();
-                        ready.resolve({ ...input, respond });
+                        if (joined || prioritized) return Promise.resolve(false);
+                        ready.resolve({ ...input, respond, isPrioritized: () => prioritized });
                         return respond.promise;
+                    },
+                    prioritize() {
+                        prioritized = true;
+                        ready.resolve(null);
+                        // Let the same receipt use its single-claim path. A batch
+                        // already on the wire may rejoin it but cannot settle it again.
+                        respond.resolve(false);
                     },
                     // Release assembly before awaiting another batch's exact claim.
                     joinsPending() {
@@ -1314,6 +1331,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 const claimsWithHeldDigest = new Set<Claim>();
                 const toPublish: Claim[] = [];
                 for (const claim of claims) {
+                    if (claim.isPrioritized()) continue;
                     const { digestClaim: { pluginId, manifestDigestSha256 }, manifest } = claim;
                     const read = sameAccountReads?.get(pluginId);
                     const declaresDigest = (entry: { declarationDigestSha256: string }) =>
@@ -1342,6 +1360,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 const outcomes = await send(toPublish.map(claim =>
                     claimsWithHeldDigest.has(claim) ? claim.digestClaim : { manifest: claim.manifest }));
                 const misses = toPublish.filter(claim => {
+                    if (claim.isPrioritized()) return false;
                     const outcome = outcomes.get(claim.digestClaim.pluginId);
                     if (outcome && 'error' in outcome && outcome.error === 'plugin_declaration_not_found'
                         && claimsWithHeldDigest.has(claim)) return true;

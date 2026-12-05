@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { PLUGIN_COLLECTION_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
+import {
+    PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1,
+    PluginAvailabilityCollectionWritersClaimBatchInputV1Schema,
+} from '@happier-dev/protocol/plugins/availability/actions';
 import tweetnacl from 'tweetnacl';
 import * as collectionCodec from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes';
@@ -1681,6 +1685,75 @@ describe('Account plugin Data storage host', () => {
                 })]);
                 expect(JSON.stringify(records)).not.toContain('private-');
             } finally { release(); sink.mockRestore(); vi.unstubAllEnvs(); }
+        });
+
+        it.each(['queued', 'in flight'] as const)('settles the demanded Collection while background claims are %s', async (phase) => {
+            const unrelated = PluginManifestV2Schema.parse({ ...declaredManifest, id: 'example.unrelated' });
+            const prepared = Promise.withResolvers<void>();
+            const releaseTransport = Promise.withResolvers<void>();
+            const started = Promise.withResolvers<void>();
+            const releaseResponse = Promise.withResolvers<void>();
+            const calls: HttpCall[] = [];
+            const host = createAccountPluginDataStorageHost({
+                contracts: [admitted],
+                readCredentials: async () => plainCredentials,
+                isCurrentAccount: () => true,
+                resolveAccountScopeKey: () => 'collection-demand-priority',
+                resolveBaseUrl: () => 'https://data.example.test',
+                resolveAccountEncryptionCurrentness: async credentials => currentnessFor(credentials),
+                resolveReleaseLessDeclaration: id => id === PLUGIN_ID ? declaredManifest : unrelated,
+                http: {
+                    get: async () => { throw new Error('Unexpected HTTP GET'); },
+                    post: async (url, body) => {
+                        const payload: unknown = JSON.parse(body);
+                        calls.push({ url, body: payload });
+                        if (url.endsWith(PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1)) {
+                            started.resolve();
+                            await releaseResponse.promise;
+                            const { claims } = PluginAvailabilityCollectionWritersClaimBatchInputV1Schema.parse(payload);
+                            return { status: 200, data: { results: claims.map(claim => ({
+                                pluginId: 'manifest' in claim ? claim.manifest.id : claim.pluginId,
+                            })) } };
+                        }
+                        if (url === CLAIM_URL) return { status: 200, data: {} };
+                        return { status: 200, data: { row: null, absenceEpoch: 0 } };
+                    },
+                },
+            });
+            const binding = (pluginId: string) => ({
+                pluginId, occurrenceId: 'instrumented-startup', signal: new AbortController().signal,
+                isOccurrenceCurrent: () => true,
+            });
+            if (phase === 'in flight') releaseTransport.resolve();
+            const background = host.claimReleaseLessDeclarations([binding(PLUGIN_ID), binding(unrelated.id)], undefined, {
+                onPrepared: prepared.resolve,
+                transportReady: releaseTransport.promise,
+            });
+            const collection = host.bind(binding(PLUGIN_ID))?.collection(collectionDefinition);
+            if (!collection) throw new Error('Expected Account Data host binding');
+            await (phase === 'in flight' ? started.promise : prepared.promise);
+
+            let receipt: PromiseSettledResult<unknown>[] | undefined;
+            const reads = Promise.allSettled([collection.get('first'), collection.get('second')])
+                .then(results => { receipt = results; });
+            try {
+                await vi.waitFor(() => expect(receipt).toEqual([
+                    { status: 'fulfilled', value: null }, { status: 'fulfilled', value: null },
+                ]));
+                expect(calls.filter(({ url }) => url === CLAIM_URL).map(({ body }) => body)).toEqual([
+                    { pluginId: PLUGIN_ID, manifestDigestSha256: computePluginManifestDigestV2(declaredManifest) },
+                ]);
+            } finally {
+                releaseTransport.resolve();
+                releaseResponse.resolve();
+                await Promise.allSettled([reads, background]);
+            }
+            const batch = calls.find(({ url }) => url.endsWith(PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1));
+            const claims = PluginAvailabilityCollectionWritersClaimBatchInputV1Schema.parse(batch?.body).claims;
+            expect(claims.map(claim => 'manifest' in claim ? claim.manifest.id : claim.pluginId))
+                .toEqual(phase === 'queued' ? [unrelated.id] : [PLUGIN_ID, unrelated.id]);
+            await expect(collection.get('after-publication')).resolves.toBeNull();
+            expect(calls.filter(({ url }) => url === CLAIM_URL)).toHaveLength(1);
         });
 
         it('claims a daemon-selected plugin declaration once per Account before its first Collection operation', async () => {
