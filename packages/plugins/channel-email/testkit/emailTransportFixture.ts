@@ -1,7 +1,7 @@
 import { ConversationProvidersContributionPointV1, ConversationProviderConnectionReadInputV1Schema } from '@happier-dev/channels-protocol/v1';
 import { assertEmailTransportContributionV1 } from '@happier-dev/email-transports-protocol/testing/v1';
 import { definePlugin, type JsonValue, type PluginInvocationContext, type PluginServices, type TargetedContributionSnapshot } from '@happier-dev/plugin-sdk';
-import type { NotificationSendRequest } from '@happier-dev/plugin-sdk/notifications';
+import type { NotificationSendRequest, NotificationSendResult } from '@happier-dev/plugin-sdk/notifications';
 import type { TargetedContributionPointRef } from '@happier-dev/plugin-sdk/contributions';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -216,7 +216,7 @@ export async function createEmailTransportFixture(options: { findSent?: boolean;
     retainCatalog() { retainedCatalog = email.readTargetedContributionFixture(emailPlugin.contributionPoints.transports); return retainedCatalog; },
     releaseCatalog() { retainedCatalog = undefined; },
     retireTransport: () => transport.dispose(),
-    notify: async (request: NotificationSendRequest) => {
+    notify: async (request: NotificationSendRequest): Promise<NotificationSendResult> => {
       if (!lastEmailContext) throw new Error('Invoke destination setup before the host notification fixture.');
       const sender = email.registration('notificationChannels', 'alerts');
       if (!sender) throw new Error('The Email host sender is not registered.');
