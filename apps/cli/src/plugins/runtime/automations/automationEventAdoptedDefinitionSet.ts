@@ -159,11 +159,7 @@ export type AutomationEventAdoptedDefinitionSetV1 = Readonly<{
   }>): Promise<AutomationEventAdmitPreparedRequestSequenceV1 | null>;
 }>;
 
-/**
- * Host-only extension of the ordinary adopted-set reader. It stays separate
- * from public Event Action consumers so recovery binding does not widen their
- * source-reading authority.
- */
+/** Host credential recovery binding uses the same exact reader as the source-list Action. */
 export type AutomationEventAdoptedDefinitionSetHistoryGapRecoveryV1 = Readonly<{
   readCurrentCheckpointedPullSource(params: Readonly<{
     reset: unknown;
@@ -1125,6 +1121,37 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     return adopted;
   }
 
+  async function readExactCheckpointedPullProjection(
+    selector: NonNullable<AutomationEventSourcesListInputV1['definition']>,
+    signal: AbortSignal,
+    knownRevision?: string,
+  ): Promise<AutomationEventAdoptedDefinitionPublicProjectionResultV1> {
+    if (params.transport.kind !== 'checkpointedPull') return { kind: 'unavailable' };
+    const refreshed = await joinAdoptedSnapshotRefresh(signal);
+    if (refreshed.kind === 'discarded') {
+      return refreshed.reason === 'conflict'
+        ? { kind: 'unavailable', retryable: false, conflictCode: refreshed.conflictCode }
+        : { kind: 'unavailable' };
+    }
+    const snapshot = adopted;
+    if (snapshot === null) return { kind: 'unavailable' };
+
+    const { definition } = snapshot.definitionsByAdmissionKey.get(admissionKey(selector)) ?? {};
+    const transport = definition?.observationTransport;
+    const selected = definition !== undefined && transport?.kind === 'checkpointedPull'
+      && sameMaterialization(transport.watcherMaterializationRef, params.caller) ? definition : undefined;
+    if (!await isCurrent(signal, snapshot.accountCurrentness)) return { kind: 'unavailable' };
+    if (selected !== undefined && knownRevision === snapshot.revision && refreshed.kind === 'unchanged') {
+      return { kind: 'unchanged', revision: snapshot.revision };
+    }
+    return {
+      kind: 'page',
+      revision: snapshot.revision,
+      definitions: selected === undefined ? [] : [projectPublicDefinition(selected)],
+      nextCursor: null,
+    };
+  }
+
   const definitionSet: AutomationEventAdoptedDefinitionSetWithHistoryGapRecoveryV1 = {
     invalidate() {
       catalogInvalidated = true;
@@ -1153,31 +1180,10 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     },
     async readCurrentCheckpointedPullSource(request) {
       const reset = PluginEventAutomationHistoryGapResetActionInputV1Schema.safeParse(request.reset);
+      if (!reset.success) return null;
       const signal = AbortSignal.any([params.occurrenceSignal, request.signal ?? createEmptySignal()]);
-      if (
-        !reset.success
-        || params.transport.kind !== 'checkpointedPull'
-        || !await isCurrent(signal)
-      ) return null;
-
-      // A history-gap operation must bind only the Account in the current
-      // persisted source. Joining the adopted owner's currentness read avoids
-      // a second source registry while fencing selection to this occurrence.
-      const refreshed = await joinAdoptedSnapshotRefresh(signal);
-      if (refreshed.kind === 'discarded' || !await isCurrent(signal)) return null;
-      const snapshot = adopted;
-      if (snapshot === null) return null;
-      const selected = snapshot.definitionsByAdmissionKey.get(admissionKey(reset.data));
-      if (
-        selected === undefined
-        || selected.definition.observationTransport.kind !== 'checkpointedPull'
-        || !sameMaterialization(
-          selected.definition.observationTransport.watcherMaterializationRef,
-          params.caller,
-        )
-        || !await isCurrent(signal)
-      ) return null;
-      return projectPublicDefinition(selected.definition);
+      const projection = await readExactCheckpointedPullProjection(reset.data, signal);
+      return projection.kind === 'page' ? projection.definitions[0] ?? null : null;
     },
     async listPublicProjection(request) {
       const signal = AbortSignal.any([params.occurrenceSignal, request.signal ?? createEmptySignal()]);
@@ -1186,6 +1192,9 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         !request.accountId.trim()
         || !sameTransport(request.input.transport, params.transport)
       ) return { kind: 'unavailable' };
+      if (request.input.definition !== undefined) {
+        return readExactCheckpointedPullProjection(request.input.definition, signal, request.input.knownRevision);
+      }
       let snapshot: AdoptedSnapshot | null;
       let sourceSetReadopted = false;
       const exactPullSource = params.transport.kind === 'checkpointedPull'

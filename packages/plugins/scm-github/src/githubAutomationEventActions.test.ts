@@ -493,7 +493,7 @@ describe('GitHub Automation Event source setup', () => {
 });
 
 describe('GitHub Automation Event history-gap reset', () => {
-  it('exhausts opaque source cursors beyond the former page ceiling without overriding the Action page size', async () => {
+  it('looks up one exact definition and confirms its revision around provider I/O and checkpoint CAS', async () => {
     const source = {
       automationId: 'automation-a',
       triggerId: 'trigger-a',
@@ -567,13 +567,29 @@ describe('GitHub Automation Event history-gap reset', () => {
           sourceSelectorId: `00000000-0000-4000-8000-${String(index + 2).padStart(12, '0')}`,
         }
     ));
+    const selector = {
+      automationId: source.automationId,
+      triggerId: source.triggerId,
+      triggerRevision: source.triggerRevision,
+      sourceSelectorId: source.sourceSelectorId,
+    };
     const sourceListInputs: unknown[] = [];
+    let catalogRevision = '7';
+    let hasSource = true;
     let sourcePageCalls = 0;
     const actions = {
       execute: vi.fn(async (actionId: string, actionInput: unknown) => {
         if (actionId === 'automation.event.sources.list') {
           sourceListInputs.push(actionInput);
-          const request = actionInput as Readonly<{ knownRevision?: string }>;
+          const request = actionInput as Readonly<{ knownRevision?: string; definition?: typeof selector }>;
+          if (request.definition !== undefined) {
+            const matches = hasSource && Object.keys(selector).every((key) => (
+              request.definition?.[key as keyof typeof selector] === selector[key as keyof typeof selector]
+            ));
+            return matches && request.knownRevision === catalogRevision
+              ? { kind: 'unchanged' as const, revision: catalogRevision }
+              : { kind: 'page' as const, revision: catalogRevision, definitions: matches ? [source] : [], nextCursor: null };
+          }
           return request.knownRevision === undefined
             ? {
               kind: 'page' as const,
@@ -641,16 +657,32 @@ describe('GitHub Automation Event history-gap reset', () => {
       { signal: context.signal, expectedAccount: GITHUB_ACCOUNT },
     );
 
+    const exactRead = { transport: { kind: 'checkpointedPull' }, definition: selector };
     expect(sourceListInputs).toEqual([
-      ...pages.map((_, index) => (
-        index === 0
-          ? { transport: { kind: 'checkpointedPull' } }
-          : { transport: { kind: 'checkpointedPull' }, cursor: `page-${index}` }
-      )),
-      { transport: { kind: 'checkpointedPull' }, knownRevision: '7' },
-      { transport: { kind: 'checkpointedPull' }, knownRevision: '7' },
-      { transport: { kind: 'checkpointedPull' }, knownRevision: '7' },
+      exactRead,
+      { ...exactRead, knownRevision: '7' },
+      { ...exactRead, knownRevision: '7' },
     ]);
+    expect(collection.put).toHaveBeenCalledWith(expect.anything(), { expectedRevision: 1, signal: context.signal });
+
+    collection.put.mockClear();
+    httpRequest.mockClear().mockImplementationOnce(async () => {
+      catalogRevision = '8';
+      return jsonResponse([]);
+    });
+    await expect(resetGithubRepositoryEventHistoryGap(selector, context)).resolves.toEqual({ kind: 'stale' });
+    expect(collection.put).not.toHaveBeenCalled();
+
+    collection.put.mockRejectedValueOnce(new PluginError({ code: 'plugin_collection_conflict', message: 'Checklist changed' }));
+    httpRequest.mockResolvedValueOnce(jsonResponse([]));
+    await expect(resetGithubRepositoryEventHistoryGap(selector, context)).resolves.toEqual({ kind: 'stale' });
+
+    httpRequest.mockClear();
+    await expect(resetGithubRepositoryEventHistoryGap({ ...selector, triggerRevision: 2 }, context)).resolves.toEqual({ kind: 'stale' });
+    hasSource = false;
+    await expect(resetGithubRepositoryEventHistoryGap(selector, context)).resolves.toEqual({ kind: 'stale' });
+    expect(httpRequest).not.toHaveBeenCalled();
+    hasSource = true;
 
     sourcePageCalls = 0;
     httpRequest.mockClear().mockResolvedValueOnce(withNext([], 'https://api.github.com/repositories/78/events?per_page=100&page=2'));

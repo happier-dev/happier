@@ -203,6 +203,8 @@ export type AutomationEventCheckpointRetirementsV1 = z.infer<
 
 export const AutomationEventSourcesListInputV1Schema = lazyZodSchema(() => z.strictObject({
   transport: AutomationEventSourcesListTransportV1Schema,
+  // Host-local exact definition identity, including the caller's trigger revision.
+  definition: z.optional(AutomationEventAdmitDefinitionSelectorV1Schema),
   // Occurrence admission selects at the adopted query owner; omission lists the catalog.
   source: z.optional(z.strictObject({
     eventRef: asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema),
@@ -243,6 +245,19 @@ export const AutomationEventSourcesListInputV1Schema = lazyZodSchema(() => z.str
   ])),
   checkpointRetirementCandidates: z.optional(z.array(AutomationEventCheckpointRetirementCandidateV1Schema).check(z.minLength(1), z.maxLength(MAX_AUTOMATION_EVENT_SOURCE_DEFINITIONS_PER_PAGE), z.superRefine(addDuplicateCheckpointRetirementCandidateIssues))),
 }).check(z.superRefine((value, context) => {
+  if (value.definition !== undefined && (
+    value.transport.kind !== 'checkpointedPull'
+    || value.source !== undefined
+    || value.cursor !== undefined
+    || value.catalogRefresh !== undefined
+    || value.checkpointRetirementCandidates !== undefined
+  )) {
+    context.addIssue({
+      code: 'custom',
+      path: ['definition'],
+      message: 'Exact definitions require a checkpointed pull without catalog paging or reconciliation options',
+    });
+  }
   if (value.cursor !== undefined && value.knownRevision !== undefined) {
     context.addIssue({
       code: "custom",

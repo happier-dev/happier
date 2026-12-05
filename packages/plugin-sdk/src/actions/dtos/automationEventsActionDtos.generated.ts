@@ -13,6 +13,7 @@ export type AutomationEventsActionInputById = {
         } | {
             kind: 'socket';
         };
+        definition?: undefined | ActionDtoShape_107987b54ce4c274;
         source?: undefined | {
             eventRef: ActionDtoShape_ced0351403049665;
             sourceContractVersion: number;

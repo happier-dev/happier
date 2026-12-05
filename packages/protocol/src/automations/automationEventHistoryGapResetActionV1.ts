@@ -1,5 +1,7 @@
-import { lazyZodSchema } from '../lazyZodSchema.js';
-import { z } from '../zodRuntimePolicy.js';
+import {
+  AutomationEventAdmitDefinitionSelectorV1Schema,
+  type AutomationEventAdmitDefinitionSelectorV1,
+} from './automationEventAdmissionSelectorV1.js';
 
 import {
   defineProtocolLiteral,
@@ -9,15 +11,10 @@ import {
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 import { AutomationIdV1Schema } from './automationIdV1.js';
-import {
-  AutomationSourceSelectorIdV1ProtocolSchema,
-  AutomationSourceSelectorIdV1Schema,
-} from './automationEventJsonBoundsV1.js';
+import { AutomationSourceSelectorIdV1ProtocolSchema } from './automationEventJsonBoundsV1.js';
 import {
   AutomationTriggerIdProtocolSchema,
-  AutomationTriggerIdSchema,
   AutomationTriggerRevisionProtocolSchema,
-  AutomationTriggerRevisionSchema,
 } from './automationTriggerIdentity.js';
 
 /**
@@ -44,15 +41,8 @@ const PluginEventAutomationHistoryGapResetActionResultV1Contract = defineProtoco
  * outside the Action surface.
  */
 export const PluginEventAutomationHistoryGapResetActionInputV1Schema =
-  lazyZodSchema(() => z.strictObject({
-    automationId: asProtocolZod(AutomationIdV1Schema),
-    triggerId: AutomationTriggerIdSchema,
-    triggerRevision: AutomationTriggerRevisionSchema,
-    sourceSelectorId: AutomationSourceSelectorIdV1Schema,
-  }));
-export type PluginEventAutomationHistoryGapResetActionInputV1 = z.infer<
-  typeof PluginEventAutomationHistoryGapResetActionInputV1Schema
->;
+  AutomationEventAdmitDefinitionSelectorV1Schema;
+export type PluginEventAutomationHistoryGapResetActionInputV1 = AutomationEventAdmitDefinitionSelectorV1;
 
 /** A recovery either changed the current gap or observed a safe no-op. */
 export const PluginEventAutomationHistoryGapResetActionResultV1Schema =

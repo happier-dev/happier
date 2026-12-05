@@ -2681,7 +2681,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
           const request = input as PluginActionInputById['automation.event.sources.list'];
           expect(request.transport).toEqual({ kind: 'checkpointedPull' });
           if (request.knownRevision !== undefined) {
-            expect(request).toEqual({
+            expect(request).toMatchObject({
               transport: { kind: 'checkpointedPull' }, knownRevision: '7',
             });
             return { kind: 'unchanged', revision: '7' } satisfies PluginActionResultById['automation.event.sources.list'];
@@ -2784,86 +2784,6 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     expect(checkpoints.read(rowId)?.value.payload.continuity).not.toHaveProperty('historyGap');
   });
 
-  it('finds the current source after the first source-list page before baselining a history gap', async () => {
-    const source = definition({ automationId: 'automation-a', sourceSelectorId: sourceSelectorA });
-    const otherSource = definition({ automationId: 'automation-b', sourceSelectorId: sourceSelectorB });
-    const rowId = createGithubAutomationEventCheckpointRowId({
-      automationId: 'automation-a',
-      triggerId: 'trigger-automation-a',
-      eventRef: { pluginId: GITHUB_PLUGIN_ID, localId: EVENT_LOCAL_ID },
-      sourceSelectorId: sourceSelectorA,
-    });
-    const checkpoints = createCheckpointCollection([
-      historyGapCheckpointRow({ automationId: 'automation-a', sourceSelectorId: sourceSelectorA }),
-    ]);
-    let sourceListCalls = 0;
-    const context = {
-      plugin: { id: GITHUB_PLUGIN_ID, version: '0.0.0' },
-      contribution: {
-        id: 'automation/reset-repository-event-baseline-v1',
-        qualifiedId: `${GITHUB_PLUGIN_ID}/actions/automation/reset-repository-event-baseline-v1`,
-      },
-      surface: 'plugin' as const,
-      signal: new AbortController().signal,
-      services: {
-        actions: {
-          execute: vi.fn(async (actionId: string, input: unknown) => {
-            if (actionId === 'automation.event.sources.list') {
-              sourceListCalls += 1;
-              const request = input as PluginActionInputById['automation.event.sources.list'];
-              if (sourceListCalls === 1) {
-                expect(request).toEqual({ transport: { kind: 'checkpointedPull' } });
-                return {
-                  kind: 'page', revision: '7', definitions: [otherSource], nextCursor: 'page-2',
-                } satisfies PluginActionResultById['automation.event.sources.list'];
-              }
-              if (sourceListCalls === 2) {
-                expect(request).toEqual({
-                  transport: { kind: 'checkpointedPull' }, cursor: 'page-2',
-                });
-                return sourceListResult(input, '7', [source]);
-              }
-              expect(request).toEqual({
-                transport: { kind: 'checkpointedPull' }, knownRevision: '7',
-              });
-              return { kind: 'unchanged', revision: '7' } satisfies PluginActionResultById['automation.event.sources.list'];
-            }
-            if (actionId === 'automation.event.source.status.report') {
-              return {} satisfies PluginActionResultById['automation.event.source.status.report'];
-            }
-            throw new Error(`unexpected Action ${actionId}`);
-          }),
-        },
-        connectedAccounts: {
-          materialize: vi.fn(async () => ({
-            kind: 'httpHeaders' as const,
-            headers: { Authorization: 'Bearer exact-account-token' },
-          })),
-        },
-        http: createPluginHttpFixture({ request: vi.fn(async () => ({
-          status: 200,
-          headers: { etag: 'fresh-etag' },
-          body: new TextEncoder().encode(JSON.stringify([])),
-        })) }),
-        storage: { account: { collection: vi.fn(() => checkpoints.collection) } },
-      },
-    } as unknown as PluginInvocationContext;
-
-    await expect(resetGithubRepositoryEventHistoryGap({
-      automationId: source.automationId,
-      triggerId: source.triggerId,
-      triggerRevision: source.triggerRevision,
-      sourceSelectorId: source.sourceSelectorId,
-    }, context)).resolves.toMatchObject({ kind: 'baselined' });
-
-    expect(sourceListCalls).toBe(5);
-    expect(checkpoints.read(rowId)).toMatchObject({
-      revision: 2,
-      value: { payload: { cursor: { etag: 'fresh-etag' } } },
-    });
-    expect(checkpoints.read(rowId)?.value.payload.continuity).not.toHaveProperty('historyGap');
-  });
-
   it('does not baseline a source that disappears when the host confirms its checkpointed-pull revision', async () => {
     const source = definition({ automationId: 'automation-a', sourceSelectorId: sourceSelectorA });
     const rowId = createGithubAutomationEventCheckpointRowId({
@@ -2885,10 +2805,10 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     const sourceList = vi.fn(async (input: unknown) => {
       const request = input as PluginActionInputById['automation.event.sources.list'];
       if (request.knownRevision === undefined) {
-        expect(request).toEqual({ transport: { kind: 'checkpointedPull' } });
+        expect(request).toMatchObject({ transport: { kind: 'checkpointedPull' } });
         return sourceListResult(input, '7', [source]);
       }
-      expect(request).toEqual({
+      expect(request).toMatchObject({
         transport: { kind: 'checkpointedPull' }, knownRevision: '7',
       });
       return sourceListResult(input, '8', []);
@@ -2953,13 +2873,13 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       sourceListCalls += 1;
       const request = input as PluginActionInputById['automation.event.sources.list'];
       if (sourceListCalls === 1) {
-        expect(request).toEqual({ transport: { kind: 'checkpointedPull' } });
+        expect(request).toMatchObject({ transport: { kind: 'checkpointedPull' } });
         return sourceListResult(input, '7', [source]);
       }
-      expect(request).toEqual({
+      expect(request).toMatchObject({
         transport: { kind: 'checkpointedPull' }, knownRevision: '7',
       });
-      if (sourceListCalls === 2 || sourceListCalls === 3) {
+      if (sourceListCalls === 2) {
         return { kind: 'unchanged', revision: '7' } satisfies PluginActionResultById['automation.event.sources.list'];
       }
       return sourceListResult(input, '8', []);
@@ -3007,7 +2927,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       sourceSelectorId: source.sourceSelectorId,
     }, context)).resolves.toEqual({ kind: 'stale' });
 
-    expect(sourceList).toHaveBeenCalledTimes(4);
+    expect(sourceList).toHaveBeenCalledTimes(3);
     expect(http.request).toHaveBeenCalledOnce();
     expect(checkpoints.read(rowId)).toMatchObject({
       revision: 1,
@@ -3034,10 +2954,10 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
     const sourceList = vi.fn(async (input: unknown) => {
       const request = input as PluginActionInputById['automation.event.sources.list'];
       if (request.knownRevision === undefined) {
-        expect(request).toEqual({ transport: { kind: 'checkpointedPull' } });
+        expect(request).toMatchObject({ transport: { kind: 'checkpointedPull' } });
         return sourceListResult(input, '7', [source]);
       }
-      expect(request).toEqual({
+      expect(request).toMatchObject({
         transport: { kind: 'checkpointedPull' }, knownRevision: '7',
       });
       return definitionCurrent
@@ -3083,7 +3003,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
       sourceSelectorId: source.sourceSelectorId,
     }, context)).resolves.toEqual({ kind: 'stale' });
 
-    expect(sourceList).toHaveBeenCalledTimes(3);
+    expect(sourceList).toHaveBeenCalledTimes(2);
     expect(materialize).not.toHaveBeenCalled();
     expect(http.request).not.toHaveBeenCalled();
     expect(checkpoints.read(rowId)).toMatchObject({
@@ -3165,7 +3085,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
             if (actionId !== 'automation.event.sources.list') throw new Error(`unexpected Action ${actionId}`);
             const request = input as PluginActionInputById['automation.event.sources.list'];
             if (request.knownRevision !== undefined) {
-              expect(request).toEqual({
+              expect(request).toMatchObject({
                 transport: { kind: 'checkpointedPull' }, knownRevision: '7',
               });
               return { kind: 'unchanged', revision: '7' } satisfies PluginActionResultById['automation.event.sources.list'];
@@ -3230,7 +3150,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
             if (actionId !== 'automation.event.sources.list') throw new Error(`unexpected Action ${actionId}`);
             const request = input as PluginActionInputById['automation.event.sources.list'];
             if (request.knownRevision !== undefined) {
-              expect(request).toEqual({
+              expect(request).toMatchObject({
                 transport: { kind: 'checkpointedPull' }, knownRevision: '7',
               });
               return { kind: 'unchanged', revision: '7' } satisfies PluginActionResultById['automation.event.sources.list'];
@@ -3300,7 +3220,7 @@ describe('GitHub Automation Event checkpointed-pull observer', () => {
             if (actionId !== 'automation.event.sources.list') throw new Error(`unexpected Action ${actionId}`);
             const request = input as PluginActionInputById['automation.event.sources.list'];
             if (request.knownRevision !== undefined) {
-              expect(request).toEqual({
+              expect(request).toMatchObject({
                 transport: { kind: 'checkpointedPull' }, knownRevision: '7',
               });
               return { kind: 'unchanged', revision: '7' } satisfies PluginActionResultById['automation.event.sources.list'];

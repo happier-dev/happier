@@ -358,6 +358,16 @@ describe('Automation Event adopted-definition host factory', () => {
     );
     expect(revalidateCaller).toHaveBeenCalledWith(stampedCaller, expect.any(AbortSignal));
 
+    const posts = transportMocks.post.mock.calls.length;
+    await expect(transport.read({
+      caller: stampedCaller,
+      input: {
+        transport: { kind: 'checkpointedPull' }, pageSize: 500,
+        definition: { automationId: 'automation-1', triggerId, triggerRevision, sourceSelectorId },
+      },
+    })).rejects.toMatchObject({ issues: [expect.objectContaining({ path: ['input'] })] });
+    expect(transportMocks.post).toHaveBeenCalledTimes(posts);
+
     transportMocks.createPublisherHeader.mockResolvedValueOnce('publisher-proof');
     transportMocks.post.mockResolvedValueOnce({
       data: { kind: 'unchanged', revision: '7', sourceConfig: { forbidden: true } },
@@ -469,8 +479,9 @@ describe('Automation Event adopted-definition host factory', () => {
     expect(encryptedOwner.readPublicProjection()).toEqual({ kind: 'initializing' });
   });
 
-  it('revalidates the exact checkpointed source before exposing its host-only recovery config', async () => {
+  it('reads one current checkpointed definition through the Action and the host recovery binding', async () => {
     let sourceStillCurrent = true;
+    let callerCurrent = true;
     const readStoredDefinitions = vi.fn(async ({ input }: Readonly<{
       input: { knownRevision?: string };
     }>) => {
@@ -489,7 +500,10 @@ describe('Automation Event adopted-definition host factory', () => {
         kind: 'page' as const,
         revision: '7',
         eventDeclarationRelease,
-        definitions: [{ ...storedDefinition(), observationOnly: { kind: 'observationOnly' as const } }],
+        definitions: [
+          { ...storedDefinition(), observationOnly: { kind: 'observationOnly' as const } },
+          storedDefinition({ triggerId: AutomationTriggerIdSchema.parse('other-trigger'), sourceSelectorId: secondSourceSelectorId }),
+        ],
         nextCursor: null,
       };
     });
@@ -502,13 +516,48 @@ describe('Automation Event adopted-definition host factory', () => {
       occurrenceSignal: new AbortController().signal,
       isOccurrenceCurrent: () => true,
       revalidateCallerMaterialization: async () => true,
-      revalidateCallerOccurrence: async () => true,
+      revalidateCallerOccurrence: async () => callerCurrent,
       readStoredDefinitions,
       resolveAccountEncryptionCurrentness: plainCurrentness,
       resolveAccountEncryptionMaterial: async () => null,
     });
 
     await expect(owner.refresh()).resolves.toEqual({ kind: 'adopted', revision: '7' });
+    const send = createAutomationEventActionExecutor({
+      credentials,
+      resolveAccountId: async () => 'account-1',
+      revalidateCallerMaterialization: async () => true,
+      revalidateCallerOccurrence: async () => callerCurrent,
+      resolveAdoptedDefinitionSet: () => owner,
+    });
+    const transport = { kind: 'checkpointedPull' } as const;
+    const definition = { automationId: 'automation-1', triggerId, triggerRevision, sourceSelectorId };
+    const read = (input: unknown) => send({
+      actionId: 'automation.event.sources.list', caller: { ...actionCaller, kind: 'plugin' }, input,
+    });
+
+    // Legacy callers still receive a paginated catalog from this Action.
+    await expect(read({ transport, pageSize: 1 })).resolves.toMatchObject({
+      kind: 'page', nextCursor: expect.any(String),
+    });
+    readStoredDefinitions.mockClear();
+    await expect(read({ transport, definition })).resolves.toMatchObject({
+      kind: 'page', revision: '7', definitions: [definition], nextCursor: null,
+    });
+    expect(readStoredDefinitions).toHaveBeenCalledTimes(1);
+    expect(readStoredDefinitions).toHaveBeenLastCalledWith(expect.objectContaining({
+      input: { transport, pageSize: 500, knownRevision: '7' },
+    }));
+    await expect(read({ transport, definition, knownRevision: '7' })).resolves.toEqual({ kind: 'unchanged', revision: '7' });
+    await expect(read({ transport, definition: { ...definition, triggerRevision: triggerRevision + 1 }, knownRevision: '7' }))
+      .resolves.toEqual({ kind: 'page', revision: '7', definitions: [], nextCursor: null });
+    await expect(read({ transport, definition: { ...definition, automationId: 'other-account-automation' } }))
+      .resolves.toEqual({ kind: 'page', revision: '7', definitions: [], nextCursor: null });
+
+    callerCurrent = false;
+    await expect(read({ transport, definition })).resolves.toMatchObject({ ok: false });
+    callerCurrent = true;
+
     await expect(owner.readCurrentCheckpointedPullSource({
       reset: {
         automationId: 'automation-1',
@@ -539,14 +588,8 @@ describe('Automation Event adopted-definition host factory', () => {
     })).resolves.toBeNull();
 
     sourceStillCurrent = false;
-    await expect(owner.readCurrentCheckpointedPullSource({
-      reset: {
-        automationId: 'automation-1',
-        triggerId,
-        triggerRevision,
-        sourceSelectorId,
-      },
-    })).resolves.toBeNull();
+    await expect(read({ transport, definition, knownRevision: '7' }))
+      .resolves.toEqual({ kind: 'page', revision: '8', definitions: [], nextCursor: null });
   });
 
   it('keeps a whole plain snapshot that fits the transport ceiling in one request, without exposing a cursor', async () => {

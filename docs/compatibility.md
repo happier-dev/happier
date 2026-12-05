@@ -12807,6 +12807,16 @@ development readers reject the field. This adds no persistence, epoch, capabilit
 or adapter. The scoped-clean `../0.2` frontier
 `dff0d106e604efb7c9d7e6006e3bd5fb955a4ddf` has neither affected source module.
 
+Unreleased 0.3 `automation.event.sources.list` also accepts an optional closed
+`definition` selector for checkpointed pulls. It names the Automation, Trigger,
+Trigger revision and source selector. The daemon confirms the catalog revision
+and selects at most one matching definition from the caller's adopted catalog.
+With `knownRevision`, an absent definition returns an empty page. Callers that
+omit `definition` keep their existing discovery and reconciliation behavior.
+Use matching development SDK, Protocol, daemon and bundled GitHub plugin source
+for the exact selector. Older strict Action readers reject it. The private
+stored-definition HTTP request rejects this host-local selector.
+
 Unreleased 0.3 Usage analytics token aggregates add optional closed
 `measured: { total, fromParts: true }`. Each admitted contribution contributes
 its reported total when present, otherwise its measured parts as a floor;

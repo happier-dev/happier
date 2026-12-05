@@ -5,7 +5,6 @@ import type {
   PluginActionInputById,
 } from '@happier-dev/plugin-sdk/actions';
 import {
-  isAutomationEventSourcesListPageProgressingV1,
   PluginEventAutomationHistoryGapResetActionInputV1Schema,
   PluginEventAutomationHistoryGapResetActionResultV1Schema,
   PluginEventAutomationSetupResultV1Schema,
@@ -57,85 +56,37 @@ function parseGithubAutomationHistoryGapResetInput(
   return parsed.data;
 }
 
-function matchesHistoryGapResetSource(
-  definition: GithubAutomationEventSourceDefinitionV1,
-  input: Readonly<{ automationId: string; triggerId: string; sourceSelectorId: string; triggerRevision?: number }>,
-): boolean {
-  return definition.automationId === input.automationId
-    && definition.triggerId === input.triggerId
-    && (input.triggerRevision === undefined || definition.triggerRevision === input.triggerRevision)
-    && definition.sourceSelectorId === input.sourceSelectorId;
-}
-
-/**
- * A reset has no retained source cache. It exhausts one revision-bound host
- * projection so the action can use only the caller-current definition and its
- * persisted exact Connected Account reference. Any source-list currentness
- * loss is a typed no-effect result, never a local fallback or provider call.
- */
 export async function readCurrentGithubAutomationEventSource(input: Readonly<{
   context: PluginInvocationContext;
-  selector: Readonly<{ automationId: string; triggerId: string; sourceSelectorId: string; triggerRevision?: number }>;
+  selector: NonNullable<PluginActionInputById['automation.event.sources.list']['definition']>;
 }>): Promise<CurrentGithubAutomationEventSourceV1 | null> {
-  const matches: GithubAutomationEventSourceDefinitionV1[] = [];
-  const seenCursors = new Set<string>();
-  let cursor: string | undefined;
-  let revision: string | null = null;
-
-  while (true) {
-    input.context.signal.throwIfAborted();
-    const request: PluginActionInputById['automation.event.sources.list'] = {
-      transport: { kind: 'checkpointedPull' },
-      ...(cursor === undefined ? {} : { cursor }),
-    };
-    const result = await input.context.services.actions.execute(
+  const { signal, services } = input.context;
+  const read = async (knownRevision?: string) => {
+    signal.throwIfAborted();
+    const result = await services.actions.execute(
       'automation.event.sources.list',
-      request,
-      { signal: input.context.signal },
+      {
+        transport: { kind: 'checkpointedPull' },
+        definition: input.selector,
+        ...(knownRevision === undefined ? {} : { knownRevision }),
+      },
+      { signal },
     );
-    input.context.signal.throwIfAborted();
-    // A policy deferral means the catalog read never ran, so this scan has no
-    // current revision to baseline against. It joins the existing typed
-    // currentness-loss result rather than becoming a provider call.
-    if (isPluginActionApprovalRequestCreated(result)) return null;
-    if (result.kind !== 'page'
-      || (revision !== null && result.revision !== revision)
-      || !isAutomationEventSourcesListPageProgressingV1(result)) {
-      return null;
-    }
-    revision ??= result.revision;
-    for (const definition of result.definitions) {
-      if (matchesHistoryGapResetSource(definition, input.selector)) matches.push(definition);
-    }
-    if (result.nextCursor === null) {
-      if (matches.length !== 1 || revision === null) return null;
-      const currentRevision = revision;
-      // A completed public scan is only a candidate. The same exact revision
-      // must hold both before provider I/O and immediately before checkpoint
-      // CAS, so a source/template move cannot baseline old authority.
-      const isCurrent = async (): Promise<boolean> => {
-        input.context.signal.throwIfAborted();
-        const request: PluginActionInputById['automation.event.sources.list'] = {
-          transport: { kind: 'checkpointedPull' },
-          knownRevision: currentRevision,
-        };
-        const current = await input.context.services.actions.execute(
-          'automation.event.sources.list',
-          request,
-          { signal: input.context.signal },
-        );
-        input.context.signal.throwIfAborted();
-        return current.kind === 'unchanged' && current.revision === currentRevision;
-      };
-      return await isCurrent()
-        ? Object.freeze({ definition: matches[0]!, isCurrent })
-        : null;
-    }
-    if (seenCursors.has(result.nextCursor)) return null;
-    seenCursors.add(result.nextCursor);
-    cursor = result.nextCursor;
-    await Promise.resolve();
-  }
+    signal.throwIfAborted();
+    return result;
+  };
+
+  const result = await read();
+  if (isPluginActionApprovalRequestCreated(result) || result.kind !== 'page'
+    || result.nextCursor !== null || result.definitions.length !== 1) return null;
+
+  return Object.freeze({
+    definition: result.definitions[0]!,
+    async isCurrent() {
+      const current = await read(result.revision);
+      return current.kind === 'unchanged' && current.revision === result.revision;
+    },
+  });
 }
 
 function throwTypedRepositoryResolutionFailure(error: unknown, signal: AbortSignal): never {

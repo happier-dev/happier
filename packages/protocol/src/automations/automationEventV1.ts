@@ -1600,7 +1600,10 @@ export const AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1 =
 export const AutomationEventStoredDefinitionsReadHttpRequestV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   caller: AutomationEventActionHttpCallerV1Schema,
-  input: AutomationEventSourcesListInputV1Schema,
+  input: AutomationEventSourcesListInputV1Schema.check(z.refine(
+    (input) => input.definition === undefined,
+    'Exact definition selection is local to the adopted host catalog',
+  )),
   // Host-only custody context for a currently claimed generic Webhook
   // invocation. This stays outside the plugin Action input and lets the
   // stored-definition owner reject a retargeted or expired delivery before it

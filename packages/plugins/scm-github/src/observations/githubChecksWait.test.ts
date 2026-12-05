@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginEventAutomationHistoryGapResetActionInputV1Schema } from '@happier-dev/plugin-sdk/events';
 import { waitGithubChecksSource } from './githubChecksWait.js';
 import { createGithubAutomationEventCheckpointRowId, createGithubAutomationEventCheckpointRowV1 } from './githubAutomationEventCheckpoint.js';
 import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from '../githubAutomationEvents.js';
@@ -11,9 +12,15 @@ import { GITHUB_CHECKS_WAIT_ACTION_ID } from './githubChecksSource.js';
 
 const checks = { pullRequestNumber: 7, headSha: 'a'.repeat(40), selection: 'all' as const };
 const ref = { pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.checksPassed };
-const identity = { automationId: 'automation-a', triggerId: 'trigger-a', eventRef: ref, sourceSelectorId: 'selector-a' };
+const identity = { automationId: 'automation-a', triggerId: 'trigger-a', eventRef: ref, sourceSelectorId: '00000000-0000-4000-8000-000000000001' };
 const sourceId = createGithubAutomationEventCheckpointRowId(identity);
-function harness(state: GithubChecksConditionSnapshotV1['state'] = 'pending', failure?: GithubChecksConditionSnapshotV1['failure']) {
+function harness(
+  state: GithubChecksConditionSnapshotV1['state'] = 'pending',
+  failure?: GithubChecksConditionSnapshotV1['failure'],
+  sourceSelectorId = identity.sourceSelectorId,
+) {
+  const rowIdentity = { ...identity, sourceSelectorId };
+  const rowId = createGithubAutomationEventCheckpointRowId(rowIdentity);
   let current = state;
   let listener: (() => void) | null = null;
   let reads = 0;
@@ -26,8 +33,8 @@ function harness(state: GithubChecksConditionSnapshotV1['state'] = 'pending', fa
       reads += 1;
       const snapshot: GithubChecksConditionSnapshotV1 = { ...checks, currentHeadSha: current === 'superseded' ? 'b'.repeat(40) : checks.headSha, state: current,
         complete: current === 'passed' || current === 'failed', passed: current === 'passed', ...(failure ? { failure } : {}) };
-      return { rowId: sourceId, revision: 1, value: createGithubAutomationEventCheckpointRowV1({
-        ...identity, checkpointRowId: sourceId, sourceInstanceId: githubChecksSourceInstanceId('77', checks), sourceContractVersion: 1,
+      return { rowId, revision: 1, value: createGithubAutomationEventCheckpointRowV1({
+        ...rowIdentity, checkpointRowId: rowId, sourceInstanceId: githubChecksSourceInstanceId('77', checks), sourceContractVersion: 1,
         cursor: { v: 1, kind: 'pullRequestChecks', snapshot, observedAtMs: 1000, evidenceKey: 'evidence' },
         lastContiguousOccurrenceId: null, baseline: { kind: 'currentHead', establishedAt: 1000 },
         lastEvaluatedTriggerRevision: 1, continuity: { v: 1, endpointKind: 'pullRequestChecks', repositoryId: '77' },
@@ -36,15 +43,26 @@ function harness(state: GithubChecksConditionSnapshotV1['state'] = 'pending', fa
     watch: (_query: unknown, callback: () => void) => { listener = callback; onWatch?.();
       return { dispose: () => { listener = null; disposals += 1; } }; },
   };
-  // Only the persistent Account Collection boundary is faked; observation,
-  // checkpoint validation, predicate and cancellation remain real.
-  const context = { signal: controller.signal, services: { storage: { account: { collection: () => collection } },
-    actions: { execute: async (_id: string, input: { knownRevision?: string }) => input.knownRevision
-      ? { kind: 'unchanged', revision: '7' }
-      : { kind: 'page', revision: '7', nextCursor: null, definitions: admitted ? [{ ...identity, triggerRevision: 1,
-        sourceInstanceId: githubChecksSourceInstanceId('77', checks) }] : [] } },
-  } } as unknown as PluginInvocationContext;
-  return { context, controller, reads: () => reads, disposals: () => disposals,
+  // The host Action and persisted Collection are boundary fixtures.
+  const definition = { ...identity, triggerRevision: 1, sourceInstanceId: githubChecksSourceInstanceId('77', checks) };
+  const actions = { execute: vi.fn(async (_id: string, input: {
+    definition?: Omit<typeof identity, 'eventRef'> & { triggerRevision: number };
+    knownRevision?: string;
+    cursor?: string;
+  }) => {
+    if (input.definition !== undefined) PluginEventAutomationHistoryGapResetActionInputV1Schema.parse(input.definition);
+    if (input.knownRevision) return { kind: 'unchanged', revision: '7' };
+    if (!input.definition && !input.cursor) {
+      return { kind: 'page', revision: '7', nextCursor: 'next', definitions: [{ ...definition, automationId: 'other' }] };
+    }
+    const selected = !input.definition || (
+      input.definition.automationId === identity.automationId && input.definition.triggerId === identity.triggerId
+      && input.definition.sourceSelectorId === identity.sourceSelectorId && input.definition.triggerRevision === definition.triggerRevision
+    );
+    return { kind: 'page', revision: '7', nextCursor: null, definitions: admitted && selected ? [definition] : [] };
+  }) };
+  const context = { signal: controller.signal, services: { storage: { account: { collection: () => collection } }, actions } } as unknown as PluginInvocationContext;
+  return { context, controller, actions, rowId, reads: () => reads, disposals: () => disposals,
     hasListener: () => listener !== null, change: (next: typeof state) => { current = next; listener?.(); },
     duringWatch: (callback: () => void) => { onWatch = callback; }, revoke: () => { admitted = false; listener?.(); } };
 }
@@ -99,10 +117,19 @@ describe('GitHub admitted checks source wait', () => {
     await untilSubscribed(fixture);
     expect(fixture.hasListener()).toBe(true);
     const reads = fixture.reads();
+    const actions = fixture.actions.execute.mock.calls.length;
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(fixture.reads()).toBe(reads);
+    expect(fixture.actions.execute).toHaveBeenCalledTimes(actions);
     fixture.change('passed');
     expect(await pending).toMatchObject({ disposition: 'matched', snapshot: { state: 'passed' } });
+    const { automationId, triggerId, sourceSelectorId } = identity;
+    expect(fixture.actions.execute.mock.calls.map(([id, input]) => [id, input])).toEqual(
+      Array.from({ length: 3 }, () => ['automation.event.sources.list', {
+        transport: { kind: 'checkpointedPull' },
+        definition: { automationId, triggerId, sourceSelectorId, triggerRevision: 1 },
+      }]),
+    );
     expect(fixture.disposals()).toBe(1);
     const race = harness();
     race.duringWatch(() => race.change('passed'));
@@ -131,6 +158,12 @@ describe('GitHub admitted checks source wait', () => {
       expect(await waitGithubChecksSource({ sourceId, condition: 'checks_passed' }, harness(state).context))
         .toMatchObject({ disposition: 'target_unavailable', snapshot: { state } });
     }
+  });
+  it('treats a retained checkpoint with an invalid Action selector as unavailable', async () => {
+    const fixture = harness('passed', undefined, 'legacy-selector');
+    await expect(waitGithubChecksSource({ sourceId: fixture.rowId, condition: 'checks_passed' }, fixture.context))
+      .resolves.toEqual({ disposition: 'target_unavailable' });
+    expect(fixture.actions.execute).not.toHaveBeenCalled();
   });
   it('does not match a removed source even when its retained checkpoint turns green', async () => {
     const fixture = harness();
