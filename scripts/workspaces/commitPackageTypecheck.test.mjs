@@ -281,6 +281,37 @@ test('a red range records its verdict before attribution compiles any intermedia
   assert.equal(await attributeRollingRange(options), null, 'an attributed range is cleared');
 });
 
+test('a judged HEAD fix prunes a pending range without probing history', async t => {
+  const { repo, commit } = await workspace(t);
+  const scope = 'apps/cli';
+  const state = join(repo, '.git/typecheck-state');
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const file = 'apps/cli/src/index.ts';
+  const base = await commit(file, 'export const value = 0;');
+  await commit(file, 'export const value = 1;');
+  const red = await commit(file, 'export const value: string = 2;');
+  const redTree = git('rev-parse', red + '^{tree}');
+  const calls = [];
+  const options = { repo, env, scope, attribute: false, post: () => {}, log: () => {},
+    remote: (tree, dirs) => {
+      calls.push(tree);
+      return new Map(dirs.map(dir => [dir, tree === redTree
+        ? [{ file, line: 1, column: 14, code: 2322, text: 'number is not a string' }] : []]));
+    },
+  };
+  await commit(file, 'export const value = 3;');
+  await mkdir(state);
+  await writeFile(join(state, 'rolling-head-apps__cli'), base);
+  const pending = join(state, 'attribution-pending-apps__cli.json');
+  await writeFile(pending, JSON.stringify([{ base, head: red }]));
+  await rollingHeadTypecheckPass(options);
+  calls.length = 0;
+  assert.equal(await attributeRollingRange(options), null);
+  assert.deepEqual(calls, [], 'the currently judged zero rows are sufficient');
+  assert.equal(existsSync(pending), false);
+});
+
 // P03-GATE-TC 2026-11-18: touched apps are checked by the rolling owner after the commit lands. A red range of one commit
 // needs no bisection (the verdict's own head compile names it), so its URGENT goes out with the verdict.
 test('a red range of a single commit is attributed and posted with its verdict, compiling nothing more', async t => {
@@ -724,31 +755,8 @@ test('a failed app pass yields the next app turn even as HEAD keeps moving', asy
       return scope === 'packages' ? 0 : 2;
     },
   });
-  assert.deepEqual(stalled, [], 'each failed attempt gets a recovery turn on the freshest HEAD');
-  assert.deepEqual(order, ['packages', 'apps/server', 'packages', 'apps/cli', 'packages', 'apps/ui']);
-});
-
-test('a rolling scope with no new verdict across a rotation reports stale once', async () => {
-  const scopes = ['apps/server', 'apps/ui'];
-  const checkpoints = new Map(scopes.map(scope => [scope, 'base']));
-  const messages = [];
-  const stale = [];
-  let revision = 1;
-  await runRollingVerdictRound({
-    scopes, head: () => String(revision), recorded: scope => checkpoints.get(scope),
-    log: message => messages.push(message), onStale: event => stale.push(event),
-    run: (scope, _before, head) => {
-      if (scope === 'apps/ui' && revision < 3) {
-        revision += 1;
-        return 2;
-      }
-      checkpoints.set(scope, head);
-      return 0;
-    },
-  });
-  assert.deepEqual(stale, [{ scope: 'apps/ui', head: '2', lastJudged: 'base' }]);
-  assert.match(messages.join('\n'), /ROLLING-STALE scope=apps\/ui head=2 lastJudged=base/u);
-  assert.equal(checkpoints.get('apps/ui'), '3');
+  assert.deepEqual(stalled.slice(0, 3).map(event => event.scope), ['apps/server', 'apps/cli', 'apps/ui']);
+  assert.deepEqual(order.slice(0, 4), ['packages', 'apps/server', 'apps/cli', 'apps/ui'], 'a moving HEAD cannot restart the rotation');
 });
 
 test('a temporary broad refusal retries after other pending scopes without moving HEAD', async () => {
@@ -787,7 +795,7 @@ test('an incomplete packages pass retries the same HEAD when the worker recovers
   });
   assert.deepEqual(attempts, [['packages', 'base', 'target'], ['packages', 'base', 'target']]);
   assert.equal(checkpoint, 'target');
-  assert.deepEqual(stalls, []);
+  assert.deepEqual(stalls, [{ scope: 'packages', head: 'target', status: 2 }]);
 });
 
 test('packages and broad settle their recovery turns even while HEAD advances', async () => {
@@ -810,14 +818,11 @@ test('packages and broad settle their recovery turns even while HEAD advances', 
       return scope === 'packages' ? 2 : scope === 'broad' ? 75 : 0;
     },
   });
-  assert.deepEqual(attempts.map(([scope]) => scope), [
-    'packages', 'apps/server', 'packages', 'broad', 'packages',
-    'apps/server', 'packages', 'broad', 'packages',
+  assert.deepEqual(attempts.map(([scope]) => scope).slice(0, 6), [
+    'packages', 'apps/server', 'broad', 'packages', 'apps/server', 'broad',
   ]);
-  assert.deepEqual(stalled, [
-    { scope: 'packages', head: '3', status: 2 },
-    { scope: 'packages', head: '7', status: 2 },
-    { scope: 'broad', head: '8', status: 75 },
+  assert.deepEqual(stalled.map(({ scope, status }) => [scope, status]), [
+    ['packages', 2], ['packages', 2], ['broad', 75],
   ]);
 });
 
@@ -897,15 +902,14 @@ test('a rolling UI range surfaces and attributes a real TS2304 while another sco
       firstVerdict = await rollingHeadTypecheckPass({ ...options, attribute: false });
       return 0;
     },
-    attribute: async dir => {
-      if (dir !== scope) return null;
-      const before = compiled.length;
-      const result = await attributeRollingRange({ ...options, oneProbe: true });
-      assert.ok(compiled.length - before <= 1, 'one worker probe per attribution turn');
-      if (result) attributed.push(...result.attributions);
-      return Boolean(result?.deferred || result?.completed);
-    },
   });
+  for (;;) {
+    const before = compiled.length;
+    const result = await attributeRollingRange({ ...options, oneProbe: true });
+    assert.ok(compiled.length - before <= 1, 'one worker probe per attribution turn');
+    if (!result || (!result.deferred && !result.completed)) break;
+    attributed.push(...result.attributions);
+  }
   assert.equal(firstVerdict.fresh, 1, 'an earlier baseline TS2304 stays out of the delta');
   assert.equal(stopped, head, 'the unrelated broad scope still has a typed stall');
   assert.match(logs.join('\n'), new RegExp(`range ${base}\\.\\.${head}.*TS2304.*isDemoRuntimeInstalled`, 'u'));
@@ -915,34 +919,6 @@ test('a rolling UI range surfaces and attributes a real TS2304 while another sco
   assert.match(logs.join('\n'), new RegExp(`attributed commit=${culprit}.*TS2304.*isDemoRuntimeInstalled`, 'u'));
   assert.match(posts[0], /apps\/ui type errors.*attribution pending/u);
   assert.match(posts[1], new RegExp(`new type errors from ${culprit.slice(0, 11)}`, 'u'));
-});
-
-test('a moving HEAD gives a pending attribution a probe after each verdict while exact and rolling work continue', async () => {
-  let head = 1;
-  let probes = 0;
-  let exact = 0;
-  const scopes = ['packages', 'apps/ui', 'apps/server', 'apps/cli', 'broad'];
-  const recorded = new Map(scopes.map(scope => [scope, 0]));
-  const order = [];
-  await runRollingVerdictRound({
-    scopes, head: () => head, recorded: scope => recorded.get(scope), log: () => {},
-    runExact: () => (++exact <= 2 ? (order.push('exact'), true) : false),
-    run: (scope, _before, current) => {
-      order.push(scope);
-      recorded.set(scope, current);
-      if (probes < scopes.length) head++;
-      return 0;
-    },
-    attribute: scope => {
-      if (scope !== 'packages' || probes === scopes.length) return null;
-      order.push('probe');
-      return ++probes < scopes.length ? 'deferred' : true;
-    },
-  });
-  assert.deepEqual(order.slice(0, 6), ['exact', 'packages', 'probe', 'exact', 'apps/server', 'probe']);
-  assert.equal(order.slice(0, order.lastIndexOf('probe')).filter(step => scopes.includes(step)).length, scopes.length);
-  assert.equal(probes, scopes.length);
-  assert.ok(scopes.every(scope => order.includes(scope)));
 });
 
 test('a pending runtime attribution cannot hold the UI verdict for a newer HEAD', async t => {
@@ -1312,16 +1288,16 @@ test('green rolling evidence drains only exact work fully covered on the current
   ].join('\n'));
   await rollingBroadReport({ repo, env, recorded: base, head: checkedHead, log: () => {} });
   await writeFile(join(state, 'gate-report-queue'), `${base}\n`);
-  for (const sha of [covered, uncovered, unchecked]) await queueCommitGateReport({ repo, env, commit: sha });
+  for (const sha of [uncovered, covered, unchecked]) await queueCommitGateReport({ repo, env, commit: sha });
   const requests = [];
   const remote = (treeIds, dirs) => {
     requests.push([...dirs]);
     return new Map(treeIds.map(treeId => [treeId, new Map(dirs.map(dir => [dir, []]))]));
   };
   const options = { repo, env, workerCandidates: ['nl1'], remote, post: () => {}, log: () => {} };
-  assert.equal(await runNextCommitGateReport(options), uncovered);
-  assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), `${base}\nexact ${unchecked}\n`);
   assert.equal(await runNextCommitGateReport(options), unchecked);
+  assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), `${base}\nexact ${uncovered}\n`);
+  assert.equal(await runNextCommitGateReport(options), uncovered);
   assert.equal(await runNextCommitGateReport(options), null);
   assert.deepEqual(requests, [['packages/leaf']]);
   assert.equal(readFileSync(join(repo, 'replayed'), 'utf8'), `${checkedHead}\n${unchecked}\n`);
@@ -1369,23 +1345,11 @@ test('the rolling broad report replaces the legacy backlog with one HEAD range o
   await mkdir(dirname(runner), { recursive: true });
   await writeFile(runner, 'printf "%s %s\\n" "$1" "$2" >> replayed\nexit 0\n');
   const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  await writeFile(join(state, 'verdicts.log'), `2026-12-05T00:00:00Z ROLLING-ok scope=packages base=${base} head=${head} packages=packages/plugins/codex new=0\n`);
   await queueCommitGateReport({ repo, env, commit: last });
-  const phases = [];
-  await runRollingVerdictRound({ scopes: ['broad'], head: () => head,
-    recorded: () => existsSync(join(state, 'rolling-head-broad')) ? readFileSync(join(state, 'rolling-head-broad'), 'utf8') : '',
-    runExact: async () => {
-      const sha = await runNextCommitGateReport({ repo, env, workerCandidates: ['nl1'], log: () => {},
-        remote: (trees, dirs) => new Map(trees.map(tree => [tree, new Map(dirs.map(dir => [dir, []]))])) });
-      if (sha) phases.push(sha);
-      return sha;
-    },
-    run: async (_scope, recorded, current) => {
-      phases.push(current);
-      return await rollingBroadReport({ repo, env, recorded, head: current });
-    }, log: () => {},
-  });
-  assert.deepEqual(phases, [last, head]);
-  assert.equal(readFileSync(join(repo, 'replayed'), 'utf8'), `${first} ${last}\n${base} ${head}\n`);
+  assert.equal(await rollingBroadReport({ repo, env, head, log: () => {} }), 0);
+  assert.equal(await runNextCommitGateReport({ repo, env, log: () => {} }), null);
+  assert.equal(readFileSync(join(repo, 'replayed'), 'utf8'), `${base} ${head}\n`);
   assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), '');
 });
 
@@ -1419,7 +1383,7 @@ exit 75
   assert.match(posts[0], /Fixture check failed.*could not establish the introducing commit/u);
 });
 
-test('a rolling scope gets a turn before an exact report appended during replay', { skip: process.platform === 'win32' }, async t => {
+test('exact reports appended during replay stay queued and run newest first', { skip: process.platform === 'win32' }, async t => {
   const { repo, commit } = await workspace(t);
   const file = 'packages/plugins/codex/src/index.ts';
   const first = await commit(file, 'export const value = 21;');
@@ -1433,7 +1397,6 @@ test('a rolling scope gets a turn before an exact report appended during replay'
   await writeFile(runner, 'printf "%s\\n" "$2" >> replayed\nexit 0\n');
   const phases = [];
   let queueWhileRunning;
-  let checkpoint = '';
   const remote = async (trees, dirs) => {
     if (!queueWhileRunning) {
       await queueCommitGateReport({ repo, env, commit: late });
@@ -1442,22 +1405,14 @@ test('a rolling scope gets a turn before an exact report appended during replay'
     }
     return new Map(trees.map(tree => [tree, new Map(dirs.map(dir => [dir, []]))]));
   };
-  await runRollingVerdictRound({
-    scopes: ['apps/ui'], head: () => last, recorded: () => checkpoint, log: () => {},
-    runExact: async () => {
-      const sha = await runNextCommitGateReport({ repo, env, workerCandidates: ['nl1'], remote, log: () => {} });
-      if (sha) phases.push(sha);
-      return sha;
-    },
-    run: scope => {
-      phases.push(scope);
-      checkpoint = last;
-      return 0;
-    },
-  });
-  assert.deepEqual(phases, [first, 'apps/ui', late, last]);
+  for (;;) {
+    const sha = await runNextCommitGateReport({ repo, env, workerCandidates: ['nl1'], remote, log: () => {} });
+    if (!sha) break;
+    phases.push(sha);
+  }
+  assert.deepEqual(phases, [first, last, late]);
   assert.equal(queueWhileRunning, `exact ${first}\nexact ${late}\nexact ${last}\n`);
-  assert.equal(readFileSync(join(repo, 'replayed'), 'utf8'), `${first}\n${late}\n${last}\n`);
+  assert.equal(readFileSync(join(repo, 'replayed'), 'utf8'), `${first}\n${last}\n${late}\n`);
   assert.equal(readFileSync(join(state, 'gate-report-queue'), 'utf8'), '');
 });
 
@@ -1489,7 +1444,7 @@ exit 10
   assert.equal(readFileSync(join(state, 'rolling-head-broad'), 'utf8'), head);
 });
 
-test('a rolling attempt publishes a typed failure after one worker dispatch without rows', async t => {
+test('a rolling attempt uses another worker after SIGPIPE drops the row envelope', async t => {
   const { repo, commit } = await workspace(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-commit-gate-fallback-'));
   t.after(() => rm(state, { recursive: true, force: true }));
@@ -1502,7 +1457,7 @@ test('a rolling attempt publishes a typed failure after one worker dispatch with
     listRefs: () => '',
     dispatch: (worker, args) => {
       dispatched.push(worker);
-      if (worker === 'nl3') return { status: 255, signal: null, stdout: '' };
+      if (worker === 'nl3') return { status: 141, signal: null, stdout: '' };
       const tree = args.find(arg => arg.startsWith('--tree=')).slice(7);
       return { status: 0, signal: null, stdout: `HAPPIER_ROLLING_ROWS ${JSON.stringify({ [tree]: { 'apps/cli': [] } })}\n` };
     },
@@ -1511,9 +1466,8 @@ test('a rolling attempt publishes a typed failure after one worker dispatch with
   const scope = 'apps/cli';
   const remote = workerTreeRows({ repo, state, env, scope, workers: ['nl3', 'nl1'], transport, log: () => {} });
   await rollingHeadTypecheckPass({ repo, env, scope, remote, log: () => {} });
-  assert.deepEqual(dispatched, ['nl3']);
-  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'),
-    /ROLLING-INCOMPLETE .*failure=head:apps\/cli:worker-no-rows/u);
+  assert.deepEqual(dispatched, ['nl3', 'nl1']);
+  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), /ROLLING-BASELINE .*diagnostics=0/u);
 });
 
 test('a rolling worker declaration failure retains its typed stage in the verdict', async t => {
