@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installAccountCommonModuleMocks } from './accountTestHelpers';
 import { installPasswordKdfWorkerBoundary } from '@/dev/testkit/mocks/passwordKdfWorker';
 import { keyChallengeV2Fixture } from '@/dev/testkit/fixtures/authChallengeFixtures';
@@ -80,6 +80,40 @@ describe('RecoveryKeyUnlockModal', () => {
         await vi.waitFor(async () => { await act(async () => {}); expect(observed[0]).toEqual(new Array(32).fill(29)); });
         expect(await recover.mock.results[0]!.value).toEqual(new Uint8Array(32));
         expect(screen.findByTestId('recovery-key-unlock-password')?.props.value).toBe('');
+    });
+
+    it('does not disclose the key when the unlock response arrives after dismissal', async () => {
+        const passwordRequest = await passwordService(new Uint8Array(32).fill(29));
+        const unlockSent = createDeferred<void>();
+        const unlockResponse = createDeferred<void>();
+        const onUnlocked = vi.fn();
+        const screen = await renderScreen(<RecoveryKeyUnlockModal
+            email="person@example.test"
+            request={async (path, init) => {
+                if (!path.endsWith('/prelogin')) {
+                    unlockSent.resolve();
+                    await unlockResponse.promise;
+                }
+                return await passwordRequest(path, init);
+            }}
+            onUnlocked={onUnlocked}
+            onClose={vi.fn()}
+        />);
+
+        const password = screen.findByTestId('recovery-key-unlock-password')!;
+        await act(async () => password.props.onChangeText('right password value'));
+        let submission: Promise<void> | undefined;
+        act(() => { submission = password.props.onSubmitEditing(); });
+        try {
+            await unlockSent.promise;
+            await screen.unmount();
+        } finally {
+            await act(async () => {
+                unlockResponse.resolve();
+                await submission;
+            });
+        }
+        expect(onUnlocked).not.toHaveBeenCalled();
     });
 
     it('asks for the sign-in email too when the caller does not know it, and unlocks with what was typed', async () => {

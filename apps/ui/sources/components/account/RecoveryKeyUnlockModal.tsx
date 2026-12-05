@@ -62,6 +62,7 @@ export function RecoveryKeyUnlockModal(props: Props) {
                 password,
                 signal: controller.signal,
             });
+            if (controller.signal.aborted) return;
             setPassword('');
             props.onClose();
             await props.onUnlocked(secret);
