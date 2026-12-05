@@ -623,38 +623,45 @@ export async function prepareMemoryWorker(params: Readonly<{
   ) => {
     const basis = desired;
     signal.throwIfAborted();
-    const requests = [];
-    for (const change of relevant) {
-      const pushedSeq = change.pushed?.transcriptSeq;
-      // An empty transcript cannot add index work. Keep exact reconciliation for
-      // retained or in-flight work, which may still need to be updated or removed.
-      if (pushedSeq === 0 && !startupRetainedSessionIds.has(change.sessionId)
-        && !unappliedRevisionSessionIds.has(change.sessionId) && !hasSessionWork(change.sessionId)) continue;
-      const held = pushedAdmissions.get(change.sessionId);
-      if (held && held.basis === desired && pushedSeq !== undefined && change.pushed?.localityUnchanged === true) {
-        if (hasAdmittedSessionWork(change.sessionId)) {
-          const pending = pendingRevisions.get(change.sessionId);
-          const observed = pending?.eligibility?.observedSeq ?? snapshot.observedSeqBySessionId.find(([id]) => id === change.sessionId)?.[1];
+    const requests: { change: MemorySessionChange; request: { sessionId: string; removed: boolean } }[] = [];
+    const probes = new Set<{ sessionId: string; removed: boolean }>();
+    try {
+      for (const change of relevant) {
+        const { sessionId } = change;
+        const pushedSeq = change.pushed?.transcriptSeq;
+        const known = startupRetainedSessionIds.has(sessionId) || unappliedRevisionSessionIds.has(sessionId)
+          || hasSessionWork(sessionId);
+        if (pushedSeq === 0 && !known) continue;
+        const held = pushedAdmissions.get(sessionId);
+        if (held && held.basis === desired && pushedSeq !== undefined && change.pushed?.localityUnchanged === true
+          && hasAdmittedSessionWork(sessionId)) {
+          const pending = pendingRevisions.get(sessionId);
+          const observed = pending?.eligibility?.observedSeq ?? snapshot.observedSeqBySessionId.find(([id]) => id === sessionId)?.[1];
           if (observed !== undefined && pushedSeq <= observed) continue;
           const eligibility = { ...held.eligibility, observedSeq: pushedSeq };
-          pushedAdmissions.set(change.sessionId, { ...held, eligibility });
-          pendingRevisions.set(change.sessionId, { ...pending, sessionId: change.sessionId,
+          pushedAdmissions.set(sessionId, { ...held, eligibility });
+          pendingRevisions.set(sessionId, { ...pending, sessionId,
             seq: Math.max(pending?.seq ?? 0, pushedSeq), eligibility });
           workLoop?.trigger();
           continue;
         }
-        // Eligibility was already proved for this never-admitted Session at or above
-        // this transcript seq and locality did not change; no indexable rows exist yet.
-        if (pushedSeq <= held.eligibility.observedSeq) continue;
+        // Register with withdrawal before probing Home or opening metadata.
+        const request = { sessionId, removed: false };
+        activeSessionRequests.add(request);
+        probes.add(request);
+        if (!known) {
+          // A positive sequence also counts events. Home's existing role
+          // filter can prove indexable work without opening a Session.
+          const indexable = await fetchEncryptedTranscriptMessagesPage({ token: params.credentials.token, sessionId,
+            afterSeq: 0, limit: 1, roles: ['user', 'agent'], scope: 'main', signal });
+          signal.throwIfAborted();
+          if (stopped || desired !== basis) return;
+          if (indexable.messages.length === 0 || request.removed) continue;
+        }
+        requests.push({ change, request });
       }
-      // Removal can withdraw this Session while the page read is in flight.
-      const request = { sessionId: change.sessionId, removed: false };
-      activeSessionRequests.add(request);
-      requests.push({ change, request });
-    }
-    if (!requests.length) return;
-    try {
-      const sessionIds = requests.map(({ request }) => request.sessionId);
+      const sessionIds = requests.flatMap(({ request }) => request.removed ? [] : [request.sessionId]);
+      if (!sessionIds.length) return;
       const [sessions, currentness] = await Promise.all([
         readChangedSessions(sessionIds, signal),
         readRequesterAccountEncryptionCurrentness({ token: params.credentials.token, signal }),
@@ -686,22 +693,6 @@ export async function prepareMemoryWorker(params: Readonly<{
         const observed = pending?.eligibility?.observedSeq ?? snapshot.observedSeqBySessionId.find(([id]) => id === change.sessionId)?.[1];
         const admit = () => { pushedAdmissions.set(change.sessionId, { basis, eligibility }); };
         if (observed === eligibility.observedSeq) { admit(); continue; }
-        // A never-admitted Session wakes the indexer child only once it holds a row the child
-        // indexes: user/agent rows (`memoryIndexer` reads roles user/agent plus legacy unclassified
-        // rows, which only released clients wrote and the inventory pass admits). A new Session's
-        // creation, metadata and event rows have nothing to index; its first user row wakes it.
-        const known = observedSessionIds.has(change.sessionId) || snapshot.candidateSessionIds.includes(change.sessionId)
-          || startupRetainedSessionIds.has(change.sessionId) || withReaders((tier1, deep) =>
-            tier1?.hasSessionIndexData(change.sessionId) === true || deep?.hasSessionIndexData(change.sessionId) === true);
-        if (observed === undefined && !known) {
-          if (eligibility.observedSeq === 0) { admit(); continue; }
-          const indexable = await fetchEncryptedTranscriptMessagesPage({ token: params.credentials.token, sessionId: change.sessionId,
-            afterSeq: 0, limit: 1, roles: ['user', 'agent'], scope: 'main', signal });
-          signal.throwIfAborted();
-          if (stopped || desired !== basis) return;
-          if (request.removed) continue;
-          if (indexable.messages.length === 0) { admit(); continue; }
-        }
         pendingRevisions.set(change.sessionId, { ...pending, sessionId: change.sessionId,
           seq: Math.max(pending?.seq ?? 0, eligibility.observedSeq), eligibility,
           cryptoInputs: { encryptionMode: session.encryptionMode, dataEncryptionKey: session.dataEncryptionKey,
@@ -713,7 +704,7 @@ export async function prepareMemoryWorker(params: Readonly<{
         workLoop?.trigger();
       }
     } finally {
-      for (const { request } of requests) activeSessionRequests.delete(request);
+      for (const request of probes) activeSessionRequests.delete(request);
     }
   };
 

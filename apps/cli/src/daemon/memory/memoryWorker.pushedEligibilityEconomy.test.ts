@@ -22,10 +22,12 @@ describe('memoryWorker pushed eligibility economy', () => {
     }
   });
 
-  it('skips empty Session reads when the feed proves transcript seq zero and admits the first message', async () => {
+  it('opens Session metadata only when a transcript row or retained index needs it', async () => {
     homeDir = await createTempDir('memory-pushed-economy-');
     const sessionId = 'cmv3zero00000000000000001';
     let sessionSeq = 0;
+    let hasUserMessage = false;
+    let probes = 0;
     let fetchByIdCount = 0;
     const sessionRow = () => ({
       id: sessionId,
@@ -63,9 +65,10 @@ describe('memoryWorker pushed eligibility economy', () => {
         return reply(200, { sessions: [], nextCursor: null, hasNext: false });
       }
       if (url.pathname === `/v1/sessions/${sessionId}/messages`) {
+        probes++;
         return reply(200, {
-          messages: sessionSeq > 0 ? [{
-            id: 'm1', seq: 1, createdAt: 3000, updatedAt: 3000, messageRole: 'user',
+          messages: hasUserMessage ? [{
+            id: 'm1', seq: sessionSeq, createdAt: 3000, updatedAt: 3000, messageRole: 'user',
             content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'hi' } } },
           }] : [],
           hasMore: false,
@@ -116,17 +119,21 @@ describe('memoryWorker pushed eligibility economy', () => {
       }
       expect(fetchByIdCount).toBe(0);
 
-      // A predecessor row without a seq still follows the exact eligibility path.
-      await worker.noteSessionChanged!({ sessionId });
-      expect(fetchByIdCount).toBe(1);
-
-      // Once a real message arrives (transcriptSeq: 1 > 0), it MUST fetch/observe the new message!
+      expect(probes).toBe(0);
+      // A positive seq can denote an event and older Homes may omit the seq.
       sessionSeq = 1;
+      await worker.noteSessionChanged!({ sessionId, pushed: { transcriptSeq: 1 } });
+      await worker.noteSessionChanged!({ sessionId });
+      expect(probes).toBeGreaterThan(0);
+      expect(fetchByIdCount).toBe(0);
+
+      sessionSeq = 2;
+      hasUserMessage = true;
       await worker.noteSessionChanged!({
         sessionId,
-        pushed: { transcriptSeq: 1, localityUnchanged: true },
+        pushed: { transcriptSeq: 2, localityUnchanged: true },
       });
-      expect(fetchByIdCount).toBe(2);
+      expect(fetchByIdCount).toBe(1);
     } finally {
       await worker.stop();
       account.resetActiveAccountSettingsSnapshotForTests();
