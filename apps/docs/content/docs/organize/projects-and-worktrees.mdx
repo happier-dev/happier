@@ -356,6 +356,12 @@ Project deployment lists share these column choices. **What runs here** on a
 Machine uses its own columns. On a phone, Services rows keep their deployment
 details and can show up to two additional facts on the second line.
 
+In matching 0.3 development builds, agents can read saved column choices with
+`settings.get` at `appearance.collectionColumns`. To change one list, use
+`settings.set` with that anchor and `{ collectionId, preferences }` as its
+value. Use `preferences: null` to reset that list while keeping other lists'
+choices.
+
 From Home's **Add to Home** picker, choose **Check** for a saved Monitoring
 check, including a saved key-flow check. To graph application data, choose
 **App metric** from Telemetry and select an Environment and metric. Request

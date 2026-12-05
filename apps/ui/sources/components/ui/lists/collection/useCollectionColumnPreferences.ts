@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { EMPTY_NAVIGATION_PLACEMENT_PREFERENCES } from '@/sync/domains/settings/navigationPlacement';
-import { CollectionColumnPreferencesSchema } from './collectionColumnSettings';
+import { CollectionColumnPreferencesSchema } from '@happier-dev/protocol/actions/settings/collectionColumnSettingBinding';
 import { resolveCollectionColumns } from './collectionColumns';
 
 /** One key-scoped preference projection, independent of row count. */

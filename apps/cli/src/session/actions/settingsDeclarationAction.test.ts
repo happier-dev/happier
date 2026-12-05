@@ -100,6 +100,44 @@ describe('headless settings conditional writes', () => {
             ...baseline.collectionDisplayPreferencesV1, workflow, sessionWork: { rowLayout: { preset: 'calm' } },
         } } });
     });
+    it('lets the Session Action read, change and reset one declared Services column preference', async () => {
+        const anchor = 'appearance.collectionColumns';
+        const collectionId = 'happier.services.apps';
+        const sibling = { orderedIds: ['state'], placements: { state: 'hidden' } };
+        let content: AccountSettingsStoredContentEnvelope = { t: 'plain', v: { collectionColumnPreferencesV1: { sibling } } };
+        let version = 1;
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content, version } };
+            throw new Error(`Unexpected HTTP read: ${url}`);
+        });
+        vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
+            if (!url.endsWith('/v2/account/settings')) throw new Error(`Unexpected HTTP write: ${url}`);
+            const request = AccountSettingsV2UpdateRequestSchema.parse(raw);
+            expect(request.expectedVersion).toBe(version);
+            if (!request.content) throw new Error('Expected stored Account settings');
+            content = request.content;
+            return { status: 200, data: { success: true, version: ++version } };
+        });
+        const token = `test.${Buffer.from(JSON.stringify({ sub: 'collection-columns-test' })).toString('base64url')}.test`;
+        const action = createCliSettingsDeclarationAction({ credentials: { token, encryption: null },
+            serverId: 'collection-home', serverHttpBaseUrl: 'https://collection-home.example.test' });
+        const context = { surface: 'agent' } as const;
+        const read = () => action({ actionId: 'settings.get', input: { anchor }, context });
+        const set = (preferences: unknown) => action({ actionId: 'settings.set', input: { anchor, value: { collectionId, preferences } }, context });
+        const preferences = { orderedIds: ['state', 'requests'], placements: { state: 'pinned', requests: 'hidden' } };
+        expect(await read()).toMatchObject({ anchor, value: { sibling } });
+        expect(await set(preferences)).toMatchObject({ anchor });
+        expect(version).toBe(2);
+        expect(await read()).toMatchObject({ value: { sibling, [collectionId]: preferences } });
+        expect(await set({ ...preferences, placements: { requests: 'hidden', state: 'pinned' } })).toMatchObject({ anchor });
+        expect(version).toBe(2);
+        expect(await set(null)).toMatchObject({ anchor });
+        expect(version).toBe(3);
+        expect(content).toEqual({ t: 'plain', v: { collectionColumnPreferencesV1: { sibling } } });
+        expect(await read()).toMatchObject({ value: { sibling } });
+    });
+
     it('saves Custom, keeps it while switching presets and skips a repeated write', async () => {
         const artifact = { presentation: 'grid' };
         const baseline = { collectionDisplayPreferencesV1: { artifact } };

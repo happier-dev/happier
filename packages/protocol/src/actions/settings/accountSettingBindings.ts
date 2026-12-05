@@ -20,6 +20,7 @@ import { SessionReminderPresetIntentSchema, applySessionReminderPresetIntent } f
 import { buildScmGitRepoBackendPreferenceSettingsDelta, getFirstPartyScmBackendQualifiedId, getFirstPartyScmBackendLegacyLocalId, resolveScmGitRepoPreferredBackendId } from '../../scm/backendIdentity.js';
 import { ScmDiffAreaSchema } from '../../scm/workingSnapshot.js';
 import { artifactCollectionDisplayStorageBinding, collectionDisplayStorageBinding } from './collectionDisplaySettingBinding.js';
+import { collectionColumnsStorageBinding } from './collectionColumnSettingBinding.js';
 import { isConnectedAccountUsageReadsKey, updateConnectedAccountUsageReads } from '../../connect/connectedAccountUsageReads.js';
 import { ExternalSessionsAutoLinkSourcePolicyIdentityV1Schema, ExternalSessionsAutoLinkSourcePolicyV1Schema, readExternalSessionsSettingsV1,
     removeExternalSessionsAutoLinkSourcePolicyV1, upsertExternalSessionsAutoLinkSourcePolicyV1 } from '../../sessions/external/followLifecycleV1.js';
@@ -48,8 +49,8 @@ type CoupledSettings = Pick<AccountSettings, 'codingPromptBehaviorV1' | 'usageLi
     | 'multiProviderPoolsV1' | 'defaultMultiProviderPoolIdV1'
     | 'scmGitRepoPreferredBackend' | 'scmGitRepoPreferredBackendQualifiedId' | 'scmDefaultDiffModeByBackend'
     | 'toolViewDetailLevelByToolName' | 'toolViewExpandedDetailLevelByToolName' | 'sessionReminderPresetsV1'
-    | 'externalSessionsSettingsV1' | 'collectionDisplayPreferencesV1' | 'sessionListIdentityDisplay' | 'sessionListLayoutV1'
-    | 'sessionListStatusWords'>;
+    | 'externalSessionsSettingsV1' | 'collectionDisplayPreferencesV1' | 'collectionColumnPreferencesV1' | 'sessionListIdentityDisplay' | 'sessionListLayoutV1'
+    | 'sessionListStatusWords' | 'multiProviderPoolsV1' | 'defaultMultiProviderPoolIdV1'>;
 
 export type PortableAccountSettingBindingV1 = Readonly<{
     scope: 'account'; kind: 'owner'; access: 'read_write' | 'read_only' | 'sensitive';
@@ -570,6 +571,7 @@ export function readPortableAccountSettingBindingV1(declaration: Readonly<{
     switch (storage?.owner) {
         case 'multiProviderPoolsStorage': return multiProviderPoolsStorage;
         case 'collectionDisplayStorageBinding': return collectionDisplayStorageBinding;
+        case 'collectionColumnsStorageBinding': return collectionColumnsStorageBinding;
         case 'artifactCollectionDisplayStorageBinding': return artifactCollectionDisplayStorageBinding;
         case 'externalSessionsAutoLinkSourceStorage': return externalSessionsAutoLinkSourceStorage;
         case 'sessionReminderPresetStorage': return sessionReminderPresetStorage;

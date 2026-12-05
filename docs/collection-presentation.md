@@ -141,8 +141,10 @@ that reconstruct equal sibling objects.
 `settings.get` on `appearance.collectionColumns` reads the keyed preference map.
 `settings.set` accepts `{ collectionId, preferences }`; `preferences: null` removes
 only that collection's override. The Columns controller uses that same Action
-writer for visibility, reorder and Reset. This built-in preference seam does not
-introduce a plugin fact declaration or Resource acquisition.
+writer for visibility, reorder and Reset. The UI and headless Agent Settings
+Action share the portable Account binding. An edit with the same placements
+and column order leaves the saved entry and Account version intact. Plugin
+field declarations and mounted cells continue to own Resource demand.
 
 ## Collection display (unreleased 0.3 development)
 

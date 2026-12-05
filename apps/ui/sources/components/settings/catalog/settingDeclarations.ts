@@ -1,5 +1,4 @@
 import { ARTIFACT_VIEW_SETTING_ANCHOR, COLLECTION_DISPLAY_SETTING_ANCHOR, artifactCollectionDisplayStorageBinding, collectionDisplayStorageBinding } from '@/components/ui/lists/collection/collectionDisplaySettings';
-import { collectionColumnsStorageBinding } from '@/components/ui/lists/collection/collectionColumnSettings';
 import { Platform } from 'react-native';
 import type { AccountSettingKey} from '@happier-dev/protocol/account/settings/accountSettings';
 import type { AutomationV3Settings} from '@happier-dev/protocol/automations/automationApiV3';
@@ -390,7 +389,7 @@ export function builtInSettingsPageSections(anchorPrefix: string): Record<string
 function portableStorageBinding(declaration: PortableSettingDeclarationV1): SettingStorageBinding | undefined {
     if (declaration.anchor === COLLECTION_DISPLAY_SETTING_ANCHOR) return collectionDisplayStorageBinding;
     if (declaration.anchor === ARTIFACT_VIEW_SETTING_ANCHOR) return artifactCollectionDisplayStorageBinding;
-    if (declaration.anchor === 'appearance.collectionColumns') return collectionColumnsStorageBinding;
+    if (declaration.anchor === 'appearance.collectionColumns') return readPortableAccountSettingBindingV1(declaration) ?? undefined;
     const binding = declaration.storage;
     if (!binding) return undefined;
     if (binding.scope === 'account' && binding.owner === 'commandStorage') return readPortableAccountSettingBindingV1(declaration) ?? undefined;

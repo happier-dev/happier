@@ -5,7 +5,7 @@ import { reorderNavigationPlacement, updateNavigationPlacement } from '@/sync/do
 import { buildPlacementReorderBinding } from '@/components/ui/navigation/placementReorderBinding';
 import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 import { resolveCollectionColumns, type CollectionColumnDeclaration } from './collectionColumns';
-import { CollectionColumnPreferencesSchema } from './collectionColumnSettings';
+import { CollectionColumnPreferencesSchema } from '@happier-dev/protocol/actions/settings/collectionColumnSettingBinding';
 import type { NavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
 
 export type CollectionColumnsController = Readonly<{
