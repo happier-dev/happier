@@ -423,6 +423,59 @@ describe('sync socket offline tracking', () => {
     expect(storage.getState().sessionListRenderables[original.id]).toBeDefined();
   });
 
+  it.each(['list', 'exact'] as const)('leaves superseded catch-up retryable when its %s read was pending', async (pendingRead) => {
+    upsertAndActivateServer({ serverUrl: 'http://localhost:53288', scope: 'tab' });
+    const releaseOldRead = createDeferred<void>();
+    let oldReadPending = false;
+    let listReads = 0;
+    stubSnapshotRefreshFetch(async () => {
+      const isOldRead = ++listReads === 1;
+      if (isOldRead && pendingRead === 'list') {
+        oldReadPending = true;
+        await releaseOldRead.promise;
+      }
+      return Response.json({
+        sessions: [], nextCursor: isOldRead ? 'old-next-page' : 'fresh-next-page', hasNext: true, includedActive: true,
+      });
+    });
+    apiSocketRequestMock.mockImplementation(async (path) => {
+      if (path !== '/v2/sessions/changed-row') return Response.json({}, { status: 404 });
+      oldReadPending = true;
+      await releaseOldRead.promise;
+      return Response.json({ session: {
+        id: 'changed-row', seq: 5, createdAt: 1, updatedAt: 5, active: false, activeAt: 1,
+        archivedAt: null, encryptionMode: 'plain', metadata: JSON.stringify({ path: '/workspace', host: 'localhost' }),
+        metadataVersion: 1, agentState: null, agentStateVersion: 0, dataEncryptionKey: null, share: null,
+      } });
+    });
+    fetchChangesMock.mockResolvedValueOnce({
+      status: 'ok', changes: [{ cursor: 11, kind: 'share', entityId: 'changed-row', changedAt: 5 }], nextCursor: '11',
+    });
+    const runtime = sync as unknown as {
+      credentials: { token: string; secret: string };
+      encryption: Encryption;
+      serverID: string; changesCursor: string | null; sessionListNextCursor: string | null;
+      resumeViaChanges: (options: { accountId: string }) => Promise<unknown>;
+    };
+    runtime.credentials = { token: 'hdr.eyJzdWIiOiJ0ZXN0In0.sig', secret: 'secret' };
+    runtime.encryption = Encryption.createWithoutKeyMaterial();
+    runtime.serverID = 'test-account';
+    runtime.changesCursor = '10';
+
+    const resumed = runtime.resumeViaChanges({ accountId: 'test-account' });
+    try {
+      await expect.poll(() => oldReadPending).toBe(true);
+      await sync.refreshSessions({ awaitSessionListHydration: true });
+      expect(runtime.sessionListNextCursor).toBe('fresh-next-page');
+    } finally {
+      releaseOldRead.resolve();
+      await resumed;
+    }
+
+    expect(runtime.sessionListNextCursor).toBe('fresh-next-page');
+    expect(runtime.changesCursor).toBe('10');
+  });
+
   it('paints the warm list before organization settles but completes only after newly required rows materialize', async () => {
     const profile = upsertAndActivateServer({ serverUrl: 'http://localhost:53288', scope: 'device' });
     expect(getActiveServerSnapshot().serverId).toBe(profile.id);
