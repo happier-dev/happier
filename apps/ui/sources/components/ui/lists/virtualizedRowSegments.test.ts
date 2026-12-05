@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 
-import { segmentHomeAdministrationRows } from './homeAdministrationVirtualizedSegments';
+import { segmentVirtualizedRows } from './virtualizedRowSegments';
 
-describe('segmentHomeAdministrationRows', () => {
+describe('segmentVirtualizedRows', () => {
     it.each([
         { size: 10_000, expectedSegments: 834 },
         { size: 1_000, expectedSegments: 84 },
-    ])('keeps a $size-row administration collection as bounded lazy segments', ({ size, expectedSegments }) => {
+    ])('keeps a $size-row sheet as bounded lazy segments', ({ size, expectedSegments }) => {
         const source = Array.from({ length: size }, (_, index) => index);
-        const segments = segmentHomeAdministrationRows(source, 12);
+        const segments = segmentVirtualizedRows(source, 12);
 
         expect(segments).toHaveLength(expectedSegments);
         expect(segments[0]).toEqual({ items: source.slice(0, 12), first: true, last: false });

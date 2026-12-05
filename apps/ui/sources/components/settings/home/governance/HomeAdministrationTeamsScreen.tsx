@@ -20,7 +20,7 @@ import { HomeAdministrationSection } from './HomeAdministrationSection';
 import { homeInvitePeopleAction } from './HomeInvitePeopleDialog';
 import { HomeTeamsDirectoryFailure } from './HomeTeamsDirectoryFailure';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
-import { segmentHomeAdministrationRows } from './homeAdministrationVirtualizedSegments';
+import { segmentVirtualizedRows } from '@/components/ui/lists/virtualizedRowSegments';
 import { HomeMemberDefaultsRow, TeamCreationPolicyEditor, TeamsVisibilityPolicyEditor } from './HomeTeamsPolicySections';
 import { homeAdministrationFeaturesPath } from './homeAdministrationRoutes';
 
@@ -177,7 +177,7 @@ const HomeTeams = React.memo(function HomeTeams(
                 </ItemGroup>
             ));
         } else {
-            for (const segment of segmentHomeAdministrationRows(directory.rows, HOME_TEAMS_CHUNK_SIZE)) {
+            for (const segment of segmentVirtualizedRows(directory.rows, HOME_TEAMS_CHUNK_SIZE)) {
                 const chunk = segment.items;
                 const { first, last } = segment;
                 add(`active:${chunk[0]!.address.teamId}`, () => (
@@ -229,7 +229,7 @@ const HomeTeams = React.memo(function HomeTeams(
                     </ItemGroup>
                 ));
             }
-            for (const segment of segmentHomeAdministrationRows(archived.archivedRows, HOME_TEAMS_CHUNK_SIZE)) {
+            for (const segment of segmentVirtualizedRows(archived.archivedRows, HOME_TEAMS_CHUNK_SIZE)) {
                 const chunk = segment.items;
                 const { first, last } = segment;
                 add(`archived:${chunk[0]!.address.teamId}`, () => (

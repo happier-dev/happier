@@ -28,7 +28,7 @@ import { homeAdministrationAccountPath } from './homeAdministrationRoutes';
 import { HomeAccountStatusPill } from './HomeAccountStatusPill';
 import { homePagedReadFailureLabel, homeRoleLabel } from './homeGovernanceLabels';
 import { HomePagedReadFailure } from './HomePagedReadFailure';
-import { segmentHomeAdministrationRows } from './homeAdministrationVirtualizedSegments';
+import { segmentVirtualizedRows } from '@/components/ui/lists/virtualizedRowSegments';
 
 /**
  * Matches for a typed query, as the Home answered them.
@@ -207,7 +207,7 @@ const PeopleRoster = React.memo(function PeopleRoster(
             }
 
             const result: PeopleVirtualizedRow[] = [];
-            for (const segment of segmentHomeAdministrationRows(search.rows, PEOPLE_CHUNK_SIZE)) {
+            for (const segment of segmentVirtualizedRows(search.rows, PEOPLE_CHUNK_SIZE)) {
                 const chunk = segment.items;
                 const { first, last } = segment;
                 result.push({
@@ -264,7 +264,7 @@ const PeopleRoster = React.memo(function PeopleRoster(
         }
 
         const result: PeopleVirtualizedRow[] = [];
-        for (const segment of segmentHomeAdministrationRows(roster.rows, PEOPLE_CHUNK_SIZE)) {
+        for (const segment of segmentVirtualizedRows(roster.rows, PEOPLE_CHUNK_SIZE)) {
             const chunk = segment.items;
             const { first, last } = segment;
             result.push({

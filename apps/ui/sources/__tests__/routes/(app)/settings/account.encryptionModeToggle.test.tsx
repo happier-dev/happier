@@ -1,5 +1,12 @@
 import React from 'react';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+// The Account page is one virtualized page list (Devices can hold hundreds of sign-ins). This renderer has no
+// viewport to window against, so the list renders every row, header and footer (as voice-history's route test does).
+vi.mock('@/components/ui/lists/virtualized', async (importOriginal) => {
+  const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+  return { ...await importOriginal<Record<string, unknown>>(),
+    VirtualizedList: createCapturingLegendListMock({ renderItems: true }).module.LegendList };
+});
 import { act } from 'react-test-renderer';
 import { flushHookEffects, renderSettingsView } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';

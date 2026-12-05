@@ -4,7 +4,6 @@ import { View } from 'react-native';
 import { useAuth } from '@/auth/context/AuthContext';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { ItemList } from '@/components/ui/lists/ItemList';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { useSettingMutable, useProfile } from '@/sync/domains/state/storage';
@@ -29,7 +28,6 @@ import { accountErasureDeploymentRecovery, accountErasureFailureNotice } from '@
 import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
-import { accountSettingsScopeKeySuffix } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { SettingsHistorySection } from '@/components/settings/account/SettingsHistorySection';
 import { AccountServiceSettingsSection } from '@/components/settings/account/AccountServiceSettingsSection';
@@ -242,9 +240,20 @@ export const WorkspaceRouteBody = React.memo(() => {
             return null;
         }
     }, [auth.credentials]);
+    // A stable element: every mounted Devices cell reads it.
+    const addDevice = React.useMemo(() => <AccountAddDeviceAction />, []);
     const identityMeta = resolveAccountIdentityFacts({ username: profile.username, homeName: activeHomeName, security });
     return (
-        <ItemList style={{ paddingTop: 0 }}>
+        // One virtualized page: the sections above Devices are its header, the Devices sheet its rows (an Account can hold
+        // hundreds of sign-ins), the sections below its footer.
+        // No key on the list: the sign-ins owner keeps each Account scope's rows apart itself, and a key here would
+        // remount the whole page (and every operation in it) when the scope resolves.
+        <AccountDevicesSection
+            scope={accountScope}
+            addDevice={addDevice}
+            onLogout={handleLogout}
+            style={ACCOUNT_LIST_STYLE}
+            header={<>
             <SettingsPageHeader
                 testID="settings-account-identity"
                 {...(displayName ? { title: displayName, alwaysShowTitle: true } : {})}
@@ -372,12 +381,8 @@ export const WorkspaceRouteBody = React.memo(() => {
 
             <AccountServiceSettingsSection />
 
-            <AccountDevicesSection
-                key={accountScope ? accountSettingsScopeKeySuffix(accountScope) : undefined}
-                scope={accountScope}
-                addDevice={<AccountAddDeviceAction />}
-                onLogout={handleLogout}
-            />
+            </>}
+            footer={<>
 
             <AccountDirectConnectionsSection />
 
@@ -480,9 +485,12 @@ export const WorkspaceRouteBody = React.memo(() => {
                     onPress={handleDeleteAccount}
                 />
             </ItemGroup>
-        </ItemList>
+            </>}
+        />
     );
 });
+
+const ACCOUNT_LIST_STYLE = { paddingTop: 0 } as const;
 
 type ProfileDraft = Readonly<{ name: string; username: string }>;
 
