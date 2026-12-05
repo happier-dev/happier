@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
 import { writeVerifiedAccountBackupVaultInTx } from '@/app/plans/accountPlanAddOns';
@@ -15,9 +16,11 @@ const GB = 1_000_000_000;
 const accountId = '91af2c4a-0fda-4a80-b770-1d42289634c0';
 const otherId = 'c12345678901234567891';
 const productId = '11111111-1111-4111-8111-111111111101';
+const product500Id = '11111111-1111-4111-8111-111111111102';
 const env = {
     HAPPIER_BACKUP_VAULT__CONFIG: JSON.stringify({ v: 1, tiers: [
         { id: 'vault_100gb', storageBytes: 100 * GB, polarProductId: productId, amountMinor: 500, currency: 'usd' },
+        { id: 'vault_500gb', storageBytes: 500 * GB, polarProductId: product500Id, amountMinor: 1500, currency: 'usd' },
     ] }),
     HAPPIER_BACKUP_VAULT__B2: JSON.stringify({ v: 1, endpoint: 'https://s3.us-east-005.backblazeb2.com',
         region: 'us-east-005', bucket: 'vault-fixture', bucketId: 'bucket-1',
@@ -40,6 +43,85 @@ describe('Backup Vault B2 admission', () => {
         await db.account.deleteMany({ where: { id: { in: [accountId, otherId] } } });
         await db.account.create({ data: { id: accountId, publicKey: null, encryptionMode: 'plain' } });
         await db.account.create({ data: { id: otherId, publicKey: null, encryptionMode: 'plain' } });
+    });
+
+    it('admits a self-hosted Account to its scoped B2 prefix without Polar and reports operator-managed storage', async () => {
+        delete process.env.HAPPIER_PLANS__CONFIG;
+        delete process.env.HAPPIER_BACKUP_VAULT__CONFIG;
+        const calls: Array<{ path: string; body: Record<string, unknown> }> = [];
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
+            calls.push({ path, body });
+            if (path.endsWith('/b2_authorize_account')) return Response.json({ accountId: 'operator-account',
+                apiInfo: { storageApi: { apiUrl: 'https://api001.backblazeb2.com' } }, authorizationToken: 'operator-token' });
+            if (path.endsWith('/b2_list_file_versions')) return Response.json({ files: [
+                { fileName: `accounts/${accountId}/vault/data`, fileId: 'file-1', action: 'upload', contentLength: 600 * GB },
+            ], nextFileName: null, nextFileId: null });
+            if (path.endsWith('/b2_create_key')) return Response.json({ applicationKeyId: 'scoped-id',
+                applicationKey: 'scoped-secret', namePrefix: body.namePrefix, bucketIds: ['bucket-1'],
+                capabilities: body.capabilities, expirationTimestamp: Date.now() + 3_600_000 });
+            throw new Error(`unexpected B2 operation: ${path}`);
+        });
+        const app = createAuthenticatedTestApp();
+        registerBackupVaultRoutes(app, { env: process.env, fetchImpl });
+        try {
+            const response = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+                headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 1 } });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ prefix: `accounts/${accountId}/vault`,
+                storageBytes: null, usageBytes: 600 * GB, accessKeyId: 'scoped-id' });
+            expect(calls.find(call => call.path.endsWith('/b2_create_key'))?.body).toMatchObject({
+                namePrefix: `accounts/${accountId}/vault/`, bucketIds: ['bucket-1'],
+                capabilities: ['listAllBucketNames', 'listFiles', 'readFiles', 'writeFiles', 'deleteFiles'],
+            });
+        } finally { await app.close(); }
+    });
+
+    it('does not grant operator-managed storage when Cloud plans are configured without Vault tiers', async () => {
+        process.env.HAPPIER_PLANS__CONFIG = JSON.stringify(HAPPIER_CLOUD_PLANS_CONFIG_V1);
+        delete process.env.HAPPIER_BACKUP_VAULT__CONFIG;
+        const fetchImpl = vi.fn<typeof fetch>();
+        const app = createAuthenticatedTestApp();
+        registerBackupVaultRoutes(app, { env: process.env, fetchImpl });
+        try {
+            const response = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+                headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 1 } });
+            expect(response.statusCode).toBe(503);
+            expect(response.json()).toMatchObject({ error: 'vault_unavailable' });
+            expect(fetchImpl).not.toHaveBeenCalled();
+        } finally { await app.close(); }
+    });
+
+    it('keeps the verified 500 GB tier available above the 100 GB limit', async () => {
+        await inTx(tx => writeVerifiedAccountBackupVaultInTx(tx, accountId, {
+            productId: product500Id, tierId: 'vault_500gb', storageBytes: 500 * GB,
+        }));
+        const fetchImpl = vi.fn<typeof fetch>(async (input, init) => {
+            const path = new URL(String(input)).pathname;
+            const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
+            if (path.endsWith('/b2_authorize_account')) return Response.json({ accountId: 'operator-account',
+                apiInfo: { storageApi: { apiUrl: 'https://api001.backblazeb2.com' } }, authorizationToken: 'operator-token' });
+            if (path.endsWith('/b2_list_file_versions')) return Response.json({ files: [
+                { fileName: `accounts/${accountId}/vault/data`, fileId: 'file-1', action: 'upload', contentLength: 150 * GB },
+            ], nextFileName: null, nextFileId: null });
+            if (path.endsWith('/b2_create_key')) return Response.json({ applicationKeyId: 'scoped-id',
+                applicationKey: 'scoped-secret', namePrefix: body.namePrefix, bucketIds: ['bucket-1'],
+                capabilities: body.capabilities, expirationTimestamp: Date.now() + 3_600_000 });
+            throw new Error(`unexpected B2 operation: ${path}`);
+        });
+        const app = createAuthenticatedTestApp();
+        registerBackupVaultRoutes(app, { env: process.env, fetchImpl });
+        try {
+            const response = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+                headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 1 } });
+            expect(response.statusCode).toBe(200);
+            expect(response.json()).toMatchObject({ storageBytes: 500 * GB, usageBytes: 150 * GB });
+            const exhausted = await app.inject({ method: 'POST', url: '/v1/account/backup-vault/credentials',
+                headers: { 'x-test-user-id': accountId }, payload: { requestedBytes: 400 * GB } });
+            expect(exhausted.statusCode).toBe(409);
+            expect(exhausted.json()).toMatchObject({ error: 'vault_quota_exceeded', storageBytes: 500 * GB });
+        } finally { await app.close(); }
     });
 
     it('issues a short-lived key restricted to the authenticated Account prefix after checking B2 usage and verified entitlement', async () => {

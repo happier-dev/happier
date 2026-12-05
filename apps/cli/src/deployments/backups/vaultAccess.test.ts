@@ -18,6 +18,14 @@ it('acquires only the requester Account scoped B2 destination without persisting
       body: JSON.stringify({ requestedBytes: 1 }) }));
 });
 
+it('accepts operator-managed self-hosted storage without a byte quota', async () => {
+  const access = await readBackupVaultAccessForHost({ accountId, token: 'requester-token',
+    serverHttpBaseUrl: 'https://home.example.test', requestedBytes: 1,
+    fetchImpl: vi.fn<typeof fetch>(async () => Response.json({ ...valid, storageBytes: null })) });
+  expect(access.storageBytes).toBeNull();
+  expect(access.config.prefix).toBe(`accounts/${accountId}/vault`);
+});
+
 it('refuses another Account prefix or a failed Home admission', async () => {
   await expect(readBackupVaultAccessForHost({ accountId, token: 'requester-token',
     serverHttpBaseUrl: 'https://home.example.test', requestedBytes: 0,

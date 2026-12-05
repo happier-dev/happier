@@ -8,7 +8,7 @@ const ResponseSchema = z.strictObject({
   endpoint: z.url(), region: z.string().check(z.minLength(1)), bucket: z.string().check(z.minLength(1)),
   prefix: z.string().check(z.minLength(1)), accessKeyId: z.string().check(z.minLength(1)),
   secretAccessKey: z.string().check(z.minLength(1)), expiresAt: z.iso.datetime(),
-  usageBytes: z.number(), storageBytes: z.number(),
+  usageBytes: z.number(), storageBytes: z.nullable(z.number()),
 });
 
 /** Acquire B2 access for this admitted requester, then let the existing S3 destination open it. */
@@ -31,8 +31,9 @@ export async function readBackupVaultAccessForHost(input: Readonly<{
   const endpoint = new URL(parsed.endpoint);
   if (parsed.prefix !== `accounts/${input.accountId}/vault` || endpoint.protocol !== 'https:'
     || !endpoint.hostname.endsWith('.backblazeb2.com') || endpoint.pathname !== '/'
-    || !Number.isSafeInteger(parsed.usageBytes) || !Number.isSafeInteger(parsed.storageBytes)
-    || parsed.usageBytes < 0 || parsed.storageBytes <= 0 || new Date(parsed.expiresAt).getTime() <= Date.now()) {
+    || !Number.isSafeInteger(parsed.usageBytes)
+    || (parsed.storageBytes !== null && (!Number.isSafeInteger(parsed.storageBytes) || parsed.storageBytes <= 0))
+    || parsed.usageBytes < 0 || new Date(parsed.expiresAt).getTime() <= Date.now()) {
     throw new Error('backup_vault_scope_invalid');
   }
   return { config: { endpoint: endpoint.origin, bucket: parsed.bucket, prefix: parsed.prefix,

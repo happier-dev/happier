@@ -3,6 +3,7 @@ import { z } from 'zod/mini';
 import { inReadSnapshot } from '@/storage/inTx';
 import { readAccountBackupVaultInTx } from '@/app/plans/accountPlanAddOns';
 import { readBackupVaultConfig } from '@/app/plans/backupVaultConfig';
+import { readPlansConfig } from '@/app/plans/plansConfig';
 import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from './b2';
 import { isBackupVaultInReadGraceInTx, markBackupVaultAttached } from './lifecycle';
 
@@ -15,11 +16,15 @@ export function registerBackupVaultRoutes(app: Fastify, deps: Readonly<{ env: No
     }, async (request, reply) => {
         const tierConfig = readBackupVaultConfig(deps.env);
         const b2Config = readBackupVaultB2Config(deps.env);
-        if (!tierConfig.ok || !tierConfig.config || !b2Config) return reply.code(503).send({ error: 'vault_unavailable' });
+        const plansConfig = tierConfig.ok && !tierConfig.config ? readPlansConfig(deps.env) : null;
+        if (!tierConfig.ok || !b2Config || (plansConfig && (!plansConfig.ok || (plansConfig.config?.plans.length ?? 0) > 0))) {
+            return reply.code(503).send({ error: 'vault_unavailable' });
+        }
         const vaultConfig = tierConfig.config;
         const readEntitlement = () => inReadSnapshot(async tx => {
             const account = await tx.account.findUnique({ where: { id: request.userId }, select: { status: true } });
             if (account?.status !== 'active') return null;
+            if (!vaultConfig) return { storageBytes: null, readOnly: false };
             const active = await readAccountBackupVaultInTx(tx, request.userId, vaultConfig);
             if (active) return { storageBytes: active.storageBytes, readOnly: false };
             return await isBackupVaultInReadGraceInTx(tx, request.userId, new Date())
