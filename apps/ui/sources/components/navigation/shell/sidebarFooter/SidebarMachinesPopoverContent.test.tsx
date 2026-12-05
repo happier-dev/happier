@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 
-import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { ActivityAttentionSource } from '@/activity/source/activityAttentionSourceTypes';
@@ -558,4 +559,68 @@ describe('SidebarMachinesPopoverContent', () => {
         expect(screen.findByTestId('sidebar-machines-signed-out.acme')).toBeTruthy();
         expect(screen.findByTestId('sidebar-machines-sign-in.acme')).toBeTruthy();
     });
+});
+
+it('issues zero full-fleet presence reads on open or reopen and still reflects pushed presence transitions', async () => {
+    const previousState = storage.getState();
+    const now = Date.now();
+    const homes = await serveAccountHomes({
+        homes: [{ key: 'a', serverUrl: 'https://popover-presence-cost.test', accountId: 'owner-a' }],
+        route: request => {
+            if (request.path !== '/v1/machines/read-batch') return undefined;
+            const accountId = request.accountId ?? 'owner-a';
+            return createMachineReadBatchResponseFixture(request.body, id => createPlainMachineRowFixture({
+                id,
+                accountId,
+                machine: createMachineFixture({ id, active: false, activeAt: now, presenceProtocolVersion: 1 }),
+            }));
+        },
+    });
+    const home = homes.homes.a!;
+    const accountScope = { serverId: home.id, accountId: 'owner-a' };
+    const census = Array.from({ length: 128 }, (_, index) => machine(`fleet-${index}`, {
+        active: index < 4,
+        activeAt: index < 4 ? now : now - (index + 1) * 60_000,
+        presenceProtocolVersion: 1,
+    }));
+    await publishMachineInventoryForTest(accountScope, census);
+    const storedFleet = storage.getState().machineListByServerId[home.id] ?? [];
+    state.groups = [{ serverId: home.id, serverName: 'Home A', accountScope, status: 'idle', machines: storedFleet }];
+    state.managed = {};
+    state.pools = [];
+    state.source = source([]);
+    const readBatches = () => homes.requests.filter(request => request.path === '/v1/machines/read-batch');
+    const { SidebarMachinesPopoverContent } = await import('./SidebarMachinesPopoverContent');
+    let screen: Awaited<ReturnType<typeof renderScreen>> | null = null;
+    try {
+        // First open: must consume the pushed presence slice without re-reading the fleet.
+        screen = await renderScreen(<SidebarMachinesPopoverContent close={() => {}} maxHeight={520} />);
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+        expect(readBatches()).toHaveLength(0);
+        expect(screen.findByTestId('sidebar-machines-offline.toggle')?.props.accessibilityLabel).toContain('allMachines.offlineCount:124');
+
+        // Real-change control: a pushed offline transition updates the open popover with zero reads.
+        await act(async () => {
+            storage.getState().applyMachineActivityUpdates(
+                [{ id: 'fleet-0', active: false, activeAt: now + 5_000 }],
+                { sourceServerId: home.id, sourceAccountId: 'owner-a' },
+            );
+        });
+        expect(screen.findByTestId('sidebar-machines-offline.toggle')?.props.accessibilityLabel).toContain('allMachines.offlineCount:125');
+        expect(readBatches()).toHaveLength(0);
+
+        // Close and reopen: still zero fleet presence reads and retains the pushed offline transition.
+        await screen.unmount();
+        screen = await renderScreen(<SidebarMachinesPopoverContent close={() => {}} maxHeight={520} />);
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)); });
+        expect(readBatches()).toHaveLength(0);
+        expect(screen.findByTestId('sidebar-machines-offline.toggle')?.props.accessibilityLabel).toContain('allMachines.offlineCount:125');
+    } finally {
+        await screen?.unmount();
+        standardCleanup();
+        machineResourceStore.reset();
+        resourceRpc.mockReset();
+        await homes.dispose();
+        storage.setState(previousState);
+    }
 });

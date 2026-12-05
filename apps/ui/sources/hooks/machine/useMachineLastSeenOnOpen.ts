@@ -22,8 +22,8 @@ function useOpeningTargetsKey(targets: readonly MachineTarget[]): string {
     }, [profilesGeneration, targets]);
 }
 
-/** One fresh read per Home for one opening; returns its abort. Each Home's timestamps also reach `onHome` when given. */
-function readOnOpen(targetsKey: string, onHome: ((serverId: string, values: ReadonlyMap<string, number>) => void) | null): () => void {
+/** One fresh read per Home for one opening; returns its abort. Each Home's timestamps reach `onHome`. */
+function readOnOpen(targetsKey: string, onHome: (serverId: string, values: ReadonlyMap<string, number>) => void): () => void {
     const groups = new Map<string, Set<string>>();
     for (const [serverId, machineId] of JSON.parse(targetsKey) as [string, string][]) {
         const ids = groups.get(serverId) ?? new Set<string>();
@@ -47,19 +47,13 @@ function readOnOpen(targetsKey: string, onHome: ((serverId: string, values: Read
                 return [{ id: row.id, active: row.active, activeAt: row.activeAt }];
             });
             getStorage().getState().applyMachineActivityUpdates(updates, { sourceServerId: account.serverId, sourceAccountId: account.accountId });
-            onHome?.(serverId, values);
+            onHome(serverId, values);
         } finally { account.dispose(); }
     })(), { tag: 'MachineLastSeen.open' });
     return () => cancellation.abort();
 }
 
-/** Fresh presence for an opened roster; steady presence stays owned by the pushed activity slice. */
-export function useMachineLastSeenOnOpen(targets: readonly MachineTarget[]): void {
-    const targetsKey = useOpeningTargetsKey(targets);
-    React.useEffect(() => readOnOpen(targetsKey, null), [targetsKey]);
-}
-
-/** As `useMachineLastSeenOnOpen`, and also keeps this opening's timestamps for a caller that shows them. */
+/** Fresh timestamps for an opened Machine detail page; steady presence stays owned by the pushed activity slice. */
 export function useMachineLastSeenSnapshotOnOpen(targets: readonly MachineTarget[]): LastSeenSnapshot {
     const targetsKey = useOpeningTargetsKey(targets);
     const [snapshot, setSnapshot] = React.useState<Readonly<{ key: string; values: LastSeenSnapshot }>>({ key: targetsKey, values: EMPTY_LAST_SEEN });

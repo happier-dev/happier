@@ -5,7 +5,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_COLLECTION_LIST_METRICS, HappierCollectionListMark, HappierPressable, happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 
 import { useAuth } from '@/auth/context/AuthContext';
-import { useMachineLastSeenOnOpen } from '@/hooks/machine/useMachineLastSeenOnOpen';
 import { useMachineCollection, useMachineCollectionPresenceRows, useMachineFleetPresence, useMachineCollectionRowPresence } from '@/components/settings/machines/collection/useMachineCollection';
 import { describeMachinePresenceCounts } from '@/components/machines/MachinePresenceCounts';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
@@ -172,7 +171,6 @@ const MachinesPopoverBody = React.memo(function MachinesPopoverBody(props: Sideb
     const demandKeys = React.useMemo(() => presenceRows
         .filter(row => row.kind === 'machine')
         .map(row => ({ serverId: row.serverId, machineId: row.kind === 'machine' ? row.machineId : '' })), [presenceRows]);
-    useMachineLastSeenOnOpen(demandKeys);
     const refreshing = useMachineResourceRefreshing(demandKeys);
     const [customizing, setCustomizing] = React.useState(false);
 
