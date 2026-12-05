@@ -1576,6 +1576,35 @@ Markdown, lane reports, boards, tracking files, parked evidence, worktree archiv
 source trees, databases, session paths and unknown content. `--repo=<checkout>`
 selects the host's actual checkout; no maintenance timer is installed.
 
+In current 0.3 development, host tool-cache maintenance is explicit:
+
+```bash
+node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/workspaces/reclaimToolCaches.mjs
+node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs scripts/workspaces/reclaimToolCaches.mjs --apply
+```
+
+The default is a dry run of `~/.happier-stack/cache`; `--cache-root=<path>` selects
+the host's actual cache root. Typecheck maintenance expires reconstructible
+worktrees, per-package declarations and per-tree results after 48 hours without
+descendant writes, using the existing worktree lock. Git retires registered
+worktrees; rolling verdicts, attribution records and repository objects remain.
+Workspace package outputs use their existing 48-hour publisher retention and
+per-entry lock; the same owner serves explicit maintenance. Cache reads continue
+to renew the output entry's retention timestamp.
+
+Add `--qa-stack-dir=<stack-state-directory>` to reclaim an `agent-qa-*` stack's stale identity
+`tools/` payloads. The stack must contain `KEEP_IDENTITIES`, a UTF-8
+file with one identity per line and optional `#` comments; an absent file skips
+QA cleanup, while an explicitly empty file keeps no additional identities.
+Every identity named in runtime daemon intent remains, as do identities with a
+live recorded daemon. A live stack-level daemon record retains the whole
+inventory because its PID list does not attribute identities. Other identities
+qualify only when their entire directory
+tree is older than 72 hours. Identity records, credentials, sessions, databases,
+logs and connected-service homes remain intact. These sweeps do not stop
+processes and run only when the host owner invokes maintenance; they are not
+part of ordinary test preparation or worker admission.
+
 Linux `dev-targets status NAME` consumes the broker's cached available, reserved and queued memory with active/waiting counts. CPU admission budgets held core grants and the host runnable count outside admitted scopes. The offer and check paths subtract runnable threads in active dedicated jobs scopes, including recovered holders. Unattributable threads remain in the host budget. Past a compilation slot’s recorded p99, the broker charges its dedicated scope’s current runnable count with a one-core minimum. The payload keeps its original worker limit. A scope without a usable observation keeps its original charge. Queued commands block on sockets and can be observed through status. Status does not walk admission owner records or take a second process sample. Service-memory diagnostics remain separate and never decide capacity. The
 focused-test launcher uses the CPU-idle and learned-duration stop conditions
 described above.

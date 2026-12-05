@@ -10,6 +10,7 @@ import { createCliSourceLoader } from '../../packages/cli-common/cliSourceLoader
 
 import { createOwnedBuildStaging } from '../../apps/stack/scripts/utils/fs/abandoned_build_staging.mjs';
 import { removeOwnedDirectorySync } from '../../apps/stack/scripts/utils/fs/fs.mjs';
+import { isDirectoryTreeOlderThan } from '../../apps/stack/scripts/utils/fs/directory_retention.mjs';
 import { buildIntoTempThenReplace } from '../../apps/stack/scripts/utils/fs/atomic_dir_swap.mjs';
 import { readCachedFileDigestSync } from '../../apps/stack/scripts/utils/fs/cached_file_digest.mjs';
 import { readSourceRuntimeDependencyIdentity } from '../../apps/stack/scripts/build/source_author_inputs.mjs';
@@ -1368,28 +1369,43 @@ function sourcePackageOutputStorePath(env, { inputFingerprint, builtDependencies
 
 const WORKSPACE_PACKAGE_OUTPUT_RETENTION_MS = 48 * 60 * 60 * 1000;
 
-export async function reclaimRetiredPackageOutput(publishing, name) {
+export async function reclaimRetiredPackageOutput(publishing, name, { apply = true, now = Date.now() } = {}) {
   if (!/^[a-f0-9]{64}$/.test(name) || name === basename(publishing)) return;
   const entry = join(dirname(publishing), name);
-  const cutoff = Date.now() - WORKSPACE_PACKAGE_OUTPUT_RETENTION_MS;
-  const isExpired = async () => {
-    const info = await lstat(entry).catch(error => {
-      if (error.code !== 'ENOENT') throw error;
-      return null;
-    });
-    return info?.isDirectory() && info.mtimeMs <= cutoff;
-  };
+  const cutoff = now - WORKSPACE_PACKAGE_OUTPUT_RETENTION_MS;
+  const isExpired = () => isDirectoryTreeOlderThan(entry, cutoff);
   if (!await isExpired()) return;
+  if (!apply) return 'candidate';
   try {
     // Recheck the last read under the same lease used by every hit and publisher.
-    await withWorkspaceBundleLock(async ({ assertOwned }) => {
+    return await withWorkspaceBundleLock(async ({ assertOwned }) => {
       if (!await isExpired()) return;
       assertOwned();
       removeOwnedDirectorySync(entry);
+      return 'removed';
     }, { lockPath: entry + '.lock', wait: false, env: {} });
   } catch (error) {
     if (error.code !== WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) throw error;
+    return 'candidate';
   }
+}
+
+/** Explicit maintenance uses the same expiry and entry lock as publication. */
+export async function reclaimWorkspacePackageOutputs({ cacheDir, apply = false, now = Date.now() }) {
+  const result = { candidates: [], removed: [] };
+  const entries = await readdir(cacheDir, { withFileTypes: true }).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return [];
+  });
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const outcome = await reclaimRetiredPackageOutput(join(cacheDir, 'maintenance'), entry.name, { apply, now });
+    if (!outcome) continue;
+    const path = join(cacheDir, entry.name);
+    result.candidates.push(path);
+    if (outcome === 'removed') result.removed.push(path);
+  }
+  return result;
 }
 
 async function copySharedPackageOutput(source, staging, publishing, record) {

@@ -4165,8 +4165,11 @@ test('source declaration consumers in separate checkouts share successful packag
   assert.notEqual(statSync(join(second.pkg, 'dist/stable.d.ts')).ino, firstStored.ino, 'checkout owns a private output copy');
   const inactive = new Date(Date.now() - 49 * 60 * 60 * 1000);
   const active = new Date(Date.now() - 47 * 60 * 60 * 1000);
-  utimesSync(retained, inactive, inactive);
-  utimesSync(leased, inactive, inactive);
+  // Expiry covers descendant writes, not just the entry directory timestamp.
+  for (const entry of [retained, leased]) {
+    for (const child of readdirSync(entry, { recursive: true })) utimesSync(join(entry, child), inactive, inactive);
+    utimesSync(entry, inactive, inactive);
+  }
   await prepare(makeCheckout('reader'));
   assert.equal(builds.length, 2, 'reading an old result reuses it');
   assert.ok(statSync(retained).mtimeMs > inactive.getTime(), 'a cache hit renews retention');
