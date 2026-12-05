@@ -176,6 +176,7 @@ export const GEMINI_PLUGIN = definePlugin({
             open: ['create', 'resume'],
             delivery: ['newTurn', 'followUp'],
             cancel: true,
+            configuration: true,
             executionRunContext: { versions: [1] },
           },
         }),

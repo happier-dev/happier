@@ -69,6 +69,14 @@ import { requestAcpHistoryExtension } from '@/agent/acp/history/acpHistoryExtens
 import { createAcpToolIdentity } from '@/agent/acp/toolCalls';
 import { SHARED_RAW_ACP_TOOL_TRANSITIONS } from '@/agent/acp/toolCalls/testing/rawTransitionFixture';
 import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
+import {
+  createExternalContributionFixtures,
+  createLease,
+  createNativeAgentRuntimeSessionPlanFixture,
+  createNativeSessionClientTestPort,
+  createSessionHostServiceOwners,
+} from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
+import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { createSessionRuntimeModesPublisher } from '@/agent/runtime/controls/sessionRuntimeModesPublisher';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents';
@@ -3577,6 +3585,60 @@ describe('createPublicAcpSession', () => {
         expect(existsSync(shapedHome!)).toBe(false);
       }
       expect(JSON.parse(readFileSync(sourceSettings, 'utf8'))).toEqual(originalSettings);
+    });
+  });
+
+  it('keeps the first Gemini turn on the opened runtime when the admitted permission matches launch', async () => {
+    await withTempDir('happier-gemini-first-turn-', async dir => {
+      const fixture = createFixture(dir, 'completed');
+      const { launch } = await fixture.resolve();
+      const pluginId = GEMINI_PLUGIN_MANIFEST.id;
+      const agent = PluginAgentContributionV2Schema.parse(GEMINI_PLUGIN_MANIFEST.contributes.agents?.find(agent => agent.id === 'gemini'));
+      const lease = { ...createLease(agent.id), pluginId };
+      const runtime = await createGeminiAgentRuntime({
+        plugin: { id: pluginId, version: GEMINI_PLUGIN_MANIFEST.version }, agent: { id: agent.id }, signal: lease.retirementSignal,
+      });
+      const services = createUnavailablePluginServices();
+      const base = createExternalContributionFixtures(agent.id);
+      const bundledSource = { pluginId, provenance: 'first_party', source: { kind: 'bundled' } } as const;
+      const plan = await createNativeAgentRuntimeSessionPlanFixture({
+        backend: { ...base.backend, ...bundledSource },
+        agent: { ...base.agent, ...bundledSource, richDefinition: {
+          provenance: 'first_party', definition: { ...base.agent.richDefinition.definition, capabilities: agent.capabilities },
+        } },
+        runtime, lease,
+        createSessionHostServiceOwners: createSessionHostServiceOwners,
+        createInvocationServices: async ({ signal }) => ({ ...services, exec: createStablePluginExecService({
+          signal, isOccurrenceCurrent: () => true, inheritedEnvironment: {},
+          resolveExecutable: async () => ({ command: process.execPath, args: ['-e', 'process.stdout.write("--acp")', '--'] }),
+          resolvePath: async () => dir, prepareAgentNativeLaunch: async () => undefined,
+        }) }),
+        resolveAcpHostLaunch: () => ({
+          command: launch.executablePath, args: launch.args, env: launch.env, unsetEnv: [], timeouts: {},
+        }),
+        sessionInput: buildPluginSessionBindingInput({
+          credentials: { token: 'test-token', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+          directory: dir, backendTarget: { kind: 'backend', backendId: agent.id }, permissionMode: 'read-only',
+          environmentVariables: { HOME: dir, GEMINI_CLI_HOME: dir, GEMINI_API_KEY: 'fixture-gemini-key' },
+        }),
+      });
+      const { operations } = await plan.config.createSessionRuntime({
+        directory: dir, metadata: {}, machineId: 'machine-1', session: createNativeSessionClientTestPort('gemini-first-turn'),
+        transcriptSession: {}, messageBuffer: {}, mcpServers: {}, permissionHandler: {},
+        getPermissionMode: () => 'read-only', setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+      } as never);
+      const events: unknown[] = [];
+      const unsubscribe = operations.subscribeRuntimeEvents(event => events.push(event));
+      try {
+        await expect(operations.updateSessionRuntimeConfig({ permissionMode: 'read-only' }))
+          .resolves.toEqual({ status: 'applied', timing: 'current_window' });
+        await operations.sendTurnPrompt('first Gemini input', { localId: 'gemini-input', turnId: 'gemini-turn' });
+        await operations.waitForTurnCompletion();
+        expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'gemini-turn' }));
+      } finally {
+        unsubscribe();
+        await operations.resetOrDisposeRuntime();
+      }
     });
   });
 
