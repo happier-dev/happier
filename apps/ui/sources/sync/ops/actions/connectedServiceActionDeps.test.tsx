@@ -135,28 +135,40 @@ it.each(['retired-before-issue', 'cancelled-before-issue', 'retired-after-ack', 
 );
 
 it('routes admitted authentication to the captured Home and refuses retired Account custody at actual issuance', async () => {
+    const { answerAttemptTransaction, createNativeAttemptAddressBoundary } = await import('@/dev/testkit/fixtures/connectedAccountAuthentication');
     const bridge = await loadSyncSingletonForTests();
     const previous = storage.getState();
     const http = createHomeHubArtifactHttpBoundary('authentication');
-    const connection = await restoreServerAccountForTest({ serverUrl: 'https://authentication.test', accountId: 'authentication', request: http.request });
+    const transactions: Parameters<typeof answerAttemptTransaction>[2] = new Map();
+    const connection = await restoreServerAccountForTest({
+        serverUrl: 'https://authentication.test', accountId: 'authentication',
+        request: async (input, init) => await answerAttemptTransaction(new URL(String(input)), init, transactions) ?? http.request(input, init),
+    });
     storage.setState({ profileScope: { serverId: connection.home.id, accountId: 'authentication' }, profile: AccountProfileSchema.parse({ id: 'authentication' }) });
     const account = await captureLazyActionAccountContext(connection.home.id);
+    const machineId = 'controller';
     const command = { operation: 'submitManual', attemptId: 'attempt-1', fields: { token: 'live-private-token' } };
     let issued = false;
     let retireBeforeIssuance = false;
     const rpc = vi.spyOn(machineRpc, 'machineRpcWithServerScope').mockImplementation(async request => {
         expect(request.serverId).toBe(connection.home.id);
         expect(request.accountId).toBe('authentication');
+        expect(request.machineId).toBe(machineId);
         expect(request.method).toBe(CONNECTED_ACCOUNT_AUTHENTICATION_COMMAND_RPC_METHOD);
-        expect(ConnectedAccountAuthenticationCommandRequestSchema.parse(request.payload)).toEqual({ v: 1, machineId: 'controller', command });
+        expect(ConnectedAccountAuthenticationCommandRequestSchema.parse(request.payload)).toEqual({ v: 1, machineId, command });
         if (retireBeforeIssuance) await signInSuccessor(connection.home);
         request.onIssued?.();
         issued = true;
         return { status: 'awaitingManual', attemptId: 'attempt-1' };
     });
     try {
+        const address = await createNativeAttemptAddressBoundary(account, machineId);
+        await address.acknowledge({
+            attemptId: command.attemptId, kind: 'manual', phase: 'awaitingManual', createdAtMs: Date.now(),
+            intent: 'connect', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, modeId: 'manual',
+        });
         const execute = () => createUiConnectedServiceAction(account)({ actionId: 'connectedServices.authentication.submitManual',
-            input: { machineId: 'controller', attemptId: 'attempt-1', fields: command.fields }, context: { surface: 'ui', authority: 'present_user' } });
+            input: { attemptId: command.attemptId, fields: command.fields }, context: { surface: 'ui', authority: 'present_user' } });
         expect(await execute()).toEqual({ status: 'awaitingManual', attemptId: 'attempt-1' });
         expect(issued).toBe(true);
         issued = false; retireBeforeIssuance = true;
