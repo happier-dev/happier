@@ -4819,7 +4819,10 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     hostCustodianAccountId: physical?.accountId ?? null,
                     ...(physical ? { hostExecutionTarget: { machineId: physical.machineId, installationId: physical.installationId } } : {}) });
             },
-            ...(accountExecution ? { accountExecution: { ...accountExecution, isCurrent: async () => accountExecution.isCurrent() } } : {}),
+            ...(accountExecution ? { accountExecution: { ...accountExecution,
+                ...(!accountExecution.resolveServerFeaturesSnapshot && params?.resolveServerFeaturesSnapshot
+                    ? { resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot } : {}),
+                isCurrent: async () => accountExecution.isCurrent() } } : {}),
             ...(params?.acquireServiceExportForward ? { acquireServiceExportForward: params.acquireServiceExportForward } : {}),
             readCurrentMachineId: () => machineId,
             connectedAccountRuntimeRegistry: params?.connectedAccountRuntimeRegistry ?? runtimeRegistryController,

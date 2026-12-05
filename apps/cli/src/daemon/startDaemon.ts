@@ -2116,6 +2116,8 @@ export async function startDaemon(
         serverId: deploymentAccountHomeServerId,
         serverIdentityId: managedPolicyHomeId ?? deploymentAccountHomeServerId,
         ...(machineId ? { machineId } : {}),
+        connectedAccountPurposes: connectedAccountPurposeBindingRuntime,
+        resolveServerFeaturesSnapshot: () => serverFeaturesSnapshotStore.getSnapshot(),
         isCurrent: async () => !homeTransportCancellation.signal.aborted
           && configuration.activeServerId === deploymentAccountHomeServerId,
       },
@@ -4705,6 +4707,7 @@ export async function startDaemon(
             import('@/deployments/targets/ownServer/ownServerDeploymentHostRuntime'),
           ]);
           const dependencies = createDaemonDeploymentActionDeps({ ...host,
+            readMachine: (id, options) => api.getMachine(id, options),
             runtime: createOwnServerDeploymentRuntimeForHost(host) });
           return await dependencies.resolveServiceExportBinding(binding, signal ?? homeTransportCancellation.signal);
         },

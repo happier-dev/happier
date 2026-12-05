@@ -672,4 +672,126 @@ describe('CLI deployment waterfall & duplicate-read cost contracts (Wave 4)', ()
         });
         expect(readReceiptObserve).not.toHaveBeenCalled();
     });
+
+    it('B5.3: createDaemonDeploymentActionDeps reuses host.readMachine (0 ApiClient.create) or a single ApiClient across telemetry machine reads', async () => {
+        const { ApiClient } = await import('@/api/api');
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
+        const credentials = { token, encryption: null };
+        const createSpy = vi.spyOn(ApiClient, 'create');
+        const getRequesterSpy = vi.spyOn(ApiClient, 'getRequesterMachine').mockResolvedValue(null);
+
+        const detail = createDeploymentEnvironmentDetailV1();
+        detail.environment.telemetryMachineId = 'collector-machine';
+        const envArtifact = makeArtifact(
+            detail.environment.contentArtifactId,
+            DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1,
+            detail.content.name,
+            detail.content,
+            detail.environment.contentHeaderVersion,
+            detail.environment.contentBodyVersion,
+        );
+        const link = detail.targetLinks[0]!;
+        const linkArtifact = makeArtifact(
+            link.targetLink.contentArtifactId,
+            DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
+            detail.content.name,
+            link.content,
+            link.targetLink.contentHeaderVersion,
+            link.targetLink.contentBodyVersion,
+        );
+        const domainArtifactId = 'domain-telemetry-artifact';
+        const domainBody = { hostname: 'telemetry.example.com', target: { kind: 'telemetry' } };
+
+        vi.spyOn(axios, 'request').mockResolvedValue({
+            status: 200,
+            data: { ok: true, environment: detail.environment, secretScope: detail.secretScope, targetLinks: [link.targetLink] },
+        });
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const path = new URL(url).pathname;
+            if (path.startsWith('/v1/deployments/environments/')) {
+                return { status: 200, data: { ok: true, environment: detail.environment, targetLinks: [link.targetLink] } };
+            }
+            if (path === `/v1/artifacts/${encodeURIComponent(detail.environment.contentArtifactId)}`) {
+                return { status: 200, data: {
+                    id: envArtifact.artifactId,
+                    header: encodePlainArtifactStoredContent(envArtifact.header),
+                    body: encodePlainArtifactStoredContent({ body: envArtifact.body }),
+                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                    headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+                    ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+                } };
+            }
+            if (path === `/v1/artifacts/${encodeURIComponent(link.targetLink.contentArtifactId)}`) {
+                return { status: 200, data: {
+                    id: linkArtifact.artifactId,
+                    header: encodePlainArtifactStoredContent(linkArtifact.header),
+                    body: encodePlainArtifactStoredContent({ body: linkArtifact.body }),
+                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                    headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+                    ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+                } };
+            }
+            if (path === `/v1/artifacts/${encodeURIComponent(domainArtifactId)}`) {
+                return { status: 200, data: {
+                    id: domainArtifactId,
+                    header: encodePlainArtifactStoredContent({ kind: 'deployment-domain.v1', title: 'Telemetry' }),
+                    body: encodePlainArtifactStoredContent({ body: JSON.stringify(domainBody) }),
+                    dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                    headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+                    ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+                } };
+            }
+            if (path === '/v1/account/encryption/currentness') {
+                return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+            }
+            if (path === '/v1/account/encryption') {
+                return { status: 200, data: { mode: 'plain', updatedAt: 0 } };
+            }
+            if (path.startsWith('/v1/machines/')) {
+                return { status: 404, data: {} };
+            }
+            throw new Error(`Unexpected GET ${path}`);
+        });
+
+        // Case A: When host.readMachine is supplied, 0 ApiClient.create calls happen
+        const readMachine = vi.fn(async () => null);
+        const depsWithReadMachine = createDaemonDeploymentActionDeps({
+            credentials,
+            serverId: detail.environment.serverId,
+            serverHttpBaseUrl: 'https://home.test',
+            machineId: detail.environment.controllerMachineId,
+            resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const),
+            runtime: { async acquire() { throw new Error('unused'); } },
+            readMachine,
+        } as never);
+        const domainInput = {
+            serverId: detail.environment.serverId,
+            environmentId: detail.environment.id,
+            expectedRevision: detail.environment.revision,
+            domainId: 'dom-telemetry',
+            requestKey: 'req-dom-telemetry',
+            targetLinkId: link.targetLink.id,
+            expectedTargetLinkRevision: link.targetLink.revision,
+            contentArtifactId: domainArtifactId,
+            contentHeaderVersion: 1,
+            contentBodyVersion: 1,
+        };
+        await depsWithReadMachine.prepareHostReviewedChildren({ actionId: 'deployments.domains.add', input: domainInput, context: {} });
+        expect(readMachine).toHaveBeenCalledWith('collector-machine', { signal: undefined });
+        expect(createSpy, 'host.readMachine eliminates ephemeral ApiClient.create').toHaveBeenCalledTimes(0);
+
+        // Case B: Without host.readMachine, repeated telemetry machine reads reuse ONE ApiClient.create (1 instead of 2)
+        const depsWithoutReadMachine = createDaemonDeploymentActionDeps({
+            credentials,
+            serverId: detail.environment.serverId,
+            serverHttpBaseUrl: 'https://home.test',
+            machineId: detail.environment.controllerMachineId,
+            resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const),
+            runtime: { async acquire() { throw new Error('unused'); } },
+        });
+        await depsWithoutReadMachine.prepareHostReviewedChildren({ actionId: 'deployments.domains.add', input: domainInput, context: {} });
+        await depsWithoutReadMachine.prepareHostReviewedChildren({ actionId: 'deployments.domains.add', input: domainInput, context: {} });
+        expect(createSpy, 'repeated own-Account telemetry reads reuse one ApiClient instance').toHaveBeenCalledTimes(1);
+        expect(getRequesterSpy).toHaveBeenCalledTimes(0);
+    });
 });

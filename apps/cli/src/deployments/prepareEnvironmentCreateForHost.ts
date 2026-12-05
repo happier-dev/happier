@@ -235,8 +235,10 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                 const authorizationHeaders = await host.resolveRequestHeaders(context, 'deployments.environments.create',
                     { method: 'GET', path: '/v1/account/encryption/currentness' });
                 if (!authorizationHeaders) return { ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' };
+                // Identity borrows the live push-maintained observation for own-Account Bearer reads (0 HTTP);
+                // signed Action headers still read fresh HTTP, and Home enforces live authority on publish().
                 const storage = await resolveCliAccountStorageContext({ credentials, serverBaseUrl: host.serverHttpBaseUrl,
-                    authorizationHeaders, signal: context.signal, usage: 'fresh-authority' });
+                    authorizationHeaders, signal: context.signal, usage: 'identity' });
                 const { mode: _presentationMode, ...resolvedInput } = input;
                 definitionCommitment = deriveDeploymentEnvironmentCreateCommitmentV1({ accountId, mode: storage.mode,
                     material: storage.material, intent: projectNativeJsonValueForTransport({ input: resolvedInput,

@@ -43,6 +43,7 @@ export function createRequesterBoundDeploymentActionDeps(
       ...host, credentials: requester.credentials,
       savedSecretOperationContext: requester.savedSecretOperationContext,
       serverHttpBaseUrl: requester.serverHttpBaseUrl,
+      readMachine: undefined,
     } : context.externalActionExecutionAuthorization
       // A signed root must not borrow the deciding invocation's private Settings snapshot.
       ? { ...host, savedSecretOperationContext: undefined } : host);

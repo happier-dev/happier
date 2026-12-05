@@ -49,6 +49,8 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         serverIdentityId?: string;
         machineId?: string;
         savedSecretOperationContext?: SavedSecretOperationContextV1;
+        connectedAccountPurposes?: ReturnType<typeof createRequesterConnectedAccountPurposeBindingRuntime>['purposes'];
+        resolveServerFeaturesSnapshot?: () => import('@/features/serverFeaturesClient').CliServerFeaturesSnapshot | undefined;
         isCurrent(): Promise<boolean>;
     }>;
     acquireServiceExportForward?: DeploymentTargetRoleAdmissionHost['acquireServiceExportForward'];
@@ -136,7 +138,19 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
             ?? refuse('action_forbidden'),
     }));
     const installationId = readInstallationIdentityIfExistsSync()?.installationId;
+    const isSameCapturedAccount = Boolean(
+        captured
+        && capturedAccountId !== null
+        && capturedAccountId === credentialOwnerAccountId
+        && captured.credentials.token === credentials.token
+        && typeof captured.serverIdentityId === 'string'
+        && captured.serverIdentityId === serverId
+        && typeof captured.serverUrl === 'string'
+        && captured.serverUrl.length > 0
+        && normalizeServerHttpBaseUrl(captured.serverUrl) === normalizeServerHttpBaseUrl(serverHttpBaseUrl),
+    );
     let requesterPurposes: ReturnType<typeof createRequesterConnectedAccountPurposeBindingRuntime> | undefined;
+    let qualifiedV4SupportPromise: Promise<ReturnType<typeof resolveQualifiedConnectedAccountAtomicV4Negotiation>> | undefined;
     const readConnectedAccountPurposes: NonNullable<DeploymentTargetRoleAdmissionHost['readConnectedAccountPurposes']> = async retainCleanup => {
         if (!config.connectedAccountRuntimeRegistry) return null;
         let operationContext = saved;
@@ -163,12 +177,19 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
             });
             retainCleanup({ async dispose() {
                 disposed = true;
+                // !disposed short-circuits requester.isCurrent() (0 HTTP) while triggering local retire() key zeroing.
                 await sessionOperation.isCurrent();
             } });
             operationContext = sessionOperation;
         }
         if (!operationContext) return null;
         const admitted = operationContext;
+        const allowNativeAccountCredentials = admitted.machineAdmission?.actorAccountId === credentialOwnerAccountId
+            && isCustodianMachineAdmission(admitted.machineAdmission);
+        if (isSameCapturedAccount && allowNativeAccountCredentials && captured?.connectedAccountPurposes) {
+            await assertCurrent(context);
+            return captured.connectedAccountPurposes;
+        }
         if (!requesterPurposes) {
             const credentialApi = createConnectedServiceCredentialApi(credentials);
             requesterPurposes = createRequesterConnectedAccountPurposeBindingRuntime({
@@ -178,12 +199,20 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
                 getAccountEncryptionMode: options => runWithServerHttpBaseUrl(serverHttpBaseUrl,
                     () => credentialApi.getAccountEncryptionMode(options)),
                 isCurrent: async signal => await admitted.isCurrent(signal) && (!projection || await projection.isCurrent()),
-                allowNativeAccountCredentials: admitted.machineAdmission?.actorAccountId === credentialOwnerAccountId
-                    && isCustodianMachineAdmission(admitted.machineAdmission),
+                allowNativeAccountCredentials,
                 ...(context.signal ? { signal: context.signal } : {}),
-                resolveQualifiedConnectedAccountV4Support: async () => resolveQualifiedConnectedAccountAtomicV4Negotiation(
-                    await fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl, token: credentials.token,
-                        ...(context.signal ? { signal: context.signal } : {}) })),
+                resolveQualifiedConnectedAccountV4Support: async () => {
+                    if (isSameCapturedAccount && captured?.resolveServerFeaturesSnapshot) {
+                        const retained = captured.resolveServerFeaturesSnapshot();
+                        if (retained && retained.status !== 'error') {
+                            return resolveQualifiedConnectedAccountAtomicV4Negotiation(retained);
+                        }
+                    }
+                    qualifiedV4SupportPromise ??= fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl, token: credentials.token,
+                        ...(context.signal ? { signal: context.signal } : {}) })
+                        .then(snapshot => resolveQualifiedConnectedAccountAtomicV4Negotiation(snapshot));
+                    return await qualifiedV4SupportPromise;
+                },
                 ...(config.executeTeamCredentialBrokerAction
                     ? { executeTeamCredentialBrokerAction: config.executeTeamCredentialBrokerAction }
                     : {}),

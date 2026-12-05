@@ -853,4 +853,74 @@ describe('authored Environment creation through protected preparation and the ex
         expect(retireDuringPreparation, 'the initially admitted caller retires while real private-content preparation is underway').toBe(true);
         expect(writes).toHaveLength(0);
     });
+
+    it('B5.2: borrows live Account encryption currentness observation for own-Account definitionCommitment (0 HTTP) while keeping fresh signed HTTP for external actions', async () => {
+        const { createCredentialAccountEncryptionCurrentness, registerConnectedAccountEncryptionCurrentness } = await import('@/api/client/accountEncryptionCurrentnessObservation');
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner-b5' })).toString('base64url')}.signature`;
+        const credentials: StoredCredentials = { token, encryption: null };
+        const serverHttpBaseUrl = 'https://b5-prepare.test';
+        let currentnessGetCount = 0;
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            const path = new URL(url).pathname;
+            if (path === '/v1/account/encryption/currentness') {
+                currentnessGetCount += 1;
+                return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+            }
+            throw new Error(`Unexpected GET ${path}`);
+        });
+
+        // Prime a live push-maintained currentness observation for (owner-b5, serverHttpBaseUrl)
+        const held = createCredentialAccountEncryptionCurrentness({
+            accountId: 'owner-b5',
+            serverBaseUrl: serverHttpBaseUrl,
+            readToken: () => token,
+        });
+        held.connected({ refresh: false });
+        await held.read(); // 1 initial lifetime read to populate the live observation
+        expect(currentnessGetCount).toBe(1);
+        const unregister = registerConnectedAccountEncryptionCurrentness({ accountId: 'owner-b5', token, serverBaseUrl: serverHttpBaseUrl }, held);
+        onTestFinished(() => {
+            unregister();
+            held.disconnected();
+        });
+
+        const input = DeploymentEnvironmentCreateIntentInputV1Schema.parse({
+            serverId: 'home',
+            projectSourceId: 'source',
+            requestKey: 'b5-commit',
+            name: 'Staging',
+            protection: 'nonProduction',
+            purpose: 'standard',
+            deployerMode: 'managers',
+            controllerMachineId: 'controller',
+            retainPreviousDeployments: 1,
+            definition: { from: 'compose', document: 'services: {app: {image: nginx:1}}', profiles: [], services: ['app'] },
+        });
+
+        // Case 1: Own-Account preparation borrows the live observation (0 additional HTTP currentness reads)
+        const ownPlanner = createEnvironmentCreatePlannerForHost({
+            credentials,
+            serverHttpBaseUrl,
+            assertCurrent: async () => {},
+            resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }),
+        });
+        const ownPlan = await ownPlanner({ input, context: {}, projectOwner: { kind: 'account', accountId: 'owner-b5' } }, true);
+        expect(ownPlan).not.toHaveProperty('errorCode');
+        if ('errorCode' in ownPlan) throw new Error(ownPlan.errorCode);
+        expect(ownPlan.definitionCommitment).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+        expect(currentnessGetCount, 'own-Account definitionCommitment must borrow live observation (0 fresh HTTP)').toBe(1);
+
+        // Case 2: Signed external action headers (non-Bearer) still perform fresh HTTP currentness (1 additional HTTP read)
+        const signedPlanner = createEnvironmentCreatePlannerForHost({
+            credentials,
+            serverHttpBaseUrl,
+            assertCurrent: async () => {},
+            resolveRequestHeaders: () => ({ 'x-happier-action-proof': 'signed-action-proof' }),
+        });
+        const signedPlan = await signedPlanner({ input, context: {}, projectOwner: { kind: 'account', accountId: 'owner-b5' } }, true);
+        expect(signedPlan).not.toHaveProperty('errorCode');
+        if ('errorCode' in signedPlan) throw new Error(signedPlan.errorCode);
+        expect(signedPlan.definitionCommitment).toBe(ownPlan.definitionCommitment);
+        expect(currentnessGetCount, 'signed Action request must retain fresh authenticated HTTP transport').toBe(2);
+    });
 });

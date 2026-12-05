@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
@@ -907,4 +907,157 @@ it('forwards executeTeamCredentialBrokerAction into requester purpose bindings f
     });
     expect(brokerCalls).toHaveLength(1);
     expect(JSON.stringify(brokerCalls)).not.toContain('custodian-account');
+});
+
+it('B5.1: reuses daemon connectedAccountPurposes & serverFeaturesSnapshot for own-Account custodian while preserving non-custodian & foreign-requester isolation', async () => {
+    const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
+    const custodianToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'custodian-account' })).toString('base64url')}.signature`;
+    const foreignToken = `fixture.${Buffer.from(JSON.stringify({ sub: 'foreign-member-account' })).toString('base64url')}.signature`;
+    const daemonPurposes = {
+        owner: { listAccounts: vi.fn() },
+        admitActionPurposeBindings: vi.fn(),
+    } as unknown as NonNullable<Awaited<ReturnType<NonNullable<Awaited<ReturnType<typeof createDeploymentTargetRoleAdmissionHost>>>['readConnectedAccountPurposes']>>>;
+    const resolveServerFeaturesSnapshot = vi.fn(() => ({
+        status: 'ready' as const,
+        provenance: 'authenticated' as const,
+        features: {
+            capabilities: {
+                connectedServices: { qualifiedAccounts: { protocolVersion: 4 } },
+            },
+        },
+    }) as never);
+    const runtimeRegistry = {
+        acquireRuntimeRegistry: async () => ({ registry: {} as never, release() {} }),
+        acquireExecutableRuntimeRegistry: async () => ({ registry: {} as never, release() {} }),
+        tryAcquireRuntimeRegistry: () => null,
+        isRuntimeRegistryCurrent: () => true,
+        subscribe: () => () => {},
+    };
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
+        capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 } } },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+
+    try {
+        // Case 1: Own-Account custodian reuses daemon's push-maintained connectedAccountPurposes directly (0 duplicate runtime, 0 /v1/features fetches)
+        const ownHost = await createDeploymentTargetRoleAdmissionHost({}, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => 'controller',
+            connectedAccountRuntimeRegistry: runtimeRegistry,
+            accountExecution: {
+                credentials: { token: custodianToken, encryption: null },
+                serverUrl: 'https://b5-purposes.test',
+                serverIdentityId: 'home',
+                isCurrent: async () => true,
+                connectedAccountPurposes: daemonPurposes,
+                resolveServerFeaturesSnapshot,
+                savedSecretOperationContext: {
+                    credentials: { token: custodianToken, encryption: null },
+                    serverHttpBaseUrl: 'https://b5-purposes.test',
+                    machineAdmission: { actorAccountId: 'custodian-account', custodianAccountId: 'custodian-account', role: 'custodian' },
+                    readSnapshot: () => ({ source: 'network', settings: {}, settingsVersion: 1, secrets: [] } as never),
+                    isCurrent: async () => true,
+                } as never,
+            } as never,
+        });
+        if (!ownHost?.readConnectedAccountPurposes) throw new Error('Expected own-Account readConnectedAccountPurposes');
+        const reusedPurposes = await ownHost.readConnectedAccountPurposes();
+        expect(reusedPurposes).toBe(daemonPurposes);
+        expect(fetchSpy).toHaveBeenCalledTimes(0);
+
+        // Case 2: Same-Account non-custodian MUST NOT reuse daemonPurposes (would grant allowNativeAccountCredentials),
+        // but still reuses daemon's resolveServerFeaturesSnapshot when negotiating v4 support (0 /v1/features fetches)
+        const nonCustodianHost = await createDeploymentTargetRoleAdmissionHost({}, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => 'controller',
+            connectedAccountRuntimeRegistry: runtimeRegistry,
+            accountExecution: {
+                credentials: { token: custodianToken, encryption: null },
+                serverUrl: 'https://b5-purposes.test',
+                serverIdentityId: 'home',
+                isCurrent: async () => true,
+                connectedAccountPurposes: daemonPurposes,
+                resolveServerFeaturesSnapshot,
+                savedSecretOperationContext: {
+                    credentials: { token: custodianToken, encryption: null },
+                    serverHttpBaseUrl: 'https://b5-purposes.test',
+                    machineAdmission: { actorAccountId: 'custodian-account', custodianAccountId: 'other-custodian', role: 'member' },
+                    readSnapshot: () => ({ source: 'network', settings: {}, settingsVersion: 1, secrets: [] } as never),
+                    isCurrent: async () => true,
+                } as never,
+            } as never,
+        });
+        if (!nonCustodianHost?.readConnectedAccountPurposes) throw new Error('Expected non-custodian readConnectedAccountPurposes');
+        const nonCustodianPurposes = await nonCustodianHost.readConnectedAccountPurposes();
+        expect(nonCustodianPurposes).not.toBe(daemonPurposes);
+        expect(fetchSpy).toHaveBeenCalledTimes(0);
+
+        // Case 3: Distinct/foreign requester NEVER reuses daemonPurposes or daemon's resolveServerFeaturesSnapshot
+        const parsed = ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1,
+            token: 'fixture-signed-external-action-token',
+            binding: {
+                serverIdentityId: 'home',
+                accountId: 'foreign-member-account',
+                authentication: { kind: 'account', tokenEpoch: 0 },
+                machineId: 'controller',
+                installationId: 'installation-controller',
+                custodianAccountId: 'custodian-account',
+                actionId: ACTION_INVOKE_ACTION_ID_V1,
+                requestId: 'req-b5-foreign',
+                requestEnvelopeDigest: 'd'.repeat(43),
+                target: { kind: 'machine', machineId: 'controller' },
+            },
+        });
+        const foreignContext: ActionExecutorContext = {
+            externalActionExecutionAuthorization: {
+                ...parsed,
+                requesterAccountProjection: {
+                    accountId: 'foreign-member-account',
+                    serverIdentityId: 'home',
+                    accountEncryptionMode: 'plain' as const,
+                    isCurrent: async () => true,
+                    [requesterActionContext]: {
+                        authorization: parsed,
+                        credentials: { token: foreignToken, encryption: null },
+                        serverHttpBaseUrl: 'https://b5-purposes.test',
+                        isCurrent: async () => true,
+                        resolveEncryption: async () => ({ mode: 'plain' as const }),
+                        savedSecretOperationContext: {
+                            credentials: { token: foreignToken, encryption: null },
+                            serverHttpBaseUrl: 'https://b5-purposes.test',
+                            machineAdmission: { actorAccountId: 'foreign-member-account', custodianAccountId: 'custodian-account', role: 'member' },
+                            readSnapshot: () => ({ source: 'network', settings: {}, settingsVersion: 1, secrets: [] } as never),
+                            isCurrent: async () => true,
+                        },
+                    },
+                },
+                requesterHttpProjection: {
+                    accountId: 'foreign-member-account',
+                    serverIdentityId: 'home',
+                    accountEncryptionMode: 'plain' as const,
+                    isCurrent: async () => true,
+                    createRequestHeaders: async () => ({ 'x-happier-action-proof': 'foreign-signed-proof' }),
+                },
+            } as never,
+        };
+        const foreignHost = await createDeploymentTargetRoleAdmissionHost(foreignContext, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => 'controller',
+            connectedAccountRuntimeRegistry: runtimeRegistry,
+            accountExecution: {
+                credentials: { token: custodianToken, encryption: null },
+                serverUrl: 'https://b5-purposes.test',
+                serverIdentityId: 'home',
+                isCurrent: async () => true,
+                connectedAccountPurposes: daemonPurposes,
+                resolveServerFeaturesSnapshot,
+            } as never,
+        });
+        if (!foreignHost?.readConnectedAccountPurposes) throw new Error('Expected foreign readConnectedAccountPurposes');
+        const foreignPurposes = await foreignHost.readConnectedAccountPurposes();
+        expect(foreignPurposes).not.toBe(daemonPurposes);
+        expect(resolveServerFeaturesSnapshot).not.toHaveBeenCalled();
+    } finally {
+        fetchSpy.mockRestore();
+    }
 });

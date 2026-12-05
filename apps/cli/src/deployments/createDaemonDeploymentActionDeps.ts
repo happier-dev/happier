@@ -263,6 +263,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     machineId: string;
     resolveRequesterIdentity: import('./readDeploymentSourceIntentForHost').DeploymentSourceRequesterIdentityResolver;
     readMachineVitals?: () => MachineVitalsSampleV1 | null;
+    /** Existing daemon ApiClient machine reader for own-Account telemetry placement (avoids ephemeral ApiClient.create). */
+    readMachine?: (machineId: string, options?: Readonly<{ signal?: AbortSignal }>) => Promise<import('@/api/types').Machine | null>;
     ensureServiceObservations?: import('@/plugins/runtime/invocation/services/environmentServiceRecovery').EnsureEnvironmentServices;
     savedSecretOperationContext?: SavedSecretOperationContextV1;
     runtime: OwnServerDeploymentRuntime;
@@ -600,10 +602,14 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         if (!installed.ok) return refuse(machineUnavailable(installed.details));
         return installed.machine.installationId;
     };
+    let ownApiClient: Promise<ApiClient> | undefined;
+    const readOwnMachine = (machineId: string, signal?: AbortSignal) => host.readMachine
+        ? host.readMachine(machineId, { signal })
+        : (ownApiClient ??= ApiClient.create(host.credentials)).then(client => client.getMachine(machineId, { signal }));
     const readTelemetryMachine = (machineId: string, context: ActionExecutorContext) =>
         runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => context.externalActionExecutionAuthorization
             ? ApiClient.getRequesterMachine(machineId, { authorization: context.externalActionExecutionAuthorization, signal: context.signal })
-            : (await ApiClient.create(host.credentials)).getMachine(machineId, { signal: context.signal }));
+            : readOwnMachine(machineId, context.signal));
     const readTelemetryCollectorPlacement: NonNullable<OwnServerDeploymentTargetHostInput['readTelemetryCollectorPlacement']> = async (machineId, context) => {
         const machine = await readTelemetryMachine(machineId, context);
         return machine ? readTelemetryCollectorPlacementForHost(machine) : { kind: 'unavailable', reason: 'collector_unavailable' };
