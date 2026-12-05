@@ -22,19 +22,21 @@ test('a process freeze is reported once with operation context, even after the o
                 // A slow asynchronous operation does not block the event loop.
             }
         });
-        await observeEventLoopOperation('launch_prepare', async () => {
-            const until = performance.now() + 260;
-            while (performance.now() < until) {
-                // Both completed operations overlap the current sample.
-            }
-        });
+        for (const operation of ['launch_prepare', 'runner_preload']) {
+            await observeEventLoopOperation(operation, async () => {
+                const until = performance.now() + 140;
+                while (performance.now() < until) {
+                    // Short synchronous phases can contribute to one longer stall.
+                }
+            });
+        }
         const fields = await Promise.race([
             warning,
             delay(3_000, undefined, { ref: false }),
         ]);
         assert.ok(fields, 'expected a structured warning for the 350 ms freeze');
         assert.equal(fields.processRole, 'daemon');
-        assert.deepEqual(fields.operations, ['retained_notice_scan', 'launch_prepare', 'session.spawn', 'machine.describe']);
+        assert.deepEqual(fields.operations, ['retained_notice_scan', 'launch_prepare', 'runner_preload', 'session.spawn', 'machine.describe']);
         assert.ok(fields.maxDelayMs >= 200);
         assert.ok(fields.sampleStartedAtMs >= beforeWatchMs && fields.sampleStartedAtMs <= Date.now() - 350);
         await delay(1_100);

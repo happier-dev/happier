@@ -63,7 +63,6 @@ export function startEventLoopFreezeWatch(
 export async function observeEventLoopOperation<T>(operation: string, run: () => Promise<T>): Promise<T> {
     const operations = context;
     if (!operations) return run();
-    const started = performance.now();
     operations.active.set(operation, (operations.active.get(operation) ?? 0) + 1);
     try {
         return await run();
@@ -73,6 +72,6 @@ export async function observeEventLoopOperation<T>(operation: string, run: () =>
         else operations.active.set(operation, remaining);
         // The histogram can publish after an operation returns. Keep each distinct
         // overlapping operation name in this sample, without its inputs.
-        if (performance.now() - started >= freezeThresholdMs) operations.recentlyCompleted.add(operation);
+        operations.recentlyCompleted.add(operation);
     }
 }
