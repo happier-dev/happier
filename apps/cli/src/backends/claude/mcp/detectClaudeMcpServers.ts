@@ -97,10 +97,13 @@ function resolveClaudeRootConfigPath(env: NodeJS.ProcessEnv): string {
   return join(override || resolveHomeDirFromEnvironment(env), '.claude.json');
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
 function readLocalScopeMcpServers(rootConfig: unknown, directory: string): unknown {
-  if (!rootConfig || typeof rootConfig !== 'object' || Array.isArray(rootConfig)) return null;
-  const projects = (rootConfig as any).projects;
-  if (!projects || typeof projects !== 'object' || Array.isArray(projects)) return null;
+  const projects = asRecord(asRecord(rootConfig)?.projects);
+  if (!projects) return null;
   return readClaudeMcpServersFromSettingsJson(projects[directory] ?? projects[resolve(directory)]);
 }
 
@@ -108,6 +111,7 @@ type Candidate = Readonly<{
   kind: 'user' | 'project';
   path: string;
   read: (value: unknown) => unknown;
+  workspaceRoot?: string;
 }>;
 
 export async function detectClaudeMcpServers(params: Readonly<{
@@ -128,7 +132,13 @@ export async function detectClaudeMcpServers(params: Readonly<{
     candidates.push({ kind: 'project', path: join(root, '.mcp.json'), read: readClaudeMcpServersFromSettingsJson });
     candidates.push({ kind: 'project', path: join(root, '.claude', 'settings.json'), read: readClaudeMcpServersFromSettingsJson });
     candidates.push({ kind: 'project', path: join(root, '.claude', 'settings.local.json'), read: readClaudeMcpServersFromSettingsJson });
-    candidates.push({ kind: 'project', path: rootConfigPath, read: (value) => readLocalScopeMcpServers(value, root) });
+    // Local scope lives in the shared ~/.claude.json, so the project can't be derived from the path.
+    candidates.push({
+      kind: 'project',
+      path: rootConfigPath,
+      read: (value) => readLocalScopeMcpServers(value, root),
+      workspaceRoot: root,
+    });
   }
 
   const servers: DetectedMcpServerV1[] = [];
@@ -156,7 +166,9 @@ export async function detectClaudeMcpServers(params: Readonly<{
       const detected = normalizeDetectedServer({
         name,
         config,
-        source: { kind: candidate.kind, path: candidate.path },
+        source: candidate.workspaceRoot
+          ? { kind: candidate.kind, path: candidate.path, workspaceRoot: candidate.workspaceRoot }
+          : { kind: candidate.kind, path: candidate.path },
       });
       if (!detected) continue;
       servers.push(detected);

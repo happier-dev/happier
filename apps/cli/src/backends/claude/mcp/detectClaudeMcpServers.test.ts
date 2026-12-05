@@ -93,7 +93,7 @@ describe('detectClaudeMcpServers', () => {
         remote: { url: 'http://10.0.0.1:3020/events/sse', headers: ['Authorization'] },
         envKeys: [],
         enabled: null,
-        source: { kind: 'project', path: rootConfigPath },
+        source: { kind: 'project', path: rootConfigPath, workspaceRoot: project },
       },
     ]);
   });

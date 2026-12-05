@@ -50,7 +50,10 @@ function buildBindingTargetFromDetected(params: Readonly<{
     machineId: string;
 }>): McpServerBindingTargetV1 {
     if (params.detected.source.kind === 'project') {
-        const workspaceRoot = inferWorkspaceRootFromDetectedProjectPath(params.detected.source.path);
+        const explicitRoot = typeof params.detected.source.workspaceRoot === 'string'
+            ? params.detected.source.workspaceRoot.trim()
+            : '';
+        const workspaceRoot = explicitRoot || inferWorkspaceRootFromDetectedProjectPath(params.detected.source.path);
         if (workspaceRoot) {
             return { t: 'workspace', machineId: params.machineId, workspaceRoot };
         }
