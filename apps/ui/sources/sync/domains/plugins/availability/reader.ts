@@ -1141,10 +1141,12 @@ function readInstalledPluginRows(state: AvailabilityProjectionState, scope: Serv
         if (!uiModel) {
             let byEntries = input.declarations.get(declaration);
             if (!byEntries) input.declarations.set(declaration, byEntries = new Map());
-            const entriesBasis = materialization.declaredUiEntries ?? release?.normalizedManifest;
+            // The app's bundled projection owns renderer bytes for this exact installed version.
+            // Machine declarations can describe the plugin without the app's compiled graphs.
+            const entriesBasis = bundle?.entriesById ?? materialization.declaredUiEntries ?? release?.normalizedManifest;
             let declarations = byEntries.get(entriesBasis);
             if (!declarations) {
-                const entries = materialization.declaredUiEntries
+                const entries = bundle?.entriesById ?? materialization.declaredUiEntries
                     ?? (release ? projectPluginPortableUiDeclarationsV1(release.normalizedManifest) : undefined);
                 const model = projectInstalledDeclarations(pluginId, declaration, entries);
                 declarations = { model, index: prepareProjectionPluginIndex(model) };

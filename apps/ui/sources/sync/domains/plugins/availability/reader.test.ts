@@ -134,6 +134,40 @@ function snapshot(overrides: Partial<PluginAccountAvailabilitySnapshot> = {}): P
 }
 
 describe('Plugin Account Availability reader', () => {
+    it('keeps bundled Growth and Social renderers available when Machine declarations omit app artifact graphs', () => {
+        const bundles = ['seo', 'social'].map(packageId => {
+            const manifest = PluginPortableReleaseManifestV1Schema.parse(readIndexedBundledDeclarationManifest(
+                resolve('../../apps/cli/assets/bundled-plugin-manifests', `${packageId}.json`)));
+            const artifactGraphs = manifest.contributes.ui.renderers.filter(renderer => renderer.kind === 'reactNative').map(renderer =>
+                PluginUiArtifactsManifestEntryV2Schema.parse({ artifactId: renderer.artifact, tier: 'reactNative',
+                    entry: `react-native/${renderer.artifact}/entry.cjs.bundle`, digest: artifactDigest,
+                    files: [{ relativePath: `react-native/${renderer.artifact}/entry.cjs.bundle`, digest: artifactDigest, byteSize: 1 }],
+                    builtWith: { bundler: 'esbuild', version: '0.27.2' }, executable: { exports: ['renderSurface'] },
+                    hostUiApiRange: '^1.0.0' }));
+            return { pluginId: manifest.id, pluginVersion: manifest.version, packageName: `@happier-dev/plugins-${packageId}`,
+                displayName: packageId, normalizedManifest: manifest, artifactGraphs,
+                entriesById: projectPluginPortableUiDeclarationsV1(manifest, artifactGraphs) };
+        });
+        const materializations = bundles.map((bundle, index) => PluginMachineMaterializationV1Schema.parse({
+            serverIdentityId: 'srv_fixture', machineId: 'machine-1', materializationId: `install-${index}`,
+            pluginId: bundle.pluginId, version: bundle.pluginVersion, sourceClass: 'bundledFirstParty',
+            portableRelease: false, enabled: true, trustState: 'trusted', observedAt: 1,
+            uiArtifacts: [], declaredUiEntries: projectPluginPortableUiDeclarationsV1(bundle.normalizedManifest),
+        }));
+        const reader = createPluginAccountAvailabilityReader({ scope, hostBundledUi: bundles,
+            snapshot: snapshot({ intentReads: [], materializations, snapshots: [{ serverIdentityId: 'srv_fixture',
+                machineId: 'machine-1', materializations }] }) });
+        for (const bundle of bundles) {
+            const model = reader.readUiProjectionInputs()?.installedPlugins?.find(row => row.pluginId === bundle.pluginId)
+                ?.installations[0]?.uiModel;
+            const placement = Object.values(model?.surfacePlacementsById ?? {})[0];
+            expect(placement?.availability).toMatchObject({ state: 'available' });
+            for (const renderer of bundle.normalizedManifest.contributes.ui.renderers) {
+                expect(model?.reactNativeBundlesById[`reactNativeBundle:${bundle.pluginId}:${renderer.id}`])
+                    .toMatchObject({ contributionId: renderer.id, runtime: { decision: { state: 'load' } } });
+            }
+        }
+    });
     it('orders cold and changed Account census rows with linear identity serialization', () => {
         const machineIds = Array.from({ length: 370 }, (_, index) => `machine-${String(index).padStart(3, '0')}`);
         const pluginIds = ['com.acme.fixture', 'com.acme.peer'];
