@@ -28,12 +28,13 @@ function prepare(input: unknown): unknown {
 const input = { environmentId: 'environment-a', configuration, destination, bindings };
 
 describe('backup configuration preparation', () => {
-    it('offers logical backup for both MySQL-family template adapters', () => {
+    it('offers logical backup for both MySQL-family and MongoDB template adapters', () => {
         const data = [
             { engine: 'mysql', service: 'mysql', logicalBackup: { adapter: 'mysql-v1' } },
             { engine: 'mariadb', service: 'mariadb', logicalBackup: { adapter: 'mysql-v1' } },
+            { engine: 'mongo', service: 'mongodb', logicalBackup: { adapter: 'mongo-v1', database: 'MONGO_DATABASE' } },
         ] as const;
-        expect(owners.createDeploymentLogicalBackupSourceChoicesV1([...data], ['mysql', 'mariadb']))
+        expect(owners.createDeploymentLogicalBackupSourceChoicesV1([...data], ['mysql', 'mariadb', 'mongodb']))
             .toEqual(data.map(row => owners.createDeploymentDumpBackupSourceV1(row.service)));
     });
 

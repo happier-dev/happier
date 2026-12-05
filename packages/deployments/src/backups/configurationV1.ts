@@ -26,6 +26,7 @@ export function createDeploymentLogicalBackupSourceChoicesV1(data: NonNullable<D
     return (data ?? []).flatMap(row => {
         if (!services.includes(row.service) || !(row.engine === 'postgres' && row.logicalBackup?.adapter === 'postgres-v1'
             || (row.engine === 'mysql' || row.engine === 'mariadb') && row.logicalBackup?.adapter === 'mysql-v1'
+            || row.engine === 'mongo' && row.logicalBackup?.adapter === 'mongo-v1'
             || row.engine === 'sqlite' && row.logicalBackup?.adapter === 'sqlite-v1' && row.logicalBackup.path
                 && readSQLiteRuntimeAvailabilityV1().ok)) return [];
         return [createDeploymentDumpBackupSourceV1(row.service)];

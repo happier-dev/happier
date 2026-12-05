@@ -296,7 +296,7 @@ export async function prepareOwnServerBackupRunOperandsForHost(input: BackupDest
     const selected = dumps.map(source => {
         const data = input.data?.find(row => row.service === source.service);
         if (!data?.logicalBackup || data.logicalBackup.adapter !== 'postgres-v1' && data.logicalBackup.adapter !== 'sqlite-v1'
-            && data.logicalBackup.adapter !== 'mysql-v1')
+            && data.logicalBackup.adapter !== 'mysql-v1' && data.logicalBackup.adapter !== 'mongo-v1')
             return refuse('unsupported_action');
         if (data.logicalBackup.adapter === 'sqlite-v1') {
             if (!data.logicalBackup.path) return refuse('unsupported_action');
@@ -321,7 +321,8 @@ export async function prepareOwnServerBackupRunOperandsForHost(input: BackupDest
     return { ...prepared, configuration, data: selected.map(row => row.data), destinations: selected.map(row => ({
         environmentId: input.preparation.environmentId, service: row.data.service,
         ...(row.path ? { adapter: 'sqlite-v1' as const, path: row.path }
-            : { adapter: row.data.logicalBackup!.adapter === 'mysql-v1' ? 'mysql-v1' as const : 'postgres-v1' as const,
+            : { adapter: row.data.logicalBackup!.adapter === 'mysql-v1' ? 'mysql-v1' as const
+                : row.data.logicalBackup!.adapter === 'mongo-v1' ? 'mongo-v1' as const : 'postgres-v1' as const,
                 database: prepared.databases.get(row.binding!.name)! }),
     })) };
 }
@@ -344,11 +345,14 @@ export async function prepareOwnServerPreMigrationBackupOperandsForHost(input: B
 /** The public database field remains literal. SQLite's declared service path is
  * the native operand; neither callers nor source ids choose another file. */
 export function resolveOwnServerDatabaseRestoreTargetForHost(data: NonNullable<DeploymentEnvironmentContentV1['template']>['data'],
-    selected: Readonly<{ service: string; database: string }>): Extract<DeploymentBackupRestoreCaptureV1['target'], { adapter: 'postgres-v1' | 'sqlite-v1' }> {
+    selected: Readonly<{ service: string; database: string }>): Extract<DeploymentBackupRestoreCaptureV1['target'], { adapter: 'postgres-v1' | 'sqlite-v1' | 'mongo-v1' }> {
     const logical = data?.find(row => row.service === selected.service)?.logicalBackup;
     if (logical?.adapter === 'sqlite-v1') {
         if (!logical.path || selected.database !== logical.path) return refuse('stale_input');
         return { adapter: 'sqlite-v1', service: selected.service, path: logical.path };
+    }
+    if (logical?.adapter === 'mongo-v1') {
+        return { adapter: 'mongo-v1', service: selected.service, database: selected.database };
     }
     if (logical?.adapter !== 'postgres-v1') return refuse('unsupported_action');
     return { adapter: 'postgres-v1', service: selected.service, database: selected.database };

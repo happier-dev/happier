@@ -700,7 +700,7 @@
       "app": {
         "schemaVersion": 1,
         "title": "MongoDB",
-        "description": "A MongoDB database with a generated administrator login and internal connectivity. Backups and restore are not supported in Happier yet.",
+        "description": "A MongoDB database with a generated administrator login, internal connectivity, and logical backup and restore.",
         "category": "database",
         "documentationUrl": "https://www.mongodb.com/docs/v8.0/",
         "compose": {
@@ -801,6 +801,7 @@
           "version": "8.0",
           "service": "mongodb",
           "port": 27017,
+          "logicalBackup": { "adapter": "mongo-v1", "database": "MONGO_DATABASE" },
           "variables": {
             "username": "MONGO_USER",
             "password": "MONGO_PASSWORD",

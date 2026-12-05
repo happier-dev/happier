@@ -11,7 +11,8 @@ import { prepareDeploymentRestoreV1, confirmDeploymentRestoreV1, recoverDeployme
     type DeploymentRestoreNativeRequestV1, type DeploymentRestoreNativeResultV1,
     type DeploymentBackupRunInputV1, type DeploymentBackupRunResultV1, type DeploymentRestoreResolvedCaptureV1,
     type ResticAccessV1, type DeploymentRestoreDestinationV1, type DeploymentRestoreDatabaseDestinationV1,
-    type DeploymentRestoreVolumeDestinationV1, type DeploymentRestoreSqliteDestinationV1, type DeploymentRestoreCopyMappingV1 } from '@happier-dev/deployments';
+    type DeploymentRestoreVolumeDestinationV1, type DeploymentRestoreSqliteDestinationV1,
+    type DeploymentRestoreMongoDestinationV1, type DeploymentRestoreCopyMappingV1 } from '@happier-dev/deployments';
 import type { OwnServerDeploymentReceipt, OwnServerDeploymentTargetHostInput } from './ownServerDeploymentTarget';
 import type { OwnServerDatabaseUsernameForHost } from './backupDestination';
 import { createNativeComposeLifecycle, executeAdmittedServiceCommand, admitServiceCommandStreamForHost,
@@ -27,6 +28,7 @@ import { createNativeSqliteRestore } from './nativeSqliteRestore';
 import { admitOwnServerRestoreUpload } from './restoreUpload';
 import { backupOwnServerNativeMysql } from './nativeMysqlBackup';
 import { restoreOwnServerNativeMysql } from './nativeMysqlRestore';
+import { nativeMongoDumpCommand, nativeMongoRestoreCommand } from './nativeMongoCommands';
 import { isFirstPartyNativeMysqlImage } from '@/daemon/local/services/launch/nativeMysqlImage';
 
 /** A receipt transition whose content is the own-server arm. */
@@ -140,14 +142,27 @@ function restoreServices(input: NativeRestoreServiceInput) {
 type DatabaseObservation = Readonly<{ operationId: string; environmentId: string; revision: number }>;
 type PostgresTarget = Pick<DeploymentRestoreDatabaseDestinationV1, 'service' | 'adapter' | 'database'>;
 type SqliteTarget = Pick<DeploymentRestoreSqliteDestinationV1, 'service' | 'adapter' | 'path'>;
+type MongoTarget = Pick<DeploymentRestoreMongoDestinationV1, 'service' | 'adapter' | 'database'>;
 export function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput, capture: DatabaseObservation & Readonly<{ target: PostgresTarget }>): Promise<DeploymentRestoreDatabaseDestinationV1>;
 export function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput, capture: DatabaseObservation & Readonly<{ target: SqliteTarget }>): Promise<DeploymentRestoreSqliteDestinationV1>;
-export function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput, capture: DatabaseObservation & Readonly<{ target: PostgresTarget | SqliteTarget }>): Promise<DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreSqliteDestinationV1>;
+export function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput, capture: DatabaseObservation & Readonly<{ target: MongoTarget }>): Promise<DeploymentRestoreMongoDestinationV1>;
+export function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput, capture: DatabaseObservation & Readonly<{ target: PostgresTarget | SqliteTarget | MongoTarget }>): Promise<DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreSqliteDestinationV1 | DeploymentRestoreMongoDestinationV1>;
 export async function observeOwnServerNativeRestoreDestination(input: NativeRestoreServiceInput,
-    capture: DatabaseObservation & Readonly<{ target: PostgresTarget | SqliteTarget }>): Promise<DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreSqliteDestinationV1> {
+    capture: DatabaseObservation & Readonly<{ target: PostgresTarget | SqliteTarget | MongoTarget }>): Promise<DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreSqliteDestinationV1 | DeploymentRestoreMongoDestinationV1> {
     const services = restoreServices(input);
     try {
         return await machineNativeEffectAdmission.runStage(input.context, async () => {
+            if (capture.target.adapter === 'mongo-v1') {
+                const writerServices: string[] = [];
+                for (const name of input.activation.services) {
+                    if (name === capture.target.service) continue;
+                    const observed = await services.lifecycle(name).inspect({ signal: input.context.operation.signal });
+                    if (observed.phase === 'running') writerServices.push(name);
+                    else if (observed.phase !== 'stopped') throw new PluginError({ code: 'outcome_unknown', message: 'A database writer has unknown native state' });
+                }
+                return { environmentId: capture.environmentId, revision: capture.revision, ...capture.target,
+                    hasMeaningfulData: true, writerServices };
+            }
             if (capture.target.adapter === 'sqlite-v1') {
                 const target = capture.target;
                 const selected = input.render.review.services.find(service => service.name === target.service);
@@ -219,7 +234,7 @@ export async function observeOwnServerNativeVolumeRestoreDestination(input: Nati
     } finally { try { await input.project.settleNative(); } finally { await services.dispose(); } }
 }
 
-type NativeBackupTarget = (Pick<DeploymentRestoreDatabaseDestinationV1, 'service' | 'database'> & Readonly<{ adapter?: 'postgres-v1' | 'mysql-v1' }>)
+type NativeBackupTarget = (Pick<DeploymentRestoreDatabaseDestinationV1, 'service' | 'database'> & Readonly<{ adapter?: 'postgres-v1' | 'mysql-v1' | 'mongo-v1' }>)
     | Pick<DeploymentRestoreSqliteDestinationV1, 'service' | 'path'> | Pick<DeploymentRestoreVolumeDestinationV1, 'service' | 'volume'>;
 async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServerNativeUploadRestoreInput | OwnServerNativeRestoreRecoveryInput,
     destination: NativeBackupTarget | undefined, effect: (native: NativeRestore) => Promise<T>,
@@ -245,6 +260,10 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
             machineNativeEffectAdmission.runStage(input.context, async () => {
                 switch (request.kind) {
                     case 'mysqlFresh': return restoreOwnServerNativeMysql(input, request, admitRestic);
+                    case 'mongoRestore': return executeAdmittedServiceCommand(admitServiceCommandStreamForHost({
+                        producer: await admitRestic(request.producer),
+                        consumer: await admitService(request.destination.service, nativeMongoRestoreCommand(request.destination.database)),
+                    }));
                     case 'sqliteStage': return sqlite.stageSource(request);
                     case 'sqlite': return sqlite.execute(request);
                     case 'restic': return executeAdmittedServiceCommand(await admitRestic(request.request));
@@ -400,6 +419,12 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                         catch (error) { recordFailureCause(error, 'deployment.native.mysql_backup.release'); }
                     }
                 }
+                if (selected.adapter === 'mongo-v1') {
+                    return executeAdmittedServiceCommand(admitServiceCommandStreamForHost({
+                        producer: await admitService(source.service, nativeMongoDumpCommand(selected.database)),
+                        consumer: await admitRestic(request),
+                    }));
+                }
                 return executeAdmittedServiceCommand(admitServiceCommandStreamForHost({
                     producer: await admitService(source.service,
                         ['pg_dump', '-Fc', '--no-owner', '--no-acl', databaseConninfo(selected.database)]),
@@ -411,8 +436,11 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
         const targets = operation === 'backup' && backupTargets.length ? backupTargets : destination ? [destination] : [];
         const preflightChecks = targets.flatMap(target => {
             if (operation === 'repository' || !('database' in target) || target.adapter === 'mysql-v1') return [];
-            const tools = operation === 'backup' ? ['pg_dump']
-                : ['pg_amcheck', 'psql', 'createdb', 'pg_restore', ...(operation === 'restoreWithSafety' ? ['pg_dump'] : [])];
+            const tools = target.adapter === 'mongo-v1'
+                ? operation === 'backup' ? ['mongodump']
+                    : ['mongorestore', ...(operation === 'restoreWithSafety' ? ['mongodump'] : [])]
+                : operation === 'backup' ? ['pg_dump']
+                    : ['pg_amcheck', 'psql', 'createdb', 'pg_restore', ...(operation === 'restoreWithSafety' ? ['pg_dump'] : [])];
             return tools.map(tool => ({ service: target.service, tool }));
         });
         if (preflightChecks.length) {

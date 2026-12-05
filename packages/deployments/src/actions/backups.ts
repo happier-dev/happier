@@ -144,6 +144,13 @@ async function executeDeploymentBackup(input: DeploymentBackupRunInputV1): Promi
             } else if (mysql?.success && mysqlTarget?.adapter === 'mysql-v1' && producerChecksumSha256) {
                 restoreCaptures.push({ source: { ...manifest, kind: 'dump', producerChecksumSha256, mysql: mysql.data },
                     sourceFormat: 'mysqlSql', target: mysqlTarget, configuration: input.configuration, repository });
+            } else if (data?.logicalBackup?.adapter === 'mongo-v1') {
+                const mongoTarget = input.restoreTargets?.find(target => target.service === source.service && target.adapter === 'mongo-v1');
+                if (!mongoTarget || mongoTarget.adapter !== 'mongo-v1' || !producerChecksumSha256) {
+                    return refuse('backup_integrity_failed', 'producer');
+                }
+                restoreCaptures.push({ source: { ...manifest, kind: 'dump', producerChecksumSha256 },
+                    sourceFormat: 'mongoArchive', target: mongoTarget, configuration: input.configuration, repository });
             } else {
                 const target = recording?.target.service === source.service ? recording.target
                     : input.restoreTargets?.find(target => target.service === source.service);

@@ -162,6 +162,74 @@ describe('MySQL fresh restore', () => {
     });
 });
 
+describe('MongoDB logical restore', () => {
+    const source = { ...manifest, kind: 'dump' as const, producerChecksumSha256: checksum,
+        snapshot: { ...manifest.snapshot, paths: ['/db.archive.gz'] } };
+    const destination = { environmentId: 'source', revision: 2, service: 'db', adapter: 'mongo-v1' as const,
+        database: 'app', hasMeaningfulData: false, writerServices: ['api'] };
+    const configuration = { ...safetyBackup().configuration, ownership: { environmentId: 'source', prefix: 'source' } };
+    const capture = { source, sourceFormat: 'mongoArchive' as const, target: { service: 'db', adapter: 'mongo-v1' as const, database: 'app' },
+        repository: { repository: '/repository' }, configuration };
+
+    it('resolves, prepares, stops writers, verifies payload checksum, and confirms health for mongo-v1', async () => {
+        const resolution = owners.resolveDeploymentRestoreCaptureV1({ environmentId: 'source', restoreBackupId: snapshotId,
+            capture, destination });
+        expect(resolution).toMatchObject({ kind: 'resolved', capture: { source, sourceFormat: 'mongoArchive', destination } });
+        if (resolution.kind !== 'resolved') throw new Error('Expected the exact MongoDB capture');
+        // Cross-environment copy is refused for mongo-v1.
+        expect(owners.resolveDeploymentRestoreCaptureV1({ environmentId: 'other', restoreBackupId: snapshotId,
+            capture, destination: { ...destination, environmentId: 'other' },
+            copy: { source: { environmentId: 'source', service: 'db', adapter: 'mongo-v1', database: 'app' },
+                destination: { environmentId: 'other', service: 'db', adapter: 'mongo-v1', database: 'app' } } }))
+            .toEqual({ kind: 'refused', code: 'unsupported_action' });
+
+        const native = boundary({ source });
+        const observedRequests: DeploymentRestoreNativeRequestV1[] = [];
+        const input = { ...resolution.capture, operationId: 'prepare-mongo', access, signal: new AbortController().signal,
+            async execute(request: DeploymentRestoreNativeRequestV1) {
+                if (request.kind === 'restic') return native.execute(request);
+                observedRequests.push(request);
+                if (request.kind === 'health') return { kind: 'health' as const, status: 'healthy' as const };
+                if (request.kind === 'mongoRestore') return { ...complete(), producer: { exitCode: 0, bytes: 123, checksumSha256: checksum } };
+                return complete();
+            },
+        };
+        const prepare = await owners.prepareDeploymentRestoreV1(input);
+        expect(observedRequests).toEqual([]);
+        expect(DeploymentRestorePreparationV1Schema.parse({ prepared: { ...prepare, repository: capture.repository }, configuration }))
+            .toMatchObject({ prepared: { source, sourceFormat: 'mongoArchive', destination } });
+        await expect(owners.confirmDeploymentRestoreV1({ ...input, prepare, runProtectedStage: effect => effect() }))
+            .resolves.toMatchObject({ kind: 'restored', verified: true, nextAction: 'none', destination });
+        expect(observedRequests).toEqual([
+            { kind: 'writers', operation: 'stop', services: ['api'] },
+            expect.objectContaining({ kind: 'mongoRestore', destination,
+                producer: expect.objectContaining({ argv: expect.arrayContaining(['dump', snapshotId, '/db.archive.gz']) }) }),
+            { kind: 'writers', operation: 'start', services: ['api'] },
+            { kind: 'health', service: 'db' },
+        ]);
+    });
+
+    it('requires safety backup when hasMeaningfulData is true and reports checksum mismatch as recoveryRequired', async () => {
+        const native = boundary({ source });
+        await expect(owners.prepareDeploymentRestoreV1({
+            source, sourceFormat: 'mongoArchive', destination: { ...destination, hasMeaningfulData: true },
+            operationId: 'prepare-mongo-meaningful', access, signal: new AbortController().signal, execute: native.execute,
+        })).rejects.toMatchObject({ code: 'backup_required' });
+
+        const input = { source, sourceFormat: 'mongoArchive' as const, destination, operationId: 'prepare-mongo-mismatch',
+            access, signal: new AbortController().signal,
+            async execute(request: DeploymentRestoreNativeRequestV1) {
+                if (request.kind === 'restic') return native.execute(request);
+                if (request.kind === 'mongoRestore') return { ...complete(), producer: { exitCode: 0, bytes: 123, checksumSha256: '0'.repeat(64) } };
+                return complete();
+            },
+        };
+        const prepare = await owners.prepareDeploymentRestoreV1(input);
+        await expect(owners.confirmDeploymentRestoreV1({ ...input, prepare, runProtectedStage: effect => effect() }))
+            .resolves.toMatchObject({ kind: 'recoveryRequired', verified: false, code: 'backup_integrity_failed', nextAction: 'checkServiceHealth' });
+    });
+});
+
 it.each([false, true])('records sqlite source validation within safety (fails=%s)', async fails => {
     const native = boundary();
     const input: DeploymentRestorePrepareInputV1 = {

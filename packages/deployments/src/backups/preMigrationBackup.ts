@@ -51,7 +51,7 @@ export function resolveDeploymentRestoreCaptureV1(input: Readonly<{
                 service: destination.service, adapter: destination.adapter, database: destination.database } };
     if (!backup || backup.source.snapshot.snapshotId !== input.restoreBackupId) return { kind: 'refused', code: 'backup_required' };
     const { source, target, configuration } = backup;
-    if (target.adapter === 'mysql-v1' && copy) return { kind: 'refused', code: 'unsupported_action' };
+    if ((target.adapter === 'mysql-v1' || target.adapter === 'mongo-v1') && copy) return { kind: 'refused', code: 'unsupported_action' };
     if (source.environmentId !== sourceEnvironmentId || configuration.ownership.environmentId !== sourceEnvironmentId
         || !('manifest' in input) && configuration.configRevision !== source.configRevision
         || !sameTarget({ environmentId: sourceEnvironmentId, ...target }, copy?.source ?? destination)) {

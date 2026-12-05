@@ -11,7 +11,7 @@ export { DeploymentRestoreStepV1Schema, deploymentRestoreStepProgressV1, readDep
 
 import { DeploymentBackupManifestV1Schema, DeploymentBackupConfigurationV1Schema,
     DeploymentPreMigrationBackupV1Schema, DeploymentSqliteBackupV1Schema, DeploymentMysqlBackupV1Schema,
-    DeploymentMysqlBackupMetadataV1Schema, DeploymentBackupRestoreCaptureV1Schema,
+    DeploymentMongoBackupV1Schema, DeploymentMysqlBackupMetadataV1Schema, DeploymentBackupRestoreCaptureV1Schema,
     DeploymentBackupNativeFailureV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 export { DeploymentBackupSourceV1Schema, DeploymentBackupRetentionV1Schema, DeploymentBackupSnapshotV1Schema,
     DeploymentBackupNativeFailureV1Schema, type DeploymentBackupNativeFailureV1,
@@ -21,6 +21,7 @@ export { DeploymentBackupSourceV1Schema, DeploymentBackupRetentionV1Schema, Depl
     DeploymentPreMigrationBackupV1Schema, type DeploymentPreMigrationBackupV1,
     DeploymentSqliteBackupV1Schema, type DeploymentSqliteBackupV1,
     DeploymentMysqlBackupV1Schema, type DeploymentMysqlBackupV1, DeploymentMysqlBackupMetadataV1Schema, type DeploymentMysqlBackupMetadataV1,
+    DeploymentMongoBackupV1Schema, type DeploymentMongoBackupV1,
     DeploymentBackupRestoreCaptureV1Schema, type DeploymentBackupRestoreCaptureV1,
     DeploymentBackupManifestV1Schema, type DeploymentBackupTestResultV1, type DeploymentBackupSourceV1, type DeploymentBackupRetentionV1,
     type DeploymentBackupSnapshotV1, type DeploymentBackupManifestV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
@@ -62,6 +63,9 @@ const restoreDestination = lazyZodSchema(() => z.union([z.strictObject({ ...Depl
 }), z.strictObject({ ...DeploymentSqliteBackupV1Schema.shape.target.shape,
     environmentId: DeploymentBackupManifestV1Schema.shape.environmentId, revision: DeploymentBackupManifestV1Schema.shape.configRevision,
     stagingVolume: z.string(), hasMeaningfulData: z.boolean(), writerServices: z.array(z.string()),
+}), z.strictObject({ ...DeploymentMongoBackupV1Schema.shape.target.shape,
+    environmentId: DeploymentBackupManifestV1Schema.shape.environmentId, revision: DeploymentBackupManifestV1Schema.shape.configRevision,
+    hasMeaningfulData: z.boolean(), writerServices: z.array(z.string()),
 })]));
 export const DeploymentRestoreUploadFormatV1Schema = lazyZodSchema(() => z.enum(['postgresCustom', 'postgresSql', 'sqlite', 'volumeTar']));
 export type DeploymentRestoreUploadFormatV1 = z.infer<typeof DeploymentRestoreUploadFormatV1Schema>;
@@ -77,7 +81,7 @@ const restorePreparedFields = {
 };
 export const DeploymentRestorePreparationV1Schema = lazyZodSchema(() => z.union([
     z.strictObject({ prepared: z.strictObject({ ...restorePreparedFields,
-        source: DeploymentBackupManifestV1Schema, sourceFormat: z.enum(['postgresCustom', 'volume', 'sqlite']),
+        source: DeploymentBackupManifestV1Schema, sourceFormat: z.enum(['postgresCustom', 'volume', 'sqlite', 'mongoArchive']),
         repository: DeploymentPreMigrationBackupV1Schema.shape.repository,
     }), configuration: DeploymentBackupConfigurationV1Schema }),
     z.strictObject({ prepared: z.strictObject({ ...restorePreparedFields,

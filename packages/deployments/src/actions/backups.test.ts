@@ -90,6 +90,23 @@ describe('backup Action parent', () => {
     expect(verified).toMatchObject({ kind: 'verified', manifests: [{ mysql, producerChecksumSha256: checksum }],
       restoreCaptures: [{ sourceFormat: 'mysqlSql', target: input.restoreTargets[0], source: verified.manifests[0] }] });
   });
+  it('retains the exact mongo-v1 capture with archive.gz filename and refuses a missing target', async () => {
+    const native = nativeBoundary({ filename: 'db.archive.gz' });
+    const input = {
+      environmentId, configuration: DeploymentBackupConfigurationV1Schema.parse(configuration),
+      data: [{ engine: 'mongo' as const, service: 'db', logicalBackup: { adapter: 'mongo-v1' as const, database: 'MONGO_DATABASE' } }],
+      access, signal: new AbortController().signal, execute: native.execute,
+    };
+    await expect(owners.runDeploymentBackupV1(input))
+      .rejects.toMatchObject({ code: 'backup_integrity_failed', step: 'producer' });
+    const restoreTargets = [{ adapter: 'mongo-v1' as const, service: 'db', database: 'app' }];
+    const verified = await owners.runDeploymentBackupV1({ ...input, restoreTargets });
+    expect(verified).toMatchObject({ kind: 'verified',
+      manifests: [{ kind: 'dump', producerChecksumSha256: checksum, snapshot: { paths: ['/db.archive.gz'] } }],
+      restoreCaptures: [{ sourceFormat: 'mongoArchive', target: restoreTargets[0], source: verified.manifests[0] }] });
+    expect(native.requests.find(request => request.argv.includes('backup'))?.argv)
+      .toEqual(expect.arrayContaining(['--stdin', '--stdin-filename', 'db.archive.gz']));
+  });
   it('resolves each selected dump from its own service in a mixed PostgreSQL and SQLite template', async () => {
     const sqlite: CapturedData = { engine: 'sqlite', service: 'embedded', logicalBackup: { adapter: 'sqlite-v1', path: '/data/app.sqlite' } };
     const selected = DeploymentBackupConfigurationV1Schema.parse({ ...configuration, sources: [...configuration.sources,

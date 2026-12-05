@@ -145,9 +145,20 @@ export const DeploymentMysqlBackupV1Schema = lazyZodSchema(() => z.strictObject(
   repository: DeploymentPreMigrationBackupV1Schema.shape.repository,
 }));
 export type DeploymentMysqlBackupV1 = z.infer<typeof DeploymentMysqlBackupV1Schema>;
+/** A logical MongoDB gzip archive retains its declared service and database target. */
+export const DeploymentMongoBackupV1Schema = lazyZodSchema(() => z.strictObject({
+  source: z.strictObject({ ...DeploymentBackupManifestV1Schema.shape, kind: z.literal('dump'),
+    producerChecksumSha256: nativeDigest }),
+  sourceFormat: z.literal('mongoArchive'),
+  target: z.strictObject({ service: text, adapter: z.literal('mongo-v1'), database: text }),
+  configuration: DeploymentBackupConfigurationV1Schema,
+  repository: DeploymentPreMigrationBackupV1Schema.shape.repository,
+}));
+export type DeploymentMongoBackupV1 = z.infer<typeof DeploymentMongoBackupV1Schema>;
 /** A volume retains the same repository/configuration custody as a logical dump. */
 export const DeploymentBackupRestoreCaptureV1Schema = lazyZodSchema(() => z.union([
   DeploymentPreMigrationBackupV1Schema, DeploymentSqliteBackupV1Schema, DeploymentMysqlBackupV1Schema,
+  DeploymentMongoBackupV1Schema,
   z.strictObject({ source: DeploymentBackupManifestV1Schema, sourceFormat: z.literal('volume'),
     target: z.strictObject({ service: text, adapter: z.literal('volume-v1'), volume: text }),
     configuration: DeploymentBackupConfigurationV1Schema,

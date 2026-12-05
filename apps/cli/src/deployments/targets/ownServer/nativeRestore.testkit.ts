@@ -364,6 +364,22 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
         if (state.mode === 'missingTool' && argv[0] === 'pg_amcheck') process.exitCode = 127;
     } else if (argv[0] === 'pg_amcheck') {
         if (state.mode === 'failure' || state.mode === 'amcheckMissing') process.exitCode = 1;
+    } else if (argv[0] === 'sh' && argv[1] === '-c' && argv[3] === 'happier-mongo-client') {
+        const program = argv[4];
+        if (program === 'mongodump') {
+            event({kind:'mongo',operation:'dump',argv:argv.slice(4)});
+            process.stdout.write(Buffer.from(state.archive,'base64'));
+        } else if (program === 'mongorestore') {
+            let bytes = 0;
+            process.stdin.on('data', data => { bytes += data.length; });
+            process.stdin.on('end', () => {
+                state.importedBytes = bytes; save();
+                event({kind:'mongo',operation:'restore',argv:argv.slice(4),bytes});
+                process.exit(0);
+            });
+        } else {
+            process.exitCode = 1;
+        }
     } else if (argv[0] === 'pg_dump') {
         process.stdout.write(Buffer.from(state.archive,'base64'));
         if (state.mode === 'dumpFailure') {

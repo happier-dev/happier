@@ -45,7 +45,7 @@ describe('native restore adapter', () => {
             { signal: new AbortController().signal }, async () => { throw failure; })).rejects.toBe(failure);
     });
 
-    it.each(['success', 'amcheckMissing', 'failure', 'cancel', 'missingTool', 'healthFailure', 'cancelPublication', 'safety', 'copySafety', 'copySafetyFailure', 'receiptCapture', 'publicRestore', 'publicRestoreMissing', 'publicRestoreUnknown', 'publicRestoreFailure', 'dumpFailure', 'repositoryOnly', 'volumeBackup', 'volumeBackupFailure', 'volumeRestore', 'volumeRestoreStopped', 'volumeRestoreFailure', 'volumeUpload', 'volumeUploadStaleMount', 'volumeRender', 'sqlUploadUnsafe', 'sqlUploadBinary', 'sqlUploadCustom', 'sqlUploadCustomChunks', 'sqliteBackup'] as const)(
+    it.each(['success', 'amcheckMissing', 'failure', 'cancel', 'missingTool', 'healthFailure', 'cancelPublication', 'safety', 'copySafety', 'copySafetyFailure', 'receiptCapture', 'publicRestore', 'publicRestoreMissing', 'publicRestoreUnknown', 'publicRestoreFailure', 'dumpFailure', 'repositoryOnly', 'volumeBackup', 'volumeBackupFailure', 'volumeRestore', 'volumeRestoreStopped', 'volumeRestoreFailure', 'volumeUpload', 'volumeUploadStaleMount', 'volumeRender', 'sqlUploadUnsafe', 'sqlUploadBinary', 'sqlUploadCustom', 'sqlUploadCustomChunks', 'sqliteBackup', 'mongoBackupRestore'] as const)(
         'settles the real restore and releases its one backup preparation: %s', async mode => {
             await withFiniteComposeFixture(async ({ project, docker, source, root, exec, io }) => {
                 await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
@@ -139,8 +139,10 @@ describe('native restore adapter', () => {
                         const input = { project, render, activation, context, io, ...environment, readAccess, runtimeImage,
                             retainSource: () => source.commit(),
                             readDatabaseUsername: createOwnServerDatabaseUsernameReaderForHost({
-                                data: [{ engine: 'postgres', service: 'worker', logicalBackup: {
-                                    adapter: 'postgres-v1', ...(mode === 'success' ? {} : { username: usernameBinding.name }) } }], preparation: {
+                                data: [mode === 'mongoBackupRestore'
+                                    ? { engine: 'mongo', service: 'worker', logicalBackup: { adapter: 'mongo-v1', database: 'MONGO_DATABASE' } }
+                                    : { engine: 'postgres', service: 'worker', logicalBackup: {
+                                        adapter: 'postgres-v1', ...(mode === 'success' ? {} : { username: usernameBinding.name }) } }], preparation: {
                                     environmentId: source.environmentId, machineId: source.machineId, installationId: source.installationId,
                                     installationPrivateSeed: seed, bindings: [usernameBinding],
                                     grants: [usernameGrant], assertCurrent: source.assertCurrent } }),
@@ -204,6 +206,40 @@ describe('native restore adapter', () => {
                             const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
                             expect(events.some(row => row.kind === 'sqlite' && row.operation === 'vacuum')).toBe(true);
                             expect(events.some(row => row.kind === 'nativeControl' && row.operation === 'stop')).toBe(false);
+                            return;
+                        }
+                        if (mode === 'mongoBackupRestore') {
+                            const configuration: DeploymentBackupConfigurationV1 = { configRevision: 1,
+                                destinationRef: { pluginId: 'example.storage', localId: 's3' }, occurrenceId: 'storage', config: { bucket: 'backup' },
+                                credentialBindings: roles.map(role => ({ purpose: 'backupDestination', configKey: 'destination', role })),
+                                sources: [{ kind: 'dump', sourceId: 'database', service: 'worker', consistency: 'logical' }],
+                                ownership: { environmentId: source.environmentId, prefix: source.environmentId }, retention: { kind: 'keepEverything' } };
+                            const backup = await adapter.withOwnServerNativeBackup(input,
+                                [{ environmentId: source.environmentId, service: 'worker', adapter: 'mongo-v1', database: 'app' }],
+                                native => runDeploymentBackupV1({ environmentId: source.environmentId, configuration,
+                                    data: [{ engine: 'mongo', service: 'worker', logicalBackup: { adapter: 'mongo-v1', database: 'MONGO_DATABASE' } }],
+                                    restoreTargets: [{ adapter: 'mongo-v1', service: 'worker', database: 'app' }],
+                                    access: native.access, signal: native.signal, execute: native.executeBackup }));
+                            expect(backup).toMatchObject({ kind: 'verified',
+                                manifests: [{ kind: 'dump', snapshot: { paths: ['/worker.archive.gz'] }, producerChecksumSha256: expect.any(String) }],
+                                restoreCaptures: [{ sourceFormat: 'mongoArchive', target: { adapter: 'mongo-v1', service: 'worker', database: 'app' } }] });
+                            const capture = backup.restoreCaptures![0]!;
+                            const mongoDestination = { environmentId: source.environmentId, revision: 1, adapter: 'mongo-v1' as const,
+                                service: 'worker', database: 'app', hasMeaningfulData: false, writerServices: [] };
+                            const prepareEnv = prepareEnvironment();
+                            const prepared = await adapter.prepareOwnServerNativeRestore({ ...input, ...prepareEnv }, {
+                                operationId: 'mongo-restore-prepare', source: capture.source, sourceFormat: 'mongoArchive',
+                                destination: mongoDestination });
+                            expect(prepared).toMatchObject({ kind: 'prepared', sourceFormat: 'mongoArchive', destination: mongoDestination });
+                            const confirmEnv = prepareEnvironment();
+                            const restored = await adapter.confirmOwnServerNativeRestore({ ...input, ...confirmEnv }, {
+                                prepare: prepared, source: capture.source, sourceFormat: 'mongoArchive', destination: mongoDestination });
+                            expect(restored).toMatchObject({ kind: 'restored', verified: true, nextAction: 'none', destination: mongoDestination });
+                            const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+                            expect(events).toContainEqual(expect.objectContaining({ kind: 'mongo', operation: 'dump',
+                                argv: ['mongodump', '--archive', '--gzip', '--db=app'] }));
+                            expect(events).toContainEqual(expect.objectContaining({ kind: 'mongo', operation: 'restore',
+                                argv: ['mongorestore', '--archive', '--gzip', '--drop', '--nsInclude=app.*'], bytes: archive.length }));
                             return;
                         }
                         if (mode === 'sqlUploadUnsafe' || mode === 'sqlUploadBinary' || mode === 'sqlUploadCustom' || mode === 'sqlUploadCustomChunks') {
@@ -676,14 +712,14 @@ describe('native restore adapter', () => {
                     return;
                 }
                 const events = (await readFile(boundary.eventsFile, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
-                if (mode !== 'repositoryOnly') {
+                if (mode !== 'repositoryOnly' && mode !== 'mongoBackupRestore') {
                     const commands = events.filter(row => row.kind === 'postgres');
                     for (const command of commands) {
                         if (command.argv.includes('--version') || command.argv.includes('--username=restore-stage') || mode === 'success') expect(command.argv).not.toContain(`--username=${username}`);
                         else expect(command.argv).toContain(`--username=${username}`);
                     }
                 }
-                if (mode === 'sqliteBackup' || mode === 'volumeBackup' || mode === 'volumeBackupFailure' || mode === 'volumeRestore' || mode === 'volumeRestoreStopped' || mode === 'volumeRestoreFailure') {
+                if (mode === 'sqliteBackup' || mode === 'mongoBackupRestore' || mode === 'volumeBackup' || mode === 'volumeBackupFailure' || mode === 'volumeRestore' || mode === 'volumeRestoreStopped' || mode === 'volumeRestoreFailure') {
                     expect(await docker.readOperationContainerIds()).toEqual([]);
                     expect(events.some(row => row.kind === 'imported')).toBe(false);
                     return;

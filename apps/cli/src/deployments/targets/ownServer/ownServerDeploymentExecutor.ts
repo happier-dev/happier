@@ -100,6 +100,7 @@ type NonMysqlRestorePreparation = Omit<ProjectedRestorePreparation, 'destination
 
 type SameEnvironmentRestoreTarget =
     | Readonly<{ adapter: 'postgres-v1'; service: string; database: string }>
+    | Readonly<{ adapter: 'mongo-v1'; service: string; database: string }>
     | Readonly<{ adapter: 'sqlite-v1'; service: string; path: string }>
     | Readonly<{ adapter: 'volume-v1'; service: string; volume: string }>;
 
@@ -107,7 +108,7 @@ function matchesSameEnvironmentRestoreDestination(
     selected: NonNullable<OwnServerRestoreRequestForHost['input']['destination']>,
     target: SameEnvironmentRestoreTarget,
 ): boolean {
-    if (target.adapter === 'postgres-v1') {
+    if (target.adapter === 'postgres-v1' || target.adapter === 'mongo-v1') {
         return selected.kind === 'database' && selected.service === target.service && selected.database === target.database;
     }
     if (target.adapter === 'sqlite-v1') {
@@ -810,7 +811,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 const target = selected && ('kind' in selected ? selected.kind === 'database'
                     ? resolveOwnServerDatabaseRestoreTargetForHost(snapshot.environment.content.template?.data, selected)
                     : selected.kind === 'volume' ? { service: selected.service, volume: selected.volume, adapter: 'volume-v1' as const } : undefined
-                    : selected.adapter === 'mysql-v1' ? undefined : selected);
+                    : selected.adapter === 'mysql-v1' || selected.adapter === 'mongo-v1' ? undefined : selected);
                 if (!target) refuse('unsupported_action');
                 const observation = { operationId: input.mode === 'prepare' ? operationId : retained!.prepared.operationId,
                     environmentId: input.environmentId, revision: snapshot.environment.environment.revision };

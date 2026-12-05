@@ -32,8 +32,12 @@ export type DeploymentRestoreSqliteDestinationV1 = Readonly<{
     environmentId: string; revision: number; service: string; adapter: 'sqlite-v1'; path: string;
     stagingVolume: string; hasMeaningfulData: boolean; writerServices: readonly string[];
 }>;
+export type DeploymentRestoreMongoDestinationV1 = Readonly<{
+    environmentId: string; revision: number; service: string; adapter: 'mongo-v1'; database: string;
+    hasMeaningfulData: boolean; writerServices: readonly string[];
+}>;
 export type DeploymentRestoreDestinationV1 = DeploymentRestoreDatabaseDestinationV1 | DeploymentRestoreVolumeDestinationV1
-    | DeploymentRestoreSqliteDestinationV1 | DeploymentRestoreMysqlDestinationV1;
+    | DeploymentRestoreSqliteDestinationV1 | DeploymentRestoreMysqlDestinationV1 | DeploymentRestoreMongoDestinationV1;
 /** These requests describe native IO, not lifecycle callbacks. P30 owns process,
  * stream checksum/EOF, cancellation and settlement; P41 owns exact service control,
  * supported engine integrity checks and service/app health. No adapter is supplied
@@ -59,6 +63,7 @@ export type DeploymentRestoreNativeRequestV1 =
     | Readonly<{ kind: 'mysqlFresh'; operation: 'restore'; destination: DeploymentRestoreMysqlDestinationV1; operationId: string;
         producer: ResticRequestV1; metadata: DeploymentMysqlBackupMetadataV1;
         expectedPayload: Readonly<{ checksumSha256: string; bytes: number }> }>
+    | Readonly<{ kind: 'mongoRestore'; destination: DeploymentRestoreMongoDestinationV1; producer: ResticRequestV1 }>
     | Readonly<{ kind: 'health'; service: string }>;
 export type DeploymentRestoreNativeResultV1 = Readonly<{ kind: 'outcome_unknown' }>
     | (Omit<Extract<DeploymentBackupNativeResultV1, { kind: 'completed' }>, 'producer'> & Readonly<{
@@ -70,7 +75,7 @@ type NativeExecute = (request: DeploymentRestoreNativeRequestV1) => Promise<Depl
 type RestoreCapture = Readonly<{
     source: DeploymentBackupManifestV1 | DeploymentRestoreUploadSourceV1; destination: DeploymentRestoreDestinationV1;
     /** Captured by the source/tool preflight; a dump manifest alone does not prove format. */
-    sourceFormat: 'volume' | 'mysqlSql' | DeploymentRestoreUploadFormatV1;
+    sourceFormat: 'volume' | 'mysqlSql' | 'mongoArchive' | DeploymentRestoreUploadFormatV1;
     access?: ResticAccessV1; signal: AbortSignal; execute: NativeExecute;
     /** The existing Action operation pushes these closed native step facts. */
     onStep?(step: DeploymentRestoreStepV1): void;
@@ -221,6 +226,12 @@ function sameDestination(left: DeploymentRestoreDestinationV1, right: Deployment
             && left.database === right.database && left.family === right.family
             && left.targetName === right.targetName && left.volumeName === right.volumeName;
     }
+    if (left.adapter === 'mongo-v1' || right.adapter === 'mongo-v1') {
+        return left.adapter === 'mongo-v1' && right.adapter === 'mongo-v1'
+            && left.environmentId === right.environmentId && left.revision === right.revision && left.service === right.service
+            && left.database === right.database && left.hasMeaningfulData === right.hasMeaningfulData
+            && sameMembers(left.writerServices, right.writerServices);
+    }
     if (left.adapter === 'sqlite-v1' || right.adapter === 'sqlite-v1') {
         return left.adapter === 'sqlite-v1' && right.adapter === 'sqlite-v1'
             && left.environmentId === right.environmentId && left.revision === right.revision && left.service === right.service
@@ -265,6 +276,11 @@ export async function prepareDeploymentRestoreV1(input: DeploymentRestorePrepare
         if (destination.adapter === 'mysql-v1') {
             if (input.sourceFormat !== 'mysqlSql' || input.source.kind !== 'dump'
                 || input.source.mysql?.family !== destination.family) refuse('unsupported_action');
+        } else if (destination.adapter === 'mongo-v1') {
+            if (input.sourceFormat !== 'mongoArchive' || input.source.kind !== 'dump'
+                || !input.source.producerChecksumSha256) refuse('unsupported_action');
+            if (destination.hasMeaningfulData && (!input.safetyBackup || input.safetyBackup.environmentId !== destination.environmentId
+                || !input.safetyBackup.configuration.sources.some(source => source.kind === 'dump' && source.service === destination.service))) refuse('backup_required');
         } else if (destination.adapter === 'sqlite-v1') {
             if (input.sourceFormat !== 'sqlite' || input.source.kind !== 'upload' && input.source.kind !== 'dump') refuse('unsupported_action');
             if (destination.hasMeaningfulData && (!input.safetyBackup || input.safetyBackup.environmentId !== destination.environmentId
@@ -350,6 +366,55 @@ export async function confirmDeploymentRestoreV1(input: DeploymentRestoreConfirm
         } catch (error) {
             return result('notActivated', 'retryFreshDatabaseRestore', codeOf(error), error);
         }
+    }
+    if (destination.adapter === 'mongo-v1') {
+        const { source, access } = input;
+        if (!access || source.kind !== 'dump' || !source.producerChecksumSha256) return refuse('backup_required');
+        let restoreAttempted = false;
+        return input.runProtectedStage(async () => {
+            let writersStopped = false;
+            const control = async (operation: 'stop' | 'start') => {
+                if (!destination.writerServices.length) { steps.record(operation, 'skipped'); return; }
+                if (operation === 'stop') writersStopped = true;
+                await steps.run(operation, async () => completed(await execute({ kind: 'writers', operation,
+                    services: destination.writerServices })));
+                if (operation === 'start') writersStopped = false;
+            };
+            const health = async () => {
+                const observed = await execute({ kind: 'health', service: destination.service });
+                if (observed.kind !== 'health' || observed.status === 'unknown') refuse('outcome_unknown');
+                if (observed.status !== 'healthy') refuse('restore_failed');
+            };
+            try {
+                const path = await verifySource(input);
+                await control('stop');
+                cancelled(input.signal);
+                restoreAttempted = true;
+                const producer = buildResticRequestV1({ access, environmentId: source.environmentId,
+                    command: { kind: 'dump', snapshotId: source.snapshot.snapshotId, path: path ?? refuse('backup_integrity_failed') } });
+                await steps.run('restore', async () => {
+                    const restored = completed(await execute({ kind: 'mongoRestore', destination, producer }));
+                    if (restored.producer?.exitCode !== 0
+                        || restored.producer.checksumSha256 !== source.producerChecksumSha256
+                        || restored.producer.bytes !== source.totalBytesProcessed) refuse('backup_integrity_failed');
+                });
+                await control('start');
+                await steps.run('health', health);
+                return result('restored', 'none');
+            } catch (error) {
+                steps.failRunning();
+                if (writersStopped && !input.signal.aborted) {
+                    try { await control('start'); }
+                    catch (restartError) {
+                        if (!restoreAttempted) return result('notActivated', 'checkServiceHealth', codeOf(error), error);
+                        return result('recoveryRequired', 'checkServiceHealth', codeOf(restartError), restartError);
+                    }
+                }
+                return restoreAttempted
+                    ? result('recoveryRequired', 'checkServiceHealth', codeOf(error), error)
+                    : result('notActivated', writersStopped ? 'checkServiceHealth' : 'none', codeOf(error), error);
+            }
+        });
     }
     if (destination.adapter === 'sqlite-v1') {
         let activationAttempted = false;

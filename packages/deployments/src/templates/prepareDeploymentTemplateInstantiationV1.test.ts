@@ -151,7 +151,8 @@ describe('stored template preparation', () => {
 
     it.each([{ itemId: 'mariadb', engine: 'mariadb', port: 3306, connectionVariable: 'MARIADB_URL',
         logicalBackup: { adapter: 'mysql-v1', database: 'MARIADB_APP_DATABASE' } },
-        { itemId: 'mongodb', engine: 'mongo', port: 27017, connectionVariable: 'DATABASE_URL', logicalBackup: undefined }])(
+        { itemId: 'mongodb', engine: 'mongo', port: 27017, connectionVariable: 'DATABASE_URL',
+        logicalBackup: { adapter: 'mongo-v1', database: 'MONGO_DATABASE' } }])(
         'prepares packaged $itemId beside an existing app with generated credentials and private connectivity', async ({ itemId, engine, port, connectionVariable, logicalBackup }) => {
             const raw: unknown = JSON.parse(await readFile(new URL('../../../plugins/deployment-templates/resources/registry/apps.json', import.meta.url), 'utf8'));
             if (!raw || typeof raw !== 'object' || !('apps' in raw) || !Array.isArray(raw.apps)) throw new Error('Expected packaged app catalog');

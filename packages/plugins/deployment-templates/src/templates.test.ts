@@ -16,6 +16,13 @@ describe('bundled data-service registry source', () => {
     const app = DeploymentTemplateV1Schema.parse(catalog.apps.find(entry => entry.itemId === itemId)?.app);
     expect(app.data?.logicalBackup).toEqual({ adapter: 'mysql-v1', database: app.data?.variables?.database });
   });
+  it('declares the scoped mongodb backup database', async () => {
+    const catalog = JSON.parse(await readFile(new URL('../resources/registry/apps.json', import.meta.url), 'utf8')) as {
+      apps: { itemId: string; app: unknown }[];
+    };
+    const app = DeploymentTemplateV1Schema.parse(catalog.apps.find(entry => entry.itemId === 'mongodb')?.app);
+    expect(app.data?.logicalBackup).toEqual({ adapter: 'mongo-v1', database: app.data?.variables?.database });
+  });
   it('gives fresh MySQL storage time to initialize without accepting socket-only readiness', async () => {
     const catalog = JSON.parse(await readFile(new URL('../resources/registry/apps.json', import.meta.url), 'utf8')) as {
       apps: { itemId: string; app: unknown }[];
@@ -88,5 +95,31 @@ describe('bundled data-service registry source', () => {
       id: 'data-services', format: 'happier-catalog', kinds: ['app'],
       packageContent: { path: 'resources/registry/apps.json' },
     }));
+  });
+  it.each(['pgweb', 'adminer'])('offers %s through the ordinary catalog without publishing a port', async itemId => {
+    const catalog = JSON.parse(await readFile(new URL('../resources/registry/apps.json', import.meta.url), 'utf8')) as {
+      apps: { itemId: string; app: unknown }[];
+    };
+    const selected = catalog.apps.find(entry => entry.itemId === itemId);
+    expect(selected, 'Private database consoles belong to the existing catalog').toBeDefined();
+    const app = DeploymentTemplateV1Schema.parse(selected?.app);
+    expect(app.compose.document).not.toMatch(/\n\s+ports:/u);
+    expect(app.domains).toEqual([]);
+    expect(Object.values(app.exports ?? {})).toEqual([
+      expect.objectContaining({ defaultExposure: 'privateNetwork', scheme: 'http' }),
+    ]);
+  });
+  it('declares PostgreSQL endpoint variables for ordinary private connection bindings', async () => {
+    const catalog = JSON.parse(await readFile(new URL('../resources/registry/apps.json', import.meta.url), 'utf8')) as {
+      apps: { itemId: string; app: unknown }[];
+    };
+    const app = DeploymentTemplateV1Schema.parse(catalog.apps.find(entry => entry.itemId === 'postgresql')?.app);
+    expect(app.data?.variables).toMatchObject({ host: expect.any(String), port: expect.any(String) });
+    const endpoints = Object.entries(app.data!.variables!).filter(([role]) => role === 'host' || role === 'port');
+    expect(endpoints.map(([role, key]) => ({ role, variable: app.variables.find(variable => variable.key === key) })))
+      .toEqual([
+        { role: 'host', variable: expect.objectContaining({ default: app.data!.service, secret: false, valueKind: 'string' }) },
+        { role: 'port', variable: expect.objectContaining({ default: String(app.data!.port), secret: false, valueKind: 'string' }) },
+      ]);
   });
 });
