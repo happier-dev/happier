@@ -79,8 +79,7 @@ function buildSettingDoc(params: Readonly<{
 }>): SettingsPageSearchDoc {
     const { ref } = params;
     const searchText = readSettingRowSearchText(ref);
-    const { title } = searchText;
-    const sectionTitle = ref.sectionTitle ?? (ref.sectionTitleKey ? String(t(ref.sectionTitleKey)) : null);
+    const { title, pathTokens: [sectionTitle] } = searchText;
     const path = sectionTitle && sectionTitle !== title && !params.pagePath.includes(sectionTitle)
         ? [...params.pagePath, sectionTitle]
         : [...params.pagePath];

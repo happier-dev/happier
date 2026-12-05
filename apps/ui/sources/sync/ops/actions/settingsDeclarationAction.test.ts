@@ -188,6 +188,28 @@ describe('personal list Settings approval defaults', () => {
         expect(owner.account().voice.audibleWaitingCue).toBe(false);
     });
 
+    it('discovers Account choices and device availability through the connected Settings Actions', async () => {
+        const owner = createOwner();
+        const executor = throughActionExecutor(owner.action, () => owner.account().actionsSettingsV1);
+        const context = { surface: 'ui', authority: 'present_user', bypassApprovals: true } as const;
+        const discovery = await executor.execute('settings.list', { query: 'message timestamps' }, context);
+        if (!discovery.ok) throw new Error(JSON.stringify(discovery));
+        const listed = SettingsDeclarationActionOutputSchemasV1['settings.list'].parse(discovery.result);
+        const timestamp = listed.items.find(item => item.anchor === 'transcript.messageTimestamps');
+        const value = timestamp?.allowedValues?.find(choice => choice === 'always');
+        if (!timestamp || value === undefined) throw new Error('Expected the catalog to advertise Always visible');
+        expect(await executor.execute('settings.set', { anchor: timestamp.anchor, value }, context))
+            .toMatchObject({ ok: true, result: { value } });
+        expect(await executor.execute('settings.get', { anchor: timestamp.anchor }, context))
+            .toMatchObject({ ok: true, result: { value } });
+
+        const device = await executor.execute('settings.list', { pageId: 'transcript', query: 'density' }, context);
+        expect(device).toMatchObject({ ok: true, result: { items: expect.arrayContaining([
+            expect.objectContaining({ anchor: 'transcript.density', storageScope: 'local', readable: true, writable: true }),
+        ]) } });
+        expect(await executor.execute('settings.get', { anchor: 'transcript.density' }, context)).toMatchObject({ ok: true });
+    });
+
     it('lets an agent discover, add and remove reminder presets through safe Settings Actions', async () => {
         const owner = createOwner();
         const executor = throughActionExecutor(owner.action, () => owner.account().actionsSettingsV1);

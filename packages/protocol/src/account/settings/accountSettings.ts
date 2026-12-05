@@ -670,6 +670,7 @@ export function accountCatalogDefinition<TSchema extends z.core.$ZodType, TMutat
     schema: TSchema, defaultValue: z.input<TSchema>, options: AccountCatalogDefinitionOptions<TMutationSchema>,
 ) {
     const structuralBoundsOwner = options.structuralBoundsOwner ?? 'accountGeneric';
+    const mutationSchema = options.mutationSchema ?? schema;
     const storedSchema = createStoredReadSchema(schema);
     const prepared = lazyDefinition(() => {
         // Stored objects project known fields. New inputs use the strict schema;
@@ -696,7 +697,14 @@ export function accountCatalogDefinition<TSchema extends z.core.$ZodType, TMutat
         // missing input. Definitions may opt out of malformed-value recovery when their value is
         // authoritative state that must never be reinterpreted as the default.
         schema: lazyZodSchema(() => prepared.schema),
-        parseMutationValue: (value: unknown) => parseValue(options.mutationSchema ?? schema, value),
+        parseMutationValue: (value: unknown) => parseValue(mutationSchema, value),
+        resolveMutationChoices: () => {
+            const { def, values } = mutationSchema._zod;
+            const choices = def.type === 'boolean' ? [false, true] : def.type === 'enum' ? values : undefined;
+            return choices && [...choices].filter((value): value is string | number | boolean =>
+                (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean')
+                && parseValue(mutationSchema, value).success);
+        },
         parseStoredValue: (value: unknown) => parseValue(schema, value, true),
         get default() { return prepared.default; },
         resolveParsedDefault: () => prepared.default,

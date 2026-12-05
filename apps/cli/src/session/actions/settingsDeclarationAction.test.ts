@@ -1,13 +1,80 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCliSettingsDeclarationActionFixture as createCliSettingsDeclarationAction } from './settingsDeclarationAction.test-support';
-import { AccountSettingsV2UpdateRequestSchema, API_TOKEN_FULL_GRANT_V1, ExternalActionExecutionAuthorizationV1Schema,
+import { AccountSettingsV2UpdateRequestSchema, API_TOKEN_FULL_GRANT_V1, createActionExecutor, ExternalActionExecutionAuthorizationV1Schema,
     type AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
+import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
 afterEach(() => vi.restoreAllMocks());
 
 describe('headless settings conditional writes', () => {
+    it('sets an Account preference found by text through the headless Action executor', async () => {
+        let version = 1;
+        let content: AccountSettingsStoredContentEnvelope = { t: 'plain', v: { favoriteMachines: ['neighbor'] } };
+        vi.spyOn(axios, 'get').mockImplementation(async url => {
+            if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content, version } };
+            throw new Error(`Unexpected HTTP read: ${url}`);
+        });
+        vi.spyOn(axios, 'post').mockImplementation(async (url, raw) => {
+            if (!url.endsWith('/v2/account/settings')) throw new Error(`Unexpected HTTP write: ${url}`);
+            const request = AccountSettingsV2UpdateRequestSchema.parse(raw);
+            expect(request.expectedVersion).toBe(version);
+            if (!request.content) throw new Error('Expected stored Account settings');
+            content = request.content;
+            return { status: 200, data: { success: true, version: ++version } };
+        });
+        const token = `test.${Buffer.from(JSON.stringify({ sub: 'settings-discovery-test' })).toString('base64url')}.test`;
+        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), settingsDeclarationAction:
+            createCliSettingsDeclarationAction({ credentials: { token, encryption: null }, serverId: 'discovery-home', serverHttpBaseUrl: 'https://discovery-home.example.test' }),
+        });
+        const context = { surface: 'cli', authority: 'present_user', bypassApprovals: true } as const;
+        const discovery = await executor.execute('settings.list', { query: 'message timestamps' }, context);
+        if (!discovery.ok) throw new Error(JSON.stringify(discovery));
+        const listed = SettingsDeclarationActionOutputSchemasV1['settings.list'].parse(discovery.result);
+        const row = listed.items.find(item => item.anchor === 'transcript.messageTimestamps');
+        const value = row?.allowedValues?.find(choice => choice === 'always');
+        if (!row || value === undefined) throw new Error('Expected the catalog to advertise the requested value');
+        const { anchor } = row;
+        expect(await executor.execute('settings.get', { anchor }, context)).toMatchObject({ ok: true, result: { anchor, value: 'hover_web_hidden_mobile' } });
+        expect(await executor.execute('settings.set', { anchor, value }, context)).toMatchObject({ ok: true, result: { anchor, value } });
+        expect(await executor.execute('settings.get', { anchor }, context)).toMatchObject({ ok: true, result: { anchor, value } });
+        expect(await executor.execute('settings.set', { anchor, value: 'invented-mode' }, context))
+            .toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
+        expect(content).toEqual({ t: 'plain', v: { favoriteMachines: ['neighbor'], transcriptMessageTimestampDisplayMode: value } });
+    });
+
+    it('finds Account preferences and exposes the operands accepted by their writers', async () => {
+        const action = createCliSettingsDeclarationAction({});
+        const context = { surface: 'cli' } as const;
+        for (const [query, anchor, option] of [
+            ['message timestamps', 'transcript.messageTimestamps', 'always'],
+            ['tab bar size', 'appearance.tabBarSize', 'compact'],
+            ['cycle history across all sessions', 'session.composer.historyScope', 'global'],
+        ] as const) {
+            const result = await action({ actionId: 'settings.list', input: { query }, context });
+            expect(result).toMatchObject({ items: expect.arrayContaining([
+                expect.objectContaining({ anchor, readable: true, writable: true, allowedValues: expect.arrayContaining([option]) }),
+            ]) });
+        }
+    });
+
+    it('keeps device settings discoverable while reporting that headless access needs a client', async () => {
+        const action = createCliSettingsDeclarationAction({});
+        const anchor = 'transcript.density';
+        const context = { surface: 'cli' } as const;
+        const result = await action({ actionId: 'settings.list', input: { pageId: 'transcript' }, context });
+        const row = SettingsDeclarationActionOutputSchemasV1['settings.list'].parse(result).items.find(item => item.anchor === anchor);
+        expect(row).toMatchObject({ storageScope: 'local', readable: false, writable: false, unavailableReason: 'client_unavailable' });
+        expect(await action({ actionId: 'settings.get', input: { anchor }, context }))
+            .toMatchObject({ ok: false, details: { reason: 'client_unavailable' } });
+        const machineView = await action({ actionId: 'settings.list', input: { pageId: 'machines', query: 'whole-disk view' }, context });
+        expect(machineView).toMatchObject({ items: expect.arrayContaining([expect.objectContaining({
+            anchor: 'machines.storage.view', title: 'Whole-disk view for this machine', unavailableReason: 'client_unavailable',
+        })]) });
+    });
+
     it('delivers every full declaration through byte-budgeted discovery without changing unbudgeted discovery', async () => {
         const action = createCliSettingsDeclarationAction({});
         const complete = SettingsDeclarationActionOutputSchemasV1['settings.list'].parse(

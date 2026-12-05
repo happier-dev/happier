@@ -24592,7 +24592,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `settings.list`
 
-**List settings** — In the app, find a preference by its displayed title, keywords or description. Use query for a short label, for example &#123;"query":"waiting sound"&#125; for the Voice waiting cue. Optionally narrow by pageId. Use the returned anchor with settings.get or settings.set.
+**List settings** — Find a preference by its displayed title, keywords or description in the app or headlessly. Use query for a short label, for example &#123;"query":"waiting sound"&#125; for the Voice waiting cue. Optionally narrow by pageId. Use the returned anchor with settings.get or settings.set and check its access and allowed values.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -24603,7 +24603,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `pageId` (text): Settings page — Optional exact page id from settings discovery, not a display name. Omit to list all settings and discover their page ids, displayed titles, anchors and allowed values. Built-in page ids: keyboard, appearance, session, settings, sourceControl, desktop, coordination, deployments, connectedServices, machines, externalSessions, account, permissions, providers, agents, transcript, actions, usage, homeAdministration, teams, accountSecurity, apiTokens, embeds, machinesAdd, machinesThisComputer, remoteHosts, pets, features, language, subAgent, profiles, mcp, skills, plugins, memory, search, prompts, handoff, toolRendering, servers, serversAdd, systemStatus, notifications, notificationsPush, diagnosis, attachments, connectedServicesAgentSignIn, voiceDictation, voiceConversations, voicePrivacy, voiceAdvanced
-- `query` (text): Search settings — Search the app catalog by displayed title, keywords or description. For example, search Waiting sound for the Voice waiting cue.
+- `query` (text): Search settings — Search settings by displayed title, keywords or description. For example, search Waiting sound for the Voice waiting cue.
 - `maxBytes` (number): Result byte budget — Optional UTF-8 JSON result budget supplied by the delivery caller. Full declarations are paged, never truncated. Omit for the complete catalog.
 - `cursor` (number): Discovery continuation — Continue with nextCursor from the previous result, keeping the same pageId, query and byte budget. total counts all matching declarations; absent nextCursor means discovery is complete.
 

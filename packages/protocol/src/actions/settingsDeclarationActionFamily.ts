@@ -88,7 +88,7 @@ export const SettingsDeclarationDescriptorV1Schema = lazyZodSchema(() => z.stric
   targetRequired: z.optional(z.boolean()),
   allowedValues: z.optional(z.array(SettingsDeclarationScalarChoiceV1Schema)),
   operation: z.optional(z.strictObject({ actionId: z.literal('settings.invoke'), requiresHumanInteraction: z.boolean(), requiresApproval: z.optional(z.boolean()) })),
-  unavailableReason: z.optional(z.enum(['not_bound', 'sensitive', 'read_only', 'unsupported_host', 'feature_disabled'])),
+  unavailableReason: z.optional(z.enum(['not_bound', 'sensitive', 'read_only', 'unsupported_host', 'feature_disabled', 'client_unavailable'])),
 }));
 const ValueResultSchema = lazyZodSchema(() => z.strictObject({ anchor: AnchorSchema, value: SettingsDeclarationValueV1Schema }));
 const UnsetResultSchema = lazyZodSchema(() => z.strictObject({ anchor: AnchorSchema, unset: z.literal(true) }));

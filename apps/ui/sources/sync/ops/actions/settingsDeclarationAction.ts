@@ -8,7 +8,8 @@ import { executeSessionApprovalConsentPolicyV1 } from '@happier-dev/protocol/act
 import type { ApprovalProfileArtifactChangeV1, executeApprovalProfileArtifactChangeV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { SettingsDeclarationActionInputSchemasV1, SettingsDeclarationActionOutputSchemasV1, SettingsDeclarationValueV1Schema, SettingsDeclarationMutationReversalV1Schema, SettingsDeclarationCapturedMutationV1Schema, type SettingsDeclarationActionIdV1, type SettingsDeclarationDescriptorV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
-import { projectSettingsDeclarationDiscoveryV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarationDiscovery';
+import { projectSettingsDeclarationDescriptorV1, projectSettingsDeclarationDiscoveryV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarationDiscovery';
+import { readSettingsCatalogSearchText } from '@happier-dev/protocol/actions/settings/settingsCatalogSearch';
 import { AccountSettingMutationV1Schema, applyAccountSettingMutationV1 } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
 import { captureSettingMutationV1, restoreSettingMutationV1 } from '@happier-dev/protocol/actions/settings/settingMutationReversal';
 import { ACCOUNT_SETTING_DEFINITIONS } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -21,10 +22,9 @@ import type { ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/a
 import { loadSettingsPagePresentation } from '@/components/settings/catalog/loadSettingsPagePresentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
 import { buildSettingHref, findSettingDeclaration, readBuiltInSettingUiRef, settingRendersOnHost, settingTargetKinds, SETTING_VALUE_UNAVAILABLE, type SettingRef, type SettingsHost, type SettingsMutationServices } from '@/components/settings/catalog/settingDeclarations';
-import { createSettingsCatalogSearch, readSettingRowSearchText } from '@/components/settings/catalog/runtime/settingsCatalogSearch';
+import { createSettingsCatalogSearch, readSettingRowLabel, readSettingRowSearchText } from '@/components/settings/catalog/runtime/settingsCatalogSearch';
 import type { SettingsPageGate } from '@/components/settings/catalog/types';
 import { resolveSettingsPageGateUnavailableReason } from '@/components/settings/catalog/settingsPageGateAvailability';
-import { t } from '@/text';
 import { settingsParse, type Settings, type SettingsWriteDelta } from '@/sync/domains/settings/settings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { clearVoiceAutoTargetMachineChoice } from '@/voice/persistence/voiceAutoTargetMachineSettings';
@@ -45,7 +45,7 @@ import { readMachinePreferenceSettingBinding } from '@happier-dev/protocol/actio
 import { MachineOfflineAlertSettingKeySchema, MachineOfflineAlertSettingChangeSchema,
     readMachineOfflineAlertSetting, buildMachineOfflineAlertSettingMutation } from '@happier-dev/protocol/actions/settings/machineOfflineAlertSetting';
 import { machineDirectConnectionStorage } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
-import { acceptsSettingsFallbackKeyV1, BUILT_IN_SETTINGS_DECLARATIONS_V1, readBuiltInSettingDeclarationV1, resolveBuiltInAccountSettingResetValueV1, resolveSettingsDeclarationOperationApprovalPolicyV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
+import { acceptsSettingsFallbackKeyV1, BUILT_IN_SETTINGS_DECLARATIONS_V1, readBuiltInSettingDeclarationV1, readSettingsDeclarationChoicesV1, resolveBuiltInAccountSettingResetValueV1, resolveSettingsDeclarationOperationApprovalPolicyV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { ProjectAtmosphereSchema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { normalizeProjectAtmosphere, readAtmospherePresentationSetting, editAtmospherePresentationSetting } from '@/components/atmosphere/atmosphereSettings';
@@ -138,6 +138,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
 }>) => Promise<SettingsDeclarationActionResult> {
     async function descriptor(pageId: string, ref: SettingRef, context?: ActionExecutorContext,
         readHome?: () => Promise<HomeSettingsDeclarationRead>): Promise<SettingsDeclarationDescriptorV1> {
+        const declaration = readBuiltInSettingDeclarationV1(ref.anchor);
         const sensitive = ref.sensitive === true || ref.storage?.access === 'sensitive';
         const homeBinding = ref.storage?.scope === 'home' && ref.storage.kind === 'homeSettings' ? ref.storage : null;
         const homeRead = homeBinding && !sensitive && readHome ? await readHome() : null;
@@ -158,7 +159,7 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             : pageUnavailableReason ? pageUnavailableReason
             : ref.featureId && !await owner.isFeatureEnabled(ref.featureId) ? 'feature_disabled'
             : ref.contribution && owner.canUseRuntimeContributions?.() !== true ? 'not_bound'
-            : readBuiltInSettingDeclarationV1(ref.anchor)?.storage?.prerequisite === 'ui_account_encryption_requirement'
+            : declaration?.storage?.prerequisite === 'ui_account_encryption_requirement'
                 && !owner.setClientEncryptionRequirement ? 'not_bound'
             : sensitive ? 'sensitive'
             : !ref.storage ? 'not_bound'
@@ -173,24 +174,18 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             : 'kind' in ref.storage && ref.storage.kind === 'automationSettings' && !owner.automationSettings ? 'not_bound'
             : ref.storage.access === 'read_only' ? 'read_only'
             : undefined;
-        const readable = unavailableReason === undefined || unavailableReason === 'read_only';
-        return {
-            anchor: ref.anchor,
-            pageId,
-            title: ref.title ?? String(t(ref.titleKey)),
-            ...(ref.description ? { description: ref.description } : ref.descriptionKey ? { description: String(t(ref.descriptionKey)) } : {}),
-            sensitive,
-            readable,
-            writable: unavailableReason === undefined,
-            ...(ref.storage?.scope === 'account' || ref.storage?.scope === 'local' ? { storageScope: ref.storage.scope } : {}),
-            ...(settingTargetKinds(ref.storage, ref.anchor).length ? { targetKinds: [...settingTargetKinds(ref.storage, ref.anchor)], targetRequired: ref.storage?.scope === 'team' || ref.storage?.scope === 'project' } : {}),
-            ...(readable && ref.storage?.allowedValues ? { allowedValues: [...ref.storage.allowedValues] } : {}),
-            ...(unavailableReason ? { unavailableReason } : {}),
-            ...(ref.operation && (!ref.contribution || owner.canUseRuntimeContributions?.() === true)
-                && (unavailableReason === undefined || unavailableReason === 'sensitive' || unavailableReason === 'not_bound' || unavailableReason === 'read_only')
-                ? { operation: { actionId: 'settings.invoke' as const, requiresHumanInteraction: ref.operation.requiresHumanInteraction,
-                    ...(ref.operation.kind === 'invoke' ? { requiresApproval: ref.operation.requiresApproval !== false } : {}) } } : {}),
-        };
+        const { title, subtitle: description } = readSettingRowLabel(ref);
+        const operation = ref.operation && (!ref.contribution || owner.canUseRuntimeContributions?.() === true)
+            && (unavailableReason === undefined || unavailableReason === 'sensitive' || unavailableReason === 'not_bound' || unavailableReason === 'read_only')
+            ? ref.operation : undefined;
+        return projectSettingsDeclarationDescriptorV1({
+            anchor: ref.anchor, pageId, title, description, sensitive, storage: ref.storage,
+            targetKinds: settingTargetKinds(ref.storage, ref.anchor),
+            allowedValues: ref.storage?.allowedValues ?? (declaration ? readSettingsDeclarationChoicesV1(declaration) : undefined),
+            readUnavailable: unavailableReason === 'read_only' ? undefined : unavailableReason,
+            writeUnavailable: unavailableReason === 'read_only' ? unavailableReason : undefined,
+            operation,
+        });
     }
 
     return async ({ actionId, input, context }) => {
@@ -271,56 +266,38 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
                 const ref = readBuiltInSettingUiRef(declaration.anchor);
                 return ref ? [{ pageId: declaration.pageId, ref }] : [];
             });
-            const refs = declarations
-                .filter(page => !parsed.pageId || page.pageId === parsed.pageId)
-                .flatMap(page => Object.values(page.settings).map(ref => ({ pageId: page.pageId, ref })))
-                .concat(portablePreferences);
-            const items: SettingsDeclarationDescriptorV1[] = [];
-            const connection = readBuiltInSettingDeclarationV1('machines.connection.direct');
-            if (connection && (!parsed.pageId || parsed.pageId === 'machines')) {
-                items.push({ anchor: connection.anchor, pageId: connection.pageId, title: connection.title,
-                    description: connection.description, readable: true, writable: true, sensitive: false,
-                    storageScope: 'account', allowedValues: [...machineDirectConnectionStorage.allowedValues] });
-            }
-            const machineHost = readBuiltInSettingDeclarationV1('machines.terminal.host');
-            if (machineHost && (!parsed.pageId || parsed.pageId === 'machines')) {
-                items.push({ anchor: machineHost.anchor, pageId: machineHost.pageId, title: machineHost.title,
-                    description: machineHost.description, readable: true, writable: true, sensitive: false,
-                    storageScope: 'account' });
-            }
-            const installablePolicy = readBuiltInSettingDeclarationV1('machines.installables.policy');
-            if (installablePolicy && (!parsed.pageId || parsed.pageId === 'machines')) {
-                items.push({ anchor: installablePolicy.anchor, pageId: installablePolicy.pageId, title: installablePolicy.title,
-                    description: installablePolicy.description, readable: true, writable: true, sensitive: false,
-                    storageScope: 'account' });
-            }
-            const storageView = readBuiltInSettingDeclarationV1('machines.storage.view');
-            if (storageView && (!parsed.pageId || parsed.pageId === 'machines')) {
-                items.push({ anchor: storageView.anchor, pageId: storageView.pageId, title: storageView.title,
-                    description: storageView.description, readable: true, writable: true, sensitive: false,
-                    storageScope: 'local' });
-            }
-            const administrationTarget = readBuiltInSettingDeclarationV1('machines.administrationTarget');
-            if (administrationTarget && (!parsed.pageId || parsed.pageId === 'machines')) {
-                items.push({ anchor: administrationTarget.anchor, pageId: administrationTarget.pageId, title: administrationTarget.title,
-                    description: administrationTarget.description, readable: Boolean(owner.accountScope), writable: Boolean(owner.accountScope),
-                    sensitive: false, storageScope: 'local', ...(!owner.accountScope ? { unavailableReason: 'not_bound' as const } : {}) });
-            }
+            const refs = [
+                ...declarations
+                    .filter(page => !parsed.pageId || page.pageId === parsed.pageId)
+                    .flatMap(page => Object.values(page.settings).map(ref => ({ pageId: page.pageId, ref }))),
+                ...portablePreferences,
+            ];
+            const dedicatedMachineBindings = parsed.pageId && parsed.pageId !== 'machines' ? [] : [
+                'machines.connection.direct', 'machines.terminal.host', 'machines.installables.policy',
+                'machines.storage.view', 'machines.administrationTarget',
+            ].flatMap(anchor => {
+                const declaration = readBuiltInSettingDeclarationV1(anchor);
+                return declaration ? [projectSettingsDeclarationDescriptorV1({
+                    ...declaration, allowedValues: readSettingsDeclarationChoicesV1(declaration),
+                    readUnavailable: anchor === 'machines.administrationTarget' && !owner.accountScope ? 'not_bound' : undefined,
+                })] : [];
+            });
+            const dedicatedAnchors = new Set(dedicatedMachineBindings.map(item => item.anchor));
             const matchedAnchors = query ? new Set(createSettingsCatalogSearch([
                 ...refs.map(({ ref }) => ({
-                    anchor: ref.anchor, ...readSettingRowSearchText(ref), pathTokens: [],
+                    anchor: ref.anchor, ...readSettingRowSearchText(ref),
                 })),
-                ...items.map(item => {
+                ...dedicatedMachineBindings.map(item => {
                     const ref = readBuiltInSettingUiRef(item.anchor);
-                    return { anchor: item.anchor, pathTokens: [], ...(ref ? readSettingRowSearchText(ref)
-                        : { title: item.title, subtitle: item.description ?? '', keywords: [] }) };
+                    return { anchor: item.anchor, ...(ref ? readSettingRowSearchText(ref)
+                        : readSettingsCatalogSearchText(item, () => undefined)) };
                 }),
             ])(query).map(match => match.item.anchor)) : null;
             const selected = await Promise.all(refs
-                .filter(({ ref }) => !matchedAnchors || matchedAnchors.has(ref.anchor))
+                .filter(({ ref }) => !dedicatedAnchors.has(ref.anchor) && (!matchedAnchors || matchedAnchors.has(ref.anchor)))
                 .map(({ pageId, ref }) => descriptor(pageId, ref, context, readHome)));
             return projectSettingsDeclarationDiscoveryV1(
-                selected.concat(matchedAnchors ? items.filter(item => matchedAnchors.has(item.anchor)) : items), parsed,
+                selected.concat(dedicatedMachineBindings.filter(item => !matchedAnchors || matchedAnchors.has(item.anchor))), parsed,
             );
         }
         const parsed = SettingsDeclarationActionInputSchemasV1[actionId].parse(input);

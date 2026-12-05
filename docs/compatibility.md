@@ -13460,10 +13460,18 @@ tool hosts together when dropping the temporary Voice authoring field
 through the ordinary Session creation selection. Omitted follow-up Session
 operands use the live working Session binding.
 
-Unreleased 0.3 Settings Action text search uses the UI settings catalog's
-localized row labels, declared keywords and descriptions. A headless
-`settings.list` call can list by page. Text search requires an app client.
-Exact anchor reads and writes continue through the Settings Action owner.
+Unreleased 0.3 Settings Action text search uses the shared settings catalog and
+matcher. The app supplies localized row labels, and headless hosts use the
+generated English text from the same declarations and UI locale. Both support
+`settings.list` with a text query and an optional page id. A headless result can
+report `client_unavailable` when a setting requires an answering app. Discovery
+returns declared choices and can derive direct Account choices from their write
+schema. Exact anchor reads and writes continue through the Settings Action owner.
+
+After changing built-in Settings search text, refresh the headless English
+projection with `node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs apps/ui/scripts/generateSettingsDiscoveryEnglish.ts --write`
+from the repository root. The Settings catalog tests check the generated output
+against its inputs.
 
 Unreleased 0.3 native duration facts add optional `idleAfterMs` beside `afterMs` in
 the existing closed `ProviderNativeOptionFactsV1.duration` object. Modal's closed

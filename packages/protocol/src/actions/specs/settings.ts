@@ -1,7 +1,7 @@
 import { lazyActionSpecArray , type ActionSpecArrayConcat } from '../lazyActionSpecValue.js';
 import { SETTINGS_DECLARATION_ACTION_IDS_V1, SettingsDeclarationActionInputSchemasV1, SettingsDeclarationActionOutputSchemasV1 } from '../settingsDeclarationActionFamily.js';
 import { ACTION_POLICY_ACTION_IDS, ActionPolicyInputSchemas, ActionPolicyOutputSchemas } from '../actionPolicyActionFamily.js';
-import { BUILT_IN_SETTINGS_DECLARATIONS_V1, BUILT_IN_SETTINGS_WRITE_APPROVAL_POLICY_V1, describeSettingsDeclarationApprovalSummaryV1, projectSettingsDeclarationApprovalInputV1, readBuiltInSettingDeclarationV1, readBuiltInSettingsOperationApprovalPolicyV1, readBuiltInSettingsWriteSafetyV1, readBuiltInSettingsPermissionChangingV1 } from '../settings/settingsDeclarations.js';
+import { BUILT_IN_SETTINGS_DECLARATIONS_V1, BUILT_IN_SETTINGS_WRITE_APPROVAL_POLICY_V1, describeSettingsDeclarationApprovalSummaryV1, projectSettingsDeclarationApprovalInputV1, readBuiltInSettingDeclarationV1, readBuiltInSettingsOperationApprovalPolicyV1, readBuiltInSettingsWriteSafetyV1, readBuiltInSettingsPermissionChangingV1, settingsDeclarationRequiresClientV1 } from '../settings/settingsDeclarations.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 
 const policyTargetVisibleWhen = { op: 'not', predicate: { op: 'or', any: [
@@ -53,7 +53,7 @@ export const SETTINGS_ADMINISTRATION_ACTION_SPECS: ActionSpecArrayConcat<readonl
     }, safetyForInput: (input: unknown): 'danger' | 'safe' => readBuiltInSettingsOperationApprovalPolicyV1(input).requiresApproval ? 'danger' : 'safe' } : {}),
     title: id === 'settings.list' ? 'List settings' : id === 'settings.get' ? 'Read a setting' : id === 'settings.reset' ? 'Reset a setting' : id === 'settings.invoke' ? 'Run a settings operation' : 'Change a setting',
     description: id === 'settings.list'
-      ? 'In the app, find a preference by its displayed title, keywords or description. Use query for a short label, for example {"query":"waiting sound"} for the Voice waiting cue. Optionally narrow by pageId. Use the returned anchor with settings.get or settings.set.'
+      ? 'Find a preference by its displayed title, keywords or description in the app or headlessly. Use query for a short label, for example {"query":"waiting sound"} for the Voice waiting cue. Optionally narrow by pageId. Use the returned anchor with settings.get or settings.set and check its access and allowed values.'
       : id === 'settings.set'
         ? 'Change the requested app or Voice preference directly using an anchor returned by settings.list. For a scalar preference, send the anchor and value and omit key. Use key only when the setting owner requires one. Settings retain their existing approval. Local preferences belong to the answering client.'
         : 'Read or reset a setting, or request a settings operation through its owner. Operations retain their human interaction and credential trust requirements. Local preferences belong to the answering client.',
@@ -68,11 +68,11 @@ export const SETTINGS_ADMINISTRATION_ACTION_SPECS: ActionSpecArrayConcat<readonl
       if ('target' in input && typeof input.target === 'object' && input.target !== null
         && 'kind' in input.target && input.target.kind === 'public_profile_draft') return 'client';
       const declaration = readBuiltInSettingDeclarationV1(input.anchor);
-      if (declaration?.storage?.prerequisite === 'ui_account_encryption_requirement') return 'client';
+      if (!declaration?.storage || settingsDeclarationRequiresClientV1(id, declaration)) return 'client';
       // Voice Agent options belong to the answering client's selected computer.
       // The existing no-client fallback still serves headless catalog choices.
       if (id === 'settings.set' && declaration?.storage?.owner === 'voiceAgentSelectionBinding') return 'client';
-      return declaration?.storage && declaration.storage.scope !== 'local' ? 'account' : 'client';
+      return 'account';
     },
     bindings: { rpcMethod: id, mcpToolName: id.replaceAll('.', '_'), voiceClientToolName: id.replaceAll('.', '_') },
     surfaces: { ui: true, cli: true, rpc: true, agent: true, mcp: true, voice: true },
@@ -84,7 +84,7 @@ export const SETTINGS_ADMINISTRATION_ACTION_SPECS: ActionSpecArrayConcat<readonl
         description: 'Optional exact page id from settings discovery, not a display name. Omit to list all settings and discover their page ids, displayed titles, anchors and allowed values. Built-in page ids: '
           + [...new Set(BUILT_IN_SETTINGS_DECLARATIONS_V1.map(setting => setting.pageId))].join(', '),
       }, { path: 'query', title: 'Search settings', widget: 'text',
-        description: 'Search the app catalog by displayed title, keywords or description. For example, search Waiting sound for the Voice waiting cue.' },
+        description: 'Search settings by displayed title, keywords or description. For example, search Waiting sound for the Voice waiting cue.' },
       { path: 'maxBytes', title: 'Result byte budget', widget: 'number',
         description: 'Optional UTF-8 JSON result budget supplied by the delivery caller. Full declarations are paged, never truncated. Omit for the complete catalog.' },
       { path: 'cursor', title: 'Discovery continuation', widget: 'number',

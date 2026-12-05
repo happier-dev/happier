@@ -757,7 +757,7 @@ describe('client Action reverse delivery', () => {
     };
     expect(await executor(null).execute('settings.list', { pageId: 'machines' }, { surface: 'agent' }))
       .toMatchObject({ ok: true, result: { items: expect.arrayContaining([expect.objectContaining({
-        anchor, storageScope: 'local', readable: true, writable: true,
+        anchor, storageScope: 'local', readable: false, writable: false, unavailableReason: 'client_unavailable',
       })]) } });
     for (const surface of ['cli', 'agent', 'mcp'] as const) {
       const context = { surface, authority: 'account_automation', bypassApprovals: true } as const;
@@ -770,6 +770,41 @@ describe('client Action reverse delivery', () => {
     expect(await executor(client).execute('settings.get', { anchor: 'delegation.workDepthLimit', key: 'unsupported' }, { surface: 'agent' }))
       .toMatchObject({ ok: false, errorCode: 'setting_key_unsupported' });
     expect(delivered).toHaveLength(6);
+  });
+  it('finds a Project preference headlessly and delivers its read to the answering App', async () => {
+    const anchor = 'appearance.projectAtmosphere';
+    const input = { anchor, target: { kind: 'project', serverId: 'home', projectKey: 'work' } } as const;
+    const result = { anchor, value: null };
+    const client: ClientActionMachineRpc = {
+      hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+      callConnectedClientRpc: async (_method, payload, options) => {
+        expect(UiActionDispatchRequestV1Schema.parse(payload)).toMatchObject({ actionId: 'settings.get', input });
+        options.onIssued();
+        return { ok: true, result: { v: 1, execution: { ok: true, result } } };
+      },
+    };
+    const context = { surface: 'cli', authority: 'account_automation', serverId: 'home' } as const;
+    expect(await executor(disconnectedClient).execute('settings.list', { query: 'project atmosphere' }, context))
+      .toMatchObject({ ok: true, result: { items: expect.arrayContaining([expect.objectContaining({
+        anchor, readable: false, writable: false, targetRequired: true, unavailableReason: 'client_unavailable',
+      })]) } });
+    expect(await executor(client).execute('settings.get', input, context)).toEqual({ ok: true, result });
+  });
+  it('lets the answering App select the platform-specific Account preference', async () => {
+    const anchor = 'session.composer.enterToSend';
+    const result = { anchor, value: true };
+    const client: ClientActionMachineRpc = {
+      hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
+      callConnectedClientRpc: async (_method, payload, options) => {
+        expect(UiActionDispatchRequestV1Schema.parse(payload)).toMatchObject({ actionId: 'settings.get', input: { anchor } });
+        options.onIssued();
+        return { ok: true, result: { v: 1, execution: { ok: true, result } } };
+      },
+    };
+    const context = { surface: 'cli', authority: 'account_automation', serverId: 'home' } as const;
+    expect(await executor(disconnectedClient).execute('settings.get', { anchor }, context))
+      .toMatchObject({ ok: false, errorCode: 'setting_value_unavailable', details: { prerequisite: 'ui_platform' } });
+    expect(await executor(client).execute('settings.get', { anchor }, context)).toEqual({ ok: true, result });
   });
   it.each([
     { actionId: 'ui.current_context.read', input: {}, result: {

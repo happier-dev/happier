@@ -365,7 +365,7 @@ export type SettingsDeclarationsActionResultById = {
                 requiresHumanInteraction: boolean;
                 requiresApproval?: boolean | undefined;
             };
-            unavailableReason?: 'feature_disabled' | 'not_bound' | 'read_only' | 'sensitive' | 'unsupported_host' | undefined;
+            unavailableReason?: 'client_unavailable' | 'feature_disabled' | 'not_bound' | 'read_only' | 'sensitive' | 'unsupported_host' | undefined;
         }[];
         total?: number | undefined;
         nextCursor?: number | undefined;

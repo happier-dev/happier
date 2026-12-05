@@ -84,6 +84,16 @@ export function readBuiltInSettingDeclarationV1(anchor: unknown): PortableSettin
     targetKinds: [], sensitive: false };
 }
 
+/** Use the same App requirement for Action placement and the native Settings fallback. */
+export function settingsDeclarationRequiresClientV1(
+  actionId: Exclude<SettingsDeclarationActionIdV1, 'settings.list' | 'settings.invoke'>,
+  { storage, contribution }: Readonly<{ storage?: PortableSettingStorageV1; contribution?: unknown }>,
+): boolean {
+  return storage?.scope === 'local' || storage?.scope === 'project'
+    || storage?.prerequisite !== undefined
+    || Boolean(contribution && actionId !== 'settings.get');
+}
+
 /** Keyed owners dispatch separately. An exact scalar Voice anchor already selects the written field. */
 export function acceptsSettingsFallbackKeyV1(
   actionId: SettingsDeclarationActionIdV1,
@@ -272,6 +282,15 @@ function accountDefinition(declaration: AccountSettingDeclarationBindingV1) {
   if (binding?.scope !== 'account' || !binding.key || binding.kind && binding.kind !== 'field') return null;
   return Object.hasOwn(ACCOUNT_SETTING_DEFINITIONS, binding.key)
     ? ACCOUNT_SETTING_DEFINITIONS[binding.key as AccountSettingKey] : null;
+}
+
+/** Simple Account preferences can expose the same choices their mutation schema accepts. */
+export function readSettingsDeclarationChoicesV1(declaration: AccountSettingDeclarationBindingV1) {
+  const { storage, sensitive } = declaration;
+  if (!storage || sensitive || storage.access === 'sensitive') return undefined;
+  if (storage.allowedValues) return storage.allowedValues;
+  if (storage.access !== 'read_write' || storage.path || readPortableAccountSettingBindingV1(declaration)) return undefined;
+  return accountDefinition(declaration)?.resolveMutationChoices();
 }
 
 /** Unbound rows remain discoverable; readers must not confuse them with an unset value. */

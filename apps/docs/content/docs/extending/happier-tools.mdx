@@ -225,6 +225,13 @@ The built-in discovery flow is:
 
 This reduces prompt overload and keeps the available tool surface aligned with the real current runtime.
 
+In unreleased 0.3 development, an agent can use `settings.list` with a short
+phrase such as `{"query":"message timestamps"}` to find a preference from the
+app or a headless client. Use the returned `anchor` with `settings.get` or
+`settings.set`, and check `allowedValues` when present. A result marked
+`client_unavailable` requires a connected app for the indicated access.
+Settings changes follow the existing approval policy.
+
 This is the default posture for in-session agents and, in unreleased 0.3
 development, external MCP clients. Happier-managed review, plan, delegate, and
 execution-run launch actions stay discoverable, but they are not promoted into

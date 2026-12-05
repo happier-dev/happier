@@ -24,6 +24,10 @@ it('keeps the UI and CLI layout in sync and applies only the selected triage eff
         const account = await fixture.createAccount('session-row-layout-owner');
         const machine = await fixture.enrollDaemon(account);
         const { sessionId } = await createSession(fixture.server.baseUrl, account.auth.token);
+        const anchor = 'appearance.collectionDisplay';
+        const query = { query: 'collection display' };
+        const discovered = { ok: true, result: { items: expect.arrayContaining([expect.objectContaining({ anchor, readable: true, writable: true })]) } };
+        expect(await account.execute('settings.list', query)).toMatchObject(discovered);
         const connect = () => connectUiSignedInActionClient({
             serverUrl: fixture.actionServerApiUrl,
             accountSecret: account.auth.accountSigningSeed,
@@ -36,7 +40,7 @@ it('keeps the UI and CLI layout in sync and applies only the selected triage eff
         });
         ui = await connect();
         await waitFor(() => ui!.isMachineActive(machine.target.machineId), { context: 'Session layout Home daemon is visible' });
-        const anchor = 'appearance.collectionDisplay';
+        expect(await ui.execute('settings.list', query, context(ui.serverId))).toMatchObject(discovered);
         expect(await ui.execute('settings.set', { anchor, value: { kind: 'sessionWork', rowLayout: { preset: 'compact' } } }, context(ui.serverId)))
             .toMatchObject({ ok: true });
         expect(await account.execute('settings.get', { anchor })).toMatchObject({

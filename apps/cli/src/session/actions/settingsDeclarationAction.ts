@@ -1,5 +1,7 @@
 import { getSettingsDeclarationCatalogV1, readSettingsCatalogDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarationCatalog';
-import { projectSettingsDeclarationDiscoveryV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarationDiscovery';
+import { projectSettingsDeclarationDescriptorV1, projectSettingsDeclarationDiscoveryV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarationDiscovery';
+import { createSettingsCatalogSearch, readSettingsCatalogLabel, readSettingsCatalogSearchText } from '@happier-dev/protocol/actions/settings/settingsCatalogSearch';
+import { SETTINGS_DISCOVERY_ENGLISH, SETTINGS_DISCOVERY_ENGLISH_TITLE_ALIASES } from '@happier-dev/protocol/actions/settings/settingsDiscoveryEnglish.generated';
 import { ACCOUNT_SETTING_DEFINITIONS, accountSettingsParse, type AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ActionPolicyInputSchemas, isActionPolicyActionId, type ActionPolicySetResult } from '@happier-dev/protocol/actions/actionPolicyActionFamily';
 import { readActionAudiencePolicy, applyActionPolicyMutation } from '@happier-dev/protocol/actions/actionAudiencePolicy';
@@ -10,11 +12,11 @@ import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountA
 import { refreshActiveApprovalProfileCatalog, publishApprovalProfileArtifactChange } from '@/settings/profiles/hydrateProfileCatalog';
 import { readPortableDomainSettingBindingV1,
   parseBuiltInAccountSettingValueV1, readBuiltInAccountSettingValueV1, buildBuiltInAccountSettingMutationV1,
-  acceptsSettingsFallbackKeyV1, hasBuiltInAccountSettingBindingV1, resolveBuiltInAccountSettingResetValueV1,
+  acceptsSettingsFallbackKeyV1, hasBuiltInAccountSettingBindingV1, readSettingsDeclarationChoicesV1, resolveBuiltInAccountSettingResetValueV1,
+  settingsDeclarationRequiresClientV1,
 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { AccountSettingMutationV1Schema } from '@happier-dev/protocol/account/settings/accountSettingMutationV1';
-import { SettingsDeclarationActionInputSchemasV1, SettingsDeclarationValueV1Schema,
-  type SettingsDeclarationDescriptorV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
+import { SettingsDeclarationActionInputSchemasV1, SettingsDeclarationValueV1Schema } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 import { executeHomeSettingDeclaration, readHomeSettingsDeclarationOwner } from '@happier-dev/protocol/actions/settings/homeSettingsDeclarationAction';
 import { executeTeamSettingDeclaration } from '@happier-dev/protocol/actions/settings/teamSettingsDeclarationAction';
 import { executeSessionAutoFollowSetting } from '@happier-dev/protocol/actions/settings/sessionAutoFollowSettingsAction';
@@ -149,25 +151,25 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
     const declarations = getSettingsDeclarationCatalogV1(voiceBindingContext.registry);
     if (actionId === 'settings.list') {
       const { query, ...requested } = SettingsDeclarationActionInputSchemasV1[actionId].parse(input);
-      if (query) return clientActionUnavailable(actionId);
-      const items: SettingsDeclarationDescriptorV1[] = declarations
-        .filter(item => !requested.pageId || item.pageId === requested.pageId).map(item => {
-          const sensitive = item.sensitive || item.storage?.access === 'sensitive';
-          const unsupportedHost = item.storage?.kind === 'atmospherePictureLibrary';
-          const readable = Boolean(item.storage) && !sensitive && !unsupportedHost;
-          return { anchor: item.anchor, pageId: item.pageId, title: item.title,
-            ...(item.description ? { description: item.description } : {}), sensitive, readable,
-            writable: readable && item.storage?.access === 'read_write',
-            ...(item.storage?.scope === 'account' || item.storage?.scope === 'local' ? { storageScope: item.storage.scope } : {}),
-            ...(item.targetKinds.length ? { targetKinds: [...item.targetKinds], targetRequired: item.storage?.scope === 'team' || item.storage?.scope === 'project' } : {}),
-            ...(item.storage?.allowedValues ? { allowedValues: [...item.storage.allowedValues] } : {}),
-            ...(unsupportedHost ? { unavailableReason: 'unsupported_host' as const } : sensitive ? { unavailableReason: 'sensitive' as const } : !item.storage ? { unavailableReason: 'not_bound' as const }
-              : item.storage.access === 'read_only' ? { unavailableReason: 'read_only' as const } : {}),
-            ...(item.operation ? { operation: { actionId: 'settings.invoke' as const,
-              requiresHumanInteraction: item.operation.requiresHumanInteraction,
-              ...(item.operation.kind === 'invoke' ? { requiresApproval: item.operation.requiresApproval !== false } : {}) } } : {}),
-          };
+      const candidates = declarations.filter(item => !requested.pageId || item.pageId === requested.pageId);
+      const resolveLabel = (key: string) => SETTINGS_DISCOVERY_ENGLISH[key] ?? SETTINGS_DISCOVERY_ENGLISH_TITLE_ALIASES[key];
+      const matches = query ? new Set(createSettingsCatalogSearch(candidates.map(item => ({
+        anchor: item.anchor,
+        ...readSettingsCatalogSearchText(item, resolveLabel),
+      })))(query).map(({ item }) => item.anchor)) : undefined;
+      const items = candidates.filter(item => !matches || matches.has(item.anchor)).map(item => {
+        const { title, subtitle: description } = readSettingsCatalogLabel(item, resolveLabel);
+        const unsupportedHost = item.storage?.prerequisite === 'ui_platform';
+        const sensitive = item.sensitive || item.storage?.access === 'sensitive';
+        return projectSettingsDeclarationDescriptorV1({
+          ...item, title, description,
+          allowedValues: readSettingsDeclarationChoicesV1(item),
+          readUnavailable: unsupportedHost ? 'unsupported_host'
+            : !sensitive && settingsDeclarationRequiresClientV1('settings.get', item) ? 'client_unavailable' : undefined,
+          writeUnavailable: item.storage?.access === 'read_write' && settingsDeclarationRequiresClientV1('settings.set', item)
+            ? 'client_unavailable' : undefined,
         });
+      });
       return projectSettingsDeclarationDiscoveryV1(items, requested);
     }
     const parsed = SettingsDeclarationActionInputSchemasV1[actionId].parse(input);
@@ -223,17 +225,14 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
         throw error;
       }
     }
-    // Device preference keys belong to the answering App's declared owner, including on recovery.
-    if (declaration.storage?.scope === 'local') return clientActionUnavailable(actionId);
     if ('key' in parsed && parsed.key !== undefined
+      && declaration.storage?.scope !== 'local'
       && !acceptsSettingsFallbackKeyV1(actionId, declaration)) return refuse('setting_key_unsupported');
-    // Contribution mutations retain their activated App callbacks (endpoint consent,
-    // provider opt-ins and catalog operations). Native discovery and reads use the same catalog.
-    if (declaration.contribution && actionId !== 'settings.get') return clientActionUnavailable(actionId);
-    if (actionId === 'settings.invoke'
-      || declaration.storage?.scope === 'project' || declaration.storage?.prerequisite === 'ui_picture_catalog'
-      || declaration.storage?.prerequisite === 'ui_account_encryption_requirement') return clientActionUnavailable(actionId);
+    if (actionId === 'settings.invoke') return clientActionUnavailable(actionId);
     const storage = declaration.storage;
+    // Platform-specific Account preferences retain their typed native refusal below.
+    if (settingsDeclarationRequiresClientV1(actionId, declaration)
+      && (storage?.prerequisite !== 'ui_platform' || storage.scope === 'local')) return clientActionUnavailable(actionId);
     if (!storage) return refuse('setting_not_bound');
     const target = 'target' in parsed ? parsed.target : undefined;
     if (target && (!declaration.targetKinds.includes(target.kind)

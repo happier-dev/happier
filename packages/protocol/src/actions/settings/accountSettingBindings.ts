@@ -286,7 +286,7 @@ const MachineDirectConnectionKeySchema = z.string().check(z.trim(), z.minLength(
 const MachineDirectConnectionChoiceSchema = z.enum(['default', 'direct', 'relay']);
 export const machineDirectConnectionStorage = {
     scope: 'account', kind: 'machineDirectConnection', access: 'read_write',
-    allowedValues: ['default', 'direct', 'relay'],
+    allowedValues: MachineDirectConnectionChoiceSchema.options,
     key: MachineDirectConnectionKeySchema,
     value: MachineDirectConnectionChoiceSchema,
     read: (settings: Pick<AccountSettings, 'peerMediationPreferencesV1'>, machineId: string) =>

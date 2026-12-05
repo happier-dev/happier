@@ -4973,6 +4973,9 @@ importers:
       fractional-indexing:
         specifier: 3.2.0
         version: 3.2.0
+      fuse.js:
+        specifier: ^7.1.0
+        version: 7.1.0
       parse5:
         specifier: ^7.2.1
         version: 7.3.0
