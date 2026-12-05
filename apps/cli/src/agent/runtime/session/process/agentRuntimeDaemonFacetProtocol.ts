@@ -9,6 +9,7 @@ import { ExternalSessionToolResultMediaReferenceV1Schema, ExternalSessionTranscr
 import { SidechainIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { ExternalSessionOperationStateV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
 import { ExternalSessionTranscriptRawMessageV1Schema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import { ExternalSessionProducerReadDiagnosticsSchema } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginSourceCustodyV1Schema } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
@@ -303,6 +304,7 @@ const ExternalSessionTranscriptPageSchema = lazyZodSchema(() => z.strictObject({
     z.nullable(RunnerAgentDaemonExternalSessionCursorV1Schema),
   hasMore: z.boolean(),
   truncated: z.boolean(),
+  diagnostics: ExternalSessionProducerReadDiagnosticsSchema,
 }));
 
 const ExternalSessionTranscriptReadAfterSchema = lazyZodSchema(() => z.discriminatedUnion(
@@ -315,12 +317,7 @@ const ExternalSessionTranscriptReadAfterSchema = lazyZodSchema(() => z.discrimin
       nextCursor: RunnerAgentDaemonExternalSessionCursorV1Schema,
       boundary: BoundedIdSchema,
       hasMore: z.boolean(),
-      diagnostics: z.optional(z.array(z.strictObject({
-        code: BoundedIdSchema,
-        severity: z.enum(['benign', 'required']),
-        count: z.number().check(z.int(), z.nonnegative()),
-        positions: z.array(z.number().check(z.int(), z.nonnegative())).check(z.maxLength(5_000)),
-      })).check(z.maxLength(128))),
+      diagnostics: ExternalSessionProducerReadDiagnosticsSchema,
     }),
     z.strictObject({ outcome: z.literal('gap_or_cursor_expired') }),
     z.strictObject({ outcome: z.literal('source_replaced') }),

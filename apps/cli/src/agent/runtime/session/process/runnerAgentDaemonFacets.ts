@@ -217,7 +217,14 @@ export async function createRunnerAgentDaemonFacets(input: Readonly<{
           status: 'success',
           result: {
             kind: result.request.kind,
-            value: { ...value, items: [...value.items] },
+            value: {
+              ...value,
+              items: [...value.items],
+              diagnostics: value.diagnostics?.map(({ positions, ...diagnostic }) => ({
+                ...diagnostic,
+                positions: [...positions],
+              })),
+            },
           },
         };
       }
@@ -230,22 +237,7 @@ export async function createRunnerAgentDaemonFacets(input: Readonly<{
         status: 'success',
         result: {
           kind: result.request.kind,
-          value: value.outcome === 'advanced'
-            ? {
-                ...value,
-                items: [...value.items],
-                ...(value.diagnostics
-                  ? {
-                      diagnostics: value.diagnostics.map(
-                        (diagnostic) => ({
-                          ...diagnostic,
-                          positions: [...diagnostic.positions],
-                        }),
-                      ),
-                    }
-                  : {}),
-              }
-            : value,
+          value,
         },
       });
     } catch (error) {

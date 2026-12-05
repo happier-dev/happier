@@ -30,6 +30,8 @@ function createBufferedNativeTranscript() {
   return { remoteSessionId, model, firstPrompt, firstText: 'complete', longPrompt, longText,
     prefix: serialize([
       { ...common, type: 'user', uuid: 'native-user', parentUuid: null, message: { role: 'user', content: firstPrompt } },
+      // The initial ordered page includes a benign producer diagnostic.
+      { ...common, type: 'future-native-message' },
       assistant('native-answer', 'native-user', 'message-first', [{ type: 'text', text: 'complete' }], 'end_turn'),
     ]),
     user: serialize([{ ...common, type: 'user', uuid: 'native-long-user', parentUuid: 'native-answer',
@@ -637,7 +639,9 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
               return hookServer;
             } }, transcripts: { fileFollow: { follow: async (input: Parameters<typeof fileFollow.follow>[0]) => {
               return await fileFollow.follow({ ...input, onLine: async row => {
-                replayStages.rawLines++;
+                if (!row.line.includes('"type":"future-native-message"')) {
+                  replayStages.rawLines++;
+                }
                 await input.onLine(row);
               } });
             } } } };

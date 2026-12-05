@@ -1470,6 +1470,11 @@ primary reply facts admitted by ordered source follow, with their native fact
 identity. If a Stop hook names a reply not yet observed there, its completion
 evidence waits for that reply; it does not start structured-output repair with an
 empty Run buffer. Historical replay and native sidechains do not close that turn.
+If the required source fails before the Turn settles, Claude ends the active Turn
+with the source failure and releases the completion waiters. The native process
+and Session controls stay available, with Activity observation unknown.
+Runner-owned transcript pages and advancing reads carry the provider's
+canonical diagnostics through the private daemon bridge.
 
 For main Sessions and Session-owned Runs, the canonical ordered transcript writer
 uses that shared durable baseline for historical replay and fresh initial

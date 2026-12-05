@@ -10,10 +10,11 @@ import {
 } from '@/session/external/agentExternalSessionsInvocation';
 import type { ExternalSessionTerminalFollowProjectionAdmission } from '@/session/external/terminalFollowProjection';
 
-import type {
-    HostTerminalTranscriptFollowBinding,
-    HostTerminalTranscriptFollowBindResult,
-    HostTerminalTranscriptFollowService,
+import {
+    createTerminalTranscriptFollowFailureCause,
+    type HostTerminalTranscriptFollowBinding,
+    type HostTerminalTranscriptFollowBindResult,
+    type HostTerminalTranscriptFollowService,
 } from './contract';
 
 function unavailable(
@@ -23,13 +24,11 @@ function unavailable(
     return Object.freeze({ status: 'unavailable', code, retryable });
 }
 
-function terminalFollowFailure(
-    code: string,
-    message: string,
-): Error & { code: string } {
-    const error = new Error(message) as Error & { code: string };
-    error.code = code;
-    return error;
+function terminalFollowFailure(code: string, message: string): Error {
+    return Object.assign(new Error(message), {
+        code,
+        failureCause: createTerminalTranscriptFollowFailureCause(code, 'turn'),
+    });
 }
 
 function normalizeTerminalFollowFailure(error: unknown): Error {

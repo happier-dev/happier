@@ -6,6 +6,7 @@ import type {
     SubagentLifecycleDetailV1,
     SubagentStatusV1,
 } from '@happier-dev/protocol';
+import { readSessionRuntimeIssueCode, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionStateUpdateV1 } from '@happier-dev/agents';
 import type { SessionHandle } from '@happier-dev/plugin-sdk/sessions';
 import type { AgentSessionConfigurationSnapshot, AgentSessionRuntime, AgentTerminalLaunchPlan } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -60,6 +61,22 @@ export class HostTerminalModelSelectionBlockedError extends Error {
     }
 }
 
+type TerminalTranscriptFollowFailureCause = NonNullable<SessionRuntimeIssueV1['failureCause']>;
+
+export function createTerminalTranscriptFollowFailureCause(
+    followCode: string,
+    phase: 'thread_open' | 'turn',
+    retryable?: boolean,
+): TerminalTranscriptFollowFailureCause {
+    const code = readSessionRuntimeIssueCode(followCode);
+    return {
+        phase,
+        failureReason: 'unknown',
+        ...(code === null ? {} : { code }),
+        ...(retryable === undefined ? {} : { retryable }),
+    };
+}
+
 /**
  * Typed terminal-follow admission failure for an Agent that declares explicit
  * terminal follow.
@@ -76,6 +93,7 @@ export class HostTerminalTranscriptFollowAdmissionError extends Error {
 
     /** The typed follow code that closed admission. */
     readonly followCode: string;
+    readonly failureCause: TerminalTranscriptFollowFailureCause;
 
     /**
      * `bind` failed before launch and created no child. `active` is a ready
@@ -91,6 +109,7 @@ export class HostTerminalTranscriptFollowAdmissionError extends Error {
         this.name = 'HostTerminalTranscriptFollowAdmissionError';
         this.followCode = followCode;
         this.phase = phase;
+        this.failureCause = createTerminalTranscriptFollowFailureCause(followCode, phase === 'bind' ? 'thread_open' : 'turn', retryable);
     }
 }
 

@@ -7,7 +7,7 @@ import { createEventsFixture, createPluginContextFixture, createTerminalHostFixt
 import { createClaudeNativeSessionRuntimeFromOperations } from '../../nativeRuntime.js';
 import { createClaudeUnifiedTerminalTurnOperations } from './turnOperations.js';
 
-async function createFixture(awaitTurnPublication?: (turnId: string, signal?: AbortSignal) => Promise<void>) {
+async function createFixture(awaitTurnPublication?: (turnId: string, signal?: AbortSignal) => Promise<void>, followFailure?: Promise<Error>) {
   const terminal = createTerminalHostFixture();
   let exit: Parameters<NonNullable<typeof terminal.service.subscribeExit>>[1] | undefined;
   terminal.service.subscribeExit = vi.fn(async (_handle, listener) => {
@@ -20,6 +20,11 @@ async function createFixture(awaitTurnPublication?: (turnId: string, signal?: Ab
   vi.mocked(ctx.agentRuntime.transcripts.fileFollow.follow).mockResolvedValue({
     id: 'terminal-settlement-follow', drainNow: async () => {}, close: async () => {},
   });
+  if (followFailure) {
+    vi.mocked(ctx.agentRuntime.transcripts.followSource).mockResolvedValue({
+      dispose: async () => {}, failure: followFailure,
+    });
+  }
   const operations = createClaudeUnifiedTerminalTurnOperations({
     ctx, directory: '/tmp/claude-project', happierSessionId: 'terminal-settlement',
     hostPreference: 'zellij', launchEnv: {}, permissionMode: 'default',
@@ -121,6 +126,25 @@ describe('Claude terminal native settlement', () => {
       ]);
       expect(f.events.findIndex(event => event.kind === 'transcript-message-committed'))
         .toBeLessThan(f.events.findIndex(event => event.kind === 'turn-complete'));
+    } finally { await f.session.dispose(); }
+  });
+
+  it('settles an accepted Turn with its source failure when the ordered reply can no longer arrive', async () => {
+    const source = Promise.withResolvers<Error>();
+    const f = await createFixture(undefined, source.promise);
+    try {
+      await f.send();
+      await f.user();
+      await f.hook('claude-native', { hook_event_name: 'Stop', session_id: 'claude-native', last_assistant_message: 'The answer' });
+      const completion = f.operations.waitForProviderTurnCompletion().catch(error => error);
+      const failureCause = { code: 'plugin_external_follow_unavailable', phase: 'turn', failureReason: 'unknown' };
+      const failure = Object.assign(new Error('Ordered transcript source is unavailable'), { failureCause });
+      source.resolve(failure);
+      await vi.waitFor(() => expect(f.events.filter(event => event.kind === 'turn-failed')).toMatchObject([
+        { turnId: 'host-turn', diagnostic: { details: { failureCause } } },
+      ]));
+      expect(await completion).toBe(failure);
+      expect(f.events.filter(event => event.kind === 'turn-complete')).toEqual([]);
     } finally { await f.session.dispose(); }
   });
 

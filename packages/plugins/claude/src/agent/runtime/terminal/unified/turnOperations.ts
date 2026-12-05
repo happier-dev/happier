@@ -874,11 +874,25 @@ export function createClaudeUnifiedTerminalTurnOperations(
   const pendingNativeStarts: Array<Readonly<{
     providerSessionId: string; payload: Readonly<Record<string, unknown>>; observedAt: number;
   }>> = [];
-  function noteRequiredSourceHistoryLost(): void {
+  function noteRequiredSourceHistoryLost(error: Error): void {
     stopReadinessWake();
     pendingNativeStarts.length = 0;
     providerActivityLedger.noteObservationLost();
     publishProviderTaskInventory('source-baseline-failed');
+    if (state.disposed || !isCanonicalTurnActive() || state.turnCompleted || !state.activeTurnId) return;
+    // Stop can precede its ordered reply. Losing that source ends this Turn's
+    // wait without treating the raw transcript or the Stop hook as a durable reply.
+    pendingStopReply = null;
+    state.dispatchAttemptInFlight = false;
+    state.turnInFlight = false;
+    state.terminalOriginTurnInFlight = false;
+    state.turnCompleted = true;
+    state.lastTurnFailure = error;
+    stopStaleTurnWake();
+    recordClaudeUnifiedTurnFailure({ evidence: error,
+      fallbackMessage: 'Claude could not publish the Turn from its ordered transcript.', handlers, logger: params.ctx.logger,
+      publishedFailureTurnIds, sessionId: params.happierSessionId, turnId: state.activeTurnId });
+    settleTurnCompletionWaiters();
   }
   function observeNativeWorkflowHook(
     providerSessionId: string, payload: Readonly<Record<string, unknown>>, observedAt: number, startupReplay?: true,

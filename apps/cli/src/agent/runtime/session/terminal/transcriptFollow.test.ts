@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ExternalSessionsSource, PluginAgentContributionV2 } from '@happier-dev/protocol';
+import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
 
 import { createPluginExternalSessionsAdapter } from '@/session/external/pluginExternalSessionsAdapter';
 import { createConfiguredPluginExternalSessionsAdapter } from '@/session/external/configuredSourceMaterializer';
@@ -1223,8 +1224,11 @@ describe('createHostTerminalTranscriptFollowService', () => {
                 code: `plugin_external_follow_${reason}`,
             });
 
-            await expect(result.binding.failure).resolves.toMatchObject({
-                code: `plugin_external_follow_${reason}`,
+            const failure = await result.binding.failure;
+            const failureCode = `plugin_external_follow_${reason}`;
+            expect(failure).toMatchObject({ code: failureCode });
+            expect(projectSessionRuntimeFailureCause(failure, 'turn', 'agent.turn')).toMatchObject({
+                code: failureCode,
             });
             await result.binding.dispose();
         },

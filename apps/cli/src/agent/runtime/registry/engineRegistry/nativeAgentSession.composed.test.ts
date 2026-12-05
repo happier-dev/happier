@@ -4744,6 +4744,7 @@ describe('native Agent session host adapter', () => {
             name: 'HostTerminalTranscriptFollowAdmissionError',
             followCode: 'plugin_external_follow_acquisition_failed',
             phase: 'bind',
+            failureCause: { code: 'plugin_external_follow_acquisition_failed', phase: 'thread_open' },
         });
         expect(executeFollow).toHaveBeenCalledTimes(
             followCountBeforeInitialProjectionFailure + 1,

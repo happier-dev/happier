@@ -51,7 +51,7 @@ export type ClaudeUnifiedProviderTranscriptPublisher = Readonly<{
 export type ClaudeUnifiedProviderTranscriptPublisherParams = Readonly<{
   ctx: ProviderTranscriptContext;
   historicalProviderSessionId?: string;
-  onSourceFollowFailure?: () => void;
+  onSourceFollowFailure?: (error: Error) => void;
   onPublishPayload?: (payload: ClaudeProviderTranscriptPayload) => void | Promise<void>;
   /**
    * Optional observer invoked for EVERY parsed raw transcript row, BEFORE the
@@ -709,7 +709,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
   function noteSourceFollowFailure(activeBinding: TranscriptBinding, error: unknown): void {
     if (disposed || binding !== activeBinding) return;
     activeBinding.sourceFollowFailure = error instanceof Error ? error : new Error('Claude source transcript follow failed');
-    params.onSourceFollowFailure?.();
+    params.onSourceFollowFailure?.(activeBinding.sourceFollowFailure);
   }
 
   async function attachFileFollow(
