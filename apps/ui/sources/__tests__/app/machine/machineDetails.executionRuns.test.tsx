@@ -90,15 +90,19 @@ function runGroups(screen: Screen) { return screen.findAllByType(ItemGroup).filt
 function finishedFilters(screen: Screen) { return screen.findAllByType(Item).filter(item => item.props.title === 'runs.showFinished'); }
 function listRequests() { return rpcRequests.filter(request => request.method === RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST || request.method.endsWith(`:${RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST}`)); }
 function machineRequests() { return homes.requests.filter(request => new URL(request.path, request.serverUrl).pathname === '/v1/machines'); }
-// Runs are part of the Overview's Project work (plan 10 MPG-8), shown in place once the machine has any.
+// Runs live on the machine's Runs and workflows page (Work here › Runs and workflows, lab machine-surfaces-1204).
+async function renderRunsPage() {
+    route.params = { ...route.params, page: 'runs' };
+    const { MachineSubPageScreen } = await import('@/components/machines/page/MachineSubPageScreen');
+    return await renderScreen(<MachineSubPageScreen />);
+}
 async function renderRuns() {
-    const screen = await renderScreen(<MachinePageScreen />);
+    const screen = await renderRunsPage();
     await waitForHomeGovernance(() => expect(listRequests().length).toBeGreaterThan(0));
     if (runs.length > 0) await waitForHomeGovernance(() => expect(runGroups(screen)).toHaveLength(1));
     else await flushHookEffects();
     return screen;
 }
-function groupTitles(screen: Screen) { return screen.findAllByType(ItemGroup).map(group => group.props.title); }
 function createExecutionRun(overrides: Partial<DaemonExecutionRunEntry> & Pick<DaemonExecutionRunEntry, 'runId'>): DaemonExecutionRunEntry {
     return { happyHomeDir: '/tmp/happier-test-home', pid: 123, happySessionId: 'sess-1', callId: 'call-1', sidechainId: 'side-1',
         intent: 'review', backendTarget: { kind: 'backend', backendId: 'codex' }, runClass: 'bounded', ioMode: 'request_response',
@@ -198,7 +202,7 @@ describe('MachineDetailScreen (execution runs section)', () => {
         answerSharedMachine(machine, role);
         await sync.refreshMachines();
         answerDaemonRuns(role);
-        const screen = await renderScreen(<MachinePageScreen />);
+        const screen = await renderRunsPage();
         await flushHookEffects({ cycles: 8 });
         await waitForHomeGovernance(() => expect(runRows(screen, requesterRun.runId).length).toBeGreaterThan(0));
         expect(runRows(screen, ownerRun.runId).length > 0).toBe(role === 'manage');
@@ -218,24 +222,17 @@ describe('MachineDetailScreen (execution runs section)', () => {
             }
         }
     });
-    it('composes Project work in place on the Overview, after the vitals and before This machine', async () => {
-        runs = [createExecutionRun({ runId: 'run-1' })];
-        const screen = await renderRuns();
-        await flushHookEffects();
-        const titles = groupTitles(screen);
-        const workAt = titles.indexOf('projectWorkers.workSection');
-        expect(workAt).toBeGreaterThanOrEqual(0);
-        expect(titles.indexOf('runs.title')).toBeGreaterThan(workAt);
-        expect(titles.indexOf('machineDetailPage.thisMachineTitle')).toBeGreaterThan(titles.indexOf('runs.title'));
-    });
-    it('keeps the Runs section absent while the machine has none, and shows nothing while the first read is out', async () => {
+    it('shows nothing while the first read is out, then says the machine has no runs', async () => {
         pendingRuns = new Promise(resolve => { releaseRuns = () => resolve({ runs: [] }); });
         const screen = await renderRuns();
         await flushHookEffects();
         expect(runGroups(screen)).toHaveLength(0);
+        expect(screen.findByTestId('machine-runs-empty')).toBeNull();
         await act(async () => { releaseRuns?.(); });
         await flushHookEffects();
-        expect(runGroups(screen)).toHaveLength(0);
+        // The page this machine's Work here row opens never stays blank once the machine has answered.
+        expect(runGroups(screen)).toHaveLength(1);
+        expect(screen.findByTestId('machine-runs-empty')).toBeTruthy();
         expect(listRequests().map(request => request.method)).toContain(`machine-1:${RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST}`);
         expect(getActiveServerSnapshot().serverId).toBe(serverA);
     });
@@ -267,9 +264,9 @@ describe('MachineDetailScreen (execution runs section)', () => {
         const scrollView = screen.findAll(node => Boolean(node.props.refreshControl))[0];
         await act(async () => { void scrollView!.props.refreshControl.props.onRefresh(); });
         await flushHookEffects();
-        // The refresh keeps the runs it shows rather than swapping them for a loading line.
+        // The refresh keeps the settled runs and their filter rather than swapping them for a loading state.
         expect(runRows(screen, 'run-1')).toHaveLength(1);
-        expect(filterDisabled()).toBe(true);
+        expect(filterDisabled()).toBe(false);
         await act(async () => {
             getStorage().getState().applyMachineActivityUpdates([{ id: machine.id, active: false, activeAt: machine.activeAt }], {
                 sourceServerId: serverA, sourceAccountId: 'account-a',
@@ -279,7 +276,8 @@ describe('MachineDetailScreen (execution runs section)', () => {
         expect(runRows(screen, 'run-1')).toHaveLength(1);
     });
     it('wraps pull-to-refresh in refresh diagnostics', async () => {
-        const screen = await renderRuns();
+        const screen = await renderScreen(<MachinePageScreen />);
+        await waitForHomeGovernance(() => expect(listRequests().length).toBeGreaterThan(0));
         await flushHookEffects();
         const scrollView = screen.findAll(node => Boolean(node.props.refreshControl))[0];
         expect(scrollView).toBeTruthy();

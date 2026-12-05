@@ -68,9 +68,10 @@ export const MachineRunsSection = React.memo(function MachineRunsSection(props: 
     const sessionTitles = useSessionDisplayTitles(sessionAddresses);
     const isSessionVisible = useSessionRecordingVisibility();
     const sessionTitleById = new Map(sessionAddresses.map((address, index) => [address.sessionId, sessionTitles[index]]));
-    // On the Overview (MPG-8) Runs is there once the machine has some: no section, and no loading line, for a machine
-    // that has none or whose first read is still out. A failed read still says so once.
-    if (executionRunsState.runs.length === 0 && executionRunsState.status !== 'error') return null;
+    // No loading line while the first read is out. Once the machine has answered, the Runs and workflows page says
+    // what it found, an empty read included, so the page its Work here row opens is never blank.
+    const firstReadOut = executionRunsState.status === 'idle' || executionRunsState.status === 'loading';
+    if (firstReadOut && executionRunsState.runs.length === 0) return null;
     return (
         <ItemGroup title={t('runs.title')} description={t('machineDetailPage.runsSectionDescription')}>
             {executionRunsState.runs.some((run) => run.status !== 'running') ? <Item
