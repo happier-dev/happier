@@ -489,6 +489,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     signal?: AbortSignal,
     observeSnapshot?: (signal?: AbortSignal) => ReturnType<typeof readAdmittedSnapshot>,
     rpcContext?: RpcHandlerContext,
+    sourceDelivery?: 'vendor-native',
   ): Promise<DaemonProviderModelProjectionResponseV1> => {
     const admission = rpcContext?.machineAdmission;
     const foreignRequester = Boolean(admission && admission.actorAccountId !== admission.custodianAccountId)
@@ -614,7 +615,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         }
         const projected = projectProviderConnectionSourceCatalog({ observation, registry, request,
           localModelManagementEnabled: input.featureGate.isEnabled('providers.localModelManagement'),
-          delivery: request.includeDirectMaterialization ? 'direct' : 'brokered' });
+          delivery: sourceDelivery ?? (request.includeDirectMaterialization ? 'direct' : 'brokered') });
         if (projected.status !== 'success' || !request.includeTeamCredentialRequestPolicySupport) return projected;
         return DaemonProviderModelProjectionResponseV1Schema.parse({ ...projected,
           groups: projected.groups.map(group => ({ ...group, rows: group.rows.map(row => ({ ...row,
@@ -1348,9 +1349,9 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     }
   };
 
-  const projectModels: typeof projectModelsFromCurrentSource = async (request, accountContext, signal, observeSnapshot, rpcContext) => {
+  const projectModels: typeof projectModelsFromCurrentSource = async (request, accountContext, signal, observeSnapshot, rpcContext, sourceDelivery) => {
     try {
-      return await projectModelsFromCurrentSource(request, accountContext, signal, observeSnapshot, rpcContext);
+      return await projectModelsFromCurrentSource(request, accountContext, signal, observeSnapshot, rpcContext, sourceDelivery);
     } catch (error) {
       if (error instanceof ProviderOperationAbandonedError || error instanceof Error && error.name === 'AbortError') throw error;
       if (isConnectedAccountSourceReconnectRequiredError(error)) return {
@@ -1905,7 +1906,7 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
     getAccountSettingsSnapshot: input.getAccountSettingsSnapshot ?? getActiveAccountSettingsSnapshot,
     acquireRuntimeLease: input.acquireRuntimeLease ?? (() => acquireAuthoritativePluginRuntimeRegistryLease({
       happyHomeDir: input.happyHomeDir ?? configuration.happyHomeDir })),
-    projectSourceModels: (request, signal) => projectModels(request, undefined, signal),
+    projectSourceModels: (request, signal) => projectModels(request, undefined, signal, undefined, undefined, 'vendor-native'),
     resolveAddresses: input.resolveAddresses,
   });
   return Object.freeze({

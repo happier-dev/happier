@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import tweetnacl from 'tweetnacl';
 import type { ManagedProviderExplicitStartCustody } from '@/providers/connections/publicManagedRuntimeStart';
-import { createProviderConnectionBrokerSourceOpen, resolveProviderConnectionBrokerSource,
+import { createProviderConnectionBrokerSourceOpen, resolveProviderConnectionBrokerSource, resolveProviderConnectionDirectSourceSnapshot,
   materializeProviderConnectionBrokerSource } from './providerConnectionSource';
 import { readProviderSettingsForCli } from '@/providers/settings/read';
 import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
@@ -66,7 +66,7 @@ function throughJsonTransport<T>(value: T): T {
 
 async function sourceFixture(sourceMachineId = machineId, encrypted = false, registerAgent: boolean | 'two' = true,
   sourceProtocol: 'openai-responses' | 'openai-chat' | 'anthropic' = 'openai-responses',
-  sourceKind: 'contribution' | 'custom' = 'contribution') {
+  sourceKind: 'contribution' | 'custom' = 'contribution', includeResponsesEndpoint = false) {
   const machineId = sourceMachineId;
   const sourceUrl = sourceProtocol === 'anthropic' ? 'https://gateway.ai.cloudflare.com/v1/account/gateway/anthropic'
     : sourceProtocol === 'openai-chat' ? 'https://api.cloudflare.com/client/v4/accounts/account/ai/v1' : baseUrl;
@@ -86,7 +86,7 @@ async function sourceFixture(sourceMachineId = machineId, encrypted = false, reg
     })),
     providerActivationOccurrenceIdsByPluginId: new Map([['happier.provider.cloudflare-ai-gateway', 'cloudflare-occurrence']]),
   };
-  const dnsEvidenceByEndpointUrl = new Map([[sourceUrl, ['1.1.1.1']]]);
+  const dnsEvidenceByEndpointUrl = new Map([[sourceUrl, ['1.1.1.1']], ...(includeResponsesEndpoint ? [[baseUrl, ['1.1.1.1']]] as const : [])]);
   let settings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
     v: 1, id: connectionId, source: sourceKind === 'custom'
       ? { kind: 'custom', template: normalizeCustomProviderTemplateV1({
@@ -96,7 +96,8 @@ async function sourceFixture(sourceMachineId = machineId, encrypted = false, reg
     role: sourceKind === 'custom' ? 'named' : 'default', displayName: 'Cloudflare',
     displayNameMode: sourceKind === 'custom' ? 'custom' : 'automatic', revision: 1, createdAt: 1, updatedAt: 1,
     endpointOverrides: sourceKind === 'custom' ? [] : [{ endpointTemplateId: sourceEndpointId, baseUrl: sourceUrl,
-      ...(sourceProtocol === 'openai-chat' ? { publicHeaders: { 'cf-aig-gateway-id': 'gateway' } } : {}) }],
+      ...(sourceProtocol === 'openai-chat' ? { publicHeaders: { 'cf-aig-gateway-id': 'gateway' } } : {}) },
+      ...(includeResponsesEndpoint ? [{ endpointTemplateId: 'cloudflare-responses', baseUrl }] : [])],
   }], manualModelsByConnectionId: { [connectionId]: [{ id: sourceProtocol === 'anthropic' ? 'claude-sonnet'
     : sourceProtocol === 'openai-chat' ? 'workers/model' : 'gpt-5.1', addedAt: 1 }] },
   secretBindingsByConnectionId: { [connectionId]: { account: { apiKey: formatSharedSavedSecretRefV1('cloudflare-secret'),
@@ -218,6 +219,28 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     fixture.update(current => ProviderSettingsV1Schema.parse({ ...current, accountGrants: [] }));
     expect(await fixture.models.resolveTeamCredentialBrokerEligibility(input))
       .toEqual({ status: 'unavailable', reason: 'source_unavailable' });
+  });
+  it('only offers the Direct application carried by the published API key', async () => {
+    const fixture = await sourceFixture(machineId, false, false, 'openai-chat', 'contribution', true);
+    const snapshot = fixture.snapshot();
+    const direct = resolveProviderConnectionDirectSourceSnapshot({ source: fixture.source, machineId,
+      registry: fixture.registry, dnsEvidenceByEndpointUrl: fixture.dnsEvidenceByEndpointUrl,
+      accountSettings: snapshot.settings, providerSettings: readProviderSettingsForCli(snapshot).settings,
+      savedSecretMaterializer: createSavedSecretMaterializerFromSnapshotV1(snapshot) });
+    if (!direct.ok || !direct.snapshot.provider) throw new Error('Expected the contribution’s Direct material binding');
+    const { identity } = direct.snapshot.provider;
+    const project = (endpointTemplateId: string, protocol: 'openai-chat' | 'openai-responses') => fixture.projectModels({
+      machineId, agentTargetKey, sourceCatalog: true, includeDirectMaterialization: true,
+      providerConnection: { connectionId, expectedConnectionSecurityFingerprint: fixture.source.connectionSecurityFingerprint },
+      application: { agentTargetKey, implementationIdentity: identity, endpointTemplateId, protocol },
+    });
+    await expect(project('cloudflare-chat', 'openai-chat')).resolves.toMatchObject({ status: 'success',
+      groups: [{ rows: [{ directMaterialization: { endpoint: { endpointTemplateId: 'cloudflare-chat', protocol: 'openai-chat' } } }] }],
+    });
+    await expect(project('cloudflare-responses', 'openai-responses')).resolves.toMatchObject({
+      status: 'error', error: { code: 'provider_incompatible_with_agent' },
+    });
+    expect(fixture.probeRequests()).toBe(0);
   });
   it('lists and routes one Messages source with two registered Agents and refuses its withdrawal', async () => {
     const fixture = await sourceFixture(machineId, false, 'two', 'anthropic');

@@ -262,7 +262,19 @@ export function resolveProviderConnectionBrokerSource(
   };
 }
 
-/** Selects one deterministic runtime endpoint solely to enter the existing exact Provider snapshot owner. */
+/** The endpoint carried by Direct API-key material, shared by publication and catalog projection. */
+export function selectProviderConnectionDirectEndpoint(record: ResolvedProviderConnectionRecord) {
+  const candidates = record.endpoints.flatMap(endpoint => {
+    const credential = selectCredential({ record, protocol: endpoint.protocol });
+    // Direct delivers one API key. Companion sets stay with the custodian.
+    return credential && !credential.transport.additionalCredentials?.length ? [{ endpoint, credential }] : [];
+  });
+  return candidates.sort(({ endpoint: left }, { endpoint: right }) =>
+    [left.endpointTemplateId, left.protocol, left.normalizedUrl].join('\u0000')
+      .localeCompare([right.endpointTemplateId, right.protocol, right.normalizedUrl].join('\u0000')))[0];
+}
+
+/** Enters the existing exact Provider snapshot owner with the published endpoint. */
 export function resolveProviderConnectionDirectSourceSnapshot(input: Readonly<{
   source: ProviderConnectionSource;
   machineId: string;
@@ -288,17 +300,11 @@ export function resolveProviderConnectionDirectSourceSnapshot(input: Readonly<{
       input.machineId,
     );
   }
-  const candidates = resolution.record.endpoints
-    .filter((endpoint) => {
-      const credential = selectCredential({ record: resolution.record, protocol: endpoint.protocol });
-      // Direct delivery's current material is one API key; companion sets stay
-      // with the custodian's broker instead of being partially delivered.
-      return credential?.slotId === input.source.credentialSlotId && !credential.transport.additionalCredentials?.length;
-    })
-    .sort((left, right) => [left.endpointTemplateId, left.protocol, left.normalizedUrl].join('\u0000')
-      .localeCompare([right.endpointTemplateId, right.protocol, right.normalizedUrl].join('\u0000')));
-  const endpoint = candidates[0];
-  if (!endpoint) return fail('provider_credential_transport_unavailable', input.source, input.machineId);
+  const candidate = selectProviderConnectionDirectEndpoint(resolution.record);
+  if (!candidate || candidate.credential.slotId !== input.source.credentialSlotId) {
+    return fail('provider_credential_transport_unavailable', input.source, input.machineId);
+  }
+  const { endpoint } = candidate;
   return resolveProviderConnectionBrokerSource({
     ...input,
     endpointTemplateId: endpoint.endpointTemplateId,

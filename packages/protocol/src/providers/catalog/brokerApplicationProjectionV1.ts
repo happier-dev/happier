@@ -41,7 +41,11 @@ export function projectAgentProviderBrokerApplications(input: Readonly<{
     const endpointIds = managedRuntime?.endpointTemplateIds
       ?? projectProviderRequestAuthBrokerPurposes(provider).flatMap(family => family.endpointTemplateIds ?? []);
     return provider.definition.endpointTemplates.flatMap(endpoint => {
-      if (!input.acceptedProtocols.includes(endpoint.protocol) || !endpointIds.includes(endpoint.id)) return [];
+      if (!input.acceptedProtocols.includes(endpoint.protocol)) return [];
+      const directCandidate = !managedRuntime && provider.definition.credential?.transports.some(transport =>
+        transport.uses.includes('runtime') && transport.protocols.includes(endpoint.protocol)
+        && transport.destination.kind === 'httpHeader' && !transport.additionalCredentials?.length);
+      if (!endpointIds.includes(endpoint.id) && !directCandidate) return [];
       return [{
         agentTargetKey: input.agentTargetKey,
         implementationIdentity: provider.identity,

@@ -3180,6 +3180,12 @@ reference exists, so it cannot share a brokered observation through RPC
 deduplication. Connected Account declarations on that pre-execution route stay
 unverified and browsing does not initiate material delivery.
 
+For a saved external Provider connection, catalog discovery and launch include
+the Agent’s declared Direct API-key applications. The custodian projects the
+endpoint chosen by Direct material publication. The execution Machine qualifies
+that endpoint against its Agent adapter. An incompatible application reaches
+Session launch as `provider_incompatible_with_agent`.
+
 After Direct delivery, the running Session uses its execution Machine's accepted
 source context and existing in-session model publication path. An Agent's model
 observation replaces the prior declared list in the Session picker, including a

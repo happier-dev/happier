@@ -111,6 +111,7 @@ type ProviderApplicationInput = Readonly<{
   agentTargetKey?: string;
   protocol: ProviderWireProtocol;
   expectedApplication?: ProviderBrokerSourceApplicationBindingV1;
+  endpointTemplateId?: string;
 }>;
 export function projectProviderBrokerApplication(input: ProviderApplicationInput & { agentTargetKey: string }): ProviderBrokerApplicationBindingV1 | null;
 export function projectProviderBrokerApplication(input: ProviderApplicationInput): ProviderBrokerSourceApplicationBindingV1 | null;
@@ -123,6 +124,7 @@ export function projectProviderBrokerApplication(input: ProviderApplicationInput
   if (input.expectedApplication && (
     input.expectedApplication.agentTargetKey !== input.agentTargetKey
     || input.expectedApplication.protocol !== input.protocol
+    || (input.endpointTemplateId !== undefined && input.expectedApplication.endpointTemplateId !== input.endpointTemplateId)
     || input.expectedApplication.implementationIdentity.pluginId !== identity.pluginId
     || input.expectedApplication.implementationIdentity.localId !== identity.localId
   )) return null;
@@ -131,7 +133,7 @@ export function projectProviderBrokerApplication(input: ProviderApplicationInput
     implementationIdentity: identity,
     protocol: input.protocol,
     endpointTemplates: source.definition.endpointTemplates,
-    ...(input.expectedApplication ? { endpointTemplateId: input.expectedApplication.endpointTemplateId } : {}),
+    endpointTemplateId: input.endpointTemplateId ?? input.expectedApplication?.endpointTemplateId,
     ...(input.connection.deployment.kind === 'managedLocal'
       ? { managedEndpointTemplateIds: input.connection.deployment.managedRuntime.endpointTemplateIds }
       : {}),

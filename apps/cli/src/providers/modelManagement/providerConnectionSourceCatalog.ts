@@ -16,6 +16,7 @@ import { awaitWithinProviderOperation, type ProviderOperationLifetime } from '@/
 import { projectProviderCatalogContextRuntimeState, type RuntimeProviderServices, type RuntimeProviderOperationScope } from '@/providers/probe/runtimeServices';
 import { projectProviderBrokerApplication } from '@/providers/broker/applicationProjection';
 import { projectProviderConnectionBrokerApplication } from '@/providers/broker/providerConnectionBrokerApplication';
+import { selectProviderConnectionDirectEndpoint, supportsTeamProviderConnectionDeployment } from '@/providers/broker/providerConnectionSource';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { createProviderSourceCatalogRevision, projectCurrentProviderSourceModelCatalogs, type ProviderSourceModelCatalog } from './sourceCatalog';
 import { projectProviderCatalogGatewaySlots } from '@/providers/catalog/assemble';
@@ -83,7 +84,7 @@ export function projectProviderConnectionSourceCatalog(input: Readonly<{
   observation: Extract<Awaited<ReturnType<typeof readProviderConnectionSourceCatalog>>, { status: 'success' }>;
   registry: ProviderContributionRegistryView;
   request: DaemonProviderModelProjectionRequestV1;
-  delivery: 'direct' | 'brokered';
+  delivery: 'direct' | 'brokered' | 'vendor-native';
   localModelManagementEnabled: boolean;
 }>): DaemonProviderModelProjectionResponseV1 {
   const { context } = input.observation;
@@ -138,7 +139,7 @@ export function projectProviderConnectionSourceCatalog(input: Readonly<{
 export function projectProviderConnectionSourceModels(input: Readonly<{
   observation: Extract<Awaited<ReturnType<typeof readProviderConnectionSourceCatalog>>, { status: 'success' }>;
   registry: ProviderContributionRegistryView;
-  delivery: 'direct' | 'brokered';
+  delivery: 'direct' | 'brokered' | 'vendor-native';
   agentTargetKey?: string;
   application?: ProviderBrokerSourceApplicationBindingV1;
   includeDirectMaterialization?: true;
@@ -146,15 +147,21 @@ export function projectProviderConnectionSourceModels(input: Readonly<{
   const { context, presentation } = input.observation;
   const record = context.connection;
   if (!record.authorization.authorized) return [];
+  const publishDirect = input.delivery === 'direct' && supportsTeamProviderConnectionDeployment(record.deployment);
+  const direct = publishDirect ? selectProviderConnectionDirectEndpoint(record) : undefined;
+  if (publishDirect && !direct) return [];
   const facts = resolveProviderSourceFacts(record);
-  return [...new Set(facts.endpointTemplates.map(endpoint => endpoint.protocol))].flatMap(protocol => {
+  const protocols = direct ? [direct.endpoint.protocol] : [...new Set(facts.endpointTemplates.map(endpoint => endpoint.protocol))];
+  return protocols.flatMap(protocol => {
     if (input.application && input.application.protocol !== protocol) return [];
-    const endpoint = facts.endpointTemplates.find(endpoint => endpoint.protocol === protocol)!;
+    const endpoint = facts.endpointTemplates.find(endpoint => endpoint.protocol === protocol
+      && (!direct || endpoint.id === direct.endpoint.endpointTemplateId));
+    if (!endpoint) return [];
     const application = input.delivery === 'brokered'
       ? projectProviderConnectionBrokerApplication({ registry: input.registry, agentTargetKey: input.agentTargetKey,
         protocol, expectedApplication: input.application })
       : projectProviderBrokerApplication({ connection: record, agentTargetKey: input.agentTargetKey,
-        protocol, expectedApplication: input.application });
+        protocol, expectedApplication: input.application, endpointTemplateId: direct?.endpoint.endpointTemplateId });
     if (!application || input.application && !pluginJsonValuesEqual(application, input.application)) return [];
     const sourceFacts = ProviderModelBindingSourceV1Schema.parse({ endpoint: { id: endpoint.id, protocol, capabilities: endpoint.capabilities,
       ...(endpoint.modelIdPattern !== undefined ? { modelIdPattern: endpoint.modelIdPattern } : {}) },
@@ -162,7 +169,9 @@ export function projectProviderConnectionSourceModels(input: Readonly<{
       compatibilityOverrides: facts.compatibilityOverrides,
     });
     const transports = facts.credential?.transports.filter(transport => transport.protocols.includes(protocol) && transport.uses.includes('runtime')) ?? [];
-    const directEndpoint = record.deployment.kind !== 'managedLocal' ? record.endpoints.find(candidate => candidate.endpointTemplateId === endpoint.id) : null;
+    const transport = direct?.credential.transport ?? (transports.length === 1 ? transports[0] : undefined);
+    const directEndpoint = direct?.endpoint ?? (record.deployment.kind !== 'managedLocal'
+      ? record.endpoints.find(candidate => candidate.endpointTemplateId === endpoint.id) : null);
     const rows: ProviderSourceModelCatalog['rows'] = [...presentation.rows, ...presentation.staleRows].map(row => ({
       descriptor: row.row.descriptor, sources: row.row.sources, confidence: row.row.confidence, application,
       gatewaySlots: projectProviderCatalogGatewaySlots(record, row.row),
@@ -170,9 +179,9 @@ export function projectProviderConnectionSourceModels(input: Readonly<{
       confirmationSource: { connectionId: record.connectionId, catalogSourceKey: getProviderExperimentalConfirmationCatalogSourceKeyV1({ connectionId: record.connectionId }) },
       compatibility: projectProviderModelSourceStateV1(sourceFacts, row.row.descriptor),
       endpointHealth: 'not_checked', catalog: row.catalog, loadState: row.loadState, visibility: 'visible',
-      ...(input.includeDirectMaterialization && directEndpoint && transports.length === 1 ? { directMaterialization: {
+      ...(input.includeDirectMaterialization && directEndpoint && transport ? { directMaterialization: {
         endpoint: { endpointTemplateId: directEndpoint.endpointTemplateId, normalizedUrl: directEndpoint.normalizedUrl, protocol: directEndpoint.protocol, publicHeaders: directEndpoint.publicHeaders },
-        credentialTransport: transports[0]!,
+        credentialTransport: transport,
       } } : {}),
     }));
     const sourceRevision = createProviderSourceCatalogRevision({

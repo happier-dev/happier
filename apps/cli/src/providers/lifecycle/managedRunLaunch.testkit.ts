@@ -31,6 +31,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
   manualModelPolicy?: 'allowed' | 'catalog-only';
   supportsFreeformModelIds?: boolean;
   includeBundledDeclarations?: boolean;
+  externalProvider?: boolean;
   activateAgent?: boolean;
   sessionRunnerFactoryModule?: string;
   holdResponseForInput?: string;
@@ -124,7 +125,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
           : { source: 'static', manualModelPolicy: 'catalog-only', staticModels: input.catalogModels
               ? input.catalogModels.map(model => ({ ...model, name: model.name ?? model.id }))
               : [{ id: 'model-a', name: 'Model A' }] },
-        managedRuntime: { kind: 'managed', sharing: 'connectionMachine', endpointTemplateIds: ['responses'] },
+        ...(input.externalProvider ? {} : { managedRuntime: { kind: 'managed', sharing: 'connectionMachine', endpointTemplateIds: ['responses'] } }),
         compatibilityOverrides: [{ agentTargetKey, protocol: 'openai-responses', status: input.experimental ? 'experimental' : 'verified',
           reason: 'Fixture endpoint contract', evidence: { sourceUrls: ['https://example.test'], verifiedAt: '2026-10-09' } }],
       }] }),
@@ -190,7 +191,7 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
       async status() { return { status: 'connected', displayName: 'Source' }; },
       async materialize() { return { kind: 'httpHeaders', headers: {} }; }
     });`).join('\n')}
-    ${gateway ? '' : "api.providers.register('gateway', { async start() { throw new Error('Worker must not start a managed Provider'); } });"}
+    ${gateway || input.externalProvider ? '' : "api.providers.register('gateway', { async start() { throw new Error('Worker must not start a managed Provider'); } });"}
     ${input.modelLoad ? "api.providers.registerCatalogParser('gateway', 'fixture-load-state', () => ({ models: [] }));" : ''}
     api.agents.register('agent', fixtureAgentRuntimeFactory, {
       sessionRunnerFactory: { module: ${JSON.stringify(input.sessionRunnerFactoryModule ?? './agentRuntime.mjs')}, export: 'fixtureAgentRuntimeFactory', runtimeApiVersion: 1 },
@@ -247,14 +248,16 @@ export async function createManagedRunLaunchFixture(input: Readonly<{ directory?
     if (!registry.agentRuntimesByAgentId.has(agentId)) throw new Error(`Managed Run Agent registration refused: ${JSON.stringify(activated)}`);
   }
   const base = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
-    v: 1, id: 'run-gateway', source: { kind: 'contribution', contributionKey: `${gateway?.pluginId ?? pluginId}/gateway` }, deployment: { kind: 'managedLocal' },
+    v: 1, id: 'run-gateway', source: { kind: 'contribution', contributionKey: `${gateway?.pluginId ?? pluginId}/gateway` },
+    deployment: { kind: input.externalProvider ? 'external' : 'managedLocal' },
     ...(gateway ? { purposeBindingDefaults: { upstream: gateway.purposeBindings.bindings[0]!.target } } : {}),
     ...(input.remote ? { gatewayPlacement: { kind: 'machine', machineId: 'hub' } } : {}),
     role: 'default', displayName: 'Gateway', displayNameMode: 'automatic', revision: 1, createdAt: 1, updatedAt: 1,
   }] });
   const resolution = resolveProviderConnectionForMachine({ connectionId: 'run-gateway', machineId,
-    providerSettings: base, registry: contributes, dnsEvidenceByEndpointUrl: new Map() });
-  if (resolution.status !== 'resolved') throw new Error(`Expected managed connection: ${JSON.stringify(resolution)}`);
+    providerSettings: base, registry: contributes, dnsEvidenceByEndpointUrl: input.externalProvider
+      ? new Map([['https://example.test/v1', ['93.184.216.34']]]) : new Map() });
+  if (resolution.status !== 'resolved') throw new Error(`Expected Provider connection: ${JSON.stringify(resolution)}`);
   const settings = ProviderSettingsV1Schema.parse({ ...base, machineGrants: [{ v: 1, connectionId: 'run-gateway', machineId,
     connectionSecurityFingerprint: resolution.record.connectionSecurityFingerprint,
     endpointSetFingerprint: resolution.record.endpointSetFingerprint, confirmedAt: 1 }] });

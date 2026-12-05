@@ -17,6 +17,9 @@ import { prepareSessionTeamCredentialLaunch } from '@/daemon/startup/prepareSess
 import { qualifySessionTeamCredentialProviderModels } from '@/providers/broker/sessionTeamCredentialProviderBinding';
 import { PROVIDER_REASONING_EFFORT_LEVELS_V1 } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 
 // r1116a Claude Team Session controls captured 2026-11-16, with the source
 // capability supplied by the Muse catalog producer. The displayed currentValue
@@ -159,9 +162,9 @@ describe('Session Team runtime catalog', () => {
       await expect(prepare()).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
     } finally { await worker.cleanup(); }
   });
-  it('carries Direct delivery through the real daemon composition before opening disclosed material', async () => {
+  it('launches and opens the qualified external Direct model as the requester on another Account’s daemon', async () => {
     const controller = createPluginReloadController();
-    const worker = await createManagedRunLaunchFixture({ controller });
+    const worker = await createManagedRunLaunchFixture({ controller, externalProvider: true });
     const source = resolveProviderSourceFacts(worker.record);
     const endpoint = source.endpointTemplates[0];
     if (!endpoint) throw new Error('Expected the real fixture Provider endpoint');
@@ -204,11 +207,23 @@ describe('Session Team runtime catalog', () => {
         },
       },
     });
+    const credentialsFor = (accountId: string) => ({
+      token: `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`, encryption: null,
+    });
+    const recipient = credentialsFor('recipient');
+    const selectedModel = resource.providerModels[0]!;
     const home = Fastify();
-    home.post('/v1/teams/credential-resources/entitled/list', request => {
+    let materialOpens = 0;
+    home.post('/v1/teams/credential-resources/entitled/list', (request, reply) => {
       const input = TeamCredentialResourceReadInputV1Schema.parse(request.body);
-      expect(input.application?.agentTargetKey).toBe(worker.agentTargetKey);
       expect(input.executionMachineId).toBe(worker.machineId);
+      if (request.headers.authorization !== `Bearer ${recipient.token}`) {
+        return reply.code(404).send({ error: 'not_found_or_not_visible' });
+      }
+      if (input.application?.endpointTemplateId !== endpoint.id) {
+        return { resources: [{ ...resource, readiness: { kind: 'broker_unavailable', reason: 'incompatible' },
+          recoveryAction: 'source_owner_action', providerModels: [] }], nextCursor: null };
+      }
       return { resources: [resource], nextCursor: null };
     });
     home.get('/v1/account/encryption', () => ({ mode: 'plain', updatedAt: 1 }));
@@ -217,9 +232,10 @@ describe('Session Team runtime catalog', () => {
         resourceId: resource.id, consumer: { kind: 'session', sessionId: 'session' },
         slot: { kind: 'provider_model' }, sourceMemberKey,
       });
-      if (request.headers.authorization !== 'Bearer synthetic-recipient-token') {
+      if (request.headers.authorization !== `Bearer ${recipient.token}`) {
         return reply.code(403).send({ error: 'resource_forbidden' });
       }
+      materialOpens++;
       return TeamCredentialDirectMaterialMineResponseV1Schema.parse({
         status: 'ready', recipientMode: 'plain',
         stored: createTeamCredentialDirectMaterialStoredV1({ payload, recipientMode: 'plain' }),
@@ -231,22 +247,39 @@ describe('Session Team runtime catalog', () => {
       });
     });
     const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: 'https://home.test' });
+    const homeDomainAction = createAccountServerActionDeps({ credentials: recipient, token: recipient.token,
+      serverId: 'home', serverHttpBaseUrl: 'https://home.test' }).homeDomainAction!;
+    const { kind: _kind, ...ref } = selectedModel.selection;
     const open = (accountId: string) => openDaemonSessionTeamCredentialProviderBinding({
       sessionId: 'session', teamId: 'team', resourceId: 'resource', expectedResourceRevision: 1,
       deliveryMode: 'direct', agentId: worker.agentId, agentTargetKey: worker.agentTargetKey,
       modelId: 'model-a', signal: new AbortController().signal,
+      providerSettingsOperationContext: createInvocationSavedSecretOperationContextV1({
+        credentials: credentialsFor(accountId), serverHttpBaseUrl: 'https://home.test',
+        snapshot: { ...worker.snapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(credentialsFor(accountId).token) },
+        isCurrent: async () => true,
+      }),
     }, {
-      machineId: worker.machineId, accountId, serverId: 'home', serverHttpBaseUrl: 'https://home.test',
-      credentials: { token: `synthetic-${accountId}-token`, encryption: null },
+      machineId: worker.machineId, accountId: 'installed', serverId: 'home', serverHttpBaseUrl: 'https://installed-home.test',
+      credentials: credentialsFor('installed'),
       happyHomeDir: worker.happyHomeDir, controller, resolveTrustRoots: () => [],
     });
     try {
+      await expect(homeDomainAction({ actionId: 'teams.credentials.entitled.list',
+        input: { teamId: resource.teamId, resourceId: resource.id, executionMachineId: worker.machineId, application: selectedModel.application },
+        context: { surface: 'cli' },
+      })).resolves.toMatchObject({ resources: [{ providerModels: [selectedModel] }] });
+      await expect(prepareSessionTeamCredentialLaunch({ lease: worker.lease, agentId: worker.agentId,
+        agentTargetKey: worker.agentTargetKey, executionMachineId: worker.machineId, homeDomainAction,
+        options: { directory: worker.happyHomeDir, modelSelection: { v: 2, updatedAt: 1, ref: { ...ref, source: 'team_resource' } } },
+      })).resolves.toMatchObject({ teamModelRow: { availability: 'available', selection: selectedModel.selection } });
       const binding = await open('recipient');
       try {
         expect(binding.providerBinding.upstream.normalizedUrl).toBe('https://provider.test/v1');
         expect(binding.additionalRedactionValues).toContain('synthetic-provider-key');
       } finally { await binding.cleanup(); }
-      await expect(open('foreign')).rejects.toMatchObject({ code: 'resource_forbidden' });
+      await expect(open('foreign')).rejects.toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+      expect(materialOpens).toBe(1);
     } finally { restoreHttp(); await home.close(); await worker.cleanup(); }
   });
   it.each([
@@ -255,6 +288,7 @@ describe('Session Team runtime catalog', () => {
     { deliveryMode: 'direct', readiness: { kind: 'source_unavailable', reason: 'connected_service_credential_reconnect_required' }, code: 'connected_service_credential_reconnect_required' },
     { deliveryMode: 'brokered', readiness: { kind: 'source_unavailable', reason: 'connected_service_credential_reconnect_required' }, code: 'connected_service_credential_reconnect_required' },
     { deliveryMode: 'direct', readiness: { kind: 'source_unavailable' }, code: 'source_unavailable' },
+    { deliveryMode: 'direct', readiness: { kind: 'broker_unavailable', reason: 'incompatible' }, code: 'provider_incompatible_with_agent' },
     { deliveryMode: 'brokered', readiness: { kind: 'source_unavailable' }, code: 'source_unavailable' },
     { deliveryMode: 'brokered', readiness: { kind: 'update_required' }, code: 'update_required' },
     { deliveryMode: 'brokered', readiness: { kind: 'resource_corrupt' }, code: 'resource_corrupt' },

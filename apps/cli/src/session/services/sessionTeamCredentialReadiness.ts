@@ -15,6 +15,7 @@ export function readTeamCredentialLaunchReadinessRefusal(
   const readiness = readTeamCredentialDeliveryReadinessV1(resource.readiness, deliveryMode);
   if (readiness.kind !== 'available' && resource.deliveryUnavailableReason) return resource.deliveryUnavailableReason;
   if (readiness.kind === 'source_unavailable') return readiness.reason ?? readiness.kind;
+  if (readiness.kind === 'broker_unavailable' && readiness.reason === 'incompatible') return 'provider_incompatible_with_agent';
   return readiness.kind === 'limit_reached'
     ? 'team_credential_usage_limit' : readiness.kind === 'available' ? null : readiness.kind;
 }
