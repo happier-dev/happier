@@ -28,7 +28,7 @@ import { decodePackageAssetArchiveBodyV1, openPackageAssetArchiveV1, PLUGIN_PACK
 import * as privacyKit from "privacy-kit";
 import type { VerifiedPluginInstallationPublisher } from "@/app/plugins/installations/publisherProof";
 
-import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
+import { acquireAccountChangePublicationLocksInTx, beforeAccountChangePublication, markAccountChanged, markSqlitePluginAvailabilityChanges } from "@/app/changes/markAccountChanged";
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
 import { resolvePluginUiArtifactHostingCapability } from "@/app/features/pluginsFeature";
@@ -47,6 +47,7 @@ import { PluginUiArtifactDigestV1Schema, type PluginUiArtifactDigestV1 } from '@
 import {
     PluginCollectionContractMaterializationError,
     PluginCollectionWriterReadinessError,
+    createSqliteCollectionWriterContractPreparer,
     materializePluginCollectionContractsTx,
     preparePluginCollectionWritableContractsTx,
     readMaterializedPluginCollectionDeclaration,
@@ -54,7 +55,7 @@ import {
 } from "@/app/plugins/data/collections/contracts";
 import { promotePluginCollectionCandidatePreparationInTx } from "@/app/plugins/data/collections/candidatePreparation";
 import { readCollectionSharingAudienceInTx } from "@/app/plugins/data/collections/sharingStorage";
-import { retirePluginCollectionCandidatePreparationStagesTx } from "@/app/plugins/data/collections/candidatePreparationLifecycle";
+import { readStagedCollectionPreparationPluginIdsTx, retirePluginCollectionCandidatePreparationStagesTx } from "@/app/plugins/data/collections/candidatePreparationLifecycle";
 import { getOrCreateServerIdentityId, readCurrentServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { requireManagedControllerInTx } from "@/app/machines/managed/managedRows";
 import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGuards";
@@ -596,6 +597,48 @@ const INTENT_METADATA_SELECT = {
 
 const INTENT_ROW_SELECT = { ...INTENT_METADATA_SELECT, releaseLessDeclaration: true } as const;
 
+type SqliteClaimBatch = Readonly<{
+    declarationWrites: PluginDeclarationWrite[];
+    changedPluginIds: string[];
+    fencedAccountIds: Set<string>;
+    prepareContracts: ReturnType<typeof createSqliteCollectionWriterContractPreparer>;
+    readCleanupCandidates(): Promise<{
+        staged: ReadonlySet<string>;
+        archives: ReadonlySet<string>;
+    }>;
+}>;
+
+function createSqliteClaimBatch(tx: Tx, accountId: string, pluginIds: readonly string[]): SqliteClaimBatch {
+    // All admitted claim IDs are distinct. A claim can promote or retire its
+    // own stages and archives, but cannot create them for another claim.
+    const readCleanupCandidates = async () => {
+        const staged = new Set<string>();
+        const archives = new Set<string>();
+        for (const values of portableQueryChunks({ values: pluginIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+            const stageRows = await readStagedCollectionPreparationPluginIdsTx({ tx, accountId, pluginIds: values });
+            for (const row of stageRows) staged.add(row.pluginId);
+            const releaseRows = await tx.accountPluginRelease.findMany({
+                where: {
+                    accountId, pluginId: { in: [...values] },
+                    OR: [{ packageAssetArtifactId: { not: null } }, { uiArtifacts: { some: {} } }],
+                },
+                select: { pluginId: true },
+                distinct: ["pluginId"],
+            });
+            for (const row of releaseRows) archives.add(row.pluginId);
+        }
+        return { staged, archives };
+    };
+    let cleanup: ReturnType<typeof readCleanupCandidates> | undefined;
+    return {
+        declarationWrites: [],
+        changedPluginIds: [],
+        fencedAccountIds: new Set(),
+        prepareContracts: createSqliteCollectionWriterContractPreparer(tx, accountId),
+        readCleanupCandidates: () => cleanup ??= readCleanupCandidates(),
+    };
+}
+
 /**
  * The one intent transition body shared by the present-user release
  * selection and the release-less writer claim. Availability remains the
@@ -608,7 +651,7 @@ async function transitionIntentTx(input: Readonly<{
     accountId: string;
     pluginId: string;
     current: StoredIntentRow | null;
-    declarationWrites?: PluginDeclarationWrite[];
+    sqliteBatch?: SqliteClaimBatch;
     next: Readonly<{
         desiredVersion: string | null;
         enabled: boolean;
@@ -619,10 +662,11 @@ async function transitionIntentTx(input: Readonly<{
         declarationChange?: PluginDeclarationChange;
     }>;
 }>): Promise<PluginAvailabilityIntentSetActionOutputV1> {
-    const { tx, accountId, pluginId, current, next, declarationWrites } = input;
+    const { tx, accountId, pluginId, current, next, sqliteBatch } = input;
     if (next.desiredVersion !== null && next.releaseLessDeclaration !== null) {
         throw new TypeError("A selected release cannot carry a release-less declaration");
     }
+    const cleanup = await sqliteBatch?.readCleanupCandidates();
     await promotePluginCollectionCandidatePreparationInTx({
         tx,
         accountId,
@@ -632,24 +676,23 @@ async function transitionIntentTx(input: Readonly<{
         targetReleaseLessDeclaration: next.releaseLessDeclaration,
         targetContracts: next.writableCollections,
     });
-    const prepared = await preparePluginCollectionWritableContractsTx({
-        tx,
-        accountId,
-        pluginId,
-        contracts: next.writableCollections,
-    });
+    const prepared = sqliteBatch
+        ? await sqliteBatch.prepareContracts(pluginId, next.writableCollections)
+        : await preparePluginCollectionWritableContractsTx({ tx, accountId, pluginId, contracts: next.writableCollections });
     // Any successful intent transition retires residual candidate outputs.
     // Promotion removed its exact source stages above; this broad lifecycle
     // cleanup covers cancelled/replaced and no-row bindings without making
     // stages an activation owner.
-    await retirePluginCollectionCandidatePreparationStagesTx({ tx, accountId, pluginId });
+    if (!cleanup || cleanup.staged.has(pluginId)) {
+        await retirePluginCollectionCandidatePreparationStagesTx({ tx, accountId, pluginId });
+    }
     const keepsDeclaration = current?.desiredVersion === null && next.desiredVersion === null;
     const releaseLessDeclarationText = next.declarationChange?.referenceText ?? (keepsDeclaration ? undefined : null);
     const clearsSplitDeclaration = releaseLessDeclarationText === null && isSplitReleaseLessDeclaration(current?.releaseLessDeclaration);
     const persistDeclaration = async () => {
         if (!next.declarationChange && !clearsSplitDeclaration) return;
         const write = { pluginId, change: next.declarationChange, clear: clearsSplitDeclaration };
-        if (declarationWrites) declarationWrites.push(write);
+        if (sqliteBatch) sqliteBatch.declarationWrites.push(write);
         else await applyPluginDeclarationWritesTx(tx, accountId, [write]);
     };
     const data = {
@@ -670,14 +713,13 @@ async function transitionIntentTx(input: Readonly<{
             select: INTENT_METADATA_SELECT,
         });
         await persistDeclaration();
-        await retainSelectedPluginReleaseArchivesTx({
-            tx,
-            accountId,
-            pluginId,
-            selectedVersion: next.desiredVersion,
-            priorSelectedVersion: null,
-        });
-        await markAvailabilityChangedTx(tx, accountId, pluginId);
+        if (!cleanup || cleanup.archives.has(pluginId)) {
+            await retainSelectedPluginReleaseArchivesTx({
+                tx, accountId, pluginId, selectedVersion: next.desiredVersion, priorSelectedVersion: null,
+            });
+        }
+        if (sqliteBatch) sqliteBatch.changedPluginIds.push(pluginId);
+        else await markAvailabilityChangedTx(tx, accountId, pluginId);
         return { intent: intentFromRow(created) };
     }
     const updated = await updateIntentRow(tx, {
@@ -690,7 +732,7 @@ async function transitionIntentTx(input: Readonly<{
         throw new PluginAvailabilityOperationError("plugin_intent_revision_conflict");
     }
     await persistDeclaration();
-    if (next.desiredVersion !== current.desiredVersion) {
+    if (next.desiredVersion !== current.desiredVersion && (!cleanup || cleanup.archives.has(pluginId))) {
         await retainSelectedPluginReleaseArchivesTx({
             tx,
             accountId,
@@ -699,7 +741,8 @@ async function transitionIntentTx(input: Readonly<{
             priorSelectedVersion: current.desiredVersion,
         });
     }
-    await markAvailabilityChangedTx(tx, accountId, pluginId);
+    if (sqliteBatch) sqliteBatch.changedPluginIds.push(pluginId);
+    else await markAvailabilityChangedTx(tx, accountId, pluginId);
     return { intent: intentFromRow({ ...current, ...data, projectScope, revision: current.revision + BigInt(1) }) };
 }
 
@@ -2627,7 +2670,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                             }
                         }
                         const results: ClaimBatchResult[] = [];
-                        const declarationWrites: PluginDeclarationWrite[] = [];
+                        const batch = createSqliteClaimBatch(tx, params.accountId, claims.map(claim => claim.pluginId));
                         for (const claim of claims) {
                             // Fast synchronous statements still starve I/O when
                             // only Prisma's promise continuations run between them.
@@ -2635,7 +2678,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                             try {
                                 await claimCollectionWritersTx(tx, params, claim, {
                                     current: currentRows.get(claim.pluginId) ?? null,
-                                    declarationWrites,
+                                    batch,
                                 });
                                 results.push({ pluginId: claim.pluginId });
                             } catch (error) {
@@ -2643,10 +2686,11 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                                 throw error;
                             }
                         }
-                        await applyPluginDeclarationWritesTx(tx, params.accountId, declarationWrites);
+                        await applyPluginDeclarationWritesTx(tx, params.accountId, batch.declarationWrites);
+                        markSqlitePluginAvailabilityChanges(tx, params.accountId, batch.changedPluginIds.map(availabilityChangeHint));
                         // Let unrelated requests run between SQLite's synchronous
                         // declaration insert and the transaction's durable commit.
-                        if (declarationWrites.length > 0) await yieldToEventLoop();
+                        if (batch.declarationWrites.length > 0) await yieldToEventLoop();
                         return results;
                     }, { transactionClass: "plugin-availability.collection-writers-claim-batch" });
                     return { results };
@@ -2749,7 +2793,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         tx: Tx,
         params: CollectionWriterClaimAccount,
         { input, pluginId, ingested }: AdmittedCollectionWriterClaim,
-        sqliteBatch?: Readonly<{ current: StoredIntentRow | null; declarationWrites: PluginDeclarationWrite[] }>,
+        sqliteBatch?: Readonly<{ current: StoredIntentRow | null; batch: SqliteClaimBatch }>,
     ): Promise<PluginAvailabilityCollectionWritersClaimActionOutputV1> {
         const { prepare } = input;
         const carriesBody = "manifest" in input;
@@ -2906,9 +2950,14 @@ export function createPluginAvailabilityOperations(options: Readonly<{
         // promotion retains self-serializing admission; failed admission
         // still rolls materialization back atomically.
         const collectionAudience = prepare ? [] : await readCollectionSharingAudienceInTx(tx, { accountId: params.accountId, pluginId });
-        await acquireAccountChangePublicationLocksInTx(tx, [params.accountId, ...collectionAudience], {
-            includeSingleAccount: true, intent: prepare ? "content" : "serializing",
-        });
+        const audience = [params.accountId, ...collectionAudience];
+        const unfenced = sqliteBatch ? audience.filter(id => !sqliteBatch.batch.fencedAccountIds.has(id)) : audience;
+        if (unfenced.length > 0) {
+            await acquireAccountChangePublicationLocksInTx(tx, unfenced, {
+                includeSingleAccount: true, intent: prepare ? "content" : "serializing",
+            });
+            for (const id of unfenced) sqliteBatch?.batch.fencedAccountIds.add(id);
+        }
         if (!sqliteBatch) {
             // Preserve the admission/CAS contract without fetching or
             // decoding manifests while holding the Account lock. A changed
@@ -2982,7 +3031,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             accountId: params.accountId,
             pluginId,
             current,
-            ...(sqliteBatch ? { declarationWrites: sqliteBatch.declarationWrites } : {}),
+            ...(sqliteBatch ? { sqliteBatch: sqliteBatch.batch } : {}),
             next: {
                 desiredVersion: null,
                 enabled: currentIntent?.enabled ?? true,

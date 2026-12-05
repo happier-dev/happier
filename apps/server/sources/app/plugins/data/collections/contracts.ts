@@ -462,25 +462,46 @@ export async function materializePluginCollectionContractsFromManifestTx(input: 
  * with existing rows must already match the requested contract and have every
  * declared index prepared; this gate does not transform existing rows.
  */
-export async function preparePluginCollectionWritableContractsTx(input: Readonly<{
+export function preparePluginCollectionWritableContractsTx(input: Readonly<{
     tx: Tx;
     accountId: string;
     pluginId: string;
     contracts: unknown;
-}>): Promise<Readonly<{
+}>) {
+    return prepareWritableContractsInTx(input);
+}
+
+/** Shares the Account existence read for independent claims in one SQLite write attempt. */
+export function createSqliteCollectionWriterContractPreparer(tx: Tx, accountId: string) {
+    let accountPresent = false;
+    return (pluginId: string, contracts: unknown) => prepareWritableContractsInTx({
+        tx, accountId, pluginId, contracts,
+    }, async () => {
+        if (!accountPresent) {
+            await requireCollectionWriterAccount(tx, accountId);
+            accountPresent = true;
+        }
+    });
+}
+
+async function requireCollectionWriterAccount(tx: Tx, accountId: string): Promise<void> {
+    const account = await tx.account.findUnique({ where: { id: accountId }, select: { id: true } });
+    if (!account) throw new PluginCollectionWriterReadinessError("collection_writer_contract_unavailable");
+}
+
+async function prepareWritableContractsInTx(input: Readonly<{
+    tx: Tx;
+    accountId: string;
+    pluginId: string;
+    contracts: unknown;
+}>, requireAccount = () => requireCollectionWriterAccount(input.tx, input.accountId)): Promise<Readonly<{
     contracts: readonly PluginCollectionContractRefV1[];
 }>> {
     const contracts = canonicalizeWritableContractRefs({
         pluginId: input.pluginId,
         contracts: input.contracts,
     });
-    const account = await input.tx.account.findUnique({
-        where: { id: input.accountId },
-        select: { id: true },
-    });
-    if (!account) {
-        throw new PluginCollectionWriterReadinessError("collection_writer_contract_unavailable");
-    }
+    await requireAccount();
 
     const materializedContracts: Array<Readonly<{
         ref: PluginCollectionContractRefV1;

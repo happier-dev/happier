@@ -10,6 +10,7 @@ import {
     createPluginUiArtifactArchiveV1,
     encodePluginUiArtifactArchiveBodyV1,
 } from "@happier-dev/protocol/plugins/ui";
+import { eventRouter } from "@/app/events/connectionEventRouter";
 import { createLightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
 import * as prismaStorage from "@/storage/prisma";
@@ -349,17 +350,45 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
             }),
         }));
         const pluginIds = claims.map(({ manifest }) => manifest.id);
-        let declarationInserts = 0;
+        const calls = {
+            declarationInserts: 0, accountReads: 0, accountFences: 0,
+            archiveReads: 0, candidateDeletes: 0,
+        };
         const inTx = inTxModule.inTx;
         const transactions = vi.spyOn(inTxModule, "inTx").mockImplementation((run, options) => inTx(tx => run(new Proxy(tx, {
             get(target, key) {
-                if (key !== "$executeRaw") return Reflect.get(target, key, target);
-                return (query: { sql: string }) => {
-                    if (query.sql.includes('INSERT INTO "AccountPluginDeclarationBody"')) declarationInserts += 1;
-                    return Reflect.apply(target.$executeRaw, target, [query]);
-                };
+                if (key === "$executeRaw") {
+                    return (query: { sql: string }) => {
+                        if (query.sql.includes('INSERT INTO "AccountPluginDeclarationBody"')) calls.declarationInserts += 1;
+                        return Reflect.apply(target.$executeRaw, target, [query]);
+                    };
+                }
+                if (key === "$executeRawUnsafe") {
+                    return (query: string, ...args: unknown[]) => {
+                        if (query.includes('SET "settingsVersion" = "settingsVersion"')) calls.accountFences += 1;
+                        return Reflect.apply(target.$executeRawUnsafe, target, [query, ...args]);
+                    };
+                }
+                const delegate = Reflect.get(target, key, target);
+                if (key !== "account" && key !== "accountPluginRelease" && key !== "pluginCollectionCandidatePreparationStage") {
+                    return delegate;
+                }
+                return new Proxy(delegate, {
+                    get(model, method) {
+                        const fn = Reflect.get(model, method, model);
+                        if (typeof fn !== "function") return fn;
+                        return (...args: unknown[]) => {
+                            if (key === "account" && method === "findUnique") calls.accountReads += 1;
+                            if (key === "accountPluginRelease" && method === "findMany") calls.archiveReads += 1;
+                            if (key === "pluginCollectionCandidatePreparationStage" && method === "deleteMany") calls.candidateDeletes += 1;
+                            return Reflect.apply(fn, model, args);
+                        };
+                    },
+                });
             },
         })), options));
+        const wakes = vi.spyOn(eventRouter, "emitUpdate");
+        const accountWakes = () => wakes.mock.calls.filter(([update]) => update.userId === account.id);
         try {
             expect(await ops.claimCollectionWritersBatch({ accountId: account.id, input: { claims } }))
                 .toEqual({ results: pluginIds.map((pluginId) => ({ pluginId })) });
@@ -377,12 +406,32 @@ describe("W8-LOCAL-3 & W8-LOCAL-7: hosted frame serving and collection writer cl
                 where: { accountId: account.id }, orderBy: { pluginId: "asc" }, select: { pluginId: true },
             });
             expect(declarationBodies.map(row => row.pluginId)).toEqual(pluginIds);
-            expect(declarationInserts).toBe(1);
+            const feed = await db.accountChange.findMany({
+                where: { accountId: account.id, kind: "pluginDomain" },
+                orderBy: { cursor: "asc" },
+                select: { hint: true, cursor: true },
+            });
+            expect(feed).toEqual(pluginIds.map((pluginId, index) => ({
+                cursor: account.seq + index + 1,
+                hint: { pluginDomain: "availability", pluginId },
+            })));
+            const expectedCalls = {
+                declarationInserts: 1, accountReads: 1, accountFences: 1,
+                archiveReads: 1, candidateDeletes: 0,
+            };
+            expect(calls).toEqual(expectedCalls);
+            expect(accountWakes()).toHaveLength(1);
+            expect(accountWakes()[0]?.[0]).toMatchObject({
+                accountChangeFromCursor: account.seq + 1,
+                accountChangeRows: feed.map(row => ({ kind: "pluginDomain", ...row })),
+            });
             expect(await ops.claimCollectionWritersBatch({ accountId: account.id, input: { claims } }))
                 .toEqual({ results: pluginIds.map((pluginId) => ({ pluginId })) });
             expect(await readPublished()).toEqual(published);
-            expect(declarationInserts).toBe(1);
+            expect(calls).toEqual(expectedCalls);
+            expect(accountWakes()).toHaveLength(1);
         } finally {
+            wakes.mockRestore();
             transactions.mockRestore();
         }
     });

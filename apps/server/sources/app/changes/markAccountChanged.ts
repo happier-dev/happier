@@ -6,7 +6,7 @@ import { eventRouter } from "@/app/events/connectionEventRouter";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { ChangeKindSchema, HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
     homeGovernanceFacetAffectsSessionVisibilityV1, readHomeGovernanceChangeHintV1, readAccountSettingsVersionChangeV1, readArtifactKindsV1, readArtifactKindsChangeHintV1, readWorkflowRunChangeHintV1, sessionChangeAffectsTeamSharedResourcesV1, type ChangeKind } from '@happier-dev/protocol/changes';
-import { PluginDomainChangeHintSchema, buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
+import { PluginDomainChangeHintSchema, buildPluginDomainAccountChangeEntityId, type PluginDomainChangeHint } from '@happier-dev/protocol/changes/pluginDomain';
 import { mergeReviewCommentChangesHintV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { DISCUSSION_CHANGE_HINT_V1, readDiscussionChangeHintV1, type DiscussionChangeHintV1 } from '@happier-dev/protocol/discussions';
 import { isSessionSystemRecordUnchangedHintV1, readSessionSystemRecordChangeV1, type SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
@@ -719,7 +719,7 @@ export interface MarkAccountChangedParams {
     }>;
 }
 
-export async function markAccountChanged(tx: Tx, params: MarkAccountChangedParams): Promise<AccountChangePublication> {
+function captureAccountChange(params: MarkAccountChangedParams): MarkAccountChangedParams {
     // Validate before returning an intent, preserving refusal at the owning call.
     if (!params.accountId) throw new Error('markAccountChanged: accountId is required');
     const parsedKind = ChangeKindSchema.safeParse(params.kind);
@@ -733,7 +733,7 @@ export async function markAccountChanged(tx: Tx, params: MarkAccountChangedParam
             throw new Error('markAccountChanged: pluginDomain entityId does not match the hint identity');
         }
     }
-    const captured: MarkAccountChangedParams = {
+    return {
         accountId: params.accountId,
         kind,
         entityId: params.entityId,
@@ -745,6 +745,10 @@ export async function markAccountChanged(tx: Tx, params: MarkAccountChangedParam
             accountEncryptionTransitionActivation: structuredClone(params.accountEncryptionTransitionActivation),
         } : {}),
     };
+}
+
+export async function markAccountChanged(tx: Tx, params: MarkAccountChangedParams): Promise<AccountChangePublication> {
+    const captured = captureAccountChange(params);
     const pending = pendingCursor(captured.accountId);
     const state = publicationPhase(tx);
     const publish = async (transaction: Tx) => pending.resolve(await publishAccountChanged(transaction, captured));
@@ -757,9 +761,38 @@ export async function markAccountChanged(tx: Tx, params: MarkAccountChangedParam
     return pending.publication;
 }
 
+/** Reserve one cursor range for a grouped SQLite Availability transaction. */
+export function markSqlitePluginAvailabilityChanges(
+    tx: Tx,
+    accountId: string,
+    hints: readonly Extract<PluginDomainChangeHint, { pluginDomain: 'availability' }>[],
+): void {
+    if (hints.length === 0) return;
+    if (getDbProviderFromEnv(process.env, 'postgres') !== 'sqlite') {
+        throw new Error('Grouped Availability publication requires SQLite');
+    }
+    const changes = hints.map(hint => captureAccountChange({
+        accountId, kind: 'pluginDomain', entityId: buildPluginDomainAccountChangeEntityId(hint), hint,
+    }));
+    enqueueAccountChangePublication(tx, [accountId], async transaction => {
+        let cursor = await allocateAccountCursors(transaction, accountId, changes.length) - changes.length;
+        for (const change of changes) await publishAccountChanged(transaction, change, ++cursor);
+    });
+}
+
+async function allocateAccountCursors(tx: Tx, accountId: string, count: number): Promise<number> {
+    const next = await tx.account.update({
+        where: { id: accountId },
+        data: { seq: { increment: count } },
+        select: { seq: true },
+    });
+    return next.seq;
+}
+
 async function publishAccountChanged(
     tx: Tx,
     params: MarkAccountChangedParams,
+    allocatedCursor?: number,
 ): Promise<number> {
     const accountId = typeof params.accountId === 'string' ? params.accountId : '';
     const kindRes = ChangeKindSchema.safeParse(params.kind);
@@ -794,7 +827,7 @@ async function publishAccountChanged(
     const accountPetPackageId = kind === "pet" ? entityId : null;
 
     // Cursor strategy (locked in a.project.md):
-    // - allocate a unique per-account cursor by incrementing Account.seq once per call,
+    // - allocate a unique per-Account cursor within the publication transaction,
     // - write that cursor value into the coalesced AccountChange row.
     const dialect = resolveDbSqlDialect(getDbProviderFromEnv(process.env, "postgres"));
     if (dialect === "postgres" && typeof (tx as { $queryRawUnsafe?: unknown }).$queryRawUnsafe === "function") {
@@ -941,15 +974,9 @@ async function publishAccountChanged(
         }
         return {};
     })();
-    const next = await tx.account.update({
-        where: { id: accountId },
-        data: { seq: { increment: 1 } },
-        select: { seq: true },
-    });
+    const cursor = allocatedCursor ?? await allocateAccountCursors(tx, accountId, 1);
 
-    const cursor = next.seq;
-
-    // The Account update above is the shared per-Account writer fence for the
+    // Cursor allocation uses the shared per-Account writer fence for the
     // Prisma providers. Use the actual predecessor covered by that fence.
     const collectionHint = pluginDomainHint?.success && pluginDomainHint.data.pluginDomain === 'dataCollection'
         ? pluginDomainHint.data : undefined;
