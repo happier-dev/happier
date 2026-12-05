@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { deriveMachineVitalsAttentionV1, composeMachineResourceAttentionV1 } from './machineVitalsAttentionV1.js';
 import type { MachineVitalsSampleV1 } from './machineVitalsSampleV1.js';
-import { MachineResourceReasonV1Schema } from '../resources/machineResourceSummaryV1.js';
+import { MachineResourceReasonV1Schema, projectMachineResourceSummaryV1 } from '../resources/machineResourceSummaryV1.js';
 
 const sample = (sampledAt: number, patch: Partial<MachineVitalsSampleV1> = {}): MachineVitalsSampleV1 => ({
     v: 1, sampledAt, intervalMs: 60_000,
@@ -17,6 +17,26 @@ const derive = (recent: MachineVitalsSampleV1[], previous: ReturnType<typeof der
     deriveMachineVitalsAttentionV1({ recent, previous, nearlyFull });
 
 describe('canonical vitals attention', () => {
+    it.each([
+        ['nearly full', Math.round(7.99 * 1024 ** 3), 8 * 1024 ** 3, 'swap', 'calm', 'elevated'],
+        ['at 90%', 900, 1000, 'swap', 'calm', 'elevated'],
+        ['below 90%', 899, 1000, 'swap', 'calm', 'calm'],
+        ['disabled', 0, 0, 'swap', 'calm', 'calm'],
+        ['Windows commit', 950, 1000, 'page_file', 'calm', 'calm'],
+        ['critical kernel pressure', 1000, 1000, 'swap', 'critical', 'critical'],
+    ] as const)('projects the effective pressure with %s swap', (_case, usedBytes, totalBytes, kind, native, expected) => {
+        const current = sample(0, { memory: memory(native, { swap: { kind, totalBytes, usedBytes, swapping: false } }) });
+        const reasons = derive([current]);
+        expect(reasons).toEqual(expected === 'calm' ? [] : [
+            expect.objectContaining({ kind: 'memory_pressure', pressure: expected, swapUsedBytes: usedBytes, swapTotalBytes: totalBytes }),
+        ]);
+        const summary = projectMachineResourceSummaryV1({
+            state: 'reporting', sample: current, attention: composeMachineResourceAttentionV1([reasons]),
+            series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },
+        });
+        expect(summary?.memory.pressure).toBe(expected);
+    });
+
     it('carries the current sample swap amounts through the published reason and omits unavailable swap facts', () => {
         const entry = derive([sample(0, { memory: memory('critical', {
             swap: { kind: 'swap', usedBytes: 2600, totalBytes: 4000, swapping: true },

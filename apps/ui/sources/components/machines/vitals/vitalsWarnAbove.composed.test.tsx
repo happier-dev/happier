@@ -4,6 +4,7 @@ import { StackedSeriesChart } from '@happier-dev/plugin-ui/presentation';
 import { parseNvidiaVitalsGpu } from '../../../../../cli/src/daemon/vitals/readers/extras/gpu';
 import { parseDarwinThermal } from '../../../../../cli/src/daemon/vitals/readers/darwinParsers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { composeMachineResourceAttentionV1, deriveMachineVitalsAttentionV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsAttentionV1';
 import type { MachineVitalsSampleV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsSampleV1';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
@@ -83,6 +84,24 @@ const sample = (sampledAt: number): MachineVitalsSampleV1 =>
     },
     network: { reported: true, rxBps: 12, txBps: 3 },
   }) as MachineVitalsSampleV1;
+
+it('shows elevated pressure on the Overview memory tile when swap is effectively full', async () => {
+  const reading = sample(120_000);
+  if (!reading.memory.reported) throw new Error('Memory must be reported in this fixture');
+  const current = {
+    ...reading,
+    memory: {
+      ...reading.memory,
+      swap: { kind: 'swap' as const, usedBytes: Math.round(7.99 * 1024 ** 3), totalBytes: 8 * 1024 ** 3, swapping: false },
+    },
+  };
+  const reasons = deriveMachineVitalsAttentionV1({ recent: [current], previous: [], nearlyFull: null });
+  const screen = await renderScreen(
+    <MemoryTile sample={current} attention={composeMachineResourceAttentionV1([reasons])}
+      timeline={null} axis={['1 h ago', 'now']} freshness="live" live nowMs={current.sampledAt} />,
+  );
+  expect(screen.findByType(MachinePressureIndicator).props).toMatchObject({ level: 'elevated', tone: 'warn' });
+});
 
 describe('a Metric widget’s “Warn above” on the Overview tiles (plan 60 rw SE)', () => {
   const now = Date.now();

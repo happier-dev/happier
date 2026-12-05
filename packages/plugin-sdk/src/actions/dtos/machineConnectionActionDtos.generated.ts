@@ -358,6 +358,7 @@ export type MachineConnectionActionResultById = {
                     scope: 'all' | 'security';
                 };
             };
+            risk?: 'direct' | 'gap' | 'maintenance' | undefined;
         } | {
             check: 'firewall' | 'isolation' | 'osUpdates' | 'privateExposure' | 'rebootRequired' | 'sshPassword' | 'sshRootCredential';
             state: 'unread';

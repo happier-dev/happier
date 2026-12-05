@@ -80,6 +80,7 @@ export const MachineSecurityInspectResultV1Schema = lazyZodSchema(() => z.strict
       reason: z.optional(z.union([MachineSetupObservationReasonV1Schema,
         z.enum(['no_network_ingress', 'no_reachable_ssh_listener', 'no_agent_sessions'])])),
       evidence: z.optional(evidence()), repair: z.optional(repair()),
+      risk: z.optional(z.enum(['direct', 'gap', 'maintenance'])),
     }),
   ])),
   updates: MachineSetupUpdatesObservationV1Schema,

@@ -44,7 +44,7 @@ describe('Machine Security inspection', () => {
     expect(result).toMatchObject({
       grade: { kind: 'incomplete', lowerBand: 'C', upperBand: 'F' },
       rows: expect.arrayContaining([
-        { check: 'osUpdates', state: 'fail', evidence: { pendingAll: 1, pendingSecurity: 1 },
+        { check: 'osUpdates', state: 'fail', risk: 'gap', evidence: { pendingAll: 1, pendingSecurity: 1 },
           repair: { actionId: 'machines.setup.plan', target: input, inputHints: { scope: 'security' } } },
         { check: 'rebootRequired', state: 'pass', evidence: { rebootNeeded: false } },
       ]),
@@ -151,7 +151,7 @@ printf '%s\\n' '{"architecture":"amd64","packages":[{"name":"hello","version":"1
       if (raw && typeof raw === 'object' && 'errorCode' in raw) throw new Error(`Shared Security read refused: ${JSON.stringify(raw)}`);
       const result = MachineSecurityInspectResultV1Schema.parse(raw);
       expect(result.grade).toEqual({ kind: 'incomplete', lowerBand: 'C', upperBand: 'F' });
-      expect(result.rows.find(row => row.check === 'osUpdates')).toEqual({ check: 'osUpdates', state: 'fail',
+      expect(result.rows.find(row => row.check === 'osUpdates')).toEqual({ check: 'osUpdates', state: 'fail', risk: 'gap',
         evidence: { pendingAll: 1, pendingSecurity: 1 } });
       expect(await relay.invokeUiRaw(method, { machineId }, { actorAccountId: 'charlie' }))
         .toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });

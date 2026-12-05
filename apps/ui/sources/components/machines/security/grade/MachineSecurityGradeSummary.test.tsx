@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { StyleSheet, View } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { MachineSecurityInspectResultV1 } from '@happier-dev/protocol/machines/security/machineSecurityInspectV1';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { lightTheme } from '@/theme';
 
 vi.mock('react-native', async () =>
   (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock(
@@ -65,6 +67,31 @@ async function render(
 }
 
 describe('Machine Security grade summary', () => {
+  it('uses the projected risk for each failing dot and segment, with amber for older results', async () => {
+    const { screen } = await render({
+      kind: 'ready',
+      result: {
+        grade: { kind: 'graded', band: 'F' },
+        updates,
+        rows: [
+          { check: 'privateExposure', state: 'fail', risk: 'direct' },
+          { check: 'firewall', state: 'fail', risk: 'gap' },
+          { check: 'rebootRequired', state: 'fail', risk: 'maintenance' },
+          { check: 'sshRootCredential', state: 'fail' },
+        ],
+      },
+    });
+    const { danger, warning } = lightTheme.colors.state;
+    const expected = [danger.foreground, warning.foreground, warning.foreground, warning.foreground];
+    const dots = screen.findAll(node => node.type === View && node.props.accessibilityRole === 'image'
+      && node.props.accessibilityLabel === t('machineDetailPage.security.grade.toFixTitle'))
+      .map(node => StyleSheet.flatten(node.props.style)?.backgroundColor);
+    const bar = screen.findAll(node => node.type === View && node.props.accessibilityElementsHidden === true);
+    const segments = bar.flatMap(node => node.findAll(child => child !== node && child.type === View))
+      .map(node => StyleSheet.flatten(node.props.style)?.backgroundColor);
+    expect({ dots, segments }).toEqual({ dots: expected, segments: expected });
+  });
+
   it('places each row by the projection’s own state and opens the row’s repair, never deciding pass or fail itself', async () => {
     const { screen, onFix } = await render({
       kind: 'ready',

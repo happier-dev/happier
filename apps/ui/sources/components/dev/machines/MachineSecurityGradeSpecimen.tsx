@@ -27,7 +27,7 @@ const RESULTS = {
     { check: 'isolation', state: 'pass' },
   ] },
   exposed: { grade: { kind: 'graded', band: 'F' }, updates, rows: [
-    { check: 'privateExposure', state: 'fail', repair: {
+    { check: 'privateExposure', state: 'fail', risk: 'direct', repair: {
       actionId: LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1,
       target: { machineId: machine, sessionId: 'worktree-session', previewId: 'worktree-web', exposureId: 'temporary-web' },
     } },

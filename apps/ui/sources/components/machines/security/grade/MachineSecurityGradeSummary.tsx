@@ -325,7 +325,11 @@ function GradeCard(
   );
 }
 
-/** One segment per applicable check: amber needs you, neutral passed, an outline not read. Words say the same beside it. */
+function failureColor(risk: Exclude<Row, UnreadRow>['risk'], colors: ReturnType<typeof useUnistyles>['theme']['colors']): string {
+  return risk === 'direct' ? colors.state.danger.foreground : colors.state.warning.foreground;
+}
+
+/** One segment per applicable check: rose for direct risk, amber for other failures, neutral for passed, and an outline for unread. */
 function EvidenceBar(props: Readonly<{ rows: readonly Row[] }>) {
   const { theme } = useUnistyles();
   return (
@@ -340,7 +344,7 @@ function EvidenceBar(props: Readonly<{ rows: readonly Row[] }>) {
           style={[
             styles.segment,
             row.state === 'fail'
-              ? { backgroundColor: theme.colors.state.warning.foreground }
+              ? { backgroundColor: failureColor(row.risk, theme.colors) }
               : row.state === 'pass'
                 ? { backgroundColor: theme.colors.border.default }
                 : {
@@ -369,7 +373,7 @@ function CheckRow(
   const glyph =
     row.state === 'fail' ? (
       <StatusDot
-        color={theme.colors.state.warning.foreground}
+        color={failureColor(row.risk, theme.colors)}
         accessibilityLabel={t('machineDetailPage.security.grade.toFixTitle')}
       />
     ) : row.state === 'pass' ? (

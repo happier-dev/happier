@@ -128,7 +128,7 @@ it.skipIf(process.platform !== 'linux')('projects live SSH and firewall evidence
   const nativeCalls = run.mock.calls.length;
   const updated = await inspect(true);
   expect(updated.grade).toEqual({ kind: 'graded', band: 'F' });
-  expect(updated.rows).toContainEqual({ check: 'privateExposure', state: 'fail', repair });
+  expect(updated.rows).toContainEqual({ check: 'privateExposure', state: 'fail', risk: 'direct', repair });
   expect((await inspect(true, true)).rows).toContainEqual({
     check: 'privateExposure', state: 'unread', reason: 'private_routes_restricted',
   });

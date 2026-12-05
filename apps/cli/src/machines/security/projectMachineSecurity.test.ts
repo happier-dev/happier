@@ -12,6 +12,17 @@ const safeInputs = {
 } as const;
 
 describe('Machine Security rubric', () => {
+  it('projects update and restart risk from their respective grade penalties', () => {
+    const result = MachineSecurityInspectResultV1Schema.parse(projectMachineSecurity({
+      ...safeInputs, updates: { status: 'drifted', pendingAll: 1, pendingSecurity: 1, rebootNeeded: true },
+    }));
+    expect(result.grade).toEqual({ kind: 'graded', band: 'D' });
+    expect(result.rows.filter(row => row.state === 'fail')).toEqual([
+      expect.objectContaining({ check: 'osUpdates', risk: 'gap' }),
+      expect.objectContaining({ check: 'rebootRequired', risk: 'maintenance' }),
+    ]);
+  });
+
   it('passes a Home-gated loopback share', () => {
     const result = MachineSecurityInspectResultV1Schema.parse(projectMachineSecurity(safeInputs));
     expect(result.grade).toEqual({ kind: 'graded', band: 'A' });
@@ -43,7 +54,7 @@ describe('Machine Security rubric', () => {
     const result = MachineSecurityInspectResultV1Schema.parse(projectMachineSecurity(params));
     expect(result.grade).toEqual({ kind: 'graded', band: 'F' });
     expect(result.rows.filter(row => row.check === 'privateExposure')).toEqual([
-      ...repairs.map(repair => ({ check: 'privateExposure', state: 'fail', repair })),
+      ...repairs.map(repair => ({ check: 'privateExposure', state: 'fail', risk: 'direct', repair })),
       { check: 'privateExposure', state: 'unread', reason: 'private_routes_restricted' },
     ]);
   });
@@ -54,7 +65,9 @@ describe('Machine Security rubric', () => {
     const fail = MachineSecurityInspectResultV1Schema.parse(projectMachineSecurity(exposed));
     expect(fail.grade).toEqual({ kind: 'graded', band: 'F' });
     expect(fail.rows.filter(row => row.check === 'sshRootCredential' || row.check === 'sshPassword')
-      .map(row => [row.check, row.state])).toEqual([['sshRootCredential', 'fail'], ['sshPassword', 'fail']]);
+      .map(row => [row.check, row.state, row.state === 'fail' && row.risk])).toEqual([
+        ['sshRootCredential', 'fail', 'direct'], ['sshPassword', 'fail', 'gap'],
+      ]);
     const ask = { ...exposed, host: { ...exposed.host, ssh: { kind: 'unread', reason: 'needs_admin_to_check' } } } as const;
     for (const canManage of [false, true]) {
       const result = MachineSecurityInspectResultV1Schema.parse(projectMachineSecurity({ ...ask, canManage }));

@@ -67,8 +67,14 @@ function unread(check: Row['check'], family: string, maximum: number, reason: Un
   return { row: { check, state: 'unread', reason, ...details }, family, minimum: 0, maximum };
 }
 
-function checked(check: Row['check'], family: string, penalty: number, details?: Pick<Row, 'evidence' | 'repair'>): Observation {
-  return { row: { check, state: penalty > 0 ? 'fail' : 'pass', ...details }, family, minimum: penalty, maximum: penalty };
+const riskByPenalty = { 4: 'direct', 2: 'gap', 1: 'maintenance' } as const satisfies Record<number, NonNullable<Exclude<Row, UnreadRow>['risk']>>;
+type Penalty = 0 | keyof typeof riskByPenalty;
+
+function checked(check: Row['check'], family: string, penalty: Penalty, details?: Pick<Row, 'evidence' | 'repair'>): Observation {
+  const row: Row = penalty === 0
+    ? { check, state: 'pass', ...details }
+    : { check, state: 'fail', risk: riskByPenalty[penalty], ...details };
+  return { row, family, minimum: penalty, maximum: penalty };
 }
 
 function inapplicable(check: Row['check'], reason: NonNullable<Exclude<Row, UnreadRow>['reason']>): Observation {
@@ -96,7 +102,7 @@ export function projectMachineSecurity(params: Readonly<{
     ...(pendingAll === undefined ? {} : { pendingAll }),
     ...(pendingSecurity === undefined ? {} : { pendingSecurity }),
   };
-  const maintenance = (check: Row['check'], penalty: number, evidence: Row['evidence'], repair?: Row['repair']) =>
+  const maintenance = (check: Row['check'], penalty: Penalty, evidence: Row['evidence'], repair?: Row['repair']) =>
     checked(check, check, penalty, { evidence, ...(repair && canManage ? { repair } : {}) });
   const missingUpdateFact = (check: 'osUpdates' | 'rebootRequired', maximum: number): Observation => {
     const reason = fresh
@@ -123,10 +129,10 @@ export function projectMachineSecurity(params: Readonly<{
     update = missingUpdateFact('osUpdates', 2);
   }
   const reboot = rebootNeeded === undefined ? missingUpdateFact('rebootRequired', 1)
-    : maintenance('rebootRequired', Number(rebootNeeded), { rebootNeeded },
+    : maintenance('rebootRequired', rebootNeeded ? 1 : 0, { rebootNeeded },
       rebootNeeded ? { actionId: MACHINE_REBOOT_ACTION_IDS[0], target } : undefined);
   const ssh = host?.kind === 'observed' ? host.ssh : host;
-  const sshCheck = (check: 'sshRootCredential' | 'sshPassword', weight: number, allowed: boolean | null | undefined) => {
+  const sshCheck = (check: 'sshRootCredential' | 'sshPassword', weight: Exclude<Penalty, 0>, allowed: boolean | null | undefined) => {
     if (ssh?.kind === 'no_reachable_listener') return inapplicable(check, 'no_reachable_ssh_listener');
     if (allowed == null) {
       const reason = ssh?.kind === 'unread' ? ssh.reason : ssh?.kind === 'observed' ? 'ssh_policy_unobserved' : 'ssh_reachability_unobserved';

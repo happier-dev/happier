@@ -203,7 +203,9 @@ export const MemoryTile = React.memo(function MemoryTile(
     );
   }
   const free = machineBytesParts(memory.availableBytes, 'memory');
-  const sourceLabel = formatMachineMemoryPressureSource(memory.pressure.source);
+  const sourceLabel = pressured && memory.pressure.level === 'calm'
+    ? null
+    : formatMachineMemoryPressureSource(memory.pressure.source);
   const since = reason ? formatHeld(props.nowMs - reason.since) : null;
   const value = pressured ? (
     <MachinePressureIndicator

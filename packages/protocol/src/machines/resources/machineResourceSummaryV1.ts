@@ -91,6 +91,10 @@ export function projectMachineResourceSummaryV1(snapshot: MachineVitalsSnapshotV
         const matching = reasons.filter(reason => reason.metric === metric);
         return matching.some(reason => reason.level === 'needs_you') ? 'crit' : matching.length > 0 ? 'warn' : 'calm';
     };
+    const memory = sample.memory.reported ? sample.memory : null;
+    const nativePressure = memory?.pressure.level ?? 'not_reported';
+    const attentionPressure = reasons.find(reason => reason.kind === 'memory_pressure')?.pressure;
+    const displayedPressure = nativePressure === 'not_reported' ? nativePressure : attentionPressure ?? nativePressure;
     const attentionVolume = reasons.find(reason => reason.kind === 'disk_full' || reason.kind === 'disk_nearly_full');
     const disk = sample.disk.reported ? sample.disk : null;
     const homeVolumeId = disk?.homeVolumeId ?? null;
@@ -111,8 +115,8 @@ export function projectMachineResourceSummaryV1(snapshot: MachineVitalsSnapshotV
         memory: {
             availableBytes: sample.memory.reported ? sample.memory.availableBytes : null,
             totalBytes: memoryTotal,
-            pressure: sample.memory.reported ? sample.memory.pressure.level : 'not_reported', tone: tone('memory'),
-            ...(sample.memory.reported ? { pressureSource: sample.memory.pressure.source } : {}),
+            pressure: displayedPressure, tone: tone('memory'),
+            ...(memory && displayedPressure === nativePressure ? { pressureSource: memory.pressure.source } : {}),
             series: series.memory.map(point => ({ t: point.t,
                 y: point.y !== null && memoryTotal !== null && memoryTotal > 0 ? point.y / memoryTotal * 100 : null })),
         },

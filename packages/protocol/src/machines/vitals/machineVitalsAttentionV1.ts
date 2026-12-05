@@ -19,11 +19,21 @@ export function resolveMachineDiskAttentionKindV1(
     return nearly ? 'disk_nearly_full' : null;
 }
 
+function memoryPressureForAttention(memory: Extract<MachineVitalsSampleV1['memory'], { reported: true }>) {
+    const pressure = effectiveMachineMemoryPressureV1(memory);
+    const swap = memory.swap;
+    // Shrinking swap headroom warrants attention even without current paging. Guard still uses the native rule signal.
+    if (pressure === 'calm' && swap?.kind === 'swap' && swap.totalBytes > 0 && swap.usedBytes >= 0.9 * swap.totalBytes) {
+        return 'elevated';
+    }
+    return pressure;
+}
+
 function reasonsForSample(sample: MachineVitalsSampleV1, nearlyFull: MachineVitalsAttentionInputV1['nearlyFull']): MachineResourceReasonV1[] {
     const reasons: MachineResourceReasonV1[] = [];
     if (sample.memory.reported) {
         const memory = sample.memory;
-        const pressure = effectiveMachineMemoryPressureV1(memory);
+        const pressure = memoryPressureForAttention(memory);
         if (pressure === 'elevated' || pressure === 'critical') reasons.push({
             key: 'memory', level: pressure === 'critical' ? 'needs_you' : 'look', since: sample.sampledAt,
             metric: 'memory', nextStep: 'review_processes', kind: 'memory_pressure', pressure, swapping: memory.swap?.swapping ?? false,

@@ -7734,7 +7734,20 @@ request, not a recovery-key backup. Its additional applied auth-reader migration
 is retained by the existing SQLite deploy owner rather than copied into a second
 0.3 pairing authority.
 
+### Machine Security inspect risk (0.3 development)
+
+The existing `machines.security.inspect` result includes optional `risk` on
+failing rows. The daemon projects `direct`, `gap`, or `maintenance` from the
+existing grade penalty. Current readers accept earlier results without risk and
+show their default amber failure markers. Use matching 0.3 builds for readers
+of the new field because earlier development readers have a closed row schema.
+
 ### Machine resources and Storage (0.3 development)
+
+Machine vitals attention elevates otherwise calm pressure when measured swap
+reaches 90% capacity, even during inactive paging. Existing critical pressure takes
+precedence. Windows commit accounting, native memory history, and Guard use
+their existing pressure signals.
 
 The development daemon retains minute history but no longer persists alert
 suppression state. New history readers ignore retired alert/checkpoint rows in
