@@ -1719,7 +1719,7 @@ function AnchoredPopover(props: PopoverShellProps & Readonly<{ overlayPresence: 
 
     React.useEffect(() => {
         if (!open) return;
-        if (Platform.OS !== 'web') return;
+        if (Platform.OS !== 'web' || typeof window === 'undefined') return;
 
         let timer: number | null = null;
         const debounceMs = 90;

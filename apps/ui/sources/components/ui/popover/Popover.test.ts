@@ -95,6 +95,20 @@ installPopoverCommonModuleMocks({
 // Resolve the cold component graph during collection, before mounted lifecycle deadlines.
 await import('./Popover');
 
+it('renders an open Popover without browser globals in the Node renderer', async () => {
+    expect(typeof window).toBe('undefined');
+    expect(typeof document).toBe('undefined');
+    const { Popover } = await import('./Popover');
+    const screen = await renderScreen(React.createElement(Popover, {
+        open: true,
+        anchorRef: { current: null },
+        onRequestClose: () => {},
+        children: () => React.createElement('PopoverChild'),
+    }));
+
+    expect(screen.findByType('PopoverChild')).toBeTruthy();
+});
+
 describe('Popover (web)', () => {
     let restorePopoverWebGlobals: (() => void) | null = null;
     let browser: Awaited<ReturnType<typeof installBrowserRuntimeForTests>> | null = null;
