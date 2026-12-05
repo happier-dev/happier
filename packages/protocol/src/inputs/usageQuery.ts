@@ -39,6 +39,8 @@ export const UsageQuerySchema = lazyZodSchema(() => {
     includeQuotaHistory: z._default(z.boolean(), true),
     // Host-only exact curve and ended-window demand. Omitted preserves direct callers.
     includeQuotaExactHistory: z.optional(z.boolean()),
+    // Host-only. An omitted clause preserves waiting-work reads for direct callers.
+    includeQuotaPendingWork: z.optional(z.literal(false)),
     // Host demand; omitted retains current-allowance reads for direct callers.
     includeQuota: z.optional(z.boolean()),
     includeSessionEvidence: z._default(z.boolean(), true),
@@ -187,7 +189,8 @@ export function usageQueryToAnalyticsRequest(value: UsageQuery, nowMs = Date.now
   const query = normalizeUsageQuery(value);
   const { period: _period, agents, machines, projects, sources, execution, session, costBasis, metric: _metric,
     includeAccounting: _accounting, includeContributions: _contributions, includeComparison: _comparison,
-    includeQuotaHistory: _quotaHistory, includeQuotaExactHistory: _quotaExactHistory, includeQuota: _quota, includeSessionEvidence: _sessionEvidence, includeCoach: _coach, includeTranscriptEvidence: _transcriptEvidence,
+    includeQuotaHistory: _quotaHistory, includeQuotaExactHistory: _quotaExactHistory, includeQuotaPendingWork: _quotaPendingWork,
+    includeQuota: _quota, includeSessionEvidence: _sessionEvidence, includeCoach: _coach, includeTranscriptEvidence: _transcriptEvidence,
     deferUnconvertedTranscripts: _deferTranscripts, includeWorkEvidence: _workEvidence, workProjection: _workProjection, breakdown,
     modelIds, workspaceIds, backendModes, population, ...clauses } = query;
   const selected = (values: string[]) => values.length ? values : undefined;

@@ -389,6 +389,7 @@ export function resolveUsageWidgetQuery(
       includeLeaders: false, includeModelTimeline: false, includeEngineTimeline: undefined, includeMessageStats: false, includeQuotaHistory: false, includeQuotaExactHistory, includeComparison: false,
       includeTranscriptEvidence: false, deferUnconvertedTranscripts: undefined, includeCoach: false, includeQuota: false,
       ...USAGE_WIDGET_DEMAND[widgetId],
+      includeQuotaPendingWork: widgetId !== 'usage_resets' && 'includeQuota' in USAGE_WIDGET_DEMAND[widgetId] ? false : undefined,
       ...(widgetId === 'usage_coach' && coachGlance ? { includeTranscriptEvidence: false, deferUnconvertedTranscripts: true } : {}),
       ...(typeof queryInput.includeQuotaHistory === 'boolean' ? { includeQuotaHistory: queryInput.includeQuotaHistory } : {}),
       // Ranked rows consume accounting totals and selected breakdowns. Crew

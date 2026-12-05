@@ -49,6 +49,8 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WidgetFrameDemandContext, WidgetFrameInstanceIdContext } from '@/components/widgets/frame/widgetFrameDemand';
 import { USAGE_COACH_SUPPRESSIONS_KV_KEY } from '@happier-dev/protocol/usage/coach/coachActions';
 import { buildProviderAccountUsageRecordId, ProviderAccountUsageSnapshotV1Schema } from '@happier-dev/protocol/connect/account-usage-primitives';
+import type { ProviderAccountUsageDaySummaryBatchFrameV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
+import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { t } from '@/text';
 import { usageSourceTitle } from '@/sync/domains/usage/usageLabels';
@@ -905,12 +907,17 @@ describe('Usage page batch', () => {
         if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
           features: { connectedServices: { enabled: true, quotas: { enabled: true } } },
         }));
-        if (request.path === '/v4/connect/qualified/provider-account-usage/sources/resolve') return Response.json({ source,
-          recordId: record.recordId, providerAccountId: ref.accountId, fetchedAt: nowMs, staleAfterMs: 600_000 });
-        if (request.path === '/v4/connect/qualified/provider-account-usage/record') {
+        if (request.path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH) {
           recordReads++;
-          return unavailable ? Response.json({ error: 'unavailable' }, { status: 503 })
-            : Response.json({ content: { t: 'plain', v: record }, metadata: { fetchedAt: nowMs, staleAfterMs: 600_000, status: 'ok' }, sources: [source] });
+          if (unavailable) return Response.json({ error: 'unavailable' }, { status: 503 });
+          const frames: ProviderAccountUsageDaySummaryBatchFrameV1[] = [
+            { index: 0, kind: 'source', value: { source, recordId: record.recordId, providerAccountId: ref.accountId, fetchedAt: nowMs, staleAfterMs: 600_000 } },
+            { index: 0, kind: 'record', value: { status: 'resolved', body: { content: { t: 'plain', v: record },
+              metadata: { fetchedAt: nowMs, staleAfterMs: 600_000, status: 'ok' }, sources: [source] } } },
+          ];
+          return new Response(frames.map(frame => JSON.stringify(frame) + '\n').join(''), {
+            headers: { 'content-type': 'application/x-ndjson' },
+          });
         }
         return createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined;
       } });

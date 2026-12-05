@@ -1409,6 +1409,16 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
         return reply.send({ summaries: result.summaries, missingDays: result.missingDays });
     });
 
+    const readCurrentUsage = async (accountId: string, recordId: string) => {
+        const result = await readQualifiedProviderAccountUsageRecord({ accountId, recordId });
+        if (result.status !== 'resolved') return result;
+        const { record, sources } = result;
+        if (record.payloadMode === 'plain_json_v1' ? !record.snapshot : !record.sealedPayload) {
+            return { status: 'not_found' as const };
+        }
+        return { status: 'resolved' as const, body: projectProviderAccountUsageRecordV4(record, sources) };
+    };
+
     app.post(PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH, {
         preHandler: app.authenticate,
         schema: { body: ProviderAccountUsageDaySummaryBatchReadV1Schema },
@@ -1429,28 +1439,35 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
                     if (!source || 'status' in source || stream.destroyed) return;
                     recordId = source.recordId;
                 }
-                const result = await readQualifiedProviderAccountUsageDaySummaries({ accountId, recordId,
-                    range: query.range, includeCoverage: query.includeCoverage });
-                send({ index, kind: 'summary', value: result.status === 'resolved' ? {
-                    status: result.status,
-                    summaries: result.summaries.map(({ dayStartAtMs, payload: { content, coverage } }) => ({ dayStartAtMs, content, coverage })),
-                    missingDays: result.missingDays.map(({ dayStartAtMs, coverage }) => ({ dayStartAtMs, coverage })),
-                } : { status: result.status } });
-                if (!('projection' in query) || !query.projection || stream.destroyed) return;
-                if (result.status !== 'resolved') {
-                    send({ index, kind: 'projection', value: { status: result.status } });
-                    return;
-                }
-                // Acquire coverage before its corresponding exact projection,
-                // as the scalar reader does. Each source makes progress on its own.
-                const history = await readQualifiedProviderAccountUsageHistory({ accountId, recordId, projection: query.projection });
-                if (history.status !== 'resolved') {
-                    send({ index, kind: 'projection', value: { status: history.status } });
-                } else if ('projection' in history) {
-                    send({ index, kind: 'projection', value: { status: 'resolved',
-                        body: { projection: history.projection, complete: history.complete },
-                        etag: history.projection ? providerAccountUsageProjectionEtag(history.projection, history.complete) : null } });
-                }
+                const current = 'includeCurrent' in query && query.includeCurrent
+                    ? readCurrentUsage(accountId, recordId).then(value => send({ index, kind: 'record', value }))
+                    : undefined;
+                const outcomes = await Promise.allSettled([current, (async () => {
+                    if (!query.includeCoverage) return;
+                    const result = await readQualifiedProviderAccountUsageDaySummaries({ accountId, recordId,
+                        range: query.range, includeCoverage: true });
+                    send({ index, kind: 'summary', value: result.status === 'resolved' ? {
+                        status: result.status,
+                        summaries: result.summaries.map(({ dayStartAtMs, payload: { content, coverage } }) => ({ dayStartAtMs, content, coverage })),
+                        missingDays: result.missingDays.map(({ dayStartAtMs, coverage }) => ({ dayStartAtMs, coverage })),
+                    } : { status: result.status } });
+                    if (!query.projection || stream.destroyed) return;
+                    if (result.status !== 'resolved') {
+                        send({ index, kind: 'projection', value: { status: result.status } });
+                        return;
+                    }
+                    // Coverage precedes projection so a newer day proof cannot
+                    // be attached to a projection read earlier.
+                    const history = await readQualifiedProviderAccountUsageHistory({ accountId, recordId, projection: query.projection });
+                    if (history.status !== 'resolved') {
+                        send({ index, kind: 'projection', value: { status: history.status } });
+                    } else if ('projection' in history) {
+                        send({ index, kind: 'projection', value: { status: 'resolved',
+                            body: { projection: history.projection, complete: history.complete },
+                            etag: history.projection ? providerAccountUsageProjectionEtag(history.projection, history.complete) : null } });
+                    }
+                })()]);
+                for (const outcome of outcomes) if (outcome.status === 'rejected') throw outcome.reason;
             } catch {
                 request.log.error({ index }, 'Qualified Usage batch read failed');
                 send({ index, kind: 'read_failed' });
@@ -1558,40 +1575,19 @@ export function registerQualifiedConnectedAccountCredentialRoutesV4(
             },
         },
         async (request, reply) => {
-            const qualifiedRecord =
-                await readQualifiedProviderAccountUsageRecord({
-                    accountId: request.userId,
-                    recordId: request.query.recordId,
-                });
-            if (qualifiedRecord.status === "storage_mode_mismatch") {
+            const result = await readCurrentUsage(request.userId, request.query.recordId);
+            if (result.status === "storage_mode_mismatch") {
                 return reply.code(409).send({
                     error:
                         "provider_account_usage_storage_mode_mismatch",
                 });
             }
-            if (qualifiedRecord.status === "not_found") {
+            if (result.status === "not_found") {
                 return reply.code(404).send({
                     error: "provider_account_usage_not_found",
                 });
             }
-            const record = qualifiedRecord.record;
-            if (
-                !record
-                || (
-                    record.payloadMode === "plain_json_v1"
-                    && !record.snapshot
-                )
-                || (
-                    record.payloadMode
-                        === "sealed_account_scoped_v1"
-                    && !record.sealedPayload
-                )
-            ) {
-                return reply.code(404).send({
-                    error: "provider_account_usage_not_found",
-                });
-            }
-            return reply.send(projectProviderAccountUsageRecordV4(record, qualifiedRecord.sources));
+            return reply.send(result.body);
         },
     );
 

@@ -12515,18 +12515,22 @@ distinct sample counts and exclusion reasons. A summary-only read leaves these
 unrequested exact facts `not_loaded`; it never substitutes endpoint estimates.
 No migration, new store, wire epoch or predecessor adapter is added.
 
-Unreleased 0.3 Usage can read day summaries for the selected provider accounts
+Unreleased 0.3 Usage reads current records and requested day summaries for the selected provider accounts
 with one Account-authenticated POST to
 `/v4/connect/qualified/provider-account-usage/day-summaries/read-batch`.
-Indexed NDJSON frames publish each source resolution, summary coverage and
-eligible initial exact projection as they resolve. A known record's projection
+Indexed NDJSON frames publish each source resolution, current record, summary coverage and
+eligible initial exact projection as they resolve. The current record uses the same
+qualified reader as the singleton. A requested exact projection
 read follows its coverage read and carries the same validator as the singleton.
-The client still opens protected coverage and selects the required history.
+The client still opens protected coverage and selects recent exact history
+independently for each account with a current reading that can support pace.
 Reads against held validators, changed records, raw suffixes, standalone reads
 and producer callers use the existing singleton routes. Usage can send selected sources in one POST to
 `/v2/pending/reset-starts/read-batch`. The reset read retains bound rows the
 requester can see through shared Sessions and returns Account-owner unbound
-rows once. The existing singleton read uses the same server owner. Matching
+rows once. The Resets widget requests waiting work. Other Usage widgets
+omit those reads through a host-only query clause, which is stripped from
+accounting and Session-evidence requests. The existing singleton read uses the same server owner. Matching
 0.3 UI and Home provide the batched paths. The 0.2 frontier at `4cea355dfa7`
 has neither Usage read family.
 

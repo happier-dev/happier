@@ -86,6 +86,25 @@ describe('accepted provider usage pace', () => {
     expect(hasProviderAccountUsageWitnessedReset({ previous, current, meterId: 'weekly', nowMs: 1000 })).toBe(false);
   });
 
+  it('does not request exact observations for an expired reading with no drawable pace', () => {
+    const current = snapshot();
+    const nowMs = current.observedAtMs + current.staleAfterMs + 1;
+    expect(deriveProviderAccountUsagePace({ snapshot: current, meterId: 'weekly', nowMs }))
+      .toEqual({ status: 'unavailable', reason: 'stale' });
+    expect(resolveProviderAccountUsageRecentHistoryRangesV1({ current, nowMs, daySummaries: [] }))
+      .toEqual({ status: 'available', ranges: [] });
+  });
+
+  it('keeps the accepted reset witness available at the start of a window with no pace yet', () => {
+    const current = snapshot(0);
+    const input = { current, nowMs: 0, daySummaries: [] };
+    expect(deriveProviderAccountUsagePace({ snapshot: current, meterId: 'weekly', nowMs: 0 }))
+      .toEqual({ status: 'unavailable', reason: 'zero_elapsed' });
+    expect(resolveProviderAccountUsageRecentHistoryRangesV1(input)).toEqual({ status: 'available', ranges: [] });
+    expect(resolveProviderAccountUsageRecentHistoryRangesV1({ ...input, includeResetWitness: true }))
+      .toEqual({ status: 'available', ranges: [{ startAtMs: 0, endAtMs: 1 }] });
+  });
+
   it('bounds derivation reuse by observed freshness and every ended historical window, including retired meters', () => {
     const current = snapshot();
     const earlier = snapshot(200);

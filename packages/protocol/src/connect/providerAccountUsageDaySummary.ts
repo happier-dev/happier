@@ -5,7 +5,7 @@ import { PROVIDER_ACCOUNT_USAGE_DAY_MS, ProviderAccountUsageRecordIdSchema } fro
 import { PackedProviderAccountUsageDaySummaryV1Schema, packProviderAccountUsageDaySummaryV1,
   unpackProviderAccountUsageDaySummaryV1, PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_ENCODING } from './providerAccountUsageDaySummaryEncoding.js';
 import { ProviderAccountUsageDaySummaryV1Schema, matchesProviderAccountUsageDaySummaryIdentityV1, type ProviderAccountUsageDaySummaryV1 } from './providerAccountUsageDaySummaryModel.js';
-import { QualifiedConnectedServiceUsageSourceV4Schema } from './qualifiedConnectedAccountProjectionsV4.js';
+import { QualifiedConnectedServiceUsageSourceV4Schema, QualifiedProviderAccountUsageRecordResponseV4Schema } from './qualifiedConnectedAccountProjectionsV4.js';
 import { QualifiedConnectedServiceUsageSourceResolutionV4Schema, QualifiedProviderAccountUsageOwnershipErrorV4Schema } from './qualifiedConnectedAccountsV4.js';
 import { ProviderAccountUsagePageProjectionDemandV1Schema, ProviderAccountUsagePageProjectionReadV1Schema } from './providerAccountUsagePageProjection.js';
 
@@ -52,13 +52,19 @@ export const ProviderAccountUsageDaySummaryBatchReadV1Schema = lazyZodSchema(() 
     z.strictObject({ recordId: ProviderAccountUsageRecordIdSchema, range: ProviderAccountUsageDaySummaryReadV1Schema.shape.range,
       includeCoverage: z.literal(true), projection: z.optional(ProviderAccountUsagePageProjectionDemandV1Schema) }),
     z.strictObject({ source: QualifiedConnectedServiceUsageSourceV4Schema, range: ProviderAccountUsageDaySummaryReadV1Schema.shape.range,
-      includeCoverage: z.literal(true) }),
+      includeCurrent: z.optional(z.literal(true)), includeCoverage: z.optional(z.literal(true)),
+      projection: z.optional(ProviderAccountUsagePageProjectionDemandV1Schema),
+    }).check(z.refine(query => query.includeCoverage === true || (query.includeCurrent === true && !query.projection && !query.range))),
   ])).check(z.minLength(1)),
 }));
 const batchIndex = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative()));
 export const ProviderAccountUsageDaySummaryBatchFrameV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ index: batchIndex, kind: z.literal('source'), value: z.union([
     QualifiedConnectedServiceUsageSourceResolutionV4Schema, QualifiedProviderAccountUsageOwnershipErrorV4Schema, z.null(),
+  ]) }),
+  z.strictObject({ index: batchIndex, kind: z.literal('record'), value: z.union([
+    z.strictObject({ status: z.literal('resolved'), body: QualifiedProviderAccountUsageRecordResponseV4Schema }),
+    z.strictObject({ status: z.enum(['not_found', 'storage_mode_mismatch']) }),
   ]) }),
   z.strictObject({ index: batchIndex, kind: z.literal('summary'), value: z.union([
     z.strictObject({ status: z.literal('resolved'),

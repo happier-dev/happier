@@ -57,6 +57,8 @@ import { buildProviderAccountUsageMaterialChangesV1, readProviderAccountUsageCha
 import { QualifiedConnectedAccountQuotaResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { QualifiedProviderAccountUsageHistoryRequestV4Schema, ProviderAccountUsagePageProjectionReadV1Schema, ProviderAccountUsagePageProjectionWriteV1Schema, ConnectedServiceQuotaGetResultV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { PENDING_RESET_STARTS_READ_BATCH_PATH, PendingResetStartsReadBatchInputV1Schema,
+  PendingResetStartsReadResultV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { ProviderAccountUsageDaySummaryBatchReadV1Schema,
   ProviderAccountUsageDaySummaryReadV1Schema, ProviderAccountUsageDaySummaryResponseV1Schema } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
@@ -169,12 +171,23 @@ const ownerSessionAccess = {
   responsibleAccountId: null, responsibleAccount: null,
 };
 
-async function context(route: Parameters<typeof serveAccountHomes>[0]['route'],
+const quotaSourceRoute = '/v4/connect/qualified/provider-account-usage/sources/resolve';
+const quotaRecordRoute = '/v4/connect/qualified/provider-account-usage/record';
+let quotaFixtureReads: { path: string; url: URL }[] = [];
+
+async function context(respond: Parameters<typeof serveAccountHomes>[0]['route'],
   profile?: Parameters<typeof serveAccountHomes>[0]['homes'][number]['profile'],
   settings?: Parameters<typeof serveAccountHomes>[0]['homes'][number]['settings'],
   homeOptions: Pick<Parameters<typeof serveAccountHomes>[0]['homes'][number], 'accountMode' | 'credentials' | 'encryptionCurrentness'> = {}) {
   // HTTP persistence boundary; the real B producer, protection, Resource and
   // Plans projection remain in-process. Server admission has its SQLite suite.
+  quotaFixtureReads = [];
+  const route: typeof respond = request => {
+    if (request.path === quotaSourceRoute || request.path === quotaRecordRoute) {
+      quotaFixtureReads.push({ path: request.path, url: request.url });
+    }
+    return respond(request);
+  };
   const projections = new Map<string, ReturnType<typeof ProviderAccountUsagePageProjectionWriteV1Schema.parse>>();
   const kv = createAccountKvHttpFixture();
   sessionBatchBoundary = createUsageSessionEvidenceHttpBoundary(route, () => Object.keys(storage.getState().sessions));
@@ -219,7 +232,7 @@ async function context(route: Parameters<typeof serveAccountHomes>[0]['route'],
           start(controller) {
             const read = (path: string, key: string, value: unknown) => {
               const url = new URL(path, request.url);
-              url.searchParams.set(key, JSON.stringify(value));
+              url.searchParams.set(key, typeof value === 'string' ? value : JSON.stringify(value));
               return route({ ...request, path, url, method: 'GET', body: undefined });
             };
             const send = (index: number, kind: string, value: unknown) => {
@@ -229,14 +242,27 @@ async function context(route: Parameters<typeof serveAccountHomes>[0]['route'],
               let recordId: string;
               if ('source' in query) {
                 const resolved = await read('/v4/connect/qualified/provider-account-usage/sources/resolve', 'source', query.source);
+                if (resolved && !resolved.ok && resolved.status !== 404 && resolved.status !== 409) {
+                  send(index, 'read_failed', undefined);
+                  return;
+                }
                 const value = resolved && resolved.status !== 404 ? await resolved.json() : null;
                 send(index, 'source', value);
                 if (!resolved?.ok || !value) return;
                 recordId = value.recordId;
               } else recordId = query.recordId;
+              if ('includeCurrent' in query && query.includeCurrent) {
+                const current = await read('/v4/connect/qualified/provider-account-usage/record', 'recordId', recordId);
+                if (!current || current.status === 404) send(index, 'record', { status: 'not_found' });
+                else if (current.status === 409) send(index, 'record', { status: 'storage_mode_mismatch' });
+                else if (current.ok) send(index, 'record', { status: 'resolved', body: await current.json() });
+                else { send(index, 'read_failed', undefined); return; }
+              }
+              if (!query.includeCoverage) return;
               const selected = await read(path, 'query', { recordId, includeCoverage: true, range: query.range });
               if (!selected || selected.status === 404) send(index, 'summary', { status: 'not_found' });
               else if (selected.status === 409) send(index, 'summary', { status: 'storage_mode_mismatch' });
+              else if (!selected.ok) { send(index, 'read_failed', undefined); return; }
               else {
                 const { summaries, missingDays } = ProviderAccountUsageDaySummaryResponseV1Schema.parse(await selected.json());
                 send(index, 'summary', { status: 'resolved',
@@ -246,6 +272,9 @@ async function context(route: Parameters<typeof serveAccountHomes>[0]['route'],
                 if (selected?.status === 409) send(index, 'projection', { status: 'storage_mode_mismatch' });
                 else {
                   const exact = await read('/v4/connect/qualified/provider-account-usage/history', 'query', { recordId, projection: query.projection });
+                  if (exact?.status === 404) { send(index, 'projection', { status: 'not_found' }); return; }
+                  if (exact?.status === 409) { send(index, 'projection', { status: 'storage_mode_mismatch' }); return; }
+                  if (exact && !exact.ok) { send(index, 'read_failed', undefined); return; }
                   const projection = projections.get(recordId) ?? null;
                   const value = exact?.ok ? await exact.json() : undefined;
                   const parsed = ProviderAccountUsagePageProjectionReadV1Schema.safeParse(value);
@@ -258,6 +287,19 @@ async function context(route: Parameters<typeof serveAccountHomes>[0]['route'],
           cancel() { cancelled = true; },
         });
         return new Response(body, { headers: { 'content-type': 'application/x-ndjson' } });
+      }
+      if (request.path === PENDING_RESET_STARTS_READ_BATCH_PATH) {
+        const { sources } = PendingResetStartsReadBatchInputV1Schema.parse(request.body);
+        const path = '/v2/pending/reset-starts/read';
+        const responses = await Promise.all(sources.map(source => route({
+          ...request, path, url: new URL(path, request.url), body: { source },
+        })));
+        const refused = responses.find(response => response && !response.ok);
+        if (refused) return refused;
+        const values = await Promise.all(responses.flatMap(response => response ? [response.json()] : []));
+        if (!values.length) return undefined;
+        const results = values.map(value => PendingResetStartsReadResultV1Schema.parse(value));
+        return Response.json({ entries: results.flatMap(result => result.entries), unboundEntries: results[0]?.unboundEntries });
       }
       const machineRead = createPlainMachineReadHttpResponseFixture(request.path, {
         method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
@@ -5586,9 +5628,9 @@ describe('usage query captured Resource adapter', () => {
       if (privateChart !== shownPrivateChart) { shownPrivateChart = privateChart; privateChartChanges++; }
     }, true);
     const counts = () => refs.map((ref, index) => ({
-      resolves: home!.requests.filter(request => request.path === '/v4/connect/qualified/provider-account-usage/sources/resolve'
+      resolves: quotaFixtureReads.filter(request => request.path === quotaSourceRoute
         && JSON.parse(request.url.searchParams.get('source')!).ref.accountId === ref.accountId).length,
-      records: home!.requests.filter(request => request.path === '/v4/connect/qualified/provider-account-usage/record'
+      records: quotaFixtureReads.filter(request => request.path === quotaRecordRoute
         && [initialRecordIds[index], snapshots[index]!.recordId].includes(request.url.searchParams.get('recordId')!)).length,
     }));
     const quota = () => decodeUsageQueryResource(entry.getSnapshot().value!).results[0]!.quota!;
@@ -7554,7 +7596,7 @@ describe('usage query captured Resource adapter', () => {
       if (failureFirst) {
         await sourceStarted.promise;
         slow.resolve(Response.json({ error: 'snapshot_read_failed' }, { status: 503 }));
-        await expect.poll(slowState).toMatchObject({ status: 'error', errorCode: 'snapshot_read_failed' });
+        await expect.poll(slowState).toMatchObject({ status: 'error', errorCode: 'provider_account_usage_read_failed' });
         expect(slice()?.sources).toContainEqual(expect.objectContaining({ source: 'quota', status: 'pending' }));
         expect(slice()?.quota).toBeUndefined();
         current.resolve(currentResponse());
@@ -7597,7 +7639,7 @@ describe('usage query captured Resource adapter', () => {
         expect(screen.findByTestId('quota-capacity.cell.slow')).toBeNull();
         expect(screen.findByTestId('quota-capacity.unread')).toBeTruthy();
         expect(screen.findByTestId('quota-fit.plan.slow')).toBeNull();
-        expect(slowState()).toMatchObject({ status: 'error', errorCode: 'snapshot_read_failed' });
+        expect(slowState()).toMatchObject({ status: 'error', errorCode: 'provider_account_usage_read_failed' });
       } else {
         expect(screen.findByTestId('quota-capacity.cell.slow')).toBeNull();
         expect(screen.findByTestId('quota-fit.plan.slow')).toBeNull();
@@ -7607,7 +7649,7 @@ describe('usage query captured Resource adapter', () => {
         expect(screen.findHostByTestId('quota-capacity.state')).toBeNull();
       }
       slow.resolve(Response.json({ error: 'snapshot_read_failed' }, { status: 503 }));
-      await expect.poll(slowState).toMatchObject({ status: 'error', errorCode: 'snapshot_read_failed' });
+      await expect.poll(slowState).toMatchObject({ status: 'error', errorCode: 'provider_account_usage_read_failed' });
       await screen.update(body());
       expect(screen.findByTestId('quota-capacity.state-action')).toBeTruthy();
       expect(screen.findByTestId('quota-fit.state-action')).toBeTruthy();
@@ -7621,7 +7663,7 @@ describe('usage query captured Resource adapter', () => {
       expect(slice()?.pending, 'terminal quota operands cannot keep the slice pending').toBe(false);
       if (!failureFirst) expect.soft(historyDrains(),
         'Quota arrivals age the admitted finite history read without starting replacement drains').toBe(1);
-      expect(slowState()).toMatchObject({ status: 'error', errorCode: 'snapshot_read_failed' });
+      expect(slowState()).toMatchObject({ status: 'error', errorCode: 'provider_account_usage_read_failed' });
       expect(slice()?.quota?.[0]?.source).toEqual(source);
       expect(slice()?.quota?.some(read => read.source.ref.accountId === slowSource.ref.accountId)).toBe(false);
       retrySlow = true;
@@ -7691,9 +7733,10 @@ describe('usage query captured Resource adapter', () => {
       includeQuotaHistory: false, includeSessionEvidence: false, includeWorkEvidence: false });
     const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport({ queries: [query] }) });
     const release = entry.subscribe(() => {}, true);
-    const reads = (path: string) => home!.requests.filter(request => request.path === path).length;
-    const sourcePath = '/v4/connect/qualified/provider-account-usage/sources/resolve';
-    const recordPath = '/v4/connect/qualified/provider-account-usage/record';
+    const reads = (path: string) => (path === quotaSourceRoute || path === quotaRecordRoute ? quotaFixtureReads : home!.requests)
+      .filter(request => request.path === path).length;
+    const sourcePath = quotaSourceRoute;
+    const recordPath = quotaRecordRoute;
     try {
       await entry.refresh();
       await flushHookEffects({ cycles: 20 });
@@ -8024,7 +8067,7 @@ describe('usage query captured Resource adapter', () => {
       const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query', input: projectNativeJsonValueForTransport(input) });
       const release = entry.subscribe(() => {}, true);
       const { getConnectedMetadataCatalog } = await import('@/sync/store/settings/connectedMetadataCatalogSnapshot');
-      const sourceReads = () => home!.requests.filter(request => request.path === '/v4/connect/qualified/provider-account-usage/sources/resolve').length;
+      const sourceReads = () => quotaFixtureReads.filter(request => request.path === quotaSourceRoute).length;
       const priceWakes: HomeAccountChangeEvent[] = [];
       const stopPriceWakes = subscribeHomeAccountChange(event => priceWakes.push(event));
       try {
@@ -8286,7 +8329,7 @@ describe('usage query captured Resource adapter', () => {
 
     if (relative === 'year') {
       const thirtyDays = normalizeUsageQuery({ ...exact, period: { relative: '30days' } });
-      const sourceReads = () => home!.requests.filter(request => request.path.endsWith('/sources/resolve')).length;
+      const sourceReads = () => quotaFixtureReads.filter(request => request.path === quotaSourceRoute).length;
       const before = sourceReads();
       exactRanges.length = 0;
       const mixedExact = await readUiUsageQueryBatch(captured, { queries: [exact, thirtyDays] });

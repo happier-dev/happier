@@ -97,6 +97,9 @@ describe('qualified usage day summaries', () => {
             const missing = { ...query, recordId: 'paug_v1_nonexistent-record' };
             const warm = { ...query, projection: { range: { startAtMs: firstDay, endAtMs: nextDay }, resolution: 'accepted_observations' } };
             const cold = { source: { ref, bindingKind: 'account' }, includeCoverage: true };
+            const current = await app.inject({ method: 'GET', url: `${accepted}/record?recordId=${encodeURIComponent(first.recordId)}`, headers });
+            expect(current.statusCode).toBe(200);
+            const head = { source: cold.source, includeCurrent: true };
             const batch = await app.inject({ method: 'POST', url: `${accepted}/day-summaries/read-batch`, headers, payload: { queries: [warm, missing, cold] } });
             expect(batch.statusCode, batch.body).toBe(200);
             expect(batch.headers['content-type']).toContain('application/x-ndjson');
@@ -110,6 +113,12 @@ describe('qualified usage day summaries', () => {
             expect(frames.filter(frame => frame.index === 2)).toEqual([
                 { index: 2, kind: 'source', value: expect.objectContaining({ source: cold.source, recordId: query.recordId }) },
                 { index: 2, kind: 'summary', value: resolved },
+            ]);
+            const headBatch = await app.inject({ method: 'POST', url: `${accepted}/day-summaries/read-batch`, headers, payload: { queries: [head] } });
+            expect(headBatch.statusCode).toBe(200);
+            expect(headBatch.body.trim().split('\n').map(line => JSON.parse(line))).toEqual([
+                { index: 0, kind: 'source', value: expect.objectContaining({ source: cold.source, recordId: query.recordId }) },
+                { index: 0, kind: 'record', value: { status: 'resolved', body: current.json() } },
             ]);
             expect(Buffer.byteLength(JSON.stringify(resolved.summaries)))
                 .toBeLessThan(Buffer.byteLength(JSON.stringify(singleton.json().summaries)));
@@ -431,6 +440,24 @@ describe('qualified usage day summaries', () => {
                     randomBytes: length => new Uint8Array(length).fill(8) }),
             } });
             expect(pageWritten.statusCode, pageWritten.body).toBe(200);
+            const historyUrl = (value: Record<string, unknown>) => `/v4/connect/qualified/provider-account-usage/history?${new URLSearchParams({ query: JSON.stringify({ recordId: snapshot.recordId, ...value }) })}`;
+            const projectionDemand = { range: query.range, resolution: 'accepted_observations' };
+            const readProjection = await app.inject({ method: 'GET', url: historyUrl({ projection: projectionDemand }), headers });
+            expect(readProjection.statusCode).toBe(200);
+            expect(readProjection.headers.etag).toEqual(expect.any(String));
+            const combined = await app.inject({ method: 'POST', url: '/v4/connect/qualified/provider-account-usage/day-summaries/read-batch',
+                headers, payload: { queries: [{ source: { ref, bindingKind: 'account' }, includeCurrent: true, includeCoverage: true,
+                    range: query.range, projection: projectionDemand }] } });
+            expect(combined.statusCode).toBe(200);
+            const combinedFrames = combined.body.trim().split('\n').map(line => ProviderAccountUsageDaySummaryBatchFrameV1Schema.parse(JSON.parse(line)));
+            expect(combinedFrames.find(frame => frame.kind === 'record')).toMatchObject({
+                value: { status: 'resolved', body: { content: { t: mode === 'plain' ? 'plain' : 'encrypted' },
+                    metadata: { fetchedAt: later.fetchedAtMs } } },
+            });
+            expect(combinedFrames.find(frame => frame.kind === 'projection')).toEqual({ index: 0, kind: 'projection',
+                value: { status: 'resolved', body: readProjection.json(), etag: readProjection.headers.etag } });
+            expect((await app.inject({ method: 'GET', url: historyUrl({ projection: projectionDemand }),
+                headers: { ...headers, 'if-none-match': readProjection.headers.etag! } })).statusCode).toBe(304);
             const parent = await db.providerAccountUsageRecord.findUniqueOrThrow({ where: { accountId_recordId: { accountId: account.id, recordId: snapshot.recordId } } });
             const metadata = parent.metadata && typeof parent.metadata === 'object' && !Array.isArray(parent.metadata) ? parent.metadata : {};
             await db.providerAccountUsageRecord.update({ where: { accountId_recordId: { accountId: account.id, recordId: snapshot.recordId } },
@@ -438,7 +465,6 @@ describe('qualified usage day summaries', () => {
             // A separate, unsummarized day is deliberately retained.
             await db.providerAccountUsageHistory.create({ data: { accountId: account.id, recordId: snapshot.recordId,
                 observedAt: new Date(dayStartAtMs - 1000), payload: detail[0]!.payload } });
-            const historyUrl = (value: Record<string, unknown>) => `/v4/connect/qualified/provider-account-usage/history?${new URLSearchParams({ query: JSON.stringify({ recordId: snapshot.recordId, ...value }) })}`;
             const witness = { id: detail[0]!.id, observedAtMs: detail[0]!.observedAt.getTime() };
             expect((await app.inject({ method: 'GET', url: historyUrl({ witness }), headers })).json().entries).toHaveLength(1);
             expect((await sweep(createProviderAccountUsageHistoryRetentionRule(), false,

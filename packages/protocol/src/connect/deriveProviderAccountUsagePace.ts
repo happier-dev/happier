@@ -116,18 +116,28 @@ export type ProviderAccountUsageRecentHistoryRangesV1 =
 /** All admitted summary days and missing-day coverage are required, independently of the displayed range. */
 export function resolveProviderAccountUsageRecentHistoryRangesV1(input: Readonly<{
   current: ProviderAccountUsageSnapshotV1 | null; daySummaries: readonly ProviderAccountUsageDaySummaryV1[];
-  missingDays?: readonly Readonly<{ dayStartAtMs: number }>[]; nowMs: number;
+  missingDays?: readonly Readonly<{ dayStartAtMs: number }>[]; nowMs: number; includeResetWitness?: boolean;
 }>): ProviderAccountUsageRecentHistoryRangesV1 {
   const current = input.current;
   if (!current) return { status: 'unavailable', reason: 'unknown_window' };
+  const operands = new ProviderAccountUsageDerivationOperands();
   const windows = current.meters.flatMap(meter => {
-    const window = resolveProviderAccountUsagePaceWindow(current, meter.meterId);
-    return window ? [window] : [];
+    if (input.includeResetWitness) {
+      const window = resolveProviderAccountUsagePaceWindow(current, meter.meterId, operands);
+      return window ? [window] : [];
+    }
+    const pace = deriveProviderAccountUsagePace({ snapshot: current, meterId: meter.meterId, nowMs: input.nowMs }, operands);
+    return pace.status === 'available' ? [pace.window] : [];
   });
-  if (!windows.length) return { status: 'unavailable', reason: 'unknown_window' };
+  if (!windows.length && !current.meters.some(meter => resolveProviderAccountUsagePaceWindow(current, meter.meterId, operands))) {
+    return { status: 'unavailable', reason: 'unknown_window' };
+  }
   if (input.missingDays?.length || input.daySummaries.some(day => !day.observedAtRange)) {
     return { status: 'unavailable', reason: 'unproven_clock_bounds' };
   }
+  // History can rule out a provisional pace, but cannot revive a
+  // reading that already failed the pace owner's current-window checks.
+  if (!windows.length) return { status: 'available', ranges: [] };
   const endAtMs = Math.max(input.nowMs, current.fetchedAtMs) + 1;
   const startAtMs = Math.min(...windows.map(window => window.windowStartAtMs));
   const ranges = startAtMs < endAtMs ? [{ startAtMs, endAtMs }] : [];

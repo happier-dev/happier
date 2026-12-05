@@ -84,6 +84,7 @@ const PROVIDERS = [
 ] as const;
 
 type Provider = typeof PROVIDERS[number];
+type ProviderIdentity = { id: Provider['id']; accountId: string };
 type SummaryResponse = ReturnType<typeof ProviderAccountUsageDaySummaryResponseV1Schema.parse>;
 type HistoryResponse = ReturnType<typeof QualifiedProviderAccountUsageHistoryResponseV4Schema.parse>;
 type HistoryTransmission = { observations: number; outsideRange: number; terminalFrames: number };
@@ -104,15 +105,15 @@ type Traffic = Readonly<{
     days?: readonly { dayStartAtMs: number; packed: boolean; windows: number }[];
     missingDays?: SummaryResponse['missingDays'];
     history?: HistoryTransmission;
-    coverageBatch?: { resolutions: string[]; summaries: SummaryTransmission[] };
+    coverageBatch?: { resolutions: string[]; records: string[]; summaries: SummaryTransmission[] };
 }>;
 
-function makeSource(provider: Provider) {
+function makeSource(provider: ProviderIdentity) {
     return { ref: { service: { pluginId: `happier.agent.${provider.id}`, localId: provider.id }, accountId: provider.accountId },
         bindingKind: 'account' as const };
 }
 
-function quotaSnapshot(provider: Provider, observedAtMs: number, resetAt: number, used: number) {
+function quotaSnapshot(provider: ProviderIdentity, observedAtMs: number, resetAt: number, used: number) {
     const base = createUsageSnapshot({ fetchedAt: observedAtMs, recordKey: {
         providerId: provider.id, accountSubjectId: provider.accountId, subjectKind: 'account', quotaScope: 'account',
     }, accountLabel: provider.accountId, planLabel: 'Pro', diagnostics: [{ kind: 'provider_http', observedAtMs,
@@ -171,9 +172,10 @@ function assertQuotaViewAcquisition(plans: ReturnType<typeof projectUsagePlans>,
     const batches = traffic.flatMap(row => row.coverageBatch ? [row.coverageBatch] : []);
     const resolved = [...acquired(reads.filter(row => row.path.endsWith('/sources/resolve'))), ...batches.flatMap(batch => batch.resolutions)].sort();
     expect(resolved).toEqual(expectedRecordIds);
-    expect(acquired(reads.filter(row => row.path.endsWith('/record')))).toEqual(expectedRecordIds);
+    expect([...acquired(reads.filter(row => row.path.endsWith('/record'))), ...batches.flatMap(batch => batch.records)].sort())
+        .toEqual(expectedRecordIds);
     expect(reads.filter(row => row.kind === 'projection')).toEqual([]);
-    expect(batches).toHaveLength(history ? 1 : 0);
+    expect(batches).toHaveLength(1);
     const summaries: readonly SummaryTransmission[] = [...reads.filter(row => row.kind === 'summary'), ...batches.flatMap(batch => batch.summaries)];
     const recent = reads.filter(row => row.kind === 'exact');
     expect(acquired(summaries)).toEqual(history ? expectedRecordIds : []);
@@ -220,7 +222,7 @@ function makeRigHttp(origin: string, token: string) {
     } };
 }
 
-function installUsageDescriptors(lifetime: Parameters<typeof installConnectedAccountDescriptorProjection>[1], providers: readonly Provider[]) {
+function installUsageDescriptors(lifetime: Parameters<typeof installConnectedAccountDescriptorProjection>[1], providers: readonly ProviderIdentity[]) {
     const descriptors = [...new Map(providers.map(provider => [provider.id, makeSource(provider).ref.service])).values()]
         .map(service => ConnectedAccountUiProjectionEntryV1Schema.parse({ id: service.localId, serviceId: service.localId,
             pluginId: service.pluginId, title: service.localId, provenance: 'external', sourceKind: 'installed', diagnostics: [],
@@ -309,7 +311,7 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
                     ? { observations: 0, outsideRange: 0, terminalFrames: 0 } : undefined;
                 const batchQueries = url.pathname === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH && reply.statusCode === 200
                     ? ProviderAccountUsageDaySummaryBatchReadV1Schema.parse(request.body).queries : undefined;
-                const coverageBatch = batchQueries ? { resolutions: [] as string[], summaries: [] as SummaryTransmission[] } : undefined;
+                const coverageBatch = batchQueries ? { resolutions: [] as string[], records: [] as string[], summaries: [] as SummaryTransmission[] } : undefined;
                 const row = { method: request.method, path: url.pathname, recordId: sourceRecordId ?? query?.recordId ?? url.searchParams.get('recordId') ?? undefined,
                     range: query?.history?.range ?? query?.projection?.range ?? query?.range, status: reply.statusCode,
                     afterAtMs: query?.history?.cursor?.observedAtMs, purpose: request.headers['x-happier-request-purpose']?.toString(),
@@ -332,6 +334,9 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
                         if (frame.kind === 'source' && frame.value && 'recordId' in frame.value) {
                             coverageBatch.resolutions.push(frame.value.recordId);
                             batchRecordIds[frame.index] = frame.value.recordId;
+                        }
+                        if (frame.kind === 'record' && frame.value.status === 'resolved' && batchRecordIds[frame.index]) {
+                            coverageBatch.records.push(batchRecordIds[frame.index]!);
                         }
                         if (frame.kind === 'summary' && frame.value.status === 'resolved') {
                             const emptyProjection = { summaries: [], missingDays: [] };
@@ -586,7 +591,8 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
                 const plan = projectUsagePlans(slice.quota, now, slice.pools, slice.sources).accounts.find(row => row.accountId === 'claude-pro')!;
                 expect(plan.windows[0]?.resetAtMs).toBe(lastReset);
                 expect(resolveUsageResetStartBinding(plan, 'weekly', now).status).toBe('available');
-                expect(summarizeTraffic(reads).httpReads).toBe(0);
+                expect(plan.read?.waitingWork.status).toBe('available');
+                expect(summarizeTraffic(reads).resetStarts).toBe(1);
             });
             await check('Plan Fit', planFit, (slice, reads) => {
                 const plans = projectUsagePlans(slice.quota, now, slice.pools, slice.sources);
@@ -808,7 +814,7 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
                 expect(slice.quota?.some(row => row.pageFacts?.historyStatus === 'complete')).toBe(true);
                 const counts = countSettledQuotaReads(reads);
                 expect(counts.history).toBeGreaterThan(0);
-                expect(counts.resetStarts).toBeGreaterThan(0);
+                expect(counts.resetStarts).toBe(0);
             });
             await check('Seven-day warm quota view switch', weekPlanFit, (slice, reads) => {
                 expect(slice.quota?.some(row => row.pageFacts?.historyStatus === 'complete')).toBe(true);
@@ -1177,6 +1183,67 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
         expect(prunedExact.readiness).toMatchObject({ status: 'waiting', reason: 'witness_unavailable' });
     }, 30_000);
 
+    it.each([1, 3, 12])('batches cold current and day coverage for %i accounts and reads exact history for live pace', async count => {
+        const webStorage = installLocalStorageMock();
+        onTestFinished(webStorage.restore);
+        const { runWithServerHttpBaseUrl } = await import('../../../cli/src/api/client/serverHttpBaseUrl');
+        const { createProviderAccountUsageDaySummaryAdmission, persistProviderAccountUsageWithDaySummaries } =
+            await import('../../../cli/src/daemon/connectedServices/accountUsage/persistence');
+        const { maintain: daySummaryMaintenance } = createProviderAccountUsageDaySummaryAdmission();
+        const account = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });
+        const token = await createAccountTokenForTests(account.id, { kind: 'account', authority: 'present_user' });
+        const { send } = makeRigHttp(origin, token);
+        const now = Date.now();
+        const freshCount = Math.min(count, 2);
+        const providers = Array.from({ length: count }, (_, index) => ({ id: 'claude' as const, accountId: `quota-${index}` }));
+        for (const [index, provider] of providers.entries()) {
+            const source = makeSource(provider);
+            const observedAt = index < freshCount ? now : now - HOUR;
+            const reading = quotaSnapshot(provider, observedAt, now + DAY, 30);
+            const snapshot = { ...reading, meters: reading.meters.slice(0, 1),
+                staleAfterMs: index < freshCount ? HOUR : HOUR / 2 };
+            const { credentialRevision } = await send<{ credentialRevision: string }>('/v4/connect/qualified/credential', 'POST', {
+                ref: source.ref, authenticationModeId: 'api-key', expectedCredentialRevision: null, content: { t: 'plain', v: { token: 'test' } },
+                metadata: { scopes: [], providerIdentity: { accountId: source.ref.accountId } },
+            });
+            const persisted = await runWithServerHttpBaseUrl(origin, () => persistProviderAccountUsageWithDaySummaries({
+                token, nowMs: now, daySummaryMaintenance,
+                write: { source, expectedCredentialRevision: credentialRevision, expectedConfigurationRevision: null,
+                    recordId: snapshot.recordId, recordKey: snapshot.recordKey, payloadMode: 'plain_json_v1', status: 'ok', snapshot,
+                    fetchedAt: observedAt, staleAfterMs: snapshot.staleAfterMs },
+            }));
+            expect(persisted.dailySummary).toEqual({ status: 'written', days: 1 });
+        }
+        const context = await restoreRigAccount(origin, account.id, { token });
+        installUsageDescriptors(context.accountLifetime, providers);
+        await getServerFeaturesSnapshot({ serverId: context.accountLifetime.scope.serverId, force: true });
+        const period = { period: { relative: 'year' as const } };
+        const queries = (['usage_capacity', 'usage_projections'] as const).map(widget => resolveUsageWidgetQuery(period, {}, widget, false)!.query);
+        const entry = getUsageQueryResourceStore(context).getEntry({
+            hostRead: 'usage.query', input: projectNativeJsonValueForTransport({ queries }),
+        });
+        const begin = traffic.length;
+        const release = entry.subscribe(() => {}, true);
+        try {
+            await expect.poll(() => entry.getSnapshot().value).toBeDefined();
+            await expect.poll(() => entry.getSnapshot().pending, { timeout: 20_000 }).toBe('idle');
+            expect(entry.getSnapshot().error).toBeUndefined();
+            const results = decodeUsageQueryResource(entry.getSnapshot().value!).results;
+            const projection = results.find(row => row.key === getUsageQueryKey(queries[1]))!;
+            const plans = projectUsagePlans(projection.quota, now, projection.pools, projection.sources);
+            expect(plans.accounts.filter(account => account.read?.current)).toHaveLength(count);
+            const windows = selectUsagePacedWindows(plans.accounts);
+            expect(windows).toHaveLength(freshCount);
+            const reads = traffic.slice(begin).filter(row => row.path.startsWith('/v4/connect/qualified/provider-account-usage') || isResetStartRead(row.path));
+            const exact = reads.filter(row => row.kind === 'exact');
+            expect(exact.map(row => row.recordId).sort()).toEqual(windows.map(({ account }) => account.read?.current?.recordId).sort());
+            const shared = reads.filter(row => row.kind !== 'exact');
+            expect(shared.map(row => `${row.method} ${row.path}`)).toEqual([`POST ${PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH}`]);
+            expect(shared[0]?.coverageBatch?.summaries).toHaveLength(count);
+            console.info('quota-rig fanout', { accounts: count, sharedRequests: shared.length, exactRequests: exact.length, pacedWindows: windows.length });
+        } finally { release(); retireConnectedAccountDescriptorProjection(context.accountLifetime); }
+    }, 60_000);
+
     it('reuses the cold Projections admission across initial-cursor capture and accounting-only catch-up', async () => {
         const webStorage = installLocalStorageMock();
         const releaseCursor = createDeferred<void>();
@@ -1214,7 +1281,7 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
                 return heldCursorRead.then(({ response }) => response);
             }
             const history = heldHistory;
-            if (path.endsWith('/day-summaries') && history && !history.started) {
+            if ((path === PROVIDER_ACCOUNT_USAGE_DAY_SUMMARY_BATCH_PATH || path.endsWith('/day-summaries')) && history && !history.started) {
                 history.started = true;
                 return history.release.promise.then(() => fetch(input, init));
             }
@@ -1251,7 +1318,7 @@ describe('Usage RIG: mixed Provider quota at retained-history scale', () => {
                     await expect.poll(() => entry.getSnapshot().pending, { timeout: 20_000 }).toBe('idle');
                     const value = decodeUsageQueryResource(entry.getSnapshot().value!);
                     expect(value.results[0]?.quota?.[0]?.pageFacts?.historyStatus).toBe('complete');
-                    const reads = traffic.slice(begin).filter(row => row.method === 'GET' && row.kind === 'summary');
+                    const reads = traffic.slice(begin).filter(row => row.kind === 'summary' || row.coverageBatch?.summaries.length);
                     console.info('quota-rig cold cursor', JSON.stringify({
                         period,
                         summaryReads: reads.length,
