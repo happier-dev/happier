@@ -4864,7 +4864,7 @@ describe('the table sheet', () => {
 
   // LAYOUT-ACCEPT-1120 fix 5 (Using the most at 390): the phone's totals row started 6 px left of the section's content
   // edge. On a page list its title stands where the rows' titles do, as the wide table's does.
-  it("starts a page list's totals title on the rows' title edge", () => {
+  it("starts a page list's totals title and their hairline on the rows' title edge", () => {
     const view = mount({
       presentation: 'list', scroll: 'page', grouped: false, detail: 'none',
       anatomy: { ...anatomy, peek: undefined },
@@ -4875,11 +4875,13 @@ describe('the table sheet', () => {
       view.measure(360);
       const total = view.query('total')!;
       const style = getComputedStyle(total);
-      const spacer = total.firstElementChild as HTMLElement;
-      const titleStartPx = Number.parseFloat(style.paddingLeft || '0') + Number.parseFloat(getComputedStyle(spacer).width || '0')
-        + Number.parseFloat(style.columnGap || style.gap || '0');
-      expect(titleStartPx).toBe(HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx + HAPPIER_PAGE_METRICS.rowLeadingColumnPx
-        + HAPPIER_PAGE_METRICS.rowLeadingGapPx);
+      const titleEdgePx = HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx + HAPPIER_PAGE_METRICS.rowLeadingColumnPx
+        + HAPPIER_PAGE_METRICS.rowLeadingGapPx;
+      // The row box (and so its top hairline) starts at the title edge, like the rows' inset hairlines; the title is
+      // its first cell.
+      expect(Number.parseFloat(style.marginLeft || '0')).toBe(titleEdgePx);
+      expect(Number.parseFloat(style.paddingLeft || '0')).toBe(0);
+      expect(total.firstElementChild?.textContent).toBe('Total');
     } finally {
       view.unmount();
     }

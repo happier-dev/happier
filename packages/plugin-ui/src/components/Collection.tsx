@@ -4338,8 +4338,11 @@ function CollectionSummaryRows(props: Readonly<{
           {...(row.testID === undefined ? {} : { testID: row.testID })}
           style={[tableRowContentStyle, { minHeight: props.height - 2, borderTopWidth: 1, borderTopColor: palette.rowDivider },
             props.geometry === 'table' ? { paddingRight: props.paddingEnd } : { paddingRight: TABLE.insetTrailing },
+            // A page list's totals start their hairline where its rows' hairlines do, at the title edge after the
+            // leading column, not across the glyph column (one rule edge down the sheet).
             props.geometry === 'list' && props.pageRowInsetPx !== null
-              ? { paddingLeft: props.pageRowInsetPx, columnGap: HAPPIER_PAGE_METRICS.rowLeadingGapPx } : null]}
+              ? { marginLeft: props.pageRowInsetPx + HAPPIER_PAGE_METRICS.rowLeadingColumnPx + HAPPIER_PAGE_METRICS.rowLeadingGapPx,
+                paddingLeft: 0 } : null]}
         >
           {props.geometry === 'table' ? (
             <>
@@ -4358,7 +4361,6 @@ function CollectionSummaryRows(props: Readonly<{
             </>
           ) : (
             <>
-              {props.pageRowInsetPx === null ? null : <View style={pageRowGlyphStyle} />}
               <View style={flexCellStyle}><SummaryTitle title={row.title} /></View>
               {lead === null ? null : (
                 <View {...(row.testID === undefined ? {} : { testID: `${row.testID}:${lead.key}` })}>
