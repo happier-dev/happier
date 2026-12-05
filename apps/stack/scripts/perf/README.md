@@ -624,7 +624,9 @@ workload-dependent, so compare only on an equivalent bed (fresh Account, one
 Muse Machine, one Session). Lower a budget with
 `--write-budgets=census/budgets.json --runs=a.json,b.json` after a confirmed
 decrease; raising one is a reviewed decision, not a refresh. `--input=run.json`
-re-checks a saved run. Like the journeys above, this is a development QA
+re-checks a saved run. With `--budgets`, pass `--commit-range=BASE..HEAD`
+to include the tested commit range and observed delta in each RED budget row.
+Like the journeys above, this is a development QA
 check, not a CI gate.
 
 Add `--response-bytes=httpDecoded`, `--response-bytes=httpEncoded`, or both

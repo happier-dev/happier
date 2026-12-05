@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
+import { runNodeCapture } from '../testkit/core/run_node_capture.mjs';
 import { budgetsFromRuns, censusRouteKey, checkCensusBudgets, summarizeCensusFlow } from './request-census.mjs';
 
 const frame = (type, extra = '') => ({ direction: 'received', opcode: 1, payload: `42["update",{"body":{"t":"${type}"${extra}}}]` });
@@ -140,4 +144,18 @@ test('response-byte budgets surface an endpoint increase even when request count
   ]);
   const { bytes, routeBytes, ...incomplete } = baseline;
   assert.deepEqual(checkCensusBudgets({ flows: { reply: incomplete } }, budgets).notRun, ['reply']);
+});
+
+
+test('saved census check prints a range, flow and endpoint delta for each RED row', async t => {
+  const temp = await createTempFixture(t, { prefix: 'happier-census-range-' });
+  const a = fileURLToPath(new URL('./request-census.mjs', import.meta.url));
+  const baseline = { status: 'ok', routes: { 'GET /v2/changes': 2 }, requests: 2, socketEvents: 0, snapshotReads: 0 };
+  const path = temp.path('run.json');
+  const budget = temp.path('budgets.json');
+  await writeFile(budget, JSON.stringify(budgetsFromRuns([{ flows: { birth: baseline } }], 'fixture')));
+  await writeFile(path, JSON.stringify({ flows: { birth: { ...baseline, requests: 4, routes: { 'GET /v2/changes': 4 } } } }));
+  const result = await runNodeCapture([a, `--input=${path}`, `--budgets=${budget}`, '--commit-range=abc1234..012bcde']);
+  assert.equal(result.code, 1, result.stderr);
+  assert.match(result.stdout, /RED abc1234\.\.012bcde birth routes:GET \/v2\/changes.*\+2/);
 });

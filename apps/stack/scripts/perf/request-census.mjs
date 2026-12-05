@@ -568,6 +568,13 @@ function parseArgs(argv) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
+  const commitRange = options['commit-range'];
+  if (commitRange !== undefined && (
+    typeof commitRange !== 'string' || !/^[0-9a-f]{7,40}\.\.[0-9a-f]{7,40}$/.test(commitRange) ||
+    !options.budgets || options['write-budgets']
+  )) {
+    throw new Error('--commit-range needs --budgets and two commit hashes in BASE..HEAD form');
+  }
   if (options['write-budgets']) {
     const runs = await Promise.all(String(options.runs ?? '').split(',').filter(Boolean).map(async file => JSON.parse(await readFile(file, 'utf8'))));
     if (!runs.length) throw new Error('--write-budgets needs --runs=a.json[,b.json]');
@@ -586,7 +593,10 @@ async function main() {
   console.log(formatBytesTable(run));
   if (!options.budgets) return 0;
   const result = checkCensusBudgets(run, JSON.parse(await readFile(options.budgets, 'utf8')));
-  for (const failure of result.failures) console.log(`OVER BUDGET ${failure.flow} ${failure.metric}: ${failure.observed} > ${failure.budget}`);
+  for (const { flow, metric, observed, budget } of result.failures) {
+    if (commitRange) console.log(`RED ${commitRange} ${flow} ${metric}: ${observed} > ${budget} (+${observed - budget})`);
+    else console.log(`OVER BUDGET ${flow} ${metric}: ${observed} > ${budget}`);
+  }
   for (const flow of result.notRun) console.log(`NOT RUN ${flow}`);
   if (result.decreases.length) console.log(`${result.decreases.length} metric(s) below budget; lower the budget once the decrease is confirmed`);
   console.log(result.ok ? 'CENSUS WITHIN BUDGET' : 'CENSUS FAILED');
