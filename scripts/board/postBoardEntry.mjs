@@ -13,6 +13,10 @@ export const BOARD_PATH = '.project/plans/2026-10-26-implementation/BOARD.md';
 /** The Lane 12 handoff board: a read-only archive since 2026-11-18. */
 export const ARCHIVED_BOARD_PATH = '.project/reviews/2026-10-02-lane12-replan/HANDOFF-OTHER-PROGRAMS.md';
 const CHARTER_PATH = path.join(path.dirname(BOARD_PATH), 'CHARTER.md');
+const ACTIVE_LEADS_PATH = path.join(path.dirname(BOARD_PATH), 'ACTIVE-LEADS.md');
+const LIVE_LOOKBACK_MS = 24 * 60 * 60 * 1000;
+const actionAddressee = entry => /\(act\)$/iu.test(entry.raw);
+const liveNameKey = name => name.trim().toLowerCase();
 const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
 /** The canonical board in the checkout that holds this script. */
 export const defaultBoard = path.join(repoRoot, BOARD_PATH);
@@ -108,7 +112,7 @@ function editDistance(a, b) {
   return previous[b.length];
 }
 
-function closestNames(name, candidates) {
+function closestNames(name, candidates, onlySimilar = true) {
   const key = nameKey(name);
   const ranked = [];
   for (const candidate of candidates) {
@@ -117,7 +121,7 @@ function closestNames(name, candidates) {
     const [shorter, longer] = other.length < key.length ? [other, key] : [key, other];
     // A truncated name (`04S-WIRING`) ranks before typos; a short fragment suggests nothing.
     const distance = shorter.length >= 5 && longer.includes(shorter) ? (longer.length - shorter.length) / 100 : editDistance(key, other);
-    if (distance <= Math.max(2, Math.floor(key.length / 3))) ranked.push([distance, candidate]);
+    if (!onlySimilar || distance <= Math.max(2, Math.floor(key.length / 3))) ranked.push([distance, candidate]);
   }
   return ranked.sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1])).slice(0, 3).map(([, candidate]) => candidate);
 }
@@ -166,10 +170,26 @@ export async function listReportSurfaces(repo = repoRoot) {
   return { reports, names };
 }
 
+function laneReportVerdict(line) {
+  return /^(DONE|IMPLEMENTED_NOT_VERIFIED|BLOCKED|IN PROGRESS)\b/u
+    .exec(line.replace(/^\uFEFF/u, '').replace(/^#+\s*/u, '').replace(/^status:?\s*/iu, ''))?.[1];
+}
+
+async function liveBoardArchives(board, cutoff) {
+  const directory = path.join(path.dirname(board), 'board-archive');
+  const prefix = `${path.basename(board, '.md')}-before-`;
+  let files;
+  try { files = await fs.readdir(directory); }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+  const cutoffDay = new Date(cutoff).toISOString().slice(0, 10);
+  return files.filter(file => file.startsWith(prefix) && file.endsWith('.md') && file.slice(prefix.length, prefix.length + 10) >= cutoffDay)
+    .map(file => path.join(directory, file));
+}
+
 /** Known names come from existing sources only: report and lane-folder names on the report
  * surfaces above, plan brief names, board senders (the board posted to and the archive), and
- * CHARTER leads. Ended lanes are those whose report starts DONE/BLOCKED-ended. */
-async function inspectNames(board, exactNames) {
+ * CHARTER leads. Action routing uses recent authorship or the active roster. */
+async function inspectNames(board, exactNames, needsLive) {
   const known = new Set();
   const suggestions = new Set();
   const ended = new Map();
@@ -184,8 +204,8 @@ async function inspectNames(board, exactNames) {
     try {
       handle = await fs.open(file);
       for await (const line of handle.readLines()) {
-        const verdict = line.replace(/^#+\s*/, '').replace(/^status:?\s*/i, '');
-        if (/^(?:DONE\b|BLOCKED-ended\b)/.test(verdict)) ended.set(lane, { file, line });
+        const verdict = laneReportVerdict(line);
+        if (verdict && verdict !== 'IN PROGRESS') ended.set(lane, { file, line });
         break;
       }
     } catch (error) {
@@ -198,20 +218,35 @@ async function inspectNames(board, exactNames) {
     try { return await fs.readFile(file, 'utf8'); } catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
   };
   const claims = [];
-  for (const file of [board, ARCHIVED_BOARD_PATH]) {
-    // Newest first on each board; the board posted to precedes the archive.
+  const live = new Map();
+  const now = Date.now();
+  const cutoff = now - LIVE_LOOKBACK_MS;
+  const archives = needsLive ? await liveBoardArchives(board, cutoff) : [];
+  for (const file of [board, ...archives, ARCHIVED_BOARD_PATH]) {
+    // The main board precedes the rotation archive for successor suggestions.
     for (const parsed of readBoardHeadings(await read(file))) {
       known.add(nameKey(parsed.sender));
       suggestions.add(parsed.sender);
       if (parsed.kind === 'CLAIM') claims.push(parsed.sender);
+      const stamp = /^### (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}) UTC/u.exec(parsed.heading);
+      const when = stamp ? Date.parse(`${stamp[1]}T${stamp[2]}:00Z`) : NaN;
+      const key = liveNameKey(parsed.sender);
+      if (file !== ARCHIVED_BOARD_PATH && when >= cutoff && when <= now && !live.has(key)) live.set(key, parsed.sender);
     }
   }
-  for (const [, lead] of (await read(CHARTER_PATH)).matchAll(/^\| \*\*(.+?)\*\* \|/gm)) {
+  const tables = /^(?:\|\s*\*\*(.+?)\*\*\s*\|)/gmu;
+  const charter = [...(await read(CHARTER_PATH)).matchAll(tables)].map(([, lead]) => lead);
+  const roster = await read(ACTIVE_LEADS_PATH);
+  const names = [...charter, ...[...roster.matchAll(tables)].map(([, lead]) => lead),
+    ...[...roster.matchAll(/^[-*]\s+(.+?)\s*$/gmu)].map(([, lead]) => lead.replace(/^\*\*(.+)\*\*$/u, '$1'))];
+  for (const lead of names) {
     known.add(nameKey(lead));
     suggestions.add(lead);
+    live.set(liveNameKey(lead), lead);
   }
+  for (const lane of ended.keys()) live.delete(liveNameKey(lane));
   const successor = (lane) => claims.find((sender) => sender.toLowerCase() === `${lane} (fresh)`.toLowerCase());
-  return { isKnown: (name) => known.has(nameKey(name)), suggestions, ended, successor };
+  return { isKnown: (name) => known.has(nameKey(name)), suggestions, ended, successor, live };
 }
 
 function validateEntry(entry) {
@@ -241,22 +276,35 @@ function validateEntry(entry) {
 async function screenEntry(board, entry) {
   let text = entry.toString('utf8');
   const headings = readBoardHeadings(text);
+  const entriesToScreen = headings.flatMap(parsed => parsed.entries);
+  const actions = entriesToScreen.filter(actionAddressee);
   let names;
   try {
-    names = await inspectNames(board, new Set(headings.flatMap(parsed => parsed.entries.map(item => item.raw))));
+    names = await inspectNames(board, new Set(entriesToScreen.map(item => actionAddressee(item) ? item.base : item.raw)), actions.length > 0);
   } catch (error) {
+    if (actions.length) throw new Error(`Cannot verify (act) addressees against the board and active roster: ${error.message}`, { cause: error });
     console.error(`Warning: could not inspect lane names and reports (${error.code ?? error.name}); name and ended-lane checks skipped.`);
   }
   for (const parsed of headings) {
     const { heading, sender, kind, subject } = parsed;
     let { entries } = parsed;
     if (names) {
-      const endedEntries = entries.filter((item) => names.ended.has(item.raw));
-      const describe = (item) => {
-        const report = names.ended.get(item.raw);
-        const successor = names.successor(item.raw);
-        return `${item.raw} has ended (${report.file}: ${report.line})${successor ? `; its successor is ${successor}` : ''}`;
+      const endedEntries = entries.filter(item => names.ended.has(actionAddressee(item) ? item.base : item.raw));
+      const describe = item => {
+        const name = actionAddressee(item) ? item.base : item.raw;
+        const report = names.ended.get(name);
+        const successor = names.successor(name);
+        return `${name} has ended (${report.file}: ${report.line})${successor ? `; its successor is ${successor}` : ''}`;
       };
+      for (const item of entries.filter(actionAddressee)) {
+        const live = [...names.live.values()];
+        const closest = closestNames(item.base, live, false);
+        const suggestions = closest.length ? ` Closest live names: ${closest.join(', ')}.` : '';
+        if (endedEntries.includes(item)) throw new Error(`${describe(item)}.${suggestions}`);
+        if (!names.live.has(liveNameKey(item.base))) {
+          throw new Error(`Refusing (act) for ${item.base}: no board post in the last 24 hours and no active-leads roster entry.${suggestions}`);
+        }
+      }
       if (endedEntries.length && endedEntries.length === entries.length) {
         throw new Error(`Refusing a post whose addressees have all ended: ${endedEntries.map(describe).join('; ')}. Address the successor or route to a live owner.`);
       }

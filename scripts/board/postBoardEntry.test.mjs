@@ -328,7 +328,7 @@ test('refuses posts to ended lanes, naming a fresh successor, and drops ended na
   assert.match(stderr, /dropped ended addressee STOPPED/);
   const board = await fs.readFile(f.board, 'utf8');
   assert.ok(!board.includes(entry), 'the ended names do not land');
-  assert.ok(board.includes('### 2026-11-18 08:00 UTC — ACTIVE → WAITING, NOT-A-REPORT, VOICE-QA (fresh) — ASK — route\nBody\n'));
+  assert.ok(board.includes('### 2026-11-18 08:00 UTC — ACTIVE → NOT-A-REPORT, VOICE-QA (fresh) — ASK — route\nBody\n'));
 });
 
 test('keeps advisory warnings for reload HOLDs and accepts shared DB HOLDs', async (t) => {
@@ -451,4 +451,28 @@ test('daily informational post uses the board lock to suppress a same-day duplic
   const content = await fs.readFile(board, 'utf8');
   assert.ok(content.includes(post('09:00')));
   assert.ok(!content.includes(post('10:00')));
+});
+
+test('action addressees need a recent post or a roster entry and receive live suggestions', async t => {
+  const utc = time => new Date(time).toISOString().slice(0, 16).replace('T', ' ');
+  const now = Date.now();
+  const heading = (time, sender) => `### ${utc(time)} UTC — ${sender} → P03 ORCH — CLAIM — handoff\n\n`;
+  const f = await fixture(t, header + heading(now - 60_000, 'GATE-LIVE') + heading(now - 25 * 60 * 60_000, 'GATE-OLD'));
+  const cutoffDay = new Date(now).toISOString().slice(0, 10);
+  await seed(f.directory, {
+    '.project/plans/2026-10-26-implementation/ACTIVE-LEADS.md': '# Active leads\n- ROSTER\n',
+    '.project/tmp/WAITING.md': 'BLOCKED — awaiting approval\n',
+    '.project/tmp/VERIFY.md': 'IMPLEMENTED_NOT_VERIFIED — check pending\n',
+    '.project/tmp/WORK.md': 'IN PROGRESS — working\nDONE — old copied note\n',
+    [`board-archive/HANDOFF-before-${cutoffDay}.md`]: heading(now - 60 * 60_000, 'ARCHIVED-LIVE'),
+  });
+  const action = async to => {
+    await fs.writeFile(f.entryFile, `### ${utc(now)} UTC — GATE-LIVE → ${to} — ASK — refresh\nBody\n`);
+    return await run(process.execPath, [writer, f.board, f.entryFile], { cwd: f.directory });
+  };
+  await assert.rejects(action('GATE-LIV (act), ROSTER (act)'), /GATE-LIV.*24 hours.*GATE-LIVE/s);
+  await assert.rejects(action('GATE-OLD (act)'), /GATE-OLD.*24 hours/s);
+  await assert.rejects(action('WAITING (act)'), /WAITING.*ended/s);
+  await assert.rejects(action('VERIFY (act)'), /VERIFY.*ended/s);
+  await action('GATE-LIVE (act), ARCHIVED-LIVE (act), ROSTER (act), WORK (info), GATE-OLD (info)');
 });
