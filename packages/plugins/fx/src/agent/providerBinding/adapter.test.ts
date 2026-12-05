@@ -125,7 +125,13 @@ describe('registered FX Provider binding', () => {
       const context = { protocols: { acp: { open: async (_request: AgentSessionOpenRequest, options: AgentAcpRuntimeOptions) => {
         expect(options.definition?.sessionUpdates?.projectStopReason?.('refused')).toBe('refusal');
         expect(options.definition?.sessionUpdates?.project({ sessionUpdate: 'session_info_update', _meta: { fx: { modelResponseRecovery: { state: 'paused', requiredAction: 'retry' } } } })).toMatchObject({ diagnostic: { code: 'provider_recovery_paused', details: { state: 'paused', requiredAction: 'retry' } } });
-        expect(options.definition?.usage?.projectPromptUsage({ usage: { inputTokens: 17, outputTokens: 7, cacheReadTokens: 5, reasoningTokens: 3 }, promptResponse: {} })).toEqual({ inputTokens: 17, outputTokens: 7, cacheReadTokens: 5, reasoningTokens: 3, totalTokens: 24 });
+        expect(options.definition?.usage?.projectPromptUsage({
+          usage: { inputTokens: 17, outputTokens: 7, cacheReadTokens: 5, reasoningTokens: 3 },
+          promptResponse: {},
+        })).toEqual({
+          inputTokens: 17, outputTokens: 7, cacheReadTokens: 5, reasoningTokens: 3, totalTokens: 24,
+          accounting: { inputIncludesCache: true, outputIncludesReasoning: true },
+        });
         return {} as never;
       } } } } as unknown as AgentSessionRuntimeContext;
       await runtime.sessions!.open({ kind: 'create', sessionId: 'fx-codecs', cwd: '/workspace' }, context);
