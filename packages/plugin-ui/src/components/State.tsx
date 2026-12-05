@@ -156,6 +156,13 @@ export type EmptyStateProps = StateCopyProps & Readonly<{
   actionUnavailableReason?: string;
   actionUnavailableReasonKey?: string;
   /**
+   * The settled Resource refusal that keeps this state's action from succeeding now (no Machine yet).
+   * The mount's recovery ("Add a machine") becomes the state's one primary in the action's place, with
+   * its reason as the note under it; without a recovery the reason alone stands there. `action` and
+   * `secondaryAction` return when the refusal clears.
+   */
+  resourceError?: PluginUiResourceError;
+  /**
    * A quiet second way forward under the one primary `action` (a plain `Button`): "Browse PRs &
    * Issues" beside "Attach a PR or issue". Never a second primary.
    */
@@ -270,39 +277,54 @@ function EmptyStateView(props: EmptyStateProps): ReactElement {
   useReportSurfaceStateContent(widgetState, true, false, false);
   const scene = useStateScene(props.scene ?? (widgetState ? 'firstRun' : undefined), layout, stateSize, props.testID);
   const pageSheetInsetPx = useHappierColumnEdgeRemainder(HAPPIER_EMPTY_STATE_FRAME.page.marginHorizontal);
-  const unavailableReason = resolveAuthorText(
+  const readiness = useResourceReadinessFailure(props.resourceError, translate)
+    ?? (props.resourceError === undefined ? undefined
+      : { description: translate('happier.plugin-ui.action.error.unavailable', 'This isn’t available right now.') });
+  const unavailableReason = readiness?.description ?? resolveAuthorText(
     translate,
     props.actionUnavailableReason,
     props.actionUnavailableReasonKey,
   );
+  const recovery = readiness?.action ? (
+    <Button variant="primary" testID={readiness.action.testID} title={readiness.action.label} onPress={readiness.action.onPress} />
+  ) : undefined;
+  const authoredAction = readiness ? recovery : props.action;
 
   if (layout === 'line') {
     return (
       <HappierStateLine
         testID={props.testID}
         accessibilitySemantics={props.accessibilitySemantics}
-        action={props.action ?? (unavailableReason ? (
+        action={authoredAction ?? (unavailableReason ? (
           <HappierText variant="micro" tone="secondary">{unavailableReason}</HappierText>
         ) : undefined)}
       ><HappierText tone="secondary" style={HAPPIER_STATE_LINE_METRICS.text}>{title}{title && description ? ' · ' : null}{description}</HappierText></HappierStateLine>
     );
   }
 
-  const primaryAction = props.action ?? (unavailableReason ? (
+  const unavailableNote = unavailableReason ? (
     <HappierText
       tone="secondary"
       style={HAPPIER_EMPTY_STATE_FRAME.unavailableReason}
     >
       {unavailableReason}
     </HappierText>
-  ) : undefined);
+  ) : undefined;
+  // A recovery leads and its reason is the note under it, like a prerequisite line under a primary.
+  const primaryAction = recovery !== undefined && unavailableNote !== undefined ? (
+    <View style={{ alignItems: 'center', gap: theme.spacing.large }}>
+      {recovery}
+      {unavailableNote}
+    </View>
+  ) : authoredAction ?? unavailableNote;
+  const secondaryAction = readiness ? undefined : props.secondaryAction;
   // The primary leads and the quiet second way follows it, in reading order.
-  const action = primaryAction !== undefined && props.secondaryAction !== undefined ? (
+  const action = primaryAction !== undefined && secondaryAction !== undefined ? (
     <View style={{ alignItems: 'center', gap: theme.spacing.xsmall }}>
       {primaryAction}
-      {props.secondaryAction}
+      {secondaryAction}
     </View>
-  ) : primaryAction ?? props.secondaryAction;
+  ) : primaryAction ?? secondaryAction;
   const add = props.variant === 'add';
   const page = layout === 'page';
   const size = page ? undefined : stateSize;

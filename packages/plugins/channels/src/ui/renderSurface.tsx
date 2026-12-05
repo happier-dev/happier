@@ -3384,7 +3384,8 @@ function useInstalledProviderNames(): readonly string[] {
 
 function ConversationsEmptyPage(props: Readonly<{
   connections: readonly ChannelsConnection[];
-  providerActionsUnavailable?: React.ReactNode;
+  /** The settled refusal (no Machine yet): the state offers the mount's recovery in its primary's place. */
+  resourceError?: PluginUiResourceSnapshot['error'];
   onConnectBot: () => void;
   onLink: () => void;
   t: Translate;
@@ -3407,7 +3408,8 @@ function ConversationsEmptyPage(props: Readonly<{
           'plugins.channels.page.noBotsLinkDescription',
           'Link a chat, a mailbox, a channel or an issue to a session. People there can ask the agent for help and get its replies, without installing Happier.',
         )}
-        action={props.providerActionsUnavailable ?? (
+        resourceError={props.resourceError}
+        action={(
           <Button
             testID="channels-page-connect-bot"
             variant="primary"
@@ -3429,7 +3431,8 @@ function ConversationsEmptyPage(props: Readonly<{
             bot: connectionLabel(bots[0]!),
           })
           : t('plugins.channels.page.noConversationsDescription', 'Your bots are connected. Choose a chat and the session it should talk to.')}
-        action={props.providerActionsUnavailable ?? (
+        resourceError={props.resourceError}
+        action={(
           <Button
             testID="channels-page-link"
             variant="primary"
@@ -8636,8 +8639,8 @@ type BindingsContentProps = Readonly<{
   /** The Account's bots, for the conversation's Bot section and the empty states. */
   connections: readonly ChannelsConnection[];
   connectionsState: 'loading' | 'error' | 'ready';
-  /** The Account-local branch supplies its settled reason in place of the empty page's primary. */
-  providerActionsUnavailable?: React.ReactNode;
+  /** The Account-local branch's settled refusal, which the empty page presents in its primary's place. */
+  resourceError?: PluginUiResourceSnapshot['error'];
   /** Present when this mount can run the connection test (the daemon serves it). */
   connectionTest?: Readonly<{ resource: ResourcePresentation; onRefresh: () => void }>;
   bindingCreateContent?: React.ReactElement;
@@ -8861,7 +8864,7 @@ function BindingsContent(props: BindingsContentProps): React.ReactElement {
       return (
         <ConversationsEmptyPage
           connections={props.connections}
-          providerActionsUnavailable={props.providerActionsUnavailable}
+          resourceError={props.resourceError}
           onConnectBot={() => navigation.openSettings()}
           onLink={navigation.openLink}
           t={props.t}
@@ -9755,14 +9758,7 @@ function AccountLocalChannelsPageSurface(props: Readonly<{
       onRefresh={refreshPage}
       operation={operation}
       location={location}
-      providerActionsUnavailable={
-        <ErrorState
-          layout="line"
-          kind="unavailable"
-          description={t('happier.plugin-ui.action.error.unavailable', 'This isn’t available right now.')}
-          resourceError={props.resourceError}
-        />
-      }
+      resourceError={props.resourceError}
       connections={channels.sortedConnections}
       connectionsState={channels.connectionState}
       bindingCreateContent={(

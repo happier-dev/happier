@@ -578,6 +578,40 @@ describe('plugin states take the container they are mounted in (lab 5 host primi
     expect(fillOf(structured, { stateSize: 'pane', stateActions: 'quiet' })).toBe(quietFill);
   });
 
+  it('gives a page empty state the Machine recovery as its one primary when its action needs a Machine', async () => {
+    let added = 0;
+    const host: Partial<PluginUiPresentationHost> = {
+      readMachineResourceRecovery: () => ({
+        description: 'Add or connect a machine to use this here.',
+        action: { label: 'Add a machine', testID: 'host-add-machine', onPress: () => { added += 1; } },
+      }),
+    };
+    const primaryFill = (() => {
+      const mount = mountInHost(<EmptyState layout="page" title="Talk to your sessions"
+        action={<Button testID="host-add-machine" title="Connect a bot" onPress={() => {}} />} />, host);
+      const fill = getComputedStyle(mount.container.querySelector<HTMLElement>('[data-testid="host-add-machine"]')!).backgroundColor;
+      mount.unmount();
+      return fill;
+    })();
+    const mount = mountInHost(<EmptyState layout="page" title="Talk to your sessions"
+      resourceError={{ code: 'unavailable', readinessCause: 'machine_not_ready', message: 'Resource execution is unavailable' }}
+      action={<Button testID="connect-bot" title="Connect a bot" onPress={() => {}} />} />, host);
+    const recovery = mount.container.querySelector<HTMLElement>('[data-testid="host-add-machine"]');
+    expect(recovery, 'the recovery takes the action\'s place').not.toBeNull();
+    // The action that cannot succeed yet is not offered beside it, and the host diagnostic never shows.
+    expect(mount.container.querySelector('[data-testid="connect-bot"]')).toBeNull();
+    expect(mount.container.textContent).not.toContain('Resource execution is unavailable');
+    // It is the page's one primary, not a quiet line link.
+    expect(getComputedStyle(recovery!).backgroundColor).toBe(primaryFill);
+    // Its reason follows it as the note, as the lab's prerequisite line does.
+    const note = [...mount.container.querySelectorAll<HTMLElement>('div')].find(node => node.textContent === 'Add or connect a machine to use this here.');
+    expect(note).toBeDefined();
+    expect(recovery!.compareDocumentPosition(note!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await act(async () => { recovery!.click(); });
+    expect(added).toBe(1);
+    mount.unmount();
+  });
+
   it('sizes an unsized state by the host container, and an explicit size still wins', () => {
     const inPane = mountInHost(<EmptyState title="No conversations" />, { stateSize: 'pane' });
     expect(measureOf(inPane, 'No conversations')).toBe('272px');

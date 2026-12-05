@@ -320,6 +320,8 @@ type _AuthorEmptyStatePropKeysAreCurated = Assert<IsEqual<keyof EmptyStateProps,
   | 'secondaryAction'
   // The Daybreak scene in the mark slot (widgets plan A5).
   | 'scene'
+  // A settled Resource refusal puts the mount's recovery in the action's place (as ErrorState).
+  | 'resourceError'
   // A lifecycle caller opts a transition into urgency; static states remain silent.
   | 'accessibilitySemantics'
   | 'testID'
