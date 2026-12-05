@@ -34,7 +34,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { constants as osConstants, homedir, setPriority, tmpdir } from 'node:os';
 import { basename, join, posix, relative, resolve } from 'node:path';
@@ -203,10 +203,17 @@ function ensureWorktree(repo, worktree, rev = 'HEAD') {
   if (existsSync(join(worktree, '.git'))) return;
   mkdirSync(resolve(worktree, '..'), { recursive: true });
   const git = gitAt(repo);
-  git(['worktree', 'prune']);
-  git(['worktree', 'add', '--detach', worktree, rev]);
-  // Locked so a `git worktree prune` elsewhere never drops the warm state's registration.
-  git(['worktree', 'lock', '--reason', 'commit package typecheck (scripts/workspaces/commitPackageTypecheck.mjs)', worktree]);
+  const reason = 'commit package typecheck (scripts/workspaces/commitPackageTypecheck.mjs)';
+  const force = [];
+  // Scratch eviction can remove the directory while leaving the protected
+  // registration. Recover only this missing worktree under its existing lease.
+  if (!lstatSync(worktree, { throwIfNoEntry: false })) {
+    const registration = git(['worktree', 'list', '--porcelain', '-z']).split('\0\0')
+      .map(row => row.split('\0')).find(row => row[0] === `worktree ${resolve(worktree)}`);
+    if (registration?.includes(`locked ${reason}`)) force.push('--force', '--force');
+    else if (registration?.some(field => field.startsWith('prunable '))) force.push('--force');
+  }
+  git(['worktree', 'add', '--detach', '--lock', '--reason', reason, ...force, worktree, rev]);
 }
 
 /** Parses compiler output; `null` when the compiler did not finish with a verdict. */

@@ -1188,6 +1188,21 @@ test('dependencies are prepared once per dependency generation, outside the comp
   assert.equal(installs.length, 2);
 });
 
+test('dependency preparation recovers an evicted locked rolling worktree', async t => {
+  const { repo } = await workspace(t);
+  const state = await mkdtemp(join(tmpdir(), 'happier-commit-typecheck-evicted-'));
+  t.after(() => rm(state, { recursive: true, force: true }));
+  const worktree = join(state, 'worktree');
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const tree = git('rev-parse', 'HEAD^{tree}');
+  const prepare = treeDependencyPreparer({ repo, state, bootstrap: () => {} });
+  assert.equal(prepare(tree), true);
+  await rm(worktree, { recursive: true });
+  assert.match(git('worktree', 'list', '--porcelain'), /locked commit package typecheck/u);
+  assert.equal(prepare(tree), true);
+  assert.equal(execFileSync('git', ['rev-parse', 'HEAD^{tree}'], { cwd: worktree, encoding: 'utf8' }).trim(), tree);
+});
+
 test('warm exact-tree compilation pins declaration imports to the selected tree', async t => {
   const { repo, commit } = await workspace(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-commit-typecheck-pin-'));
