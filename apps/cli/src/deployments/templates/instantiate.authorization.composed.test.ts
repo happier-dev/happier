@@ -1,9 +1,7 @@
 import axios from 'axios';
 import { readHomeRequestArtifactReference } from '../homeRequestBody.testkit';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ApprovalRequestV2Schema, DeploymentTemplateInstantiateInputV1Schema, FeaturesResponseSchema,
-    type ApprovalRequestV2, type ActionExecutorContext } from '@happier-dev/protocol';
-import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { DeploymentTemplateInstantiateInputV1Schema, FeaturesResponseSchema, type ActionExecutorContext } from '@happier-dev/protocol';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
     ExternalActionExecutionAuthorizationV1Schema, projectDeploymentPreparationAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -27,9 +25,10 @@ import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { updateSettings } from '@/persistence';
 import { createDaemonDeploymentActionDeps } from '../createDaemonDeploymentActionDeps';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { handleActionsCommand } from '@/cli/commands/actions';
 import { readRequestedIntentPluginIds } from '@/testkit/http/accountPluginAvailability';
+import { createPlainAccountArtifactHttpBoundary } from '@/api/artifacts/accountArtifactStore.testkit';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); process.exitCode = undefined; });
 
@@ -40,7 +39,9 @@ it('retains the signed allocated-Source refusal and partial creation through tem
         const homeId = 'srv_template_refusal';
         const machineId = 'target';
         const installation = await readOrCreateInstallationIdentity();
-        const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`, encryption: null };
+        const { credentials, writes } = createPlainAccountArtifactHttpBoundary();
+        const readArtifact = vi.mocked(axios.get).getMockImplementation()!;
+        const writeArtifact = writes.getMockImplementation()!;
         await updateSettings(settings => ({ ...settings, activeServerId: serverId, servers: { [serverId]: {
             id: serverId, name: 'Home', serverUrl: endpoint, webappUrl: endpoint, createdAt: 1, updatedAt: 1, lastUsedAt: 1,
             homeConnectionDescriptorAuthority: 'exact', homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({ v: 1,
@@ -73,7 +74,6 @@ it('retains the signed allocated-Source refusal and partial creation through tem
         environment.environment.projectSourceId = 'allocated-source';
         const link = environment.targetLinks[0].targetLink;
         link.members = [{ machineId, installationId: installation.installationId, state: 'active' }]; link.machines = [machineId];
-        const artifactRows = new Map<string, Record<string, unknown>>();
         const keys = { publicKey: Buffer.from(installation.publicKey, 'base64url'), secretKey: Buffer.from(installation.privateKey, 'base64url') };
         const target = { kind: 'machine' as const, machineId };
         const input = DeploymentTemplateInstantiateInputV1Schema.parse({ mode: 'apply', serverId: homeId, machineId,
@@ -103,10 +103,7 @@ it('retains the signed allocated-Source refusal and partial creation through tem
             if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
             if (path === '/v1/account/entity-rows/prompt-library') return { status: 200, data: rows };
-            if (path.startsWith('/v1/artifacts/')) {
-                const artifact = artifactRows.get(decodeURIComponent(path.split('/').at(-1)!));
-                if (artifact) return { status: 200, data: artifact };
-            }
+            if (path.startsWith('/v1/artifacts/')) return readArtifact(href);
             throw new Error(`Unexpected Home read ${path}`);
         };
         // Only Home HTTP/persistence and the registry catalog are substituted.
@@ -122,11 +119,9 @@ it('retains the signed allocated-Source refusal and partial creation through tem
                         availabilityCursor: 1, hostingCapability: { enabled: false }, intent: null, release: null, uiArtifacts: [], packageAssets: [],
                     } })) }) };
             }
-            if (new URL(String(url)).pathname !== '/v1/artifacts') throw new Error('Unexpected Home POST');
-            const stored: Record<string, unknown> = { ...(body as Record<string, unknown>), ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
-                encryptionMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
-            artifactRows.set(String(stored.id), stored);
-            return { status: 200, data: stored };
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/artifacts' || path.startsWith('/v1/artifacts/')) return writeArtifact(url, body);
+            throw new Error('Unexpected Home POST');
         });
         vi.spyOn(axios, 'request').mockImplementation(async request => {
             const path = new URL(String(request.url)).pathname;
@@ -167,12 +162,16 @@ it('retains the signed allocated-Source refusal and partial creation through tem
                 savedSecretOperationContext: admitted.savedSecretOperationContext,
                 resolveRequesterIdentity: async () => { throw new Error('Signed grant owns target identity'); },
                 runtime: { acquire: async () => { throw new Error('Refused Source cannot acquire native runtime'); } } });
-            let stored: ApprovalRequestV2 | null = null;
             const operations = createHostActionOperationRuntime({ serverId, machineId, resolveAccountId: async () => 'owner' });
             let onApprovalRequested: Parameters<typeof createCliActionExecutorHarness>[0]['onApprovalRequested'];
-            const { executor } = createCliActionExecutorHarness({ token: credentials.token, sessionId: '', mode: 'plain', ctx: null,
-                serverId, serverIdentityId: homeId, serverHttpBaseUrl: endpoint, onApprovalRequested: (...args) => onApprovalRequested?.(...args) }, {
+            let approvalArtifactId: string | undefined;
+            const { executor } = createCliActionExecutorHarness({ token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
+                serverId, serverIdentityId: homeId, serverHttpBaseUrl: endpoint, onApprovalRequested: (...args) => {
+                    approvalArtifactId = args[0];
+                    return onApprovalRequested?.(...args);
+                } }, {
                 ...createUnavailableActionTransportDeps(), ...daemon,
+                actionAutomations: createEmptyActionAutomationPort(),
                 runActionOperation: operations.runActionOperation,
                 prepareApprovalExecutionAuthorization: createDaemonApprovalExecutionAuthorizationPreparer({ machineId, serverId,
                     serverBaseUrl: endpoint, requesterAccountContext: admitted, daemonWorkSignal: new AbortController().signal,
@@ -184,14 +183,6 @@ it('retains the signed allocated-Source refusal and partial creation through tem
                         isCurrent: async () => isServerProfileHomeIdentity(serverId, homeId), createExecutor: () => executor }),
                 }),
                 isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({ credentials, machineId, serverId, serverApiUrl: endpoint }),
-                approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId: 'approval' }; },
-                approvalsGet: async () => stored,
-                approvalsUpdate: async ({ request }) => {
-                    if (!stored) throw new Error('Missing approval');
-                    const transition = decideApprovalRequestTransition(stored, request);
-                    if (!transition.ok) return transition;
-                    stored = ApprovalRequestV2Schema.parse(request); return { ok: true };
-                },
             });
             let output = '';
             vi.spyOn(process.stdout, 'write').mockImplementation((chunk, ...args) => {
@@ -220,7 +211,8 @@ it('retains the signed allocated-Source refusal and partial creation through tem
             expect(JSON.parse(output)).toMatchObject({ ok: false, error: { code: 'action_forbidden', message: error,
                 effectAttempted: true, details: { kind: 'partial', phase: 'deploy', environmentId: environment.environment.id,
                     targetLinkId: link.id, definition: { kind: 'stored', contentRevision: 1 } } } });
-            expect(await executor.execute('approval.request.get', { artifactId: 'approval' }, { surface: 'cli', ...context }))
+            expect(approvalArtifactId).toBeDefined();
+            expect(await executor.execute('approval.request.get', { artifactId: approvalArtifactId }, { surface: 'cli', ...context }))
                 .toMatchObject({ ok: true, result: { request: { status: 'failed', execution: { error, effectAttempted: true,
                     details: { kind: 'partial', phase: 'deploy', environmentId: environment.environment.id, targetLinkId: link.id } } } } });
             expect(output).not.toContain('never-copy');
