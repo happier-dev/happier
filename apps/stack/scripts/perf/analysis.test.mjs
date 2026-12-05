@@ -254,3 +254,36 @@ test('Home pending admission joins an existing turn by the admitted Session and 
   assert.equal(result.journeyPhases[1].spans[0].atMs, atMs + 10);
   assert.ok(!JSON.stringify(result).includes('private'));
 });
+
+test('H5 fails uncovered Session birth intervals and respects overlapping phase coverage', () => {
+  const phase = (atMs, phase, durationMs) => ({ module: 'session-launch', operationId: 'birth', atMs, phase, durationMs });
+  const result = summarizeLogs([
+    phase(1000, 'admitted', 0),
+    phase(8280, 'runner_selection', 0),
+    phase(8600, 'runner_launch', 320),
+    phase(8390, 'connected_services', 50),
+    phase(8750, 'webhook', 50),
+    phase(8855, 'presentation', 50),
+  ], { startMs: 1000, endMs: 9000 });
+  assert.deepEqual(result.journeyPhases[0].gaps, [
+    { startMs: 1000, endMs: 8280, durationMs: 7280, before: 'admitted', after: 'runner_selection' },
+  ]);
+  assert.equal(result.journeyPhases[0].status, 'INCOMPLETE');
+  assert.match(result.journeyGaps[0], /unattributed gap.*7280 ms.*admitted.*runner_selection/);
+});
+
+test('H5 reports operation-tagged freezes over 500 ms in the observed journey window', () => {
+  const result = summarizeLogs([
+    '[00:00:01.000] [Session launch] Phase timing {"phase":"admitted","operationId":"launch","durationMs":0}',
+    '[00:00:01.800] [Session launch] Phase timing {"phase":"webhook","operationId":"launch","durationMs":800}',
+    '[00:00:01.900] [WARN] [Event loop] Freeze detected {"processRole":"daemon","operation":"launch_custody","maxDelayMs":501}',
+    '[00:00:01.910] [WARN] [Event loop] Freeze detected {"processRole":"session-host","operation":"agent_runtime_open","maxDelayMs":500}',
+    '{"time":1950,"module":"runtime-metrics","level":40,"msg":"Long event-loop block","durationMs":1200,"httpRoutes":[{"route":"/private"}]}',
+    '[00:00:02.000] [Session launch] Phase timing {"phase":"presentation","operationId":"launch","durationMs":200}',
+    '[00:00:02.010] [WARN] [Event loop] Freeze detected {"processRole":"session-host","operation":"agent_runtime_open","maxDelayMs":550}',
+  ].join('\n'), { startMs: 1000, endMs: 2100, date: '1970-01-01' });
+  assert.deepEqual(result.journeyPhases[0].freezes.map(({ processRole, operation, maxDelayMs }) => [processRole, operation, maxDelayMs]), [
+    ['daemon', 'launch_custody', 501],
+    ['home', 'home_http', 1200],
+  ]);
+});

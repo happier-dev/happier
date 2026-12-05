@@ -12,8 +12,8 @@ import { readPerfStackRuntime } from './stack-runtime.mjs';
 const cliPhaseModules = new Set(['session-launch', 'session-runtime', 'session-turn', 'workflow-run', 'event-loop-freeze']);
 const sessionLogFileName = /^\d{4}-\d\d-\d\d-\d\d-\d\d-\d\d-pid-\d+\.log$/;
 
-async function projectLines(lines, { path, startMs, endMs = Infinity, onRecord }) {
-  let date = basename(path).match(/^(\d{4}-\d\d-\d\d)/)?.[1] ?? new Date(startMs).toISOString().slice(0, 10);
+async function projectLines(lines, { path, startMs, endMs = Infinity, dateHint = new Date(startMs), onRecord }) {
+  let date = basename(path).match(/^(\d{4}-\d\d-\d\d)/)?.[1] ?? dateHint.toISOString().slice(0, 10);
   let previousClock = '', block = '';
   const flush = () => {
     for (const record of parseLogRecords(block, { date, timezoneOffsetMinutes: new Date().getTimezoneOffset() })) {
@@ -23,7 +23,8 @@ async function projectLines(lines, { path, startMs, endMs = Infinity, onRecord }
     block = '';
   };
   for await (const line of lines) {
-    if (isLogRecordStart(line)) {
+    const startsRecord = isLogRecordStart(line);
+    if (startsRecord) {
       flush();
       const clock = line.match(/^\[(\d\d:\d\d:\d\d)/)?.[1];
       if (clock) {
@@ -31,9 +32,23 @@ async function projectLines(lines, { path, startMs, endMs = Infinity, onRecord }
         previousClock = clock;
       }
     }
-    block += `${line}\n`;
+    if (block || startsRecord) block += `${line}\n`;
   }
   flush();
+}
+
+export async function readLocalJourneyRecords(paths) {
+  const records = [];
+  for (const path of paths) {
+    const stats = statSync(path);
+    if (!stats.isFile()) throw new Error('Expected a local log file');
+    const lines = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
+    await projectLines(lines, { path, startMs: -Infinity, dateHint: stats.mtime,
+      onRecord: record => {
+        if (cliPhaseModules.has(record.module)) records.push(record);
+      } });
+  }
+  return records;
 }
 
 export function processSnapshot(pid) {

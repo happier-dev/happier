@@ -53,3 +53,23 @@ test('the existing audit CLI reads journey bundles and prints the measured compa
   assert.deepEqual(rows.find(row => row[2] === 'transfer.socket.received.update.new-message.hint.payloadBytes')?.slice(3, 6), ['40', '20', '-20']);
   assert.deepEqual(rows.find(row => row[2]?.startsWith('p95Ms'))?.slice(3, 6), ['10', '5', '-5']);
 });
+
+test('local journey history prints only recent projected phases, gaps, and freezes', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'happier-perf-history-' });
+  const path = fixture.path('1970-01-01-00-00-00-pid-1.log');
+  const log = (clock, phase, operationId) =>
+    `[${clock}] [Session launch] Phase timing ${JSON.stringify({ phase, operationId, message: 'SECRET CONTENT' })}`;
+  await writeFile(path, [
+    log('00:00:01.000', 'older_phase', 'old-operation'),
+    log('00:00:02.000', 'admitted', 'SECRET-CREATION-KEY'),
+    '[00:00:02.600] [WARN] [Event loop] Freeze detected {"processRole":"session-host","operation":"agent_runtime_open","maxDelayMs":600}',
+    log('00:00:02.900', 'runner_selection', 'SECRET-CREATION-KEY'),
+  ].join('\n'));
+  const entry = fileURLToPath(new URL('./perf.mjs', import.meta.url));
+  const result = await runNodeCapture([entry, 'recent', '--last=1', path], { env: { ...process.env, TZ: 'UTC' } });
+  assert.equal(result.code, 2, result.stderr);
+  assert.match(result.stdout, /session-creation.*INCOMPLETE/);
+  assert.match(result.stdout, /unattributed gap.*900 ms.*admitted.*runner_selection/);
+  assert.match(result.stdout, /session-host.*agent_runtime_open.*600 ms/);
+  assert.doesNotMatch(result.stdout + result.stderr, /SECRET|older_phase/);
+});

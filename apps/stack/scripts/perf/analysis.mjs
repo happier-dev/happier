@@ -242,7 +242,53 @@ function projectJourneyPhase(module, atMs, event) {
   return phase;
 }
 
-function summarizeJourneyPhases(records) {
+const JOURNEY_GAP_LIMIT_MS = 100;
+const JOURNEY_FREEZE_LIMIT_MS = 500;
+
+function readJourneyInterval(span) {
+  const durationMs = span.durationMs ?? 0;
+  const startMs = span.startedAtMs ?? span.atMs - durationMs;
+  const endMs = span.startedAtMs !== undefined && span.durationMs !== undefined ? startMs + durationMs : span.atMs;
+  return { startMs, endMs, phase: span.phase };
+}
+
+function summarizeJourneyCoverage(spans, freezes) {
+  const intervals = spans.flatMap(span => {
+    const { startMs, endMs, phase } = readJourneyInterval(span);
+    // These UI envelopes measure whole waits. Their endpoints bracket the
+    // work but cannot account for the unobserved phases inside it.
+    if (phase === 'ui_start_to_acceptance' || phase === 'mutation_applied') {
+      return [
+        { startMs, endMs: startMs, phase: `${phase}_start` },
+        { startMs: endMs, endMs, phase },
+      ];
+    }
+    return [{ startMs, endMs, phase }];
+  }).sort((left, right) => left.startMs - right.startMs);
+  const gaps = [];
+  let previous = intervals[0];
+  for (const interval of intervals.slice(1)) {
+    const durationMs = interval.startMs - previous.endMs;
+    if (durationMs > JOURNEY_GAP_LIMIT_MS) {
+      gaps.push({ startMs: previous.endMs, endMs: interval.startMs, durationMs,
+        before: previous.phase, after: interval.phase });
+    }
+    if (interval.endMs >= previous.endMs) previous = interval;
+  }
+  const startMs = intervals[0].startMs;
+  const endMs = previous.endMs;
+  return {
+    startMs, endMs, gaps, status: gaps.length ? 'INCOMPLETE' : 'NO_GAPS',
+    // These are process observations in the window, not per-request causality.
+    freezes: freezes.filter(record => record.atMs >= startMs && record.atMs <= endMs),
+  };
+}
+
+export function formatJourneyGap(kind, gap) {
+  return `${kind}: unattributed gap ${gap.durationMs} ms between ${gap.before} and ${gap.after}`;
+}
+
+export function summarizeJourneyPhases(records) {
   const operationBySession = new Map();
   for (const { module, sessionId, operationId } of records) {
     if (module !== 'session-launch' || !sessionId || !operationId) continue;
@@ -299,23 +345,31 @@ function summarizeJourneyPhases(records) {
     if (!journeys.has(key)) journeys.set(key, { kind, identity, spans: [] });
     journeys.get(key).spans.push(span);
   }
-  const start = span => span.startedAtMs ?? span.atMs;
-  for (const journey of journeys.values()) journey.spans.sort((left, right) => start(left) - start(right));
-  return [...journeys.values()].sort((left, right) => start(left.spans[0]) - start(right.spans[0]));
+  const freezes = records.filter(record => record.module === 'event-loop-freeze' && record.maxDelayMs > JOURNEY_FREEZE_LIMIT_MS)
+    .map(({ atMs, processRole, operation, maxDelayMs }) => ({ atMs, processRole, operation, maxDelayMs }))
+    .sort((left, right) => left.atMs - right.atMs);
+  return [...journeys.values()].map(journey => {
+    journey.spans.sort((left, right) => readJourneyInterval(left).startMs - readJourneyInterval(right).startMs);
+    return { ...journey, ...summarizeJourneyCoverage(journey.spans, freezes) };
+  }).sort((left, right) => left.startMs - right.startMs);
 }
 
 export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) {
   const records = [];
-  let pretty, prettyHomeInput;
+  let pretty, prettyHomeInput, prettyHomeFreeze;
   const flush = () => {
     if (pretty) {
-      if (prettyHomeInput && isHomeInputJourney(pretty)) {
+      if (prettyHomeFreeze && pretty.module === 'runtime-metrics' && Number.isFinite(pretty.durationMs)) {
+        records.push({ atMs: pretty.atMs, module: 'event-loop-freeze', processRole: 'home',
+          operation: 'home_request', maxDelayMs: pretty.durationMs });
+      } else if (prettyHomeInput && isHomeInputJourney(pretty)) {
         const span = projectJourneyPhase('session-turn', pretty.atMs, pretty);
         if (span) records.push(span);
       } else if (!prettyHomeInput) records.push(pretty);
     }
     pretty = undefined;
     prettyHomeInput = false;
+    prettyHomeFreeze = false;
   };
   const project = record => Object.fromEntries(Object.entries(record).flatMap(([key, value]) => {
     const safe = key === 'atMs' ? value : projectLogField(key, value);
@@ -347,6 +401,13 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
               operation: event.operation, maxDelayMs: event.maxDelayMs });
             continue;
           }
+          if (event.module === 'runtime-metrics' && event.msg === 'Long event-loop block' && Number.isFinite(event.durationMs)) {
+            const http = Array.isArray(event.httpRoutes) && event.httpRoutes.length > 0;
+            const socket = Array.isArray(event.socketEvents) && event.socketEvents.length > 0;
+            records.push({ atMs, module: 'event-loop-freeze', processRole: 'home', maxDelayMs: event.durationMs,
+              operation: http && socket ? 'home_http_and_socket' : http ? 'home_http' : socket ? 'home_socket' : 'home_request' });
+            continue;
+          }
           if (journeyModule || isHomeInputJourney(event)) {
             const span = projectJourneyPhase(journeyModule ?? 'session-turn', atMs, event);
             if (span) records.push(span);
@@ -369,6 +430,7 @@ export function parseLogRecords(text, { date, timezoneOffsetMinutes = 0 } = {}) 
       pretty = { atMs: emittedAt ? Number(emittedAt) : iso ? Date.parse(iso) : Date.parse(`${date}T${clock}Z`) + timezoneOffsetMinutes * 60000 };
       if (line.includes('[web-latency]')) pretty.module = 'web-latency';
       prettyHomeInput = line.includes('[Session input] Pending admission');
+      prettyHomeFreeze = line.includes('Long event-loop block');
     } else if (pretty) {
       const match = line.replace(/^\[server\] \[[^\]]+\]\s*/, '').trim().match(/^"?([\w]+)"?:\s*(.*?)(?:,)?$/);
       if (!match) continue;
@@ -402,9 +464,11 @@ export function summarizeLogs(input, { startMs, endMs, date } = {}) {
   }
   const http = records.filter(record => record.role !== 'daemon' && record.module === 'web-latency' && record.phase?.startsWith('http.'))
     .map(record => ({ ...record, ...(byRequest.get(record.requestId) ?? { dbAttempts: 0, transactionPhases: 0 }) }));
-  return { records, http, journeyPhases: summarizeJourneyPhases(records), db: { phaseRecords: dbPhases.length, transactionPhaseRecords: transactions.length,
+  const journeyPhases = summarizeJourneyPhases(records);
+  const journeyGaps = journeyPhases.flatMap(journey => journey.gaps.map(gap => formatJourneyGap(journey.kind, gap)));
+  return { records, http, journeyPhases, journeyGaps, db: { phaseRecords: dbPhases.length, transactionPhaseRecords: transactions.length,
     attempts: queries.length, correlated: queries.filter(query => Boolean(query.requestId)).length },
-    daemon: records.filter(record => ['daemon-control', 'external-action-stage', 'event-loop-freeze'].includes(record.module)) };
+    daemon: records.filter(record => record.processRole !== 'home' && ['daemon-control', 'external-action-stage', 'event-loop-freeze'].includes(record.module)) };
 }
 
 export function percentile(values, fraction) {

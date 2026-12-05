@@ -3,10 +3,10 @@ import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { compareRuns, safeUrl, summarizeLogs, transferCounts } from './analysis.mjs';
+import { compareRuns, formatJourneyGap, safeUrl, summarizeJourneyPhases, summarizeLogs, transferCounts } from './analysis.mjs';
 import { startCapture } from './capture.mjs';
 import { evaluateSettledHome } from './profiling.mjs';
-import { startHostObserver } from './host-snapshot.mjs';
+import { readLocalJourneyRecords, startHostObserver } from './host-snapshot.mjs';
 import { parseBackendProfileRoles, writeBackendProfileArtifacts } from './backend-capture.mjs';
 import { summarizeSyncPerformanceSummaries } from '../../../ui/scripts/syncPerformanceTelemetryReport.mjs';
 
@@ -240,7 +240,7 @@ async function journey(id, options, runtime = {}) {
     counts.sqlStatements = Number.isSafeInteger(windowHostStart.sqlStatements) && Number.isSafeInteger(windowHostEnd.sqlStatements)
       && windowHostEnd.sqlStatements >= windowHostStart.sqlStatements && sqlStatisticsUnchanged
       ? windowHostEnd.sqlStatements - windowHostStart.sqlStatements : null;
-    const gaps = [];
+    const gaps = [...server.journeyGaps];
     if (backendProfileRoles.length && backendProfiles?.status !== 'CAPTURED') gaps.push('Requested backend CPU/event-loop capture incomplete; see backend-profiles.json');
     if (observerCleanup?.status !== 'CLOSED') gaps.push('Continuous host log observer failed; full-window server/daemon counts not established');
     if (expectedInstrumentation && !telemetryMeasured) gaps.push('UI telemetry absent or disabled; no store counters established');
@@ -346,8 +346,40 @@ async function journey(id, options, runtime = {}) {
   }
 }
 
+async function printRecentJourneys([countOption, ...paths]) {
+  const count = Number(/^--last=([1-9]\d*)$/.exec(countOption)?.[1]);
+  if (!Number.isSafeInteger(count) || paths.length === 0) {
+    console.error('Usage: perf.mjs recent --last=N LOCAL_LOG [LOCAL_LOG ...]');
+    process.exitCode = 1;
+    return;
+  }
+  let records;
+  try {
+    records = await readLocalJourneyRecords([...new Set(paths)]);
+  } catch {
+    console.error('Unable to read one of the local log files');
+    process.exitCode = 1;
+    return;
+  }
+  const recent = summarizeJourneyPhases(records).sort((left, right) => left.endMs - right.endMs).slice(-count);
+  process.exitCode = recent.length && recent.every(journey => journey.status !== 'INCOMPLETE') ? 0 : 2;
+  if (!recent.length) console.log('No correlated journeys in the supplied logs');
+  for (const journey of recent) {
+    console.log(`\n${new Date(journey.startMs).toISOString()} ${journey.kind} ${journey.status}`);
+    console.log('| Phase | End offset (ms) | Duration (ms) |\n| --- | ---: | ---: |');
+    for (const span of journey.spans) {
+      console.log(`| ${span.phase} | ${span.atMs - journey.startMs} | ${span.durationMs ?? '—'} |`);
+    }
+    for (const gap of journey.gaps) console.log(formatJourneyGap(journey.kind, gap));
+    for (const freeze of journey.freezes) {
+      console.log(`Freeze observed in window: ${freeze.processRole} ${freeze.operation} ${freeze.maxDelayMs} ms`);
+    }
+  }
+}
+
 export async function runPerformanceCli(argv = process.argv.slice(2), runtime = {}) {
   const [mode, id, after] = argv;
+  if (mode === 'recent') return await printRecentJourneys(argv.slice(1));
   if (mode === 'ademark' || mode === 'paired') {
     try {
       const result = mode === 'ademark'
@@ -365,7 +397,7 @@ export async function runPerformanceCli(argv = process.argv.slice(2), runtime = 
   }));
   if (mode === 'compare' && id && after) await compare(id, after);
   else if (mode === 'journey' && id) await journey(id, options, runtime).catch(error => { console.error(error.message); process.exitCode = 1; });
-  else console.log('node apps/ui/scripts/perf/agentBrowserUiPerfAudit.mjs journey J1|J13|J13-settled --session=P0-H --cdp=http://127.0.0.1:PORT --url=QA_URL --home-selector=CSS --cache=cold|warm --ui-mode=export|dev --capture-mode=timing|counts [--profiling] [--backend-profile=server,daemon] [--restore-stdin] [--out=NEW_DIRECTORY] [--journey=JSON_PATH] [--page-id=ID]\nnode apps/ui/scripts/perf/agentBrowserUiPerfAudit.mjs compare BEFORE_DIRECTORY AFTER_DIRECTORY\nnode apps/stack/scripts/perf/perf.mjs ademark --bed NAME --host HOST --n COUNT --samples PATH\nnode apps/stack/scripts/perf/perf.mjs paired CONFIG.json\nnode apps/stack/scripts/perf/perf.mjs ademark --paired CONFIG.json');
+  else console.log('node apps/ui/scripts/perf/agentBrowserUiPerfAudit.mjs journey J1|J13|J13-settled --session=P0-H --cdp=http://127.0.0.1:PORT --url=QA_URL --home-selector=CSS --cache=cold|warm --ui-mode=export|dev --capture-mode=timing|counts [--profiling] [--backend-profile=server,daemon] [--restore-stdin] [--out=NEW_DIRECTORY] [--journey=JSON_PATH] [--page-id=ID]\nnode apps/ui/scripts/perf/agentBrowserUiPerfAudit.mjs compare BEFORE_DIRECTORY AFTER_DIRECTORY\nnode apps/stack/scripts/perf/perf.mjs ademark --bed NAME --host HOST --n COUNT --samples PATH\nnode apps/stack/scripts/perf/perf.mjs recent --last=N LOCAL_LOG [LOCAL_LOG ...]\nnode apps/stack/scripts/perf/perf.mjs paired CONFIG.json\nnode apps/stack/scripts/perf/perf.mjs ademark --paired CONFIG.json');
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await runPerformanceCli();

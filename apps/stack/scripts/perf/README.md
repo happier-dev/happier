@@ -542,6 +542,27 @@ Include `bed`, `host` and `metric` in the config. Have each measurement command
 drive one independent capture, then emit the replay JSON with `--include-bed`.
 The paired report retains each capture revision.
 
+## Local journey history
+
+Read the most recent correlated journeys from explicitly supplied local CLI,
+daemon or Home logs.
+
+```sh
+node apps/stack/scripts/perf/perf.mjs recent --last=5 LOCAL_LOG [LOCAL_LOG ...]
+```
+
+The phase tables show times, phase labels and observed freezes over 500 ms in
+each journey window. They omit correlation IDs, log paths and payloads. The
+command streams the files locally and makes no network requests. Supply logs
+from the same run and clock basis. An alert describes a process observation
+in the window.
+
+An uncovered interval over 100 ms between observed phases marks the journey
+and the capture bundle incomplete. The command exits 2 for a reported gap or
+when it finds no correlated journeys. A gap-free table describes coverage
+between the observed markers. It requires the journey's actual start and
+completion markers to establish full coverage.
+
 ## Request census (per-screen and per-flow request budgets)
 
 `request-census.mjs` is a lighter live check for repeated-request bugs. It
