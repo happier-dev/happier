@@ -114,6 +114,15 @@ describe("Hosted-service limits, Team precedence, and fail-closed spend protecti
         Object.assign(process.env, CLOUD_ENV);
     });
 
+    it("admits the advertised 500k pooled Cloud Team Analytics events", async () => {
+        const team = await db.team.create({ data: { name: "Analytics Preview", paidSeats: 2 }, select: { id: true } });
+        const cloudEnv = { ...CLOUD_ENV, HAPPIER_PLANS__CONFIG: "cloud" };
+        const admitted = await inTx(tx => admitHostedAnalyticsEventsInTx(tx, { teamId: team.id }, 499_999, 1, cloudEnv));
+        expect(admitted).toMatchObject({ ok: true, allowance: { kind: "limited", value: 500_000 } });
+        const refused = await inTx(tx => admitHostedAnalyticsEventsInTx(tx, { teamId: team.id }, 500_000, 1, cloudEnv));
+        expect(refused).toMatchObject({ ok: false, error: "hosted_analytics_events_limit" });
+    });
+
     afterEach(() => {
         vi.restoreAllMocks();
         vi.unstubAllGlobals();

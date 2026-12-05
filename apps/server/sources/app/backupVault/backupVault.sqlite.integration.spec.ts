@@ -39,6 +39,7 @@ describe('Backup Vault B2 admission', () => {
             `billing.polar-backup-vault.v1:${accountId}`,
             `backup-vault.b2-attached.v1:${accountId}`,
             `backup-vault.lapsed-at.v1:${accountId}`,
+            `backup-vault.deleting.v1:${accountId}`,
         ] } } });
         await db.account.deleteMany({ where: { id: { in: [accountId, otherId] } } });
         await db.account.create({ data: { id: accountId, publicKey: null, encryptionMode: 'plain' } });
@@ -358,6 +359,38 @@ describe('Backup Vault B2 admission', () => {
         await reconcileBillingForRef(accountId, { env: process.env, polar });
         expect(await db.simpleCache.findUnique({ where: { key: `backup-vault.lapsed-at.v1:${accountId}` } })).toBeNull();
         expect(await eraseExpiredBackupVaults(process.env, new Date(Date.now() + 31 * 86_400_000))).toBe(0);
+    });
+
+    it('does not publish a renewal while expired Vault deletion is underway', async () => {
+        await markBackupVaultAttached(accountId);
+        await inTx(tx => writeVerifiedAccountBackupVaultInTx(tx, accountId, {
+            productId, tierId: 'vault_100gb', storageBytes: 100 * GB,
+        }));
+        let active = false;
+        let renewalPublishedDuringCleanup = false;
+        const polar: PolarClient = { listSubscriptionsForRef: async () => active ? [{ id: 'renewed-vault', product_id: productId,
+            status: 'active', recurring_interval: 'month', units: 1 }] : [], listOrdersForRef: async () => [] };
+        const fetchImpl = vi.fn<typeof fetch>(async input => {
+            const path = new URL(String(input)).pathname;
+            if (path.endsWith('/b2_authorize_account')) return Response.json({ accountId: 'operator-account',
+                apiInfo: { storageApi: { apiUrl: 'https://api001.backblazeb2.com' } }, authorizationToken: 'operator-token' });
+            if (path.endsWith('/b2_list_keys')) return Response.json({ keys: [], nextApplicationKeyId: null });
+            if (path.endsWith('/b2_list_file_versions')) {
+                active = true;
+                try { await reconcileBillingForRef(accountId, { env: process.env, polar }); renewalPublishedDuringCleanup = true; } catch { /* retry after cleanup */ }
+                return Response.json({ files: [], nextFileName: null, nextFileId: null });
+            }
+            throw new Error(`unexpected B2 operation: ${path}`);
+        });
+        vi.stubGlobal('fetch', fetchImpl);
+        await reconcileBillingForRef(accountId, { env: process.env, polar });
+        await db.simpleCache.update({ where: { key: `backup-vault.lapsed-at.v1:${accountId}` },
+            data: { value: new Date(Date.now() - 31 * 86_400_000).toISOString() } });
+        expect(await eraseExpiredBackupVaults(process.env)).toBe(1);
+        expect(renewalPublishedDuringCleanup).toBe(false);
+        expect(await db.simpleCache.findUnique({ where: { key: `billing.polar-backup-vault.v1:${accountId}` } })).toBeNull();
+        await reconcileBillingForRef(accountId, { env: process.env, polar });
+        expect(await db.simpleCache.findUnique({ where: { key: `billing.polar-backup-vault.v1:${accountId}` } })).not.toBeNull();
     });
 
     it('retains cancellation cleanup custody for the next billing reconciliation when B2 fails', async () => {

@@ -34,6 +34,7 @@ describe('HAPPIER_CLOUD_PLANS_CATALOG_V1', () => {
     expect(parsed.teams).toEqual({
       freeSeats: 3,
       limitsFromPlanId: 'pro',
+      hostedAnalyticsEventsPerMonthPooled: 500_000,
       seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }],
     });
     expect(parsed.supporter?.minimumMinor).toBe(300);

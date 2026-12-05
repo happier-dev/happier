@@ -2,6 +2,7 @@ import { PlansConfigV1Schema, type AccountLimitsV1, type PlansConfigV1 } from '.
 
 const GB = 1_000_000_000;
 const MB = 1_000_000;
+const CLOUD_TEAM_ANALYTICS_EVENTS_PER_MONTH = 500_000;
 
 /**
  * Canonical Happier Cloud Free base limits.
@@ -116,6 +117,7 @@ export const HAPPIER_CLOUD_PLANS_CONFIG_V1: Readonly<PlansConfigV1> = PlansConfi
   teams: {
     freeSeats: 3,
     limitsFromPlanId: 'pro',
+    hostedAnalyticsEventsPerMonthPooled: CLOUD_TEAM_ANALYTICS_EVENTS_PER_MONTH,
     seatPrices: [{ interval: 'month', amountMinor: 2400, currency: 'usd' }],
   },
   supporter: {
@@ -153,7 +155,7 @@ export const HAPPIER_CLOUD_PLANS_CATALOG_V1 = Object.freeze({
     hostedIngressEventsPerSeatPerMonth: 10_000,
     includedManagedServers: 3,
     voiceMinutesPerMemberPerMonth: 60,
-    hostedAnalyticsEventsPerMonthPooled: 500_000,
+    hostedAnalyticsEventsPerMonthPooled: CLOUD_TEAM_ANALYTICS_EVENTS_PER_MONTH,
     hostedAnalyticsRetentionDays: 90,
   }),
   analytics: Object.freeze({
@@ -162,7 +164,7 @@ export const HAPPIER_CLOUD_PLANS_CATALOG_V1 = Object.freeze({
     plus: Object.freeze({ eventsPerMonth: 0, retentionDays: 0 }),
     pro: Object.freeze({ eventsPerMonth: 250_000, retentionDays: 90 }),
     teamFree: Object.freeze({ eventsPerMonth: 0, retentionDays: 0 }),
-    team: Object.freeze({ eventsPerMonthPooled: 500_000, retentionDays: 90 }),
+    team: Object.freeze({ eventsPerMonthPooled: CLOUD_TEAM_ANALYTICS_EVENTS_PER_MONTH, retentionDays: 90 }),
   }),
   voice: Object.freeze({
     dictationRateMultiplier: 0.5,

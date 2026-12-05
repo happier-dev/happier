@@ -12,7 +12,7 @@ import { inTx, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/db";
 import { readPolarVoicePackOrders } from "@/app/voice/voicePacksConfig";
 import { isAccountIdForStorageKey } from "@happier-dev/protocol/auth/accountIdForStorageKey";
-import { clearBackupVaultLapseInTx, eraseBackupVaultForAccount, isBackupVaultGraceExpiredInTx,
+import { clearBackupVaultLapseInTx, eraseExpiredBackupVaultForAccount, isBackupVaultGraceExpiredInTx,
     markBackupVaultLapsedInTx, revokeBackupVaultKeysForAccount } from "@/app/backupVault/lifecycle";
 import { readKnownVoicePackOrderIds, reconcileVoicePackOrdersInTx } from "@/app/voice/voicePackLedger";
 
@@ -374,7 +374,7 @@ async function readAndApplyBillingFacts(refs: readonly [string, ...string[]], de
             }
         }
         for (const accountId of new Set(canceledBackupVaultAccountIds)) {
-            if (!await eraseBackupVaultForAccount(accountId, deps.env)) {
+            if (await eraseExpiredBackupVaultForAccount(accountId, deps.env, now) === false) {
                 throw new Error('backup_vault_b2_cancellation_cleanup_pending');
             }
         }

@@ -448,14 +448,17 @@ export async function readTeamLimitsInTx(
         };
     }
     const resolved = resolveAccountPlan({ account: { plan: teamTier.id, planEndsAt: team.planEndsAt }, table, now });
-    const pooledLimits = poolTeamLimitsBySeats(resolved.limits, team.paidSeats);
+    const teamLimits = table.config?.teams?.hostedAnalyticsEventsPerMonthPooled === undefined
+        ? resolved.limits
+        : { ...resolved.limits, hostedAnalyticsEventsPerMonth: table.config.teams.hostedAnalyticsEventsPerMonthPooled };
+    const pooledLimits = poolTeamLimitsBySeats(teamLimits, team.paidSeats);
     return {
         teamId: team.id,
         paidSeats: team.paidSeats,
         plan: resolved.plan,
-        limits: resolved.limits,
+        limits: teamLimits,
         pooledLimits,
-        allowances: resolveAccountAllowances(resolved.limits, { selfHosted }),
+        allowances: resolveAccountAllowances(teamLimits, { selfHosted }),
         pooledAllowances: resolveAccountAllowances(pooledLimits, { selfHosted }),
     };
 }

@@ -4,6 +4,7 @@ import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from '.
 const markerKey = (accountId: string) => `backup-vault.b2-attached.v1:${accountId}`;
 const lapsePrefix = 'backup-vault.lapsed-at.v1:';
 const lapseKey = (accountId: string) => `${lapsePrefix}${accountId}`;
+const deletingKey = (accountId: string) => `backup-vault.deleting.v1:${accountId}`;
 const GRACE_MS = 30 * 24 * 60 * 60 * 1000;
 
 export async function markBackupVaultLapsedInTx(tx: Tx, accountId: string, now: Date): Promise<boolean> {
@@ -15,6 +16,8 @@ export async function markBackupVaultLapsedInTx(tx: Tx, accountId: string, now: 
 }
 
 export async function clearBackupVaultLapseInTx(tx: Tx, accountId: string): Promise<void> {
+    const deleting = await tx.simpleCache.findUnique({ where: { key: deletingKey(accountId) }, select: { key: true } });
+    if (deleting) throw new Error('backup_vault_cleanup_in_progress');
     await tx.simpleCache.deleteMany({ where: { key: lapseKey(accountId) } });
 }
 
@@ -47,7 +50,10 @@ export async function eraseBackupVaultForAccount(accountId: string, env: NodeJS.
     const attached = await inReadSnapshot(tx => tx.simpleCache.findUnique({ where: { key }, select: { key: true } }),
         { singleStatementRead: true });
     if (!attached) {
-        await inTx(tx => clearBackupVaultLapseInTx(tx, accountId));
+        await inTx(async tx => {
+            await tx.simpleCache.deleteMany({ where: { key: deletingKey(accountId) } });
+            await clearBackupVaultLapseInTx(tx, accountId);
+        });
         return true;
     }
     const config = readBackupVaultB2Config(env);
@@ -57,10 +63,29 @@ export async function eraseBackupVaultForAccount(accountId: string, env: NodeJS.
         await b2.erasePrefix(backupVaultPrefix(accountId));
         await inTx(async tx => {
             await tx.simpleCache.deleteMany({ where: { key } });
+            await tx.simpleCache.deleteMany({ where: { key: deletingKey(accountId) } });
             await clearBackupVaultLapseInTx(tx, accountId);
         });
         return true;
     } catch { return false; }
+}
+
+/** Claim destructive cleanup before contacting B2; a renewal must wait until it finishes. */
+export async function eraseExpiredBackupVaultForAccount(accountId: string, env: NodeJS.ProcessEnv,
+    now = new Date()): Promise<boolean | null> {
+    const claimed = await inTx(async tx => {
+        const [lapse, active] = await Promise.all([
+            tx.simpleCache.findUnique({ where: { key: lapseKey(accountId) }, select: { value: true } }),
+            tx.simpleCache.findUnique({ where: { key: `billing.polar-backup-vault.v1:${accountId}` }, select: { key: true } }),
+        ]);
+        if (!lapse || active) return false;
+        const lapsedAt = new Date(lapse.value).getTime();
+        if (!Number.isFinite(lapsedAt) || now.getTime() < lapsedAt + GRACE_MS) return false;
+        const key = deletingKey(accountId);
+        await tx.simpleCache.upsert({ where: { key }, create: { key, value: '1' }, update: {} });
+        return true;
+    }, { isolationLevel: 'Serializable' });
+    return claimed ? eraseBackupVaultForAccount(accountId, env) : null;
 }
 
 /** Withdraw previously issued write credentials when a paid Vault lapses. */
@@ -85,14 +110,7 @@ export async function eraseExpiredBackupVaults(env: NodeJS.ProcessEnv, now = new
         const accountId = lapse.key.slice(lapsePrefix.length);
         const lapsedAt = new Date(lapse.value).getTime();
         if (!Number.isFinite(lapsedAt) || now.getTime() < lapsedAt + GRACE_MS) continue;
-        const stillLapsed = await inReadSnapshot(async tx => {
-            const [current, active] = await Promise.all([
-                tx.simpleCache.findUnique({ where: { key: lapse.key }, select: { value: true } }),
-                tx.simpleCache.findUnique({ where: { key: `billing.polar-backup-vault.v1:${accountId}` }, select: { key: true } }),
-            ]);
-            return current?.value === lapse.value && !active;
-        });
-        if (stillLapsed && await eraseBackupVaultForAccount(accountId, env)) erased++;
+        if (await eraseExpiredBackupVaultForAccount(accountId, env, now) === true) erased++;
     }
     return erased;
 }
