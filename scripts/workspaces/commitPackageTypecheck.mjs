@@ -1017,6 +1017,18 @@ function rollingGreenWorkspaces(lines, history) {
   return greens;
 }
 
+// A package failure keeps the aggregate checkpoint in place. Preserve exact
+// judgments for its siblings when the next pass targets a newer revision.
+function partialPackagesCoverage(lines, base, history) {
+  for (const line of lines.slice().reverse()) {
+    const row = / ROLLING-(?:RED|INCOMPLETE) scope=packages base=(\S+) head=(\S+) /u.exec(line);
+    if (!row || row[1] !== base || !history.has(row[2]) || !line.includes(' headTree=')) continue;
+    const gaps = / stalePackages=(\S+)/u.exec(line)?.[1];
+    if (gaps) return { head: row[2], gaps: gaps.split(',') };
+  }
+  return null;
+}
+
 function firstParentRevisions(git, head) {
   return new Map(git(['rev-list', '--first-parent', head]).trim().split('\n').map((sha, index) => [sha, index]));
 }
@@ -1424,7 +1436,20 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
     const failureDetail = details.length ? ` failureDetail=${JSON.stringify(details)}` : '';
     appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} ROLLING-${verdict} scope=${scope} base=${base} head=${head} packages=${result.packages.join(',') || '-'} new=${result.fresh ?? result.attributions.reduce((sum, entry) => sum + entry.rows.length, 0)}${gaps}${failures}${staleSignal}${invalidated}${evidence} ${((Date.now() - started) / 1000).toFixed(1)}s${result.attributions.map(entry => ` | ${entry.commit.slice(0, 11)}: ${entry.rows.length}`).join('')}${failureDetail}\n`);
   };
-  const packages = pending?.packages ?? rollingScopeDirs({ repo, base, head, scope, baseline: needsBaseline });
+  const ledger = join(state, 'verdicts.log');
+  const readLedger = () => existsSync(ledger) ? readFileSync(ledger, 'utf8').split('\n') : [];
+  const packagePass = !pending && scope === 'packages' && !needsBaseline;
+  const packageLedger = packagePass ? readLedger() : null;
+  const packageHistory = packagePass ? firstParentRevisions(git, head) : null;
+  const partial = packagePass ? partialPackagesCoverage(packageLedger, base, packageHistory) : null;
+  let packages = pending?.packages ?? rollingScopeDirs({ repo, base, head, scope, baseline: needsBaseline });
+  if (partial) {
+    const required = new Set(packages);
+    packages = [...new Set([
+      ...partial.gaps.filter(dir => required.has(dir)),
+      ...rollingScopeDirs({ repo, base: partial.head, head, scope }),
+    ])];
+  }
   result.packages = packages;
   if (!packages.length) { record('skipped'); return result; }
   const treeOf = commit => git(['rev-parse', `${commit}^{tree}`]).trim();
@@ -1486,9 +1511,8 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
     return result;
   }
   if (!pending) {
-    const ledger = join(state, 'verdicts.log');
-    const lines = existsSync(ledger) ? readFileSync(ledger, 'utf8').split('\n') : [];
-    const history = firstParentRevisions(git, head);
+    const lines = packageLedger ?? readLedger();
+    const history = packageHistory ?? firstParentRevisions(git, head);
     const greens = rollingGreenWorkspaces(lines, history);
     const fallbackBases = new Map();
     // Keep an unproven baseline anchored when bootstrapping a red workspace.
@@ -1828,8 +1852,8 @@ export function workerTreeRows({ repo, state, env = process.env, log = message =
     };
     const rowLine = run => run.status === 0 && run.stdout?.split('\n').find(entry => entry.startsWith(WORKER_ROWS));
     const retry = run => {
-      if (run.failure?.code === WORKER_ROWS_STALLED || rowLine(run)) return false;
-      log(`[rolling-head-typecheck] worker ${run.worker} returned no rows for ${label} (${run.status ?? run.signal ?? run.failure?.code}); trying another worker`);
+      if (!run.failure && rowLine(run)) return false;
+      log(`[rolling-head-typecheck] worker ${run.worker} returned no rows for ${label} (${run.failure?.code ?? run.status ?? run.signal}); trying another worker`);
       return true;
     };
     const run = await dispatch(treeIds, { label, unavailable: code => code,

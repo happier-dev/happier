@@ -1370,6 +1370,35 @@ test('a clean newest HEAD judges a newly selected plugin without compiling histo
   assert.match(await readFile(join(state, 'verdicts.log'), 'utf8'), /ROLLING-ok.*greenPackages=packages\/plugins\/codex,apps\/desktop/u);
 });
 
+test('a partial packages verdict retries gaps and checks only new source at a newer HEAD', async t => {
+  const { repo, commit } = await workspace(t);
+  const state = join(repo, '.git/typecheck-state');
+  await mkdir(state);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+  const base = await commit('README.md', 'last complete checkpoint');
+  await writeFile(join(state, 'rolling-head'), base);
+  await commit('packages/leaf/src/index.ts', 'export const value = 2;');
+  const partial = await commit('packages/sdk/src/index.ts', 'export const value = 3;');
+  const calls = [];
+  const remote = (_tree, dirs) => {
+    calls.push(dirs);
+    return new Map(dirs.map(dir => [dir, dir === 'packages/sdk' && calls.length === 1 ? null : []]));
+  };
+  const options = { repo, env, remote, attribute: false, log: () => {} };
+  const first = await rollingHeadTypecheckPass(options);
+  assert.deepEqual(first.unavailable, ['packages/sdk']);
+  assert.equal(first.head, partial);
+  assert.equal(await readFile(join(state, 'rolling-head'), 'utf8'), base);
+
+  const head = await commit('packages/ui-kit/src/index.ts', 'export const value = 4;');
+  await rollingHeadTypecheckPass(options);
+  assert.deepEqual(calls, [
+    ['packages/leaf', 'packages/sdk', 'packages/ui-kit'],
+    ['packages/sdk', 'packages/ui-kit'],
+  ]);
+  assert.equal(await readFile(join(state, 'rolling-head'), 'utf8'), head);
+});
+
 test('a later judged-green workspace subsumes older exact reports even before its comparison base', async t => {
   const { repo, commit } = await workspace(t);
   const state = join(repo, '.git/typecheck-state');
@@ -1522,31 +1551,37 @@ exit 10
   assert.equal(readFileSync(join(state, 'rolling-head-broad'), 'utf8'), head);
 });
 
-test('a rolling attempt uses another worker after SIGPIPE drops the row envelope', async t => {
-  const { repo, commit } = await workspace(t);
-  const state = await mkdtemp(join(tmpdir(), 'happier-commit-gate-fallback-'));
-  t.after(() => rm(state, { recursive: true, force: true }));
-  await commit('apps/cli/src/index.ts', 'export const value = 41;\n');
-  const dispatched = [];
-  // The SSH/process boundary: tree push and the routed worker command.
-  const transport = {
-    ssh: worker => ({ alias: worker, config: '/dev/null' }),
-    push: () => ({ status: 0, stderr: '' }),
-    listRefs: () => '',
-    dispatch: (worker, args) => {
-      dispatched.push(worker);
-      if (worker === 'nl3') return { status: 141, signal: null, stdout: '' };
-      const tree = args.find(arg => arg.startsWith('--tree=')).slice(7);
-      return { status: 0, signal: null, stdout: `HAPPIER_ROLLING_ROWS ${JSON.stringify({ [tree]: { 'apps/cli': [] } })}\n` };
-    },
-  };
-  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
-  const scope = 'apps/cli';
-  const remote = workerTreeRows({ repo, state, env, scope, workers: ['nl3', 'nl1'], transport, log: () => {} });
-  await rollingHeadTypecheckPass({ repo, env, scope, remote, log: () => {} });
-  assert.deepEqual(dispatched, ['nl3', 'nl1']);
-  assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), /ROLLING-BASELINE .*diagnostics=0/u);
-});
+for (const [failure, refused] of [
+  ['SIGPIPE drops the row envelope', { status: 141, signal: null, stdout: '' }],
+  ['the warm compiler worktree wait stalls', { status: 0, stdout: '',
+    failure: { code: 'worker-progress-stalled', message: 'waiting for the rolling worktree' } }],
+]) {
+  test(`a rolling attempt uses another worker after ${failure}`, async t => {
+    const { repo, commit } = await workspace(t);
+    const state = await mkdtemp(join(tmpdir(), 'happier-commit-gate-fallback-'));
+    t.after(() => rm(state, { recursive: true, force: true }));
+    await commit('apps/cli/src/index.ts', 'export const value = 41;\n');
+    const dispatched = [];
+    // The SSH/process boundary: tree push and the routed worker command.
+    const transport = {
+      ssh: worker => ({ alias: worker, config: '/dev/null' }),
+      push: () => ({ status: 0, stderr: '' }),
+      listRefs: () => '',
+      dispatch: (worker, args) => {
+        dispatched.push(worker);
+        if (worker === 'nl3') return refused;
+        const tree = args.find(arg => arg.startsWith('--tree=')).slice(7);
+        return { status: 0, signal: null, stdout: `HAPPIER_ROLLING_ROWS ${JSON.stringify({ [tree]: { 'apps/cli': [] } })}\n` };
+      },
+    };
+    const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
+    const scope = 'apps/cli';
+    const remote = workerTreeRows({ repo, state, env, scope, workers: ['nl3', 'nl1'], transport, log: () => {} });
+    await rollingHeadTypecheckPass({ repo, env, scope, remote, log: () => {} });
+    assert.deepEqual(dispatched, ['nl3', 'nl1']);
+    assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'), /ROLLING-BASELINE .*diagnostics=0/u);
+  });
+}
 
 test('a rolling worker declaration failure retains its typed stage in the verdict', async t => {
   const { repo, commit } = await workspace(t);

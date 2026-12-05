@@ -832,6 +832,9 @@ and aggregate catalogs stay in the broader report.
 The rolling verifier checks the newest committed tree independently for packages
 and for each app. It advances the freshness checkpoint as soon as the compiler
 returns a verdict. An incomplete HEAD run retains the last judged checkpoint.
+A partial package verdict keeps judging changed inputs and retries the remaining
+workspaces. If the worker stalls without returning rows, the verifier tries
+the next eligible worker.
 Green compiler evidence covers older exact reports for that workspace. A RED
 verdict queues attribution from the latest judged-green revision in a separate,
 lower-priority worker.
