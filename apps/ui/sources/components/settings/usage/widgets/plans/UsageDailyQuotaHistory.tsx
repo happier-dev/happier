@@ -23,6 +23,9 @@ function meterLabel(history: UsageDailyQuotaHistorySeries): string {
   return history.measure === 'amount' ? `${history.label} (${history.unit})` : history.label;
 }
 
+/** A line needs two days to say anything a single reading does not: one day is a dot, already said by Limits. */
+const MIN_DAYS_FOR_A_LINE = 2;
+
 /** Historical day readings stay independent of the current window's exact pace and reset witness. */
 export function UsageDailyQuotaHistory(props: Readonly<{
   accounts: readonly UsagePlanAccount[];
@@ -33,7 +36,9 @@ export function UsageDailyQuotaHistory(props: Readonly<{
   const chartTheme = useUsagePluginTheme();
   const text = usePlanText();
   const language = getPreferredLanguage();
-  const histories = React.useMemo(() => projectUsageDailyQuotaHistory(props.accounts), [props.accounts]);
+  // A history takes no room until it can draw a line (82E N1: ~150 px for one dot).
+  const histories = React.useMemo(() => projectUsageDailyQuotaHistory(props.accounts)
+    .filter(history => history.days.length >= MIN_DAYS_FOR_A_LINE), [props.accounts]);
   const [pickedKey, setPickedKey] = React.useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = React.useState(false);
   const focus = histories.find(history => history.key === pickedKey) ?? histories[0];
@@ -64,15 +69,15 @@ export function UsageDailyQuotaHistory(props: Readonly<{
         <Text style={[styles.title, text.title]}>{title}</Text>
         <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />
       </HappierPressable>} /> : <Text style={[styles.title, text.title]}>{title}</Text>}
-    <Text style={[styles.quiet, text.detail]}>{t('usage.board.plans.dailyHistorySummary')}</Text>
     <BurnUpChart {...details} testID={props.testID} theme={chartTheme} size="full" label={title} series={series}
       unknownLabel={t('usage.board.plans.cellUnknown')} valueFormatter={formatValue}
       coordinateFormatter={value => formatUsageCalendarDate(value, 0, undefined, language)}
       valuesLabel={`${title}: ${t('usage.board.charts.showValues')}`} valuesCollapseLabel={t('usage.board.charts.hideValues')}
+      // How days and windows are counted is read with a day's values, not as a sentence above the chart.
       renderBucket={(bucket, visual) => <ChartDatum datum={{ keyboard: false, label: title,
         value: describeHappierSeriesBucket(bucket, t('usage.board.plans.cellUnknown'), {
           formatCoordinate: value => formatUsageCalendarDate(value, 0, undefined, language), formatValue,
-        }) }}><View style={{ height: '100%' }}>{visual}</View></ChartDatum>}
+        }), subtitle: t('usage.board.plans.dailyHistorySummary') }}><View style={{ height: '100%' }}>{visual}</View></ChartDatum>}
       showReadout={false} showAxis showScaleValues showLegend />
   </View>;
 }
@@ -104,7 +109,6 @@ function buildDailySeries(history: UsageDailyQuotaHistorySeries, color: string, 
 const styles = StyleSheet.create(theme => ({
   body: { gap: theme.space.s10 },
   title: { color: theme.colors.text.primary, flexShrink: 1 },
-  quiet: { color: theme.colors.text.tertiary },
   picker: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: theme.space.s6,
     maxWidth: '100%', borderRadius: theme.borderRadius.sm },
 }));

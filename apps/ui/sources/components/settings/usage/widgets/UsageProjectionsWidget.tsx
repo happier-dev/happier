@@ -8,6 +8,7 @@ import {
   describeHappierSeriesBucket,
   formatHappierDataExactShare,
   formatHappierDataValue,
+  HAPPIER_DATA_METRICS,
   HAPPIER_PAGE_METRICS,
   HAPPIER_PRESS_FEEDBACK_V1,
   HappierDataMetric,
@@ -138,6 +139,24 @@ function buildBurnUp(
     });
   }
   return series;
+}
+
+/**
+ * The burn-up's own marks (lab p2burn B1/B2): "30% now" on the last reading, and where this pace lands at the end of
+ * its line, "~60% at reset", or where it reaches the limit, "runs out Wed 4:40 PM".
+ */
+function readBurnUpMarks(series: readonly HappierSeries[], nowMs: number) {
+  const now = series.find(entry => entry.id === 'observed')?.points.at(-1);
+  const projected = series.find(entry => entry.id === 'projected')?.points ?? [];
+  const runOut = projected.find((point, index) => index > 0 && index < projected.length - 1 && point.y !== null && point.y >= 100);
+  const end = runOut ?? projected.at(-1);
+  const percent = (value: number) => `${Math.round(value)}%`;
+  return [
+    ...(now && now.y !== null ? [{ seriesId: 'observed', bucketId: now.id, label: t('usage.board.plans.burnNowMark', { percent: percent(now.y) }) }] : []),
+    ...(end && end !== projected[0] && end.y !== null ? [{ seriesId: 'projected', bucketId: end.id, hollow: true,
+      label: runOut ? t('usage.board.plans.projectionRunsOut', { time: formatMoment(Number(runOut.x), nowMs) })
+        : t('usage.board.plans.burnAtResetMark', { percent: percent(end.y) }) }] : []),
+  ];
 }
 
 type EarlierCurves = Extract<ReturnType<typeof projectUsageEarlierCurves>, { status: 'available' }>['curves'];
@@ -339,7 +358,8 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
     min: formatHappierDataExactShare(pace.empiricalRange.min, getPreferredLanguage()),
     max: formatHappierDataExactShare(pace.empiricalRange.max, getPreferredLanguage()), count: pace.sampleCount,
   }) : null;
-  const rangeInk = range ? <Text testID={`${props.testID}.range`} accessibilityLabel={range} style={[styles.quiet, text.detail]}>{range}</Text> : null;
+  // The chart says where this window stands and where this pace lands at the point it draws them (lab p2burn B1).
+  const burnMarks = focus?.window.pace ? readBurnUpMarks(series, projectionNowMs) : undefined;
   const depletingStatement = depleting ? planWindowStatement(depleting.window, projectionNowMs) : null;
   const depletingNote = depleting && depletingStatement ? (
     <NoticeLine
@@ -469,6 +489,8 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
           <ProjectionHeadline
             window={focus.window}
             nowMs={projectionNowMs}
+            range={range}
+            exactRange={exactRange}
             testID={`${props.testID}.headline`}
           />
           <BurnUpChart
@@ -479,6 +501,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
             {...(tile ? {} : { viewportHeight: stacked ? 120 : 150 })}
             label={focusTitle}
             series={series}
+            marks={tile ? undefined : burnMarks}
             bands={pace.empiricalRange ? EMPIRICAL_BAND : undefined}
             minimumMaximum={100}
             reference={{ value: 100, label: t('usage.board.plans.burnLimit') }}
@@ -492,17 +515,18 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
                 formatCoordinate: value => new Date(value).toISOString(),
                 formatValue: value => `${formatHappierDataValue(value, getPreferredLanguage())}%`,
               }) }}><View style={{ height: '100%' }}>{visual}</View></ChartDatum>}
-            // The range is said once, by its own line under the chart.
-            summary={planWindowStatement(focus.window, projectionNowMs).text}
+            // The readings are marks on the lines ("30% now", "~60% at reset") and the range is the headline's caption:
+            // no key or summary line under the plot says them again (82E N1, lab p2burn B1).
             showAxis={!tile}
             showScaleValues={!tile}
-            showLegend={!tile}
+            // Scale and limit labels stand beside the plot, so the marks at its trailing end never sit on them.
+            {...(tile ? {} : { scaleGutter: HAPPIER_DATA_METRICS.scaleGutterPx })}
+            showLegend={false}
             {...(axisTicks ? { axisTicks } : {})}
             showReadout={false}
           />
-          {range && exactRange && exactRange !== range ? <ChartDatum testID={`${props.testID}.range.detail`}
-            datum={{ keyboard: false, label: focusTitle, value: exactRange }}>{rangeInk}</ChartDatum> : rangeInk}
-          {earlier && !tile ? (
+          {/* The grey earlier windows need their key; when none is drawn, why is Past cycles' to say. */}
+          {earlier?.status === 'available' && earlier.curves.length > 0 && !tile ? (
             <Text
               testID={`${props.testID}.earlier`}
               accessibilityLabel={earlierCurvesText(earlier)}
@@ -561,6 +585,16 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
         </UsageMeterStack>
       )}
       {sharedStale ? <Text testID={`${props.testID}.sharedStale`} style={[styles.quiet, text.detail]}>{sharedStale}</Text> : null}
+      {/* The key explains the rows' pace marks, so it opens with them. */}
+      {tile || !rows.some(row => row.window.pace) ? null : (
+        <UsagePlanLegend
+          testID={`${props.testID}.legend`}
+          parts={[
+            t('usage.board.plans.legendEvenPace'),
+            t('usage.board.plans.legendHatched'),
+          ]}
+        />
+      )}
       </UsagePlanDisclosure> : null}
       {unreported.length ? <UsagePlanDisclosure testID={`${props.testID}.unreported`}
         title={t('usage.board.plans.unreportedWindows', { count: unreported.length })}>
@@ -583,15 +617,6 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
       {targetNote ? (
         <Text style={[styles.targetNote, text.detail]} testID={`${props.testID}.target`}>{targetNote}</Text>
       ) : null}
-      {tile || !rows.some(row => row.window.pace) ? null : (
-        <UsagePlanLegend
-          testID={`${props.testID}.legend`}
-          parts={[
-            t('usage.board.plans.legendEvenPace'),
-            t('usage.board.plans.legendHatched'),
-          ]}
-        />
-      )}
       <UsagePlanAccountStates accounts={accounts} nameOf={nameOf} slice={props.slice}
         onRetry={props.model.refresh} testID={`${props.testID}.state`} replacesContent={onlyUnread}
         promise={t('usage.board.plans.projectionsNoneConnected')} />
@@ -603,7 +628,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
  * Where this pace lands, said once: the share used at the reset, or the time it runs out. It is always
  * an estimate and says how many readings it stands on; only "runs out before the reset" is red.
  */
-function ProjectionHeadline(props: Readonly<{ window: UsagePlanWindow; nowMs: number; testID: string }>) {
+function ProjectionHeadline(props: Readonly<{ window: UsagePlanWindow; nowMs: number; range: string | null; exactRange: string | null; testID: string }>) {
   const { theme } = useUnistyles();
   const chartTheme = useUsagePluginTheme();
   const text = usePlanText();
@@ -615,28 +640,34 @@ function ProjectionHeadline(props: Readonly<{ window: UsagePlanWindow; nowMs: nu
         : t('usage.board.plans.excludedBack', { time: formatMoment(props.window.resetAtMs, props.nowMs) })} />;
   }
   const pace = props.window.pace!;
-  const basis = [
-    t('usage.board.plans.estimatedFrom', { count: pace.sampleCount }),
+  // One caption under the figure: the spread of the paces seen (which already counts its readings) or the reading
+  // count, then the reset. The range used to be a line of its own under the chart (82E N1).
+  const basisOf = (range: string | null) => [
+    range ?? t('usage.board.plans.estimatedFrom', { count: pace.sampleCount }),
     pace.qualification === 'estimated' ? t('usage.board.plans.projectionProviderEstimate') : null,
     props.window.resetAtMs !== null
       ? t('usage.board.plans.capacityResets', { time: formatMoment(props.window.resetAtMs, props.nowMs) })
       : null,
   ].filter(Boolean).join(' · ');
+  const basis = basisOf(props.range);
+  const exactBasis = basisOf(props.exactRange ?? props.range);
   const runsOut = pace.depletesAtMs !== null;
   const projectedPercent = Math.round(pace.projectedUsedFraction * 100);
   const value = runsOut ? formatMoment(pace.depletesAtMs!, props.nowMs) : `~${projectedPercent}%`;
   const label = t(runsOut ? 'usage.board.plans.projectionRunsOutLabel' : 'usage.board.plans.projectionUsedAtReset');
   const exact = runsOut ? new Intl.DateTimeFormat(getPreferredLanguage(), { dateStyle: 'full', timeStyle: 'long' }).format(pace.depletesAtMs!)
     : formatHappierDataExactShare(pace.projectedUsedFraction, getPreferredLanguage());
-  const hasExactTooltip = runsOut || exact !== `${projectedPercent}%`;
+  const hasExactTooltip = runsOut || exact !== `${projectedPercent}%` || exactBasis !== basis;
+  // "~60% at reset" reads as one phrase beside the figure (lab p2burn B1); a run-out time keeps its label above it.
   const figure = <HappierDataMetric testID={props.testID} theme={chartTheme} size="stat"
     label={label} value={runsOut ? value : projectedPercent}
-    {...(runsOut ? {} : { valueFormatter: () => value })} showLabel caption={basis} decorative={hasExactTooltip} />;
+    {...(runsOut ? { showLabel: true } : { valueFormatter: () => value, unit: t('usage.board.plans.burnAtReset') })}
+    caption={basis} decorative={hasExactTooltip} />;
   return (
     <View style={styles.headline}>
       {hasExactTooltip ? <>
         <Text style={visuallyHiddenStyle}>{[value, label, basis].filter(Boolean).join(' · ')}</Text>
-        <ChartDatum testID={`${props.testID}.detail`} datum={{ keyboard: false, label: props.window.label, value: exact, subtitle: basis }}>{figure}</ChartDatum>
+        <ChartDatum testID={`${props.testID}.detail`} datum={{ keyboard: false, label: props.window.label, value: exact, subtitle: exactBasis }}>{figure}</ChartDatum>
       </> : figure}
       {runsOut ? (
         <NoticeLine

@@ -2,8 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
-import { CapacityBar, ChartDatum, formatHappierDataExactShare, HAPPIER_DATA_METRICS, HappierDataMetric, HappierDataRows, HappierDataValuesToggle, HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
-import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { ChartDatum, formatHappierDataExactShare, HAPPIER_DATA_METRICS, HappierDataMetric, HappierDataRows, HappierDataValuesToggle, HappierSkeletonBlock } from '@happier-dev/plugin-ui/presentation';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodyMeta } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -509,7 +508,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
         tightest !== null && spentRetry === null ? <View style={styles.nextMeter} testID={`${props.testID}.nextMeter`}>
           <CapacityMeter window={tightest.window} tone={capacityTone(tightest.window, tightestBlocked)}
             fillColor={fillOf(tightest.account, capacityTone(tightest.window, tightestBlocked))}
-            stale={tightest.account.stale} label={`${tightestName?.title ?? ''} · ${tightest.window.label}`} testID={`${props.testID}.nextMeter.bar`} />
+            stale={tightest.account.stale} testID={`${props.testID}.nextMeter.bar`} />
         </View> : null
       ) : pooled && runs.length > 0 ? (
         <CapacityPooledBar runs={runs} nameOf={nameOf} nowMs={nowMs} staleSaidOnce={everyStale} lone={lone} testID={props.testID} />
@@ -610,25 +609,15 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
 }
 
 /**
- * A Limits meter. Where the window has a pace, the bar carries the even-pace tick and what this pace leaves at the
- * reset (lab `d2top-A` Limits: the current remainder hatched, the projected remainder solid), from the shared
- * `CapacityBar` the plan rows use; without one it is the plain meter.
+ * A Limits meter: what is left, plain (lab d2top-A "Capacity left"). A window's even-pace tick and projected remainder are
+ * Projections' to draw, so one window is never metered twice on a page (82E N2).
  */
 function CapacityMeter(props: Readonly<{ window: UsagePlanWindow | null; tone: MeterTone; fillColor: string | undefined;
-  stale: boolean; label: string; testID?: string }>) {
-  const { theme } = useUnistyles();
-  const pluginTheme = usePluginUiTheme(theme);
+  stale: boolean; testID?: string }>) {
   const remaining = props.window?.remainingFraction ?? null;
-  const pace = props.window?.pace ?? null;
   if (remaining === null) return null;
-  if (pace === null || props.stale) return <MeterBar height={8} tone={props.tone} fillColor={props.fillColor}
-    fillFraction={remaining} {...(props.stale ? { fillOpacity: 0.45 } : {})} />;
-  return <CapacityBar theme={pluginTheme} label={props.label} value={remaining * 100} capacity={100}
-    evenPace={pace.evenPaceRemainingFraction * 100} projected={pace.projectedRemainingFraction * 100}
-    projection="remaining" showCaption={false} height={8}
-    color={props.fillColor ?? theme.colors.state[props.tone].foreground} markerColor={theme.colors.text.primary}
-    trackColor={theme.dark ? theme.colors.surface.pressedOverlay : theme.colors.border.default}
-    {...(props.testID ? { testID: props.testID } : {})} />;
+  return <MeterBar height={8} tone={props.tone} fillColor={props.fillColor}
+    fillFraction={remaining} {...(props.stale ? { fillOpacity: 0.45 } : {})} {...(props.testID ? { testID: props.testID } : {})} />;
 }
 
 /** The disclosure mounts its exact rows on demand, using the same admitted windows as the bars. */
@@ -847,7 +836,7 @@ function CapacityCell(
     >
       {/* The bar leads (lab `ucap`): side by side the cells read as one all-accounts bar. An unknown window draws an empty track; no width is invented for it. */}
       {props.pooled ? null : <CapacityMeter window={window} tone={tone} fillColor={fillOf(cell.account, tone)}
-        stale={cell.account.stale} label={`${props.name.title}${window ? ` · ${window.label}` : ''}`} testID={`${props.testID}.meter`} />}
+        stale={cell.account.stale} testID={`${props.testID}.meter`} />}
       {props.listed ? (
         <View style={styles.listedRow}>
           <View style={styles.listedIdentity}>

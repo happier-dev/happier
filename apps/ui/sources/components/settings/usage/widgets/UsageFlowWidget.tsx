@@ -4,6 +4,7 @@ import { UsageAccountingMetricSchema } from '@happier-dev/protocol/inputs/usageQ
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import {
+  HAPPIER_DATA_METRICS,
   HappierSeriesTrailingReadingContext,
   StackedSeriesChart,
   type HappierSeries,
@@ -205,7 +206,7 @@ function UsageFlowWidgetOriginal(props: UsageBodyProps) {
       viewportHeight={height}
       {...areaInk}
       plotInset={2}
-      scaleGutter={44}
+      scaleGutter={HAPPIER_DATA_METRICS.scaleGutterPx}
       showGrid={plotsUsage}
       showScaleValues={plotsUsage}
       showLegend={plotsUsage}

@@ -28,7 +28,7 @@ import {
 } from '@happier-dev/protocol/connect/providerAccountUsageHistory';
 import { deriveProviderAccountUsageDayQuotaHistoryV1 } from '@happier-dev/protocol/connect/providerAccountUsageDaySummary';
 import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
-import { BurnUpChart, ChartDatum } from '@happier-dev/plugin-ui/presentation';
+import { BurnUpChart, ChartDatum, HappierDataMetric } from '@happier-dev/plugin-ui/presentation';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -366,6 +366,22 @@ it.each([...new Set((['30days', '90days', 'year', 'all'] as const).map(period =>
   expect(compacted.pageFacts?.resetWitness?.id).toBe(entries.at(-1)!.id);
 });
 
+it('gives daily quota history no room until it has two days to draw a line (82E N1)', async () => {
+  const nowMs = Date.now();
+  const current = quotaRead('oneDay', nowMs - 1000, [{ meterId: 'hour', label: 'Hourly', usedPct: 30,
+    resetAtMs: nowMs + HOUR / 2, windowDurationMs: HOUR }]).current!;
+  const source = quotaRead('oneDay', current.observedAtMs, []).source;
+  const read = projectProviderAccountUsageQuotaReadV1({ nowMs, current, daySummaries: [],
+    input: { source, projection: { range: { startAtMs: nowMs - DAY, endAtMs: nowMs + 1 }, resolution: 'accepted_observations' as const } },
+    history: { entries: [{ id: '0', observedAtMs: current.observedAtMs, snapshot: current }], nextCursor: null } });
+  expect(read.pageFacts?.dayQuotaHistory?.length ?? 0).toBeGreaterThan(0);
+  const { UsageProjectionsWidget } = await import('../UsageProjectionsWidget');
+  const screen = await renderScreen(wrap(<UsageProjectionsWidget {...bodyProps([read], undefined,
+    normalizeUsageQuery({ period: { startMs: nowMs - DAY, endMs: nowMs + 1 }, granularity: 'day' }))} id="usage_projections" testID="daily" />));
+  expect(screen.findAllByType(BurnUpChart).find(node => node.props.testID === 'daily.dailyHistory')).toBeUndefined();
+  expect(screen.getTextContent()).not.toContain(t('usage.board.plans.dailyHistoryTitle'));
+});
+
 // Native measurement is the physical boundary; Popover open/close, placement and portal owners run.
 const renderScreen = async (node: Parameters<typeof renderScreenAtHost>[0]) => (await import('@/dev/testkit/harness/mountedCurrentUiContext')).renderMountedCurrentUiContext(node, {
   createNodeMock: () => ({
@@ -440,7 +456,8 @@ it('presents an already exhausted window as used up in chart and list projection
     expect(screen.getTextContent()).not.toContain(t('usage.board.plans.projectionRunsOutLabel'));
     expect(screen.getTextContent()).not.toContain(t('usage.board.plans.projectionRunsOut', { time: formatMoment(now, now) }));
     expect(screen.getTextContent()).toContain(t('usage.board.plans.cellUsedUp'));
-    expect(screen.getTextContent()).toContain(formatMoment(now + DAY, now));
+    // The figure may set its time with ordinary spaces; the time is what is read, not its space characters.
+    expect(screen.getTextContent().replace(/\s/gu, ' ')).toContain(formatMoment(now + DAY, now).replace(/\s/gu, ' '));
     expect(screen.findByTestId('spent.headline.beforeReset')).toBeNull();
     await screen.unmount();
   }
@@ -473,7 +490,8 @@ it.each(['runs out', 'rounded percentage'] as const)('reads the Projections hero
   expect(reading.slice(0, value.length), reading).toBe(value);
   expect(reading.indexOf(caption)).toBeGreaterThan(reading.indexOf(value));
   expect(reading.split(value)).toHaveLength(2);
-  expect(reading).toContain(t('usage.board.plans.estimatedFrom', { count: 7 }));
+  // The spread of the paces seen says its reading count, so the caption says it once (82E N1).
+  expect(reading).toContain(t('usage.board.plans.rangeAtReset', { min: '60%', max: '90%', count: 7 }));
 });
 
 it('reads the no-tooltip Projections estimate once beside its label', async () => {
@@ -1892,18 +1910,22 @@ it('leaves an unpooled account with no allowance unmetered beside a measured zer
   expect(screen.findHostByTestId('cap.cell.spent')!.findAllByType(HappierProgress)).toHaveLength(1);
 });
 
-it('marks the even pace and what this pace leaves at the reset inside a Limits meter, where a pace exists (82C lab d2top-A)', async () => {
+it('draws a paced window once per page: Limits keeps the plain meter, Projections owns the pace tick and projection (82E N2, lab d2top-A)', async () => {
   const now = Date.now();
   const weekly: Meter = { meterId: 'weekly', label: 'Weekly', usedPct: 40, resetAtMs: now + 2 * DAY, windowDurationMs: 7 * DAY };
   const paced = quotaRead('paced', now, [weekly]);
   const unpaced = quotaRead('plain', now, [weekly], { pace: [] });
   const { UsageCapacityWidget } = await import('../UsageCapacityWidget');
+  const { UsageProjectionsWidget } = await import('../UsageProjectionsWidget');
   const { CapacityBar } = await import('@happier-dev/plugin-ui/presentation');
-  const screen = await renderScreen(wrap(<UsageCapacityWidget {...bodyProps([paced, unpaced])} id="usage_capacity" testID="cap" />));
-  const bars = screen.findAllByType(CapacityBar);
-  // One paced meter: even pace at half the window, and this pace (40% used by mid-window) leaves 20% at the reset.
-  expect(bars.map(bar => [bar.props.value, bar.props.evenPace, Math.round(bar.props.projected), bar.props.projection])).toEqual([[60, 50, 20, 'remaining']]);
-  expect(screen.findHostByTestId('cap.cell.paced.meter-even-pace')).not.toBeNull();
+  const limits = await renderScreen(wrap(<UsageCapacityWidget {...bodyProps([paced, unpaced])} id="usage_capacity" testID="cap" />));
+  expect(limits.findAllByType(CapacityBar)).toHaveLength(0);
+  expect(limits.findHostByTestId('cap.cell.paced.meter-even-pace')).toBeNull();
+  await limits.unmount();
+  // The paced window's tick and projection are Projections' (its rows open under Reported windows).
+  const projections = await renderScreen(wrap(<UsageProjectionsWidget {...bodyProps([paced, unpaced])} id="usage_projections" testID="proj" />));
+  await projections.pressByTestIdAsync('proj.reported-header');
+  expect(projections.findAllByType(CapacityBar).some(bar => bar.props.evenPace === 50)).toBe(true);
 });
 
 it('states one unreadable-order cause once under every pool that shares it (H30)', async () => {
@@ -2292,11 +2314,20 @@ it('charts the picked window in the same chart, labels the empirical range with 
   expect(Math.max(...projected.points.map((point: { y: number }) => point.y))).toBe(100);
   expect(projected.points.at(-1).x).toBeLessThanOrEqual(weekly.resetAtMs);
   expect(screen.findHostByTestId('proj.earlier')!.props.accessibilityLabel).toContain('1');
-  const range = screen.findHostByTestId('proj.range')!.props.accessibilityLabel as string;
-  // The owner's own spread (0.6–0.9 of the window at the reset) with its real reading count.
+  // The owner's own spread (0.6–0.9 of the window at the reset) with its real reading count is the headline's caption,
+  // not a line of its own under the chart (82E N1).
+  expect(screen.findHostByTestId('proj.range')).toBeNull();
+  const range = String(screen.findAllByType(HappierDataMetric).find(node => node.props.testID === 'proj.headline')!.props.caption);
   expect(range).toContain('60%');
   expect(range).toContain('90%');
   expect(range).toContain('7');
+  // The chart marks where the window stands and where this pace lands, and keeps no key or summary line under itself.
+  expect(first.props.showLegend).toBe(false);
+  expect(first.props.summary).toBeUndefined();
+  expect(first.props.marks.map((mark: { seriesId: string; label: string }) => [mark.seriesId, mark.label])).toEqual([
+    ['observed', t('usage.board.plans.burnNowMark', { percent: `${Math.round(projected.points[0].y)}%` })],
+    ['projected', t('usage.board.plans.projectionRunsOut', { time: formatMoment(projected.points.at(-2).x, Date.now()) })],
+  ]);
   expect(screen.findByTestId('proj.multiple.work.session')).toBeNull();
   await screen.pressByTestIdAsync('proj.reported-header');
   expect(screen.findByTestId('proj.multiple.work.session')).toBeTruthy();
