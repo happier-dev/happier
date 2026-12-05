@@ -322,6 +322,8 @@ function rebootProcessBoundary(options: Readonly<{ onRootReady?: () => void;
                 stdin.pipe(rootInput);
                 resolve(password === 'one-use-password\n');
             });
+            stdin.once('close', () => resolve(false));
+            stdin.once('end', () => resolve(false));
             queueMicrotask(() => stderr.write('[happier-sudo-password:operator]\n'));
         });
         const rootOutput = new Writable({ write(chunk: Buffer, _encoding, done) {
@@ -404,12 +406,16 @@ describe('installed reboot public Action admission', () => {
             expect(boundary.passwords).toEqual([]);
             expect((await f.control.inject({ method: 'POST', url: '/execution-run/admission',
                 headers: { 'x-happier-daemon-token': 'run-token' }, payload: {} })).json()).toEqual({ admitted: false, reason: 'daemon_draining' });
-            expect((await f.control.inject({ method: 'POST', url: '/spawn-session',
-                headers: { 'x-happier-daemon-token': 'control-token' }, payload: {} })).json())
-                .toMatchObject({ success: false, errorCode: 'daemon_draining' });
+            let parkedSpawnSettled = false;
+            const parkedSpawn = f.control.inject({ method: 'POST', url: '/spawn-session',
+                headers: { 'x-happier-daemon-token': 'control-token' }, payload: {} })
+                .then(response => { parkedSpawnSettled = true; return response.json(); });
+            await new Promise(resolve => setImmediate(resolve));
+            expect(parkedSpawnSettled).toBe(false);
             const answer = answerReboot(f, question);
             expect(await answer).toMatchObject({ ok: true });
             const result = await invocation;
+            expect(await parkedSpawn).toMatchObject({ success: false, errorCode: 'daemon_draining' });
             expect(basisAtDispatch).toMatchObject({ basis: { dispatchStarted: true,
                 domains: [{ environmentId: 'edge-environment', targetLinkId: 'runtime-link', domainId: 'actual-domain',
                     machineId: 'machine', installationId: f.context.machineAdmission!.installationId }] } });
@@ -466,8 +472,9 @@ describe('installed reboot public Action admission', () => {
                 { operationId: operation.operationId }, { signal: f.context.signal, rpcContext: f.context }))
                 .toEqual({ kind: 'requested' });
             expect(await invocation).toMatchObject({ errorCode: 'cancelled' });
+            expect(boundary.passwords).toEqual([]);
             expect(boundary.commands).toEqual([]);
-            expect(f.elevationProcesses()).toBe(0);
+            expect(f.elevationProcesses()).toBe(1);
             expect(f.drain.isQuiescing()).toBe(true);
             neighboringDrain();
             expect(f.drain.isQuiescing()).toBe(false);
@@ -485,7 +492,7 @@ describe('installed reboot public Action admission', () => {
             expect(await answerReboot(f, question)).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
             expect(boundary.passwords).toEqual([]);
             expect(boundary.commands).toEqual([]);
-            expect(f.elevationProcesses()).toBe(0);
+            expect(f.elevationProcesses()).toBe(1);
         } finally { await f.close(); await invocation; }
     });
 
@@ -532,7 +539,8 @@ describe('installed reboot public Action admission', () => {
             expect(await invocation).toEqual(interleaving === 'pending-start'
                 ? { kind: 'blocked', reasons: ['setup'] } : { kind: 'unavailable', reason: 'daemon_shutting_down' });
             expect(boundary.commands).toEqual([]);
-            expect(f.elevationProcesses()).toBe(interleaving === 'pending-start' ? 1 : 0);
+            expect(boundary.passwords).toEqual(interleaving === 'pending-start' ? ['one-use-password'] : []);
+            expect(f.elevationProcesses()).toBe(1);
             expect(f.drain.isQuiescing()).toBe(true);
             neighboringDrain();
             expect(f.drain.isQuiescing()).toBe(interleaving === 'shutdown');

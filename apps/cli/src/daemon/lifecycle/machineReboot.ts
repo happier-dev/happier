@@ -238,6 +238,7 @@ export function createMachineRebootAction(input: Readonly<{
                 return failure(signal.aborted ? 'cancelled' : 'admission_unavailable');
             } finally {
                 if (!mayHaveDispatched || positivelyNotDispatched) releaseDrain();
+                else { routes.admissionDrain.beginRetainedDrain(); releaseDrain(); }
             }
         };
         // The receiving Action front door normally supplies this owner. An

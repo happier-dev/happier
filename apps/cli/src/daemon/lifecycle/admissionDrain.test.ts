@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { createDaemonAdmissionDrain, waitForDaemonAdmission } from './admissionDrain';
+import { createDaemonAdmissionDrain, waitForDaemonAdmission, waitForSessionSpawnAdmission } from './admissionDrain';
 
 describe('daemon admission drain', () => {
     it('publishes only admission changes and releases each temporary contribution once', () => {
@@ -81,5 +81,20 @@ describe('daemon admission drain', () => {
         drain.beginShutdown();
         releaseNextDrain();
         expect(drain.isFinalShutdown()).toBe(true);
+    });
+    it('settles parked session spawns with daemon_draining when a temporary drain commits as retained', async () => {
+        const drain = createDaemonAdmissionDrain();
+        const releaseDrain = drain.beginTemporaryDrain();
+        let settled: string | undefined;
+        const parked = waitForSessionSpawnAdmission(drain).then(result => { settled = result; return result; });
+        await Promise.resolve();
+        expect(settled).toBeUndefined();
+        drain.beginRetainedDrain();
+        releaseDrain();
+        expect(await parked).toBe('daemon_draining');
+        expect(drain.isQuiescing()).toBe(true);
+        expect(drain.isFinalShutdown()).toBe(false);
+        drain.resumeUnusedStop();
+        expect(drain.readSessionSpawnAdmission()).toBe('daemon_draining');
     });
 });

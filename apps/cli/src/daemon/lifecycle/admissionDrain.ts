@@ -17,6 +17,8 @@ export type DaemonAdmissionDrain = Readonly<{
     isPublicationQuiescing(): boolean;
     /** Release withdraws only this caller's contribution and is idempotent. */
     beginTemporaryDrain(): () => void;
+    /** Retain drain refusal permanently after an irreversible lifecycle effect (e.g. reboot dispatch). */
+    beginRetainedDrain(): void;
     beginUnusedStopDrain(): void;
     resumeUnusedStop(): void;
     beginShutdown(): void;
@@ -31,11 +33,12 @@ export function createDaemonAdmissionDrain(params: Readonly<{
 }> = {}): DaemonAdmissionDrain {
     let shuttingDown = false;
     let temporaryDrains = 0;
+    let retainedDrain = false;
     let unusedStop = false;
     const listeners = new Set<() => void>();
     const isFinalShutdown = () => shuttingDown || params.isShutdownRequested?.() === true;
     const isPublicationQuiescing = () => isFinalShutdown() || params.isPluginHandoffQuiescing?.() === true;
-    const isQuiescing = () => unusedStop || temporaryDrains > 0 || isPublicationQuiescing();
+    const isQuiescing = () => retainedDrain || unusedStop || temporaryDrains > 0 || isPublicationQuiescing();
     const notify = () => { for (const listener of listeners) listener(); };
     return {
         isQuiescing,
@@ -43,7 +46,7 @@ export function createDaemonAdmissionDrain(params: Readonly<{
         isPublicationQuiescing,
         readSessionSpawnAdmission: () => {
             if (isFinalShutdown()) return 'daemon_shutting_down';
-            if (unusedStop) return 'daemon_draining';
+            if (retainedDrain || unusedStop) return 'daemon_draining';
             if (temporaryDrains > 0 || params.isPluginHandoffQuiescing?.() === true) return 'wait';
             return undefined;
         },
@@ -59,6 +62,11 @@ export function createDaemonAdmissionDrain(params: Readonly<{
                 temporaryDrains -= 1;
                 if (!isQuiescing()) notify();
             };
+        },
+        beginRetainedDrain: () => {
+            if (retainedDrain || isFinalShutdown()) return;
+            retainedDrain = true;
+            notify();
         },
         beginUnusedStopDrain: () => {
             if (unusedStop || isFinalShutdown()) return;
