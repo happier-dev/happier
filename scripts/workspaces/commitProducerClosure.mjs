@@ -159,6 +159,31 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
     resolutions.set(key, result);
     return result;
   };
+  // Default imports need not spell the export name or a filename. Include exact
+  // tsconfig aliases and the owning workspace's public package spelling.
+  let exactAliases;
+  const moduleSearchTerms = file => {
+    if (!exactAliases) {
+      exactAliases = new Map();
+      for (const config of blobs.keys()) {
+        if (posix.basename(config) !== 'tsconfig.json') continue;
+        for (const alias of Object.keys(optionsFor(config).paths ?? {})) {
+          if (alias.includes('*')) continue;
+          const target = resolveImport(config, alias);
+          if (target.kind !== 'file') continue;
+          if (!exactAliases.has(target.path)) exactAliases.set(target.path, new Set());
+          exactAliases.get(target.path).add(alias);
+        }
+      }
+    }
+    const terms = [stemOf(file), ...(exactAliases.get(file) ?? [])];
+    let owner;
+    for (const [name, dir] of workspaces) {
+      if (file.startsWith(`${dir}/`) && (!owner || dir.length > owner.dir.length)) owner = { name, dir };
+    }
+    if (owner) terms.push(owner.name);
+    return terms;
+  };
   // Bundlers load a non-module asset (fonts, images) by its path, relative or through a
   // tsconfig path alias; TypeScript resolves modules only. A tracked asset is present.
   const trackedAsset = (file, specifier, options) => {
@@ -201,7 +226,9 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
   const exportTable = (file, text) => {
     const own = { names: new Set(), stars: [], reexports: new Map(), unknown: !EXPORT_PARSED.test(file) };
     if (own.unknown) return own;
-    for (const statement of sourceFile(file, text).statements) {
+    const source = sourceFile(file, text);
+    if (source.parseDiagnostics.length) return { ...own, unknown: true, unparsed: file };
+    for (const statement of source.statements) {
       const modifiers = statement.modifiers ?? [];
       const exported = modifiers.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword);
       if (ts.isExportDeclaration(statement)) {
@@ -250,7 +277,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
   const exportsOf = (file, seen = new Set()) => {
     if (exportTables.has(file)) return exportTables.get(file);
     const own = ownExports(file);
-    const table = { names: new Set(own.names), unknown: own.unknown };
+    const table = { names: new Set(own.names), unknown: own.unknown, unparsed: own.unparsed };
     if (seen.has(file)) return table;
     seen.add(file);
     prefetchExportClosure(own.stars);
@@ -258,6 +285,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
       const inner = exportsOf(star, seen);
       for (const name of inner.names) if (name !== 'default') table.names.add(name);
       if (inner.unknown) table.unknown = true;
+      table.unparsed ??= inner.unparsed;
     }
     exportTables.set(file, table);
     return table;
@@ -292,8 +320,12 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
     return !match || match.declaration == null || hasSource(match.declaration);
   };
   // Imports that must resolve, with the named bindings they read from their module.
-  const importsOf = file => {
+  const importsOf = (file, warnOnParseError) => {
     const source = sourceFile(file, read(file), true);
+    if (warnOnParseError && source.parseDiagnostics.length) {
+      warnOnParseError(file);
+      return null;
+    }
     const imports = [];
     // A locally bound require (notably createRequire(new URL(...))) has its own base.
     // Only Node's implicit module require resolves from this file.
@@ -513,14 +545,26 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
     }
   };
   // Findings keyed per missing name, so an inherited break never masks a new one in the same import.
-  const findings = (roots, { localOnly = false, changed = new Set(), checkUncommitted = false } = {}) => {
+  const findings = (roots, { localOnly = false, changed = new Set(), checkUncommitted = false, reverse } = {}) => {
     const found = new Map();
     prefetch(roots);
     const planned = roots.filter(file => blobs.has(file)).map(file => {
-      const { source, imports } = importsOf(file);
+      const parsed = importsOf(file, reverse?.warn);
+      if (!parsed) return [file, []];
+      const { source, imports } = parsed;
       const resolved = [];
       const additionalProbes = [];
       for (const { specifier, names, typeNames } of imports) {
+        if (reverse) {
+          const candidates = names.filter(name => reverse.names.has(name));
+          if (!candidates.length && !reverse.deleted.size) continue;
+          const previous = reverse.before.resolveImport(file, specifier);
+          if (previous.kind !== 'file') continue;
+          const known = candidates.filter(name => reverse.before.exportsName(previous.path, name) === true);
+          if (known.length || reverse.deleted.has(previous.path))
+            resolved.push({ specifier, names: known, target: resolveImport(file, specifier) });
+          continue;
+        }
         const local = specifier.startsWith('.') || specifier.startsWith('@/');
         if (localOnly && !local && (!typeNames || !hasWorkspaceTypeSource(specifier))) {
           if (checkUncommitted) additionalProbes.push({ specifier, names });
@@ -562,7 +606,7 @@ function buildRevisionView(repo, git, rev, trackedOnly, changedOnDisk) {
     return found;
   };
 
-  return { blobs, read, prefetch, resolveImport, optionsFor, workspaces, exportsOf, findings };
+  return { tree: rev, blobs, read, prefetch, resolveImport, optionsFor, workspaces, exportsOf, exportsName, moduleSearchTerms, findings };
 }
 
 export function commitChangedPaths({ repo, base, tree }) {
@@ -573,14 +617,29 @@ export function commitChangedPaths({ repo, base, tree }) {
   return paths;
 }
 
-/** Check only packet sources here. Reverse-importer discovery stays in the post-commit report. */
-export function commitLocalImportClosure({ repo, base, tree, readView }) {
-  const faults = localImportFaults({ repo, base, tree, readView, checkUncommitted: true });
+/** Check packet sources and importers of exports the packet removes from the resulting tree. */
+export function commitLocalImportClosure({ repo, base, tree, readView = createRevisionViewReader(repo, { trackedOnly: true }) }) {
+  const paths = commitChangedPaths({ repo, base, tree });
+  const faults = localImportFaults({ repo, base, tree, readView, paths, checkUncommitted: true });
+  const sources = paths.filter(({ status, path }) => status !== 'A' && COMMIT_SOURCE_PATH.test(path));
+  if (sources.length) {
+    const warned = new Set();
+    const warn = (file, reason = 'could not parse source') => {
+      if (warned.has(file)) return;
+      warned.add(file);
+      console.warn(`[commit-producer-closure] skipped reverse import checks for ${label(file)}: ${reason}`);
+    };
+    const before = readView(base);
+    const after = readView(tree);
+    const { roots, names, deleted } = reverseImportCandidates({ repo, sources, before, after, warn });
+    for (const [key, finding] of after.findings(roots, { reverse: { names, deleted, before, warn } }))
+      faults.keys.set(key, finding);
+  }
   return { findings: [...faults.keys.values()].sort() };
 }
 
-function localImportFaults({ repo, base, tree, readView, checkUncommitted = false }) {
-  const roots = commitChangedPaths({ repo, base, tree })
+function localImportFaults({ repo, base, tree, readView, paths = commitChangedPaths({ repo, base, tree }), checkUncommitted = false }) {
+  const roots = paths
     .filter(({ status, path }) => status !== 'D' && COMMIT_SOURCE_PATH.test(path)).map(({ path }) => path);
   const options = { localOnly: true, changed: new Set(roots), checkUncommitted };
   const keys = roots.length ? readView(tree).findings(roots, options) : new Map();
@@ -656,9 +715,56 @@ export function restoresHeadImports({ repo, breaking, head, tree, readView = cre
       && editsOnlyFaultyImports(path, current.read(path), repaired.read(path), faults)));
 }
 
+// A repository scan is needed only for a removed module or a name absent from the new export
+// table. Git grep supplies candidates; the shared parser and resolver establish the import edges.
+function reverseImportCandidates({ repo, sources, before, after, warn }) {
+  const terms = new Set();
+  const names = new Set();
+  const deleted = new Set();
+  before.prefetch(sources.map(({ path }) => path));
+  after.prefetch(sources.map(({ path }) => path));
+  const addModuleTerms = path => {
+    for (const term of before.moduleSearchTerms(path)) terms.add(term);
+  };
+  for (const { status, path } of sources) {
+    if (before.blobs.get(path) === after.blobs.get(path)) continue;
+    if (status === 'D') {
+      deleted.add(path);
+      addModuleTerms(path);
+    }
+    if (!before.read(path)?.includes('export')) continue;
+    const previous = before.exportsOf(path);
+    if (previous.unparsed) warn?.(previous.unparsed);
+    if (!previous.names.size) continue;
+    const current = status === 'D' ? null : after.exportsOf(path);
+    const removed = [...previous.names].filter(name => !current?.names.has(name));
+    if (current?.unknown) {
+      if (current.unparsed) warn?.(current.unparsed);
+      else if (removed.length) warn?.(path, 'could not resolve all exports');
+      continue;
+    }
+    for (const name of removed) {
+      names.add(name);
+      if (name === 'default') addModuleTerms(path);
+      else terms.add(name);
+    }
+  }
+  const roots = [];
+  if (terms.size) {
+    try {
+      const git = gitIn(repo);
+      const args = [...terms].flatMap(term => ['-e', term]);
+      const matches = git(['grep', '-l', '-z', '-I', '-F', ...args, after.tree, '--', ...SOURCE_GLOBS]);
+      for (const match of nul(matches)) roots.push(match.slice(after.tree.length + 1));
+    } catch (error) {
+      if (error.status !== 1) throw error; // 1: no match
+    }
+  }
+  return { roots, names, deleted };
+}
+
 export function commitProducerClosure({ repo, base, tree, readView = createRevisionViewReader(repo), paths }) {
   const started = Date.now();
-  const git = gitIn(repo);
   const slice = paths ?? commitChangedPaths({ repo, base, tree });
   const sources = slice.filter(({ path }) => COMMIT_SOURCE_PATH.test(path));
   const result = { findings: [], roots: 0, ms: 0, changedSources: sources };
@@ -670,30 +776,9 @@ export function commitProducerClosure({ repo, base, tree, readView = createRevis
   const findings = [];
   if (sources.length) {
     const roots = new Set(sources.filter(({ status }) => status !== 'D').map(({ path }) => path));
-    // A packet can only break an unchanged importer by removing a module or an export it reads.
-    // Grep the tree for the removed names (or module stems); barrels are covered because the
-    // importer still spells the name it reads.
-    const terms = new Set();
-    for (const { status, path } of sources) {
-      if (status === 'A') continue;
-      const removed = status === 'D' ? null : (() => {
-        const old = prior().exportsOf(path);
-        const now = after.exportsOf(path);
-        if (now.unknown) return [];
-        return [...old.names].filter(name => !now.names.has(name));
-      })();
-      if (removed === null || removed.includes('default')) terms.add(stemOf(path));
-      for (const name of removed ?? []) if (name !== 'default') terms.add(name);
-    }
-    if (terms.size) {
-      let output = '';
-      try {
-        output = git(['grep', '-l', '-I', '-w', '-F', ...[...terms].flatMap(term => ['-e', term]), tree, '--', ...SOURCE_GLOBS]);
-      } catch (error) {
-        if (error.status !== 1) throw error; // 1: no match
-      }
-      for (const line of output.split('\n').filter(Boolean)) roots.add(line.slice(line.indexOf(':') + 1));
-    }
+    const producers = sources.filter(({ status }) => status !== 'A');
+    if (producers.length) for (const file of reverseImportCandidates({ repo, sources: producers, before: prior(), after }).roots)
+      roots.add(file);
     result.roots = roots.size;
     const fresh = after.findings([...roots]);
     if (fresh.size) {

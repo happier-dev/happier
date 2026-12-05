@@ -817,8 +817,11 @@ repairs use ordinary publication.
 The synchronous local import check reads changed source files and their relative
 and `@/` producers from the replayed Git tree. It reports missing modules and
 statically known missing exports, and catches an unbound call to an export of a
-changed module the file already imports. It reuses the producer closure resolver
-without scanning untouched importers or consulting checkout files.
+changed module the file already imports. When a packet removes a statically
+known export, the check searches the resulting Git tree for importers and
+refuses the packet if any still import that name. It names the importer and warns
+when the reverse check cannot parse a relevant file. The reverse check uses the
+same resolver and reads its inputs from Git objects.
 
 The frozen pnpm check reads the packet's exact rebased Git tree. Source-only
 packets bypass pnpm, including when a dependency packet is preparing on the same ref.

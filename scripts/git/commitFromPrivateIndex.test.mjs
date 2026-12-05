@@ -174,7 +174,7 @@ export const value = [absent, present, addedLater, widget, lazy];`);
   assert.equal(f.git('rev-parse', 'HEAD'), before);
 });
 
-test('reports when a landed producer drops an export an unchanged importer still reads, even through a barrel', async (t) => {
+test('refuses when a packet drops an export an unchanged importer still reads, even through a barrel', async (t) => {
   const f = fixture(t);
   fs.mkdirSync(path.join(f.cwd, 'src'));
   f.write('src/producer.ts', 'export const kept = 1;\nexport function dropped() {}\nexport interface Shape { id: string }');
@@ -185,7 +185,16 @@ test('reports when a landed producer drops an export an unchanged importer still
   f.git('commit', '-qm', 'test: producer basis');
   const before = f.git('rev-parse', 'HEAD');
   f.write('src/producer.ts', 'export const kept = 1;');
-  const tree = await commitFromPrivateIndex({ ...f, paths: ['src/producer.ts'] });
+  const paths = ['src/producer.ts'];
+  await assert.rejects(commitFromPrivateIndex({ ...f, paths }), error => {
+    assert.match(error.message, /local import closure/);
+    assert.match(error.message, /src\/direct\.ts[^\n]*dropped/);
+    assert.match(error.message, /src\/viaBarrel\.ts[^\n]*Shape/);
+    return true;
+  });
+  assert.equal(f.git('rev-parse', 'HEAD'), before);
+  f.git('add', '--', ...paths);
+  const tree = f.git('write-tree').trim();
   const report = await runCommitGate({ repo: f.cwd, base: before.trim(), tree, phase: 'post-commit' });
   const findings = report.findings.join('\n');
   assert.match(findings, /src\/direct\.ts[^\n]*dropped/);
@@ -983,20 +992,32 @@ test('uses compare-and-swap when the host has no flock', { skip: process.platfor
   assert.equal(f.git('show', 'HEAD:changed'), 'selected\n');
 });
 
-test('a prepared group retries once after a real ref move and stops if the ref moves again', { skip: !hasFlock }, async t => {
+test('a prepared packet rechecks each moved parent before publishing', { skip: !hasFlock }, async t => {
   const f = fixture(t);
-  const { withCommitLock } = await import('../workspaces/commitWriterLock.mjs');
+  const { commitGateLockPath, withCommitLock } = await import('../workspaces/commitWriterLock.mjs');
+  const initial = f.git('rev-parse', 'HEAD').trim();
   const preparations = [];
-  await assert.rejects(withCommitLock({ repo: f.cwd, plan: async head => {
+  const competing = [];
+  const makeCommit = (head, message) => f.git('commit-tree', f.git('rev-parse', `${head}^{tree}`).trim(), '-p', head, '-m', message).trim();
+  const published = await withCommitLock({ repo: f.cwd, plan: async () => {
+    const head = f.git('rev-parse', 'HEAD').trim();
+    assert.equal(spawnSync('flock', ['-n', commitGateLockPath(f.cwd), 'true']).status, 0);
     preparations.push(head);
-    if (preparations.length <= 2) {
-      const tree = f.git('rev-parse', `${head}^{tree}`).trim();
-      const competing = f.git('commit-tree', tree, '-p', head, '-m', `test: competitor ${preparations.length}`).trim();
-      f.git('update-ref', 'HEAD', competing, head);
+    if (competing.length < 2) {
+      const next = makeCommit(head, 'test: competing commit');
+      f.git('update-ref', 'HEAD', next, head);
+      competing.push(next);
     }
     return { head };
-  } }, () => assert.fail('a stale prepared group must not publish')), /ref moved again/u);
-  assert.equal(preparations.length, 2);
+  } }, (moveRef, { head }) => {
+    const commit = makeCommit(head, 'test: prepared commit');
+    moveRef({ head, commit, reason: 'test: publication' });
+    return commit;
+  });
+  assert.equal(competing.length, 2);
+  assert.deepEqual(preparations, [initial, ...competing]);
+  assert.equal(f.git('rev-parse', 'HEAD').trim(), published);
+  assert.equal(f.git('rev-parse', 'HEAD^').trim(), competing[1]);
 });
 
 test('the commit lock stays held across awaits and another writer in the same process can acquire it', { skip: !hasFlock }, async (t) => {
