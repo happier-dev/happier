@@ -35,7 +35,7 @@ import { createProjectReadinessActionForHost, projectReadinessEnvironmentFactFor
 import { readScmHostingProjectReadinessForHost } from '@/scm/hostingProviders/projectReadinessForHost';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import { readSavedHealthCheckSourcesForHost } from './healthChecks/readSavedHealthCheckSource';
-import { readHealthCheckReadiness, readHealthAlertReadiness } from './healthChecks/readiness';
+import { readHealthCheckReadiness, resolveHealthAlertReadiness } from './healthChecks/readiness';
 import type { CurrentDomainEdgeObservation } from './healthChecks/currentDomainEdgeObservation';
 import { readDeploymentHealthCurrentPlacementFailure } from './healthChecks/currentHealthPlacement';
 import { createCliNotificationCatalogForHost } from '@/session/actions/cliActionDeps/notifications';
@@ -1905,21 +1905,21 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                                 };
                                 const readAlerts = async () => {
                                     try {
-                                        const alertInput = { source, controllerMachineId: detail.environment.controllerMachineId,
-                                            controllerOnline, observerMachineId, observerOnline };
-                                        const configured = readHealthAlertReadiness({ ...alertInput, destinations: [] });
-                                        // The alert owner settles paused, off and unassigned setups before provider reads.
-                                        if (configured.reason !== 'health_alert_destination_unavailable') return configured;
-                                        // The Account catalog is read once; each provider decides its own saved destination.
-                                        const channels = source.kind === 'available' && source.enabled && source.source.alerts?.channels.length
-                                            ? await (channelsRead ??= notificationCatalog.readChannels(currentContext, { maintainSource: false })) : { items: [] };
-                                        if ('errorCode' in channels) return unavailable(channels.errorCode);
-                                        const destinations = await Promise.all((source.kind === 'available' ? source.source.alerts?.channels ?? [] : [])
-                                            .map(channel => readSavedHealthAlertDestinationAvailabilityForHost({ channel, signal: currentContext.signal }, {
-                                                notificationChannelsList: async () => channels.items,
-                                                executeSetup: (action, selected) => execute('action.invoke', { action, input: selected }),
-                                            })));
-                                        return readHealthAlertReadiness({ ...alertInput, destinations });
+                                        return await resolveHealthAlertReadiness({
+                                            source, controllerMachineId: detail.environment.controllerMachineId,
+                                            controllerOnline, observerMachineId, observerOnline,
+                                            resolveDestinations: async savedChannels => {
+                                                // The Account catalog is read once; each provider decides its own saved destination.
+                                                const channels = await (channelsRead ??= notificationCatalog.readChannels(currentContext, { maintainSource: false }));
+                                                if ('errorCode' in channels) return { ok: false, errorCode: channels.errorCode };
+                                                const destinations = await Promise.all(savedChannels
+                                                    .map(channel => readSavedHealthAlertDestinationAvailabilityForHost({ channel, signal: currentContext.signal }, {
+                                                        notificationChannelsList: async () => channels.items,
+                                                        executeSetup: (action, selected) => execute('action.invoke', { action, input: selected }),
+                                                    })));
+                                                return { ok: true, destinations };
+                                            },
+                                        });
                                     } catch (error) {
                                         if (currentContext.signal?.aborted) throw error;
                                         return unavailable(errorCode(error));

@@ -44,40 +44,84 @@ export function readHealthCheckReadiness(input: HealthCheckReadinessInput): Proj
   return outcome('ready', 'health_checks_configured');
 }
 
-export type HealthAlertReadinessInput = Readonly<{
+export type HealthAlertDestinationAvailability =
+  | Readonly<{ kind: 'ready' }>
+  | Readonly<{ kind: 'unavailable'; reason: string }>;
+
+export type HealthAlertReadinessCoreInput = Readonly<{
   source: ReadinessSource;
   controllerMachineId: string | null;
   controllerOnline: boolean | null;
   observerMachineId: string | null;
   observerOnline: boolean | null;
-  /** Provider-owned inspection results in the saved channel order. */
-  destinations: readonly (Readonly<{ kind: 'ready' }> | Readonly<{ kind: 'unavailable'; reason: string }>)[];
 }>;
 
-/** Source/assignment/presence composition only; providers alone decide destination availability. */
-export function readHealthAlertReadiness(input: HealthAlertReadinessInput): ProjectReadinessFactOutcomeV1 {
+export type HealthAlertReadinessInput = HealthAlertReadinessCoreInput & Readonly<{
+  /** Provider-owned inspection results in the saved channel order. */
+  destinations: readonly HealthAlertDestinationAvailability[];
+}>;
+
+type SavedHealthAlertChannel = NonNullable<Extract<ReadinessSource, { kind: 'available' }>['source']['alerts']>['channels'][number];
+
+function evaluateHealthAlertCore(input: HealthAlertReadinessCoreInput):
+  | Readonly<{ settled: ProjectReadinessFactOutcomeV1 }>
+  | Readonly<{
+      settled: null;
+      channels: readonly SavedHealthAlertChannel[];
+      outcome: (status: ProjectReadinessFactOutcomeV1['status'], reason: string) => ProjectReadinessFactOutcomeV1;
+    }> {
   const source = input.source;
-  if (source.kind === 'unavailable') return { status: 'unavailable', reason: source.code };
-  if (source.kind === 'unconfigured' || !source.source.alerts) return { status: 'actionNeeded', reason: 'health_alerts_required' };
+  if (source.kind === 'unavailable') return { settled: { status: 'unavailable', reason: source.code } };
+  if (source.kind === 'unconfigured' || !source.source.alerts) return { settled: { status: 'actionNeeded', reason: 'health_alerts_required' } };
   const { controllerMachineId } = input;
-  if (!controllerMachineId) return { status: 'unavailable', reason: 'health_alert_controller_presence_unavailable' };
+  if (!controllerMachineId) return { settled: { status: 'unavailable', reason: 'health_alert_controller_presence_unavailable' } };
   const alerts = source.source.alerts;
   const outcome = (status: ProjectReadinessFactOutcomeV1['status'], reason: string): ProjectReadinessFactOutcomeV1 => ({
     status, reason, alertWiring: { sourceRevision: source.revision, observerMachineId: input.observerMachineId,
       controllerMachineId, channelIds: alerts.channels.map(channel => channel.channelId), phases: alerts.phases },
   });
-  if (!source.enabled) return outcome('actionNeeded', 'health_alerts_paused');
-  if (!alerts.channels.length) return outcome('actionNeeded', 'health_alerts_off');
+  if (!source.enabled) return { settled: outcome('actionNeeded', 'health_alerts_paused') };
+  if (!alerts.channels.length) return { settled: outcome('actionNeeded', 'health_alerts_off') };
   if (!alerts.phases.includes('open') || !alerts.phases.includes('recovered')) {
-    return outcome('actionNeeded', 'health_alert_phases_required');
+    return { settled: outcome('actionNeeded', 'health_alert_phases_required') };
   }
-  if (!input.observerMachineId) return outcome('actionNeeded', 'health_observer_required');
-  if (input.observerOnline !== true) return outcome('unavailable', input.observerOnline === false
-    ? 'health_observer_offline' : 'health_observer_presence_unavailable');
-  if (input.controllerOnline !== true) return outcome('unavailable', input.controllerOnline === false
-    ? 'health_alert_controller_offline' : 'health_alert_controller_presence_unavailable');
-  if (input.destinations.length !== alerts.channels.length) return outcome('unavailable', 'health_alert_destination_unavailable');
-  const unavailable = input.destinations.find(destination => destination.kind === 'unavailable');
+  if (!input.observerMachineId) return { settled: outcome('actionNeeded', 'health_observer_required') };
+  if (input.observerOnline !== true) return { settled: outcome('unavailable', input.observerOnline === false
+    ? 'health_observer_offline' : 'health_observer_presence_unavailable') };
+  if (input.controllerOnline !== true) return { settled: outcome('unavailable', input.controllerOnline === false
+    ? 'health_alert_controller_offline' : 'health_alert_controller_presence_unavailable') };
+  return { settled: null, channels: alerts.channels, outcome };
+}
+
+function finalizeHealthAlertDestinations(
+  channels: readonly SavedHealthAlertChannel[],
+  destinations: readonly HealthAlertDestinationAvailability[],
+  outcome: (status: ProjectReadinessFactOutcomeV1['status'], reason: string) => ProjectReadinessFactOutcomeV1,
+): ProjectReadinessFactOutcomeV1 {
+  if (destinations.length !== channels.length) return outcome('unavailable', 'health_alert_destination_unavailable');
+  const unavailable = destinations.find(destination => destination.kind === 'unavailable');
   if (unavailable?.kind === 'unavailable') return outcome('unavailable', unavailable.reason);
   return outcome('ready', 'health_alerts_configured');
+}
+
+/** Source/assignment/presence composition only; providers alone decide destination availability. */
+export function readHealthAlertReadiness(input: HealthAlertReadinessInput): ProjectReadinessFactOutcomeV1 {
+  const core = evaluateHealthAlertCore(input);
+  if (core.settled) return core.settled;
+  return finalizeHealthAlertDestinations(core.channels, input.destinations, core.outcome);
+}
+
+/** Single-call alert readiness owner that resolves provider destinations lazily only after source/presence gates pass. */
+export async function resolveHealthAlertReadiness(
+  input: HealthAlertReadinessCoreInput & Readonly<{
+    resolveDestinations: (
+      channels: readonly SavedHealthAlertChannel[],
+    ) => Promise<Readonly<{ ok: true; destinations: readonly HealthAlertDestinationAvailability[] }> | Readonly<{ ok: false; errorCode: string }>>;
+  }>,
+): Promise<ProjectReadinessFactOutcomeV1> {
+  const core = evaluateHealthAlertCore(input);
+  if (core.settled) return core.settled;
+  const resolved = await input.resolveDestinations(core.channels);
+  if (!resolved.ok) return { status: 'unavailable', reason: resolved.errorCode };
+  return finalizeHealthAlertDestinations(core.channels, resolved.destinations, core.outcome);
 }
