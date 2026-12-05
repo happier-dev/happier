@@ -206,25 +206,29 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
       const alpha = `project-deployments.draft.target:${pluginId}/alpha`;
       const hasMachineField = (testID: string) => (screen.findHostByTestId(testID)
         ?.findAll(child => child.props?.testID === 'project-deployments.draft.machine').length ?? 0) > 0;
-      // The card says what the place is; its plans are one Compare plans away, for every place at once (dt12).
-      await waitForHomeGovernance(() => expect(screen.findHostByTestId(alpha), 'the platform card shows').not.toBeNull());
-      expect(screen.findHostByTestId(alpha)?.props.accessibilityLabel, 'the card carries the declared description').toContain('Hosting for web apps');
+      // The row says what the place is; its plans are one Compare plans away, for every place at once (dt12 / deploy-flow-final-1203).
+      await waitForHomeGovernance(() => expect(screen.findHostByTestId(alpha), 'the platform row shows').not.toBeNull());
+      expect(screen.findHostByTestId(alpha)?.props.accessibilityHint, 'the row carries the declared description').toContain('Hosting for web apps');
       expect(screen.findHostByTestId('project-deployments.draft.comparePlans')).not.toBeNull();
-      const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
-      const grid = () => (screen.findAllByType(SelectionTiles)
-        .find(node => node.props.testIdPrefix === 'project-deployments.draft.target')?.props.options ?? [])
-        .map((option: { id: string; badge?: string; span?: string }) => `${option.id}|${option.badge ?? ''}|${option.span ?? ''}`);
-      const before = grid();
+      const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
+      const rows = () => (screen.findAllByType(HappierRadioChoiceList)
+        .find(node => node.props.testIDPrefix === 'project-deployments.draft.target')?.props.options ?? [])
+        .map((option: { id: string; tag?: string }) => `${option.id}|${option.tag ?? ''}`);
+      const before = rows();
+      expect(before.length).toBeGreaterThan(0);
       await screen.pressByTestIdAsync(alpha);
-      // Choosing a platform moves only the selection: the grid keeps its order and lead, and the person's own pick
-      // never turns into "Recommended" (DESIGN-ACCEPT-2 W4; the lead/badge come from the recommendation, not the choice).
+      // Choosing a platform moves only the selection: the choice rows keep their order and tag, and the person's own pick
+      // never turns into "Recommended" (DESIGN-ACCEPT-2 W4; deploy-flow-final-1203 f-c1).
       await waitForHomeGovernance(() => expect(screen.findHostByTestId(alpha)?.props.accessibilityState?.checked).toBe(true));
-      expect(grid()).toEqual(before);
-      // The Machine stays in its card, read-only: an unchosen card names its Machine's facts and holds no live select
-      // (DESIGN-ACCEPT W3; lab stWhere / where round 3 #2).
-      await waitForHomeGovernance(() => expect(screen.findHostByTestId('project-deployments.draft.target:own-server:footer'),
-        'the Machine stays in the Machine card').not.toBeNull());
-      expect(hasMachineField('project-deployments.draft.target:own-server:footer'), 'the Machine card names its Machine; Setup holds the picker').toBe(false);
+      expect(rows()).toEqual(before);
+      // Under deploy-flow-final-1203 (f-c1), only the selected row opens its detail footer; the unchosen Machine row
+      // names its Machine in its description and holds no live Machine picker.
+      await waitForHomeGovernance(() => expect(
+        screen.findHostByTestId('project-deployments.draft.target:own-server')?.props.accessibilityHint,
+        'the Machine row names its Machine',
+      ).toContain('tester.local'));
+      expect(screen.findHostByTestId('project-deployments.draft.target:own-server:footer'), 'unchosen Machine row omits its detail footer').toBeNull();
+      expect(hasMachineField('project-deployments.draft.target:own-server:row'), 'unchosen Machine row holds no live picker').toBe(false);
       expect(latestFrame?.runsOn).toMatchObject({ kind: 'platform', title: 'Alpha runtime', pluginId });
       expect(latestFrame?.source).toMatchObject({ title: 'App', note: 'GitHub', repository: true });
       await screen.unmount();
@@ -265,7 +269,9 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
       if (settled === 'empty') {
         await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft.platformNeedsMachine')).not.toBeNull());
       } else {
-        await waitForHomeGovernance(() => expect(screen.findHostByTestId('project-deployments.draft.target:own-server:footer')).not.toBeNull());
+        await waitForHomeGovernance(() => expect(
+          screen.findHostByTestId('project-deployments.draft.target:own-server')?.props.accessibilityHint,
+        ).toContain('tester.local'));
         expect(screen.findByTestId('project-deployments.draft.platformNeedsMachine')).toBeNull();
       }
       await screen.unmount();
