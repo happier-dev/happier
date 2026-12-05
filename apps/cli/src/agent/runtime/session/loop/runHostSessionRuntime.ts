@@ -64,6 +64,7 @@ import { clearSessionExplicitStopV1FromMetadata, readSessionExplicitStopV1FromMe
 import type { SessionModelMutationScopeV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { WORKFLOW_STEP_INPUT_EVENT_MESSAGE, isSessionContextOnlyHostInput } from '@/session/shared/sessionTurnLifecycle';
 import { createWorkflowOriginContextInputPort } from '@/agent/runtime/session/contextOnly/workflowOriginInput';
+import { readSessionWorkflowOriginBinding } from '@/api/session/snapshotSync';
 import { createWorkflowRunStorageClient } from '@/daemon/workflows/workflowRunStorageClient';
 import { readAppliedParentConnectedServices } from '@/daemon/controlClient';
 import type { ExecutionRunAppliedParentSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
@@ -2169,6 +2170,7 @@ async function runHostedSessionRuntime(
       currentWorkflowInput = { sessionId: originSessionId, port: createWorkflowOriginContextInputPort({
         accountId: workflowAccountId, originSessionId, machineId,
         storage: createWorkflowRunStorageClient({ token: accountCredentials.token, machineId }),
+        readOriginBinding: () => readSessionWorkflowOriginBinding({ token: accountCredentials.token, sessionId: originSessionId }),
         resolveEncryption: async (signal) => await resolveAutomationWorkerAccountEncryption({
           token: accountCredentials.token, credentials: accountCredentials, signal,
         }),

@@ -56,6 +56,7 @@ import { readWorkflowDiscussionRoundBindingV1, WorkflowDiscussionRoundProjectRes
 
 import { getRandomBytes } from '@/api/encryption';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAxiosResponseErrorCode } from '@/api/client/readAxiosResponseErrorCode';
 import { createSessionRunReportPolicyReader } from '@/api/sessionFollowCreationPreferences';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { withSharedUserScopedSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
@@ -280,6 +281,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   private stepProgressRefresh?: { promise: Promise<void>; dirty: boolean };
   private readonly loopProgressRefreshes = new Map<string, { promise: Promise<void>; dirty: boolean }>();
   private hasLocalFailure = false;
+  private runningFrontierRevision: number | undefined;
 
   constructor(
     private readonly params: {
@@ -1173,7 +1175,12 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         ...(rootProgressPayload ? { rootProgress: rootProgressPayload } : {}),
       }));
       this.params.revision = Math.max(this.params.revision, parentRevision);
-      if (frontierCommitted && frontierCheckpoint) this.params.checkpoint = frontierCheckpoint;
+      if (frontierCommitted && frontierCheckpoint) {
+        this.params.checkpoint = frontierCheckpoint;
+        // Home only folds a frontier while the Run is running. This token is
+        // usable by the closing CAS, which also fences the current root row.
+        this.runningFrontierRevision = parentRevision;
+      }
       committedRootProgress = rootProgressCommitted;
       updatedIndex = updated;
     } catch (error) {
@@ -1773,8 +1780,11 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     });
   };
 
-  readControl = async () => {
-    const snapshot = parseRunControl(await this.params.storage.execute({ operation: 'get', runId: this.params.runId, projection: 'control' }));
+  readControl = async () => this.applyControlSnapshot(parseRunControl(await this.params.storage.execute({
+    operation: 'get', runId: this.params.runId, projection: 'control',
+  })));
+
+  async applyControlSnapshot(snapshot: ReturnType<typeof parseRunControl>, fullRoot = false) {
     this.params.revision = Math.max(this.params.revision, snapshot.run.revision);
     // The Run snapshot projects the original root for list progress. Recovery
     // selects its current physical root through the authenticated checkpoint.
@@ -1787,7 +1797,8 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       // The control projection carries current lifecycle and revision, without destination rows.
       // Reload the exact snapshot only when the authoritative root differs from our opened row.
       if (projected.contentRevision !== cached?.contentRevision || projected.lifecycle !== cached.lifecycle) {
-        await this.refreshRootIndex();
+        if (fullRoot) await this.loadInvocation(projected.id, snapshot.rootProgress);
+        else await this.refreshRootIndex();
       }
     } else {
       const root = this.recordsById.get(this.params.rootRecordId);
@@ -1805,7 +1816,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     if (snapshot.run.state === 'cancelled') return 'cancel_requested' as const;
     if (snapshot.run.state === 'pause_requested' || snapshot.run.state === 'paused') return 'pause_requested' as const;
     return 'running' as const;
-  };
+  }
 
   private async loadInvocationsBatch(ids: readonly string[], strictMissing = false): Promise<void> {
     const pending = new Set(ids.filter(id => !this.recordsById.has(id) || strictMissing));
@@ -1951,6 +1962,9 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
 
   get checkpoint() { return this.params.checkpoint; }
   get revision() { return this.params.revision; }
+  get hasRunningFrontierReceipt() {
+    return this.runningFrontierRevision === this.params.revision && this.rootIndex?.lifecycle === 'running';
+  }
   get rootIndex() {
     const root = this.recordsById.get(this.params.rootRecordId);
     return root ? this.persisted.get(root.key)?.index : undefined;
@@ -2496,7 +2510,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           checkpointEnvelope: null, resultEnvelope: null, keyCensus: resolution.keyCensus });
       }
     }
-    const initial = resolvedSnapshot
+    const claimedSnapshot = claim.workflowSnapshot && claim.acceptedEnvelope
+      ? { ...claim.workflowSnapshot, acceptedEnvelope: claim.acceptedEnvelope }
+      : undefined;
+    const initial: RunStorageSnapshot = resolvedSnapshot ?? claimedSnapshot
       ?? parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }, { ...(claim.signal ? { signal: claim.signal } : {}) }));
     const resolved = resolveWorkflowRunDataKeyV1({ encryption: accountEncryption, census: initial.keyCensus });
     if (resolved.kind !== 'available' || initial.keyCensus.ownerAccountId !== params.accountId) {
@@ -3093,7 +3110,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         const snapshot = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
         if (snapshot.run.state === 'waiting_for_review') return result;
         if (snapshot.run.revision === result.parkRevision) throw error;
-        const control = await durableStore.readControl();
+        const control = await durableStore.applyControlSnapshot(snapshot, true);
         if (control === 'cancel_requested') { result = { state: 'cancelled' }; break; }
         if (control === 'pause_requested') { result = { state: 'paused' }; break; }
         if (snapshot.run.state !== 'running' && snapshot.run.state !== 'claimed') throw error;
@@ -3107,13 +3124,18 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       runStartupScope.dispose();
     }
 
-    async function settleCoordinatorResult(result: WorkflowCoordinatorResult): Promise<WorkflowCoordinatorResult> {
+    async function settleCoordinatorResult(
+      result: WorkflowCoordinatorResult,
+      conflictSnapshot?: RunStorageSnapshot,
+    ): Promise<WorkflowCoordinatorResult> {
       const cancelledResult: WorkflowCoordinatorResult = { state: 'cancelled',
         ...(recoveryFailure ? { reason: recoveryFailure } : {}) };
       // Cancellation is the terminal authority even when it races the last
       // admitted leaf. A pause that arrives after all authored work completed is
       // intentionally allowed to settle that completed work normally.
-      const control = await durableStore.readControl();
+      const useFrontierReceipt = result.state === 'succeeded' && !conflictSnapshot && durableStore.hasRunningFrontierReceipt;
+      const control = useFrontierReceipt ? 'running'
+        : await (conflictSnapshot ? durableStore.applyControlSnapshot(conflictSnapshot, true) : durableStore.readControl());
       if (control === 'cancel_requested') {
         const pendingStops = await durableStore.listByLifecycle({
           runId: claim.runId,
@@ -3221,6 +3243,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         committed = WorkflowRunSummaryV1Schema.parse(await storage.execute(transition));
       } catch (error) {
         const snapshot = parseRunSnapshot(await storage.execute({ operation: 'get', runId: claim.runId }));
+        if (useFrontierReceipt && snapshot.run.state === 'running' && readAxiosResponseErrorCode(error) === 'currentness_conflict') {
+          return await settleCoordinatorResult(result, snapshot);
+        }
         if (snapshot.run.state === 'cancelled') {
           result = cancelledResult;
           terminalState = 'cancelled';

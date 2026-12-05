@@ -1975,9 +1975,12 @@ describe('production workflow coordinator', () => {
     expect(rootProgress()?.destinations).toEqual(beforeReload?.destinations);
   });
 
-  it.each(['then', 'otherwise', 'all_taken', 'seq_1', 'seq_3', 'seq_10', 'fanout_5'] as const)('projects finished and skipped Action steps through the Run presenter (%s)', async branch => {
+  it.each(['then', 'otherwise', 'all_taken', 'seq_1', 'seq_3', 'seq_4', 'seq_4_claim', 'seq_4_cancel', 'seq_10', 'fanout_5'] as const)('projects finished and skipped Action steps through the Run presenter (%s)', async branch => {
     const action = (id: string): WorkflowActionLeafV1 => ({ kind: 'action', id, actionId: 'machines.list', input: {} });
-    const size = branch === 'seq_1' ? 1 : branch === 'seq_3' ? 3 : branch === 'seq_10' ? 10 : branch === 'fanout_5' ? 5 : null;
+    const cancelAtSettlement = branch === 'seq_4_cancel';
+    const size = branch === 'seq_1' ? 1 : branch === 'seq_3' ? 3
+      : branch === 'seq_4' || branch === 'seq_4_claim' || cancelAtSettlement ? 4
+      : branch === 'seq_10' ? 10 : branch === 'fanout_5' ? 5 : null;
     const actions = Array.from({ length: size ?? 0 }, (_, i) => action(`action-${i}`));
     const authored: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: branch === 'fanout_5'
       ? [{ kind: 'parallel', id: 'fanout', failurePolicy: 'collect_outcomes',
@@ -2002,7 +2005,19 @@ describe('production workflow coordinator', () => {
     const executor = createActionExecutor({ machinesList: async () => ({ items: [] }) });
     let workspaceChecks = 0;
     const start = performance.now();
-    const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage: boundary,
+    const storage = cancelAtSettlement ? { ...boundary, execute: async (
+      operation: Parameters<typeof boundary.execute>[0], options?: Parameters<typeof boundary.execute>[1],
+    ) => {
+      if (operation.operation !== 'transition' || operation.state !== 'succeeded') return boundary.execute(operation, options);
+      boundary.requestControl('cancel_requested');
+      try {
+        return await boundary.execute(operation, options);
+      } catch (error) {
+        // This fixture stands in for the Axios HTTP boundary.
+        throw Object.assign(error as Error, { isAxiosError: true });
+      }
+    } } : boundary;
+    const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId, storage,
       execution: { ...productionExecution(), action: { executor,
         buildContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
         observeRun: async () => { throw new Error('machines.list does not launch work'); } } },
@@ -2012,9 +2027,20 @@ describe('production workflow coordinator', () => {
       workspaceScm: { realizeWorktree: async () => { throw new Error('unexpected worktree'); },
         inspectLocation: async () => null, verifyRecordedWorkspace: async () => { workspaceChecks++; return 'available'; } },
     });
+    const workflowSnapshot = branch === 'seq_4_claim' ? {
+      run: boundary.run(), keyCensus: createPlainWorkflowRunKeyCensusFixture({ runId }), checkpointEnvelope: null, resultEnvelope: null,
+    } : undefined;
     await expect(coordinate({ runId, attempt: 0, expectedRevision: 0, acceptedEnvelope,
-      accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } })).resolves.toMatchObject({ state: 'succeeded' });
+      ...(workflowSnapshot ? { workflowSnapshot } : {}),
+      accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }))
+      .resolves.toMatchObject({ state: cancelAtSettlement ? 'cancelled' : 'succeeded' });
     const root = boundary.rows().find(row => row.index.parentRecordId === null)!;
+    if (cancelAtSettlement) {
+      expect(boundary.run()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
+      expect(root.index.lifecycle).toBe('cancelled');
+      expect(boundary.calls.filter(call => call.operation === 'get')).toHaveLength(2);
+      return;
+    }
     const rootFacts = boundary.calls.filter(call => call.operation === 'invocations.fact' && call.invocationId === root.index.id);
     const rootBytes = rootFacts.reduce((total, call) => total + Buffer.byteLength(JSON.stringify(call)), 0);
     const slotReads = boundary.calls.filter(call => call.operation === 'invocations.current').length;
@@ -2039,7 +2065,7 @@ describe('production workflow coordinator', () => {
       expect(rootDestinationWrites).toHaveLength(size * 2);
       expect(workspaceChecks).toBe(size);
       expect.soft(callKinds['leaf.fact.pending'] ?? 0).toBe(0);
-      expect(boundary.calls).toHaveLength(5 + 5 * size);
+      expect(boundary.calls).toHaveLength((workflowSnapshot ? 3 : 4) + 5 * size);
       expect(rootFacts.length).toBeLessThanOrEqual(2 * size);
       expect(boundary.calls.filter(call => call.operation === 'transition' && call.state === 'running')).toEqual([]);
       expect(boundary.calls.filter(call => call.operation === 'invocations.fact' && call.frontier !== undefined)).toHaveLength(size);

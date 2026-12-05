@@ -1186,9 +1186,26 @@ export async function admitWorkflowInvocations(params: Readonly<{
     });
 }
 
+function acceptedWorkflowRunWhere(accountId: string): Prisma.AutomationRunWhereInput {
+    return { accountId, workflowCustodyState: { not: null }, workflowAcceptedSnapshotEnvelope: { not: null } };
+}
+
 /** Workflow identity in shared AutomationRun storage, without disclosing content. */
 export function workflowRunIdentityWhere(params: Readonly<{ accountId: string; runId: string }>): Prisma.AutomationRunWhereInput {
-    return { id: params.runId, accountId: params.accountId, workflowCustodyState: { not: null }, workflowAcceptedSnapshotEnvelope: { not: null } };
+    return { id: params.runId, ...acceptedWorkflowRunWhere(params.accountId) };
+}
+
+/** Projects existence only for Sessions already admitted to the Account's runtime snapshot. */
+export async function readWorkflowOriginSessionBindingsInTx(
+    tx: Tx,
+    params: Readonly<{ accountId: string; sessionIds: readonly string[] }>,
+): Promise<ReadonlySet<string>> {
+    const rows = await tx.session.findMany({
+        where: { id: { in: [...params.sessionIds] }, accountId: params.accountId,
+            originatedWorkflowRuns: { some: acceptedWorkflowRunWhere(params.accountId) } },
+        select: { id: true },
+    });
+    return new Set(rows.map(row => row.id));
 }
 
 /** Projects the context admitted for this live Run and verified Machine installation. */
@@ -1388,8 +1405,7 @@ export async function pullWorkflowRunOriginDelivery(params: PageOptions & Readon
             const batchSize = Math.min(wanted - collected.length, WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
             const rows = await tx.automationRun.findMany({
                 where: {
-                    accountId: params.accountId, originSessionId: params.originSessionId,
-                    workflowCustodyState: { not: null }, workflowAcceptedSnapshotEnvelope: { not: null },
+                    ...acceptedWorkflowRunWhere(params.accountId), originSessionId: params.originSessionId,
                     OR: [
                         { originDeliveryAckRevision: { not: null }, revision: { gt: tx.automationRun.fields.originDeliveryAckRevision } },
                         { workflowInvocations: { some: { lifecycle: { in: [...ORIGIN_INPUT_CANDIDATE_LIFECYCLES] } } } },

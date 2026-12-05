@@ -89,6 +89,11 @@ async function fetchRawSessionSnapshotOnce(opts: { token: string; sessionId: str
     }
 }
 
+export async function readSessionWorkflowOriginBinding(opts: { token: string; sessionId: string }): Promise<boolean | undefined> {
+    const snapshot = await fetchRawSessionSnapshotOnce({ ...opts, reason: 'connect' });
+    return snapshot?.workflowOriginBound;
+}
+
 export async function fetchSessionSnapshotUpdateFromServer(opts: {
     token: string;
     sessionId: string;

@@ -14883,7 +14883,7 @@ describe('runHostSessionRuntime', () => {
     expect(harness.session.acknowledgeSessionFollow).not.toHaveBeenCalled();
   });
 
-  it.each(['attached', 'wake', 'step'] as const)('pulls an originating workflow through the default host context owner (%s)', async (delivery) => {
+  it.each(['plain', 'legacy', 'late', 'attached', 'wake', 'step'] as const)('resolves Workflow origin delivery for the host Session (%s)', async (delivery) => {
     const accountId = 'origin-account';
     const harness = createHarness('session-1', { credentials: {
       token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null,
@@ -14921,6 +14921,7 @@ describe('runHostSessionRuntime', () => {
       dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
     };
     const requests: string[] = [];
+    let bound = delivery !== 'plain' && delivery !== 'legacy' && delivery !== 'late';
     const invocationId = 'upkeep';
     const localInputId = deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId: run.id, invocationRecordId: invocationId });
     const index = { id: invocationId, runId: run.id, sequence: '1', parentRecordId: 'root', memberOrdinal: '0', attempt: '0',
@@ -14937,8 +14938,8 @@ describe('runHostSessionRuntime', () => {
     const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
       const operation = (body as Readonly<{ operation: string }>).operation;
       requests.push(operation);
-      const data = operation === 'delivery.pull' ? { runs: [{ run, acceptedEnvelope,
-        resultEnvelope: delivery === 'step' ? null : resultEnvelope, hasOriginInputCandidates: delivery === 'step' }] }
+      const data = operation === 'delivery.pull' ? { runs: bound ? [{ run, acceptedEnvelope,
+        resultEnvelope: delivery === 'step' ? null : resultEnvelope, hasOriginInputCandidates: delivery === 'step' }] : [] }
         : operation === 'run-key.census' ? census
         : operation === 'invocations.list' ? { invocations: [index], progressEnvelopesByInvocationId: { [invocationId]: contentEnvelope } }
         : operation === 'invocations.get' || operation === 'invocations.current' ? { invocation: delivery === 'step' ? { index, contentEnvelope } : null }
@@ -14951,12 +14952,17 @@ describe('runHostSessionRuntime', () => {
       if (url.includes('/messages/by-local-id/')) throw Object.assign(new Error('Message not found'), {
         isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
       });
+      if (url.includes('/v2/sessions/session-1') && !url.includes('/messages/')) {
+        return { status: 200, data: { session: createSessionRecordFixture({ id: 'session-1', active: true,
+          encryptionMode: 'plain', metadata: '{}',
+          ...(delivery === 'legacy' ? {} : { workflowOriginBound: bound }) }) } };
+      }
       return { status: 200, data: {
         mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
       } };
     });
     try {
-      if (delivery !== 'attached') {
+      if (delivery === 'wake' || delivery === 'step') {
         const [{ createClaudeNativeSessionRuntimeFromOperations }, { createClaudeAgentSdkTurnOperations }, fixtures,
           { createNativeAgentSessionOperations }, { createTurnAssistantTextSnapshotStore }, { SessionTurnMutationV1Schema }] = await Promise.all([
           import('../../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime'),
@@ -15064,7 +15070,18 @@ describe('runHostSessionRuntime', () => {
       }
       harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
         const input = { signal: new AbortController().signal, requiredPrompt: 'normal user input' };
-        const context = await params.prepareHostContext?.(input);
+        let context = await params.prepareHostContext?.(input);
+        if (delivery === 'plain' || delivery === 'legacy' || delivery === 'late') {
+          expect(context?.workerUpdates ?? []).toEqual([]);
+          await params.prepareHostContext?.(input);
+          expect(requests).toEqual(delivery === 'legacy' ? ['delivery.pull'] : []);
+          expect(loggerDebugMock).not.toHaveBeenCalledWith(
+            expect.stringContaining('Workflow origin context unavailable'), expect.anything());
+          if (delivery !== 'late') return;
+          bound = true;
+          publishSessionFollowWakeInvalidation(harness.session.sessionId);
+          context = await params.prepareHostContext?.(input);
+        }
         expect(context?.workerUpdates, JSON.stringify({ requests, workflowErrors: loggerDebugMock.mock.calls.filter(([label]) => String(label).includes('Workflow origin context unavailable')) })).toEqual([
           expect.objectContaining({ workerKind: 'workflow_run', workerId: run.id, result: 'DEFAULT_ORIGIN_RESULT' }),
         ]);

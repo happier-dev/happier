@@ -198,6 +198,11 @@ it.each(['admission replay', 'stale Run key'] as const)('starts an encrypted Wai
                 const claimed = await client.claimRun({ machineId: machine.id, leaseDurationMs: 30_000, scope: 'workflow' });
                 if (claimed.run === null) throw new Error('Expected a signed Workflow claim');
                 expect(claimed.run.id).toBe(runId);
+                expect(claimed.workflowSnapshot).toMatchObject({
+                    run: { id: runId, revision: claimed.run.revision, state: 'claimed' },
+                    keyCensus: { runId, ownerAccountId: account.id, encryptionMode: 'e2ee' },
+                    checkpointEnvelope: null, resultEnvelope: null,
+                });
                 await expect(client.failRun({ protocol: 'v3', runId, machineId: machine.id,
                     attempt: claimed.run.attempt + 1, accountCurrentness: claimed.accountCurrentness,
                     errorCode: 'waiting_for_keys', errorDetailEnvelope: null }))

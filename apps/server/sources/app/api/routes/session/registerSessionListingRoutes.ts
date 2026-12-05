@@ -2,6 +2,7 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { buildAccountStoredContentUpgradeRequired, type AccountStoredContentCompatibilityEvaluation } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { z } from "zod/mini";
 import { readSessionComputerBindingsInTx } from '@/app/session/metadata/sessionComputerBinding';
+import { readWorkflowOriginSessionBindingsInTx } from '@/app/workflows/workflowRunService';
 
 import { AnyClientUpgradeRequiredV1Schema } from '@happier-dev/protocol/clientCompatibility/upgradeRequiredV1';
 import { OperationUpdateRequiredV1Schema } from '@happier-dev/protocol/compat/operationUpdateRequiredV1';
@@ -301,6 +302,9 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                 const bindings = await readAcceptedSessionTeamCredentialProviderModelBindingsInTx(tx, launchFactIds);
                 const activations = await loadPendingActivationPublicationsInTx(tx, launchFactIds);
                 const owners = new Set(ownerIds);
+                const workflowOriginBindings = input.runtimeSnapshot && !verifiedSessionRuntimePrincipal && ownerIds.length
+                    ? await readWorkflowOriginSessionBindingsInTx(tx, { accountId: userId, sessionIds: ownerIds })
+                    : undefined;
                 // Owner detail: the Team context a Fork child is created in, as Home holds it.
                 const teamContexts = new Map(candidates.map(row => [row.id, row.primaryTeamId] as const));
                 const computerBindings = await readSessionComputerBindingsInTx(tx, {
@@ -317,6 +321,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                             : { session: assembleProjectedSessionRecord(owners.has(session.id) ? { ...session,
                                 ...(input.runtimeSnapshot ? {} : { acceptedTeamCredentialBinding: binding?.status === 'fulfilled' ? binding.value : null,
                                     primaryTeamId: teamContexts.get(session.id) ?? null }),
+                                ...(workflowOriginBindings ? { workflowOriginBound: workflowOriginBindings.has(session.id) } : {}),
                                 ...(finishedTurnIds.has(session.id) ? { finishedTurnId: finishedTurnIds.get(session.id) } : {}),
                                 pendingActivationAuthorization: activations.get(session.id), pendingExecutionRunIds: pendingRuns.get(session.id) ?? [],
                             } : { ...session, ...(computerBindings.has(session.id)

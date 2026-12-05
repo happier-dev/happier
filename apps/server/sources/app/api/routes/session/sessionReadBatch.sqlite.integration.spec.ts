@@ -116,6 +116,7 @@ describe('Session id-batched reads (SQLite integration)', () => {
                 expect(exact.statusCode).toBe(200);
                 const snapshot = V2SessionByIdResponseSchema.parse(exact.json()).session;
                 expect(snapshot.ownerMetadata).toBeDefined();
+                expect(snapshot.workflowOriginBound).toBe(false);
                 const readBatch = async (query: string) => {
                     const response = await app.inject({ method: 'POST', url: '/v2/sessions/read-batch' + query, headers,
                         payload: { sessionIds: [id, missing], includeSnapshot: true, includeTurns: false, includeMessages: false } });
@@ -129,6 +130,16 @@ describe('Session id-batched reads (SQLite integration)', () => {
                 expect(authorized.detail.body.session.viewer).toBeUndefined();
                 expect(authorized.detail.body.session.acceptedTeamCredentialBinding).toBeUndefined();
                 expect(unavailable).toMatchObject({ sessionId: missing, detail: { status: 404 } });
+                const run = await db.automationRun.create({ data: {
+                    accountId: owner.id, originKind: 'direct', originSessionId: id, causeKind: null,
+                    workflowCustodyState: 'pending', workflowAcceptedSnapshotEnvelope: 'opaque', scheduledAt: new Date(1), dueAt: new Date(1),
+                } });
+                try {
+                    const [bound] = await readBatch(`?${projection}`);
+                    expect(bound?.detail).toMatchObject({ status: 200, body: { session: { workflowOriginBound: true } } });
+                } finally {
+                    await db.automationRun.delete({ where: { id: run.id } });
+                }
             });
         } finally {
             await db.session.delete({ where: { id } });

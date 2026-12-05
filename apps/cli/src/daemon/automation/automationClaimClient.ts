@@ -7,7 +7,7 @@ import type {
   AutomationRunLifecycleOccurrenceEvidenceV1,
   AutomationV3WorkerExecutionDispatchOutcome,
 } from '@happier-dev/protocol';
-import { AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { AutomationExecutionRunLifecycleSourcesResponseSchema, AutomationExecutionRunLifecycleReportResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
 
@@ -97,6 +97,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
         triggerId: null,
       },
       automation: null,
+      ...(response.workflowSnapshot ? { workflowSnapshot: response.workflowSnapshot } : {}),
       accountCurrentness: response.accountCurrentness,
     };
   }
@@ -136,6 +137,7 @@ function toWorkerClaimResponse(response: AutomationV3WorkerClaimResponse): Autom
       ...(response.automation.workflowDefinitionId !== undefined ? { workflowDefinitionId: response.automation.workflowDefinitionId } : {}),
       ...(response.automation.scopeSessionId !== undefined ? { scopeSessionId: response.automation.scopeSessionId } : {}),
     },
+    ...(response.workflowSnapshot ? { workflowSnapshot: response.workflowSnapshot } : {}),
     accountCurrentness: response.accountCurrentness,
   };
 }
@@ -235,7 +237,7 @@ export function createAutomationClaimClient(params: {
         ...(paramsClaim.scope !== undefined ? { scope: paramsClaim.scope } : {}),
       };
       const headers = await workerHeaders({ method: 'POST', path: '/v3/automations/runs/claim', body });
-      const request = { headers, timeout: 15_000 };
+      const request = { headers: { ...headers, [AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER]: '1' }, timeout: 15_000 };
       const postClaim = () => axios.post<AutomationV3WorkerClaimResponse>(
         `${baseUrl}/v3/automations/runs/claim`, body, request,
       );

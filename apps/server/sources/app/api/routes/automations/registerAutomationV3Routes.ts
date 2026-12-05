@@ -9,13 +9,13 @@ import { previewAutomationSchedule } from '@/app/automations/automationScheduleP
 import type { FastifyReply } from "fastify";
 import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 
-import { AUTOMATION_V3_RUN_LIST_MAX_ITEMS, AutomationAssignmentUpdateRequestSchema, AutomationV3SettingsSchema, AutomationV3SettingsUpdateRequestSchema, AutomationV3WorkerClaimRequestSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerExecutionDispatchSettlementRequestSchema, AutomationV3WorkerFailRequestSchema, AutomationV3WorkerHeartbeatRequestSchema, AutomationV3WorkerHeartbeatResponseSchema, AutomationV3WorkerStartRequestSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerSucceedRequestSchema, AutomationV3ClearRunHistoryResponseSchema, AutomationDeleteResponseSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationTriggerCreateRequestSchema, AutomationTriggerDeleteRequestSchema, AutomationTriggerPatchRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AUTOMATION_V3_RUN_LIST_MAX_ITEMS, AutomationAssignmentUpdateRequestSchema, AutomationV3SettingsSchema, AutomationV3SettingsUpdateRequestSchema, AutomationV3WorkerClaimRequestSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerExecutionDispatchSettlementRequestSchema, AutomationV3WorkerFailRequestSchema, AutomationV3WorkerHeartbeatRequestSchema, AutomationV3WorkerHeartbeatResponseSchema, AutomationV3WorkerStartRequestSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerSucceedRequestSchema, AutomationV3ClearRunHistoryResponseSchema, AutomationDeleteResponseSchema, AutomationDefinitionCreateRequestSchema, AutomationDefinitionReconcileRequestSchema, AutomationDefinitionPatchRequestSchema, AutomationDefinitionListRequestSchema, AutomationDefinitionListResponseSchema, AutomationTriggerCreateRequestSchema, AutomationTriggerDeleteRequestSchema, AutomationTriggerPatchRequestSchema, AutomationV3RunMutationResponseSchema, AutomationV3RunReplyHandoffRedeliverRequestSchema, AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationExecutionRunLifecycleReportRequestSchema, AutomationExecutionRunLifecycleSourcesResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
 import { AutomationManualIdempotencyKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { type Fastify } from "../../types";
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
-import { failUninitializedWorkflowRunForMissingKey, summarizeWorkflowRuns } from '@/app/workflows/workflowRunService';
+import { failUninitializedWorkflowRunForMissingKey, getWorkflowRun, summarizeWorkflowRuns } from '@/app/workflows/workflowRunService';
 import { loadAutomationScheduleOccurrences } from '@/app/automations/automationScheduleOccurrenceProjection';
 import { loadAutomationScheduleHolds } from '@/app/automations/automationRunQueueService';
 import { db } from "@/storage/db";
@@ -884,7 +884,23 @@ export function registerAutomationV3Routes(
                 expiresAt: publisher.proofExpiresAt,
             },
         });
-        return toAutomationV3WorkerClaimResponse(result, request.userId);
+        const claim = toAutomationV3WorkerClaimResponse(result, request.userId);
+        if (request.headers[AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER] !== '1'
+            || !claim.run?.workflowAcceptedSnapshotEnvelope || claim.run.attempt > 1) return claim;
+        try {
+            const snapshot = await getWorkflowRun({ accountId: request.userId, runId: claim.run.id });
+            if (snapshot.run.revision === claim.run.revision && snapshot.run.state === 'claimed'
+                && snapshot.acceptedEnvelope === claim.run.workflowAcceptedSnapshotEnvelope
+                && snapshot.checkpointEnvelope === null && snapshot.resultEnvelope === null && snapshot.rootProgress === null) {
+                return { ...claim, workflowSnapshot: { run: snapshot.run, keyCensus: snapshot.keyCensus,
+                    checkpointEnvelope: snapshot.checkpointEnvelope, resultEnvelope: snapshot.resultEnvelope } };
+            }
+        } catch {
+            // The claim is committed. A failed optional projection leaves the existing
+            // worker read and its typed storage refusal available at the same Run.
+            request.log.warn({ runId: claim.run.id }, 'Workflow claim snapshot unavailable');
+        }
+        return claim;
     });
 
     app.post("/v3/automations/runs/:runId/heartbeat", {

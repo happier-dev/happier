@@ -412,6 +412,8 @@ export const V2SessionRecordSchema = lazyZodSchema(() => z.looseObject({
     /** Viewer-private derived rule membership. Omitted when its authority is unavailable. */
     receivedRuleCount: z.optional(z.number().check(z.int(), z.nonnegative())),
     pendingReviewRuns: z.optional(z.number().check(z.int(), z.nonnegative())),
+    /** Owner runtime detail. Absent when Home cannot attest to the Workflow origin binding. */
+    workflowOriginBound: z.optional(z.boolean()),
     seq: z.number().check(z.int(), z.nonnegative()),
     createdAt: z.number().check(z.int(), z.nonnegative()),
     updatedAt: z.number().check(z.int(), z.nonnegative()),

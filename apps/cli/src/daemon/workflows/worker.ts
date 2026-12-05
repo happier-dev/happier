@@ -2,6 +2,7 @@ import type {
   AutomationAccountCurrentnessWitnessV1,
   AutomationRunCause,
 } from '@happier-dev/protocol';
+import type { AutomationV3WorkerWorkflowSnapshot } from '@happier-dev/protocol/automations/automationApiV3';
 import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
 
 /**
@@ -32,6 +33,7 @@ export type WorkflowClaimForCoordination = Readonly<{
   /** Frozen cause depth from the server claim receipt, never recomputed by the daemon. */
   causeWorkDepth?: number;
   acceptedEnvelope?: string;
+  workflowSnapshot?: AutomationV3WorkerWorkflowSnapshot;
   /** Automation origin only: separately frozen occurrence evidence. */
   automationEvidenceEnvelope?: string | null;
   /** Automation origin only: immutable bounded cause captured at admission. */

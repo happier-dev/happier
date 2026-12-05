@@ -7022,6 +7022,19 @@ control flow. Failed rows and the completed-with-failures aggregate remain
 visible after a handler succeeds. Loop evaluators must make a decision every
 round and do not admit conditional skipping.
 
+The daemon can request a fresh Workflow snapshot on the signed worker claim.
+Home emits it only at the claimed revision and with the same accepted envelope.
+The snapshot stays out of stored claim receipts. A successful leaf/frontier
+write supplies the running revision for the terminal transition, which still
+compares both the parent revision and root lifecycle and content revision.
+Recovery continues through the exact Run snapshot after a conflict or lost response.
+
+An Account-owned Session runtime snapshot can also attest that the Session has
+no Workflow origin binding. The session host skips Workflow delivery reads
+while that finding is current. The existing Session-addressed change and
+reconnect signals invalidate it. Older Homes omit the field and the host uses
+the existing delivery reader.
+
 The editor's in-place Test run admits `source: saved` with the exact reviewed
 Artifact revision, not the unsaved editor document. Its results use the existing
 `workflow.run.invocations.list` Action's opt-in `includeContent` page, incumbent

@@ -17,6 +17,8 @@ export type WorkflowOriginInputOptions = Readonly<{
   originSessionId: string;
   machineId: string;
   storage: Readonly<{ execute: (operation: WorkflowRunStorageOperation, options?: Readonly<{ signal?: AbortSignal }>) => Promise<unknown> }>;
+  /** Undefined is the compatibility path for a Home without this runtime projection. */
+  readOriginBinding?: () => Promise<boolean | undefined>;
   resolveEncryption: (signal: AbortSignal) => Promise<ValidatedAutomationAccountEncryptionV1>;
   readDispatchFact: (localInputId: string, signal: AbortSignal) => Promise<'dispatched' | 'not_dispatched'>;
   onDispatchedInput: (input: Readonly<{ localInputId: string }>) => void;
@@ -226,6 +228,7 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
   // hit no error is therefore current until the next wake: later input passes and
   // prompt preparations have nothing new to read.
   let settledAtWake: number | null = null;
+  let bindingCheckedAtWake: number | null = null;
   const readUpdates = async (signal: AbortSignal) => {
     const wake = deliveryWake.readGeneration();
     if (settledAtWake === wake && pendingAcks.size === 0) return { workers: [], steps: [], wakeWorker: null };
@@ -233,6 +236,15 @@ export function createWorkflowOriginContextInputPort(options: WorkflowOriginInpu
     let failed = false;
     const onError = options.onError;
     try {
+      if (bindingCheckedAtWake !== wake && pendingAcks.size === 0) {
+        const bound = await options.readOriginBinding?.();
+        if (signal.aborted) return { workers: [], steps: [], wakeWorker: null };
+        if (bound === false) {
+          settledAtWake = wake;
+          return { workers: [], steps: [], wakeWorker: null };
+        }
+        bindingCheckedAtWake = wake;
+      }
       const pulled = await updates(signal, (error) => { failed = true; onError(error); });
       if (!failed && pulled.workers.length === 0 && pulled.steps.length === 0 && pendingAcks.size === 0) settledAtWake = wake;
       return pulled;

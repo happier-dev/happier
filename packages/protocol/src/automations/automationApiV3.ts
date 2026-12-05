@@ -21,6 +21,8 @@ import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js'
 
 import { AutomationRunStateV3Schema } from './automationRunStateV3.js';
 import { WorkflowRunStateV1Schema } from '../workflows/workflowRunStateV1.js';
+import { WorkflowRunSummaryV1Schema } from '../workflows/workflowProgressV1.js';
+import { WorkflowRunRecipientCensusResponseV1Schema } from '../workflows/workflowRunKeyV1.js';
 import { AutomationOccurrenceKeyV1Schema } from './automationOccurrenceV1.js';
 import { AutomationIdV1Schema } from './automationIdV1.js';
 import {
@@ -984,9 +986,22 @@ export type AutomationV3WorkerClaimedAutomation = z.infer<
   typeof AutomationV3WorkerClaimedAutomationSchema
 >;
 
+/** Only clients that accept the additive claim projection send this header. */
+export const AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER = 'x-happier-workflow-claim-snapshot';
+
+const AutomationV3WorkerWorkflowSnapshotSchema = lazyZodSchema(() => z.strictObject({
+  run: WorkflowRunSummaryV1Schema,
+  keyCensus: WorkflowRunRecipientCensusResponseV1Schema,
+  checkpointEnvelope: z.null(),
+  resultEnvelope: z.null(),
+}));
+export type AutomationV3WorkerWorkflowSnapshot = z.infer<typeof AutomationV3WorkerWorkflowSnapshotSchema>;
+
 export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.strictObject({
   run: z.nullable(AutomationV3WorkerClaimedRunSchema),
   automation: z.nullable(AutomationV3WorkerClaimedAutomationSchema),
+  /** The exact fresh Workflow state at the returned claim revision, when requested and available. */
+  workflowSnapshot: z.optional(AutomationV3WorkerWorkflowSnapshotSchema),
   /** Content identity observed under the claim fence; version is not revocation. */
   accountCurrentness: zMini.nullable(AutomationAccountCurrentnessWitnessV1Schema),
 }).check(z.superRefine((value, context) => {
@@ -999,6 +1014,13 @@ export const AutomationV3WorkerClaimResponseSchema = lazyZodSchema(() => z.stric
       path: ['accountCurrentness'],
       message: 'A worker claim contains Account currentness with its Run and an Automation only for Automation origin',
     });
+  }
+  const snapshot = value.workflowSnapshot;
+  if (snapshot && (!value.run?.workflowAcceptedSnapshotEnvelope
+    || snapshot.run.id !== value.run.id || snapshot.run.revision !== value.run.revision
+    || snapshot.run.state !== 'claimed' || snapshot.keyCensus.runId !== value.run.id
+    || snapshot.keyCensus.ownerAccountId !== snapshot.run.ownerAccountId)) {
+    context.addIssue({ code: 'custom', path: ['workflowSnapshot'], message: 'Workflow snapshot must match the admitted claim' });
   }
 })));
 export type AutomationV3WorkerClaimResponse = z.infer<typeof AutomationV3WorkerClaimResponseSchema>;
